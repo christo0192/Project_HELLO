@@ -1,13 +1,13 @@
 /**
- * The morning digest rules (lib/hiku/digest.ts): the switch the page knows (the server's value when the
- * chat read has one, else what this browser set, off by default), a 404 hides it, and one request per
- * opening that is not repeated the same IST day once the server has answered for the day. Every
- * `posted: false` is ignored. Clocks are passed in; nothing depends on today.
+ * The morning digest rules (lib/hiku/digest.ts): the switch is saved on the server and its answer is
+ * the truth (no browser copy of the switch); one request per opening that is not repeated the same IST
+ * day once the server has answered for the day, kept in this page's memory when storage is blocked.
+ * Every `posted: false` is ignored. Clocks are passed in; nothing depends on today.
  */
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api-client';
-import { askDigest, digestUnavailable, istDay, knownOptIn, resetDigestForTests, saveDigestOptIn, useDigestOnOpen, useDigestState } from '../digest';
+import { askDigest, istDay, resetDigestForTests, saveDigestOptIn, useDigestOnOpen } from '../digest';
 
 const api = vi.hoisted(() => ({ hikuDigest: vi.fn(), hikuDigestOptIn: vi.fn() }));
 vi.mock('../../../api', () => ({ api }));
@@ -24,7 +24,10 @@ beforeEach(() => {
   window.localStorage.clear();
   resetDigestForTests();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('digest: the IST day', () => {
   it('turns over at midnight IST, not UTC', () => {
@@ -35,40 +38,22 @@ describe('digest: the IST day', () => {
 });
 
 describe('digest: the switch', () => {
-  it('off by default; the server value wins when the read carries one; else what this browser saved', async () => {
-    expect(knownOptIn(CID, undefined)).toBe(false);
-    expect(knownOptIn(CID, true)).toBe(true);
-    api.hikuDigestOptIn.mockResolvedValue({ conversation_id: CID, digest_opt_in: true });
-    expect(await saveDigestOptIn(CID, true)).toEqual({ ok: true, optIn: true });
+  it('the server answer is the truth, and nothing about the switch is kept in the browser', async () => {
+    api.hikuDigestOptIn.mockResolvedValueOnce({ conversation_id: CID, digest_opt_in: false });
+    expect(await saveDigestOptIn(CID, true)).toEqual({ ok: true, optIn: false });
     expect(api.hikuDigestOptIn).toHaveBeenCalledWith(CID, true);
-    expect(knownOptIn(CID, undefined)).toBe(true);
-    expect(knownOptIn(CID, false)).toBe(false);
-  });
-
-  it('a 404 marks the digest switched off on the server; another failure does not', async () => {
-    api.hikuDigestOptIn.mockRejectedValueOnce(new ApiError('boom', 500, 'hiku_error'));
-    const failed = await saveDigestOptIn(CID, true);
-    expect(failed).toMatchObject({ ok: false, unavailable: false });
-    expect(digestUnavailable()).toBe(false);
-    expect(knownOptIn(CID, undefined)).toBe(false);
-    api.hikuDigestOptIn.mockRejectedValueOnce(new ApiError('not_found', 404, 'not_found'));
-    expect(await saveDigestOptIn(CID, true)).toMatchObject({ ok: false, unavailable: true });
-    expect(digestUnavailable()).toBe(true);
-  });
-
-  it('useDigestState re-renders when the switch is saved and when the digest turns out to be off', async () => {
     api.hikuDigestOptIn.mockResolvedValueOnce({ conversation_id: CID, digest_opt_in: true });
-    const { result } = renderHook(() => useDigestState(CID, undefined));
-    expect(result.current).toEqual({ available: true, optIn: false });
-    await act(async () => {
-      await saveDigestOptIn(CID, true);
-    });
-    expect(result.current).toEqual({ available: true, optIn: true });
+    expect(await saveDigestOptIn(CID, true)).toEqual({ ok: true, optIn: true });
+    expect(Object.keys(window.localStorage).filter((k) => k.includes('opt-in'))).toEqual([]);
+  });
+
+  it('a failure (a 404 included) is returned, nothing else changes', async () => {
     api.hikuDigestOptIn.mockRejectedValueOnce(new ApiError('not_found', 404, 'not_found'));
-    await act(async () => {
-      await saveDigestOptIn(CID, false);
-    });
-    expect(result.current.available).toBe(false);
+    const failed = await saveDigestOptIn(CID, true);
+    expect(failed.ok).toBe(false);
+    api.hikuDigest.mockResolvedValue({ posted: false, reason: 'too_early' });
+    await askDigest(CID, MORNING);
+    expect(api.hikuDigest).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -100,15 +85,29 @@ describe('digest: asking for it', () => {
     });
   }
 
-  it('a failure is swallowed; a 404 hides the switch and stops asking', async () => {
+  it('a failure (no answer, a 404) is swallowed and settles nothing', async () => {
     api.hikuDigest.mockRejectedValueOnce(new ApiError('Could not reach the server.', 0));
     expect(await askDigest(CID, MORNING)).toBe(false);
-    expect(digestUnavailable()).toBe(false);
     api.hikuDigest.mockRejectedValueOnce(new ApiError('not_found', 404, 'not_found'));
     expect(await askDigest(CID, MORNING)).toBe(false);
-    expect(digestUnavailable()).toBe(true);
-    expect(await askDigest(CID, NEXT)).toBe(false);
-    expect(api.hikuDigest).toHaveBeenCalledTimes(2);
+    api.hikuDigest.mockResolvedValueOnce({ posted: false, reason: 'not_due' });
+    expect(await askDigest(CID, MORNING)).toBe(false);
+    expect(api.hikuDigest).toHaveBeenCalledTimes(3);
+  });
+
+  it('storage blocked: the day is kept in the page memory, nothing throws', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('SecurityError');
+    });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('SecurityError');
+    });
+    api.hikuDigest.mockResolvedValue({ posted: true, message: { seq: 2 } });
+    expect(await askDigest(CID, MORNING)).toBe(true);
+    expect(await askDigest(CID, LATE)).toBe(false);
+    expect(api.hikuDigest).toHaveBeenCalledTimes(1);
+    api.hikuDigestOptIn.mockResolvedValue({ conversation_id: CID, digest_opt_in: true });
+    await expect(saveDigestOptIn(CID, true)).resolves.toEqual({ ok: true, optIn: true });
   });
 
   it('switching on later the same day lets today be asked again', async () => {
@@ -134,6 +133,20 @@ describe('digest: on opening a chat', () => {
     rerender({ ready: true, optIn: true });
     rerender({ ready: false, optIn: true });
     rerender({ ready: true, optIn: true });
+    expect(api.hikuDigest).toHaveBeenCalledTimes(1);
+  });
+
+  it('one ask per opening even when the server never settles the day (the opening guard alone)', async () => {
+    api.hikuDigest.mockResolvedValue({ posted: false, reason: 'too_early' });
+    const { rerender } = renderHook(({ ready, optIn }) => useDigestOnOpen(CID, ready, optIn, vi.fn()), {
+      initialProps: { ready: true, optIn: true },
+    });
+    await waitFor(() => expect(api.hikuDigest).toHaveBeenCalledTimes(1));
+    rerender({ ready: false, optIn: true });
+    rerender({ ready: true, optIn: true });
+    rerender({ ready: true, optIn: false });
+    rerender({ ready: true, optIn: true });
+    await new Promise((r) => setTimeout(r, 10));
     expect(api.hikuDigest).toHaveBeenCalledTimes(1);
   });
 

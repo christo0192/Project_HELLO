@@ -41,10 +41,10 @@ describe('AskHikuReportPrintPage', () => {
     const title = await screen.findByRole('heading', { level: 1, name: 'Job report, 2026-12-08 to 2026-12-14' });
     expect(title).toBeInTheDocument();
     expect(api.hikuReportPrint).toHaveBeenCalledWith(SERVER_REPORT_ID, expect.any(AbortSignal));
-    expect(screen.getByText(/^One job: /)).toBeInTheDocument();
+    expect(screen.getByText('One job: Senior Backend Engineer - Payments Platform')).toBeInTheDocument();
     expect(screen.getByText('Prepared by HIKU on 2026-12-14 09:35 (IST) from HIKU data you may see.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'Pipeline and verdicts' })).toBeInTheDocument();
-    expect(screen.getByText('These figures use UTC days, not IST days.')).toBeInTheDocument();
+    expect(screen.getByText('These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.')).toBeInTheDocument();
     const funnel = screen.getByRole('table', { name: 'Screening funnel' });
     expect(within(funnel).getByRole('cell', { name: '61.0% (73 of 120)' })).toBeInTheDocument();
     expect(screen.getByText('Figures are counts from HIKU. Rates show the two counts they come from.')).toBeInTheDocument();
@@ -65,6 +65,7 @@ describe('AskHikuReportPrintPage', () => {
     api.hikuReportPrint.mockRejectedValue(new ApiError('not_found', 404, 'not_found'));
     renderPrint();
     expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.reportUnavailable);
+    expect(screen.getByRole('heading', { level: 1, name: 'Report' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: HIKU_COPY.retry })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Print' })).toBeNull();
     expect(screen.getByRole('link', { name: HIKU_COPY.backToAskHiku })).toHaveAttribute('href', '/ask-hiku');
@@ -77,6 +78,18 @@ describe('AskHikuReportPrintPage', () => {
     await userEvent.click(screen.getByRole('button', { name: HIKU_COPY.retry }));
     await waitFor(() => expect(api.hikuReportPrint).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.reportLoadFailed);
+  });
+
+  it('while it loads: a heading and a line of text; a kind this page does not know is still drawn', async () => {
+    let answer: (v: unknown) => void = () => {};
+    api.hikuReportPrint.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderPrint();
+    expect(screen.getByRole('heading', { level: 1, name: 'Report' })).toBeInTheDocument();
+    expect(screen.getByText('Loading the report…')).toBeInTheDocument();
+    answer({ print: { ...serverReportPrint(), kind: 'quarterly_board_pack' } });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Job report, 2026-12-08 to 2026-12-14' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Report' })).toBeNull();
+    expect(api.hikuReportPrint).toHaveBeenCalledTimes(1);
   });
 
   it('a way back that is not an Ask Hiku chat path goes home', async () => {

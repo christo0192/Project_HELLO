@@ -4,7 +4,9 @@
  * test fails when the page stops drawing what the server really sends:
  *   - reports: app/api/src/lib/hiku/report-messages.ts and reports.ts (`buildReportCard`, `buildReportPrint`);
  *   - digest: report-messages.ts `HIKU_DIGEST_TEXT` / `digestBody`, digest.ts (the card);
- *   - go-live: app/api/src/lib/hiku/go-live-messages.ts and tools/go-live-tools.ts (`previewEnable`).
+ *   - go-live: app/api/src/lib/hiku/go-live-messages.ts and tools/go-live-tools.ts (`previewEnable`);
+ *   - dialler: app/api/src/lib/hiku/dialler-messages.ts and tools/dialler-tools.ts (`previewPause`,
+ *     `previewResume`), on origin/feat/hiku-dialler.
  * No date here depends on today.
  */
 import type { HikuDigestCard, HikuPendingCard, HikuReportCard, HikuReportPrint } from '../lib/hiku/types';
@@ -18,11 +20,13 @@ export function serverReportCard(reportId: string = SERVER_REPORT_ID): HikuRepor
     type: 'report',
     report_id: reportId,
     title: 'Job report, 2026-12-08 to 2026-12-14',
-    scope: `One job: ${SERVER_JOB_ID}`,
+    // S7 follow-up: the job's title as the server read it, and its id apart.
+    scope: 'One job: Senior Backend Engineer - Payments Platform',
+    scope_id: SERVER_JOB_ID,
     blocks: [
       {
         heading: 'Pipeline and verdicts',
-        note: 'These figures use IST days.',
+        note: 'These figures use IST days. Verdict counts leave out candidates whose result is blocked from use.',
         as_of: 'Data as of 2026-12-14 09:30 (IST)',
         rows: [
           { label: 'Came in', value: 1240 },
@@ -35,7 +39,7 @@ export function serverReportCard(reportId: string = SERVER_REPORT_ID): HikuRepor
       },
       {
         heading: 'Screening funnel',
-        note: 'These figures use UTC days, not IST days.',
+        note: 'These figures use UTC days, not IST days. Verdict counts include candidates whose result is blocked from use.',
         as_of: 'Data as of: not available',
         rows: [
           { label: 'Candidates dialled', value: 120 },
@@ -57,6 +61,7 @@ export function serverReportPrint(reportId: string = SERVER_REPORT_ID): HikuRepo
     kind: 'job_week',
     title: card.title,
     scope: card.scope,
+    scope_id: card.scope_id,
     from: '2026-12-08',
     to: '2026-12-14',
     generated_at: '2026-12-14T04:05:00.000Z',
@@ -132,5 +137,87 @@ export function serverGoLiveCard(over: { id: string; expiresAt: string; state?: 
     preview_hash: 'sha256-go-live-resumed',
     expires_at: over.expiresAt,
     state: over.state ?? 'pending',
+  };
+}
+
+/** dialler-messages.ts: the two dialler cards' strings. */
+export const DIALLER = Object.freeze({
+  haltTitle: "Halt all of Christy's calling",
+  haltLabel: 'Halt all calls',
+  resumeTitle: "Resume Christy's calling",
+  resumeLabel: 'Resume calling',
+  pauseEscalate: 'Calling is already halted; this raises the reason in force, so only that reason can clear it.',
+  pauseEveryJob: "This stops new calls for every job at once, not one job. Lexy's AI interviews are not affected.",
+  pauseInProgress: 'A call already in progress carries on to its end. First calls and retries wait, and are dialled after the halt is cleared.',
+  pauseReconnect:
+    'If a call drops while calling is halted, it is reconnected only if the halt is cleared within about 30 minutes; after that the call is closed and scored as it stands.',
+  pauseCallbacks:
+    "A booked callback whose time passes while calling is halted is dialled after the halt is cleared that day; once the day's calling window closes it is marked missed and the person goes back into the queue for an ordinary call.",
+  pauseOwnerTest: 'An owner test call that is already set up can still go through an operator pause.',
+  pauseClear: 'Only an admin can clear the halt, by naming its reason.',
+  resumeEveryJob: 'This lets Christy call again for every live job at once. Paused jobs stay paused.',
+  resumeWho:
+    "Christy then calls everyone already due, shortly: first calls, retries, reconnects and booked callbacks, a few at a time. First calls and retries stay within the day's dial limit.",
+  resumeOwnerTest:
+    'If an owner test call is set up right now, clearing the halt stops it from being placed, and other calls wait until that set-up expires (up to 10 minutes).',
+  windowClosed: 'The calling window is closed right now; calls start when it opens at 09:00 IST.',
+});
+
+/**
+ * The halt card at its longest: all seven lines (`previewPause` puts the escalation line first, then the
+ * four halt lines, the owner-test line and the clearing line; the server builds the escalation line and
+ * the owner-test line in different cases, so seven is the most a card can be asked to hold).
+ */
+export function serverHaltCard(over: { id: string; expiresAt: string }): HikuPendingCard {
+  return {
+    id: over.id,
+    tool: 'dialler.pause_all',
+    label: DIALLER.haltLabel,
+    preview: {
+      title: DIALLER.haltTitle,
+      facts: [
+        { label: 'Halt reason', value: 'Emergency stop' },
+        { label: 'Calling now', value: 'Halted' },
+        { label: 'After you confirm', value: 'Halted, reason raised to Emergency stop' },
+        { label: 'Calls in progress right now', value: '3' },
+        { label: 'In the queue, all jobs (includes paused jobs and people not due yet)', value: 'about 240 (read at 10:12 IST)' },
+      ],
+      lines: [
+        DIALLER.pauseEscalate,
+        DIALLER.pauseEveryJob,
+        DIALLER.pauseInProgress,
+        DIALLER.pauseReconnect,
+        DIALLER.pauseCallbacks,
+        DIALLER.pauseOwnerTest,
+        DIALLER.pauseClear,
+      ],
+    },
+    preview_hash: 'sha256-halt-all',
+    expires_at: over.expiresAt,
+    state: 'pending',
+  };
+}
+
+/** The resume card (`previewResume`, window closed): it lasts two minutes. */
+export function serverResumeCard(over: { id: string; expiresAt: string }): HikuPendingCard {
+  return {
+    id: over.id,
+    tool: 'dialler.resume',
+    label: DIALLER.resumeLabel,
+    preview: {
+      title: DIALLER.resumeTitle,
+      facts: [
+        { label: 'Halt in force', value: 'Operator pause' },
+        { label: 'Calling now', value: 'Halted' },
+        { label: 'After you confirm', value: 'Running' },
+        { label: 'In the queue, all jobs (includes paused jobs and people not due yet)', value: 'about 240 (read at 10:12 IST)' },
+        { label: 'Calls in progress right now', value: '0' },
+        { label: 'Calling window', value: 'Closed now (opens 09:00 IST)' },
+      ],
+      lines: [DIALLER.resumeEveryJob, DIALLER.resumeWho, DIALLER.resumeOwnerTest, DIALLER.windowClosed],
+    },
+    preview_hash: 'sha256-resume',
+    expires_at: over.expiresAt,
+    state: 'pending',
   };
 }
