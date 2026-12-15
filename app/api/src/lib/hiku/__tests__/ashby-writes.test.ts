@@ -27,7 +27,7 @@ import type { HikuRuntimeHandle } from '../runtime.js';
 import { createAshbyWriteTools, HIKU_ASHBY_WRITE_ROUTES } from '../tools/ashby-write-tools.js';
 import { HIKU_ASHBY_WRITE_ENDPOINTS, HIKU_MOVE_LINES, HikuAshbyWriter, hikuNoteText, hikuWriteRef, noteSha256, stripFakeMarker, type HikuMoveFacts } from '../writes/ashby-writer.js';
 import { HIKU_ASHBY_WRITE_CLIENT_BOUNDS } from '../writes/deps.js';
-import { AshbyClient } from '../../../integrations/ashby/client.js';
+import { AshbyClient, type AshbyTransportRequest } from '../../../integrations/ashby/client.js';
 import { HIKU_CHANGE_LOG_STALE_MS, reconcileConfirmedActions } from '../confirm.js';
 import { writeResult } from '../tools/ashby-write-tools.js';
 import { MAPPING_ID, reply, setup } from './helpers.js';
@@ -313,7 +313,7 @@ describe('R71 writer: execute once, read back, never retry an unclear write', ()
       random: () => 0.5,
       sleep: async () => undefined,
       logger: { event: () => undefined },
-      transport: async (req) => {
+      transport: async (req: AshbyTransportRequest) => {
         requests.push(req.url);
         return { status: 502, ok: false, headers: { get: () => null }, text: async () => 'bad gateway' };
       },
