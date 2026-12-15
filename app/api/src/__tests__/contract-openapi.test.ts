@@ -48,6 +48,7 @@ import {
   parseYamlDocument,
   validateNamed,
   validateResponseBody,
+  validateSchema,
   type YMap,
   type YValue,
 } from './support/openapi-schema.js';
@@ -1669,6 +1670,43 @@ describe('live handler shapes match documented schemas', () => {
     // A value outside the three is a contract break (an archive reason, a stage name, free text).
     expect(validateNamed({ ...row, ta_decision: 'archived' }, 'CandidateListItem', spec)).not.toEqual([]);
     expect(validateNamed({ ...row, ta_decision: 'untracked' }, 'CandidateListItem', spec)).not.toEqual([]);
+  });
+
+  it('0198 TA decision: the facets answer\'s ta_decision group is documented exactly (GET and POST)', () => {
+    const counts = { accepted: 2, rejected: 1, pending: 3, untracked: 1 };
+    const zero = { accepted: 0, rejected: 0, pending: 0, untracked: 0 };
+    const group = { advance: counts, hold: zero, reject: { ...counts, untracked: 0 } };
+    for (const method of ['get', 'post']) {
+      const op = ((spec.paths as YMap)['/api/candidates/facets'] as YMap)[method] as YMap;
+      const schema = ((((op.responses as YMap)['200'] as YMap).content as YMap)['application/json'] as YMap).schema as YMap;
+      // The shape itself: three recommendation keys, each an object of the four counts. A mis-indented
+      // block (keys repeated in one map, the last one winning) fails here even where it parses.
+      const ta = (schema.properties as YMap).ta_decision as YMap;
+      expect(Object.keys(ta.properties as YMap), method).toEqual(['advance', 'hold', 'reject']);
+      for (const rec of ['advance', 'hold', 'reject']) {
+        const s = (ta.properties as YMap)[rec] as YMap;
+        expect(s.type, `${method} ${rec}`).toBe('object');
+        expect(s.additionalProperties, `${method} ${rec}`).toBe(false);
+        expect(s.required, `${method} ${rec}`).toEqual(['accepted', 'rejected', 'pending', 'untracked']);
+        expect(Object.keys(s.properties as YMap), `${method} ${rec}`).toEqual(['accepted', 'rejected', 'pending', 'untracked']);
+      }
+      // A facets answer carrying the group validates; anything else in it is a contract break.
+      const answer = { total: 7, recommendation: { advance: 7, hold: 0, reject: 4 }, ta_decision: group };
+      expect(validateSchema(answer, schema, spec), method).toEqual([]);
+      const { untracked: _u, ...three } = counts;
+      for (const bad of [
+        { ...group, hold: undefined },
+        { ...group, maybe: zero },
+        { ...group, advance: three },
+        { ...group, advance: { ...counts, archived: 1 } },
+        { ...group, advance: { ...counts, accepted: '2' } },
+        // (`minimum: 0` is documented; this suite's validator checks types, not bounds.)
+        { ...group, advance: { ...counts, pending: 1.5 } },
+      ]) {
+        const g = JSON.parse(JSON.stringify(bad));
+        expect(validateSchema({ ...answer, ta_decision: g }, schema, spec), `${method} ${JSON.stringify(g)}`).not.toEqual([]);
+      }
+    }
   });
 
   it('GET /api/candidates → CandidateListItem[] with phone progress (dialled, never engaged, unknown)', async () => {
