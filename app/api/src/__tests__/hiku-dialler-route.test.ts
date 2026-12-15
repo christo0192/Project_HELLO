@@ -517,6 +517,15 @@ describe('M1 / S5 (R63): nothing read can supersede or refuse the halt', () => {
     expect((card.preview as { facts: Array<{ value: string }> }).facts[1].value).toBe('Unknown');
   });
 
+  it('a loopback cap of one: the click still sends the halt (Hiku never caps the halt itself); the read-back then cannot answer', async () => {
+    const b = build({ env: { HIKU_MAX_LOOPBACK_PER_TURN: '1' }, outcomes: [reply('Card.', [PAUSE]), reply('Sent.')] });
+    const { id, card } = await withCard(b);
+    const res = await confirm(b, card);
+    expect(res.body.data).toMatchObject({ status: 'executed', verification: { status: 'check_unavailable' } });
+    expect(fake.halted).toBe(true);
+    expect(notices(b, id).at(-1)).toBe(HIKU_HALT_OUTCOME.unavailable);
+  });
+
   it('only the reason asked for is material', async () => {
     const b = build({ outcomes: [reply('Card.', [PAUSE])] });
     const { card } = await withCard(b);
