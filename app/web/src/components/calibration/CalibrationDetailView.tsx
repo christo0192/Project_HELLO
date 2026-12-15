@@ -48,11 +48,13 @@ function answerValue(a: CalibrationAnswer): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-export function TaCard({ card }: { card: CalibrationCard }) {
+/** One TA card; its title is one level below the section title it sits under. */
+export function TaCard({ card, headingLevel = 4 }: { card: CalibrationCard; headingLevel?: 4 | 5 }) {
+  const H = headingLevel === 4 ? 'h4' : 'h5';
   return (
     <article className="rounded-md border border-line p-3" aria-label={`Feedback card${card.form_title ? `: ${card.form_title}` : ''}`}>
       <header className="flex flex-wrap items-baseline justify-between gap-2">
-        <h4 className="text-body font-medium text-ink">{card.form_title ?? 'Feedback form'}</h4>
+        <H className="text-body font-medium text-ink">{card.form_title ?? 'Feedback form'}</H>
         {card.overall_label && <StatusBadge tone="ink">{card.overall_label}</StatusBadge>}
       </header>
       <p className="mt-1 text-meta text-ink-secondary">
@@ -166,7 +168,7 @@ export function CalibrationDetailView({ detail, limit, headingLevel = 3 }: Calib
         {cards.length === 0 ? (
           <p className="mt-1 text-body text-ink-tertiary">{detail.read.feedback_complete ? 'No TA feedback form in Ashby.' : 'Not readable yet.'}</p>
         ) : (
-          <div className="mt-2 space-y-3">{cards.map((c, i) => <TaCard key={`${i}-${c.submitted_at ?? ''}`} card={c} />)}</div>
+          <div className="mt-2 space-y-3">{cards.map((c, i) => <TaCard key={`${i}-${c.submitted_at ?? ''}`} card={c} headingLevel={headingLevel === 3 ? 4 : 5} />)}</div>
         )}
       </section>
 

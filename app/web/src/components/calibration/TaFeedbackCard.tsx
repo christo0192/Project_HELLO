@@ -5,12 +5,15 @@
  *
  * Rendered only when the caller passes `enabled` (GET /api/me `calibration: true`: a staff interviewer
  * or admin while the page is on; never a viewer or a shared view-only link) and renders nothing at all
- * when the candidate has no covered application. The read is audited by the API: once per page visit.
+ * when the candidate has no covered application. Nothing is drawn while the read runs (review S8): most
+ * candidates have no covered application, so a placeholder would flash and vanish on nearly every staff
+ * candidate page; the section appears once the answer says there is feedback (or the read failed).
+ * The read is audited by the API: once per page visit.
  * TA text is text only (CalibrationDetailView).
  */
 import { useEffect, useState } from 'react';
 import { ApiError } from '../../lib/api-client';
-import { GlassPanel, InlineNotice, SectionHeader, SkeletonText } from '../design';
+import { GlassPanel, InlineNotice, SectionHeader } from '../design';
 import { fetchCandidateTaFeedback, type CalibrationDetail } from '../../lib/calibration';
 import { CalibrationDetailView } from './CalibrationDetailView';
 
@@ -37,6 +40,8 @@ export function TaFeedbackCard({ candidateId, enabled }: { candidateId: string; 
   }, [candidateId, enabled]);
 
   if (!enabled) return null;
+  // No placeholder while loading, nothing for a candidate with no covered application (S8).
+  if (state.status === 'loading') return null;
   if (state.status === 'ready' && state.items.length === 0) return null;
 
   const more = state.status === 'ready' && state.items.some((d) => d.cards.length > TA_FEEDBACK_PREVIEW || d.notes.length > TA_FEEDBACK_PREVIEW);
@@ -44,7 +49,6 @@ export function TaFeedbackCard({ candidateId, enabled }: { candidateId: string; 
   return (
     <GlassPanel level="ruled" padding="md" className="mt-6" aria-labelledby="ta-feedback-heading">
       <SectionHeader title="TA feedback" id="ta-feedback-heading" level={3} description="What the TA decided in Ashby next to our bot’s verdict, and why." />
-      {state.status === 'loading' && <div className="mt-3"><SkeletonText lines={3} /></div>}
       {state.status === 'failed' && (
         <InlineNotice tone="warning" className="mt-3">
           {state.unavailable

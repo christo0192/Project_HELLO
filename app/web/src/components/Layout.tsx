@@ -64,6 +64,7 @@ import {
   Brand,
   BriefcaseIcon,
   CalendarIcon,
+  CalibrationIcon,
   ChatIcon,
   CloseIcon,
   DashboardIcon,
@@ -442,7 +443,7 @@ export function Layout() {
               <NavLinkItem
                 to="/calibration"
                 label="Calibration"
-                icon={<ImpactIcon className="h-4 w-4" />}
+                icon={<CalibrationIcon className="h-4 w-4" />}
                 onNavigate={closeDrawer}
               />
             )}

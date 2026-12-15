@@ -79,6 +79,21 @@ describe('TaFeedbackCard', () => {
     expect(screen.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
   });
 
+  it('draws nothing while the read runs: no placeholder that flashes and vanishes (S8)', async () => {
+    let answer: (items: CalibrationDetail[]) => void = () => undefined;
+    fetchCandidate.mockReturnValue(new Promise<CalibrationDetail[]>((resolve) => { answer = resolve; }));
+    const { container } = render(<TaFeedbackCard candidateId={CAND} enabled />);
+    await waitFor(() => expect(fetchCandidate).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+    answer([detail(1, 0)]);
+    expect(await screen.findByRole('heading', { name: 'TA feedback' })).toBeInTheDocument();
+  });
+
+  it('a card title sits one level below the section titles it is under', async () => {
+    render(<TaFeedbackCard candidateId={CAND} enabled />);
+    expect(await screen.findByRole('heading', { name: 'Made up form 1', level: 5 })).toBeInTheDocument();
+  });
+
   it('TA text is text: markup typed by a person never becomes an element (M15)', async () => {
     const { container } = render(<TaFeedbackCard candidateId={CAND} enabled />);
     expect(await screen.findByText('Made up <img src=x onerror=alert(1)> text')).toBeInTheDocument();

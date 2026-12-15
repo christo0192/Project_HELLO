@@ -13,6 +13,7 @@ export {
   ArrowLeftIcon,
   BriefcaseIcon,
   CalendarIcon,
+  CalibrationIcon,
   ChatIcon,
   CloseIcon,
   DashboardIcon,
