@@ -9,7 +9,7 @@
 import { StrictMode } from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AshbyScopedReviewPage } from './AshbyScopedReviewPage';
 import { mockCandidateDetail, mockSessionDetail } from '../test/helpers';
 import { rememberReturnTo, consumeReturnTo, resetReturnToReplay } from '../lib/return-to';
@@ -21,6 +21,8 @@ const mockApi = {
   listAshbyScopedReviewNotes: vi.fn(),
   getSession: vi.fn(),
   getRecordingDownloadUrl: vi.fn(),
+  getAttemptRecordingDownloadUrl: vi.fn(),
+  getCandidatePhoneAttempts: vi.fn(),
   getAshbyScopedReviewWorkflow: vi.fn().mockResolvedValue({ ok: true, workflow: null }),
 };
 
@@ -38,6 +40,8 @@ vi.mock('../api', () => ({
     listAshbyScopedReviewNotes: (...a: any[]) => mockApi.listAshbyScopedReviewNotes(...a),
     getSession: (...a: any[]) => mockApi.getSession(...a),
     getRecordingDownloadUrl: (...a: any[]) => mockApi.getRecordingDownloadUrl(...a),
+    getAttemptRecordingDownloadUrl: (...a: any[]) => mockApi.getAttemptRecordingDownloadUrl(...a),
+    getCandidatePhoneAttempts: (...a: any[]) => mockApi.getCandidatePhoneAttempts(...a),
     getAshbyScopedReviewWorkflow: (...a: any[]) => mockApi.getAshbyScopedReviewWorkflow(...a),
   },
   ApiError: class extends Error {
@@ -64,6 +68,7 @@ beforeEach(() => {
   mockApi.getAshbyScopedReview.mockResolvedValue(mockCandidateDetail);
   mockApi.listAshbyScopedReviewNotes.mockResolvedValue({ notes: [] });
   mockApi.getSession.mockResolvedValue(mockSessionDetail);
+  mockApi.getCandidatePhoneAttempts.mockResolvedValue({ attempts: [], next_cursor: null });
   resetReturnToReplay();
   window.sessionStorage.clear();
 });
@@ -393,5 +398,113 @@ describe('Ashby pipeline card in the scoped review Overview', () => {
     await screen.findByText('Jane Doe');
     await waitFor(() => expect(mockApi.getAshbyScopedReviewWorkflow).toHaveBeenCalledWith(LINK_ID));
     expect(screen.queryByText('Ashby screening pipeline')).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * Owner, 2026-12-15: from the link in Ashby's feedback form, moving the bar and pressing Play started the
+ * recording again from 0:00, while the candidate page played from the bar. The workspace was not told
+ * whose calls to list here, so no place on the bar had a file under it.
+ */
+describe('playback starts where the bar stands, as on the candidate page', () => {
+  const T0 = Date.parse('2026-10-05T03:30:00.000Z');
+  const LIVE = { ...mockSessionDetail.session, mode: 'live' };
+  const TURNS = [0, 10, 20, 60, 90].map((sec, i) => ({
+    speaker: i % 2 === 0 ? ('bot' as const) : ('candidate' as const),
+    text: `Line ${i + 1} of the call.`,
+    started_at_ms: T0 + sec * 1000,
+  }));
+  const CALL = {
+    id: 'leg-1',
+    attempt_seq: 1,
+    admitted_at: new Date(T0 - 10_000).toISOString(),
+    answered_at: new Date(T0).toISOString(),
+    ended_at: new Date(T0 + 100_000).toISOString(),
+    state: 'completed',
+    abandon_reason: null,
+    outcome_class: 'answered',
+    duration_sec: 100,
+    connected_from: new Date(T0).toISOString(),
+    connected_to: new Date(T0 + 100_000).toISOString(),
+    connected_to_source: 'observed',
+    connected_sec: 100,
+    recorded_sec: 100,
+    recorded_sec_estimated: false,
+    recording_started_at_ms: T0,
+    tail_may_be_missing: false,
+    session_ref: 'session-1',
+    recording: { state: 'ready' },
+    consent_stage: 'after_consent',
+    transcript: null,
+  };
+  const ORIGINAL = Object.fromEntries(
+    ['play', 'pause', 'load', 'currentTime', 'readyState'].map((name) => [name, Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name)]),
+  );
+  let seeks: number[];
+
+  beforeEach(() => {
+    seeks = [];
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+    Object.defineProperty(HTMLMediaElement.prototype, 'readyState', { configurable: true, get: () => 2 });
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: () => 0, set: (sec: number) => seeks.push(sec) });
+    mockApi.getRecordingDownloadUrl.mockResolvedValue({ url: 'https://signed.test/session.mp3' });
+    mockApi.getAttemptRecordingDownloadUrl.mockResolvedValue({ url: 'https://signed.test/leg-1.mp3' });
+  });
+  afterEach(() => {
+    for (const [name, descriptor] of Object.entries(ORIGINAL)) {
+      if (descriptor) Object.defineProperty(HTMLMediaElement.prototype, name, descriptor);
+    }
+  });
+
+  async function openWith(session: Record<string, unknown>) {
+    mockApi.getAshbyScopedReview.mockResolvedValue({ ...mockCandidateDetail, sessions: [session], assessments: [] });
+    mockApi.getSession.mockResolvedValue({ session, transcript: TURNS, assessment: null });
+    renderPage();
+    await screen.findByText('Line 5 of the call.');
+  }
+  /** Three steps of the bar, then Play. */
+  async function moveTheBarAndPlay() {
+    const bar = screen.getByRole('slider', { name: 'Position in the recording' });
+    for (let i = 0; i < 3; i += 1) fireEvent.keyDown(bar, { key: 'ArrowRight' });
+    const stands = Number(bar.getAttribute('aria-valuenow'));
+    expect(stands).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: /^Play/ }));
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
+    return stands;
+  }
+
+  it('plays the call from the bar, not from its start', async () => {
+    mockApi.getCandidatePhoneAttempts.mockResolvedValue({ attempts: [CALL], next_cursor: null });
+    await openWith(LIVE);
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Turn 4:.*Click to play from here/ })).toBeInTheDocument());
+    const stands = await moveTheBarAndPlay();
+    expect(mockApi.getAttemptRecordingDownloadUrl).toHaveBeenCalledWith('leg-1');
+    expect(seeks).toEqual([stands]);
+  });
+
+  it('a timecode in the transcript plays from its turn', async () => {
+    mockApi.getCandidatePhoneAttempts.mockResolvedValue({ attempts: [CALL], next_cursor: null });
+    await openWith(LIVE);
+    fireEvent.click(await screen.findByRole('button', { name: /^Turn 4:.*Click to play from here/ }));
+    await waitFor(() => expect(seeks).toEqual([60]));
+  });
+
+  it('a call whose rows are gone plays the session recording from the bar', async () => {
+    await openWith({ ...LIVE, recording_object_key: 'sessions/session-1.mp3', recording_egress_status: 'complete' });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Turn 4:.*Click to play from here/ })).toBeInTheDocument());
+    const stands = await moveTheBarAndPlay();
+    expect(mockApi.getRecordingDownloadUrl).toHaveBeenCalledWith('session-1');
+    expect(seeks).toEqual([stands]);
+  });
+
+  it('asks only for the calls of the candidate the link opened', async () => {
+    await openWith(LIVE);
+    await waitFor(() => expect(mockApi.getCandidatePhoneAttempts).toHaveBeenCalled());
+    for (const [candidateId, , options] of mockApi.getCandidatePhoneAttempts.mock.calls) {
+      expect(candidateId).toBe(mockCandidateDetail.candidate.id);
+      expect(options).toMatchObject({ sessionId: 'session-1' });
+    }
   });
 });

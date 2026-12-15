@@ -75,7 +75,7 @@
  * Every recording seeks alike, the latest or an earlier one (owner, 2026-12-04). A session whose calls
  * were read and are gone, but whose own row still keeps its recording, plays its turns from that file,
  * placed from the first turn (`sessionFileEstimate`, reviewTimeline.ts): each time keeps its "≈" and a
- * note above the turns says so. The scoped Ashby page reads no calls and keeps its read-only times.
+ * note above the turns says so.
  *
  * Play follows the bar. "Play" plays the cued moment; with none it plays from wherever the playhead
  * stands, on the file under it (`seekTargetAt`); only a tape that has not moved starts where playing
@@ -237,9 +237,8 @@ export interface TranscriptionSyncWorkspaceProps {
   blocked: boolean;
   /**
    * M013 S02: the candidate whose phone legs to list (`/phone-attempts`
-   * filtered to the selected session). A host that omits it — the scoped
-   * Ashby page, whose reduced API adapter may not offer the route — keeps the
-   * single session player.
+   * filtered to the selected session). Every page passes it: without it a phone
+   * turn has no place in a file, and neither the bar nor Play can seek.
    */
   candidateId?: string;
   /**
@@ -606,7 +605,7 @@ export function TranscriptionSyncWorkspace({
 
   // The calls were read and there are none, on a live call: the session's own row is what is left. When
   // it keeps its recording, the turns play from it, placed from the first turn; when it does not, they
-  // say why in the words a call's would. A host that reads no calls (the scoped Ashby page) gets neither.
+  // say why in the words a call's would.
   const legsReadEmpty =
     legsEnabled && currentLegs?.status === 'ready' && currentLegs.legs.length === 0 && selectedSession?.mode === 'live';
   const sessionFileEstimate = legsReadEmpty && sessionRecordingKept(loadedSession);
