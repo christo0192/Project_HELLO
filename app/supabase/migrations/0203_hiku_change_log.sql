@@ -136,4 +136,38 @@ revoke all on function screening_v2.hiku_change_log_guard() from public, anon, a
 revoke all on function screening_v2.hiku_change_log_erase_candidate(uuid, text) from public, anon, authenticated;
 grant execute on function screening_v2.hiku_change_log_erase_candidate(uuid, text) to service_role;
 
+-- The migration fails unless the grants above took effect: the table is service_role's only (select, insert,
+-- update; never delete or truncate), the trigger function is nobody's to call, the erase function is
+-- service_role's only; PUBLIC holds no ACL entry on any of them (a NULL ACL means PUBLIC's defaults).
+do $$
+declare
+  v_tab regclass := 'screening_v2.hiku_change_log'::regclass;
+  v_guard regprocedure := 'screening_v2.hiku_change_log_guard()'::regprocedure;
+  v_erase regprocedure := 'screening_v2.hiku_change_log_erase_candidate(uuid, text)'::regprocedure;
+  v_role text;
+begin
+  if exists (select 1 from pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a where c.oid = v_tab and a.grantee = 0) then
+    raise exception 'hiku_change_log: PUBLIC holds a privilege on the table';
+  end if;
+  if exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where p.oid in (v_guard, v_erase) and a.grantee = 0) then
+    raise exception 'hiku_change_log: PUBLIC may execute one of its functions';
+  end if;
+  foreach v_role in array array['anon', 'authenticated'] loop
+    if exists (select 1 from pg_roles where rolname = v_role) and (
+         has_table_privilege(v_role, v_tab, 'SELECT') or has_table_privilege(v_role, v_tab, 'INSERT')
+      or has_table_privilege(v_role, v_tab, 'UPDATE') or has_table_privilege(v_role, v_tab, 'DELETE')
+      or has_function_privilege(v_role, v_guard, 'EXECUTE') or has_function_privilege(v_role, v_erase, 'EXECUTE')) then
+      raise exception 'hiku_change_log: % holds a privilege it must not', v_role;
+    end if;
+  end loop;
+  if exists (select 1 from pg_roles where rolname = 'service_role') and (
+       not has_table_privilege('service_role', v_tab, 'SELECT') or not has_table_privilege('service_role', v_tab, 'INSERT')
+    or not has_table_privilege('service_role', v_tab, 'UPDATE') or has_table_privilege('service_role', v_tab, 'DELETE')
+    or has_table_privilege('service_role', v_tab, 'TRUNCATE')
+    or has_function_privilege('service_role', v_guard, 'EXECUTE') or not has_function_privilege('service_role', v_erase, 'EXECUTE')) then
+    raise exception 'hiku_change_log: service_role privileges are not exactly select, insert, update and the erase function';
+  end if;
+end
+$$;
+
 notify pgrst, 'reload schema';
