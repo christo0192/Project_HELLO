@@ -180,6 +180,8 @@ export const HIKU_COPY = Object.freeze({
   /** NEW: what a screen reader hears once a wait passes about 30 seconds. */
   workingSlowSpoken: (canStop: boolean) =>
     canStop ? 'Hiku is still working. Taking longer than usual. Stop is below if you need it.' : 'Hiku is still working. Taking longer than usual.',
+  /** NEW: the chat's scrolling area, a keyboard stop of its own (so a long chat can be scrolled). */
+  messagesRegion: 'Messages',
   /** NEW: the heading while a new chat is being made (the server's title replaces it). */
   newChatTitle: 'New chat',
 });
