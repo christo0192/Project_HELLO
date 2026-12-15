@@ -39,9 +39,9 @@
  *
  * TA SCREENING (0198). Inside "AI recommendation", under its options: an indented sub-group "TA
  * screening (Christy)" with TA accepted, TA rejected and TA pending, each with its count over the
- * ticked recommendations (all three when none is ticked). The line under it says how many have a
- * recommendation and, when some are, how many are not tracked in Ashby. Not drawn while the rows carry
- * no TA decision.
+ * ticked recommendations (all three when none is ticked). Under it, on its own line and on the same
+ * base as those counts, "M not tracked in Ashby" when M > 0. The "Of N with a recommendation." line
+ * stays as it was. Not drawn while the rows carry no TA decision.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -332,14 +332,17 @@ function FiltersPanel({
               {ta && (
                 <div className="ml-6" data-ta-group="">
                   <OptionGroup group={ta.group} sub sheet={sheet} syncToken={syncToken} />
+                  {/* Same base as the three TA counts above (the ticked recommendations), on its own line. */}
+                  {ta.untracked > 0 && (
+                    <p data-ta-untracked="" className="mt-1 text-xs text-ink-secondary">
+                      {ta.untracked.toLocaleString()} not tracked in Ashby
+                    </p>
+                  )}
                 </div>
               )}
               {assessedTotal > 0 && (
                 <p className="mt-1 text-xs text-ink-secondary">
                   Of {assessedTotal.toLocaleString()} with a recommendation.
-                  {ta && ta.untracked > 0 && (
-                    <span data-ta-untracked=""> {ta.untracked.toLocaleString()} not tracked in Ashby.</span>
-                  )}
                 </p>
               )}
             </fieldset>

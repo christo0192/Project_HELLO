@@ -3,7 +3,7 @@
  *
  * Inside the Filters panel, nested in AI recommendation: "TA screening (Christy)" with TA accepted, TA
  * rejected and TA pending, counted over the ticked recommendations (all three when none is ticked), and
- * the line under it says how many are not tracked in Ashby. Ticks narrow the list (AND with the
+ * a line of its own under it says how many are not tracked in Ashby. Ticks narrow the list (AND with the
  * recommendation), become chips and live in the URL as `ta`. Each row with a decision says it after the
  * verdict, in plain secondary ink. Rows that carry no TA decision (the server has it switched off, or
  * an older API) hide the group, keep a link's `ta` and its chips, narrow nothing and say so.
@@ -119,7 +119,19 @@ describe('the TA screening group', () => {
       .toEqual(['accepted', 'rejected', 'pending']);
     expect(within(taGroup()).getByRole('checkbox', { name: 'TA pending' })).toHaveAccessibleDescription('2 candidates');
     expect(['accepted', 'rejected', 'pending'].map(taCount)).toEqual(['1', '1', '2']);
-    expect(recGroup()).toHaveTextContent('Of 5 with a recommendation. 1 not tracked in Ashby.');
+    // Its own line under the TA group, on the base of the three counts; the "Of N" line is unchanged.
+    expect(recGroup().querySelector('[data-ta-group] [data-ta-untracked]')).toHaveTextContent(/^1 not tracked in Ashby$/);
+    const ofLine = within(recGroup()).getByText(/^Of 5 with a recommendation\.$/);
+    expect(ofLine.textContent).not.toContain('Ashby');
+  });
+
+  it('with Select ticked the untracked line counts Select only, and "Of N" still counts every recommendation', async () => {
+    renderPage('/candidates?recommendation=advance');
+    await screen.findByText('Avery Accepted');
+    await waitFor(() => expect(queryTaGroup()).not.toBeNull());
+    expect(['accepted', 'rejected', 'pending'].map(taCount)).toEqual(['1', '0', '1']);
+    expect(recGroup().querySelector('[data-ta-group] [data-ta-untracked]')).toHaveTextContent(/^1 not tracked in Ashby$/);
+    expect(within(recGroup()).getByText(/^Of 5 with a recommendation\.$/)).toBeTruthy();
   });
 
   it('counts only the ticked recommendations', async () => {
