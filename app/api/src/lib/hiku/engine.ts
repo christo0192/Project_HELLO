@@ -52,7 +52,7 @@ import { buildConfirmCard, reconcileConfirmedActions } from './confirm.js';
 import { ENVELOPE_REPAIR_HINT, parseEnvelope } from './envelope.js';
 import { HikuEventBus } from './events.js';
 import { CLAIMS_REPAIR_HINT, checkClaims, claimKindsForTargets, claimKindsInData, replaceClaims, type HikuClaimKind } from './guards/claims.js';
-import { HikuAllowedNumbers, checkGrounding, groundingRepairHint, replaceUnsupported } from './guards/grounding.js';
+import { HikuAllowedNumbers, checkGrounding, groundingReasons, groundingRepairHint, replaceUnsupported } from './guards/grounding.js';
 import { HIKU_GUARD_TEXT, HIKU_TEXT, queuePositionText } from './messages.js';
 import { modelVerification, verificationSentence } from './verify.js';
 import { istDate, newBoundary, renderStepInput, type HikuRenderedToolResult, type HikuSystemPrompt } from './render.js';
@@ -84,7 +84,7 @@ export interface HikuTurnUser {
 }
 
 export type HikuEngineLog = (
-  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved' | 'model_refused' | 'claims_replaced',
+  event: 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved' | 'model_refused' | 'claims_replaced' | 'guard_repair' | 'grounding_removed',
   fields: { turn_id?: string; conversation_id?: string; step?: number; code?: string; state?: string; duration_ms?: number; age_ms?: number },
 ) => void;
 
@@ -674,16 +674,22 @@ export class HikuEngine {
       const hints: string[] = [];
       if (groundingBad) hints.push(groundingRepairHint(grounding.flatMap((g) => g.unsupported)));
       if (claimsBad) hints.push(CLAIMS_REPAIR_HINT);
+      // R57: why this step goes back for repair, as stable ids only (never a number or the sentence).
+      const ids = [...groundingReasons(grounding), ...new Set(claims.flatMap((c) => c.claims.map((x) => `claims:${x.pattern}`)))];
+      this.log('guard_repair', { turn_id: run.turn.id, step: run.steps, code: ids.join(',').slice(0, 200) });
       return { repair: hints.join('; and ') };
     }
     let removed = false;
+    const removedChecks: ReturnType<typeof checkGrounding>[] = [];
     const fixed = parts.map((part, i) => {
       const withoutClaims = claims[i].ok ? part : replaceClaims(part, claims[i].claims);
       const again = checkGrounding(withoutClaims, allowed);
       if (again.ok) return withoutClaims;
       removed = true;
+      removedChecks.push(again);
       return replaceUnsupported(withoutClaims, again.unsupported);
     });
+    if (removed) this.log('grounding_removed', { turn_id: run.turn.id, step: run.steps, code: groundingReasons(removedChecks).join(',').slice(0, 200) });
     if (claimsBad) {
       run.claimsReplaced = true;
       // R56: which pattern fired, as short stable ids (never the sentence), for diagnosing a false positive.

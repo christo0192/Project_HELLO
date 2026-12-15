@@ -289,8 +289,9 @@ export class HikuToolRegistry {
       }
       if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
-      if (def.class === 'read' && def.capability !== 'reads') throw new Error(`hiku_tool_read_capability:${def.name}`);
-      if (def.class !== 'read' && def.capability === 'reads') throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
+      // M047 S7: a read tool is on `reads`, or on `reports` (the report tools store a row of Hiku's own).
+      if (def.class === 'read' && def.capability !== 'reads' && def.capability !== 'reports') throw new Error(`hiku_tool_read_capability:${def.name}`);
+      if (def.class !== 'read' && (def.capability === 'reads' || def.capability === 'reports')) throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
       // Defence in depth (F10): a tool on a live switch is a live tool, so it can only ever be carded.
       if (HIKU_LIVE_CAPABILITIES.includes(def.capability) && def.class !== 'live') {
         throw new Error(`hiku_tool_live_capability_not_live:${def.name}`);

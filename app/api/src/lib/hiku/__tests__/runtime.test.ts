@@ -61,7 +61,12 @@ describe('createHikuRuntime: switched on', () => {
     const log = vi.fn();
     rt = createHikuRuntime({ env: { HIKU_ENABLED: 'true' }, makeStore: () => mem, makeChatStore: () => new MemoryHikuChatStore(mem), machineId: 'm-1', log });
     expect(rt).not.toBeNull();
-    expect(rt!.registry.size).toBe(27);
+    // S7: plus the ten monitoring reads and the five report tools (on `reports`, off by default); S10: the two dialler tools.
+    expect(rt!.registry.size).toBe(42);
+    expect(rt!.registry.get('candidate.brief')?.class).toBe('read');
+    expect(rt!.registry.get('report.funnel')?.capability).toBe('reports');
+    expect(rt!.config.capabilities.reports).toBe(false);
+    expect(rt!.config.digestEnabled).toBe(false);
     // S8: the live go-live tools are registered but switched off by default (R3, R4).
     expect(rt!.registry.get('ashby.enable_mapping')?.class).toBe('live');
     expect(rt!.config.capabilities.ashby_go_live).toBe(false);

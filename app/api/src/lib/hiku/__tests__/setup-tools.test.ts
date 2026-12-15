@@ -56,7 +56,7 @@ const ATT = 'abababab-abab-4bab-8bab-abababababab';
 const ctx: HikuToolContext = {
   userId: USER, role: 'admin', conversationId: CONV, turnId: 't', step: 1, idx: 0, callId: 'call', signal: new AbortController().signal,
 };
-const CAPS = { reads: true, writes: true, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false } as const;
+const CAPS = { reads: true, writes: true, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false, reports: false } as const;
 const DRAFT_TOOLS = ['agents.create_draft', 'agents.duplicate', 'agents.update', 'scorebar.create_metric', 'scorecard.set'];
 
 type Answer = HikuHandlerResult | ((body: unknown, params: Record<string, string>) => HikuHandlerResult);

@@ -1,0 +1,185 @@
+{
+ "source": "Hiku scorecard descriptions from the real-model runs 20261214-172443, 20261214-174831, 20261214-181217 and 20261214-184045 (M047), one line or reply each; the run data is the Data Analyst scorecard (60 / 40) and the Sales Program Advisor scorecard (40 / 35 / 25), weights stored as weightBps.",
+ "sentences": [
+  {
+   "scorecard": "data_analyst",
+   "text": "- **Analytical thinking: 60%.** Breaks the problem into steps before answering."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "- **Communication: 40%.** Explains findings to a non-technical lead."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "- Analytical thinking: 60%. Breaks the problem into steps before answering."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "- Analytical thinking: weight 60"
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "- Analytical thinking: weight 60. Breaks the problem into steps before answering."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Communication, 40%: clear answers in plain English, no rambling."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Communication: 40%. Clear answers in plain English, no rambling."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Communication: 40%. Clear, plain answers without rambling."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "- Communication: 40%. Explains findings to a non-technical lead."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Communication: weight 40"
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Communication: weight 40. Clear, plain answers without rambling."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "- Communication: weight 40. Explains findings to a non-technical lead."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Objection handling, 35%: listens to the concern and answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Objection handling: 35%. Listens to the concern and answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Objection handling: weight 35. Listens to the concern, then answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Ownership, 25%: talks about follow-ups they owned."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Ownership: 25%. Talks about follow-ups they owned."
+  },
+  {
+   "scorecard": "sales",
+   "text": "- Ownership: weight 25. Talks about follow-ups they owned."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "1. **Analytical thinking**: breaks the problem into steps before answering. Weight: 60."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "1. **Analytical thinking**: weight 60. Looks for breaking the problem into steps before answering."
+  },
+  {
+   "scorecard": "sales",
+   "text": "1. **Communication**, weight 40. Its instruction asks for clear answers in plain English without rambling."
+  },
+  {
+   "scorecard": "sales",
+   "text": "1. **Communication:** 40%. Clear answers in plain English, without rambling."
+  },
+  {
+   "scorecard": "sales",
+   "text": "1. **Communication:** 40%. It looks for clear answers in plain English, without rambling."
+  },
+  {
+   "scorecard": "sales",
+   "text": "1. **Communication:** 40%. Scored on clear answers in plain English, without rambling."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "1. Analytical thinking, weight 60: breaks the problem into steps before answering."
+  },
+  {
+   "scorecard": "sales",
+   "text": "1. Communication, weight 40: clear answers in plain English, no rambling."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "2. **Communication**: explains findings to a non-technical lead. Weight: 40."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "2. **Communication**: weight 40. Looks for explaining findings to a non-technical lead."
+  },
+  {
+   "scorecard": "sales",
+   "text": "2. **Objection handling**, weight 35. Its instruction looks for a candidate who listens to the concern and then answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "2. **Objection handling:** 35%. It looks for a candidate who listens to the concern and then answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "2. **Objection handling:** 35%. Listening to the concern, then answering it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "2. **Objection handling:** 35%. Scored on whether the candidate listens to the concern and actually answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "2. **Objection handling:** 35%. Whether the candidate listens to the concern and actually answers it."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "2. Communication, weight 40: explains findings to a non-technical lead."
+  },
+  {
+   "scorecard": "sales",
+   "text": "2. Objection handling, weight 35: listens to the concern and answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "3. **Ownership**, weight 25. Its instruction looks for talk about follow-ups the candidate personally owned."
+  },
+  {
+   "scorecard": "sales",
+   "text": "3. **Ownership:** 25%. Follow-ups the candidate owned themselves."
+  },
+  {
+   "scorecard": "sales",
+   "text": "3. **Ownership:** 25%. It looks for follow-ups the candidate owned themselves."
+  },
+  {
+   "scorecard": "sales",
+   "text": "3. **Ownership:** 25%. Scored on whether the candidate talks about follow-ups they owned."
+  },
+  {
+   "scorecard": "sales",
+   "text": "3. **Ownership:** 25%. Whether the candidate talks about follow-ups they owned."
+  },
+  {
+   "scorecard": "sales",
+   "text": "3. Ownership, weight 25: talks about follow-ups they owned."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "Yes, the **Data Analyst** agent has an active scorecard, version 1, with two metrics. Weights are given in percent:\n\n1. **Analytical thinking**: breaks the problem into steps before answering. Weight: 60.\n2. **Communication**: explains findings to a non-technical lead. Weight: 40."
+  },
+  {
+   "scorecard": "data_analyst",
+   "text": "**Scorecard (version 1)**\n- **Analytical thinking: 60%.** Breaks the problem into steps before answering.\n- **Communication: 40%.** Explains findings to a non-technical lead."
+  },
+  {
+   "scorecard": "sales",
+   "text": "Here's the active scorecard for **Sales Program Advisor (US)**, exactly as stored. It is version 3, and the weights are stored in percent:\n\n1. **Communication**, weight 40. Its instruction asks for clear answers in plain English without rambling.\n2. **Objection handling**, weight 35. Its instruction looks for a candidate who listens to the concern and then answers it."
+  },
+  {
+   "scorecard": "sales",
+   "text": "1. Communication, weight 40: clear answers in plain English, no rambling.\n2. Objection handling, weight 35: listens to the concern and answers it.\n3. Ownership, weight 25: talks about follow-ups they owned.\n\nThe weights are in percent."
+  }
+ ]
+}

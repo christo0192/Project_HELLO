@@ -49,6 +49,10 @@ import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
 import { calcComputeTool } from './tools/calc.js';
 import { createReadTools } from './tools/read-tools.js';
+import { createMonitorTools, HIKU_MONITOR_ROUTES } from './tools/monitor-tools.js';
+import { createReportTools, HIKU_REPORT_ROUTES } from './tools/report-tools.js';
+import { createSupabaseHikuReportStore, type HikuReportStore } from './report-store.js';
+import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
 import type { HikuRenderedToolResult } from './render.js';
 
@@ -63,6 +67,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_READS_ENABLED, process.env.HIKU_WRITES_ENABLED, process.env.HIKU_LIVE_EDITS_ENABLED,
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
+  process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
   process.env.HIKU_MAX_STEPS_PER_TURN, process.env.HIKU_MAX_TOOL_CALLS_PER_STEP, process.env.HIKU_MAX_TOOL_CALLS_PER_TURN,
   process.env.HIKU_MAX_LIVE_PROPOSALS_PER_TURN, process.env.HIKU_MAX_LOOPBACK_PER_TURN, process.env.HIKU_TURN_WALL_CLOCK_MS,
   process.env.HIKU_USER_DAILY_STEPS, process.env.HIKU_USER_DAILY_USD, process.env.HIKU_GLOBAL_DAILY_STEPS,
@@ -112,6 +117,13 @@ export interface HikuRuntimeHandle {
   readonly setup: HikuSetupStore;
   /** S6: the JD upload's scanner and parser (design 3.7). */
   readonly uploads: HikuUploadDeps;
+  /** S7: stored reports, their export audit, and the digest's once-a-day claim and opt-in. */
+  readonly reports: HikuReportStore;
+  /**
+   * S7 (design 7): today's digest for one chat, read with the signed-in user's own token (the
+   * request's session). Never throws; every failure is an outcome.
+   */
+  prepareDigest(input: { conversationId: string; userId: string; session: HikuTurnSession }): Promise<HikuDigestOutcome>;
   readonly machineId: string;
   readonly scheduler: LoopSchedulerHandle;
   readonly clock: () => number;
@@ -154,6 +166,8 @@ export interface CreateHikuRuntimeOptions {
   makeDriver?: (config: HikuConfig) => HikuModelDriver;
   /** S6 test seams: the setup store, the upload scanner and the text extraction. */
   makeSetupStore?: (config: HikuConfig) => HikuSetupStore;
+  /** S7 test seam: the report store (production builds the Supabase one on first use). */
+  makeReportStore?: (config: HikuConfig) => HikuReportStore;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -231,8 +245,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     port: options.port ?? env.port,
     maxPerTurn: config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
-    // S6: the read routes plus the setup write routes (no DELETE, no archive); S8: the Live Jobs routes.
-    routes: [...HIKU_TOOL_ROUTES, ...HIKU_GO_LIVE_ROUTE_LIST, ...HIKU_DIALLER_ROUTE_LIST],
+    // S6: the read routes plus the setup write routes (no DELETE, no archive); S7: the monitoring and
+    // report reads (GET only); S8: the Live Jobs routes; S10: the two halt routes.
+    routes: [...HIKU_TOOL_ROUTES, ...Object.values(HIKU_MONITOR_ROUTES), ...Object.values(HIKU_REPORT_ROUTES), ...HIKU_GO_LIVE_ROUTE_LIST, ...HIKU_DIALLER_ROUTE_LIST],
   });
   // Built on first use, so a runtime without a Supabase client (tests) only fails if it uploads or
   // reads progress for a linked agent.
@@ -249,6 +264,20 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     agentFacts: (ids, opts) => realSetup().agentFacts(ids, opts),
     countCandidateQuestions: (roleId) => realSetup().countCandidateQuestions(roleId),
     mappingStatuses: (roleId) => realSetup().mappingStatuses(roleId),
+  };
+  // S7: built on first use, like the setup store.
+  let reportStore: HikuReportStore | null = null;
+  const realReports = (): HikuReportStore => {
+    if (!reportStore) reportStore = options.makeReportStore ? options.makeReportStore(config) : createSupabaseHikuReportStore(needClient());
+    return reportStore;
+  };
+  const reports: HikuReportStore = {
+    insertReport: (r) => realReports().insertReport(r),
+    getReport: (id) => realReports().getReport(id),
+    countReportsSince: (ownerId, sinceIso) => realReports().countReportsSince(ownerId, sinceIso),
+    recordExport: (a) => realReports().recordExport(a),
+    claimDigest: (i) => realReports().claimDigest(i),
+    setDigestOptIn: (i) => realReports().setDigestOptIn(i),
   };
   const uploads: HikuUploadDeps = {
     scanner: options.scanner ?? resolveScanner(),
@@ -283,6 +312,22 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         events.emit(ctx.conversationId, { type: 'message', seq });
       },
     }),
+    // S7: the monitoring reads (design 2.5; on `reads`) and the reports (design 2.7; on `reports`, off).
+    ...createMonitorTools({ routes, clock }),
+    ...createReportTools({
+      routes,
+      reports,
+      clock,
+      // S7 review S2: one report per turn, on the turn's own memo (the repair step included).
+      turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId),
+      // A server-built card, only while this machine still runs the turn (R29, R33).
+      postCard: async (ctx, card, body) => {
+        const turn = await store.getTurn(ctx.turnId);
+        if (!turn || turn.state !== 'running' || turn.machineId !== machineId) throw new Error('hiku_turn_not_running');
+        const { seq } = await store.appendMessage({ conversationId: ctx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: ctx.turnId });
+        events.emit(ctx.conversationId, { type: 'message', seq });
+      },
+    }),
     // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off by default).
     ...createGoLiveTools({ routes, turnMemo: (ctx) => routes.turnMemo(ctx.turnId, ctx.userId), clock }),
     // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
@@ -306,6 +351,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       // R49: one line per refused step: conversation, turn and step only (nothing from the model).
       if (event === 'model_refused') log('hiku_model_refused', { code: `conversation=${fields.conversation_id ?? '?'} turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0}` });
       // R56: the claims guard replaced a sentence: which patterns fired (ids only, never the sentence).
+      // R57: a guard sent the reply back for repair, or removed numbers: the reason ids only.
+      if (event === 'guard_repair' || event === 'grounding_removed') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'claims_replaced') log('hiku_claims_replaced', { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'reconcile_unresolved') log('hiku_reconcile_unresolved', { code: `${fields.code ?? 'tool'} age_ms=${Math.round(fields.age_ms ?? 0)}` });
     },
@@ -356,6 +403,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     systemPrompt,
     setup,
     uploads,
+    reports,
+    prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
     machineId,
     scheduler,
     clock,

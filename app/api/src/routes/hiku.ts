@@ -390,6 +390,11 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
           chatKind: c.kind,
         })
         .catch(() => undefined);
+      // S7 (design 7): today's digest for this chat, as this user, after the answer; it never blocks
+      // or fails the message (off unless HIKU_DIGEST_ENABLED and the chat's opt-in).
+      if (rt.config.digestEnabled) {
+        void rt.prepareDigest({ conversationId: c.id, userId: user.id, session: { token, userId: user.id, clientIp: req.ip ?? null } }).catch(() => undefined);
+      }
     } catch {
       serverError(res);
     }

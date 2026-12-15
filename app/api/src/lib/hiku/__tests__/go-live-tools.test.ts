@@ -91,7 +91,7 @@ describe('declarations', () => {
 
   it('strict inputs: unknown keys, a dot-segment job id (R42), a mapping id that is not a UUID, a note (no free text any more), a reason off the list are refused', () => {
     const registry = new HikuToolRegistry(tools);
-    const access = { role: 'admin' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: true, lexy_go_live: true, test_calls: false, dialler_control: false, dialler_resume: false } };
+    const access = { role: 'admin' as const, capabilities: { reads: true, reports: false, writes: false, live_edits: false, ashby_go_live: true, lexy_go_live: true, test_calls: false, dialler_control: false, dialler_resume: false } };
     const bad = [
       { tool: 'ashby.enable_mapping', args: { mapping_id: ROLE, extra: 1 } },
       { tool: 'ashby.enable_mapping', args: { mapping_id: 'not-a-uuid' } },
@@ -111,7 +111,7 @@ describe('declarations', () => {
 
   it('switches off and interviewer: refused before anything runs', () => {
     const registry = new HikuToolRegistry(tools);
-    const off = { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false };
+    const off = { reads: true, reports: false, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false };
     expect(registry.check({ tool: 'ashby.enable_mapping', args: { mapping_id: ROLE } }, { role: 'admin', capabilities: off })).toMatchObject({ ok: false, code: 'switched_off' });
     expect(registry.check({ tool: 'ashby.map_ai_interview', args: { external_job_id: 'j' } }, { role: 'admin', capabilities: { ...off, ashby_go_live: true } })).toMatchObject({ ok: false, code: 'switched_off' });
     expect(registry.check({ tool: 'ashby.enable_mapping', args: { mapping_id: ROLE } }, { role: 'interviewer', capabilities: { ...off, ashby_go_live: true } })).toMatchObject({ ok: false, code: 'role_not_allowed' });

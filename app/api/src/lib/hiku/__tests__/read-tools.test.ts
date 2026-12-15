@@ -84,7 +84,7 @@ describe('the read tool catalogue', () => {
 
   it('roles: the metric library is admin only; everything else interviewer and admin; viewers nothing', () => {
     const { registry } = tools();
-    const caps = { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false } as const;
+    const caps = { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false, reports: false } as const;
     expect(registry.enabledFor({ role: 'interviewer', capabilities: caps })).not.toContain('scorebar.list_metrics');
     expect(registry.enabledFor({ role: 'interviewer', capabilities: caps })).toHaveLength(8);
     expect(registry.enabledFor({ role: 'admin', capabilities: caps })).toContain('scorebar.list_metrics');
@@ -94,7 +94,7 @@ describe('the read tool catalogue', () => {
 
   it('schemas refuse path-like, huge and unknown arguments', () => {
     const { registry } = tools();
-    const access = { role: 'admin' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false } };
+    const access = { role: 'admin' as const, capabilities: { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false, reports: false } };
     for (const args of [{ role_id: '../../admin' }, { role_id: 'x'.repeat(100_000) }, { role_id: ROLE, extra: 1 }, {}]) {
       expect(registry.check({ tool: 'agents.get', args }, access)).toMatchObject({ ok: false, code: 'invalid_args' });
     }
