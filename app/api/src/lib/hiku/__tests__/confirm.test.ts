@@ -133,8 +133,9 @@ describe('confirm: the request session is held for one execution only', () => {
     arrange(t);
     t.driver.push(reply('It did not go through.'));
     const work = confirmAction(t.actionDeps({ sessions }), { actionId: action.id, user, previewHash: action.previewHash, session: SESSION });
-    if (settle === 'rejects') await expect(work).rejects.toThrow();
-    else await work;
+    // Every case resolves now (R45 / R65: no rejection once the handler may have run).
+    expect(settle).toBe('resolves');
+    await expect(work).resolves.toMatchObject({ ok: true });
     expect(sessions.log).toHaveLength(2);
     expect(sessions.log[0].startsWith('open:')).toBe(true);
     expect(sessions.log[1]).toBe(sessions.log[0].replace('open:', 'close:'));
