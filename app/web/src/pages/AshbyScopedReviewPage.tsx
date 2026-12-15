@@ -200,6 +200,10 @@ export function AshbyScopedReviewPage() {
                     sessions={sessions}
                     assessments={assessments}
                     blocked={decisionBlocked}
+                    // Whose calls to list. Without it no place on the bar has a file under it, and Play
+                    // starts the recording again from 0:00 (owner, 2026-12-15). Same read, same role and
+                    // ownership rules as the candidate page; the address still carries only the link id.
+                    candidateId={candidate.id}
                     candidateName={candidate.name}
                     // No role title: the scoped payload carries only the id, and this shell has no
                     // roles read, so the log header drops the cell rather than saying it is unknown.

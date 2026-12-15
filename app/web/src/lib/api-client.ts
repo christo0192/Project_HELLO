@@ -47,6 +47,8 @@ export class ApiError extends Error {
   keys: string[] | null;
   /** A 429's `Retry-After` in milliseconds (seconds form only), or null. Added for the Ask Hiku poll (M047). */
   retryAfterMs: number | null = null;
+  /** The `error.reason` of an `{error: {code, reason}}` refusal (identifier-like only), or null. Ask Hiku upload. */
+  reason: string | null = null;
   constructor(message: string, status: number, code: string | null = null, field: string | null = null, keys: string[] | null = null) {
     super(message);
     this.name = 'ApiError';
@@ -97,6 +99,15 @@ function errorKeysFromBody(data: unknown): string[] | null {
   return keys.filter((k): k is string => typeof k === 'string' && /^[a-z_][a-z0-9_]{0,63}$/i.test(k)).slice(0, 50);
 }
 
+/** The envelope's `error.reason` (a scanner or guard status, identifier-like), or null. */
+function errorReasonFromBody(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const { error } = data as { error?: unknown };
+  if (!error || typeof error !== 'object') return null;
+  const { reason } = error as { reason?: unknown };
+  return typeof reason === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(reason) ? reason : null;
+}
+
 /** A bare `error` that reads as a code, or the envelope's `error.type` (else its identifier-like `error.code`). A sentence is not a code. */
 function errorCodeFromBody(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
@@ -116,8 +127,10 @@ async function parseError(res: Response): Promise<never> {
   let code: string | null = null;
   let field: string | null = null;
   let keys: string[] | null = null;
+  let parsedBody: unknown = null;
   try {
     const data: unknown = await res.json();
+    parsedBody = data;
     message = errorMessageFromBody(data, message);
     code = errorCodeFromBody(data);
     field = errorFieldFromBody(data);
@@ -126,6 +139,7 @@ async function parseError(res: Response): Promise<never> {
     // ignore non-JSON error bodies
   }
   const error = new ApiError(message, res.status, code, field, keys);
+  error.reason = errorReasonFromBody(parsedBody);
   const retryAfter = Number(res.headers?.get?.('Retry-After') ?? NaN);
   if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = Math.round(retryAfter * 1000);
   throw error;
@@ -180,10 +194,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /**
- * A non-JSON answer (a CSV export) as a Blob, with the same bearer token, 401 event and error parsing as
- * `request`. Added for the Ask Hiku report CSV (M047).
+ * The file name in a `Content-Disposition` header (`filename="…"`, or the RFC 5987 `filename*=UTF-8''…`),
+ * cut to its last path part; null when there is none or it is unusable.
  */
-async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
+export function dispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  let name: string | null = null;
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header);
+  if (star) {
+    try {
+      name = decodeURIComponent(star[1].trim());
+    } catch {
+      name = null;
+    }
+  }
+  if (!name) {
+    const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/.exec(header);
+    name = plain ? (plain[1] ?? plain[2] ?? '').trim() : null;
+  }
+  if (!name) return null;
+  const last = name.split(/[\\/]/).pop()?.trim() ?? '';
+  return last && last !== '.' && last !== '..' ? last : null;
+}
+
+/**
+ * A non-JSON answer (the Ask Hiku report CSV, M047) as a Blob and the server's file name
+ * (`Content-Disposition`), with the same bearer token, 401 event and error parsing as `request`.
+ */
+async function requestFile(path: string, init?: RequestInit): Promise<{ blob: Blob; filename: string | null }> {
   let token: string | null = null;
   try {
     const result = await supabase.auth.getSession();
@@ -201,11 +239,11 @@ async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
   }
   if (res.status === 401) dispatchUnauthorized();
   if (!res.ok) return parseError(res);
-  return res.blob();
+  return { blob: await res.blob(), filename: dispositionFilename(res.headers.get('Content-Disposition')) };
 }
 
 export const apiClient = {
   request,
-  requestBlob,
+  requestFile,
   BASE_URL,
 };

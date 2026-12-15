@@ -38,6 +38,11 @@
  * - `rubric` (0183) is the rubric filter: `<metric key>:<levels>;…`, levels 1..4 joined by `.`.
  *   Client-side, AND-ed with everything else, and only with a job chosen (rubricFilter.ts holds the
  *   rules and the parser). Changing or clearing the job clears it.
+ * - `ta` (0198) is a comma-separated subset of the TA decisions accepted | rejected | pending: what the
+ *   TA team did with the Ashby application the shown recommendation comes from. Client-side, AND-ed
+ *   with everything else; a row with no TA decision (none shown, or not tracked in Ashby) never matches
+ *   it. Applied only while the rows carry the field (`ta_decision`); without it the filter is kept in
+ *   the address, shown as not available, and not applied, so the list never quietly widens or empties.
  * - `q` is a free-text search (name / email / phone digits). Applied
  *   client-side over the already-loaded rows by `matchesCandidateSearch`
  *   (candidateSearch.ts) and NEVER sent to the API, so it can only narrow
@@ -48,7 +53,7 @@
  * no fabricated metrics.
  */
 
-import type { Candidate, ReviewState } from '../../types';
+import type { Candidate, ReviewState, TaDecision } from '../../types';
 import { candidateStatusKey, candidateStatusLabel, candidateStatusMark } from './status';
 import { INTAKE_TYPE_ORDER, RESUME_REVIEW_ORDER } from './ResumeReviewBadge';
 import { PAGE_SIZES } from '../design/Pagination';
@@ -112,6 +117,32 @@ export function recommendationLabel(rec: string | null | undefined): string {
   return RECOMMENDATION_WORDS[rec] ?? rec;
 }
 
+/** TA decision vocabulary (0198), in the panel's and the address's order. */
+export const TA_ORDER = ['accepted', 'rejected', 'pending'] as const satisfies readonly TaDecision[];
+const TA_SET = new Set<string>(TA_ORDER);
+
+const TA_LABELS: Readonly<Record<TaDecision, string>> = {
+  accepted: 'TA accepted',
+  rejected: 'TA rejected',
+  pending: 'TA pending',
+};
+
+/** Said beside the chips when a `ta` in the address cannot be applied (the rows carry no TA decision). */
+export const TA_UNAVAILABLE_NOTE = 'TA decisions are not available right now, so the TA filter is not applied.';
+
+/**
+ * Whether the loaded rows carry the TA decision (0198): the field is on every row or on none (absent
+ * when the server has it switched off, on an older API, or when the decisions could not be read).
+ */
+export function rowsCarryTaDecision(rows: ReadonlyArray<Candidate>): boolean {
+  return rows.length > 0 && rows.every((row) => 'ta_decision' in row);
+}
+
+/** Human label for a TA decision ("TA accepted" / "TA rejected" / "TA pending"); null for none. */
+export function taDecisionLabel(decision: string | null | undefined): string | null {
+  return decision && TA_SET.has(decision) ? TA_LABELS[decision as TaDecision] : null;
+}
+
 const RESUME_REVIEW_SET = new Set<string>(RESUME_REVIEW_ORDER);
 const INTAKE_TYPE_SET = new Set<string>(INTAKE_TYPE_ORDER);
 
@@ -148,6 +179,11 @@ export interface CandidateFilters {
    * Optional, so a filter object written before it stays valid.
    */
   rubric?: RubricSelection;
+  /**
+   * 0198: the ticked TA decisions (empty or absent = all). Optional, so a filter object written before
+   * it stays valid. Applied only when the caller says the rows carry the field (`taAvailable`).
+   */
+  taDecisions?: TaDecision[];
   /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
@@ -223,6 +259,10 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
   const rawJob = params.get('job');
   const rawReview = params.get('review');
   const rubric = parseRubricParam(params.get('rubric'));
+  const rawTa = params.get('ta');
+  const taDecisions = rawTa
+    ? TA_ORDER.filter((t) => rawTa.split(',').map((x) => x.trim()).filter((x) => TA_SET.has(x)).includes(t))
+    : [];
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -236,6 +276,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     // Only when asked for, so every filter object read from an older link is exactly as it was.
     ...(rawReview === 'reviewed' || rawReview === 'not_reviewed' ? { review: rawReview } : {}),
     ...(rubric.length > 0 ? { rubric } : {}),
+    ...(taDecisions.length > 0 ? { taDecisions: [...taDecisions] } : {}),
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -275,6 +316,10 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   // 0183, after the older keys for the same reason.
   const rubric = formatRubricParam(filters.rubric ?? []);
   if (rubric) params.set('rubric', rubric);
+  // 0198, after the older keys for the same reason.
+  if ((filters.taDecisions?.length ?? 0) > 0) {
+    params.set('ta', TA_ORDER.filter((t) => filters.taDecisions!.includes(t)).join(','));
+  }
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -310,8 +355,12 @@ export function matchesCandidateStatus(candidate: Candidate, filters: CandidateF
 export function matchesCandidateFilters(
   candidate: Candidate,
   filters: CandidateFilters,
-  /** The chosen job's agent (role) and its metrics' current definitions: the only rubric a ticked rating is read against (0183). */
-  context: { rubricScope?: RubricScope | null } = {},
+  /**
+   * The chosen job's agent (role) and its metrics' current definitions: the only rubric a ticked rating is
+   * read against (0183). `taAvailable`: the rows carry `ta_decision` (0198); without it a ticked TA
+   * decision is not applied (the page shows it as not available).
+   */
+  context: { rubricScope?: RubricScope | null; taAvailable?: boolean } = {},
 ): boolean {
   if (!matchesCandidateStatus(candidate, filters)) return false;
   if (
@@ -339,6 +388,14 @@ export function matchesCandidateFilters(
   // 0183: every ticked metric must fit (rubricFilter.ts); no job, no rating, another role's rubric or an
   // earlier definition of the metric never fits.
   if (!matchesRubricFilter(candidate, filters.rubric ?? [], context.rubricScope)) return false;
+  // 0198: a row with no TA decision (none shown, or not tracked in Ashby) is in none of the three.
+  if (
+    context.taAvailable &&
+    (filters.taDecisions?.length ?? 0) > 0 &&
+    !(candidate.ta_decision && filters.taDecisions!.includes(candidate.ta_decision))
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -467,6 +524,7 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     filters.jobId !== null ||
     (filters.review ?? null) !== null ||
     (filters.rubric?.length ?? 0) > 0 ||
+    (filters.taDecisions?.length ?? 0) > 0 ||
     filters.query !== ''
   );
 }
@@ -589,8 +647,52 @@ export function offeredStatuses(counts: ReadonlyMap<string, number>, selected: r
   );
 }
 
-/** How many choices the Filters panel holds: statuses, recommendations, intake, resume, and each ticked rubric metric once. */
+/** How many choices the Filters panel holds: statuses, recommendations, TA decisions, intake, resume, and each ticked rubric metric once. */
 export function panelFilterCount(filters: CandidateFilters): number {
   return filters.statuses.length + filters.recommendations.length + filters.intakeType.length + filters.resumeReview.length
-    + (filters.rubric?.length ?? 0);
+    + (filters.rubric?.length ?? 0) + (filters.taDecisions?.length ?? 0);
+}
+
+/**
+ * The TA group's counts (0198), the page's way: per recommendation, over the scoped candidates the
+ * recommendation filter keeps, the three decisions and `untracked` (a shown recommendation with no
+ * tracked Ashby application). Per recommendation the four add up to its count. Every recommendation is
+ * present (zeros for one the filter leaves out), as the server's facets answer it.
+ */
+export type TaCounts = Record<'accepted' | 'rejected' | 'pending' | 'untracked', number>;
+
+export function taDecisionCounts(
+  candidates: ReadonlyArray<Candidate>,
+  recommendations: readonly string[],
+): Record<RecommendationKey, TaCounts> {
+  const out = Object.fromEntries(
+    RECOMMENDATION_ORDER.map((r) => [r, { accepted: 0, rejected: 0, pending: 0, untracked: 0 }]),
+  ) as Record<RecommendationKey, TaCounts>;
+  for (const c of candidates) {
+    const rec = c.latest_recommendation;
+    if (!rec || !RECOMMENDATION_SET.has(rec)) continue;
+    if (recommendations.length > 0 && !recommendations.includes(rec)) continue;
+    const ta = c.ta_decision && TA_SET.has(c.ta_decision) ? c.ta_decision : 'untracked';
+    out[rec as RecommendationKey][ta] += 1;
+  }
+  return out;
+}
+
+/** The TA group's totals over the ticked recommendations (all three when none is ticked). */
+export function taDecisionTotals(
+  counts: Readonly<Record<string, TaCounts>> | null | undefined,
+  recommendations: readonly string[],
+): TaCounts & { all: number } {
+  const recs = recommendations.length > 0 ? recommendations : RECOMMENDATION_ORDER;
+  const sum = { accepted: 0, rejected: 0, pending: 0, untracked: 0, all: 0 };
+  for (const r of recs) {
+    const g = counts?.[r];
+    if (!g) continue;
+    sum.accepted += g.accepted;
+    sum.rejected += g.rejected;
+    sum.pending += g.pending;
+    sum.untracked += g.untracked;
+  }
+  sum.all = sum.accepted + sum.rejected + sum.pending + sum.untracked;
+  return sum;
 }

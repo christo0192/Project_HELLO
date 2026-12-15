@@ -73,6 +73,11 @@ export interface OverflowMenuItem {
   tone?: 'default' | 'danger';
   /** Choosing it opens a dialog. */
   haspopup?: 'dialog';
+  /**
+   * An on/off setting (`menuitemcheckbox`): its state, shown as a box with a tick and as
+   * `aria-checked`. Choosing it closes the menu and calls `onSelect`, which flips the setting.
+   */
+  checked?: boolean;
 }
 
 export interface OverflowMenuProps {
@@ -432,7 +437,8 @@ export function OverflowMenu({
               ref={(node) => {
                 itemRefs.current[i] = node;
               }}
-              role="menuitem"
+              role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+              aria-checked={item.checked === undefined ? undefined : item.checked}
               tabIndex={-1}
               aria-labelledby={itemLabelId(i)}
               aria-describedby={reason ? itemReasonId(i) : undefined}
@@ -459,9 +465,30 @@ export function OverflowMenu({
                 'focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]',
               )}
             >
-              <span id={itemLabelId(i)} className="font-medium">
-                {item.label}
-              </span>
+              {item.checked === undefined ? (
+                <span id={itemLabelId(i)} className="font-medium">
+                  {item.label}
+                </span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={cx(
+                      'flex h-4 w-4 shrink-0 items-center justify-center rounded-chip border',
+                      item.checked ? 'border-ink bg-ink text-paper' : 'border-ink-secondary bg-paper',
+                    )}
+                  >
+                    {item.checked && (
+                      <svg viewBox="0 0 24 24" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round">
+                        <path d="m5 12.5 4.5 4.5L19 7.5" />
+                      </svg>
+                    )}
+                  </span>
+                  <span id={itemLabelId(i)} className="font-medium">
+                    {item.label}
+                  </span>
+                </span>
+              )}
               {reason && (
                 <span id={itemReasonId(i)} className="mt-0.5 text-xs leading-4 text-ink-tertiary">
                   {reason}

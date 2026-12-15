@@ -1074,6 +1074,22 @@ fi
 log '0196: PASS — Ask Hiku tables assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0198: the TA decision on the Candidates list — the rule (archived at
+# any stage is TA rejected, hired or past the job's Hello Christy stage is
+# TA accepted, any other tracked application TA pending, an uncovered one
+# untracked), the query's `ta`, apply_v3 and the column's checks, the
+# progress table's dirty marks and source stamp, and the TA filter and
+# TA group of the server-side reads, in one rolled-back transaction.
+# =====================================================================
+log '0198: TA decision assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-ta-decision.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0198 TA decision assertions FAILED.'
+  exit 1
+fi
+log '0198: PASS — TA decision assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

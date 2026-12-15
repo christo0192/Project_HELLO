@@ -1810,8 +1810,8 @@ test.describe('Review, the cue', () => {
 
   test('the Ashby deep link says where the candidate stands, and lands on the cued row', async ({ app, page }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
-    // A worker session as GET /api/screening/:id sends it: stamps and no offsets. This page lists no
-    // calls, so those stamps are all it has to place a turn with.
+    // A worker session as GET /api/screening/:id sends it: stamps and no offsets, its recording kept and
+    // no call row naming it, so those stamps are all there is to place a turn with.
     const stampFrom = Date.parse('2026-10-05T03:30:00.000Z');
     for (const detail of Object.values(app.db.sessionDetails)) {
       detail.transcript = detail.transcript.map((turn) => ({
@@ -1819,6 +1819,7 @@ test.describe('Review, the cue', () => {
         start_offset_sec: null,
         started_at_ms: stampFrom + (turn.start_offset_sec ?? 0) * 1000,
       }));
+      detail.session = { ...detail.session, recording_object_key: 'e2e/session.mp3' };
     }
     await app.goto(`/ashby/review/${SCOPED_REVIEW_LINK_ID}`);
     await app.settle();
@@ -1833,13 +1834,12 @@ test.describe('Review, the cue', () => {
     await expect(panel.locator('[data-turn-active]')).toBeInViewport();
     await expect(panel.getByText('no timing data')).toHaveCount(0);
 
-    // The clock is for reading: it says so, and a press plays nothing.
+    // The clock plays its moment, as on the candidate page (owner, 2026-12-15).
     const chip = panel.locator('[data-seek-chip]').first();
     await expect(chip).toContainText('≈');
-    await expect(chip).toHaveAccessibleName(/Go to this turn\.$/);
+    await expect(chip).toHaveAccessibleName(/Play from here\.$/);
     await chip.click();
-    const mints = app.calls.filter((c) => /\/api\/recordings\//.test(new URL(c.url).pathname));
-    expect(mints).toEqual([]);
+    await expect.poll(() => app.calls.filter((c) => /\/api\/recordings\//.test(new URL(c.url).pathname)).length).toBe(1);
   });
 
   test('a recording that will not mint says so on the tape, in view, with Try again', async ({ app, page }) => {

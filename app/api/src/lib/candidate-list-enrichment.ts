@@ -33,6 +33,7 @@ import { phoneReviewState, type ReviewMark } from './review-marks.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import type { AshbyScreeningIntakeType } from '../integrations/ashby/orchestration.js';
 import { loadAssessmentRubrics, type CandidateRubric, type RubricRpcClient } from './candidate-rubric.js';
+import { loadCandidateTaDecisions, taDecisionFields, type TaDecision, type TaDecisionRpcClient } from './candidate-ta-decision.js';
 
 /** The same logger name the route uses, so every log line it wrote is unchanged. */
 const candidateLogger = createLogger('candidates');
@@ -265,6 +266,17 @@ export async function loadListRubrics(
     if (rubric) byCandidate.set(candidateId, rubric);
   }
   return byCandidate;
+}
+
+/**
+ * TA decision (0198): the list's read of the TA decision under each shown recommendation, through the
+ * one rule in SQL (lib/candidate-ta-decision.ts). Null when the read failed.
+ */
+export async function loadListTaDecisions(
+  latest: ReadonlyMap<string, LatestAssessment>,
+  rows: ReadonlyArray<{ id: string; decision_use_blocked_at: string | null }>,
+): Promise<Map<string, TaDecision | null> | null> {
+  return loadCandidateTaDecisions(supabase as unknown as TaDecisionRpcClient, latest, rows);
 }
 
 /**
@@ -574,6 +586,12 @@ export interface ListEnrichment extends ListLinkFacts {
    * (the read model's refresher: the facts do not hold ratings), which also leaves the field off.
    */
   rubrics?: Map<string, CandidateRubric> | null;
+  /**
+   * TA decision (0198): per candidate whose recommendation is shown, what the talent team did in Ashby
+   * (null = not tracked). Null when the read failed, undefined when it was not read (the switch is off):
+   * either way `ta_decision` is left off every row.
+   */
+  taDecisions?: Map<string, TaDecision | null> | null;
 }
 
 /** A candidate row as the list reads it: at least its id and its decision block. */
@@ -621,6 +639,7 @@ export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, 
       ? phoneReviewState({ blocked, latestSessionId: la?.session_id, marks: e.reviewMarks })
       : {}),
     ...rubricFields(e.rubrics ?? null, row.id, blocked), // rubric filter (0183)
+    ...taDecisionFields(e.taDecisions, row.id, blocked), // TA decision (0198)
   };
 }
 

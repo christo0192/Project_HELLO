@@ -20,6 +20,8 @@
  * 0 turns read repair off.
  */
 
+import { isTaDecisionEnabled } from '../candidate-ta-decision.js';
+
 export type CandidateListMode = 'legacy' | 'shadow' | 'server';
 
 export const CANDIDATE_LIST_MODES: readonly CandidateListMode[] = ['legacy', 'shadow', 'server'];
@@ -37,8 +39,11 @@ export const CANDIDATE_LIST_MODES: readonly CandidateListMode[] = ['legacy', 'sh
  * `abandoned_hung_up`. Production applies 0195 before this API deploys, so a row closed in between
  * was stored under the old key; every stored row of version 2 is rebuilt, and the read model is not
  * ready (readiness `other_version`) until the last one is.
+ *
+ * 4 (0198): the facts hold the legacy row's `ta_decision`, and the version also folds in the
+ * CANDIDATE_TA_DECISION switch (factsVersion below), so a flip of it rebuilds every stored row.
  */
-export const FACTS_DERIVATION_VERSION = 3;
+export const FACTS_DERIVATION_VERSION = 4;
 
 export interface CandidateFactsConfig {
   mode: CandidateListMode;
@@ -80,12 +85,17 @@ export function parseReadRepairMs(raw: unknown): number {
 
 /**
  * The facts version the refresher writes and the drift check expects: the derivation version, with
- * the phone flag in its lowest bit. PHONE_SCREENING_ENABLED decides whether the list reads the phone
- * tables at all (off: every candidate reads as never dialled), so a flip of that flag changes every
- * stored phone fact; folding it into the version makes the drift check rebuild them all.
+ * the TA decision switch in the second bit and the phone flag in the lowest. PHONE_SCREENING_ENABLED
+ * decides whether the list reads the phone tables at all (off: every candidate reads as never dialled),
+ * and CANDIDATE_TA_DECISION whether the TA decision is read and written (0198), so a flip of either
+ * changes stored facts; folding both into the version makes the drift check rebuild them all.
+ * Version 4 answers 16 to 19, which no earlier version (2 to 7) used.
  */
-export function factsVersion(phoneScreeningEnabled = process.env.PHONE_SCREENING_ENABLED === 'true'): number {
-  return FACTS_DERIVATION_VERSION * 2 + (phoneScreeningEnabled ? 1 : 0);
+export function factsVersion(
+  phoneScreeningEnabled = process.env.PHONE_SCREENING_ENABLED === 'true',
+  taDecisionEnabled = isTaDecisionEnabled(),
+): number {
+  return FACTS_DERIVATION_VERSION * 4 + (taDecisionEnabled ? 2 : 0) + (phoneScreeningEnabled ? 1 : 0);
 }
 
 /** The current configuration, read from the environment at the moment of the call. */

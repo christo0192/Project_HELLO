@@ -3,7 +3,9 @@
  * `not_started`, or `unknown`, which is drawn neutral and never as an error), then "What Hiku has done" with
  * IST times and the server's labels. The step names are the approved pictures' (F2). The step in hand is
  * the first not-started one (steps not known yet are skipped). `<nav aria-label="Setup progress">` with an
- * ordered list and `aria-current="step"` on the step in hand (design 8.3).
+ * ordered list and `aria-current="step"` on the step in hand (design 8.3). Setup slice: the server's short
+ * line under each step (`progress_detail`), only when the API sends it. ("Open in Agents" is the chat
+ * header's, one link for the page.)
  */
 import { useId } from 'react';
 import { Skeleton } from '../design';
@@ -53,6 +55,13 @@ const STEP_STATE: Record<StepState, string> = { done: 'done', current: 'next', t
 export function ProgressPanel({ progress, loading }: { progress: HikuProgressResponse | null; loading: boolean }) {
   const logHeadingId = useId();
   const states = stepStates(progress?.progress);
+  // Setup slice: the server's short line per step ("7 saved"), cleaned; absent on an older API.
+  const details = Object.fromEntries(
+    PROGRESS_STEPS.map(([key]) => {
+      const raw = progress?.progress_detail?.[key];
+      return [key, typeof raw === 'string' && raw.trim() ? clampLabel(raw) : null];
+    }),
+  ) as Record<HikuProgressKey, string | null>;
   return (
     <div className="space-y-6">
       <nav aria-label={HIKU_COPY.progressHeading}>
@@ -87,6 +96,7 @@ export function ProgressPanel({ progress, loading }: { progress: HikuProgressRes
                     {label}
                     <span className="sr-only">, {STEP_STATE[state]}</span>
                   </span>
+                  {details[key] && <span className="block text-label text-ink-secondary">{details[key]}</span>}
                 </span>
               </li>
               );

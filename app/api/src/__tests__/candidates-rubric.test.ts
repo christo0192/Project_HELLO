@@ -118,9 +118,10 @@ describe('GET /api/candidates: rubric', () => {
     expect(byId.c2.rubric).toEqual(RUBRIC_C2);
     expect(byId.c3.rubric).toBeNull();
     // Only the latest phone assessment of each candidate is read: never the old revision or the R1 row.
-    const asked = mockRpc.mock.calls.flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
+    const asked = mockRpc.mock.calls.filter((c) => c[0] === 'assessment_rubrics').flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
     expect(asked.sort()).toEqual(['as-c1-new', 'as-c2', 'as-c3']);
-    expect(mockRpc.mock.calls.every((c) => c[0] === 'assessment_rubrics')).toBe(true);
+    // The only other rpc is the TA decision read (0198, by session, never by assessment).
+    expect(mockRpc.mock.calls.every((c) => c[0] === 'assessment_rubrics' || c[0] === 'candidate_ta_decisions')).toBe(true);
   });
 
   it('gives a blocked candidate no rubric, like its recommendation, and never reads its ratings', async () => {
@@ -138,7 +139,7 @@ describe('GET /api/candidates: rubric', () => {
     expect(byId.c1.latest_recommendation).toBeNull();
     expect(byId.c1.rubric).toBeNull();
     expect(byId.c2.rubric).toEqual(RUBRIC_C1);
-    const asked = mockRpc.mock.calls.flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
+    const asked = mockRpc.mock.calls.filter((c) => c[0] === 'assessment_rubrics').flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
     expect(asked).toEqual(['as-c2']);
   });
 
@@ -190,7 +191,7 @@ describe('GET /api/candidates: rubric', () => {
     expect(res.status).toBe(200);
     expect(eqCalls).toContainEqual({ table: 'candidates', column: 'owner_id', value: interviewer.id });
     expect(res.body[0].rubric).toEqual(RUBRIC_C1);
-    const asked = mockRpc.mock.calls.flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
+    const asked = mockRpc.mock.calls.filter((c) => c[0] === 'assessment_rubrics').flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
     expect(asked).toEqual(['as-c1']);
   });
 });

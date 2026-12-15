@@ -25,6 +25,11 @@ import {
   offeredStatuses,
   panelFilterCount,
   statusStageGroup,
+  TA_ORDER,
+  rowsCarryTaDecision,
+  taDecisionCounts,
+  taDecisionLabel,
+  taDecisionTotals,
 } from '../candidateFilters';
 
 function cand(partial: Partial<Candidate>): Candidate {
@@ -747,5 +752,60 @@ describe("the Filters panel's Stage groups (owner-approved picture \"Filter A\")
   it('counts what the panel holds for its bubble, and not the review choice or the search', () => {
     expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, statuses: ['screened'], recommendations: ['advance'], review: 'not_reviewed', query: 'x' })).toBe(2);
     expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, intakeType: ['phone_parsing'], resumeReview: ['ready'] })).toBe(2);
+  });
+});
+
+describe('0198 the TA decision filter', () => {
+  const rows = [
+    cand({ id: 'a', latest_recommendation: 'advance', ta_decision: 'accepted' }),
+    cand({ id: 'b', latest_recommendation: 'advance', ta_decision: 'pending' }),
+    cand({ id: 'c', latest_recommendation: 'advance', ta_decision: null }),
+    cand({ id: 'd', latest_recommendation: 'hold', ta_decision: 'rejected' }),
+    cand({ id: 'e', latest_recommendation: null, ta_decision: null }),
+  ];
+
+  it('parses `ta` in its order, drops unknown values, and leaves an older address exactly as it was', () => {
+    expect(parseCandidateFilters(new URLSearchParams('ta=pending,bogus,accepted')).taDecisions).toEqual(['accepted', 'pending']);
+    expect('taDecisions' in parseCandidateFilters(new URLSearchParams('ta=bogus'))).toBe(false);
+    expect('taDecisions' in parseCandidateFilters(new URLSearchParams('status=new'))).toBe(false);
+    expect(TA_ORDER).toEqual(['accepted', 'rejected', 'pending']);
+  });
+
+  it('writes `ta` after the rubric and before the search, and nothing when empty', () => {
+    expect(buildCandidateSearch({ ...EMPTY_CANDIDATE_FILTERS, taDecisions: ['pending', 'accepted'], query: 'x' }).toString())
+      .toBe('ta=accepted%2Cpending&q=x');
+    expect(buildCandidateSearch({ ...EMPTY_CANDIDATE_FILTERS, taDecisions: [] }).toString()).toBe('');
+    expect(candidatesHref({ statuses: ['screened'] })).toBe('/candidates?status=screened');
+  });
+
+  it('matches only while the rows carry the field; a row with none matches no decision', () => {
+    const f = { ...EMPTY_CANDIDATE_FILTERS, taDecisions: ['accepted' as const, 'pending' as const] };
+    expect(rows.filter((c) => matchesCandidateFilters(c, f, { taAvailable: true })).map((c) => c.id)).toEqual(['a', 'b']);
+    // Not available: kept, not applied (the page says so).
+    expect(rows.filter((c) => matchesCandidateFilters(c, f, {})).map((c) => c.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
+    // AND with the recommendation.
+    const withRec = { ...f, recommendations: ['hold'] };
+    expect(rows.filter((c) => matchesCandidateFilters(c, withRec, { taAvailable: true }))).toEqual([]);
+  });
+
+  it('counts per recommendation over the ticked ones, the four adding up, and sums the ticked', () => {
+    const counts = taDecisionCounts(rows, []);
+    expect(counts.advance).toEqual({ accepted: 1, rejected: 0, pending: 1, untracked: 1 });
+    expect(counts.hold).toEqual({ accepted: 0, rejected: 1, pending: 0, untracked: 0 });
+    expect(counts.reject).toEqual({ accepted: 0, rejected: 0, pending: 0, untracked: 0 });
+    expect(taDecisionCounts(rows, ['hold']).advance).toEqual({ accepted: 0, rejected: 0, pending: 0, untracked: 0 });
+    expect(taDecisionTotals(counts, [])).toEqual({ accepted: 1, rejected: 1, pending: 1, untracked: 1, all: 4 });
+    expect(taDecisionTotals(counts, ['advance'])).toEqual({ accepted: 1, rejected: 0, pending: 1, untracked: 1, all: 3 });
+  });
+
+  it('labels, the active flags and the bubble', () => {
+    expect([taDecisionLabel('accepted'), taDecisionLabel('rejected'), taDecisionLabel('pending')]).toEqual(['TA accepted', 'TA rejected', 'TA pending']);
+    expect(taDecisionLabel(null)).toBeNull();
+    expect(taDecisionLabel('archived')).toBeNull();
+    expect(hasActiveFilters({ ...EMPTY_CANDIDATE_FILTERS, taDecisions: ['pending'] })).toBe(true);
+    expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, recommendations: ['advance'], taDecisions: ['pending', 'accepted'] })).toBe(3);
+    expect(rowsCarryTaDecision(rows)).toBe(true);
+    expect(rowsCarryTaDecision([cand({ id: 'x' })])).toBe(false);
+    expect(rowsCarryTaDecision([])).toBe(false);
   });
 });

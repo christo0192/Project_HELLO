@@ -17,7 +17,8 @@ import { useMemo } from 'react';
 import { InlineNotice } from '../design';
 import type { NoticeTone } from '../design';
 import { cx } from '../design/cx';
-import { HIKU_COPY } from '../../lib/hiku/copy';
+import { HIKU_COPY, HIKU_UPLOAD_TEXT } from '../../lib/hiku/copy';
+import type { HikuAttachmentCard } from '../../lib/hiku/types';
 import { actionFor, messageKey } from '../../lib/hiku/cache';
 import type { HikuCachedDetail, HikuCachedMessage } from '../../lib/hiku/cache';
 import { confirmCardAnchor, parseCard, type ConfirmCardData } from '../../lib/hiku/cards';
@@ -26,7 +27,8 @@ import { HikuAvatar } from './Avatars';
 import { HikuText } from './HikuText';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
-import { DigestCard, ReportCard } from './cards/FiguresCards';
+import { DigestCard } from './cards/DigestCard';
+import { ReportCard } from './cards/ReportCard';
 import { TestCallCard } from './cards/TestCallCard';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
@@ -56,6 +58,36 @@ function Neutral({ body }: { body: string | null }) {
     <InlineNotice tone="neutral" role="none">
       {body?.trim() || HIKU_COPY.unknownCard}
     </InlineNotice>
+  );
+}
+
+/**
+ * The notice after a JD upload (setup slice): a file mark, the file's name and its size, all from the
+ * card, then the server's sentence as given. The name is user-chosen: text only; a long one is cut on
+ * screen (the full name stays in the text a screen reader reads, and in its title).
+ */
+function AttachmentNotice({ card, body }: { card: HikuAttachmentCard; body: string | null }) {
+  const size = card.truncated ? `${HIKU_UPLOAD_TEXT.chars(card.chars)} · ${HIKU_UPLOAD_TEXT.truncated}` : HIKU_UPLOAD_TEXT.chars(card.chars);
+  return (
+    <div data-hiku-card="attachment" className="space-y-1.5 rounded-control border border-line-strong bg-surface-secondary px-3.5 py-2.5 text-sm text-ink">
+      <p className="flex min-w-0 items-center gap-2">
+        <FileIcon />
+        <span className="min-w-0 truncate font-medium" title={card.filename}>
+          {card.filename}
+        </span>
+        <span className="shrink-0 text-label text-ink-secondary">{size}</span>
+      </p>
+      {body?.trim() && <p className="text-label text-ink-secondary">{body}</p>}
+    </div>
+  );
+}
+
+function FileIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 text-ink-secondary" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5M9 13h6M9 17h4" />
+    </svg>
   );
 }
 
@@ -125,7 +157,9 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
     case 'report':
       return <ReportCard card={parsed.card} />;
     case 'digest':
-      return <DigestCard card={parsed.card} />;
+      return <DigestCard card={parsed.card} body={message.body} />;
+    case 'attachment':
+      return <AttachmentNotice card={parsed.card} body={message.body} />;
     case 'unresolved':
       return <UnresolvedNotice body={message.body} actionId={parsed.card.pending_action_id} detail={props.detail} />;
     case 'verify':
@@ -216,7 +250,7 @@ export function MessageList(props: MessageListProps) {
         const prev = messages[i - 1];
         const showMark = !prev || prev.author === 'user';
         return (
-          <article key={messageKey(message)} aria-label="Hiku said" className="flex gap-3">
+          <article key={messageKey(message)} aria-label="Hiku said" data-hiku-message-id={message.id} className="flex gap-3">
             <span className="w-7 shrink-0">{showMark && <HikuAvatar />}</span>
             <div className="min-w-0 flex-1 pt-0.5">
               <HikuBody message={message} props={props} isLast={isLast} />

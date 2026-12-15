@@ -196,6 +196,39 @@ describe('the comparison finds what is wrong, by field name only', () => {
     expect(tally).toMatchObject({ mismatched_rows: 1, fields: { rubric: 1 }, not_compared: {}, unlisted_fields: { brand_new_field: 1 } });
   });
 
+  it('ta_decision is stored and compared (0198): the shown recommendation\'s session only, null when blocked or untracked', async () => {
+    const f = await storedFacts(ids);
+    const at = (i: number) => f.get(fcid(i))!.ta_decision;
+    // FIXTURE_TA: 9 accepted, 10 pending, 4 rejected, 15 pending (its phone session, not the R1 one), 17 untracked
+    // (its newer session has none, its older one's is never read), 11 blocked (never read).
+    expect([at(9), at(10), at(4), at(15), at(17), at(11)]).toEqual(['accepted', 'pending', 'rejected', 'pending', null, null]);
+    // No recommendation, no decision (the facts' check refuses one).
+    for (const row of f.values()) if (row.latest_recommendation === null) expect(row.ta_decision, row.candidate_id).toBeNull();
+    const rows = await legacyList(ADMIN);
+    const mappingStatus = (await readJobMappingStatuses([MAP_ENABLED, MAP_PAUSED, MAP_DRIFT]))!;
+    const row9 = rows.find((r) => r.id === fcid(9))!;
+    expect(row9.ta_decision).toBe('accepted');
+    expect(compareListRowWithFacts({ ...row9, ta_decision: 'rejected' }, f.get(fcid(9)), { mappingStatus, role: 'admin' }).mismatched).toEqual(['ta_decision']);
+    // A legacy row that carries no TA decision (switched off, or its read failed) vouches for nothing.
+    const { ta_decision: _t, ...degraded } = row9;
+    expect(compareListRowWithFacts(degraded, f.get(fcid(9)), { mappingStatus, role: 'admin' })).toMatchObject({ mismatched: [], skipped: ['ta_decision'] });
+  });
+
+  it('switched off: nothing is read, and every stored TA decision is null', async () => {
+    vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
+    const real = engine.rpc!;
+    const asked: string[] = [];
+    engine.rpc = (name, args) => { asked.push(name); return real(name, args); };
+    try {
+      const f = await storedFacts(ids);
+      expect([...f.values()].every((row) => row.ta_decision === null)).toBe(true);
+      expect(asked).not.toContain('candidate_ta_decisions');
+      expect('ta_decision' in (await legacyList(ADMIN))[0]!).toBe(false);
+    } finally {
+      engine.rpc = real;
+    }
+  });
+
   it('skips what a degraded legacy read cannot vouch for, instead of calling it a mismatch', async () => {
     const f = await storedFacts(ids);
     engine.failWhen = (q) => q.table === 'phone_engagements' || q.table === 'phone_review_marks';
@@ -225,6 +258,21 @@ describe('the refresher fails a batch rather than storing a degraded fact', () =
       : real(name, args));
     try {
       expect(await computeCandidateFacts(ids)).toEqual({ ok: false, reason: 'rubric_read' });
+    } finally {
+      engine.rpc = real;
+    }
+  });
+
+  it('a failed TA decision read (0198) fails the batch with its reason, never stores a wrong null', async () => {
+    const real = engine.rpc!;
+    engine.rpc = (name, args) => (name === 'candidate_ta_decisions'
+      ? { data: null, error: { message: 'failed', details: '', hint: '', code: 'XX000' } }
+      : real(name, args));
+    try {
+      expect(await computeCandidateFacts(ids)).toEqual({ ok: false, reason: 'ta_decision_read' });
+      // The legacy list leaves the field off every row instead (never a confident null).
+      const rows = await legacyList(ADMIN);
+      expect(rows.some((r) => 'ta_decision' in r)).toBe(false);
     } finally {
       engine.rpc = real;
     }

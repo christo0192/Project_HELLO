@@ -29,7 +29,7 @@ function fact(candidateId: string): CandidateFactsRow {
     status_key: 'queued', status_key_viewer: 'queued', decision_blocked: false, latest_session_id: null,
     latest_recommendation: null, latest_score: null, resume_review: null, intake_type: null, ashby_job_mapping_id: null,
     dial_count: 0, phone_state: null, phone_state_reason: null, last_dialed_at: null, review_state: null, reviewed_at: null,
-    reviewed_by: null, in_flight_shell: false, waiting_since: '2026-11-20T00:00:00.000Z', rubric: null,
+    reviewed_by: null, in_flight_shell: false, waiting_since: '2026-11-20T00:00:00.000Z', rubric: null, ta_decision: null,
   };
 }
 
@@ -333,8 +333,17 @@ describe('the switch', () => {
     expect(parseReadRepairMs('90000')).toBe(2000);
   });
 
-  it('the facts version carries the phone flag', () => {
-    expect(factsVersion(true)).toBe(factsVersion(false) + 1);
+  it('the facts version carries the phone flag and the TA decision switch (0198), each its own value', () => {
+    expect(factsVersion(true, true)).toBe(factsVersion(false, true) + 1);
+    expect(factsVersion(true, true)).toBe(factsVersion(true, false) + 2);
+    expect(new Set([factsVersion(false, false), factsVersion(true, false), factsVersion(false, true), factsVersion(true, true)]).size).toBe(4);
+    // Above every version stored before 0198 (0194 wrote 6 and 7), so turning it on or off rebuilds every row.
+    expect(Math.min(factsVersion(false, false), factsVersion(true, false))).toBeGreaterThan(7);
+    // The defaults read the environment: on unless CANDIDATE_TA_DECISION=off.
+    vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
+    expect(factsVersion(true)).toBe(factsVersion(true, false));
+    vi.stubEnv('CANDIDATE_TA_DECISION', '');
+    expect(factsVersion(true)).toBe(factsVersion(true, true));
   });
 
   it('legacy builds no runtime at all: no scheduler, no timer, no store call', () => {
@@ -460,22 +469,26 @@ describe('the complete comparison script options', () => {
   });
 });
 
-describe('the store writes through 0194\'s apply only (deploy-order guard)', () => {
+describe('the store writes through 0198\'s apply, or 0194\'s with the TA decision off (deploy-order guard)', () => {
   const claim = { token: 't1', claimed_at: '2026-12-12T00:00:00.000Z' };
 
-  it('calls candidate_list_apply_v2, never 0188\'s apply (which has no rubric)', async () => {
+  it('calls candidate_list_apply_v3 (the TA decision is on by default), never 0188\'s apply (which has no rubric)', async () => {
     const calls: string[] = [];
     const client = { rpc: async (name: string) => { calls.push(name); return { data: { written: 1, removed: 0, marks_cleared: 1 }, error: null }; } };
     const store = createCandidateFactsStore(client as unknown as SupabaseClient);
     await store.apply(claim, 5, [{ ...fact(id(1)), source_stamp: 'a'.repeat(32) }], [], []);
-    expect(calls).toEqual(['candidate_list_apply_v2']);
+    expect(calls).toEqual(['candidate_list_apply_v3']);
+    // The kill switch: 0194's apply, which stores no TA decision.
+    vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
+    await store.apply(claim, 5, [{ ...fact(id(1)), source_stamp: 'a'.repeat(32) }], [], []);
+    expect(calls).toEqual(['candidate_list_apply_v3', 'candidate_list_apply_v2']);
   });
 
   it('before 0194 is applied the call fails, so a pass writes nothing and backs the batch off', async () => {
     // PostgREST's answer for a function that does not exist: no row of the new facts version can be stored
     // without its ratings, and readiness (every row of the API's version) cannot turn true.
     const client = {
-      rpc: async (name: string) => (name === 'candidate_list_apply_v2'
+      rpc: async (name: string) => (name === 'candidate_list_apply_v2' || name === 'candidate_list_apply_v3'
         ? { data: null, error: { code: 'PGRST202', message: 'not found' } }
         : { data: null, error: null }),
     };

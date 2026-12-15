@@ -144,6 +144,23 @@ describe('hiku cache', () => {
     expect(read.actions).toEqual([{ id: 'a1', state: 'failed', expires_at: '2026-12-14T06:40:00Z' }]);
   });
 
+  it('already_done (only the confirm answer says so) survives the server\'s failed card, by event or by a fresh read', () => {
+    const held: HikuCachedDetail = { ...base, actions: [{ id: 'a1', state: 'already_done', expires_at: 'x', message: 'That job is already live.' }] };
+    const event = applyEvents(held, [{ type: 'message', message: msg(5, { kind: 'card', card: card({ state: 'failed' }) }) }]);
+    expect(event.detail.actions).toEqual(held.actions);
+    const fresh = fromDetailResponse(
+      { conversation, messages: [msg(4, { kind: 'card', card: card({ state: 'failed' }) })], has_more: false, last_seq: 4, turn: null, pending_action: null },
+      held,
+    );
+    expect(fresh.actions).toEqual(held.actions);
+    // Without this page's answer (a reload), the read's failed is all there is.
+    expect(fromDetailResponse({ conversation, messages: [msg(4, { kind: 'card', card: card({ state: 'failed' }) })], has_more: false, last_seq: 4, turn: null, pending_action: null }).actions).toEqual([
+      { id: 'a1', state: 'failed', expires_at: '2026-12-14T06:40:00Z' },
+    ]);
+    // Any other settled state from the server still replaces it.
+    expect(applyEvents(held, [{ type: 'message', message: msg(6, { kind: 'card', card: card({ state: 'executed' }) }) }]).detail.actions[0].state).toBe('executed');
+  });
+
   it('the engine-shaped confirm card is read too', () => {
     const r = applyEvents(base, [
       {

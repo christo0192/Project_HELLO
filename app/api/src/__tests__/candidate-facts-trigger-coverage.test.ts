@@ -378,3 +378,72 @@ describe('0194 (the stored rubric): the assessments trigger and the stamp cover 
     expect(code).not.toMatch(/create (unique )?index[^;]*rubric/);
   });
 });
+
+describe('0198 (the TA decision): Ashby progress marks the candidate dirty, the stamp holds the decision itself', () => {
+  const TA_FILE = '0198_candidate_ta_decision.sql';
+  const code = readFileSync(path.join(MIGRATIONS, TA_FILE), 'utf8').replace(/\r\n/g, '\n').replace(/--[^\n]*/g, '');
+  const stampOf = (sql: string) =>
+    sql.slice(sql.indexOf('function screening_v2.candidate_list_source_stamps'), sql.indexOf('$$;', sql.indexOf('function screening_v2.candidate_list_source_stamps')));
+  // What the decision is read from, and how a change to each reaches the facts.
+  const MARKED_BY_TRIGGER = ['ashby_application_progress'];
+  // Changed rarely, by staff or the stage sync, and reached only through the hourly drift check: the stamp
+  // hashes the decision `candidate_ta_decisions` gives, so any of these that changes it changes the stamp.
+  const DRIFT_COVERED = ['ashby_stage_catalog', 'ashby_job_mappings', 'data_subject_requests', 'ashby_erased_application_links'];
+
+  it('puts insert, update and delete triggers on ashby_application_progress, CREATE OR REPLACE, never a drop', () => {
+    for (const table of MARKED_BY_TRIGGER) {
+      const events = [...code.matchAll(new RegExp(`create or replace trigger trg_candidate_list_dirty_(ins|upd|del)\\n  after (insert|update|delete) on screening_v2\\.${table}\\n`, 'g'))]
+        .map((m) => `${m[1]}:${m[2]}`).sort();
+      expect(events).toEqual(['del:delete', 'ins:insert', 'upd:update']);
+    }
+    expect(code).not.toMatch(/drop trigger/i);
+    // Only on the progress table: 0188's triggers elsewhere are untouched.
+    const triggers = [...code.matchAll(/create (or replace )?trigger [a-z_]+\n  after [a-z ]+ on (screening_v2\.[a-z_]+)/g)];
+    for (const t of triggers) {
+      expect(t[1], t[0]).toBe('or replace ');
+      expect(t[2]).toBe('screening_v2.ashby_application_progress');
+    }
+  });
+
+  it('watches what the rule reads (status, stage, link) and never the worker\'s schedule; a seed row marks nothing', () => {
+    const upd = code.slice(code.indexOf('trg_candidate_list_dirty_upd\n  after update on screening_v2.ashby_application_progress'));
+    const clause = upd.slice(0, upd.indexOf('execute function'));
+    const watched = new Set([...clause.matchAll(/\bold\.([a-z_]+)/g)].map((m) => m[1]));
+    expect([...watched].sort()).toEqual(['application_link_id', 'current_stage_id', 'status']);
+    const ins = code.slice(code.indexOf('trg_candidate_list_dirty_ins\n  after insert on screening_v2.ashby_application_progress'));
+    expect(ins.slice(0, ins.indexOf('execute function'))).toContain('when (new.status is not null or new.current_stage_id is not null)');
+  });
+
+  it('the stamp keeps everything 0194\'s held and adds the decision of every assessment session, in one call', () => {
+    const rubric = readFileSync(path.join(MIGRATIONS, '0194_candidate_list_rubric.sql'), 'utf8').replace(/\r\n/g, '\n').replace(/--[^\n]*/g, '');
+    const stamp = stampOf(code);
+    for (const t of TRIGGER_TABLES) expect(stamp, t).toContain(`screening_v2.${t}`);
+    expect(stamp).toContain('a.xmin');
+    expect(stampOf(rubric).length).toBeGreaterThan(100);
+    expect(stamp.match(/candidate_ta_decisions\(/g)?.length).toBe(1);
+    expect(stamp).toContain('ta.ta_decision');
+  });
+
+  it('the rule reads the drift-covered tables only inside candidate_ta_decisions, which the stamp calls', () => {
+    const fn = code.slice(code.indexOf('function screening_v2.candidate_ta_decisions'), code.indexOf('$$;', code.indexOf('function screening_v2.candidate_ta_decisions')));
+    for (const t of [...DRIFT_COVERED, ...MARKED_BY_TRIGGER, 'ashby_application_links', 'phone_engagements']) {
+      expect(fn, t).toContain(`screening_v2.${t}`);
+    }
+    // Coverage is inlined (0139's predicate), not the non-inlinable function.
+    expect(fn).not.toContain('ashby_progress_covered_links(');
+  });
+
+  it('takes both table locks first, all or none with NOWAIT, before any statement that needs one; no index', () => {
+    const lockAt = code.indexOf('lock table screening_v2.candidate_list_facts in access exclusive mode nowait;');
+    const lock2At = code.indexOf('lock table screening_v2.ashby_application_progress in share row exclusive mode nowait;');
+    expect(lockAt).toBeGreaterThan(-1);
+    expect(lock2At).toBeGreaterThan(lockAt);
+    expect(code.slice(lockAt, lock2At)).not.toMatch(/exception|end;/);
+    for (const needs of ['alter table screening_v2.candidate_list_facts', 'create or replace trigger']) {
+      expect(code.indexOf(needs), needs).toBeGreaterThan(lock2At);
+    }
+    expect(code).not.toMatch(/alter table screening_v2\.(?!candidate_list_facts\b)/);
+    expect(code).not.toMatch(/create (unique )?index|drop index|alter index/);
+    expect(code).toContain('alter table screening_v2.candidate_list_facts add column if not exists ta_decision text null;');
+  });
+});

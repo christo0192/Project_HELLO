@@ -430,6 +430,9 @@ export interface CandidateResumeFacts {
   summary?: string | null;
 }
 
+/** TA decision on the Ashby application (0198): see `Candidate.ta_decision`. */
+export type TaDecision = 'accepted' | 'rejected' | 'pending';
+
 export interface Candidate {
   id: string;
   /**
@@ -499,6 +502,15 @@ export interface Candidate {
    * rubric filter is then not shown at all.
    */
   rubric?: CandidateRubric | null;
+  /**
+   * TA decision (0198, list only): what the TA team did with the Ashby application the shown
+   * recommendation comes from. accepted: moved past Hello Christy, or hired; rejected: archived (at
+   * any stage); pending: anything else. null: no recommendation shown, or no tracked Ashby application
+   * ("not tracked in Ashby"). ABSENT when the server has it switched off, on an API that predates it,
+   * or when the decisions could not be read: the TA filter is then not shown, and a `ta` in the address
+   * is kept but not applied.
+   */
+  ta_decision?: TaDecision | null;
   /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.
