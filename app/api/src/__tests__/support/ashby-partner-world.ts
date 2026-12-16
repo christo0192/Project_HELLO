@@ -96,6 +96,8 @@ export interface PartnerWorld {
   env: { enabled: boolean; products: Set<PartnerProduct> };
   /** ASHBY_PARTNER_UPDATES_ENABLED as the router reads it (off, as shipped). */
   updates: { enabled: boolean };
+  /** ASHBY_PARTNER_CALL_NOW_ENABLED as the router reads it (off, as shipped; 0214). */
+  callNow: { enabled: boolean };
   r1: { enabled: boolean };
   mail: PartnerMailSwitches;
   /** The next invitation ids the router uses (a queue; random when empty). */
@@ -135,6 +137,7 @@ export function partnerWorld(): PartnerWorld {
   const env = { enabled: true, products: new Set<PartnerProduct>(['r1']) };
   const r1 = { enabled: true };
   const updates = { enabled: false };
+  const callNow = { enabled: false };
   // Built from parts: a test key is never a long literal.
   const mail: PartnerMailSwitches = {
     enabled: true,
@@ -170,11 +173,12 @@ export function partnerWorld(): PartnerWorld {
     nowMs: () => clock.now,
     r1Enabled: () => r1.enabled,
     updatesEnabled: () => updates.enabled,
+    callNowEnabled: () => callNow.enabled,
     newInviteId: () => inviteIds.shift() ?? globalThis.crypto.randomUUID(),
     ip: () => ip.value,
     logger: { writer: (line) => lines.push(line), clock: () => new Date(clock.now).toISOString() },
   }));
   // What would sit behind the router in app.ts: if anything fell through, this would answer.
   app.use((_req, res) => res.status(418).json({ fell_through: true }));
-  return { app, store, keyA, keyA2, keyB, keyH, clock, env, updates, r1, mail, inviteIds, lines, ip };
+  return { app, store, keyA, keyA2, keyB, keyH, clock, env, updates, callNow, r1, mail, inviteIds, lines, ip };
 }

@@ -97,11 +97,17 @@ describe('0213 placement', () => {
     expect(files.indexOf(FILE)).toBeGreaterThan(files.indexOf('0211_hiku_invite_mail_by.sql'));
   });
 
-  it('no later migration re-declares a function 0213 declares', () => {
+  it('no later migration re-declares a function 0213 declares (0214 re-declares four, verbatim plus marked hunks)', () => {
     const files = readdirSync(path.join(REPO, MIG_DIR)).filter((f) => f.endsWith('.sql')).sort();
+    // Pinned byte for byte against 0213 by ashby-partner-call-now-migration.test.ts.
+    const by0214 = new Set(['partner_start_phone_assessment', 'partner_stop_phone', 'partner_cancel_phone_assessment',
+      'partner_assessment_view']);
     for (const later of files.slice(files.indexOf(FILE) + 1)) {
       const text = read(`${MIG_DIR}/${later}`);
-      for (const name of Object.keys(SIGS)) expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
+      for (const name of [...Object.keys(SIGS), 'partner_cancel_phone_assessment']) {
+        if (later === '0214_hiku_ashby_call_now.sql' && by0214.has(name)) continue;
+        expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
+      }
     }
   });
 });

@@ -49,6 +49,13 @@ export interface PhoneDueRpcReader {
   dueGate(input: { now: Date }): Promise<PhoneDueGateAnswer>;
   listDialableDue(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
   /**
+   * Call now (0214): `list_phone_call_now_due`, at most 5 eligible rows with an
+   * honoured stamp that the due read would offer, first requested first. The
+   * due pass calls it only while the call-now switch is on. Optional so a
+   * reader without it (an older test double) gives the pass no urgent read.
+   */
+  listCallNowDue?(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
+  /**
    * `phone_due_stuck_sessions`: due engagements bound to a session that can
    * never resume, which the dialable read drops. A count only.
    */
@@ -57,6 +64,8 @@ export interface PhoneDueRpcReader {
 
 /** The same hard ceiling the table reader applies (`PHONE_RUNTIME_MAX_ROWS`). */
 const DUE_READ_MAX_ROWS = 200;
+/** Call now (0214): the urgent read's own ceiling, the SQL's and the due pass's. */
+const CALL_NOW_READ_MAX_ROWS = 5;
 
 interface Row {
   readonly [key: string]: unknown;
@@ -143,6 +152,24 @@ export function createPhoneDueRpcReader(client: SupabaseClient): PhoneDueRpcRead
       // pass then falls back to the legacy read), never "nothing is due".
       if (!Array.isArray(data)) throw new Error('phone_runtime_due_read_error');
       // Bounded again in process: the function caps the rows, this caps the trust.
+      return projectDueRows(data).slice(0, limit);
+    },
+
+    async listCallNowDue(input): Promise<readonly DuePhoneEngagement[]> {
+      const backoff = input.reconnectBackoffSeconds;
+      if (!Number.isFinite(backoff) || backoff < 0) throw new Error('phone_runtime_bad_backoff');
+      const limit = !Number.isFinite(input.limit) || input.limit < 1
+        ? 1
+        : Math.min(CALL_NOW_READ_MAX_ROWS, Math.floor(input.limit));
+      const { data, error } = await client.rpc('list_phone_call_now_due', {
+        p_now: isoInstant(input.nowIso),
+        p_limit: limit,
+        p_reconnect_backoff_seconds: Math.floor(backoff),
+        p_exclude_phone_parsing: input.excludePhoneParsing === true,
+      });
+      // Sanitized, as the due read is: a PostgREST error can carry values.
+      if (error) throw new Error('phone_runtime_call_now_read_error');
+      if (!Array.isArray(data)) throw new Error('phone_runtime_call_now_read_error');
       return projectDueRows(data).slice(0, limit);
     },
 

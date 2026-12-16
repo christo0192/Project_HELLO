@@ -48,6 +48,8 @@ export interface PartnerTypeRow {
   description: string | null;
   product: string;
   active: boolean;
+  /** 0214: a "Call now (Christy)" phone type. Absent reads as false. */
+  callNow?: boolean;
 }
 
 export interface PartnerAssessmentRow {
@@ -142,7 +144,7 @@ export function createSupabasePartnerStore(client: SupabaseClient): PartnerStore
     async listActiveTypes(connectionId) {
       const { data, error } = await client
         .from('partner_assessment_types')
-        .select('id,name,description,product,active')
+        .select('id,name,description,product,active,call_now')
         .eq('connection_id', connectionId)
         .eq('active', true)
         .order('created_at', { ascending: true })
@@ -154,7 +156,7 @@ export function createSupabasePartnerStore(client: SupabaseClient): PartnerStore
     async findType(connectionId, typeId) {
       const { data, error } = await client
         .from('partner_assessment_types')
-        .select('id,name,description,product,active')
+        .select('id,name,description,product,active,call_now')
         .eq('connection_id', connectionId)
         .eq('id', typeId)
         .maybeSingle();
@@ -238,6 +240,7 @@ function mapType(row: Row): PartnerTypeRow {
     description: str(row.description),
     product: String(row.product),
     active: row.active === true,
+    callNow: row.call_now === true,
   };
 }
 
@@ -461,6 +464,59 @@ export interface PartnerAssessmentView {
    * missing or carries a value outside its closed set (never shown, view.ts). Absent or null for R1.
    */
   phone?: PhoneFactsRead | null;
+  /**
+   * 0214: a Call now row's request, parsed closed (`{ ok: false }` on any key or value outside its
+   * set). Absent or null for every other row.
+   */
+  callNow?: CallNowFactsRead | null;
+}
+
+// ── Call now (Christy) (migration 0214) ─────────────────────────────────────────────────────────
+
+/** `chk_partner_assessments_call_now_outcome` (0214), in the same order. */
+export const CALL_NOW_OUTCOMES = [
+  'stamped',
+  'waiting_not_imported', 'waiting_stage', 'waiting_prereqs', 'waiting_window',
+  'waiting_cold_off', 'waiting_warm_off', 'waiting_no_agent', 'waiting_job_paused',
+  'waiting_in_call', 'waiting_retry', 'waiting_not_dialable',
+  'refused_booked', 'refused_finished', 'refused_three_calls', 'refused_two_today',
+  'refused_called_today', 'refused_do_not_call', 'refused_no_number', 'refused_closed',
+  'refused_stage_conflict',
+  'called', 'lapsed', 'cancelled', 'closed',
+] as const;
+export type CallNowOutcome = (typeof CALL_NOW_OUTCOMES)[number];
+
+export interface CallNowFacts {
+  ok: true;
+  requestedAt: string;
+  /** The IST day (YYYY-MM-DD) the request is for. */
+  day: string;
+  /** Null until the first press decided it. */
+  outcome: CallNowOutcome | null;
+  /** The live appointment of the application's open cycle, if any. */
+  callAt: string | null;
+  /** When calling hours open next (`phone_next_window_open`). */
+  opensAt: string;
+}
+export type CallNowFactsRead = CallNowFacts | { ok: false };
+
+const CALL_NOW_FACT_KEYS = ['requested_at', 'day', 'outcome', 'call_at', 'opens_at'] as const;
+
+/** Parses the view's `call_now` object closed. */
+export function parseCallNowFacts(value: unknown): CallNowFactsRead {
+  const bad: CallNowFactsRead = { ok: false };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return bad;
+  const f = value as Row;
+  const keys = Object.keys(f);
+  if (keys.length !== CALL_NOW_FACT_KEYS.length || !CALL_NOW_FACT_KEYS.every((k) => keys.includes(k))) return bad;
+  const requestedAt = typeof f.requested_at === 'string' && Number.isFinite(Date.parse(f.requested_at)) ? f.requested_at : null;
+  const opensAt = typeof f.opens_at === 'string' && Number.isFinite(Date.parse(f.opens_at)) ? f.opens_at : null;
+  const day = typeof f.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.day) ? f.day : null;
+  const callAt = f.call_at === null ? null
+    : typeof f.call_at === 'string' && Number.isFinite(Date.parse(f.call_at)) ? f.call_at : undefined;
+  const outcome = f.outcome === null ? null : oneOf(f.outcome, CALL_NOW_OUTCOMES) ?? undefined;
+  if (requestedAt === null || opensAt === null || day === null || callAt === undefined || outcome === undefined) return bad;
+  return { ok: true, requestedAt, day, outcome, callAt, opensAt };
 }
 
 // ── Christy's phone screening (design-phone, migration 0213) ───────────────────────────────────
@@ -773,6 +829,9 @@ function mapView(row: Row): AssessmentViewAnswer {
       verdict: row.verdict && typeof row.verdict === 'object' ? (row.verdict as Record<string, unknown>) : null,
       decisionUseBlockedAt: str(row.decision_use_blocked_at),
       ...(isPhone ? { phone: parsePhoneFacts(row.phone) } : {}),
+      ...(isPhone && row.call_now !== undefined && row.call_now !== null
+        ? { callNow: parseCallNowFacts(row.call_now) }
+        : {}),
     },
   };
 }
@@ -975,6 +1034,8 @@ export const PHONE_START_REFUSALS = [
   'phone_job_not_set_up',
   'dsar_hold',
   'daily_cap_reached',
+  // 0214: the 101st Call now request of the connection's IST day.
+  'call_now_cap_reached',
 ] as const;
 export type PhoneStartRefusal = (typeof PHONE_START_REFUSALS)[number];
 
@@ -1022,6 +1083,42 @@ export interface PartnerPhoneStore {
   cancelPhoneAssessment(connectionId: string, assessmentId: string, now: string): Promise<CancelPhoneAnswer>;
   /** `partner_reconcile_phone_assessments` (0213). */
   reconcilePhoneAssessments(now: string, limit: number): Promise<PhoneReconcileAnswer>;
+  /**
+   * `partner_press_call_now` (0214): decides one Call now request. Called only while the call-now
+   * switch is on. Optional so a store without it never presses.
+   */
+  pressCallNow?(connectionId: string, assessmentId: string, now: string): Promise<CallNowPressAnswer>;
+  /** `partner_reconcile_call_now` (0214): presses every open request again. Call-now switch on only. */
+  reconcileCallNow?(now: string, limit: number): Promise<CallNowReconcileAnswer>;
+}
+
+export type CallNowPressAnswer =
+  | { status: 'ok'; outcome: CallNowOutcome; changed: boolean }
+  | { status: 'final'; outcome: CallNowOutcome }
+  | { status: 'not_found' | 'invalid_request' | 'unexpected' };
+
+export type CallNowReconcileAnswer =
+  | { status: 'ok'; scanned: number; stamped: number; changed: number }
+  | { status: 'invalid_request' | 'unexpected' };
+
+export function mapCallNowPress(row: Row): CallNowPressAnswer {
+  if (row.status === 'ok' || row.status === 'final') {
+    const outcome = oneOf(row.outcome, CALL_NOW_OUTCOMES);
+    if (outcome === null) return { status: 'unexpected' };
+    if (row.status === 'final') return { status: 'final', outcome };
+    if (typeof row.changed !== 'boolean') return { status: 'unexpected' };
+    return { status: 'ok', outcome, changed: row.changed };
+  }
+  return { status: oneOf(row.status, ['not_found', 'invalid_request'] as const) ?? 'unexpected' };
+}
+
+export function mapCallNowReconcile(row: Row): CallNowReconcileAnswer {
+  if (row.status === 'ok') {
+    const n = [row.scanned, row.stamped, row.changed].map(int);
+    if (n.some((x) => x === null || x < 0)) return { status: 'unexpected' };
+    return { status: 'ok', scanned: n[0]!, stamped: n[1]!, changed: n[2]! };
+  }
+  return { status: row.status === 'invalid_request' ? 'invalid_request' : 'unexpected' };
 }
 
 function mapStartPhone(row: Row): StartPhoneAnswer {
@@ -1093,6 +1190,17 @@ export function createSupabasePartnerPhoneStore(client: SupabaseClient): Partner
       return mapPhoneReconcile(await call('partner_reconcile_phone_assessments', { p_now: now, p_limit: limit },
         'ashby_partner_phone_reconcile_rpc_error'));
     },
+    async pressCallNow(connectionId, assessmentId, now) {
+      return mapCallNowPress(await call('partner_press_call_now', {
+        p_connection_id: connectionId,
+        p_assessment_id: assessmentId,
+        p_now: now,
+      }, 'ashby_partner_call_now_press_rpc_error'));
+    },
+    async reconcileCallNow(now, limit) {
+      return mapCallNowReconcile(await call('partner_reconcile_call_now', { p_now: now, p_limit: limit },
+        'ashby_partner_call_now_reconcile_rpc_error'));
+    },
   };
 }
 
@@ -1103,7 +1211,7 @@ export function createSupabasePartnerPhoneStore(client: SupabaseClient): Partner
  */
 export type PartnerRouteStore = PartnerStore
   & Pick<PartnerInvitationStore, 'startR1Invitation' | 'readAssessmentView'>
-  & Pick<PartnerPhoneStore, 'isHomeConnection' | 'startPhoneAssessment' | 'cancelPhoneAssessment'>;
+  & Pick<PartnerPhoneStore, 'isHomeConnection' | 'startPhoneAssessment' | 'cancelPhoneAssessment' | 'pressCallNow'>;
 
 /** The production route store: the Supabase adapters over one client. Building it does no I/O. */
 export function createSupabasePartnerRouteStore(client: SupabaseClient): PartnerRouteStore {
@@ -1116,6 +1224,7 @@ export function createSupabasePartnerRouteStore(client: SupabaseClient): Partner
     isHomeConnection: (c) => phone.isHomeConnection(c),
     startPhoneAssessment: (a) => phone.startPhoneAssessment(a),
     cancelPhoneAssessment: (c, a, n) => phone.cancelPhoneAssessment(c, a, n),
+    pressCallNow: (c, a, n) => (phone.pressCallNow as NonNullable<PartnerPhoneStore['pressCallNow']>)(c, a, n),
   };
 }
 
@@ -1291,6 +1400,8 @@ export interface PartnerUpdateStore {
   requeueFailedUpdates(now: string, limit: number): Promise<RequeueAnswer>;
   /** `partner_reconcile_phone_assessments` (0213). */
   reconcilePhoneAssessments(now: string, limit: number): Promise<PhoneReconcileAnswer>;
+  /** `partner_reconcile_call_now` (0214). Optional: absent, the runtime presses nothing. */
+  reconcileCallNow?(now: string, limit: number): Promise<CallNowReconcileAnswer>;
 }
 
 const KEY_SOURCES: readonly AshbyKeySource[] = ['none', 'stored', 'home_env'];
@@ -1382,6 +1493,9 @@ export function createSupabasePartnerUpdateStore(client: SupabaseClient): Partne
     reconcileBookAssessments: (now, limit) => invitations.reconcileBookAssessments(now, limit),
 
     reconcilePhoneAssessments: (now, limit) => phone.reconcilePhoneAssessments(now, limit),
+
+    reconcileCallNow: (now, limit) =>
+      (phone.reconcileCallNow as NonNullable<PartnerPhoneStore['reconcileCallNow']>)(now, limit),
 
     async requeueFailedUpdates(now, limit) {
       const row = await call('partner_requeue_failed_updates', { p_now: now, p_limit: limit },

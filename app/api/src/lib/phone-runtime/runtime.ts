@@ -177,6 +177,13 @@ export interface PhoneRuntimeOptions {
    */
   readonly probeSource?: NodeJS.ProcessEnv;
   readonly probeNow?: () => number;
+  /**
+   * Call now (0214). Asked once per due pass; true lets the pass read the
+   * urgent queue (`list_phone_call_now_due`) between two dials. Absent or
+   * false: the pass is given no urgent reader and is today's exactly.
+   * index.ts passes the Ashby partner call-now switch.
+   */
+  readonly callNowEnabled?: () => boolean;
 }
 
 export interface PhoneRuntimeSnapshot {
@@ -813,6 +820,25 @@ export function createPhoneRuntime(
   const dueFallbacks = { gate: 0, read: 0 };
   const fallbackWarnedAtMs = { gate: 0, read: 0 };
   const PHONE_DUE_FALLBACK_WARN_MS = 60_000;
+  // Call now (0214). A throwing switch reads as off. A failed urgent read is
+  // warned about at most once a minute (a fixed code, no ids).
+  const callNowOn = (): boolean => {
+    try {
+      return options.callNowEnabled?.() === true;
+    } catch {
+      return false;
+    }
+  };
+  let callNowWarnedAtMs = 0;
+  const onCallNowReadFailed = (): void => {
+    const nowMs = Date.now();
+    if (callNowWarnedAtMs !== 0 && nowMs - callNowWarnedAtMs < PHONE_DUE_FALLBACK_WARN_MS) return;
+    callNowWarnedAtMs = nowMs;
+    logger.warn('unknown_event', {
+      error_type: 'phone_due_call_now_read_failed',
+      error_category: 'phone_due_call_now',
+    });
+  };
   const onDueFallback = (kind: 'gate' | 'read'): void => {
     dueFallbacks[kind] += 1;
     const nowMs = Date.now();
@@ -1117,6 +1143,13 @@ export function createPhoneRuntime(
               : (input) => dueReader.dueGate(input),
             listDialableDue: (input) => dueReader.listDialableDue(input),
             onFallback: onDueFallback,
+            // Call now (0214): the urgent read only while its switch is on.
+            ...(callNowOn() && dueReader.listCallNowDue !== undefined
+              ? {
+                listCallNowDue: dueReader.listCallNowDue.bind(dueReader),
+                onCallNowReadFailed,
+              }
+              : {}),
             dialer: {
               dial: async (input) => {
                 if (roomClients === null) {

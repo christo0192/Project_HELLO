@@ -13,6 +13,9 @@
  *   add-type              --connection <uuid> --product phone [--name <text>] [--description <text>] --actor <uuid>
  *                         (Christy's AI phone screening; the HOME connection only; no role: the agent
  *                         that calls comes from the job and the Ashby stage, never from the type)
+ *   add-type              --connection <uuid> --product phone --call-now [--name <text>] [--description <text>] --actor <uuid>
+ *                         ("Call now (Christy)", 0214: starting it moves the application's waiting call to
+ *                         the front of the queue; listed only with ASHBY_PARTNER_CALL_NOW_ENABLED on)
  *   set-india-attestation --connection <uuid> --attested yes|no --actor <uuid>
  *                         [--confirm-candidates-are-in-india]   (required to set yes)
  *   set-status            --connection <uuid> --status sandbox|active|suspended|revoked --actor <uuid>
@@ -107,6 +110,14 @@ const PRODUCTS = ['r1', 'phone'] as const;
 export const PHONE_TYPE_DESCRIPTION =
   "Reports Christy's AI phone screening for this application. Starting it does not place a call: "
   + 'Christy calls candidates in the Hello Christy stage, and in New Lead when cold calling is on.';
+/** 0214: the Call now type's default name and description (N13). */
+export const CALL_NOW_TYPE_NAME = 'Call now (Christy)';
+export const CALL_NOW_TYPE_DESCRIPTION =
+  "Asks Christy to call this candidate as soon as the calling rules allow. It never skips calling hours, "
+  + 'consent, do-not-call or the call limits.';
+/** One active Call now type per connection (0213's index on (connection_id, call_now)). */
+export const CALL_NOW_TYPE_ALREADY_ACTIVE =
+  'this connection already has an active Call now type; only one is allowed, so nothing was added';
 type ConnectionStatus = (typeof STATUSES)[number];
 
 export interface AdminStore {
@@ -122,7 +133,7 @@ export interface AdminStore {
    * Christy's phone type (0213): product `phone`, no role. `already_active` when the connection already
    * has an ACTIVE phone type (0213's partial unique index, ruling R-E: one per connection).
    */
-  insertPhoneType(input: { connectionId: string; name: string; description: string }):
+  insertPhoneType(input: { connectionId: string; name: string; description: string; callNow?: boolean }):
     Promise<{ status: 'ok'; id: string } | { status: 'already_active' }>;
   /** `partner_connections.is_home`; null when there is no such connection. */
   connectionIsHome(connectionId: string): Promise<boolean | null>;
@@ -246,6 +257,7 @@ const USAGE = [
   '  revoke-key --key-id <id> --actor <uuid>',
   '  add-type --connection <uuid> --name <text> [--description <text>] --actor <uuid>',
   '  add-type --connection <uuid> --product phone [--name <text>] [--description <text>] --actor <uuid>   (home only)',
+  '  add-type --connection <uuid> --product phone --call-now [--name <text>] [--description <text>] --actor <uuid>   (home only)',
   '  set-india-attestation --connection <uuid> --attested yes|no --actor <uuid> [--confirm-candidates-are-in-india]',
   '  set-status --connection <uuid> --status sandbox|active|suspended|revoked --actor <uuid>',
   '  set-live-cap --connection <uuid> --max-live <1-200> --actor <uuid>',
@@ -336,18 +348,30 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
         const actor = uuid(opts, 'actor');
         const product = opts.get('product') ?? 'r1';
         if (product !== 'r1' && product !== 'phone') throw new UsageError('--product must be r1 or phone');
+        const callNowOpt = opts.get('call-now');
+        if (callNowOpt !== undefined && callNowOpt !== true) throw new UsageError('--call-now takes no value');
+        const callNow = callNowOpt === true;
+        if (callNow && product !== 'phone') throw new UsageError('--call-now needs --product phone');
         if (product === 'phone') {
-          const name = text(opts, 'name', 80, false) ?? PHONE_VIEW_WORDS.typeName;
-          const description = text(opts, 'description', 500, false) ?? PHONE_TYPE_DESCRIPTION;
+          const name = text(opts, 'name', 80, false) ?? (callNow ? CALL_NOW_TYPE_NAME : PHONE_VIEW_WORDS.typeName);
+          const description = text(opts, 'description', 500, false) ?? (callNow ? CALL_NOW_TYPE_DESCRIPTION : PHONE_TYPE_DESCRIPTION);
           const home = await deps.store.connectionIsHome(connectionId);
           if (home === null) throw new UsageError('no such connection');
           if (!home) throw new UsageError('the phone product is for the home connection only');
-          const inserted = await deps.store.insertPhoneType({ connectionId, name, description });
-          if (inserted.status === 'already_active') throw new OperatorError(PHONE_TYPE_ALREADY_ACTIVE);
+          const inserted = await deps.store.insertPhoneType(
+            callNow ? { connectionId, name, description, callNow: true } : { connectionId, name, description },
+          );
+          if (inserted.status === 'already_active') {
+            throw new OperatorError(callNow ? CALL_NOW_TYPE_ALREADY_ACTIVE : PHONE_TYPE_ALREADY_ACTIVE);
+          }
           const id = inserted.id;
-          await deps.audit(actor, command, 'resource.create', { resource: 'partner_assessment_type', connection_id: connectionId, type_id: id, product: 'phone' });
-          deps.out(`assessment type ${id} (phone) added to connection ${connectionId}`);
+          await deps.audit(actor, command, 'resource.create', {
+            resource: 'partner_assessment_type', connection_id: connectionId, type_id: id, product: 'phone',
+            ...(callNow ? { call_now: true } : {}),
+          });
+          deps.out(`assessment type ${id} (${callNow ? 'phone, call now' : 'phone'}) added to connection ${connectionId}`);
           deps.out('Ashby lists it only with ASHBY_PARTNER_PRODUCTS naming phone, the connection products naming phone and ASHBY_PARTNER_UPDATES_ENABLED on');
+          if (callNow) deps.out('and, for Call now, ASHBY_PARTNER_CALL_NOW_ENABLED on');
           return 0;
         }
         const name = text(opts, 'name', 80)!;
@@ -982,8 +1006,10 @@ export function createSupabaseAdminStore(client: SupabaseClient): AdminStore {
     async insertPhoneType(input) {
       const { data, error } = await client.from('partner_assessment_types').insert({
         connection_id: input.connectionId, product: 'phone', role_id: null, name: input.name, description: input.description,
+        ...(input.callNow === true ? { call_now: true } : {}),
       }).select('id').single();
-      // 23505 unique_violation: 0213's one-active-phone-type-per-connection index (R-E).
+      // 23505 unique_violation: 0213's one-active-phone-type-per-connection index (R-E), one per
+      // (connection, call_now) since 0214.
       if (error && (error as { code?: unknown }).code === '23505') return { status: 'already_active' as const };
       if (error || !data) fail('insert_type_failed');
       return { status: 'ok' as const, id: String((data as { id: string }).id) };

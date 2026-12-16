@@ -112,6 +112,8 @@ export const PHONE_START_REFUSAL_MESSAGES = {
   phone_job_not_set_up: "This job is not set up for Christy's phone screening in HIKU.",
   dsar_hold: 'This candidate cannot be screened right now.',
   daily_cap_reached: 'Daily limit reached; it resets at midnight IST.',
+  // partner_start_phone_assessment for a Call now type (0214)
+  call_now_cap_reached: 'Call now was used 100 times today. It resets at midnight IST.',
   // a malformed call or an answer the API does not know
   invalid_request: "Christy's phone screening could not be started. Please contact support.",
   start_failed: "Christy's phone screening could not be started. Please contact support.",

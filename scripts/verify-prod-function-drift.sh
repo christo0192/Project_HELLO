@@ -83,6 +83,11 @@
 # 0213 (Christy in the Ashby partner API) adds partner_stop_phone, the one partner function that
 # writes phone rows; it is new (a missing one fails the regprocedure cast), pinned on `cancelled_in_ashby`.
 #
+# 0214 (Call now (Christy)) re-declares partner_stop_phone (0213 plus a marked hunk) with
+# `o.id <> v_a.id`, a token 0213's body does not contain (the 0213 line stays), and
+# adds list_phone_call_now_due, the urgent read the due loop makes; it is new (a missing one fails the
+# regprocedure cast), pinned on `phone_due_sibling_blocked`.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -141,6 +146,8 @@ CHECKS=(
   "screening_v2.ensure_ashby_phone_engagement(uuid,timestamptz)|ashby_links_same_job"
   "screening_v2.ashby_cross_job_hold_release_rows(integer)|phone_hold_same_job_blocker"
   "screening_v2.partner_stop_phone(uuid,uuid,timestamptz)|cancelled_in_ashby"
+  "screening_v2.partner_stop_phone(uuid,uuid,timestamptz)|o.id <> v_a.id"
+  "screening_v2.list_phone_call_now_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

@@ -237,6 +237,7 @@
         "ASHBY_PARTNER_UPDATES_ENABLED": { "requiredInProduction": false, "secret": false },
         "ASHBY_PARTNER_SECRET_KEY": { "requiredInProduction": false, "secret": true },
         "ASHBY_PARTNER_SECRET_KEY_PREVIOUS": { "requiredInProduction": false, "secret": true },
+        "ASHBY_PARTNER_CALL_NOW_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_PILOT_USER_IDS": { "requiredInProduction": false, "secret": false },
         "HIKU_CHAT_MODEL": { "requiredInProduction": false, "secret": false },

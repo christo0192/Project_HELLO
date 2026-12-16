@@ -1,0 +1,658 @@
+-- M042 Call now (0214): "Call now (Christy)" as an Ashby partner assessment, run for real.
+--
+-- Executed by scripts/test-ashby-partner.sh inside scripts/supabase-test.sh's local Supabase stack,
+-- against the complete migration chain (never stubs), after the Christy (0213) assert file.
+-- Everything runs in ONE transaction that is rolled back. Any failed assertion raises and stops psql
+-- (ON_ERROR_STOP=1).
+--
+-- Sections:
+--   S  setup: routing switches off, roles (screening, cold agent), job mappings (enabled, paused,
+--      cold lane), the home connection (phone), the ordinary phone type and the Call now type.
+--   P  posture: the new columns and checks, the new functions and the re-declared ones SECURITY
+--      DEFINER with a pinned search_path and service_role only; the urgent read STABLE.
+--   A  the stamp: a ready eligible cycle is stamped (call_now_at, next_eligible_at kept when already
+--      due), updated_at, version and state untouched, one update job, the urgent read returns it.
+--   W  every waiting reason: not imported, no cycle, prerequisites (pending_prereqs, consent, import
+--      not ready), calling hours closed, cold calling off, job paused, a call in progress (the cycle,
+--      another cycle of the person), awaiting_retry.
+--   R  every refused reason: booked (with the appointment untouched), finished, 3 calls (dials, and a
+--      cycle closed for no answer), 2 calls today, called today on another application (Guard B),
+--      do-not-call, no valid number, application closed.
+--   O  order by first press; at most 5 rows; the 30-minute honour and its renewal.
+--   L  lapse at the end of the IST day; a request after closing time is for the next day.
+--   N  the 100 a day cap; a repeated start keeps the first press, an ended request is asked again.
+--   X  cancel: alone (Christy stopped, stamp cleared) and beside the other type's open row (stop
+--      dropped, stamp cleared, the cycle untouched).
+--   C  a live call: waiting, the stamp kept, never returned; then `called` once an attempt follows
+--      the request, and never returned again.
+--   U  an undialable row is never returned (suppressed, paused job, next try moved later).
+--   F  next_eligible_at brought forward for a no-answer retry; a booked callback untouched.
+--   V  the view carries the request for a Call now row only; the reconcile presses open requests.
+--
+-- The clock is pinned to 5 December 2045 (06:00Z = 11:30 IST). Fixture ids live in
+-- 7f214000-0000-4000-8000-<kind:4><n:8>: 1 connections, 2 roles, 3 types, 9 users, 10 candidates,
+-- 13 mappings, 22 applications, 26 Ashby candidates. Emails are @example.invalid, numbers are fake.
+
+begin;
+
+create schema _cn;
+create table _cn.passed (label text primary key);
+
+create function _cn.assert(p_label text, p_ok boolean, p_detail text default '')
+returns void language plpgsql as $$
+begin
+  if p_ok is not true then
+    raise exception 'ASHBY PARTNER CALL NOW FAIL: % (%)', p_label, p_detail;
+  end if;
+  insert into _cn.passed (label) values (p_label) on conflict do nothing;
+  raise notice 'ASHBY PARTNER CALL NOW PASS: %', p_label;
+end;
+$$;
+
+create function _cn.id(p_kind integer, p_n integer) returns uuid
+language sql immutable as $$
+  select ('7f214000-0000-4000-8000-' || lpad(p_kind::text, 4, '0') || lpad(p_n::text, 8, '0'))::uuid
+$$;
+
+create function _cn.app(p_n integer) returns text language sql immutable as $$ select _cn.id(22, p_n)::text $$;
+
+create function _cn.digest(p_tag text) returns text
+language sql immutable as $$ select encode(sha256(convert_to('ashby-partner-call-now-test:' || p_tag, 'UTF8')), 'hex') $$;
+
+-- 11:30 IST on 5 December 2045, plus minutes.
+create function _cn.at(p_min integer default 0) returns timestamptz language sql immutable as $$
+  select '2045-12-05T06:00:00Z'::timestamptz + make_interval(mins => p_min)
+$$;
+
+-- A start with the arguments the API sends. Type 2 is Call now, type 1 the ordinary phone type.
+create function _cn.start(p_n integer, p_now timestamptz default _cn.at(), p_type integer default 2, p_tag text default '',
+                          p_job text default 'cn-job')
+returns jsonb language sql as $$
+  select screening_v2.partner_start_phone_assessment(
+    _cn.id(1, 1), _cn.id(3, p_type), _cn.app(p_n), _cn.id(26, p_n)::text, p_job, 'Inside Sales Associate',
+    _cn.digest('req:' || p_n || ':' || p_type || ':' || p_tag), p_now)
+$$;
+
+-- The newest partner row of an application for a type.
+create function _cn.aid(p_n integer, p_type integer default 2) returns uuid language sql stable as $$
+  select a.id from screening_v2.partner_assessments a
+   where a.external_application_id = _cn.app(p_n) and a.assessment_type_id = _cn.id(3, p_type)
+   order by a.created_at desc, a.id desc limit 1
+$$;
+
+create function _cn.press(p_n integer, p_now timestamptz default _cn.at()) returns jsonb language sql as $$
+  select screening_v2.partner_press_call_now(_cn.id(1, 1), _cn.aid(p_n), p_now)
+$$;
+
+create function _cn.outcome(p_n integer) returns text language sql stable as $$
+  select call_now_outcome from screening_v2.partner_assessments where id = _cn.aid(p_n)
+$$;
+
+-- Start, then press, as the API does; the outcome.
+create function _cn.go(p_n integer, p_now timestamptz default _cn.at()) returns text language plpgsql as $$
+declare r jsonb;
+begin
+  r := _cn.start(p_n, p_now);
+  if r ->> 'status' not in ('ok', 'replay') then
+    raise exception 'ASHBY PARTNER CALL NOW FAIL: start % answered %', p_n, r;
+  end if;
+  return _cn.press(p_n, p_now) ->> 'outcome';
+end;
+$$;
+
+-- The engagement ids the urgent read returns.
+create function _cn.urgent(p_now timestamptz default _cn.at(), p_limit integer default 5) returns uuid[]
+language sql stable as $$
+  select coalesce(array_agg(d.id), '{}') from screening_v2.list_phone_call_now_due(p_now, p_limit, 60, false) d
+$$;
+
+-- An imported home applicant ready for a call: a candidate with a fake valid number and granted
+-- consent, a link with its import ready. Returns the link.
+create function _cn.person(p_n integer, p_mapping integer default 1, p_lane text default null,
+                           p_consent boolean default true, p_resume boolean default true,
+                           p_role integer default 2, p_candidate integer default null)
+returns uuid language plpgsql as $$
+declare v uuid; s text; c uuid := _cn.id(10, coalesce(p_candidate, p_n));
+begin
+  insert into screening_v2.candidates (id, role_id, name, email, phone_e164, phone_valid)
+  values (c, _cn.id(2, p_role), 'Call Now Test ' || p_n, 'call-now-' || p_n || '@example.invalid',
+          '+9198' || lpad(coalesce(p_candidate, p_n)::text, 8, '0'), true)
+  on conflict (id) do nothing;
+  if p_consent and not exists (select 1 from screening_v2.consent_records where candidate_id = c) then
+    insert into screening_v2.consent_records (candidate_id, status, consents, version)
+    values (c, 'granted', '{ai_interview,recording,purpose,data_processing,retention,rights}'::screening_v2.consent_type[],
+            '2026-08-04.1');
+  end if;
+  insert into screening_v2.ashby_application_links
+    (provider, external_application_id, external_candidate_id, external_job_id, candidate_id, job_mapping_id,
+     external_resume_file_handle, call_lane)
+  values ('ashby', _cn.app(p_n), _cn.id(26, p_n)::text, 'cn-job', c, _cn.id(13, p_mapping),
+          case when p_resume then repeat('h', 64) end, p_lane)
+  returning id into v;
+  if p_resume then
+    foreach s in array array['queued', 'fetching', 'scanning', 'extracting', 'structuring', 'ready'] loop
+      perform screening_v2.advance_ashby_ingestion(v, s, null, null, null, null);
+    end loop;
+  end if;
+  return v;
+end;
+$$;
+
+create function _cn.link(p_n integer) returns uuid language sql stable as $$
+  select id from screening_v2.ashby_application_links where provider = 'ashby' and external_application_id = _cn.app(p_n)
+$$;
+
+-- The application's cycle (created the day before).
+create function _cn.eng(p_n integer, p_state text default 'eligible', p_role integer default 2) returns uuid
+language plpgsql as $$
+declare v uuid;
+begin
+  insert into screening_v2.phone_engagements
+    (application_link_id, candidate_id, role_id, cycle_number, state, terminal_at, created_at, updated_at)
+  select l.id, l.candidate_id, _cn.id(2, p_role), 1, p_state,
+         case when p_state in ('completed', 'abandoned_no_answer', 'opted_out', 'wrong_number', 'failed', 'cancelled')
+              then '2045-12-04T07:00:00Z'::timestamptz end,
+         '2045-12-04T06:00:00Z', '2045-12-04T06:00:00Z'
+    from screening_v2.ashby_application_links l where l.id = _cn.link(p_n)
+  returning id into v;
+  return v;
+end;
+$$;
+
+-- One ended no-answer dial of a cycle, created at p_at.
+create function _cn.dial(p_eng uuid, p_seq integer, p_at timestamptz, p_day_seq integer default 1) returns void language sql as $$
+  insert into screening_v2.phone_call_attempts
+    (engagement_id, attempt_seq, epoch, kind, state, outcome_class, ist_date, ist_day_seq,
+     prior_engagement_state, admitted_at, ended_at, created_at)
+  values (p_eng, p_seq, 0, case when p_seq = 1 then 'initial' else 'no_answer_retry' end, 'ended', 'no_answer',
+          screening_v2.phone_ist_date(p_at), p_day_seq, 'eligible', p_at, p_at + interval '1 minute', p_at)
+$$;
+
+-- A live dial (ringing, leased) of a cycle.
+create function _cn.ringing(p_eng uuid, p_seq integer, p_at timestamptz default _cn.at(-1)) returns void language sql as $$
+  insert into screening_v2.phone_call_attempts
+    (engagement_id, attempt_seq, epoch, kind, state, ist_date, ist_day_seq, prior_engagement_state,
+     admitted_at, lease_expires_at, lease_token, lease_owner, created_at)
+  values (p_eng, p_seq, 0, 'initial', 'ringing', screening_v2.phone_ist_date(p_at), p_seq, 'eligible',
+          p_at, p_at + interval '10 minutes', gen_random_uuid(), 'call-now-test', p_at)
+$$;
+
+create function _cn.jobs(p_assessment uuid) returns integer language sql stable as $$
+  select count(*)::integer from screening_v2.job_queue j
+   where j.name = 'ashby-partner-update' and j.payload ->> 'assessment_id' = p_assessment::text
+$$;
+
+-- ── S. Setup ─────────────────────────────────────────────────────────────────────────────────
+do $$
+begin
+  insert into auth.users (id, email) values (_cn.id(9, 1), 'partner-call-now-owner@example.invalid')
+  on conflict (id) do nothing;
+  insert into screening_v2.roles (id, title) values (_cn.id(2, 2), 'Call now screening role');
+  insert into screening_v2.roles (id, title, bot_type, is_active, screening_template) values
+    (_cn.id(2, 3), 'Call now cold agent', 'cold', true,
+     jsonb_build_array(jsonb_build_object('id', 'q1', 'question', 'Question one?', 'mandatory', true)));
+  insert into screening_v2.ashby_job_mappings
+    (id, external_job_id, role_id, owner_id, status, ai_screening_stage_id, ta_screening_stage_id, screening_mode)
+  values (_cn.id(13, 1), 'cn-job', _cn.id(2, 2), _cn.id(9, 1), 'enabled', 'cn-hc', 'cn-ta', 'phone_primary'),
+         (_cn.id(13, 2), 'cn-job-paused', _cn.id(2, 2), _cn.id(9, 1), 'paused', 'cn-hc-2', 'cn-ta-2', 'phone_primary');
+  insert into screening_v2.ashby_job_mappings
+    (id, external_job_id, role_id, owner_id, status, ai_screening_stage_id, ta_screening_stage_id, screening_mode,
+     delivery_mode, cold_role_id, activation_at)
+  values (_cn.id(13, 3), 'cn-job-cold', _cn.id(2, 2), _cn.id(9, 1), 'enabled', 'cn-hc-3', 'cn-ta-3', 'phone_primary',
+          'manual', _cn.id(2, 3), '2045-10-01T00:00:00Z');
+  update screening_v2.phone_routing_control
+     set cold_on = false, warm_on = false, cold_on_at = null, warm_on_at = null,
+         cold_first_on_at = null, warm_first_on_at = null
+   where control_key = 'default';
+  update screening_v2.partner_connections set is_home = false where is_home;
+  insert into screening_v2.partner_connections (id, label, status, is_home, products, daily_start_cap,
+      max_live_assessments, service_user_id)
+  values (_cn.id(1, 1), 'Partner Call now home', 'active', true, array['r1', 'phone'], 50, 50, _cn.id(9, 1));
+  update screening_v2.partner_assessment_types set active = false where product = 'phone' and active;
+  insert into screening_v2.partner_assessment_types (id, connection_id, product, role_id, name, active, call_now)
+  values (_cn.id(3, 1), _cn.id(1, 1), 'phone', null, 'AI phone screening (Christy)', true, false),
+         (_cn.id(3, 2), _cn.id(1, 1), 'phone', null, 'Call now (Christy)', true, true);
+  perform _cn.assert('S fixtures: one home connection, the ordinary phone type and the Call now type, both active',
+    (select count(*) = 2 from screening_v2.partner_assessment_types where connection_id = _cn.id(1, 1) and active));
+  perform _cn.assert('S the clock is inside calling hours', screening_v2.phone_ist_window_open(_cn.at()));
+end;
+$$;
+
+-- ── P. Posture ───────────────────────────────────────────────────────────────────────────────
+do $$
+declare
+  fn regprocedure;
+begin
+  perform _cn.assert('P phone_engagements.call_now_at: timestamptz, nullable, no default',
+    exists (select 1 from information_schema.columns c where c.table_schema = 'screening_v2'
+             and c.table_name = 'phone_engagements' and c.column_name = 'call_now_at'
+             and c.data_type = 'timestamp with time zone' and c.is_nullable = 'YES' and c.column_default is null));
+  perform _cn.assert('P partner_assessments: call_now NOT NULL default false, requested_at, day, outcome',
+    exists (select 1 from information_schema.columns c where c.table_schema = 'screening_v2'
+             and c.table_name = 'partner_assessments' and c.column_name = 'call_now'
+             and c.is_nullable = 'NO' and c.column_default = 'false')
+    and (select count(*) = 3 from information_schema.columns c where c.table_schema = 'screening_v2'
+          and c.table_name = 'partner_assessments'
+          and c.column_name in ('call_now_requested_at', 'call_now_day', 'call_now_outcome')));
+  foreach fn in array array[
+    'screening_v2.partner_call_now_day(timestamptz)'::regprocedure,
+    'screening_v2.partner_call_now_open(text)'::regprocedure,
+    'screening_v2.partner_call_now_requests(uuid, timestamptz)'::regprocedure,
+    'screening_v2.partner_call_now_clear(text)'::regprocedure,
+    'screening_v2.partner_press_call_now(uuid, uuid, timestamptz)'::regprocedure,
+    'screening_v2.partner_reconcile_call_now(timestamptz, integer)'::regprocedure,
+    'screening_v2.list_phone_call_now_due(timestamptz, integer, integer, boolean)'::regprocedure,
+    'screening_v2.partner_start_phone_assessment(uuid, uuid, text, text, text, text, text, timestamptz)'::regprocedure,
+    'screening_v2.partner_stop_phone(uuid, uuid, timestamptz)'::regprocedure,
+    'screening_v2.partner_cancel_phone_assessment(uuid, uuid, timestamptz)'::regprocedure,
+    'screening_v2.partner_assessment_view(uuid, uuid)'::regprocedure]
+  loop
+    perform _cn.assert('P ' || fn::text || ': SECURITY DEFINER with a pinned search_path',
+      (select x.prosecdef and exists (select 1 from unnest(x.proconfig) cf where cf like 'search_path=pg_catalog,%screening_v2')
+         from pg_proc x where x.oid = fn));
+    perform _cn.assert('P ' || fn::text || ': executable by service_role only',
+      has_function_privilege('service_role', fn, 'execute')
+      and not has_function_privilege('anon', fn, 'execute')
+      and not has_function_privilege('authenticated', fn, 'execute')
+      and not exists (select 1 from pg_proc x, aclexplode(x.proacl) a where x.oid = fn and a.grantee = 0));
+  end loop;
+  perform _cn.assert('P the urgent read is STABLE (it writes nothing)',
+    (select provolatile = 's' from pg_proc
+      where oid = 'screening_v2.list_phone_call_now_due(timestamptz, integer, integer, boolean)'::regprocedure));
+end;
+$$;
+
+do $$
+declare ok boolean;
+begin
+  begin
+    insert into screening_v2.partner_assessments (connection_id, assessment_type_id, product, external_application_id,
+        external_candidate_id, external_job_id, request_digest, state, channel, origin, call_now)
+    values (_cn.id(1, 1), _cn.id(3, 2), 'phone', 'p-1', 'p-1', 'j', _cn.digest('p1'), 'active', 'phone', 'home_link', true);
+    ok := false;
+  exception when check_violation then ok := true;
+  end;
+  perform _cn.assert('P a Call now row must carry its request time and day', ok);
+  begin
+    insert into screening_v2.partner_assessments (connection_id, assessment_type_id, product, external_application_id,
+        external_candidate_id, external_job_id, request_digest, state, channel, origin, call_now,
+        call_now_requested_at, call_now_day, call_now_outcome)
+    values (_cn.id(1, 1), _cn.id(3, 2), 'phone', 'p-2', 'p-2', 'j', _cn.digest('p2'), 'active', 'phone', 'home_link', true,
+            _cn.at(), '2045-12-05', 'not_an_outcome');
+    ok := false;
+  exception when check_violation then ok := true;
+  end;
+  perform _cn.assert('P the outcome is a closed list', ok);
+  begin
+    insert into screening_v2.partner_assessments (connection_id, assessment_type_id, product, external_application_id,
+        external_candidate_id, external_job_id, request_digest, state, channel, origin, call_now_outcome)
+    values (_cn.id(1, 1), _cn.id(3, 1), 'phone', 'p-3', 'p-3', 'j', _cn.digest('p3'), 'active', 'phone', 'home_link', 'stamped');
+    ok := false;
+  exception when check_violation then ok := true;
+  end;
+  perform _cn.assert('P a row that is not Call now carries no request', ok);
+end;
+$$;
+
+-- ── A. The stamp ─────────────────────────────────────────────────────────────────────────────
+do $$
+declare
+  e uuid; before screening_v2.phone_engagements%rowtype; after screening_v2.phone_engagements%rowtype;
+  r jsonb; a uuid;
+begin
+  perform _cn.person(1); e := _cn.eng(1);
+  select * into before from screening_v2.phone_engagements where id = e;
+  r := _cn.start(1);
+  perform _cn.assert('A the start answers ok and records the request',
+    r ->> 'status' = 'ok' and (select call_now and call_now_requested_at = _cn.at() and call_now_day = '2045-12-05'
+                                      and call_now_outcome is null
+                                 from screening_v2.partner_assessments where id = _cn.aid(1)), r::text);
+  a := _cn.aid(1);
+  perform _cn.assert('A the start never touches the cycle', (select call_now_at is null from screening_v2.phone_engagements where id = e));
+  r := _cn.press(1);
+  perform _cn.assert('A a ready eligible cycle is stamped', r ->> 'outcome' = 'stamped' and (r ->> 'changed')::boolean, r::text);
+  select * into after from screening_v2.phone_engagements where id = e;
+  perform _cn.assert('A call_now_at = now; next_eligible_at (already due) kept',
+    after.call_now_at = _cn.at() and after.next_eligible_at is not distinct from before.next_eligible_at);
+  perform _cn.assert('A updated_at, version and state untouched (the ordinary due order is unchanged)',
+    after.updated_at = before.updated_at and after.version = before.version and after.state = 'eligible'
+    and (to_jsonb(after) - 'call_now_at') = (to_jsonb(before) - 'call_now_at'));
+  perform _cn.assert('A the start and the changed outcome queue update jobs (deduped per assessment)', _cn.jobs(a) >= 1);
+  perform _cn.assert('A the urgent read returns it', _cn.urgent() = array[e]);
+  perform _cn.assert('A list_phone_due still returns it (an ordinary due row; N9: the probe sees it)',
+    exists (select 1 from screening_v2.list_phone_due(_cn.at(), 200, 60) d where d.id = e));
+  r := _cn.press(1, _cn.at(1));
+  perform _cn.assert('A a press a minute later keeps the stamp and changes nothing',
+    r ->> 'outcome' = 'stamped' and not (r ->> 'changed')::boolean
+    and (select call_now_at = _cn.at() from screening_v2.phone_engagements where id = e), r::text);
+  perform _cn.assert('A no attempt, appointment or cycle was created',
+    not exists (select 1 from screening_v2.phone_call_attempts where engagement_id = e)
+    and not exists (select 1 from screening_v2.phone_appointments where engagement_id = e)
+    and (select count(*) = 1 from screening_v2.phone_engagements where application_link_id = _cn.link(1)));
+end;
+$$;
+
+-- ── W. Every waiting reason ──────────────────────────────────────────────────────────────────
+do $$
+declare e uuid; e2 uuid;
+begin
+  perform _cn.assert('W not imported', _cn.go(101) = 'waiting_not_imported');
+  perform _cn.person(102);
+  perform _cn.assert('W imported, no cycle (not in Hello Christy or New Lead)', _cn.go(102) = 'waiting_stage');
+  perform _cn.person(103); perform _cn.eng(103, 'pending_prereqs');
+  perform _cn.assert('W pending_prereqs', _cn.go(103) = 'waiting_prereqs');
+  perform _cn.person(104, p_consent => false); perform _cn.eng(104);
+  perform _cn.assert('W eligible without consent', _cn.go(104) = 'waiting_prereqs');
+  perform _cn.person(105, p_resume => false); perform _cn.eng(105);
+  perform _cn.assert('W eligible with the import not ready', _cn.go(105) = 'waiting_prereqs');
+  perform _cn.person(106); e := _cn.eng(106);
+  perform _cn.assert('W calling hours closed (21:30 IST)', _cn.go(106, _cn.at(600)) = 'waiting_window'
+    and (select call_now_at is null from screening_v2.phone_engagements where id = e));
+  perform _cn.person(107, p_mapping => 3, p_lane => 'cold'); perform _cn.eng(107, p_role => 3);
+  perform _cn.assert('W cold calling off', _cn.go(107) = 'waiting_cold_off', coalesce(_cn.outcome(107), 'null'));
+  perform _cn.person(108); perform _cn.eng(108);
+  update screening_v2.ashby_application_links set job_mapping_id = _cn.id(13, 2) where id = _cn.link(108);
+  perform _cn.assert('W the job paused (a cycle exists, so the start is allowed)', _cn.go(108) = 'waiting_job_paused');
+  perform _cn.person(109); e := _cn.eng(109, 'in_call');
+  perform _cn.assert('W the cycle is in a call', _cn.go(109) = 'waiting_in_call');
+  -- Another application of the same person has a live call (Guard A).
+  perform _cn.person(110, p_candidate => 110); e := _cn.eng(110);
+  perform _cn.person(111, p_candidate => 110); e2 := _cn.eng(111, 'dialing');
+  perform _cn.ringing(e2, 1);
+  perform _cn.assert('W another cycle of the person is in a call', _cn.go(110) = 'waiting_in_call');
+  perform _cn.person(112); perform _cn.eng(112, 'awaiting_retry');
+  perform _cn.assert('W awaiting_retry (the retry sweep owns that state)', _cn.go(112) = 'waiting_retry');
+  perform _cn.assert('W none of them is in the urgent read', not (_cn.urgent() && array(
+    select e.id from screening_v2.phone_engagements e
+     where e.application_link_id in (select _cn.link(n) from generate_series(101, 112) n))));
+end;
+$$;
+
+-- ── R. Every refused reason ──────────────────────────────────────────────────────────────────
+do $$
+declare e uuid; e2 uuid; ap uuid; before jsonb;
+begin
+  perform _cn.person(201); e := _cn.eng(201, 'scheduled');
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_by, created_at, updated_at)
+  values (e, '2045-12-06T06:00:00Z', '2045-12-06T06:30:00Z', '2045-12-06', 'confirmed', 'hr_manual',
+          _cn.id(9, 1), '2045-12-04T06:00:00Z', '2045-12-04T06:00:00Z')
+  returning id into ap;
+  select to_jsonb(x) into before from screening_v2.phone_engagements x where x.id = e;
+  perform _cn.assert('R a booked call', _cn.go(201) = 'refused_booked');
+  perform _cn.assert('R the booked call and its cycle untouched',
+    (select to_jsonb(x) from screening_v2.phone_engagements x where x.id = e) = before
+    and (select status = 'confirmed' from screening_v2.phone_appointments where id = ap));
+  perform _cn.person(202); perform _cn.eng(202, 'completed');
+  perform _cn.assert('R screening finished', _cn.go(202) = 'refused_finished');
+  perform _cn.person(203); e := _cn.eng(203);
+  perform _cn.dial(e, 1, '2045-12-01T06:00:00Z'); perform _cn.dial(e, 2, '2045-12-02T06:00:00Z');
+  perform _cn.dial(e, 3, '2045-12-03T06:00:00Z');
+  perform _cn.assert('R 3 dials reached (0199)', _cn.go(203) = 'refused_three_calls');
+  perform _cn.person(204); perform _cn.eng(204, 'abandoned_no_answer');
+  perform _cn.assert('R a cycle closed for no answer', _cn.go(204) = 'refused_three_calls');
+  perform _cn.person(205); e := _cn.eng(205);
+  perform _cn.dial(e, 1, _cn.at(-180)); perform _cn.dial(e, 2, _cn.at(-120), 2);
+  perform _cn.assert('R 2 calls today', _cn.go(205) = 'refused_two_today');
+  perform _cn.person(206, p_candidate => 206); perform _cn.eng(206);
+  perform _cn.person(207, p_candidate => 206); e2 := _cn.eng(207, 'awaiting_retry');
+  perform _cn.dial(e2, 1, _cn.at(-120));
+  perform _cn.assert('R called today on another application (Guard B)', _cn.go(206) = 'refused_called_today');
+  perform _cn.person(208); perform _cn.eng(208);
+  insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source)
+  values (_cn.id(10, 208), _cn.digest('line-208'), 'candidate_opt_out', 'candidate');
+  perform _cn.assert('R do-not-call', _cn.go(208) = 'refused_do_not_call');
+  perform _cn.person(209); perform _cn.eng(209);
+  update screening_v2.candidates set phone_valid = false where id = _cn.id(10, 209);
+  perform _cn.assert('R no valid number', _cn.go(209) = 'refused_no_number');
+  perform _cn.person(210); perform _cn.eng(210);
+  update screening_v2.ashby_application_links set terminal_state = 'withdrawn' where id = _cn.link(210);
+  perform _cn.assert('R application closed', _cn.go(210) = 'refused_closed');
+  perform _cn.assert('R a refusal is final: the next press answers final and changes nothing',
+    _cn.press(208) = jsonb_build_object('status', 'final', 'outcome', 'refused_do_not_call'));
+  perform _cn.assert('R none of them is stamped',
+    not exists (select 1 from screening_v2.phone_engagements x
+                 where x.application_link_id in (select _cn.link(n) from generate_series(201, 210) n)
+                   and x.call_now_at is not null));
+end;
+$$;
+
+-- ── O. Order by first press, at most 5, the 30-minute honour ─────────────────────────────────
+do $$
+declare e int[] := '{}'; ids uuid[]; n integer; got uuid[];
+begin
+  -- Six ready people pressed in the order 306, 301, 305, 302, 304, 303 (one minute apart).
+  foreach n in array array[306, 301, 305, 302, 304, 303] loop
+    perform _cn.person(n); perform _cn.eng(n);
+  end loop;
+  foreach n in array array[306, 301, 305, 302, 304, 303] loop
+    perform _cn.assert('O ' || n || ' stamped', _cn.go(n, _cn.at(2 + array_position(array[306, 301, 305, 302, 304, 303], n))) = 'stamped');
+  end loop;
+  select array_agg(x.id order by array_position(array[306, 301, 305, 302, 304, 303], k.n))
+    into ids
+    from (select unnest(array[306, 301, 305, 302, 304, 303]) n) k
+    join screening_v2.phone_engagements x on x.application_link_id = _cn.link(k.n);
+  -- Person 1 (section A) pressed first of all.
+  got := _cn.urgent(_cn.at(10));
+  perform _cn.assert('O at most 5 rows, first requested first',
+    array_length(got, 1) = 5
+    and got = array[(select id from screening_v2.phone_engagements where application_link_id = _cn.link(1))] || ids[1:4],
+    got::text);
+  perform _cn.assert('O a limit above 5 is still 5', array_length(_cn.urgent(_cn.at(10), 50), 1) = 5);
+  perform _cn.assert('O a limit of 2 is 2', _cn.urgent(_cn.at(10), 2) = got[1:2]);
+  -- 31 minutes after person 1's stamp (06:00): no longer honoured, the others still are.
+  got := _cn.urgent(_cn.at(31));
+  perform _cn.assert('O a stamp is honoured for 30 minutes', not (got @> array[(select id from screening_v2.phone_engagements
+                     where application_link_id = _cn.link(1))]) and got = ids[1:5], got::text);
+  -- The reconcile's press renews it (same request, same place in the order).
+  perform _cn.assert('O the press renews an old stamp', _cn.press(1, _cn.at(31)) ->> 'outcome' = 'stamped');
+  perform _cn.assert('O renewed to the time of the press', (select call_now_at = _cn.at(31) from screening_v2.phone_engagements where application_link_id = _cn.link(1)));
+  got := _cn.urgent(_cn.at(31));
+  perform _cn.assert('O renewed, it is first again', got[1] = (select id from screening_v2.phone_engagements
+                     where application_link_id = _cn.link(1)), got::text);
+end;
+$$;
+
+-- ── L. Lapse and the next-day request ────────────────────────────────────────────────────────
+do $$
+declare e uuid; r jsonb;
+begin
+  perform _cn.person(401); e := _cn.eng(401);
+  update screening_v2.ashby_application_links set job_mapping_id = _cn.id(13, 2) where id = _cn.link(401);
+  perform _cn.assert('L a request waits (job paused)', _cn.go(401) = 'waiting_job_paused');
+  perform _cn.assert('L still waiting at 20:59 IST', _cn.press(401, _cn.at(569)) ->> 'outcome' = 'waiting_job_paused');
+  perform _cn.assert('L after closing time it is for the next day only if made then: this one lapses at 21:00 IST',
+    _cn.press(401, _cn.at(571)) ->> 'outcome' = 'lapsed');
+  perform _cn.assert('L a lapse ends only the urgency: the assessment stays open',
+    (select state = 'active' from screening_v2.partner_assessments where id = _cn.aid(401)));
+  -- A stamped request lapses and its stamp is cleared.
+  perform _cn.person(402); e := _cn.eng(402);
+  perform _cn.assert('L stamped', _cn.go(402) = 'stamped');
+  perform _cn.assert('L lapsed at 21:00 IST', _cn.press(402, _cn.at(600)) ->> 'outcome' = 'lapsed');
+  perform _cn.assert('L the stamp cleared', (select call_now_at is null from screening_v2.phone_engagements where id = e));
+  -- A request made after closing time is for the next IST day: it waits, then is stamped at 09:30.
+  perform _cn.person(403); e := _cn.eng(403);
+  r := _cn.start(403, _cn.at(600));
+  perform _cn.assert('L a request at 21:30 IST is for the next day',
+    (select call_now_day = '2045-12-06' from screening_v2.partner_assessments where id = _cn.aid(403)));
+  perform _cn.assert('L it waits for calling hours', _cn.press(403, _cn.at(600)) ->> 'outcome' = 'waiting_window');
+  perform _cn.assert('L still waiting at 08:59 IST next day', _cn.press(403, _cn.at(1289)) ->> 'outcome' = 'waiting_window');
+  perform _cn.assert('L stamped at 09:30 IST next day, not lapsed', _cn.press(403, _cn.at(1320)) ->> 'outcome' = 'stamped');
+  perform _cn.assert('L the urgent read is empty while calling hours are closed', _cn.urgent(_cn.at(600)) = '{}');
+end;
+$$;
+
+-- ── N. The cap, the repeated press ───────────────────────────────────────────────────────────
+do $$
+declare r jsonb; a uuid; n integer;
+begin
+  perform _cn.person(501); perform _cn.eng(501);
+  r := _cn.start(501);
+  a := _cn.aid(501);
+  r := _cn.start(501, _cn.at(5), p_tag => 'again');
+  perform _cn.assert('N a repeated start answers with the existing row', r ->> 'status' = 'replay' and (r ->> 'assessment_id')::uuid = a, r::text);
+  perform _cn.assert('N the first press time is kept', (select call_now_requested_at = _cn.at() from screening_v2.partner_assessments where id = a));
+  perform _cn.press(501);
+  update screening_v2.partner_assessments set call_now_outcome = 'lapsed' where id = a;
+  r := _cn.start(501, _cn.at(60), p_tag => 'third');
+  perform _cn.assert('N an ended request is asked again from now', r ->> 'status' = 'replay'
+    and (select call_now_requested_at = _cn.at(60) and call_now_outcome is null
+           from screening_v2.partner_assessments where id = a), r::text);
+  -- 100 requests a day per connection.
+  insert into screening_v2.partner_assessments (connection_id, assessment_type_id, product, external_application_id,
+      external_candidate_id, external_job_id, request_digest, state, channel, origin, call_now,
+      call_now_requested_at, call_now_day, call_now_outcome, created_at)
+  select _cn.id(1, 1), _cn.id(3, 2), 'phone', 'cap-' || g, 'cap-' || g, 'cn-job', _cn.digest('cap' || g), 'cancelled',
+         'phone', 'home_link', true, _cn.at(-60), '2045-12-05', 'cancelled', _cn.at(-60)
+    from generate_series(1, 100 - screening_v2.partner_call_now_requests(_cn.id(1, 1), _cn.at())) g;
+  perform _cn.assert('N 100 requests today', screening_v2.partner_call_now_requests(_cn.id(1, 1), _cn.at()) = 100);
+  perform _cn.person(502); perform _cn.eng(502);
+  r := _cn.start(502);
+  perform _cn.assert('N the 101st request is refused', r = jsonb_build_object('status', 'call_now_cap_reached'), r::text);
+  perform _cn.assert('N the ordinary phone type is not capped by it', _cn.start(502, p_type => 1) ->> 'status' = 'ok');
+  update screening_v2.partner_assessments set call_now_outcome = 'lapsed' where id = a;
+  r := _cn.start(501, _cn.at(70), p_tag => 'fourth');
+  perform _cn.assert('N asking an ended request again is capped too', r = jsonb_build_object('status', 'call_now_cap_reached'), r::text);
+  perform _cn.assert('N the next IST day has a fresh cap', screening_v2.partner_call_now_requests(_cn.id(1, 1), _cn.at(1440)) = 0);
+  delete from screening_v2.partner_assessments where external_application_id like 'cap-%';
+  delete from screening_v2.partner_assessments where external_application_id = _cn.app(502);
+end;
+$$;
+
+-- ── X. Cancel ────────────────────────────────────────────────────────────────────────────────
+do $$
+declare e uuid; r jsonb; before jsonb;
+begin
+  -- Alone: the request dropped, the stamp cleared, Christy stopped.
+  perform _cn.person(601); e := _cn.eng(601);
+  perform _cn.assert('X stamped', _cn.go(601) = 'stamped');
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(601), _cn.at(1));
+  perform _cn.assert('X a Call now cancel with no other open row stops Christy', r = jsonb_build_object('status', 'cancelled', 'stop', 'stopped'), r::text);
+  perform _cn.assert('X its request is cancelled and the stamp cleared', _cn.outcome(601) = 'cancelled'
+    and (select call_now_at is null and state = 'cancelled' and state_reason = 'cancelled_in_ashby'
+           from screening_v2.phone_engagements where id = e));
+  -- Beside the ordinary type's open row: the stop is dropped, the cycle untouched.
+  perform _cn.person(602); e := _cn.eng(602);
+  perform _cn.assert('X the ordinary type is open', _cn.start(602, p_type => 1) ->> 'status' = 'ok');
+  perform _cn.assert('X stamped', _cn.go(602) = 'stamped');
+  select to_jsonb(x) - 'call_now_at' into before from screening_v2.phone_engagements x where x.id = e;
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(602), _cn.at(1));
+  perform _cn.assert('X beside another open phone row the stop is dropped', r = jsonb_build_object('status', 'cancelled', 'stop', 'nothing_to_stop'), r::text);
+  perform _cn.assert('X the request cancelled, the stamp cleared, the cycle otherwise untouched',
+    _cn.outcome(602) = 'cancelled'
+    and (select call_now_at is null from screening_v2.phone_engagements where id = e)
+    and (select to_jsonb(x) - 'call_now_at' from screening_v2.phone_engagements x where x.id = e) = before);
+  perform _cn.assert('X never in the urgent read again', not (_cn.urgent(_cn.at(2)) @> array[e]));
+  -- The ordinary row cancelled while the Call now row is open: the stop is dropped too.
+  perform _cn.person(603); e := _cn.eng(603);
+  perform _cn.start(603, p_type => 1);
+  perform _cn.assert('X stamped', _cn.go(603) = 'stamped');
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(603, 1), _cn.at(1));
+  perform _cn.assert('X cancelling the ordinary row beside an open Call now row stops nothing',
+    r = jsonb_build_object('status', 'cancelled', 'stop', 'nothing_to_stop')
+    and (select state = 'eligible' and call_now_at is not null from screening_v2.phone_engagements where id = e), r::text);
+end;
+$$;
+
+-- ── C. A live call, then called ──────────────────────────────────────────────────────────────
+do $$
+declare e uuid; r jsonb;
+begin
+  perform _cn.person(701); e := _cn.eng(701);
+  perform _cn.assert('C stamped', _cn.go(701) = 'stamped');
+  update screening_v2.phone_engagements set state = 'dialing' where id = e;
+  r := _cn.press(701, _cn.at(1));
+  perform _cn.assert('C in a call: waiting, the stamp kept, not in the urgent read',
+    r ->> 'outcome' = 'waiting_in_call'
+    and (select call_now_at is not null from screening_v2.phone_engagements where id = e)
+    and not (_cn.urgent(_cn.at(1)) @> array[e]), r::text);
+  -- The attempt the dialler made for it (after the request); the call ends with no answer and the
+  -- cycle is eligible again within 30 minutes: never urgent again.
+  perform _cn.dial(e, 1, _cn.at(1));
+  update screening_v2.phone_engagements set state = 'awaiting_retry', no_answer_attempts = 1 where id = e;
+  update screening_v2.phone_engagements set state = 'eligible' where id = e;
+  perform _cn.assert('C an attempt after the request: never urgent again (even before the reconcile)',
+    not (_cn.urgent(_cn.at(5)) @> array[e]));
+  r := _cn.press(701, _cn.at(5));
+  perform _cn.assert('C the press answers called and clears the stamp', r ->> 'outcome' = 'called'
+    and (select call_now_at is null from screening_v2.phone_engagements where id = e), r::text);
+  perform _cn.assert('C called is final', _cn.press(701, _cn.at(6)) ->> 'status' = 'final');
+end;
+$$;
+
+-- ── U. An undialable row is never returned ───────────────────────────────────────────────────
+do $$
+declare e1 uuid; e2 uuid; e3 uuid;
+begin
+  perform _cn.person(801); e1 := _cn.eng(801);
+  perform _cn.person(802); e2 := _cn.eng(802);
+  perform _cn.person(803); e3 := _cn.eng(803);
+  perform _cn.assert('U three stamped', _cn.go(801, _cn.at(40)) = 'stamped' and _cn.go(802, _cn.at(40)) = 'stamped'
+    and _cn.go(803, _cn.at(40)) = 'stamped');
+  insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source)
+  values (_cn.id(10, 801), _cn.digest('line-801'), 'operator', 'operator');
+  update screening_v2.ashby_application_links set job_mapping_id = _cn.id(13, 2) where id = _cn.link(802);
+  update screening_v2.phone_engagements set next_eligible_at = _cn.at(120) where id = e3;
+  perform _cn.assert('U suppressed, paused, or moved later after the stamp: none is returned',
+    not (_cn.urgent(_cn.at(41)) && array[e1, e2, e3]));
+  perform _cn.assert('U and the press answers why', _cn.press(801, _cn.at(41)) ->> 'outcome' = 'refused_do_not_call'
+    and _cn.press(802, _cn.at(41)) ->> 'outcome' = 'waiting_job_paused');
+end;
+$$;
+
+-- ── F. A no-answer retry brought forward; a booked callback untouched ────────────────────────
+do $$
+declare e uuid; e2 uuid; before jsonb;
+begin
+  perform _cn.person(901); e := _cn.eng(901);
+  perform _cn.dial(e, 1, '2045-12-04T05:00:00Z');
+  update screening_v2.phone_engagements set no_answer_attempts = 1, next_eligible_at = _cn.at(150) where id = e;
+  perform _cn.assert('F a waiting no-answer retry is stamped', _cn.go(901) = 'stamped');
+  perform _cn.assert('F its next try is brought forward to now',
+    (select next_eligible_at = _cn.at() and call_now_at = _cn.at() and state = 'eligible'
+       from screening_v2.phone_engagements where id = e));
+  perform _cn.assert('F and it is in the urgent read', _cn.urgent(_cn.at(1)) @> array[e]);
+  -- Today's limit used up: not brought forward.
+  perform _cn.person(902); e2 := _cn.eng(902);
+  perform _cn.dial(e2, 1, _cn.at(-200)); perform _cn.dial(e2, 2, _cn.at(-100), 2);
+  update screening_v2.phone_engagements set no_answer_attempts = 2, next_eligible_at = '2045-12-06T04:00:00Z' where id = e2;
+  select to_jsonb(x) into before from screening_v2.phone_engagements x where x.id = e2;
+  perform _cn.assert('F today''s 2 calls used: refused', _cn.go(902) = 'refused_two_today');
+  perform _cn.assert('F next try untouched', (select to_jsonb(x) from screening_v2.phone_engagements x where x.id = e2) = before);
+end;
+$$;
+
+-- ── V. The view and the reconcile ────────────────────────────────────────────────────────────
+do $$
+declare v jsonb; r jsonb;
+begin
+  v := screening_v2.partner_assessment_view(_cn.id(1, 1), _cn.aid(201));
+  perform _cn.assert('V a Call now row carries its request and the booked time',
+    v -> 'call_now' ->> 'outcome' = 'refused_booked'
+    and (v -> 'call_now' ->> 'call_at')::timestamptz = '2045-12-06T06:00:00Z'
+    and (v -> 'call_now' ->> 'requested_at')::timestamptz = _cn.at()
+    and v -> 'call_now' ->> 'day' = '2045-12-05'
+    and v -> 'call_now' ? 'opens_at'
+    and jsonb_typeof(v -> 'phone') = 'object', v::text);
+  v := screening_v2.partner_assessment_view(_cn.id(1, 1), _cn.aid(602, 1));
+  perform _cn.assert('V an ordinary phone row carries none', v -> 'call_now' = 'null'::jsonb and jsonb_typeof(v -> 'phone') = 'object', v::text);
+  r := screening_v2.partner_reconcile_call_now(_cn.at(20), 1000);
+  perform _cn.assert('V the reconcile presses every open request', r ->> 'status' = 'ok' and (r ->> 'scanned')::integer >= 10, r::text);
+  perform _cn.assert('V the reconcile leaves final requests alone',
+    (select call_now_outcome from screening_v2.partner_assessments where id = _cn.aid(208)) = 'refused_do_not_call'
+    and (select call_now_outcome from screening_v2.partner_assessments where id = _cn.aid(701)) = 'called');
+  perform _cn.assert('V bad input', screening_v2.partner_reconcile_call_now(_cn.at(), 0) = jsonb_build_object('status', 'invalid_request')
+    and screening_v2.partner_press_call_now(null, _cn.aid(1), _cn.at()) = jsonb_build_object('status', 'invalid_request')
+    and screening_v2.partner_press_call_now(_cn.id(1, 1), _cn.aid(602, 1), _cn.at()) = jsonb_build_object('status', 'not_found'));
+end;
+$$;
+
+do $$
+begin
+  perform _cn.assert('Z every section ran',
+    (select count(distinct left(label, 2)) from _cn.passed) >= 12);
+  raise notice 'ASHBY PARTNER CALL NOW: % assertions passed', (select count(*) from _cn.passed);
+end;
+$$;
+
+rollback;

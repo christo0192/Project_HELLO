@@ -63,6 +63,8 @@ const check = (schema: Schema, value: unknown) => validateSchema(contract, schem
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const MIGRATION = readFileSync(path.join(REPO, 'app/supabase/migrations/0213_hiku_ashby_christy.sql'), 'utf8').replace(/\r\n/g, '\n');
+/** 0214 re-declares the phone start (Call now): the statuses it writes are the newest declaration's. */
+const MIGRATION_0214 = readFileSync(path.join(REPO, 'app/supabase/migrations/0214_hiku_ashby_call_now.sql'), 'utf8').replace(/\r\n/g, '\n');
 /** A phone type on a NON-home connection (to prove the home rule). */
 const TYPE_AP = '6a000000-0000-4000-8000-0000000000a3';
 const ENG = '6a000000-0000-4000-8000-0000000000e1';
@@ -530,9 +532,9 @@ function sqlParams(fn: string): string[] {
 }
 
 /** Every status literal a function of 0213 can answer. */
-function sqlStatuses(fn: string): string[] {
-  const start = MIGRATION.indexOf(`create or replace function screening_v2.${fn}(`);
-  const body = MIGRATION.slice(start, MIGRATION.indexOf('\n$$;', start));
+function sqlStatuses(fn: string, migration: string = MIGRATION): string[] {
+  const start = migration.indexOf(`create or replace function screening_v2.${fn}(`);
+  const body = migration.slice(start, migration.indexOf('\n$$;', start));
   return [...new Set([...body.matchAll(/'status', '([a-z_]+)'/g)].map((m) => m[1]!))];
 }
 
@@ -580,7 +582,10 @@ describe('the phone store: one 0213 function per method, with its exact paramete
     expect(await start({ status: 'already_assessing' })).toEqual({ status: 'already_assessing' });
     for (const s of PHONE_START_REFUSALS) expect(await start({ status: s })).toEqual({ status: s });
     for (const bad of [{ status: 'mail_unavailable' }, { status: 'weird' }, null, 'ok', []]) expect(await start(bad)).toEqual({ status: 'unexpected' });
-    const written = sqlStatuses('partner_start_phone_assessment');
+    // 0213 wrote every refusal but the Call now cap; 0214 (the live declaration) writes them all.
+    expect(sqlStatuses('partner_start_phone_assessment').sort())
+      .toEqual([...PHONE_START_REFUSALS.filter((r) => r !== 'call_now_cap_reached'), 'already_assessing', 'ok', 'replay'].sort());
+    const written = sqlStatuses('partner_start_phone_assessment', MIGRATION_0214);
     expect(written.sort()).toEqual([...PHONE_START_REFUSALS, 'already_assessing', 'ok', 'replay'].sort());
   });
 

@@ -49,10 +49,15 @@
  * NEVER IN A BODY: a phone number, a name, an address, a transcript, the candidate's words, or any id
  * other than Ashby's own `assessment_id` and the candidate id inside the one link. Unreadable facts are
  * never guessed at: `phone_facts_unreadable`, nothing sent.
+ *
+ * CALL NOW (CHRISTY) (0214). A Call now row reports exactly as above (same codes, same status, same
+ * result); while the row is open and not ended it also carries one "Call now" line: a plain sentence
+ * for the request's outcome (CALL_NOW_SENTENCES). No line before the first press, after the call, or
+ * for a cancelled or closed request, nor when the request cannot be read.
  */
 
 import { firstWebOrigin } from './invite-token.js';
-import type { PartnerAssessmentView, PhoneBlock, PhoneFacts } from './store.js';
+import type { CallNowFacts, CallNowOutcome, PartnerAssessmentView, PhoneBlock, PhoneFacts } from './store.js';
 import type { AshbyDataValue, AshbyUpdateBody, AshbyView } from './view.js';
 
 /** The recruiter-visible words. Plain, no em dash. */
@@ -256,6 +261,64 @@ export function ashbyPhoneWaitingStatus(): AshbyDataValue {
   return status(PHONE_VIEW_WORDS.waiting);
 }
 
+/**
+ * 0214: the "Call now" line, per request outcome. Plain sentences, no em dash, no ids. Null: no line
+ * (the call went out, the request was cancelled, or the assessment closed). `refused_booked` is
+ * worded with the booked time by `callNowSentence`.
+ */
+export const CALL_NOW_SENTENCES: Readonly<Record<CallNowOutcome, string | null>> = Object.freeze({
+  stamped: 'Christy is calling next.',
+  waiting_not_imported: 'Waiting for the candidate to be moved to Hello Christy or New Lead.',
+  waiting_stage: 'Waiting for the candidate to be moved to Hello Christy or New Lead.',
+  waiting_prereqs: "Waiting for the candidate's details to be ready in HIKU.",
+  waiting_window: 'Christy will call when calling hours open at 9 AM.',
+  waiting_cold_off: 'Cold calling is off.',
+  waiting_warm_off: 'Calling from Hello Christy is off.',
+  waiting_no_agent: 'No Christy agent is set up for this job.',
+  waiting_job_paused: 'This job is paused in HIKU.',
+  waiting_in_call: 'A call with this candidate is in progress.',
+  waiting_retry: 'Christy will call at the next retry time.',
+  waiting_not_dialable: 'Christy cannot call yet. HIKU checks again every minute.',
+  refused_booked: 'The candidate booked a call.',
+  refused_finished: 'The screening is finished. Ask for a re-screen in HIKU.',
+  refused_three_calls: 'Already called 3 times. Ask for a re-screen in HIKU.',
+  refused_two_today: 'Already called twice today.',
+  refused_called_today: 'Already called today for another job.',
+  refused_do_not_call: 'The candidate asked not to be called.',
+  refused_no_number: 'No valid phone number.',
+  refused_closed: 'The application is closed in HIKU.',
+  refused_stage_conflict: 'The candidate is in a stage Christy does not call from.',
+  lapsed: 'No call went out today. Start Call now again tomorrow.',
+  called: null,
+  cancelled: null,
+  closed: null,
+});
+
+const IST_OFFSET_MS = 330 * 60_000;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/** "Thu 17 Dec, 3:30 PM" in IST, from an ISO instant; null when it cannot be read. */
+export function istDayTime(iso: string): string | null {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms + IST_OFFSET_MS);
+  const h24 = d.getUTCHours();
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${h12}:${mm} ${h24 < 12 ? 'AM' : 'PM'}`;
+}
+
+/** The sentence for one request, or null (no line). */
+export function callNowSentence(f: CallNowFacts): string | null {
+  if (f.outcome === null) return null;
+  if (f.outcome === 'refused_booked' && f.callAt !== null) {
+    const when = istDayTime(f.callAt);
+    if (when !== null) return `The candidate booked a call for ${when} IST.`;
+  }
+  return CALL_NOW_SENTENCES[f.outcome];
+}
+
 /** view.ts calls this for a row of product and channel `phone` with a lower-case UUID id. */
 export function computeAshbyPhoneView(view: PartnerAssessmentView, assessmentId: string, webOrigin: string): AshbyView {
   const a = view.assessment;
@@ -287,12 +350,21 @@ export function computeAshbyPhoneView(view: PartnerAssessmentView, assessmentId:
   const link = parts.ended ? hikuCandidateLink(webOrigin, facts.candidateId ?? a.candidateId) : null;
   if (parts.result !== undefined && link === null) return { code: 'report_link_unavailable', body: null, complete: false };
 
+  // 0214: the Call now line, on an open row only (never with a result or an ended cycle).
+  const callNowRead = view.callNow;
+  const callNowLine = !parts.ended && !parts.complete && !settled && callNowRead && callNowRead.ok
+    ? callNowSentence(callNowRead)
+    : null;
+  const meta: AshbyDataValue[] = callNowLine === null
+    ? parts.meta
+    : [...parts.meta, { identifier: 'call_now', label: 'Call now', type: 'string', value: callNowLine }];
+
   const body: AshbyUpdateBody = {
     ...base,
     assessment_status: parts.status,
     ...(parts.result === undefined ? {} : { assessment_result: parts.result }),
     ...(link === null ? {} : { assessment_profile_url: { identifier: 'hiku_report', label: 'Open in HIKU', type: 'url', value: link } }),
-    ...(parts.meta.length > 0 ? { metadata: parts.meta } : {}),
+    ...(meta.length > 0 ? { metadata: meta } : {}),
   };
   return { code: parts.code, body, complete: parts.complete };
 }

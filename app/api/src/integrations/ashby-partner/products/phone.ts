@@ -26,6 +26,13 @@
  * (the reconcile pass stops it once it is waiting again), and an application not imported yet is stopped
  * when it arrives. A result already in: `finished`, nothing touched. Cancel is the safe direction: it is
  * not gated on the phone product or the update switch.
+ *
+ * CALL NOW (CHRISTY) (0214). The one exception to "starting it never calls anyone": for a Call now type
+ * (the API has checked its switch) an `ok` or `replay` start is followed by ONE
+ * `partner_press_call_now`, which moves the application's waiting call to the front of the queue when
+ * every rule allows (or records why not). It never dials, creates a cycle or books a call; the due loop
+ * and `admit_phone_attempt` still decide the call. A failed press changes nothing the start answered:
+ * the 60 s reconcile presses again.
  */
 
 import type { PhoneStartRefusalCode } from '../errors.js';
@@ -37,7 +44,7 @@ import { ashbyPhoneStartStatus, ashbyPhoneWaitingStatus } from '../view-phone.js
 import type { R1CancelOutcome } from './r1.js';
 
 export interface PhoneStartDeps {
-  store: Pick<PartnerRouteStore, 'startPhoneAssessment' | 'readAssessmentView'>;
+  store: Pick<PartnerRouteStore, 'startPhoneAssessment' | 'readAssessmentView' | 'pressCallNow'>;
   nowMs: () => number;
 }
 
@@ -69,6 +76,7 @@ export async function startPhoneAssessment(
   deps: PhoneStartDeps,
   connectionId: string,
   request: StartRequest,
+  opts: { callNow?: boolean } = {},
 ): Promise<PhoneStartOutcome> {
   const answer = await deps.store.startPhoneAssessment({
     connectionId,
@@ -84,6 +92,13 @@ export async function startPhoneAssessment(
     case 'ok':
     case 'replay': {
       const replay = answer.status === 'replay';
+      if (opts.callNow === true && deps.store.pressCallNow !== undefined) {
+        try {
+          await deps.store.pressCallNow(connectionId, answer.assessmentId, new Date(deps.nowMs()).toISOString());
+        } catch {
+          // The start is committed; the call-now reconcile presses again within a minute.
+        }
+      }
       const inlineStatus = await inlineStatusOf(deps, connectionId, answer.assessmentId, answer.attached, replay);
       return { kind: replay ? 'replay' : 'started', assessmentId: answer.assessmentId, inlineStatus };
     }

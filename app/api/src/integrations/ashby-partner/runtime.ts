@@ -50,6 +50,7 @@ import { r1VerdictAlwaysActsEnabled } from '../../lib/r1/config.js';
 import {
   homeAshbyApiKey,
   homeAshbyWritesActive,
+  loadAshbyPartnerCallNowEnabled,
   loadAshbyPartnerConfig,
   loadAshbyPartnerUpdatesConfig,
   loadHikuMailConfig,
@@ -128,6 +129,8 @@ interface Switches {
   partner: boolean;
   mail: boolean;
   updates: boolean;
+  /** 0214: ASHBY_PARTNER_CALL_NOW_ENABLED (with the partner switch). */
+  callNow: boolean;
 }
 
 export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = {}): AshbyPartnerRuntimeHandle | null {
@@ -139,6 +142,7 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
       partner: loadAshbyPartnerConfig(env()).enabled,
       mail: mailConfig().mailEnabled,
       updates: updatesConfig().updatesEnabled,
+      callNow: loadAshbyPartnerCallNowEnabled(env()),
     };
   };
   // THE GATE (R-G). Nothing below runs unless the partner switch is "true". With it alone, a tick runs
@@ -257,6 +261,20 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
       }
     } catch {
       logger.warn('unknown_event', { error_category: 'hiku_phone_reconcile_throw' });
+    }
+    // 0214: the Call now requests, pressed again, only while their own switch is on.
+    if (s.callNow && updateStore.reconcileCallNow !== undefined) {
+      try {
+        const answer = await updateStore.reconcileCallNow(nowIso, ASHBY_PARTNER_RUNTIME_BOUNDS.reconcileBatch);
+        if (answer.status !== 'ok') {
+          logger.warn('unknown_event', { error_category: 'hiku_call_now_reconcile_error', error_type: answer.status });
+        } else if (answer.changed > 0) {
+          logger.info('unknown_event', { error_category: 'hiku_call_now_reconcile_worked', status: answer.changed });
+          worked = true;
+        }
+      } catch {
+        logger.warn('unknown_event', { error_category: 'hiku_call_now_reconcile_throw' });
+      }
     }
     if (!s.updates) return worked;
     try {
