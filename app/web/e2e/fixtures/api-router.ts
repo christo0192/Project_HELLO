@@ -517,6 +517,16 @@ const ROUTES: Array<[string, string, Handler]> = [
   }],
   ['POST', '/api/roles/draft/:id/cancel', () => ok({ cancelled: true })],
   ['POST', '/api/roles/questions/rephrase', ({ body }) => ok({ question: `Could you tell me ${String(body?.question ?? '').replace(/[?.!]+$/, '').toLowerCase()}?` })],
+  // "Shorten with Ask Hiku": a stand-in rewrite, whole sentences only, never past 1,300 characters.
+  ['POST', '/api/roles/jd/shorten', ({ body }) => {
+    const sentences = String(body?.jd ?? '').replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]+/g) ?? [];
+    let jd = '';
+    for (const s of sentences) {
+      if (jd.length + s.length > 1300) break;
+      jd += s;
+    }
+    return ok({ jd: jd.trim() || 'Role: as described.' });
+  }],
   // The auto question parts line under each saved question: the stub world has
   // none worked out, which the editor shows as nothing at all.
   ['GET', '/api/roles/:id/question-parts', ({ params }, db) => (

@@ -333,7 +333,8 @@ describe('R51: a tool call does bounded work on worst-case arguments', () => {
         // Long free text is never stored as text (R51).
         expect(JSON.stringify(recorder.rows[0].args)).not.toContain(big.slice(0, 300));
         if (name === 'enabled-write') {
-          expect(outcome).toMatchObject({ kind: 'ok', verification: { status: 'verified' } });
+          // Over the 1,500 characters Christy reads: refused before any request, still bounded.
+          expect(outcome).toMatchObject({ kind: 'failed', code: 'jd_too_long' });
           expect(recorder.rows[0].args).toMatchObject({ title: 'x', jd: { chars: big.length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) } });
         }
       }
@@ -433,6 +434,39 @@ describe('agents.create_draft', () => {
       expect(r.outcome).toMatchObject({ kind: 'failed', code: 'attachment_not_found' });
       expect(w2.call).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('a phone agent\'s job description is at most 1,500 characters (Christy reads no more)', () => {
+  const ATT_LONG = 'abababab-abab-4bab-8bab-abababababab';
+
+  it('agents.create_draft: a typed or uploaded JD over 1,500 is refused with jd_too_long before any request; 1,500 (emoji counted once) goes through', async () => {
+    const tooLong = 'x'.repeat(1501);
+    const w = world();
+    expect((await execute(w, 'agents.create_draft', { title: 'Sales advisor', jd: tooLong })).outcome).toMatchObject({ kind: 'failed', code: 'jd_too_long' });
+    w.attachments.push({ id: ATT_LONG, conversationId: CONV, ownerId: USER, filename: 'jd.pdf', mime: 'application/pdf', bytes: 10, textChars: 4000, text: 'Long JD. '.repeat(500), createdAt: 'now' });
+    expect((await execute(w, 'agents.create_draft', { title: 'Sales advisor', jd_attachment_id: ATT_LONG })).outcome).toMatchObject({ kind: 'failed', code: 'jd_too_long' });
+    expect(w.call).not.toHaveBeenCalled();
+
+    const fits = '😀'.repeat(10) + 'y'.repeat(1490); // 1,500 characters, 1,510 UTF-16 units
+    const ok1 = world({
+      [K.create]: (body: unknown) => ok({ ...(body as object), id: ROLE }, 201),
+      [K.roleGet]: ok({ ...ROLE_ROW, title: 'Sales advisor', jd: fits, agent_name: null, bot_type: null, interest_check: false }),
+      [K.parts]: ok({ questions: [] }),
+    });
+    expect((await execute(ok1, 'agents.create_draft', { title: 'Sales advisor', jd: fits })).outcome).toMatchObject({ kind: 'ok' });
+    expect((ok1.sent[0].body as { jd: string }).jd).toBe(fits);
+  });
+
+  it('agents.update: a phone agent\'s JD over 1,500 is refused before the write; an R1 agent\'s is not held to it', async () => {
+    const tooLong = 'z'.repeat(2000);
+    const phone = world({ [K.update]: (body: unknown) => ok({ ...ROLE_ROW, ...(body as object) }), [K.roleGet]: ok({ ...ROLE_ROW, interview_kind: null }) });
+    expect((await execute(phone, 'agents.update', { role_id: ROLE, patch: { jd: tooLong } })).outcome).toMatchObject({ kind: 'failed', code: 'jd_too_long' });
+    expect(phone.sent.map((s) => s.key)).not.toContain(K.update);
+
+    const r1 = world({ [K.update]: (body: unknown) => ok({ ...ROLE_ROW, ...(body as object) }), [K.roleGet]: ok({ ...ROLE_ROW, interview_kind: 'sales_r1', jd: tooLong }) });
+    await execute(r1, 'agents.update', { role_id: ROLE, patch: { jd: tooLong } });
+    expect(r1.sent.map((s) => s.key)).toContain(K.update);
   });
 });
 

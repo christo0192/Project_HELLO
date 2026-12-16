@@ -57,6 +57,7 @@ import { plainErrorText } from "../lib/api-error-copy";
 import { useAuth } from "../lib/auth";
 import { agentLabel, agentWithRoleLabel, roleAgentName } from "../lib/role-label";
 import { useRoleQuestionParts, useRolesCacheWrites, useRolesList } from "../lib/query/roles";
+import { PHONE_JD_MAX_CHARS, formatChars, jdCharCount } from "../lib/phone-jd";
 
 interface QuestionRow {
   id: string;
@@ -1065,6 +1066,70 @@ function RoleForm({
     setBotType(next);
   };
   const [jd, setJd] = useState(role?.jd ?? "");
+  /**
+   * "Shorten with Ask Hiku". `jdBefore` is the person's OWN text from before the first
+   * rewrite (a second press keeps the first one's), so Undo always brings their words back.
+   */
+  const jdRef = useRef(jd);
+  jdRef.current = jd;
+  const [jdBefore, setJdBefore] = useState<string | null>(null);
+  const [shortening, setShortening] = useState(false);
+  const [shortenError, setShortenError] = useState<string | null>(null);
+  const [jdStatus, setJdStatus] = useState("");
+  /** Numbers of the person's text the last rewrite left out, as they wrote them. */
+  const [jdDropped, setJdDropped] = useState<string[]>([]);
+  /** What Save sends (trimmed), counted the way the database and Christy count it. */
+  const jdChars = jdCharCount(jd.trim());
+  const jdOver = phoneAgent && jdChars > PHONE_JD_MAX_CHARS;
+  /** Changed in THIS edit. An untouched long JD on an older agent never blocks other edits. */
+  const jdChanged = jd.trim() !== (role?.jd ?? "").trim();
+  const jdBlocksSave = jdOver && jdChanged;
+  const shortenInert = shortening || !jd.trim();
+
+  async function shortenJd() {
+    const text = jdRef.current.trim();
+    if (!text || shortening) return;
+    setShortenError(null);
+    setShortening(true);
+    setJdStatus("Ask Hiku is rewriting the job description…");
+    try {
+      const { jd: next, dropped_numbers: dropped } = await api.shortenJobDescription(text, title);
+      // The person's words win: if they typed while Hiku was rewriting, the rewrite is dropped.
+      if (jdRef.current.trim() !== text) {
+        setJdStatus("The job description changed while Ask Hiku was rewriting it, so the rewrite was not used.");
+        return;
+      }
+      const own = jdRef.current;
+      setJdBefore((prev) => prev ?? own);
+      setJd(next);
+      setJdDropped(dropped ?? []);
+      // Show the rewrite from its start, not from wherever the old text was scrolled to.
+      const box = document.getElementById("role-jd");
+      if (box) box.scrollTop = 0;
+      setJdStatus(
+        `Ask Hiku rewrote the job description: ${formatChars(jdCharCount(next))} of ${formatChars(PHONE_JD_MAX_CHARS)} characters. Check it before you save. Undo brings your text back.${dropped?.length ? ` Numbers left out: ${dropped.join(", ")}.` : ""}`,
+      );
+    } catch (err) {
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "Ask Hiku could not rewrite this right now. Your text is unchanged. Try again.";
+      setShortenError(message);
+      setJdStatus(message);
+    } finally {
+      setShortening(false);
+    }
+  }
+
+  function undoShorten() {
+    if (jdBefore === null) return;
+    setJd(jdBefore);
+    setJdBefore(null);
+    setJdDropped([]);
+    setShortenError(null);
+    setJdStatus("Your own job description is back.");
+    document.getElementById("role-jd")?.focus();
+  }
   // Read-only on this form since the textarea was removed: the value is
   // still submitted, so an existing role keeps what it was saved with.
   const [interviewerInstructions] = useState(role?.interviewer_instructions ?? "");
@@ -1464,6 +1529,15 @@ function RoleForm({
       setFormError(questionIssue);
       return;
     }
+    // A phone agent's job description changed in this edit and now runs past what Christy
+    // reads: held here, beside Save, with the way out named. An untouched long one passes.
+    if (jdBlocksSave) {
+      setFormError(
+        `The job description is ${formatChars(jdChars)} characters. Christy reads only the first ${formatChars(PHONE_JD_MAX_CHARS)}, so shorten it before saving (Ask Hiku can do it).`,
+      );
+      document.getElementById("role-jd")?.focus();
+      return;
+    }
 
     const required_skills = skillsText
       .split(",")
@@ -1672,6 +1746,8 @@ function RoleForm({
 
             setDraftError(null);
             setJd(draft.jd);
+            // A new draft replaces the box: an older Undo would bring back text from before it.
+            setJdBefore(null);
             setSkillsText(draft.required_skills.join(", "));
             setQuestions(
               draft.screening_template.map((q) => ({
@@ -1729,11 +1805,93 @@ function RoleForm({
               id={id}
               value={jd}
               onChange={(e) => setJd(e.target.value)}
-              rows={4}
+              rows={phoneAgent ? 8 : 4}
               placeholder="Paste the JD or a short summary…"
+              aria-describedby={phoneAgent ? "role-jd-count" : undefined}
+              aria-invalid={jdBlocksSave || undefined}
             />
           )}
         </Field>
+        {/* PHONE agents only: Christy reads up to PHONE_JD_MAX_CHARS of this text and answers
+            candidates' side questions from it. An R1 (Lexy) agent's job description is not read
+            by the mock call at all, so it gets no limit and no counter that would suggest one. */}
+        {phoneAgent && (
+          <div className="-mt-3 space-y-2" data-role-jd-tools="">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <p
+                id="role-jd-count"
+                data-role-jd-count=""
+                className={`text-xs leading-5 tabular-nums ${jdOver ? "font-semibold text-error-text" : "text-ink-secondary"}`}
+              >
+                {formatChars(jdChars)} of {formatChars(PHONE_JD_MAX_CHARS)} characters
+                {jdOver ? ". Christy reads only the first 1,500." : ""}
+              </p>
+              <button
+                type="button"
+                onClick={() => void shortenJd()}
+                // `aria-disabled` and a guard in the handler, never `disabled`: the idiom
+                // `AskHikuButton` and Rephrase use, so a keyboard press keeps focus here.
+                aria-disabled={shortenInert}
+                aria-busy={shortening}
+                data-role-jd-shorten=""
+                // Rephrase's quiet Ask Hiku look (Save stays the one filled action on this form),
+                // with Hiku's mark. No `opacity-*`: the busy label is the state a reader waits on.
+                className={`inline-flex min-h-9 items-center gap-2 rounded-control border px-3 text-label font-medium transition-colors duration-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink ${
+                  shortenInert
+                    ? "cursor-not-allowed border-line-strong bg-surface-secondary text-ink-tertiary"
+                    : "border-[var(--control)] bg-surface text-ink hover:bg-surface-secondary"
+                }${shortening ? " cursor-progress" : ""}`}
+              >
+                <span aria-hidden="true">{shortening ? "◐" : "✦"}</span>
+                <span>
+                  {shortening
+                    ? "Rewriting…"
+                    : jdOver
+                      ? "Shorten with Ask Hiku"
+                      : "Rewrite with Ask Hiku"}
+                </span>
+              </button>
+              {jdBefore !== null && !shortening && (
+                <button
+                  type="button"
+                  onClick={undoShorten}
+                  data-role-jd-undo=""
+                  className="inline-flex min-h-9 items-center rounded-control border border-[var(--control)] bg-surface px-3 text-label font-medium text-ink transition-colors duration-hover hover:bg-surface-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ink"
+                >
+                  Undo
+                </button>
+              )}
+            </div>
+            {jdOver && (
+              <InlineNotice tone="warning" role="none" className="text-label">
+                Over the limit. Christy reads only the first 1,500 characters, so anything after that is
+                never used. {jdChanged ? "Shorten it to save." : "Shorten it when you can."}
+              </InlineNotice>
+            )}
+            {jdBefore !== null && !shortening && (
+              <p data-role-jd-check="" className="text-xs leading-5 text-ink-secondary">
+                Check it before you save. Christy answers candidates from this text. She does not quote pay or
+                joining dates, even if they are here.
+              </p>
+            )}
+            {jdBefore !== null && !shortening && jdDropped.length > 0 && (
+              <p data-role-jd-dropped="" className="text-xs leading-5 text-ink">
+                Numbers from your text that were left out: {jdDropped.join(", ")}. Add back any that candidates
+                may ask about.
+              </p>
+            )}
+            {shortenError && (
+              <p role="alert" data-role-jd-error="" className="text-xs leading-5 text-error-text">
+                {shortenError}
+              </p>
+            )}
+            {/* PERMANENT, so the outcome of a press is announced (a region mounted with its
+                content is not reliably read). */}
+            <p role="status" aria-live="polite" className="sr-only" data-role-jd-status="">
+              {jdStatus}
+            </p>
+          </div>
+        )}
 
         <Field
           label="Required skills"

@@ -20591,3 +20591,81 @@ class TestItemTurnClientGateFlag(unittest.IsolatedAsyncioTestCase):
         self.assertIs(posts[0][1]["is_gate"], True)
         self.assertNotIn("is_gate", posts[1][1])
         self.assertEqual(posts[1][1]["turn_started_at_ms"], 1723000000123)
+
+
+class TestPhoneJd1500(unittest.TestCase):
+    """PHONE_JD_MAX_CHARS: Christy reads 1,500 characters of the job description.
+
+    A side question is answered by the session model from the cached call
+    prompt (`_phone_instructions_text`), whose "Role focus" block is the job
+    description; the Q&A turn tells it to use only that verified role context.
+    So a fact at character ~1,400 must survive every cut on the way in.
+    """
+
+    def setUp(self):
+        # tests/test_agent.py reloads agent.py against a MOCK prompting module,
+        # so in a shared run agent's bound helpers can still be MagicMocks. This
+        # class is about the REAL prompt text: bind the real helpers (as
+        # test_m036_warm_facts.TestPromptSnapshots does).
+        restore = patch.multiple(
+            agent_mod,
+            prompting_format_resume_facts=prompting.format_resume_facts,
+            system_prompt=prompting.system_prompt,
+        )
+        restore.start()
+        self.addCleanup(restore.stop)
+
+    @staticmethod
+    def _jd(length=2000):
+        # 1,399 characters, the fact starting at character 1,400, filler past 2,000.
+        head = "a" * 1390 + "₹ 9 lakh."
+        assert len(head) == 1399
+        return head + "FACT1400 night shift 9 PM to 6 AM." + "z" * (length - 1399 - 34)
+
+    def _state(self, role_focus):
+        state = phone.PhoneAssessmentState.parse(_plan_payload())
+        state.role_title = "Sales Advisor"
+        state.role_focus = role_focus
+        state.resume_facts = {"current_role": "Advisor"}
+        return state
+
+    def test_the_limit_is_1500(self):
+        self.assertEqual(phone.PHONE_JD_MAX_CHARS, 1500)
+
+    def test_assessment_state_keeps_exactly_1500_characters(self):
+        jd = self._jd()
+        payload = _plan_payload()
+        payload["context"]["role_focus"] = jd
+        state = phone.PhoneAssessmentState.parse(payload)
+        self.assertEqual(state.role_focus, jd[:1500])
+        self.assertEqual(len(state.role_focus), 1500)
+
+    def test_the_phone_prompt_holds_the_fact_at_character_1400_and_nothing_past_1500(self):
+        jd = self._jd()
+        text = agent_mod._phone_instructions_text(self._state(jd))
+        self.assertIn("FACT1400 night shift 9 PM to 6 AM.", text)
+        self.assertIn(jd[:1500], text)
+        self.assertNotIn(jd[:1501], text)
+
+    def test_a_556_character_jd_renders_byte_for_byte_as_before(self):
+        # Before: `[:600]` in agent.py, then `[:900]` in the builder. With the
+        # constant at 600 the new code takes exactly those cuts, so it renders the
+        # old prompt; a 556-character JD must be identical at 1,500.
+        jd = ("Sell our courses to working professionals. " * 20)[:556]
+        self.assertEqual(len(jd), 556)
+        new = agent_mod._phone_instructions_text(self._state(jd))
+        with patch.object(phone, "PHONE_JD_MAX_CHARS", 600):
+            old = agent_mod._phone_instructions_text(self._state(jd))
+        self.assertEqual(new, old)
+        # ...and a long JD really does differ (the patch is not a no-op).
+        long_jd = self._jd()
+        with patch.object(phone, "PHONE_JD_MAX_CHARS", 600):
+            old_long = agent_mod._phone_instructions_text(self._state(long_jd))
+        self.assertNotIn("FACT1400", old_long)
+        self.assertNotEqual(agent_mod._phone_instructions_text(self._state(long_jd)), old_long)
+
+    def test_the_browser_builder_keeps_its_900_cut(self):
+        jd = self._jd()
+        browser = prompting.system_prompt(candidate_name="X", role_title="R", role_focus=jd)
+        self.assertIn(jd[:900], browser)
+        self.assertNotIn(jd[:901], browser)

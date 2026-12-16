@@ -9,6 +9,7 @@ import {
   roleDraftSchema,
   rephraseQuestionSchema,
   roleIdParamSchema,
+  shortenJdSchema,
   updateRoleSchema,
 } from '../schemas/roles.js';
 import { requireRole } from '../lib/rbac.js';
@@ -21,6 +22,8 @@ import {
   startRoleDraft,
 } from '../lib/role-draft-jobs.js';
 import { rephraseQuestion, RoleDraftError } from '../lib/role-authoring.js';
+import { droppedNumbers, shortenJobDescription } from '../lib/jd-shorten.js';
+import { jdCharCount } from '../lib/phone-jd.js';
 import { questionPartsEnabled, scheduleRoleQuestionParts, type QuestionPartsStore } from '../lib/question-parts-jobs.js';
 import { createQuestionPartsStore } from '../lib/question-parts-store.js';
 import { withPartsCache } from '../lib/question-parts-cache.js';
@@ -283,6 +286,42 @@ rolesRouter.post(
             message: detail ? `${err.message} It says ${detail}.` : err.message,
             details: { reason: err.reason },
           },
+        });
+      }
+      next(err);
+    }
+  },
+);
+
+/**
+ * "Shorten with Ask Hiku": rewrite a job description to at most 1,500 characters
+ * (PHONE_JD_MAX_CHARS), the most Christy reads, keeping only facts the text gives.
+ *
+ * Synchronous like Rephrase, WRITES NO ROLE (the editor shows the result, the person
+ * saves it), and 422 with a plain reason when the model cannot do it within its
+ * budget. Audited like Rephrase, with character counts only: no job description
+ * text goes into the audit row or a log line.
+ */
+rolesRouter.post(
+  '/jd/shorten',
+  requireRole('interviewer'),
+  validateBody(shortenJdSchema),
+  async (req, res, next) => {
+    const { jd, title } = req.body as { jd: string; title?: string };
+    try {
+      const shortened = await shortenJobDescription({ jd, title });
+      try {
+        await recordAudit(req, 'resource.generate', 200, {
+          metadata: { action: 'jd_shorten', input_chars: jdCharCount(jd), output_chars: jdCharCount(shortened) },
+        });
+      } catch {
+        /* as with /questions/rephrase: this writes no role, so a dead sink must not lose it */
+      }
+      res.json({ jd: shortened, dropped_numbers: droppedNumbers(jd, shortened) });
+    } catch (err) {
+      if (err instanceof RoleDraftError) {
+        return res.status(422).json({
+          error: { type: 'unprocessable_entity', message: err.message, details: { reason: err.reason } },
         });
       }
       next(err);

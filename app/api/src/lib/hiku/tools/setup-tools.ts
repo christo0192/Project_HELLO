@@ -38,6 +38,7 @@
 import { z } from 'zod';
 import { createMetricSchema, putRoleScorecardSchema, redistributeSchema } from '../../../schemas/scorecards.js';
 import { createRoleSchema, updateRoleSchema } from '../../../schemas/roles.js';
+import { PHONE_JD_MAX_CHARS, jdCharCount } from '../../phone-jd.js';
 import { classifyHandlerResult } from '../confirm.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
@@ -159,6 +160,15 @@ type AttachmentArgs = z.infer<typeof attachmentTextInput>;
 function failed(code: string): HikuHandlerResult {
   return { status: 'failed', code };
 }
+
+/** True when a job description is longer than Christy reads (code points, as the database cuts). */
+function jdOverPhoneLimit(jd: unknown): boolean {
+  return typeof jd === 'string' && jdCharCount(jd.trim()) > PHONE_JD_MAX_CHARS;
+}
+
+/** What Hiku is told about the limit, in the two agent tools' descriptions. */
+const JD_LIMIT_RULE =
+  ` A phone agent's job description must be at most ${PHONE_JD_MAX_CHARS.toLocaleString('en-US')} characters (Christy reads no more); a longer one is refused with jd_too_long and nothing is saved. Then write a shorter version from the user's own text (role, duties, must-haves, location and work mode, hours and shift, pay, benefits, notice or joining, process, company facts): keep every number, place, date and shift time it gives and add nothing that is not in it.`;
 
 /** The turn's memo, or a throwaway one (a call with no session is refused by the route client anyway). */
 function memoOf(deps: HikuSetupToolDeps, ctx: HikuToolContext): Map<string, unknown> {
@@ -387,7 +397,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       roles: STAFF,
       capability: 'writes',
       description:
-        'Saves a new agent as a draft that nobody can reach yet: title, agent name, JD, skills, questions (at most 100), instructions, interest check, bot type (cold, warm or reactivation). To use a job description uploaded to this chat, pass jd_attachment_id from the upload notice instead of jd; the server fills in its text. Returns the new agent id; this chat is then linked to it. At most one per reply: a second is refused with already_created and the first id (change that draft with agents.update). unknown_outcome means it may or may not have been saved: say neither, the user has been told.',
+        'Saves a new agent as a draft that nobody can reach yet: title, agent name, JD, skills, questions (at most 100), instructions, interest check, bot type (cold, warm or reactivation). To use a job description uploaded to this chat, pass jd_attachment_id from the upload notice instead of jd; the server fills in its text. Returns the new agent id; this chat is then linked to it. At most one per reply: a second is refused with already_created and the first id (change that draft with agents.update). unknown_outcome means it may or may not have been saved: say neither, the user has been told.' + JD_LIMIT_RULE,
       input: createDraftInput,
       label: 'Saving the agent draft',
       handler: async (args: CreateArgs, ctx) => {
@@ -403,6 +413,9 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
           body.jd = a.text;
           fromAttachment = true;
         }
+        // Christy reads only PHONE_JD_MAX_CHARS of a phone agent's job description: a longer one is
+        // refused before anything is saved, so Hiku writes a shorter one from the user's own facts.
+        if (jdOverPhoneLimit(body.jd)) return failed('jd_too_long');
         const parsed = createRoleSchema.safeParse(body);
         if (!parsed.success) return failed('bad_request');
         const result = await call('POST', R.roleCreate.template, {}, parsed.data, ctx);
@@ -429,7 +442,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       roles: STAFF,
       capability: 'writes',
       description:
-        "Changes a draft agent: role_id and a patch of only the fields to change (the same fields as agents.create_draft; never its active state). Refused with live_agent when the agent is live on an Ashby job, and a question-list change is refused with has_candidate_questions when candidates already have their own questions; in both cases the user has already been told and the change is made on the Agents page. R1 agents take no bot type.",
+        "Changes a draft agent: role_id and a patch of only the fields to change (the same fields as agents.create_draft; never its active state). Refused with live_agent when the agent is live on an Ashby job, and a question-list change is refused with has_candidate_questions when candidates already have their own questions; in both cases the user has already been told and the change is made on the Agents page. R1 agents take no bot type." + JD_LIMIT_RULE,
       input: updateInput,
       label: 'Saving changes to the agent',
       handler: async (args: UpdateArgs, ctx) => {
@@ -458,6 +471,9 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
         // an unknown outcome; this read makes "not yours / not there" a definite failure first.)
         const owned = await call('GET', HIKU_READ_ROUTES.roleGet.template, { id: args.role_id }, undefined, ctx);
         if (owned.status !== 'ok') return owned;
+        // A phone agent's job description is read up to PHONE_JD_MAX_CHARS; an R1 (Lexy) agent's is
+        // not read by the call at all, so only a phone agent is held to the limit.
+        if (obj(owned.raw)?.interview_kind == null && jdOverPhoneLimit(args.patch.jd)) return failed('jd_too_long');
         const refusal = await refuseIfLive(deps, args.role_id, ctx);
         if (refusal) return refusal;
         const parsed = updateRoleSchema.safeParse(args.patch);

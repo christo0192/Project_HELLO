@@ -3293,6 +3293,57 @@ paths:
           description: The model could not phrase it within the attempt budget. Not an outage - the operator's own text is left untouched.
         '429':
           description: Rate limited. This route is model-invoking and shares the strict per-user bucket.
+  /api/roles/jd/shorten:
+    post:
+      tags: [roles]
+      operationId: shortenJobDescription
+      summary: Rewrite a job description to at most 1,500 characters for the phone bot (interviewer+)
+      description: Synchronous, like /api/roles/questions/rephrase, and writes no role. The job description is fenced in the prompt as data. The answer is held to at most 1,500 characters (Unicode code points, the unit the database and the phone worker cut by; never truncated to fit) and may contain no number the input does not have; a failure is retried once with the failure quoted back, then refused with a 422 and the operator's text untouched. The model reads at most 30,000 characters; more is a 422 (reason input_too_long). Audited as resource.generate with character counts only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [jd]
+              properties:
+                title:
+                  type: string
+                  maxLength: 200
+                jd:
+                  type: string
+                  minLength: 1
+                  maxLength: 100000
+      responses:
+        '200':
+          description: The rewritten job description, at most 1,500 characters, with no number the input lacks.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [jd, dropped_numbers]
+                properties:
+                  jd:
+                    type: string
+                    maxLength: 1500
+                  dropped_numbers:
+                    type: array
+                    maxItems: 8
+                    description: Numbers of the submitted text that the rewrite left out, as written there.
+                    items:
+                      type: string
+        '400':
+          description: Validation error.
+        '401':
+          description: Unauthenticated.
+        '403':
+          description: Insufficient role.
+        '422':
+          description: The model could not do it within the attempt budget (output_too_long, invalid_output), or the text is over 30,000 characters (input_too_long). The operator's own text is left untouched.
+        '429':
+          description: Rate limited. This route is model-invoking and takes the strict per-user bucket.
   /api/roles/draft:
     get:
       tags: [roles]

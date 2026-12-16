@@ -452,8 +452,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // tag backfill list and its hold-release list (ashby-tag-new-application-migration.test.ts),
     // then 0213 appends one for partner_stop_phone (ashby-partner-christy-migration.test.ts),
     // then 0214 appends two: the cancel it re-declares and its urgent read
-    // (ashby-partner-call-now-migration.test.ts), and nothing else follows them.
-    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2);
+    // (ashby-partner-call-now-migration.test.ts), then 0215 appends one for
+    // get_phone_assessment_state (phone-jd-1500-migration.test.ts), and nothing else follows them.
+    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -504,6 +505,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'partner_stop_phone',
       'partner_cancel_phone_assessment',
       'list_phone_call_now_due',
+      'get_phone_assessment_state',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

@@ -6700,7 +6700,11 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
     ) + system_prompt(
         candidate_name=candidate_name,
         role_title=state.role_title,
-        role_focus=(state.role_focus or ", ".join(state.role_required_skills))[:600],
+        # PHONE_JD_MAX_CHARS (was 600 here, 900 in the builder): the whole job
+        # description Christy may answer side questions from. A JD of 600
+        # characters or fewer renders byte for byte as before.
+        role_focus=(state.role_focus or ", ".join(state.role_required_skills))[:phone.PHONE_JD_MAX_CHARS],
+        role_focus_max_chars=phone.PHONE_JD_MAX_CHARS,
         resume_facts=resume_facts,
         questions=(
             "The exact currently owed question is supplied separately for "

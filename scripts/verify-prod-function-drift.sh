@@ -88,6 +88,8 @@
 # not contain; it leaves partner_stop_phone as 0213 declared it (the 0213 line above stays), and
 # adds list_phone_call_now_due, the urgent read the due loop makes; it is new (a missing one fails the
 # regprocedure cast), pinned on `phone_due_sibling_blocked`.
+# 0215 (Christy reads 1,500 characters of the job description) re-declares get_phone_assessment_state
+# (0070 plus one marked line), pinned on `left(v_role.jd, 1500)`, which no earlier body contains.
 #
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
@@ -149,6 +151,7 @@ CHECKS=(
   "screening_v2.partner_stop_phone(uuid,uuid,timestamptz)|cancelled_in_ashby"
   "screening_v2.partner_cancel_phone_assessment(uuid,uuid,timestamptz)|partner_call_now_clear"
   "screening_v2.list_phone_call_now_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"
+  "screening_v2.get_phone_assessment_state(uuid)|left(v_role.jd, 1500)"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

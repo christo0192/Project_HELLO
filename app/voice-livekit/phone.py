@@ -4236,6 +4236,17 @@ def phone_resume_on_file(evidence: Any) -> bool:
     return bool(phone_resume_evidence(evidence))
 
 
+#: PHONE_JD_MAX_CHARS: how much of the agent's job description (``role_focus``)
+#: Christy reads, and so what a candidate's side question can be answered from.
+#: The same number as migration 0215 (``left(v_role.jd, 1500)``), the API and the
+#: editor (``PHONE_JD_MAX_CHARS`` in app/api/src/lib/phone-jd.ts and
+#: app/web/src/lib/phone-jd.ts); an API test pins that they agree. Python slices
+#: by code point, the unit Postgres ``left()`` and the editor count, so a text
+#: within the limit there is never cut again here. The old cuts were 900 here
+#: and 600 in the prompt, so a JD of 600 characters or fewer renders as before.
+PHONE_JD_MAX_CHARS = 1500
+
+
 class PhoneAssessmentState:
     """What ``/assessment/start`` returned.
 
@@ -4298,7 +4309,9 @@ class PhoneAssessmentState:
             role_title = context.get("role_title")
             state.role_title = str(role_title)[:200] if isinstance(role_title, str) and role_title else None
             role_focus = context.get("role_focus")
-            state.role_focus = str(role_focus)[:900] if isinstance(role_focus, str) and role_focus else None
+            state.role_focus = (
+                str(role_focus)[:PHONE_JD_MAX_CHARS] if isinstance(role_focus, str) and role_focus else None
+            )
             required = context.get("role_required_skills")
             if isinstance(required, list):
                 state.role_required_skills = [

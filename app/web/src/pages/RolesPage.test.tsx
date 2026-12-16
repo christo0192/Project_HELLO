@@ -295,11 +295,20 @@ describe('RolesPage', () => {
     await user.tab();
     expect(screen.getByLabelText('Job description')).toBe(document.activeElement);
 
+    // Then its own Ask Hiku button (a phone agent's), a tab stop even while the box is empty:
+    // `aria-disabled`, for the reason above.
+    await user.tab();
+    const rewrite = screen.getByRole('button', { name: /Rewrite with Ask Hiku/ });
+    expect(document.activeElement).toBe(rewrite);
+    expect(rewrite).toHaveAttribute('aria-disabled', 'true');
+
     // Tab to Required skills
     await user.tab();
     expect(screen.getByLabelText('Required skills')).toBe(document.activeElement);
 
-    // Shift+Tab back to Job description
+    // Shift+Tab back through its button to Job description
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(rewrite);
     await user.tab({ shift: true });
     expect(screen.getByLabelText('Job description')).toBe(document.activeElement);
   });
