@@ -269,6 +269,10 @@ describe('0138 shape', () => {
       // 0213_hiku_ashby_christy.sql (Ashby partner API, Christy's phone screening) alters two partner tables and
       // declares or re-declares partner functions; it alters none of these tables.
       '0213_hiku_ashby_christy.sql',
+      // 0214_hiku_ashby_call_now.sql (Ashby partner API, Call now (Christy)) adds one nullable column to
+      // phone_engagements, alters two partner tables and declares or re-declares partner functions and one
+      // read; it alters none of these tables.
+      '0214_hiku_ashby_call_now.sql',
     ]);
   });
 

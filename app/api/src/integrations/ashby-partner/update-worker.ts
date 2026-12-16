@@ -75,6 +75,8 @@ export interface HikuUpdateWorkerDeps {
   homeApiKey: () => string | null;
   /** `R1_VERDICT_ALWAYS_ACTS`, read per job. */
   alwaysActs: () => boolean;
+  /** `ASHBY_PARTNER_CALL_NOW_ENABLED` (0214), read per job. Absent: off, no Call now line (N20). */
+  callNowEnabled?: () => boolean;
   /** WEB_ORIGIN, read per job. */
   webOrigin: () => string;
   client: AshbyUpdateClient;
@@ -188,7 +190,12 @@ export function createHikuUpdateHandler(deps: HikuUpdateWorkerDeps): QueueHandle
       }
 
       // 3. What Ashby should show now.
-      const computed = computeAshbyView({ view, alwaysActs: deps.alwaysActs(), webOrigin: deps.webOrigin() });
+      const computed = computeAshbyView({
+        view,
+        alwaysActs: deps.alwaysActs(),
+        webOrigin: deps.webOrigin(),
+        callNow: deps.callNowEnabled?.() === true,
+      });
       if (computed.body === null) {
         if (computed.code === 'report_link_unavailable') {
           deps.log({ level: 'error', outcome: 'update_deferred', code: 'report_link_unavailable', assessment: prefix });

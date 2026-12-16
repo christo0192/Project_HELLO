@@ -111,6 +111,11 @@ export interface AshbyViewInput {
   alwaysActs: boolean;
   /** WEB_ORIGIN (its first entry is the report link's origin). */
   webOrigin: string;
+  /**
+   * ASHBY_PARTNER_CALL_NOW_ENABLED (0214), read per job by the caller. Off (or absent), a phone row
+   * never carries the Call now line (N20): a stale "Christy is calling next" is never sent.
+   */
+  callNow?: boolean;
 }
 
 /** The recruiter-visible words. Never "role-play": the exercise is a mock call. */
@@ -186,7 +191,7 @@ export function computeAshbyView(input: AshbyViewInput): AshbyView {
   const assessmentId = a.id.toLowerCase();
   // Christy's phone screening has its own table (view-phone.ts); nothing below changes for R1.
   if (a.product === 'phone' && a.channel === 'phone' && UUID_RE.test(assessmentId)) {
-    return computeAshbyPhoneView(view, assessmentId, input.webOrigin);
+    return computeAshbyPhoneView(view, assessmentId, input.webOrigin, input.callNow === true);
   }
   if (a.product !== 'r1' || a.channel !== 'book' || !UUID_RE.test(assessmentId)) {
     return { code: 'unsupported', body: null, complete: false };

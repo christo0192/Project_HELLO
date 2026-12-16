@@ -404,9 +404,22 @@ $$;
 select _pc.raises('C a second ACTIVE phone type on a connection is refused (uq_partner_assessment_types_active_phone)',
   format($q$insert into screening_v2.partner_assessment_types (connection_id, product, role_id, name, active)
      values (%L, 'phone', null, 'Second phone type', true)$q$, _pc.id(1, 1)), '23505');
-select _pc.raises('C call_now is reserved: no type can set it yet, so it is no way round the one active phone type',
+-- 0213 reserved call_now with `not call_now`; 0214 lets a PHONE type set it (the Call now type). The
+-- one-active index still allows only one active type per (connection, call_now).
+do $$
+begin
+  insert into screening_v2.partner_assessment_types (id, connection_id, product, role_id, name, active, call_now)
+  values (_pc.id(3, 6), _pc.id(1, 1), 'phone', null, 'Call now (Christy)', true, true);
+  perform _pc.assert('C since 0214 one active Call now type may stand beside the active phone type', true);
+end;
+$$;
+select _pc.raises('C a second active Call now type on a connection is refused (still no way round the one active type)',
   format($q$insert into screening_v2.partner_assessment_types (connection_id, product, role_id, name, active, call_now)
-     values (%L, 'phone', null, 'Second phone type', true, true)$q$, _pc.id(1, 1)), '23514');
+     values (%L, 'phone', null, 'Second phone type', true, true)$q$, _pc.id(1, 1)), '23505');
+select _pc.raises('C call_now is for a phone type only',
+  format($q$insert into screening_v2.partner_assessment_types (connection_id, product, role_id, name, active, call_now)
+     values (%L, 'r1', %L, 'R1 call now', false, true)$q$, _pc.id(1, 1), _pc.id(2, 1)), '23514');
+do $$ begin delete from screening_v2.partner_assessment_types where id = _pc.id(3, 6); end; $$;
 select _pc.raises('C an inactive phone type cannot be switched on beside the active one',
   format($q$update screening_v2.partner_assessment_types set active = true where id = %L$q$, _pc.id(3, 3)), '23505');
 do $$

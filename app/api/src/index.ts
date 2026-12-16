@@ -53,6 +53,8 @@ import {
   createAshbyPartnerRuntime,
   type AshbyPartnerRuntimeHandle,
 } from './integrations/ashby-partner/runtime.js';
+// Call now (0214): the due loop reads the urgent queue only while this switch is on.
+import { loadAshbyPartnerCallNowEnabled } from './integrations/ashby-partner/config.js';
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
 import { warmQuestionPartsCache } from './lib/question-parts-attach.js';
 // M045 S4: the work probe (every *_PROBE switch off by default: nothing is built).
@@ -145,7 +147,7 @@ try {
 // running deployment until an operator turns two switches on deliberately.
 let phoneRuntime: PhoneRuntimeHandle | null = null;
 try {
-  phoneRuntime = createPhoneRuntime();
+  phoneRuntime = createPhoneRuntime({ callNowEnabled: () => loadAshbyPartnerCallNowEnabled() });
 } catch {
   // Sanitized: the error is not logged verbatim because it can carry config text.
   startupLogger.warn('unknown_event', { error_category: 'phone_runtime_start_failed' });

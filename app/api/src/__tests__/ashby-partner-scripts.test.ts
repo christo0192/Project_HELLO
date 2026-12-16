@@ -15,6 +15,8 @@ import type { AddressInfo } from 'node:net';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  CALL_NOW_TYPE_ALREADY_ACTIVE,
+  CALL_NOW_TYPE_NAME,
   PHONE_TYPE_ALREADY_ACTIVE,
   createSupabaseAdminStore,
   runAshbyPartnerAdmin,
@@ -227,6 +229,43 @@ describe('ashby-partner-admin', () => {
     expect(PHONE_TYPE_ALREADY_ACTIVE).toBe('this connection already has an active phone assessment type; only one is allowed, so nothing was added');
     expect(a.audits).toHaveLength(audited);
     expect(a.out.join('\n')).not.toContain('added to connection');
+  });
+
+  it('add-type --product phone --call-now: the "Call now (Christy)" type (0214, N13)', async () => {
+    const a = fakeAdmin();
+    a.state.isHome = true;
+    // --call-now is for the phone product only, and takes no value.
+    expect(await a.run(['add-type', '--connection', CONN, '--name', 'x', '--call-now', '--actor', ACTOR])).toBe(2);
+    expect(a.err).toContain('--call-now needs --product phone');
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--call-now', 'yes', '--actor', ACTOR])).toBe(2);
+    expect(a.calls.map((c) => c[0])).not.toContain('insertPhoneType');
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--call-now', '--actor', ACTOR])).toBe(0);
+    const input = a.calls.find((c) => c[0] === 'insertPhoneType')![1][0] as { name: string; description: string; callNow?: boolean };
+    expect(input.name).toBe(CALL_NOW_TYPE_NAME);
+    expect(CALL_NOW_TYPE_NAME).toBe('Call now (Christy)');
+    expect(input.callNow).toBe(true);
+    expect(input.description).not.toMatch(/role-?play|\u2014/i);
+    expect(a.audits.at(-1)!.metadata).toMatchObject({ product: 'phone', call_now: true });
+    expect(a.out.join('\n')).toContain('ASHBY_PARTNER_CALL_NOW_ENABLED');
+    // The ordinary phone type is unchanged: no callNow key at all.
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--actor', ACTOR])).toBe(0);
+    expect(a.calls.filter((c) => c[0] === 'insertPhoneType').at(-1)![1][0]).not.toHaveProperty('callNow');
+    // A second active Call now type: its own plain line.
+    a.state.phoneTypeTaken = true;
+    a.err.length = 0;
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--call-now', '--actor', ACTOR])).toBe(1);
+    expect(a.err).toEqual([CALL_NOW_TYPE_ALREADY_ACTIVE]);
+  });
+
+  it('the Supabase adapter writes call_now only for a Call now type', async () => {
+    const inserted: unknown[] = [];
+    const store = createSupabaseAdminStore({
+      from: () => ({ insert: (row: unknown) => { inserted.push(row); return { select: () => ({ single: async () => ({ data: { id: 'x' }, error: null }) }) }; } }),
+    } as unknown as SupabaseClient);
+    await store.insertPhoneType({ connectionId: CONN, name: 'n', description: 'd' });
+    await store.insertPhoneType({ connectionId: CONN, name: 'n', description: 'd', callNow: true });
+    expect(inserted[0]).not.toHaveProperty('call_now');
+    expect(inserted[1]).toMatchObject({ product: 'phone', call_now: true });
   });
 
   it('the Supabase adapter reads 23505 (the unique index) as already_active; any other error stays a fixed failure', async () => {

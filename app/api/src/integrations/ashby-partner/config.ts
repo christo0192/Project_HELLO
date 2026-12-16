@@ -269,3 +269,20 @@ export function homeAshbyApiKey(source: NodeJS.ProcessEnv = process.env): string
   const key = typeof source.ASHBY_API_KEY === 'string' ? source.ASHBY_API_KEY : '';
   return key.length >= HOME_MIN_SECRET_LENGTH && key !== SALT_PLACEHOLDER ? key : null;
 }
+
+// ── Call now (Christy) (M042, 0214) ─────────────────────────────────────────────
+//
+// `ASHBY_PARTNER_CALL_NOW_ENABLED` (literal `true`, AND `ASHBY_PARTNER_ENABLED`) lists and starts the
+// "Call now (Christy)" phone type, runs its 60 s reconcile, and lets the phone due loop read the urgent
+// queue between two dials. Off (the default): the type is hidden and refused, no call-now function is
+// called, and the due loop makes exactly today's reads and calls. Read per call, never at import.
+
+const _contractVisibleCallNowEnvReads = [
+  process.env.ASHBY_PARTNER_CALL_NOW_ENABLED,
+];
+void _contractVisibleCallNowEnvReads;
+
+/** True only when the partner switch and the Call now switch are both the literal `true`. Never throws. */
+export function loadAshbyPartnerCallNowEnabled(source: NodeJS.ProcessEnv = process.env): boolean {
+  return source.ASHBY_PARTNER_ENABLED === 'true' && source.ASHBY_PARTNER_CALL_NOW_ENABLED === 'true';
+}

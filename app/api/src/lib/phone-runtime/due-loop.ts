@@ -253,7 +253,28 @@ export interface PhoneDueResult {
   readonly skipped: Readonly<Record<string, number>>;
   /** Stable refusal codes from the dial controller, counted. Never a row. */
   readonly refusals: Readonly<Record<string, number>>;
+  /**
+   * Call now (0214). Present only when the pass was given `listCallNowDue`
+   * (the call-now switch on), so a pass without it answers exactly as before.
+   * Its offers, dials and refusals are ALSO in the totals above; its skips are
+   * only here (never in `skipped`, so the starvation alarm reads today's keys).
+   */
+  readonly callNow?: PhoneDueCallNowResult;
 }
+
+/** Call now (0214): what the urgent reads of one pass did. Integers and codes only. */
+export interface PhoneDueCallNowResult {
+  /** Urgent reads made (0 when the pass ended before the first). */
+  readonly reads: number;
+  readonly offered: number;
+  readonly dialing: number;
+  readonly skipped: Readonly<Record<string, number>>;
+  /** True when an urgent read failed: the pass made no more urgent reads. */
+  readonly readFailed: boolean;
+}
+
+/** Call now (0214): at most this many urgent offers per pass, outside the budget (N7). */
+export const PHONE_DUE_CALL_NOW_MAX = 5;
 
 /**
  * Provisioning a session is a WRITE, so it is a port rather than a direct
@@ -336,6 +357,16 @@ export interface PhoneDueDeps {
    * only: a throwing sink changes nothing the pass decides.
    */
   readonly onFallback?: (kind: PhoneDueFallbackKind) => void;
+  /**
+   * Call now (0214): `list_phone_call_now_due`, the urgent read. Supplied only
+   * while `ASHBY_PARTNER_CALL_NOW_ENABLED` is on; absent, the pass is today's
+   * byte for byte. Never read under a test gate, while halted, or outside the
+   * calling window. Its rows already pass the due read's own test
+   * (`phone_due_row_dialable`, not sibling-blocked); admission still decides each.
+   */
+  readonly listCallNowDue?: PhoneRuntimeReader['listDueEngagements'];
+  /** Call now (0214): told once per pass when an urgent read failed. Diagnostics only. */
+  readonly onCallNowReadFailed?: () => void;
 }
 
 /** Which switched-on read failed and was replaced by today's for one pass. */
@@ -762,6 +793,136 @@ export async function runPhoneDuePass(
   // a row skipped `no_session` does not suppress a sibling on the same line.
   const offeredLines = new Set<string>();
 
+  // ── CALL NOW (0214): THE URGENT READ BETWEEN TWO DIALS ──────────────
+  // Only with its reader (the call-now switch on) and never under a test
+  // gate. The halt and the calling window have already returned above, so a
+  // halted or closed lane makes no urgent read. The read is made once before
+  // the queue and again before an ordinary offer whenever an ordinary offer
+  // was made since the last read, so a stamped row waits for at most one
+  // dial. Its rows go first, outside the budget, at most
+  // PHONE_DUE_CALL_NOW_MAX per pass, through the same offer path (number,
+  // line, session, admission). One offer per candidate and per line per pass
+  // holds across both: `dialledCandidates` holds every candidate offered by
+  // either, and an ordinary row whose candidate was offered urgently is
+  // skipped `candidate_already_offered` (that can only happen after an
+  // urgent offer). A failed read is reported once and ends urgent reads for
+  // the pass; the ordinary queue goes on as today. An urgent row is tried at
+  // most once per pass, whether it was offered, skipped or refused, and a
+  // lane-wide refusal of an urgent dial ends urgent offers for the pass.
+  const callNowRead = testGate === null ? deps.listCallNowDue : undefined;
+  const dialledCandidates = new Set<string>();
+  const offeredEngagements = new Set<string>();
+  const callNowTried = new Set<string>();
+  const callNowSkipped: Record<string, number> = {};
+  let callNowReads = 0;
+  let callNowOffered = 0;
+  let callNowDialing = 0;
+  let callNowFailed = false;
+  let callNowEnded = false;
+  let ordinarySinceRead = 0;
+  const clock = options.clock ?? (() => new Date());
+
+  // One offer: the number, the line, the session, then admission. Shared by
+  // the queue and the urgent read, so both offer a row the same way. Answers
+  // the skip code, or null when the row was offered.
+  const offer = async (
+    row: DuePhoneEngagement,
+    kind: PhoneAttemptKind,
+    number: DialableNumber | undefined,
+    lane: 'queue' | 'urgent',
+  ): Promise<string | null> => {
+    if (number === undefined) return 'no_dialable_number';
+    if (offeredLines.has(number.digest)) return 'line_already_offered';
+
+    const sessionId = await deps.sessions.ensureSession({
+      engagementId: row.engagementId,
+      candidateId: row.candidateId,
+      roleId: row.roleId,
+      existingSessionId: row.sessionId,
+    });
+    if (sessionId === null) return 'no_session';
+
+    offeredLines.add(number.digest);
+    dialledCandidates.add(row.candidateId);
+    offeredEngagements.add(row.engagementId);
+    offered += 1;
+    if (lane === 'queue') {
+      spent += 1;
+      ordinarySinceRead += 1;
+    } else {
+      callNowOffered += 1;
+      // The queue then skips this person's rows (gathered or not).
+      offeredCandidates.add(row.candidateId);
+    }
+    // FRESH, per dial. See `PhoneDueOptions.clock`: this instant becomes the
+    // attempt's lease start, and the pass clock can be minutes old by now.
+    const result = await deps.dialer.dial({
+      engagementId: row.engagementId,
+      candidateId: row.candidateId,
+      sessionId,
+      kind,
+      number,
+      now: clock(),
+      testGateId: testGate?.id,
+    });
+    if (result.status === 'dialing') {
+      dialing += 1;
+      if (lane === 'urgent') callNowDialing += 1;
+    } else {
+      const key = phoneRefusalCountKey(result.refusal ?? 'unknown', result.detail);
+      bump(refusals, key);
+      // A refusal about THIS row says nothing about the next one, so its
+      // charge is given back. A lane-wide refusal keeps it.
+      // Past `budget` refunds it spends like any other refusal. An urgent
+      // offer never charged the budget, so it has nothing to give back.
+      if (lane === 'queue' && PHONE_DUE_ROW_REFUSALS.has(key) && refunds < budget) {
+        refunds += 1;
+        spent -= 1;
+      }
+      // A lane-wide refusal of an urgent dial ends urgent offers for the pass.
+      if (lane === 'urgent' && !PHONE_DUE_ROW_REFUSALS.has(key)) callNowEnded = true;
+    }
+    return null;
+  };
+
+  const serveCallNow = async (): Promise<void> => {
+    if (callNowRead === undefined || callNowFailed || callNowEnded || callNowOffered >= PHONE_DUE_CALL_NOW_MAX) return;
+    ordinarySinceRead = 0;
+    let rows: readonly DuePhoneEngagement[];
+    callNowReads += 1;
+    try {
+      // A fresh clock: the pass clock can be minutes old by the second read.
+      rows = await callNowRead({
+        ...readInput(PHONE_DUE_CALL_NOW_MAX - callNowOffered),
+        nowIso: clock().toISOString(),
+        onlyEngagementId: undefined,
+      });
+    } catch {
+      callNowFailed = true;
+      try {
+        deps.onCallNowReadFailed?.();
+      } catch {
+        // Diagnostics must never affect the pass.
+      }
+      return;
+    }
+    for (const row of rows.slice(0, PHONE_DUE_CALL_NOW_MAX)) {
+      if (callNowOffered >= PHONE_DUE_CALL_NOW_MAX || callNowEnded) break;
+      if (callNowTried.has(row.engagementId)) { bump(callNowSkipped, 'engagement_already_tried'); continue; }
+      if (offeredEngagements.has(row.engagementId)) { bump(callNowSkipped, 'engagement_already_offered'); continue; }
+      if (dialledCandidates.has(row.candidateId)) { bump(callNowSkipped, 'candidate_already_offered'); continue; }
+      callNowTried.add(row.engagementId);
+      const kind = dueAttemptKind(row);
+      // The read returns `eligible` rows only; anything else is not offered.
+      if (kind === null || kind === 'reconnect' || kind === 'scheduled') { bump(callNowSkipped, 'unknown_state'); continue; }
+      const numbers = await deps.reader.listDialableNumbers({ candidateIds: [row.candidateId] });
+      const skip = await offer(row, kind, numbers.get(row.candidateId), 'urgent');
+      if (skip !== null) bump(callNowSkipped, skip);
+    }
+  };
+
+  await serveCallNow();
+
   // Each round: the cheap gates over the queue until as many rows are ready
   // as the budget still allows, ONE number read for those rows, then the
   // offers. A round is repeated only when skips or row-scoped refusals left
@@ -843,57 +1004,35 @@ export async function runPhoneDuePass(
     for (const { row, kind } of ready) {
       // The budget is spent: the rest of this round waits for the next pass.
       if (spent >= budget) break;
-      const number = numbers.get(row.candidateId);
-      if (number === undefined) { bump(skipped, 'no_dialable_number'); continue; }
-      if (offeredLines.has(number.digest)) { bump(skipped, 'line_already_offered'); continue; }
-
-      const sessionId = await deps.sessions.ensureSession({
-        engagementId: row.engagementId,
-        candidateId: row.candidateId,
-        roleId: row.roleId,
-        existingSessionId: row.sessionId,
-      });
-      if (sessionId === null) { bump(skipped, 'no_session'); continue; }
-
-      offeredLines.add(number.digest);
-      offered += 1;
-      spent += 1;
-      // FRESH, per dial. See `PhoneDueOptions.clock`: this instant becomes the
-      // attempt's lease start, and the pass clock can be minutes old by now.
-      const result = await deps.dialer.dial({
-        engagementId: row.engagementId,
-        candidateId: row.candidateId,
-        sessionId,
-        kind,
-        number,
-        now: (options.clock ?? (() => new Date()))(),
-        testGateId: testGate?.id,
-      });
-      if (result.status === 'dialing') {
-        dialing += 1;
-      } else {
-        const key = phoneRefusalCountKey(result.refusal ?? 'unknown', result.detail);
-        bump(refusals, key);
-        // A refusal about THIS row says nothing about the next one, so its
-        // charge is given back. A lane-wide refusal keeps it.
-        // Past `budget` refunds it spends like any other refusal.
-        if (PHONE_DUE_ROW_REFUSALS.has(key) && refunds < budget) {
-          refunds += 1;
-          spent -= 1;
-        }
-      }
+      // Call now (0214): between two dials, the urgent read goes first.
+      if (ordinarySinceRead > 0) await serveCallNow();
+      // Only after an urgent offer of this person (0214); never otherwise.
+      if (dialledCandidates.has(row.candidateId)) { bump(skipped, 'candidate_already_offered'); continue; }
+      const skip = await offer(row, kind, numbers.get(row.candidateId), 'queue');
+      if (skip !== null) bump(skipped, skip);
     }
 
     if (exhausted && cursor >= queue.length) break;
   }
 
-  return {
-    status: 'ok',
+  const base = {
+    status: 'ok' as const,
     examined,
     offered,
     dialing,
     skipped: Object.freeze(skipped),
     refusals: Object.freeze(refusals),
+  };
+  if (callNowRead === undefined) return base;
+  return {
+    ...base,
+    callNow: Object.freeze({
+      reads: callNowReads,
+      offered: callNowOffered,
+      dialing: callNowDialing,
+      skipped: Object.freeze(callNowSkipped),
+      readFailed: callNowFailed,
+    }),
   };
 }
 

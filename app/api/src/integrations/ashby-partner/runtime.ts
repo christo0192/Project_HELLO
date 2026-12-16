@@ -50,6 +50,7 @@ import { r1VerdictAlwaysActsEnabled } from '../../lib/r1/config.js';
 import {
   homeAshbyApiKey,
   homeAshbyWritesActive,
+  loadAshbyPartnerCallNowEnabled,
   loadAshbyPartnerConfig,
   loadAshbyPartnerUpdatesConfig,
   loadHikuMailConfig,
@@ -128,6 +129,8 @@ interface Switches {
   partner: boolean;
   mail: boolean;
   updates: boolean;
+  /** 0214: ASHBY_PARTNER_CALL_NOW_ENABLED (with the partner switch). */
+  callNow: boolean;
 }
 
 export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = {}): AshbyPartnerRuntimeHandle | null {
@@ -139,6 +142,7 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
       partner: loadAshbyPartnerConfig(env()).enabled,
       mail: mailConfig().mailEnabled,
       updates: updatesConfig().updatesEnabled,
+      callNow: loadAshbyPartnerCallNowEnabled(env()),
     };
   };
   // THE GATE (R-G). Nothing below runs unless the partner switch is "true". With it alone, a tick runs
@@ -188,6 +192,7 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
     homeWritesActive: () => homeAshbyWritesActive(env()),
     homeApiKey: () => homeAshbyApiKey(env()),
     alwaysActs: () => r1VerdictAlwaysActsEnabled(env()),
+    callNowEnabled: () => switches().callNow,
     webOrigin,
     client: {
       send: (apiKey, body) => {
@@ -257,6 +262,43 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
       }
     } catch {
       logger.warn('unknown_event', { error_category: 'hiku_phone_reconcile_throw' });
+    }
+    // 0214: the Call now requests, pressed again, only while their own switch is on. The reconcile
+    // reads the open requests (ids only); each is then pressed in its own transaction, so one failing
+    // request never blocks or rolls back the others (N21).
+    if (s.callNow && updateStore.reconcileCallNow !== undefined && updateStore.pressCallNow !== undefined) {
+      let requests: readonly { connectionId: string; assessmentId: string }[] = [];
+      try {
+        const answer = await updateStore.reconcileCallNow(nowIso, ASHBY_PARTNER_RUNTIME_BOUNDS.reconcileBatch);
+        if (answer.status !== 'ok') {
+          logger.warn('unknown_event', { error_category: 'hiku_call_now_reconcile_error', error_type: answer.status });
+        } else {
+          requests = answer.requests;
+        }
+      } catch {
+        logger.warn('unknown_event', { error_category: 'hiku_call_now_reconcile_throw' });
+      }
+      let changed = 0;
+      let failed = 0;
+      for (const r of requests) {
+        try {
+          const pressed = await updateStore.pressCallNow(r.connectionId, r.assessmentId, clock().toISOString());
+          if (pressed.status === 'ok') {
+            if (pressed.changed) changed += 1;
+          } else if (pressed.status !== 'final') {
+            failed += 1;
+          }
+        } catch {
+          failed += 1;
+        }
+      }
+      if (failed > 0) {
+        logger.warn('unknown_event', { error_category: 'hiku_call_now_press_error', status: failed });
+      }
+      if (changed > 0) {
+        logger.info('unknown_event', { error_category: 'hiku_call_now_reconcile_worked', status: changed });
+        worked = true;
+      }
     }
     if (!s.updates) return worked;
     try {

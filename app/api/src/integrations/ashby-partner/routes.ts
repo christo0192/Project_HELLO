@@ -45,6 +45,11 @@
  * reporting (the Ashby stage move is what makes Christy call) and drops the candidate's name and email.
  * `assessment.cancel` reads the view once and goes by the STORED assessment's product: a phone row is
  * cancelled (and Christy stopped for that application) even after the product was switched off.
+ *
+ * CALL NOW (CHRISTY) (0214). A phone type with `call_now` is listed and startable only while
+ * ASHBY_PARTNER_CALL_NOW_ENABLED is on too (otherwise not listed, and a start is `type_unavailable`
+ * before any call-now function runs). Its start then presses the request once
+ * (`partner_press_call_now`); a failed press is left to the 60 s reconcile.
  */
 
 import { createHmac } from 'node:crypto';
@@ -56,6 +61,7 @@ import { getR1Config } from '../../lib/r1/config.js';
 import {
   loadAshbyPartnerConfig,
   loadAshbyPartnerUpdatesConfig,
+  loadAshbyPartnerCallNowEnabled,
   loadHikuMailConfig,
   type AshbyPartnerConfig,
   type HikuMailConfig,
@@ -91,6 +97,8 @@ export interface AshbyPartnerRouterDeps {
   newInviteId?: () => string;
   /** ASHBY_PARTNER_UPDATES_ENABLED, read per request: the phone product is offered only while it is on. */
   updatesEnabled?: () => boolean;
+  /** ASHBY_PARTNER_CALL_NOW_ENABLED (with the partner switch), read per request (0214). */
+  callNowEnabled?: () => boolean;
   ip?: (req: Request) => string;
   logger?: LoggerDeps;
 }
@@ -130,6 +138,7 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
   const mailConfig = deps.mailConfig ?? (() => loadHikuMailConfig(process.env));
   const r1Enabled = deps.r1Enabled ?? (() => getR1Config().enabled);
   const updatesEnabled = deps.updatesEnabled ?? (() => loadAshbyPartnerUpdatesConfig(process.env).updatesEnabled);
+  const callNowEnabled = deps.callNowEnabled ?? (() => loadAshbyPartnerCallNowEnabled(process.env));
   const logger = createLogger('ashby-partner', deps.logger);
   let lazyStore: PartnerRouteStore | undefined = deps.store;
   const store = (): PartnerRouteStore => (lazyStore ??= createSupabasePartnerRouteStore(supabase as never));
@@ -219,6 +228,8 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
     const types = products.size === 0 ? [] : await store().listActiveTypes(connectionId);
     const results = types
       .filter((t) => t.active && products.has(t.product))
+      // 0214: a Call now type only while its own switch is on.
+      .filter((t) => t.callNow !== true || callNowEnabled())
       .map((t) => ({ assessment_type_id: t.id, name: t.name, description: t.description ?? '' }));
     await reply(req, res, { status: 200, body: { success: true, results }, outcome: 'listed', connectionId });
   }));
@@ -246,8 +257,12 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
     if (!type || !type.active || !products.has(type.product) || (type.product !== 'r1' && type.product !== 'phone')) {
       return refuse('type_unavailable');
     }
+    // 0214: a Call now type is a phone type, startable only while its own switch is on.
+    if (type.callNow === true && (type.product !== 'phone' || !callNowEnabled())) {
+      return refuse('type_unavailable');
+    }
     if (type.product === 'phone') {
-      await startPhone(req, res, connectionId, request);
+      await startPhone(req, res, connectionId, request, type.callNow === true);
       return;
     }
     // Guard 2: Ashby's application status.
@@ -294,11 +309,17 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
    * refused; `Lead` is accepted, because reporting a Christy screening starts nothing and a lead can sit
    * in New Lead. The name and email in the request go no further than this process.
    */
-  async function startPhone(req: Request, res: Response, connectionId: string, request: StartRequest): Promise<void> {
+  async function startPhone(
+    req: Request,
+    res: Response,
+    connectionId: string,
+    request: StartRequest,
+    callNow: boolean,
+  ): Promise<void> {
     const refuse = (code: keyof typeof PHONE_START_REFUSAL_MESSAGES) =>
       reply(req, res, { status: 422, body: { message: PHONE_START_REFUSAL_MESSAGES[code] }, outcome: code, connectionId });
     if (request.applicationStatus !== 'Active' && request.applicationStatus !== 'Lead') return refuse('application_not_active');
-    const outcome = await startPhoneAssessment({ store: store(), nowMs }, connectionId, request);
+    const outcome = await startPhoneAssessment({ store: store(), nowMs }, connectionId, request, { callNow });
     if (outcome.kind === 'already_assessing') {
       await reply(req, res, { status: 409, body: { message: ALREADY_ASSESSING_MESSAGE }, outcome: 'already_assessing', connectionId });
       return;
