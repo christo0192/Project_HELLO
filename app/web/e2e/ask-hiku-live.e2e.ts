@@ -118,17 +118,28 @@ const test = harnessTest.extend<{ live: Live }, { server: { base: string } }>({
       const url = r.url();
       const reason = r.failure()?.errorText ?? '';
       // The page cancels its own reads (a poll when it leaves a chat, a read the query layer replaces):
-      // aborted by the page, not failed.
+      // aborted by the page, not failed. The character's HEAD probe of our own WASM file resolves (the
+      // character draws) yet Chromium reports the dev server's body on a HEAD as aborted.
       if (r.method() === 'GET' && /ERR_ABORTED|NS_BINDING_ABORTED|cancel/i.test(reason)) return;
+      if (r.method() === 'HEAD' && /\/rive(?:_fallback)?\.wasm$/.test(new URL(url).pathname) && /ERR_ABORTED/.test(reason)) return;
       if (allowed.some((p) => p.test(url))) return;
       failed.push(`${r.method()} ${url} ${reason}`);
     });
     await page.addInitScript(() => {
-      const w = window as unknown as { __cls: number; __said: string[] };
+      const w = window as unknown as { __cls: number; __said: string[]; __shifts: string[] };
       w.__cls = 0;
       w.__said = [];
+      w.__shifts = [];
       new PerformanceObserver((list) => {
-        for (const e of list.getEntries() as Array<PerformanceEntry & { value: number; hadRecentInput: boolean }>) if (!e.hadRecentInput) w.__cls += e.value;
+        for (const e of list.getEntries() as Array<PerformanceEntry & { value: number; hadRecentInput: boolean; sources?: Array<{ node?: Node | null }> }>) {
+          if (e.hadRecentInput) continue;
+          w.__cls += e.value;
+          const what = (e.sources ?? []).map((src) => {
+            const el = src.node instanceof Element ? src.node : src.node?.parentElement;
+            return el ? `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 60)}` : '?';
+          });
+          w.__shifts.push(`${location.pathname} ${e.value.toFixed(3)} ${what.join(' | ')}`);
+        }
       }).observe({ type: 'layout-shift', buffered: true });
       let last = '';
       new MutationObserver(() => {
@@ -172,7 +183,8 @@ const test = harnessTest.extend<{ live: Live }, { server: { base: string } }>({
         const covered = await coveredText(page);
         expect.soft(covered, 'text covered by Hiku\'s mark').toEqual([]);
         const cls = await page.evaluate(() => (window as unknown as { __cls: number }).__cls);
-        expect.soft(cls, 'cumulative layout shift').toBeLessThan(0.1);
+        const shifts = await page.evaluate(() => (window as unknown as { __shifts: string[] }).__shifts);
+        expect.soft(cls, `cumulative layout shift: ${shifts.join(' ;; ')}`).toBeLessThan(0.1);
         expect.soft(warnings, 'console warnings').toEqual([]);
         expect.soft(failed, 'failed requests').toEqual([]);
         app.expectHealthy();
@@ -196,6 +208,21 @@ async function toRealRoutes(page: Page, base: string) {
       await route.abort(request.method() === 'GET' ? 'aborted' : 'connectionreset').catch(() => undefined);
     }
   });
+}
+
+/**
+ * Animations still running that are not the one live mark beside Hiku's newest messages (which breathes
+ * by design, R70) and not a reply's soft entrance that has not finished yet.
+ */
+async function strayAnimations(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    document
+      .getAnimations()
+      .filter((a) => a.playState === 'running')
+      .map((a) => (a.effect as KeyframeEffect | null)?.target as Element | null)
+      .filter((el): el is Element => Boolean(el) && !el!.closest('[data-live]') && !el!.closest('.hiku-reply-in'))
+      .map((el) => el.className.toString()),
+  );
 }
 
 /** Text whose middle is under a Hiku mark (the character must never cover words). */
@@ -238,7 +265,7 @@ async function strictAxe(live: Live, testInfo: TestInfo, name: string) {
 /** Open the home view and send a first message; returns when the chat has opened. */
 async function firstMessage(live: Live, text: string, how: 'enter' | 'button' = 'enter') {
   await live.app.goto('/ask-hiku');
-  await expect(live.page.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeVisible();
+  await expect(live.page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
   await composer(live.page).fill(text);
   if (how === 'enter') await composer(live.page).press('Enter');
   else await live.page.getByRole('button', { name: 'Send' }).click();
@@ -298,7 +325,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     await expect(status(page)).toHaveText('');
     expect(await live.said()).toEqual(['Hiku is working']);
     // Nothing keeps moving after the turn.
-    expect(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length)).toBe(0);
+    expect(await strayAnimations(page)).toEqual([]);
     await live.finish();
   });
 
@@ -558,7 +585,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
 
   test('after an error reply, the next wait uses plain words only', async ({ live }) => {
     const { page } = live;
-    await live.script({ delayMs: 500, fail: 'brain_unavailable' }, { delayMs: 3_000, say: 'Back.' });
+    await live.script({ delayMs: 500, fail: 'brain_unavailable' }, { delayMs: 6_000, say: 'Back.' });
     await firstMessage(live, 'Hello');
     await expect(page.getByRole('article', { name: 'Hiku said' }).first()).toBeVisible({ timeout: 15_000 });
     await expect(row(page)).toHaveCount(0);
@@ -601,7 +628,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     const chat = page.url();
     if (test.info().project.name === 'mobile') await page.getByRole('button', { name: 'Chats' }).click();
     await page.getByRole('button', { name: '+ New chat' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
     await expect(row(page)).toHaveCount(0);
     await expect(status(page)).toHaveText('');
     await page.goBack();
@@ -745,7 +772,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     );
     expect(changes.length).toBeLessThanOrEqual(1);
     for (const ms of changes) expect(ms % 8_000 < 700 || ms % 8_000 > 7_900, `a change at ${ms} ms`).toBe(true);
-    expect(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length)).toBe(0);
+    expect(await strayAnimations(page)).toEqual([]);
     await expect(hikuSaid(page, 'Calm answer.')).toBeVisible({ timeout: 10_000 });
     await live.finish();
   });
@@ -812,7 +839,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     expect(changes, 'the row drew while the tab was hidden').toBe(0);
     await expect(hikuSaid(page, 'Welcome back.')).toBeVisible({ timeout: 15_000 });
     await expect(row(page)).toHaveCount(0);
-    expect(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length)).toBe(0);
+    expect(await strayAnimations(page)).toEqual([]);
     await live.finish();
   });
 });
@@ -844,6 +871,10 @@ test.describe('Ask Hiku working row: pictures', () => {
     await composer(page).press('Enter');
     await expect(row(page)).toBeVisible({ timeout: 1_000 });
     await expect(page.locator('[data-hiku-starting]')).toBeVisible();
+    // After the character's shrink into the row (a View Transition) has played.
+    await expect
+      .poll(() => page.evaluate(() => document.getAnimations().filter((x) => ((x.effect as KeyframeEffect | null)?.pseudoElement ?? '').startsWith('::view-transition')).length))
+      .toBe(0);
     await snap(page, 'a0-new-chat-being-made');
     release();
     await expect(page).toHaveURL(/\/ask-hiku\/[0-9a-f-]{36}$/);
@@ -852,6 +883,7 @@ test.describe('Ask Hiku working row: pictures', () => {
     await snap(page, 'a2-narration-then-waiting');
     await expect(hikuSaid(page, 'Sales advisor')).toBeVisible({ timeout: 10_000 });
     await snap(page, 'a3-reply-landed');
+    await expect(page.locator('[data-hiku-mark][data-live]')).toHaveCount(1);
 
     await live.script({ delayMs: 40_000, say: 'Done.' });
     await sendInChat(live, 'Something heavy');
@@ -874,5 +906,63 @@ test.describe('Ask Hiku working row: pictures', () => {
     await expect(rowText(page)).toHaveText('Checking that it went through');
     await snap(page, 'a8-after-confirm');
     await expect(hikuSaid(page, 'It is live now.')).toBeVisible({ timeout: 15_000 });
+    await snap(page, 'a9-confirmed-bloom');
+  });
+});
+
+/**
+ * `ALIVE_VIDEO_DIR=<dir>`: one short screen recording (webm) of the home entrance, typing, sending,
+ * the thinking words, a real step label and the reply landing, against the real routes.
+ */
+test.describe('Ask Hiku: the recording', () => {
+  test.skip(!READY || !process.env.ALIVE_VIDEO_DIR, 'recording only with ALIVE_VIDEO_DIR');
+
+  test('home entrance, typing, send, thinking words, a real label, the reply', async ({ browser, server }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'one recording, desktop');
+    test.setTimeout(120_000);
+    const dir = process.env.ALIVE_VIDEO_DIR ?? '';
+    const context = await browser.newContext({
+      ...testInfo.project.use,
+      viewport: { width: 1100, height: 680 },
+      reducedMotion: 'no-preference',
+      recordVideo: { dir, size: { width: 1100, height: 680 } },
+    });
+    const page = await context.newPage();
+    const app = await installHarness(page, testInfo);
+    enableHiku(app.db);
+    await page.clock.setSystemTime(new Date());
+    await toRealRoutes(page, server.base);
+    await fetch(`${server.base}/__e2e/reset`, { method: 'POST', body: '{}' });
+    await fetch(`${server.base}/__e2e/script`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        steps: [
+          { delayMs: 6_500, say: 'Let me look at the agents.', tools: [{ tool: 'agents.list' }] },
+          { delayMs: 3_500, say: 'You have **one** agent, Sales advisor, and it is live. Calls this week look steady.' },
+        ],
+      }),
+    });
+    await page.goto('/ask-hiku');
+    await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
+    await expect(page.locator('[data-hiku-character]')).toHaveAttribute('data-look', 'rive', { timeout: 15_000 });
+    await page.mouse.move(200, 200, { steps: 12 });
+    await page.mouse.move(900, 300, { steps: 16 });
+    await page.getByRole('button', { name: /Who should I call first/ }).hover();
+    await page.getByRole('button', { name: 'Say hi to Hiku' }).click();
+    await expect(page.locator('[data-hiku-character]')).not.toHaveAttribute('data-surprise', /./, { timeout: 3_000 });
+    await composer(page).click();
+    await composer(page).pressSequentially('How are my agents doing this week?', { delay: 45 });
+    await composer(page).press('Enter');
+    await expect(row(page)).toBeVisible({ timeout: 1_000 });
+    await expect(rowText(page)).toHaveText('Reading the agents', { timeout: 15_000 }).catch(() => undefined);
+    await expect(hikuSaid(page, 'Calls this week look steady')).toBeVisible({ timeout: 20_000 });
+    await expect(row(page)).toHaveCount(0);
+    await expect(page.locator('[data-hiku-mark][data-live]')).toHaveCount(1);
+    // A moment for the reply to settle on film.
+    await expect(page.locator('.hiku-reply-in').last()).toBeVisible();
+    await page.mouse.move(600, 400, { steps: 30 });
+    await context.close();
+    app.expectHealthy();
   });
 });

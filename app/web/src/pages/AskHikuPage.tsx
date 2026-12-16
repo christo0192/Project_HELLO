@@ -13,6 +13,7 @@
  * runs only while a turn is queued or running (lib/hiku/queries.ts `useHikuEvents`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 // The report print view lives in this chunk (App.tsx loads it from here).
 export { AskHikuReportPrintPage } from './AskHikuReportPrintPage';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -21,7 +22,7 @@ import { Button, Dialog, ErrorPanel, InlineNotice, OverflowMenu, Skeleton, Slide
 import type { NoticeTone } from '../components/design';
 import { ChatList } from '../components/hiku/ChatList';
 import { Composer, type ComposerKind } from '../components/hiku/Composer';
-import { HikuHome } from '../components/hiku/HikuHome';
+import { HIKU_CHARACTER_TRANSITION, HikuHome } from '../components/hiku/HikuHome';
 // M047 slice M mount points: attention list, memory, "My Hiku agents" (components/hiku/mine).
 import { useHikuMine } from '../components/hiku/mine/useHikuMine';
 import { HikuMineContext } from '../components/hiku/mine/MineCards';
@@ -172,6 +173,8 @@ export function AskHikuPage() {
   const [decisions, setDecisions] = useState<Record<string, { pressed: boolean; which: 'confirm' | 'decline'; turnId: string | null }>>({});
   const [stoppingTurnId, setStoppingTurnId] = useState<string | null>(null);
   const [stopFailed, setStopFailed] = useState<string | null>(null);
+  const openChat = useRef<string | null>(conversationId);
+  openChat.current = conversationId;
   const [progressOpen, setProgressOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -212,6 +215,7 @@ export function AskHikuPage() {
   const sender = useHikuSend(conversationId, cache);
   // M047 slice M mount point.
   const mine = useHikuMine({ conversationId: conversationId ?? null, text, onText: setText, menuRef });
+  const agentsOn = (health.data?.capabilities_on ?? []).includes('user_agents');
   const actions = useHikuAction(conversationId, cache);
 
   const readChat = useCallback(() => {
@@ -307,7 +311,30 @@ export function AskHikuPage() {
   const startChat = async (value: string) => {
     setSending(true);
     setHomeError(null);
-    setStarting({ text: value, kind });
+    // The character shrinks into the new chat's waiting row (a View Transition where the browser has
+    // one and motion is allowed; otherwise the row simply appears).
+    // Never after the chat has opened (a transition's update runs a frame later).
+    let over = false;
+    const begin = () => {
+      if (!over && !openChat.current) setStarting({ text: value, kind });
+    };
+    type Transition = { ready?: Promise<unknown>; finished?: Promise<unknown>; updateCallbackDone?: Promise<unknown> };
+    const doc = document as Document & { startViewTransition?: (update: () => void) => Transition };
+    const still = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof doc.startViewTransition === 'function' && !still) {
+      // A moment for the points to shoot out, then the character shrinks into the row.
+      window.setTimeout(() => {
+        // The chat opened (or the start ended) meanwhile: no movement into a row that will not be there.
+        if (over || openChat.current) return;
+        try {
+          const transition = doc.startViewTransition?.(() => flushSync(begin));
+          // A skipped transition (another one started, the tab hid) only skips the movement.
+          for (const done of [transition?.ready, transition?.finished, transition?.updateCallbackDone]) done?.catch(() => undefined);
+        } catch {
+          begin();
+        }
+      }, 220);
+    } else begin();
     let created: string | null = null;
     try {
       const { conversation } = await api.hikuCreateConversation(kind ? { kind } : {});
@@ -315,6 +342,7 @@ export function AskHikuPage() {
       // M047 slice M mount point: the agent picked on the home page answers in the new chat. If it could not
       // be set, nothing is sent: the chat opens with the text kept and the failure shown (review N6).
       if (!(await mine.applyTo(conversation.id))) {
+        over = true;
         void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
         navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
         return;
@@ -334,8 +362,10 @@ export function AskHikuPage() {
       void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
       setText('');
       setKind(null);
+      over = true;
       navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
     } catch (error) {
+      over = true;
       if (!created) {
         setStarting(null);
         noteRefusal(error);
@@ -439,6 +469,7 @@ export function AskHikuPage() {
   };
 
   const newChat = () => {
+    setStarting(null);
     setChatsOpen(false);
     setText('');
     setKind(null);
@@ -478,7 +509,7 @@ export function AskHikuPage() {
           canStop: Boolean(active && detail?.turn),
         }
       : null;
-  const workingRow = wait ? <WorkingRow {...wait} /> : null;
+  const workingRow = wait ? <WorkingRow {...wait} transitionName={homeWaiting ? HIKU_CHARACTER_TRANSITION : undefined} /> : null;
 
   // The row comes into view when it appears (unless a confirmation card waits for a decision: then the
   // card's own rule above holds and nothing moves).
@@ -638,6 +669,8 @@ export function AskHikuPage() {
                 {detail ? (
                   <HikuMineContext.Provider value={mine.context}>
                   <MessageList
+                    key={conversationId}
+                    liveMark={!wait}
                     detail={detail}
                     focusActionId={focusActionId}
                     onConfirm={onConfirm}
@@ -702,7 +735,8 @@ export function AskHikuPage() {
                     {upload.error.text}
                   </InlineNotice>
                 )}
-                {mine.chip}
+                {/* The "Answering as" line is reserved while a chat can have one, so the box never moves. */}
+                <div className={agentsOn ? 'min-h-10' : undefined}>{mine.chip}</div>
                 <Composer
                   mention={mine.mention}
                   attach={{
@@ -737,6 +771,8 @@ export function AskHikuPage() {
               <div className="min-w-0 basis-full md:flex-1 md:basis-0">
                 <h1 className="truncate text-section text-ink">{HIKU_COPY.newChatTitle}</h1>
               </div>
+              {/* The chat's header buttons take this much room: keeping it, nothing moves when the chat opens. */}
+              <div aria-hidden="true" className="h-9 w-px [@media(pointer:coarse)]:h-11" />
             </header>
             <div
               role="region"
@@ -790,12 +826,10 @@ export function AskHikuPage() {
                 </>
               }
               mention={mine.mention}
-              extra={
-                <>
-                  <div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>
-                  {mine.home}
-                </>
-              }
+              extra={<div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>}
+              attention={mine.home}
+              attentionOn={health.data ? (health.data.capabilities_on ?? []).includes('reads') : null}
+              agentsOn={health.data ? agentsOn : null}
               textareaRef={textareaRef}
               onStarter={(prefill, starterKind) => {
                 setText(prefill);

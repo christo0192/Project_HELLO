@@ -344,7 +344,7 @@ test.describe('Ask Hiku states (axe strict)', () => {
   test('empty: no chats yet', async ({ app, page }, testInfo) => {
     app.db.hiku.conversations = [];
     await app.goto('/ask-hiku');
-    await expect(page.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
     await expect(page.getByText('No chats yet.')).toBeVisible();
     await strictAxe(app, testInfo, 'ask-hiku-empty');
     await shot(page, testInfo, 'ask-hiku-empty');
@@ -377,7 +377,7 @@ test.describe('Ask Hiku states (axe strict)', () => {
     await strictAxe(app, testInfo, 'ask-hiku-archive-confirm');
     await shot(page, testInfo, 'ask-hiku-archive-confirm');
     await dialog.getByRole('button', { name: 'Archive chat' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'What do you want to set up?' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
     expect(app.db.hiku.archived).toEqual([HIKU_SECOND_ID]);
     await expect(page.getByRole('link', { name: /Why did connect rate drop\?/ })).toHaveCount(0);
     await shot(page, testInfo, 'ask-hiku-archived');

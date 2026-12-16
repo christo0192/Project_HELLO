@@ -13,7 +13,7 @@
  *   - Keys: our own message keeps its client id as the React key from optimistic to stored, so the log
  *     never announces it twice.
  */
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useRef, type ReactNode } from 'react';
 import { InlineNotice } from '../design';
 import type { NoticeTone } from '../design';
 import { cx } from '../design/cx';
@@ -23,7 +23,7 @@ import { actionFor, messageKey } from '../../lib/hiku/cache';
 import type { HikuCachedDetail, HikuCachedMessage } from '../../lib/hiku/cache';
 import { confirmCardAnchor, parseCard, type ConfirmCardData } from '../../lib/hiku/cards';
 import type { ActionOutcome } from '../../lib/hiku/queries';
-import { HikuAvatar } from './Avatars';
+import { HikuMark, type HikuMarkMood } from './Avatars';
 import { HikuText } from './HikuText';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
@@ -57,6 +57,12 @@ export interface MessageListProps {
   blockText?: string | null;
   /** The working row (R70), drawn under the newest message, outside the log (it is hidden from screen readers). */
   after?: ReactNode;
+  /**
+   * R70: the mark beside Hiku's newest messages is alive (breathes, blinks; a spark when a reply lands,
+   * one bloom after a confirmed action, worried and still after an error). False while the working row
+   * is up: it is then the one live mark.
+   */
+  liveMark?: boolean;
 }
 
 /** Our own message's bubble (also drawn by the page while a new chat is being made). */
@@ -233,9 +239,52 @@ function HikuBody({ message, props, isLast }: { message: HikuCachedMessage; prop
   return <HikuText text={body} className="text-sm leading-6 text-ink" />;
 }
 
+/**
+ * The live mark's mood for the newest run of Hiku messages, honestly:
+ *   - worried after an error reply, or when a confirmation card in the run failed or has an unclear
+ *     outcome;
+ *   - idle when the newest message is a notice or the system's, or a card that expired or was superseded;
+ *   - a bloom when a confirmed action in the run went through, a spark when a text or a normal card
+ *     arrived while the chat was open; else idle.
+ */
+export function newestRunMood(detail: HikuCachedDetail, run: HikuCachedMessage[], arrived: boolean): HikuMarkMood {
+  const last = run[run.length - 1];
+  if (!last) return 'idle';
+  if (last.kind === 'error') return 'worried';
+  let executed = false;
+  for (const m of run) {
+    const parsed = m.kind === 'card' ? parseCard(m.card) : null;
+    if (parsed?.kind !== 'confirm') continue;
+    const state = actionFor(detail, parsed.card.id)?.state ?? parsed.card.state;
+    if (state === 'failed' || state === 'unknown') return 'worried';
+    if (state === 'executed') executed = true;
+  }
+  if (last.kind === 'notice' || last.author === 'system') return 'idle';
+  if (last.kind === 'card') {
+    const parsed = parseCard(last.card);
+    if (parsed?.kind === 'confirm') {
+      const state = actionFor(detail, parsed.card.id)?.state ?? parsed.card.state;
+      if (state === 'expired' || state === 'superseded') return 'idle';
+    }
+  }
+  if (!arrived) return 'idle';
+  if (executed) return 'success';
+  return last.kind === 'text' || last.kind === 'card' ? 'found' : 'idle';
+}
+
 export function MessageList(props: MessageListProps) {
   const { detail } = props;
   const messages = detail.messages;
+  // What was here when the chat opened: only what arrives later comes in softly (the page keys this
+  // list by chat, so another chat starts again).
+  const initial = useRef<Set<string> | null>(null);
+  if (initial.current === null) initial.current = new Set(messages.map(messageKey));
+  const arrived = (m: HikuCachedMessage) => m.author !== 'user' && !initial.current!.has(messageKey(m));
+  // The newest run of Hiku messages (when the newest message is Hiku's): its mark is the live one.
+  let runStart = messages.length;
+  while (runStart > 0 && messages[runStart - 1].author !== 'user') runStart -= 1;
+  const run = messages.slice(runStart);
+  const runMood = run.length ? newestRunMood(detail, run, run.some(arrived)) : 'idle';
   return (
     <div className="space-y-5">
       <div role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation with Hiku" className="space-y-5">
@@ -268,10 +317,13 @@ export function MessageList(props: MessageListProps) {
           // Hiku's mark once per run of Hiku messages (F2: a card under its sentence has none).
           const prev = messages[i - 1];
           const showMark = !prev || prev.author === 'user';
+          const live = showMark && i === runStart && props.liveMark === true;
           return (
             <article key={messageKey(message)} aria-label="Hiku said" data-hiku-message-id={message.id} className="flex gap-3">
-              <span className="w-7 shrink-0">{showMark && <HikuAvatar />}</span>
-              <div className="min-w-0 flex-1 pt-0.5">
+              <span className="w-7 shrink-0">
+                {showMark && (live ? <HikuMark mood={runMood} animate={runMood !== 'worried'} live /> : <HikuMark />)}
+              </span>
+              <div className={cx('min-w-0 flex-1 pt-0.5', arrived(message) && 'hiku-reply-in')}>
                 <HikuBody message={message} props={props} isLast={isLast} />
               </div>
             </article>

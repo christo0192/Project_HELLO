@@ -11,11 +11,11 @@ import type { HikuRefusalCode } from './types';
 export const HIKU_COPY = Object.freeze({
   // Nav and page (design 8.1, F1)
   navLabel: 'Ask Hiku',
-  homeHeading: 'What do you want to set up?',
-  homeIntro:
-    'Describe the role in your own words. Hiku asks for what is missing, builds the agent and connects it to Ashby.',
+  // The companion's home (owner ruling R68, R70).
+  homeHeading: 'What do you need?',
+  homeIntro: 'Ask about candidates, agents and calls, or have Hiku set up an agent for you.',
   // Composer (F1, F2, design 8.2)
-  homePlaceholder: 'Create a screening agent for...',
+  homePlaceholder: 'Ask about candidates, agents or calls…',
   replyPlaceholder: 'Reply to Hiku...',
   footer: 'Hiku drafts freely. Anything that goes live waits for your confirmation.',
   attachJd: '+ Attach a JD',
@@ -182,6 +182,8 @@ export const HIKU_COPY = Object.freeze({
   /** NEW: what a screen reader hears once a wait passes about 30 seconds. */
   workingSlowSpoken: (canStop: boolean) =>
     canStop ? 'Hiku is still working. Taking longer than usual. Stop is below if you need it.' : 'Hiku is still working. Taking longer than usual.',
+  /** NEW (R70): the home view's character is a button with small surprises. */
+  characterButton: 'Say hi to Hiku',
   /** NEW: the chat's scrolling area, a keyboard stop of its own (so a long chat can be scrolled). */
   messagesRegion: 'Messages',
   /** NEW: the heading while a new chat is being made (the server's title replaces it). */
@@ -315,8 +317,23 @@ export const HIKU_HALT_ESCALATE_LINE = 'Calling is already halted; this raises t
 /** The server's progress line for a linked agent that no longer exists (setup-messages.ts HIKU_PROGRESS_TEXT.agentMissing). */
 export const HIKU_AGENT_MISSING = 'Agent not found';
 
-/** Starter cards on the home view (F1 titles and lines); `prefill` is NEW wording. */
+/**
+ * Starter cards on the home view (owner ruling R68: the companion's four). Lexy's AI screening round stays
+ * one tap away through the composer's chip. `hint` and `prefill` are NEW wording.
+ */
 export const HIKU_STARTERS = Object.freeze([
+  {
+    title: 'Who did Christy select today?',
+    hint: "Today's TA screening verdicts, with names.",
+    prefill: 'Who did Christy select today?',
+    kind: null,
+  },
+  {
+    title: 'Who should I call first?',
+    hint: 'The strongest candidates waiting for you.',
+    prefill: 'Who should I call first?',
+    kind: null,
+  },
   {
     title: 'Create a screening agent from a JD',
     hint: 'Christy calls, asks your questions and scores the answers.',
@@ -324,24 +341,12 @@ export const HIKU_STARTERS = Object.freeze([
     kind: 'setup_christy' as const,
   },
   {
-    title: 'Add an AI screening round with Lexy',
-    hint: 'A video mock call for candidates Christy selects.',
-    prefill: 'Add an AI screening round with Lexy for ',
-    kind: 'setup_lexy' as const,
-  },
-  {
-    title: 'Build a scorecard',
-    hint: 'Say what a strong candidate sounds like; Hiku writes the metrics.',
-    prefill: 'Build a scorecard for ',
-    kind: null,
-  },
-  {
     title: 'How are my agents doing this week?',
     hint: 'Calls, connect rate and verdicts, with what changed.',
     prefill: 'How are my agents doing this week?',
     kind: null,
   },
-]);
+] as ReadonlyArray<{ title: string; hint: string; prefill: string; kind: 'setup_christy' | 'setup_lexy' | null }>);
 
 /** The design's sentence for a refused send, by the API's code. */
 export function refusalText(code: HikuRefusalCode | string | null | undefined): string | null {

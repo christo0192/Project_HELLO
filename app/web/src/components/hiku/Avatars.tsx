@@ -9,21 +9,37 @@
 import '../../styles/hiku-alive.css';
 import { cx } from '../design/cx';
 
-export type HikuMood = 'idle' | 'thinking';
+/** The small mark's moods (the large character's are lib/hiku/character.ts `HikuMood`). */
+export type HikuMarkMood = 'idle' | 'thinking' | 'found' | 'success' | 'worried';
 
 export function HikuMark({
   size = 'md',
   mood = 'idle',
   animate = false,
+  transitionName,
+  live = false,
   className,
 }: {
   size?: 'md' | 'lg';
-  mood?: HikuMood;
+  mood?: HikuMarkMood;
   animate?: boolean;
+  /** Shared with the home view's character: sending from home, the character shrinks into this mark. */
+  transitionName?: string;
+  /** The one live mark beside Hiku's newest messages (tests find it by this). */
+  live?: boolean;
   className?: string;
 }) {
   return (
-    <span aria-hidden="true" data-hiku-mark="" data-size={size} data-mood={mood} data-animate={animate ? 'true' : 'false'} className={cx('hiku-mark', className)}>
+    <span
+      aria-hidden="true"
+      data-hiku-mark=""
+      data-size={size}
+      data-mood={mood}
+      data-animate={animate ? 'true' : 'false'}
+      data-live={live ? '' : undefined}
+      className={cx('hiku-mark', className)}
+      style={transitionName ? { viewTransitionName: transitionName } : undefined}
+    >
       <span className="hiku-mark__shell" />
       <span className="hiku-mark__face">
         <span className="hiku-mark__eye" />
