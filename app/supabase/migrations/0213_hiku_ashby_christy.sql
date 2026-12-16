@@ -120,8 +120,6 @@ comment on column screening_v2.partner_assessments.phone_stop_pending is
 comment on column screening_v2.partner_assessments.phone_stop_requested_at is
   '0213, phone rows: when Ashby cancelled. A re-screen created after it is never stopped.';
 
-alter table screening_v2.partner_assessments alter column candidate_id drop not null;
-
 alter table screening_v2.partner_assessments drop constraint if exists chk_partner_assessments_channel;
 alter table screening_v2.partner_assessments add constraint chk_partner_assessments_channel check (
   channel in ('browser', 'book', 'phone')) not valid;
@@ -132,6 +130,10 @@ alter table screening_v2.partner_assessments drop constraint if exists chk_partn
 alter table screening_v2.partner_assessments add constraint chk_partner_assessments_candidate_or_phone check (
   candidate_id is not null or product = 'phone') not valid;
 alter table screening_v2.partner_assessments validate constraint chk_partner_assessments_candidate_or_phone;
+
+-- PARTNER-PHONE-NULLS SANCTION (TST-15, scripts/migrate-rollback.test.mjs; 1 of 2): candidate_id stays
+-- required on every row that is not a phone row, through the check added and validated just above.
+alter table screening_v2.partner_assessments alter column candidate_id drop not null;
 
 -- The phone product is the phone channel and nothing else, and only for the home company.
 alter table screening_v2.partner_assessments drop constraint if exists chk_partner_assessments_phone_channel;
@@ -164,18 +166,19 @@ create index if not exists idx_partner_assessments_phone_stop
   on screening_v2.partner_assessments (connection_id, external_application_id)
   where phone_stop_pending;
 
--- 0210's failed-send backstop read, for both channels.
-drop index if exists screening_v2.idx_partner_assessments_update_failed;
-create index if not exists idx_partner_assessments_update_failed
+-- The failed-send backstop read, for both channels. A second index under its own name: 0210's
+-- book-only one stays (an applied migration's index is never dropped; both are tiny).
+create index if not exists idx_partner_assessments_update_failed_any
   on screening_v2.partner_assessments (ashby_failed_at, id)
   where ashby_failed_at is not null and channel in ('book', 'phone');
 
 -- A phone type has no role: the agent comes from the job and the stage (0208).
-alter table screening_v2.partner_assessment_types alter column role_id drop not null;
 alter table screening_v2.partner_assessment_types drop constraint if exists chk_partner_assessment_types_role;
 alter table screening_v2.partner_assessment_types add constraint chk_partner_assessment_types_role check (
   role_id is not null or product = 'phone') not valid;
 alter table screening_v2.partner_assessment_types validate constraint chk_partner_assessment_types_role;
+-- PARTNER-PHONE-NULLS SANCTION (2 of 2): role_id stays required on every type that is not a phone type.
+alter table screening_v2.partner_assessment_types alter column role_id drop not null;
 
 -- One ACTIVE phone type per connection: every phone type reports on the same application's one
 -- engagement, so a cancel of one type's assessment would stop the calls another type reports on.

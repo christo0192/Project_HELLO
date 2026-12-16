@@ -206,6 +206,28 @@ function tableFromCreate(stmt) {
   return m ? parseQualified(m[1]) : null;
 }
 
+// 0213 (M042 Christy in Ashby): the two columns a phone row may leave empty, each behind its own CHECK
+// that keeps every other row as strict as the NOT NULL did. Matched on COMMENT-STRIPPED statements, the
+// whole CHECK and nothing else, so an extra `or ...` cannot widen it and a comment cannot fake it.
+const PARTNER_PHONE_NULLS = new Map([
+  ['partner_assessments', { column: 'candidate_id', check: 'chk_partner_assessments_candidate_or_phone' }],
+  ['partner_assessment_types', { column: 'role_id', check: 'chk_partner_assessment_types_role' }],
+]);
+function partnerPhoneNullSanctioned(statements, stmtIndex, tblName) {
+  const rule = PARTNER_PHONE_NULLS.get(tblName);
+  if (!rule) return false;
+  const { column, check } = rule;
+  const on = `^alter\\s+table\\s+screening_v2\\.${tblName}\\s+`;
+  const at = (re, from = 0) => statements.findIndex((s, i) => i >= from && re.test(s));
+  if (!new RegExp(`${on}alter\\s+column\\s+${column}\\s+drop\\s+not\\s+null\\s*$`, 'i').test(statements[stmtIndex])) return false;
+  const add = at(new RegExp(`${on}add\\s+constraint\\s+${check}\\s+check\\s*\\(\\s*${column}\\s+is\\s+not\\s+null\\s+or\\s+product\\s*=\\s*'phone'\\s*\\)\\s*(?:not\\s+valid\\s*)?$`, 'i'));
+  if (add < 0) return false;
+  const validate = at(new RegExp(`${on}validate\\s+constraint\\s+${check}\\s*$`, 'i'), add + 1);
+  // Added, then validated, then the drop; and nothing drops or renames the CHECK after it was added.
+  return validate > add && validate < stmtIndex &&
+    at(new RegExp(`\\b(?:drop|rename)\\s+constraint\\s+(?:if\\s+exists\\s+)?${check}\\b`, 'i'), add + 1) < 0;
+}
+
 // 0143 (M035 S01): chk_r1_meet_bookings_source_ids, the CHECK behind the three sanctioned DROP NOT
 // NULLs of r1_meet_bookings (every Ashby row keeps its three Ashby ids, a public row has none).
 // Matched per COMMENT-STRIPPED statement (`splitStatements`): the whole CHECK statement, both
@@ -418,6 +440,17 @@ function analyzeMigrations(files) {
             })();
           if (sanctionedInterviewRole) {
             ok(migration, stmt, "SANCTIONED_DROP_NOT_NULL", "0152 AI interview mappings: role_id nullable only behind chk_ashby_job_mappings_kind_shape, added and validated first (every screening row keeps its role)");
+            continue;
+          }
+          // 0213 (Christy in Ashby) lets a PHONE assessment wait for its candidate (Ashby's import can
+          // come after the start) and a phone type have no role. Exact and migration-local, like 0143 and
+          // 0152: the marker, this one statement, and the column's own CHECK added and validated first.
+          if (
+            migration.startsWith('0213_hiku_ashby_christy') &&
+            /PARTNER-PHONE-NULLS SANCTION/.test(sql) &&
+            partnerPhoneNullSanctioned(statements, stmtIndex, tblName)
+          ) {
+            ok(migration, stmt, "SANCTIONED_DROP_NOT_NULL", "0213 phone rows: nullable only behind the column's CHECK, added and validated first (every other row stays as strict)");
             continue;
           }
           red(migration, stmt, "DESTRUCTIVE_DROP_NOT_NULL", "Dropping a NOT NULL constraint is a contract change without reverse SQL");
@@ -1168,6 +1201,45 @@ function runSelfTests() {
       check("P10 a later migration that drops the guard and re-adds it exactly, validated → not RED",
         res.reds.length === 0, `unexpected reds: ${JSON.stringify(res.reds.map((r) => `${r.migration}:${r.rule}`))}`);
     }
+  }
+
+  // ── 0213 (M042 Christy) partner phone rows: exact, comment-proof, ordered ──
+  {
+    const FILE = "0213_hiku_ashby_christy.sql";
+    const base = [{ name: "0165_partner.sql", sql:
+      "create table screening_v2.partner_assessments (id uuid primary key, product text not null, candidate_id uuid not null, connection_id uuid not null);\n" +
+      "create table screening_v2.partner_assessment_types (id uuid primary key, product text not null, role_id uuid not null);\n" }];
+    const MARK = "-- PARTNER-PHONE-NULLS SANCTION\n";
+    const part = (table, column, check) => {
+      const T = `alter table screening_v2.${table} `;
+      return {
+        add: `${T}add constraint ${check} check (${column} is not null or product = 'phone') not valid;\n`,
+        validate: `${T}validate constraint ${check};\n`,
+        drop: `${T}alter column ${column} drop not null;\n`,
+        remove: `${T}drop constraint if exists ${check};\n`,
+      };
+    };
+    const A = part("partner_assessments", "candidate_id", "chk_partner_assessments_candidate_or_phone");
+    const B = part("partner_assessment_types", "role_id", "chk_partner_assessment_types_role");
+    const scan = (name, sql) => scanMigrations([...base, { name, sql }]);
+    const isRed = ({ reds }) => reds.some((r) => r.rule === "DESTRUCTIVE_DROP_NOT_NULL");
+    const good = scan(FILE, MARK + A.add + A.validate + A.drop + B.add + B.validate + B.drop);
+    check("P11 0213 two phone-row nulls behind their validated CHECKs → not RED", good.reds.length === 0, JSON.stringify(good.reds.map((r) => r.rule)));
+    check("P11 0213 exactly two drops tracked as SANCTIONED_DROP_NOT_NULL",
+      good.findings.filter((f) => f.migration === FILE && f.rule === "SANCTIONED_DROP_NOT_NULL").length === 2, "expected 2");
+    const mutants = [
+      ["N13a no sanction marker", FILE, A.add + A.validate + A.drop],
+      ["N13b different migration (0214_x.sql)", "0214_x.sql", MARK + A.add + A.validate + A.drop],
+      ["N13c another column of the table", FILE, MARK + A.add + A.validate + A.drop.replace("candidate_id", "connection_id")],
+      ["N13d the CHECK placed after the drop", FILE, MARK + A.drop + A.add + A.validate],
+      ["N13e the CHECK only inside a comment", FILE, MARK + "-- " + A.add + "-- " + A.validate + A.drop],
+      ["N13f the CHECK never validated", FILE, MARK + A.add + A.drop],
+      ["N13g the CHECK widened by a trailing OR", FILE, MARK + A.add.replace("'phone')", "'phone' or product = 'r1')") + A.validate + A.drop],
+      ["N13h the CHECK dropped again after the drop", FILE, MARK + A.add + A.validate + A.drop + A.remove],
+      ["N13i two columns in one statement", FILE, MARK + A.add + A.validate + A.drop.replace(";", ", alter column connection_id drop not null;")],
+      ["N13j the other table's CHECK only", FILE, MARK + B.add + B.validate + A.drop],
+    ];
+    for (const [label, name, sql] of mutants) check(`${label} → RED`, isRed(scan(name, sql)), "expected DESTRUCTIVE_DROP_NOT_NULL");
   }
 
   return results;

@@ -115,26 +115,25 @@ describe('0213 is partner-only (R4, R7)', () => {
     expect(topLevel).not.toMatch(/^\s*(insert|update|delete|truncate)\b/im);
   });
 
-  it('alters only partner_assessments and partner_assessment_types; drops only its own constraints and one partner index', () => {
+  it('alters only partner_assessments and partner_assessment_types; drops only its own constraints, never an index', () => {
     expect(new Set([...code.matchAll(/alter table screening_v2\.(\w+)/g)].map((m) => m[1])))
       .toEqual(new Set(['partner_assessments', 'partner_assessment_types']));
     expect([...code.matchAll(/add column if not exists (\w+)/g)].map((m) => m[1]))
       .toEqual(['application_link_id', 'phone_stop_pending', 'phone_stop_requested_at']);
     expect([...code.matchAll(/\bdrop\b[^;\n]*/g)].map((m) => m[0].trim())).toEqual([
-      'drop not null',
       'drop constraint if exists chk_partner_assessments_channel',
       'drop constraint if exists chk_partner_assessments_candidate_or_phone',
+      'drop not null', // candidate_id, only after its check is validated (the TST-15 gate)
       'drop constraint if exists chk_partner_assessments_phone_channel',
       'drop constraint if exists chk_partner_assessments_phone_stop',
       'drop constraint if exists chk_partner_assessments_phone_cancel_code',
-      'drop index if exists screening_v2.idx_partner_assessments_update_failed',
-      'drop not null',
       'drop constraint if exists chk_partner_assessment_types_role',
+      'drop not null', // role_id, the same
     ]);
     expect([...code.matchAll(/create (unique )?index if not exists (\w+)\s+on screening_v2\.(\w+)/g)].map((m) => `${m[1] ?? ''}${m[2]} ${m[3]}`)).toEqual([
       'idx_partner_assessments_phone_reconcile partner_assessments',
       'idx_partner_assessments_phone_stop partner_assessments',
-      'idx_partner_assessments_update_failed partner_assessments',
+      'idx_partner_assessments_update_failed_any partner_assessments',
       'unique uq_partner_assessment_types_active_phone partner_assessment_types',
     ]);
     const flat = code.replace(/\s+/g, ' ');
