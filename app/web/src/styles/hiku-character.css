@@ -213,8 +213,8 @@
 @keyframes hiku-char-somersault {
   0% { transform: translate(-50%, -50%) rotate(0deg) scale(1, 1); }
   12% { transform: translate(-50%, -46%) rotate(0deg) scale(1.1, 0.88); }
-  45% { transform: translate(-50%, -78%) rotate(200deg) scale(0.92, 1.06); }
-  78% { transform: translate(-50%, -54%) rotate(360deg) scale(1, 1); }
+  45% { transform: translate(-50%, -60%) rotate(200deg) scale(0.92, 1.06); }
+  78% { transform: translate(-50%, -52%) rotate(360deg) scale(1, 1); }
   88% { transform: translate(-50%, -48%) rotate(360deg) scale(1.08, 0.92); }
   100% { transform: translate(-50%, -50%) rotate(360deg) scale(1, 1); }
 }
@@ -249,7 +249,7 @@
 @keyframes hiku-char-hop {
   0% { transform: translate(-50%, -50%) scale(1, 1); }
   20% { transform: translate(-50%, -50%) scale(1.1, 0.9); }
-  50% { transform: translate(-50%, -66%) scale(0.95, 1.06); }
+  50% { transform: translate(-50%, -59%) scale(0.95, 1.06); }
   80% { transform: translate(-50%, -50%) scale(1.06, 0.94); }
   100% { transform: translate(-50%, -50%) scale(1, 1); }
 }
