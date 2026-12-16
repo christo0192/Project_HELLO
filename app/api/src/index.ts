@@ -242,10 +242,10 @@ if (!r1Runtime) {
 
 // ── Ashby partner runtime: the HIKU invitation mail and the status back to Ashby (disabled by default)
 // An EIGHTH independent try/catch, same rule as the ones above. `createAshbyPartnerRuntime`
-// returns null unless `ASHBY_PARTNER_ENABLED` and at least one of `ASHBY_PARTNER_MAIL_ENABLED` and
-// `ASHBY_PARTNER_UPDATES_ENABLED` are exactly "true", so with the shipped defaults nothing is
-// constructed: no runner, no scheduler, no timer, no DB poll, no provider or Ashby call. It claims
-// the `ashby-partner-mail` and `ashby-partner-update` queues, each only while its own switch is on.
+// returns null unless `ASHBY_PARTNER_ENABLED` is exactly "true", so with the shipped defaults nothing
+// is constructed: no runner, no scheduler, no timer, no DB poll, no provider or Ashby call. With that
+// switch alone it only works phone stops Ashby asked for; it claims the `ashby-partner-mail` and
+// `ashby-partner-update` queues each only while its own switch is on.
 // A failure to build it must never prevent the API, or any other runtime, from serving.
 let ashbyPartnerRuntime: AshbyPartnerRuntimeHandle | null = null;
 try {

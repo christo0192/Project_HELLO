@@ -475,8 +475,8 @@ describe('the partner runtime (S6)', () => {
     return { client: new Proxy(() => undefined, handler) as never, calls };
   };
 
-  it('is null unless the partner switch and a work switch are on; building it does no I/O', () => {
-    for (const e of [{}, { ASHBY_PARTNER_ENABLED: 'true' }, { ASHBY_PARTNER_UPDATES_ENABLED: 'true' }, { ASHBY_PARTNER_ENABLED: 'false', ASHBY_PARTNER_UPDATES_ENABLED: 'true' }]) {
+  it('is null unless the partner switch is on (R-G: alone, it runs only the phone reconcile); building it does no I/O', () => {
+    for (const e of [{}, { ASHBY_PARTNER_UPDATES_ENABLED: 'true' }, { ASHBY_PARTNER_ENABLED: 'false', ASHBY_PARTNER_UPDATES_ENABLED: 'true' }]) {
       const { client, calls } = recordingClient();
       expect(createAshbyPartnerRuntime({ env: () => e, client })).toBeNull();
       expect(calls).toEqual([]);

@@ -26,6 +26,18 @@
  * delivery event, the round's scored assessment (in the R1_SHOWN_VERDICT_COLUMNS shape) and the
  * candidate's decision block, and the 0210 writes (record sent / failed, requeue) with every write
  * scoped by the connection id.
+ *
+ * Christy's phone screening (0213 and the review rulings): `partner_start_phone_assessment` (home
+ * connection, phone type, replay / already_assessing, the job check that respects the link (R-F), a DSAR
+ * hold on the link's candidate, daily cap; never a candidate, never a call),
+ * `partner_cancel_phone_assessment` + `partner_stop_phone` (finished once a result is in; otherwise
+ * settled cancelled_in_ashby with a pending stop: no link or no cycle yet -> pending (dropped 7 days
+ * on), a waiting cycle -> stopped (the cycle becomes cancelled / cancelled_in_ashby), a call in progress
+ * -> pending, a closed cycle -> nothing_to_stop), `partner_reconcile_phone_assessments` (R-B: only open
+ * rows or a pending stop; works pending stops, the 30-day phone_expired and the 7-day phone_unscored
+ * (R-A), queues an update job when the facts changed) and the view's `phone` key: the RAW
+ * `partner_phone_facts` a test sets (`phoneFacts`), parsed by the production parser. The facts are per
+ * assessment and are the ones a test sets: the fake does not choose between cycles (R-C is SQL only).
  */
 
 import { randomUUID } from 'node:crypto';
@@ -41,6 +53,10 @@ import type {
   RecordSentAnswer,
   RecordSentArgs,
   RequeueAnswer,
+  CancelPhoneAnswer,
+  PhoneReconcileAnswer,
+  StartPhoneAnswer,
+  StartPhoneArgs,
   PartnerAssessmentRow,
   PartnerAuthRecord,
   PartnerRequestLogEntry,
@@ -50,6 +66,7 @@ import type {
   StartInvitationAnswer,
   StartR1InvitationArgs,
 } from '../../integrations/ashby-partner/store.js';
+import { parsePhoneFacts } from '../../integrations/ashby-partner/store.js';
 
 export interface FakeConnection {
   id: string;
@@ -89,7 +106,9 @@ export interface FakeAssessment {
   candidateId: string;
   /** The STORED round id (only the reconcile pass fills it on /book). */
   roundId: string | null;
-  channel: 'book' | 'browser';
+  /** Absent = 'r1'. A phone row has channel 'phone' and origin 'home_link' (0213). */
+  product?: 'r1' | 'phone';
+  channel: 'book' | 'browser' | 'phone';
   origin: 'partner' | 'home_link';
   inviteId: string | null;
   inviteGeneration: number;
@@ -197,6 +216,28 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
   verdicts = new Map<string, Record<string, unknown>>();
   /** Every S6 write, with the connection id it was scoped by. */
   recorded: Array<{ fn: string; connectionId: string; assessmentId: string }> = [];
+  /** 0213: Ashby job ids set up for Christy (a routing lane with an agent) on the home connection. */
+  phoneJobs = new Set<string>();
+  /** 0213: Ashby application ids whose (linked) candidate is under a DSAR hold. */
+  dsarHolds = new Set<string>();
+  /**
+   * R-F: the job mapping of an IMPORTED application (by Ashby application id). Absent for a linked
+   * application = a screening, phone_primary, enabled mapping. `engagement`: the link already has a phone
+   * engagement (which keeps a paused or non-phone mapping startable).
+   */
+  linkMappings = new Map<string, { screening: boolean; phonePrimary: boolean; engagement: boolean }>();
+  /** A pending stop, by assessment id: when the cancel asked for it (0213 phone_stop_requested_at). */
+  phoneStopPending = new Map<string, number>();
+  /** R-A: when the chosen cycle ended (its terminal_at), by assessment id. */
+  phoneTerminalAt = new Map<string, number>();
+  /** 0213: the RAW `partner_phone_facts` per phone assessment (a test may set anything here). */
+  phoneFacts = new Map<string, unknown>();
+  /** 0213: phone starts per connection per IST day (the SQL's safety cap). */
+  phoneDailyCap = 2000;
+  /** 0213: every phone start's arguments, as the store received them. */
+  phoneStartArgs: StartPhoneArgs[] = [];
+  /** 0213: what each phone cancel did to Christy's calls, by assessment id. */
+  phoneStops = new Map<string, 'stopped' | 'pending' | 'nothing_to_stop'>();
 
   private hit(name: string): void {
     this.calls.push(name);
@@ -275,7 +316,12 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
       keyId: key.keyId,
       secretSha256: key.secretSha256,
       keyStatus: key.status,
-      connection: { id: conn.id, status: conn.status, products: [...conn.products], inviteMailBy: conn.inviteMailBy ?? 'hiku' },
+      connection: {
+        id: conn.id,
+        status: conn.status,
+        products: [...conn.products],
+        inviteMailBy: conn.inviteMailBy ?? 'hiku',
+      },
     };
   }
 
@@ -301,7 +347,7 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     this.hit('findAssessment');
     const x = this.assessments.get(assessmentId);
     if (!x || x.connectionId !== connectionId) return null;
-    return { id: x.id, state: x.state, product: 'r1', interviewRoundId: x.roundId };
+    return { id: x.id, state: x.state, product: x.product ?? 'r1', interviewRoundId: x.roundId };
   }
 
   async readRound(roundId: string): Promise<PartnerRoundRow | null> {
@@ -400,12 +446,12 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
       }
     }
 
-    // 5
+    // 5 (0213: both caps count R1 rows only)
     const dayStart = istDayStartMs(nowMs);
-    const today = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId && x.createdAtMs >= dayStart).length;
+    const r1Rows = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId && (x.product ?? 'r1') === 'r1');
+    const today = r1Rows.filter((x) => x.createdAtMs >= dayStart).length;
     if (today >= conn.dailyStartCap) return { status: 'daily_cap_reached' };
-    const open = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId
-      && LIVE_STATE.has(x.state) && this.closedCode(x, nowMs) === null).length;
+    const open = r1Rows.filter((x) => LIVE_STATE.has(x.state) && this.closedCode(x, nowMs) === null).length;
     if (open >= (conn.maxLive ?? 5)) return { status: 'live_cap_reached' };
 
     // 6
@@ -492,6 +538,7 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     const a = this.assessments.get(assessmentId);
     if (!a || a.connectionId !== connectionId) return { status: 'not_found' };
     const conn = this.connections.get(connectionId)!;
+    if (a.product === 'phone') return this.phoneView(a, conn);
     const booking = a.channel === 'book' ? this.newestBookingSince(a) : undefined;
     const roundId = booking?.roundId ?? a.roundId;
     const round = roundId ? this.rounds.get(roundId) : undefined;
@@ -536,6 +583,211 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
         })(),
       },
     };
+  }
+
+  // ── Christy's phone screening (0213) ──────────────────────────────────────────
+
+  /** The facts of a fresh phone row: linked when the application was already imported. */
+  defaultPhoneFacts(a: FakeAssessment): Record<string, unknown> {
+    const linked = a.candidateId !== '';
+    return {
+      linked,
+      late: false,
+      candidate_id: linked ? a.candidateId : null,
+      block: null,
+      engagement: null,
+      calls_made: 0,
+      calls_max: 3,
+      call_at: null,
+      result: null,
+      decision_blocked: false,
+    };
+  }
+
+  private phoneView(a: FakeAssessment, conn: FakeConnection): AssessmentViewAnswer {
+    const iso = (ms: number) => new Date(ms).toISOString();
+    return {
+      status: 'ok',
+      view: {
+        assessment: {
+          id: a.id, state: a.state, cancelCode: a.cancelCode, product: 'phone', channel: 'phone', origin: 'home_link',
+          candidateId: a.candidateId === '' ? null : a.candidateId, inviteGeneration: 1, inviteExpiresAt: null,
+          interviewRoundId: null, bookingId: null, ashbyViewCode: a.ashbyViewCode ?? null,
+          ashbyViewDigest: a.ashbyViewDigest ?? null, ashbySentAt: a.ashbySentAtMs == null ? null : iso(a.ashbySentAtMs),
+          ashbyFailedAt: a.ashbyFailedAtMs == null ? null : iso(a.ashbyFailedAtMs),
+          createdAt: iso(a.createdAtMs), updatedAt: iso(a.updatedAtMs ?? a.createdAtMs),
+          inviteMailBy: 'ashby',
+        },
+        connection: {
+          id: conn.id, status: conn.status, isHome: conn.isHome === true, ashbyKeySource: conn.keySource ?? 'none',
+          ashbyKeyStatus: conn.keyStatus ?? 'unset', updatesPaused: conn.updatesPaused === true,
+          inviteMailBy: conn.inviteMailBy ?? 'hiku',
+        },
+        mail: null,
+        booking: null,
+        round: null,
+        verdict: null,
+        decisionUseBlockedAt: null,
+        phone: parsePhoneFacts(this.phoneFacts.has(a.id) ? this.phoneFacts.get(a.id) : this.defaultPhoneFacts(a)),
+      },
+    };
+  }
+
+  async isHomeConnection(connectionId: string): Promise<boolean> {
+    this.hit('isHomeConnection');
+    return this.connections.get(connectionId)?.isHome === true;
+  }
+
+  async startPhoneAssessment(a: StartPhoneArgs): Promise<StartPhoneAnswer> {
+    this.hit('startPhoneAssessment');
+    this.phoneStartArgs.push(a);
+    const nowMs = Date.parse(a.now);
+    if (!Number.isFinite(nowMs) || !HEX64.test(a.requestDigest) || !a.applicationId || !a.jobId) return { status: 'invalid_request' };
+    const conn = this.connections.get(a.connectionId);
+    if (!conn || !['sandbox', 'active'].includes(conn.status)) return { status: 'connection_inactive' };
+    const type = this.types.get(a.assessmentTypeId);
+    if (!conn.isHome || !type || type.connectionId !== a.connectionId || !type.active || type.product !== 'phone'
+        || !conn.products.includes('phone')) {
+      return { status: 'type_unavailable' };
+    }
+    // 0213 order: the live row (replay / 409) before the job, the DSAR hold and the cap.
+    const live = [...this.assessments.values()].find((x) =>
+      x.connectionId === a.connectionId && x.applicationId === a.applicationId && x.typeId === a.assessmentTypeId
+      && LIVE_STATE.has(x.state));
+    if (live) {
+      if (live.digest === a.requestDigest && live.createdAtMs > nowMs - 10 * 60_000) {
+        return { status: 'replay', assessmentId: live.id, attached: this.homeLinks.has(a.applicationId) };
+      }
+      return { status: 'already_assessing' };
+    }
+    // R-F: no link -> the request's job must have a phone_primary mapping; a link -> ITS mapping is a
+    // screening one and (phone_primary, enabled) or the link already has a phone engagement.
+    const linked = this.homeLinks.has(a.applicationId);
+    if (!linked) {
+      if (!this.phoneJobs.has(a.jobId)) return { status: 'phone_job_not_set_up' };
+    } else {
+      const m = this.linkMappings.get(a.applicationId) ?? { screening: true, phonePrimary: true, engagement: false };
+      if (!m.screening || (!m.phonePrimary && !m.engagement)) return { status: 'phone_job_not_set_up' };
+    }
+    // 0130's predicate on the LINK's candidate: an application not imported yet has none to check.
+    if (linked && this.dsarHolds.has(a.applicationId)) return { status: 'dsar_hold' };
+    // A safety cap of phone starts only (a start costs nothing); R1 rows never count.
+    const dayStart = istDayStartMs(nowMs);
+    const today = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId
+      && x.product === 'phone' && x.createdAtMs >= dayStart).length;
+    if (today >= this.phoneDailyCap) return { status: 'daily_cap_reached' };
+    const id = randomUUID();
+    const candidateId = this.homeLinks.get(a.applicationId) ?? '';
+    // A new start means "report again", not "stop": older pending stops of the application are cleared.
+    for (const x of this.assessments.values()) {
+      if (x.connectionId === a.connectionId && x.applicationId === a.applicationId) this.phoneStopPending.delete(x.id);
+    }
+    this.assessments.set(id, {
+      id,
+      connectionId: a.connectionId,
+      typeId: a.assessmentTypeId,
+      applicationId: a.applicationId,
+      externalCandidateId: a.candidateExternalId,
+      digest: a.requestDigest,
+      state: 'active',
+      cancelCode: null,
+      candidateId,
+      roundId: null,
+      product: 'phone',
+      channel: 'phone',
+      origin: 'home_link',
+      inviteId: null,
+      inviteGeneration: 1,
+      inviteExpiresAtMs: nowMs,
+      inviteEmail: '',
+      createdAtMs: nowMs,
+      inviteMailBy: 'ashby',
+    });
+    return { status: 'ok', assessmentId: id, attached: candidateId !== '' };
+  }
+
+  async cancelPhoneAssessment(connectionId: string, assessmentId: string, now: string): Promise<CancelPhoneAnswer> {
+    this.hit('cancelPhoneAssessment');
+    const nowMs = Date.parse(now);
+    if (!Number.isFinite(nowMs) || !UUID_RE.test(assessmentId)) return { status: 'invalid_request' };
+    const x = this.assessments.get(assessmentId);
+    if (!x || x.connectionId !== connectionId || x.product !== 'phone') return { status: 'not_found' };
+    if (!LIVE_STATE.has(x.state)) return x.state === 'cancelled' ? { status: 'cancelled', stop: null } : { status: 'finished' };
+    const facts = (this.phoneFacts.get(x.id) ?? this.defaultPhoneFacts(x)) as Record<string, unknown>;
+    // A result already in: finished, nothing touched (the update sender completes it).
+    if (facts.result) return { status: 'finished' };
+    x.state = 'cancelled';
+    x.cancelCode = 'cancelled_in_ashby';
+    x.updatedAtMs = nowMs;
+    this.phoneStopPending.set(x.id, nowMs);
+    return { status: 'cancelled', stop: this.workStop(x, nowMs) };
+  }
+
+  /** `partner_stop_phone`, reduced to the assessment's own facts (the link's latest cycle in the SQL). */
+  private workStop(x: FakeAssessment, nowMs: number): 'stopped' | 'pending' | 'nothing_to_stop' {
+    const requestedAt = this.phoneStopPending.get(x.id);
+    if (requestedAt === undefined) return 'nothing_to_stop';
+    const facts = (this.phoneFacts.get(x.id) ?? this.defaultPhoneFacts(x)) as Record<string, unknown>;
+    const engagement = facts.engagement as { state?: string; reason?: string | null } | null;
+    let stop: 'stopped' | 'pending' | 'nothing_to_stop';
+    if (!facts.linked || !engagement || !engagement.state) {
+      // The import may still come: pending, dropped 7 days after the cancel.
+      stop = requestedAt <= nowMs - 7 * 86_400_000 ? 'nothing_to_stop' : 'pending';
+    } else if (['pending_prereqs', 'eligible', 'scheduled', 'awaiting_retry'].includes(engagement.state)) {
+      this.phoneFacts.set(x.id, { ...facts, engagement: { ...engagement, state: 'cancelled', reason: 'cancelled_in_ashby' } });
+      stop = 'stopped';
+    } else if (['dialing', 'in_call', 'reconnecting'].includes(engagement.state)) {
+      stop = 'pending';
+    } else {
+      stop = 'nothing_to_stop';
+    }
+    if (stop !== 'pending') this.phoneStopPending.delete(x.id);
+    this.phoneStops.set(x.id, stop);
+    return stop;
+  }
+
+  phoneReconcileSeen = new Map<string, string>();
+
+  /** 0213 reconcile, reduced: pending stops whose call ended, 30-day expiry, an update job on change. */
+  async reconcilePhoneAssessments(now: string, limit: number): Promise<PhoneReconcileAnswer> {
+    this.hit('reconcilePhoneAssessments');
+    const nowMs = Date.parse(now);
+    let scanned = 0;
+    let queued = 0;
+    let stopped = 0;
+    let expired = 0;
+    for (const a of this.assessments.values()) {
+      if (scanned >= limit) break;
+      if (a.product !== 'phone') continue;
+      // R-B: a settled row is final; only open rows and pending stops are scanned.
+      if (!LIVE_STATE.has(a.state) && !this.phoneStopPending.has(a.id)) continue;
+      scanned += 1;
+      if (this.phoneStopPending.has(a.id) && this.workStop(a, nowMs) === 'stopped') stopped += 1;
+      const facts = (this.phoneFacts.get(a.id) ?? this.defaultPhoneFacts(a)) as Record<string, unknown>;
+      const engagement = facts.engagement as { state?: string } | null;
+      if (LIVE_STATE.has(a.state) && !facts.result) {
+        const waiting = !engagement || ['pending_prereqs', 'eligible', 'awaiting_retry', 'scheduled'].includes(engagement.state ?? '');
+        const terminalAt = this.phoneTerminalAt.get(a.id);
+        if (waiting && !facts.call_at && a.createdAtMs <= nowMs - 30 * 86_400_000) {
+          a.state = 'cancelled';
+          a.cancelCode = 'phone_expired';
+          a.updatedAtMs = nowMs;
+          expired += 1;
+        } else if (engagement?.state === 'completed' && terminalAt !== undefined && terminalAt <= nowMs - 7 * 86_400_000) {
+          // R-A: the call finished but no score came in 7 days.
+          a.state = 'cancelled';
+          a.cancelCode = 'phone_unscored';
+          a.updatedAtMs = nowMs;
+          expired += 1;
+        }
+      }
+      if (a.cancelCode === 'cancelled_in_ashby') continue;
+      const seen = JSON.stringify([a.state, a.cancelCode, facts]);
+      if (this.phoneReconcileSeen.get(a.id) === seen) continue;
+      this.phoneReconcileSeen.set(a.id, seen);
+      if (this.queueUpdate(a.id)) queued += 1;
+    }
+    return { status: 'ok', scanned, linked: 0, queued, stopped, expired };
   }
 
   // ── PartnerUpdateStore (S6: 0210 and the update sender's reads) ─────────────
@@ -634,7 +886,7 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     let queued = 0;
     for (const a of this.assessments.values()) {
       if (scanned >= limit) break;
-      if (a.channel !== 'book' || a.ashbyFailedAtMs == null || a.ashbyFailedAtMs > nowMs - 3600_000) continue;
+      if ((a.channel !== 'book' && a.channel !== 'phone') || a.ashbyFailedAtMs == null || a.ashbyFailedAtMs > nowMs - 3600_000) continue;
       if (!LIVE_STATE.has(a.state) && (a.updatedAtMs ?? a.createdAtMs) < nowMs - 48 * 3600_000) continue;
       scanned += 1;
       if (this.queueUpdate(a.id)) queued += 1;

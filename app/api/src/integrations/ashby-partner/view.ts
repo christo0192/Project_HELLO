@@ -31,6 +31,9 @@
  * connection switches to 'ashby', and the reverse. The start answer's inline status
  * (`ashbyStartStatus`) is exactly what this view computes before anything has happened.
  *
+ * CHRISTY'S PHONE SCREENING (product and channel `phone`, 0213) has its own table in view-phone.ts; a
+ * phone row never reaches the R1 table below, and an R1 row never reaches the phone one.
+ *
  * NEVER IN A BODY: transcript text, a name, an address, a phone number, the Meet or manage link, the
  * invitation link, or any id other than Ashby's own `assessment_id` and the round id inside the one
  * report link (`<WEB_ORIGIN>/interviews/<round id>`, a page that enforces staff sign-in). `isInternal`
@@ -41,6 +44,7 @@ import { createHash } from 'node:crypto';
 import { r1ShownVerdictOfSelect } from '../../lib/r1/verdict.js';
 import { firstWebOrigin } from './invite-token.js';
 import type { InviteMailBy, PartnerAssessmentView } from './store.js';
+import { PHONE_VIEW_CODES, computeAshbyPhoneView } from './view-phone.js';
 
 /** Ashby's `AssessmentDataValue.type` (OpenAPI, read 2026-12-09). */
 export const ASHBY_VALUE_TYPES = [
@@ -92,12 +96,14 @@ export const ASHBY_VIEW_CODES = [
   'cancelled_in_ashby',
   'unsupported',
   'report_link_unavailable',
+  // Christy's phone screening (view-phone.ts, 0213)
+  ...PHONE_VIEW_CODES,
 ] as const;
 export type AshbyViewCode = (typeof ASHBY_VIEW_CODES)[number];
 
 export type AshbyView =
   | { code: AshbyViewCode; body: AshbyUpdateBody; complete: boolean }
-  | { code: 'cancelled_in_ashby' | 'unsupported' | 'report_link_unavailable'; body: null; complete: false };
+  | { code: 'cancelled_in_ashby' | 'unsupported' | 'report_link_unavailable' | 'phone_facts_unreadable' | 'phone_settled'; body: null; complete: false };
 
 export interface AshbyViewInput {
   view: PartnerAssessmentView;
@@ -178,6 +184,10 @@ export function computeAshbyView(input: AshbyViewInput): AshbyView {
   const { view, alwaysActs } = input;
   const a = view.assessment;
   const assessmentId = a.id.toLowerCase();
+  // Christy's phone screening has its own table (view-phone.ts); nothing below changes for R1.
+  if (a.product === 'phone' && a.channel === 'phone' && UUID_RE.test(assessmentId)) {
+    return computeAshbyPhoneView(view, assessmentId, input.webOrigin);
+  }
   if (a.product !== 'r1' || a.channel !== 'book' || !UUID_RE.test(assessmentId)) {
     return { code: 'unsupported', body: null, complete: false };
   }

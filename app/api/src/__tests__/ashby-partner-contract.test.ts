@@ -57,8 +57,24 @@ describe('our request schemas against the contract', () => {
     if (!parsed.ok) return;
     expect(Object.keys(parsed.request).sort()).toEqual([
       'applicationId', 'applicationStatus', 'assessmentTypeId', 'candidateEmail', 'candidateId', 'candidateName',
-      'digest', 'jobId', 'jobName',
+      'digest', 'jobId', 'jobName', 'phoneDigest',
     ]);
+  });
+
+  it('the phone replay key leaves out the name and the email, and nothing else', () => {
+    const base = parseStartRequest(startBody());
+    const renamed = parseStartRequest({ ...startBody({ email: 'other.person@example.com' }), candidate: {
+      ...(startBody().candidate as Record<string, unknown>), first_name: 'Other', last_name: 'Person', email: 'other.person@example.com',
+    } });
+    const otherJob = parseStartRequest(startBody({ jobName: 'Account Executive' }));
+    const otherStatus = parseStartRequest(startBody({ status: 'Lead' }));
+    if (!base.ok || !renamed.ok || !otherJob.ok || !otherStatus.ok) throw new Error('parse');
+    expect(base.request.phoneDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(renamed.request.digest).not.toBe(base.request.digest);
+    expect(renamed.request.phoneDigest).toBe(base.request.phoneDigest);
+    expect(otherJob.request.phoneDigest).not.toBe(base.request.phoneDigest);
+    expect(otherStatus.request.phoneDigest).not.toBe(base.request.phoneDigest);
+    expect(base.request.phoneDigest).not.toBe(base.request.digest);
   });
 
   it('require every leaf the contract requires', () => {

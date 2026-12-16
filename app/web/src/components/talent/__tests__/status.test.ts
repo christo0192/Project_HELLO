@@ -263,7 +263,7 @@ describe('engagementReasonLabel', () => {
       'candidate_opt_out', 'hr_cancelled', 'emergency_stop', 'ashby_stage_left', 'prereq_lost',
       'abandoned_pre_disclosure', 'consent_gate_failed', 'callback_deferred_in_call',
       'callback_deferral_limit', 'late_score_after_stranded_abort', 'screening_abandoned',
-      'identity_unconfirmed', 'pre_consent_hangup_limit',
+      'identity_unconfirmed', 'pre_consent_hangup_limit', 'cancelled_in_ashby',
     ]) {
       const label = engagementReasonLabel(reason);
       expect(label, reason).not.toMatch(/_/);
@@ -279,6 +279,10 @@ describe('engagementReasonLabel', () => {
 
   it('0195: names the hang-up cap in the wording the owner was given', () => {
     expect(engagementReasonLabel('pre_consent_hangup_limit')).toBe('Hung up before consent 3 times in a row');
+  });
+
+  it('0213: a cycle Ashby cancelled reads "Stopped from Ashby"', () => {
+    expect(engagementReasonLabel('cancelled_in_ashby')).toBe('Stopped from Ashby');
   });
 
   it('M017: names the identity-mismatch release of an Ashby number', () => {

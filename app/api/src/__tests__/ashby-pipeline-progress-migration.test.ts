@@ -263,6 +263,9 @@ describe('0138 shape', () => {
       // 0211_hiku_invite_mail_by.sql (Ashby partner API, M042 part B S3b) adds invite_mail_by to two partner tables and
       // re-declares two partner functions; it touches none of these tables.
       '0211_hiku_invite_mail_by.sql',
+      // 0213_hiku_ashby_christy.sql (Ashby partner API, Christy's phone screening) alters two partner tables and
+      // declares or re-declares partner functions; it alters none of these tables.
+      '0213_hiku_ashby_christy.sql',
     ]);
   });
 

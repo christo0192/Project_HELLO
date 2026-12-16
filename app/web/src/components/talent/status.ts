@@ -451,6 +451,9 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   // 0195: abandoned_no_answer — the candidate hung up before consent on the
   // last three calls in a row, so the cycle stopped redialling.
   pre_consent_hangup_limit: 'Hung up before consent 3 times in a row',
+  // 0213: Ashby cancelled Christy's phone screening assessment, so the waiting
+  // cycle was stopped. HR can ask for a re-screen to call again.
+  cancelled_in_ashby: 'Stopped from Ashby',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */

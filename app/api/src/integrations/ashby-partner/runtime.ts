@@ -2,9 +2,11 @@
  * ashby-partner/runtime.ts — the Ashby partner runtime (M042 part B, S2 mail; S6 status back to Ashby).
  *
  * WITH THE SHIPPED DEFAULTS THIS CONSTRUCTS NOTHING. `createAshbyPartnerRuntime` returns null unless
- * `ASHBY_PARTNER_ENABLED` is the literal `true` AND at least one of `ASHBY_PARTNER_MAIL_ENABLED` and
- * `ASHBY_PARTNER_UPDATES_ENABLED` is. Building it does no I/O: no database call, no provider or Ashby
- * call, no timer until `scheduler.start()`.
+ * `ASHBY_PARTNER_ENABLED` is the literal `true` (ruling R-G, 0213): with that switch alone it is built
+ * and runs ONLY the phone reconcile, which works the stops a cancel from Ashby left pending (they must
+ * be worked even after the phone product or the updates are switched off). Every other loop and queue
+ * below waits for its own switch. With the partner switch off: no runtime, no query. Building it does
+ * no I/O: no database call, no provider or Ashby call, no timer until `scheduler.start()`.
  *
  * WHAT IT RUNS.
  *   ashby-partner-queue      ONE queue runner over two queues (ruling R3), each claimed ONLY while
@@ -19,6 +21,12 @@
  *                            update job when what it sees changed), then `partner_requeue_failed_updates`
  *                            (an update that failed an hour ago is queued again). Both are SQL: this
  *                            loop queues nothing itself.
+ *                            Also, whenever the partner switch is on (even with updates, mail and
+ *                            the phone product off), the phone pass
+ *                            `partner_reconcile_phone_assessments` (0213): links imported applications,
+ *                            works the stops a cancel left pending, closes 30-day-old phone assessments
+ *                            and queues their update jobs. It never dials and never sends; with updates
+ *                            off, the update queue is still never claimed.
  * Not here (later slices): the delivery-status poll and the request-log pruning.
  *
  * Pattern of `lib/r1/runtime.ts`: its own Queue on the Postgres adapter, its own runner and scheduler,
@@ -126,14 +134,18 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
   const env = options.env ?? ((): NodeJS.ProcessEnv => process.env);
   const mailConfig = (): HikuMailConfig => loadHikuMailConfig(env());
   const updatesConfig = (): AshbyPartnerUpdatesConfig => loadAshbyPartnerUpdatesConfig(env());
-  const switches = (): Switches => ({
-    partner: loadAshbyPartnerConfig(env()).enabled,
-    mail: mailConfig().mailEnabled,
-    updates: updatesConfig().updatesEnabled,
-  });
-  // THE GATE. Nothing below runs unless the partner switch and one of the two work switches are "true".
+  const switches = (): Switches => {
+    return {
+      partner: loadAshbyPartnerConfig(env()).enabled,
+      mail: mailConfig().mailEnabled,
+      updates: updatesConfig().updatesEnabled,
+    };
+  };
+  // THE GATE (R-G). Nothing below runs unless the partner switch is "true". With it alone, a tick runs
+  // only the phone reconcile (pending stops); mail, the update queue, the expiry and the /book reconcile
+  // each also wait for their own switch, read per tick.
   const initial = switches();
-  if (!initial.partner || (!initial.mail && !initial.updates)) return null;
+  if (!initial.partner) return null;
 
   const logger = createLogger('ashby-partner-runtime', options.logger);
   const client = options.client ?? (supabase as unknown as SupabaseClient);
@@ -226,12 +238,27 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
     }
   };
 
-  /** R4: the SQL reconcile pass and the failed-send backstop. Queues nothing itself. */
+  /**
+   * R4: the SQL reconcile passes and the failed-send backstop. Queues nothing itself. The phone pass runs
+   * whenever the partner switch is on (pending stops); the book pass and the backstop only with updates.
+   */
   const reconcileTick = async (): Promise<boolean> => {
     const s = switches();
-    if (!s.partner || !s.updates) return false;
+    if (!s.partner) return false;
     let worked = false;
     const nowIso = clock().toISOString();
+    try {
+      const answer = await updateStore.reconcilePhoneAssessments(nowIso, ASHBY_PARTNER_RUNTIME_BOUNDS.reconcileBatch);
+      if (answer.status !== 'ok') {
+        logger.warn('unknown_event', { error_category: 'hiku_phone_reconcile_error', error_type: answer.status });
+      } else if (answer.queued + answer.stopped + answer.expired + answer.linked > 0) {
+        logger.info('unknown_event', { error_category: 'hiku_phone_reconcile_worked', status: answer.queued });
+        worked = true;
+      }
+    } catch {
+      logger.warn('unknown_event', { error_category: 'hiku_phone_reconcile_throw' });
+    }
+    if (!s.updates) return worked;
     try {
       const answer = await updateStore.reconcileBookAssessments(nowIso, ASHBY_PARTNER_RUNTIME_BOUNDS.reconcileBatch);
       if (answer.status !== 'ok') {

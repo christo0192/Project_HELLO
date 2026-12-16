@@ -564,14 +564,19 @@ describe('partner runtime', () => {
     return { client: new Proxy(() => undefined, handler) as never, calls };
   };
 
-  it('is null unless BOTH switches are on', () => {
-    for (const e of [
-      {}, { ASHBY_PARTNER_ENABLED: 'true' }, { ASHBY_PARTNER_MAIL_ENABLED: 'true' },
-      { ASHBY_PARTNER_ENABLED: 'true', ASHBY_PARTNER_MAIL_ENABLED: 'yes' },
-    ]) {
+  it('is null unless the partner switch is on; without the mail switch it never claims the mail queue (R-G)', () => {
+    for (const e of [{}, { ASHBY_PARTNER_MAIL_ENABLED: 'true' }, { ASHBY_PARTNER_ENABLED: 'yes', ASHBY_PARTNER_MAIL_ENABLED: 'true' }]) {
       const { client, calls } = recordingClient();
       expect(createAshbyPartnerRuntime({ env: () => e, client })).toBeNull();
       expect(calls).toEqual([]);
+    }
+    // R-G: the partner switch alone builds the runtime for the phone reconcile; mail stays off.
+    for (const e of [{ ASHBY_PARTNER_ENABLED: 'true' }, { ASHBY_PARTNER_ENABLED: 'true', ASHBY_PARTNER_MAIL_ENABLED: 'yes' }]) {
+      const { client, calls } = recordingClient();
+      const rt = createAshbyPartnerRuntime({ env: () => e, client });
+      expect(rt).not.toBeNull();
+      expect(calls).toEqual([]);
+      expect(rt!.shouldClaim(HIKU_MAIL_QUEUE)).toBe(false);
     }
   });
 

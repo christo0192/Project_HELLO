@@ -5,11 +5,14 @@
  *   npx tsx scripts/ashby-partner-admin.ts <command> [options]
  *
  *   create-connection     --label <text> --service-user <uuid> --actor <uuid> [--daily-cap <1-500>] [--home]
- *   set-products          --connection <uuid> --products <r1|none> --actor <uuid>
+ *   set-products          --connection <uuid> --products <r1|phone|r1,phone|none> --actor <uuid>
  *   create-key            --connection <uuid> --actor <uuid> [--label <text>]
  *   rotate-key            --connection <uuid> --actor <uuid> [--label <text>]
  *   revoke-key            --key-id <id> --actor <uuid>
  *   add-type              --connection <uuid> --name <text> [--description <text>] --actor <uuid>
+ *   add-type              --connection <uuid> --product phone [--name <text>] [--description <text>] --actor <uuid>
+ *                         (Christy's AI phone screening; the HOME connection only; no role: the agent
+ *                         that calls comes from the job and the Ashby stage, never from the type)
  *   set-india-attestation --connection <uuid> --attested yes|no --actor <uuid>
  *                         [--confirm-candidates-are-in-india]   (required to set yes)
  *   set-status            --connection <uuid> --status sandbox|active|suspended|revoked --actor <uuid>
@@ -61,6 +64,12 @@
  * start nothing until the operator says so.
  *
  * Example type name: "AI Sales Mock Call Interview (20 min)".
+ *
+ * Christy's phone screening (migration 0213): the product `phone` is listed and startable only on the
+ * HOME connection with ASHBY_PARTNER_PRODUCTS naming `phone` and ASHBY_PARTNER_UPDATES_ENABLED on.
+ * Starting it in Ashby only starts reporting: the Ashby stage move (Hello Christy, or New Lead with cold
+ * calling on) is what makes Christy call. `update-status` shows the product, the channel and whether a
+ * stop asked for by an Ashby cancel is still pending.
  */
 
 import { pathToFileURL } from 'node:url';
@@ -87,10 +96,17 @@ import {
 } from '../src/integrations/ashby-partner/store.js';
 import { loadAshbyPartnerUpdatesConfig, type AshbyPartnerUpdatesConfig } from '../src/integrations/ashby-partner/config.js';
 import { isUsableAshbyKey, resealAshbyKey, sealAshbyKey } from '../src/integrations/ashby-partner/secrets.js';
+import { PHONE_VIEW_WORDS } from '../src/integrations/ashby-partner/view-phone.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY_ID_RE = /^[a-z2-7]{12}$/;
 const STATUSES = ['sandbox', 'active', 'suspended', 'revoked'] as const;
+/** The products this build implements (config.ts IMPLEMENTED_PARTNER_PRODUCTS). */
+const PRODUCTS = ['r1', 'phone'] as const;
+/** The default description of Christy's phone type, as Ashby shows it in the interview plan. */
+export const PHONE_TYPE_DESCRIPTION =
+  "Reports Christy's AI phone screening for this application. Starting it does not place a call: "
+  + 'Christy calls candidates in the Hello Christy stage, and in New Lead when cold calling is on.';
 type ConnectionStatus = (typeof STATUSES)[number];
 
 export interface AdminStore {
@@ -102,6 +118,14 @@ export interface AdminStore {
   revokeAllKeys(connectionId: string, now: string): Promise<number>;
   salesR1RoleId(): Promise<string | null>;
   insertType(input: { connectionId: string; roleId: string; name: string; description: string | null }): Promise<string>;
+  /**
+   * Christy's phone type (0213): product `phone`, no role. `already_active` when the connection already
+   * has an ACTIVE phone type (0213's partial unique index, ruling R-E: one per connection).
+   */
+  insertPhoneType(input: { connectionId: string; name: string; description: string }):
+    Promise<{ status: 'ok'; id: string } | { status: 'already_active' }>;
+  /** `partner_connections.is_home`; null when there is no such connection. */
+  connectionIsHome(connectionId: string): Promise<boolean | null>;
   setAttestation(connectionId: string, attested: boolean, actor: string, now: string): Promise<boolean>;
   setStatus(connectionId: string, status: ConnectionStatus, now: string): Promise<boolean>;
   setMaxLive(connectionId: string, maxLive: number, now: string): Promise<boolean>;
@@ -174,6 +198,12 @@ export interface AdminMailDeps {
 }
 
 class UsageError extends Error {}
+/** A plain operator message, printed without the usage text (exit 1). Never a database message. */
+class OperatorError extends Error {}
+
+/** R-E: the one phone type per connection is enforced by a unique index; its violation is 23505. */
+export const PHONE_TYPE_ALREADY_ACTIVE =
+  'this connection already has an active phone assessment type; only one is allowed, so nothing was added';
 
 function parseArgs(argv: string[]): { command: string; opts: Map<string, string | true> } {
   const [command = '', ...rest] = argv;
@@ -211,10 +241,11 @@ function uuid(opts: Map<string, string | true>, name: string): string {
 const USAGE = [
   'usage: ashby-partner-admin <command> [options]',
   '  create-connection --label <text> --service-user <uuid> --actor <uuid> [--daily-cap <1-500>] [--home]',
-  '  set-products --connection <uuid> --products <r1|none> --actor <uuid>',
+  '  set-products --connection <uuid> --products <r1|phone|r1,phone|none> --actor <uuid>',
   '  create-key | rotate-key --connection <uuid> --actor <uuid> [--label <text>]',
   '  revoke-key --key-id <id> --actor <uuid>',
   '  add-type --connection <uuid> --name <text> [--description <text>] --actor <uuid>',
+  '  add-type --connection <uuid> --product phone [--name <text>] [--description <text>] --actor <uuid>   (home only)',
   '  set-india-attestation --connection <uuid> --attested yes|no --actor <uuid> [--confirm-candidates-are-in-india]',
   '  set-status --connection <uuid> --status sandbox|active|suspended|revoked --actor <uuid>',
   '  set-live-cap --connection <uuid> --max-live <1-200> --actor <uuid>',
@@ -256,9 +287,11 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
         const connectionId = uuid(opts, 'connection');
         const actor = uuid(opts, 'actor');
         const raw = opts.get('products');
-        if (typeof raw !== 'string') throw new UsageError('--products must be r1 or none');
-        const products = raw === 'none' ? [] : raw.split(',').map((p) => p.trim()).filter(Boolean);
-        if (products.some((p) => p !== 'r1')) throw new UsageError('--products: only r1 exists in this build (or none)');
+        if (typeof raw !== 'string') throw new UsageError('--products must be r1, phone, r1,phone or none');
+        const products = raw === 'none' ? [] : [...new Set(raw.split(',').map((p) => p.trim()).filter(Boolean))];
+        if (products.some((p) => !(PRODUCTS as readonly string[]).includes(p))) {
+          throw new UsageError('--products: r1, phone, r1,phone or none');
+        }
         if (!(await deps.store.setProducts(connectionId, [...new Set(products)]))) throw new UsageError('no such connection');
         await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', connection_id: connectionId, products: products.join(',') || 'none' });
         deps.out(`connection ${connectionId} products: ${products.join(',') || 'none'}`);
@@ -301,6 +334,22 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
       case 'add-type': {
         const connectionId = uuid(opts, 'connection');
         const actor = uuid(opts, 'actor');
+        const product = opts.get('product') ?? 'r1';
+        if (product !== 'r1' && product !== 'phone') throw new UsageError('--product must be r1 or phone');
+        if (product === 'phone') {
+          const name = text(opts, 'name', 80, false) ?? PHONE_VIEW_WORDS.typeName;
+          const description = text(opts, 'description', 500, false) ?? PHONE_TYPE_DESCRIPTION;
+          const home = await deps.store.connectionIsHome(connectionId);
+          if (home === null) throw new UsageError('no such connection');
+          if (!home) throw new UsageError('the phone product is for the home connection only');
+          const inserted = await deps.store.insertPhoneType({ connectionId, name, description });
+          if (inserted.status === 'already_active') throw new OperatorError(PHONE_TYPE_ALREADY_ACTIVE);
+          const id = inserted.id;
+          await deps.audit(actor, command, 'resource.create', { resource: 'partner_assessment_type', connection_id: connectionId, type_id: id, product: 'phone' });
+          deps.out(`assessment type ${id} (phone) added to connection ${connectionId}`);
+          deps.out('Ashby lists it only with ASHBY_PARTNER_PRODUCTS naming phone, the connection products naming phone and ASHBY_PARTNER_UPDATES_ENABLED on');
+          return 0;
+        }
         const name = text(opts, 'name', 80)!;
         const description = text(opts, 'description', 500, false);
         if (!(await deps.store.connectionStatus(connectionId))) throw new UsageError('no such connection');
@@ -383,6 +432,10 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
       deps.err(error.message);
       deps.err(USAGE);
       return 2;
+    }
+    if (error instanceof OperatorError) {
+      deps.err(error.message);
+      return 1;
     }
     // Never print a database message: it could echo values.
     deps.err('the command failed (database or audit error); nothing secret was printed');
@@ -567,6 +620,12 @@ export interface UpdateStatusRow {
   ashby_view_code: string | null;
   ashby_sent_at: string | null;
   ashby_failed_at: string | null;
+  /** 0213: r1 or phone, book / browser / phone. */
+  product?: string;
+  channel?: string;
+  /** 0213, phone rows: an Ashby cancel's stop of Christy is not done yet (a call was in progress). */
+  phone_stop_pending?: boolean;
+  phone_stop_requested_at?: string | null;
   connection: { status: string; ashby_key_source: string; ashby_key_status: string; updates_paused: boolean };
 }
 
@@ -743,7 +802,7 @@ export function createSupabaseAdminUpdateStore(client: SupabaseClient): AdminUpd
     },
     async updateStatus(assessmentId) {
       const a = await client.from('partner_assessments')
-        .select('id,connection_id,state,cancel_code,ashby_view_code,ashby_sent_at,ashby_failed_at')
+        .select('id,connection_id,state,cancel_code,ashby_view_code,ashby_sent_at,ashby_failed_at,product,channel,phone_stop_pending,phone_stop_requested_at')
         .eq('id', assessmentId).maybeSingle();
       if (a.error) fail('read_assessment_failed');
       if (!a.data) return null;
@@ -761,6 +820,10 @@ export function createSupabaseAdminUpdateStore(client: SupabaseClient): AdminUpd
         ashby_view_code: s(row.ashby_view_code),
         ashby_sent_at: s(row.ashby_sent_at),
         ashby_failed_at: s(row.ashby_failed_at),
+        product: String(row.product),
+        channel: String(row.channel),
+        phone_stop_pending: row.phone_stop_pending === true,
+        phone_stop_requested_at: s(row.phone_stop_requested_at),
         connection: {
           status: String(conn.status),
           ashby_key_source: String(conn.ashby_key_source),
@@ -915,6 +978,20 @@ export function createSupabaseAdminStore(client: SupabaseClient): AdminStore {
       }).select('id').single();
       if (error || !data) fail('insert_type_failed');
       return String((data as { id: string }).id);
+    },
+    async insertPhoneType(input) {
+      const { data, error } = await client.from('partner_assessment_types').insert({
+        connection_id: input.connectionId, product: 'phone', role_id: null, name: input.name, description: input.description,
+      }).select('id').single();
+      // 23505 unique_violation: 0213's one-active-phone-type-per-connection index (R-E).
+      if (error && (error as { code?: unknown }).code === '23505') return { status: 'already_active' as const };
+      if (error || !data) fail('insert_type_failed');
+      return { status: 'ok' as const, id: String((data as { id: string }).id) };
+    },
+    async connectionIsHome(connectionId) {
+      const { data, error } = await client.from('partner_connections').select('is_home').eq('id', connectionId).maybeSingle();
+      if (error) fail('read_connection_failed');
+      return data ? (data as { is_home: boolean }).is_home === true : null;
     },
     async setAttestation(connectionId, attested, actor, now) {
       const { data, error } = await client.from('partner_connections').update({

@@ -104,7 +104,10 @@ describe('config', () => {
     expect(loadAshbyPartnerConfig({ ASHBY_PARTNER_ENABLED: 'True' }).enabled).toBe(false);
     expect(loadAshbyPartnerConfig({ ASHBY_PARTNER_ENABLED: 'true' }).enabled).toBe(true);
     expect([...loadAshbyPartnerConfig({}).products]).toEqual([]);
-    expect([...loadAshbyPartnerConfig({ ASHBY_PARTNER_PRODUCTS: ' R1 , phone,zzz,,' }).products]).toEqual(['r1']);
+    // Christy's phone screening is implemented since 0213; unknown words are still ignored.
+    expect([...loadAshbyPartnerConfig({ ASHBY_PARTNER_PRODUCTS: ' R1 , phone,zzz,,' }).products]).toEqual(['r1', 'phone']);
+    expect([...loadAshbyPartnerConfig({ ASHBY_PARTNER_PRODUCTS: 'phone' }).products]).toEqual(['phone']);
+    expect([...loadAshbyPartnerConfig({ ASHBY_PARTNER_PRODUCTS: 'r1' }).products]).toEqual(['r1']);
     expect(() => loadAshbyPartnerConfig({ ASHBY_PARTNER_PRODUCTS: '\u0000,,,' })).not.toThrow();
   });
 

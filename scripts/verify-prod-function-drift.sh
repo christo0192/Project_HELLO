@@ -73,6 +73,9 @@
 # and the cold-lane read are new (a missing one fails the regprocedure cast). 0209 re-declares
 # impact_application_compute and impact_facts_sources with `call_lane`, which no earlier body reads.
 #
+# 0213 (Christy in the Ashby partner API) adds partner_stop_phone, the one partner function that
+# writes phone rows; it is new (a missing one fails the regprocedure cast), pinned on `cancelled_in_ashby`.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -125,6 +128,7 @@ CHECKS=(
   "screening_v2.ashby_cold_lanes(timestamptz)|new_lead_ids"
   "screening_v2.impact_application_compute(uuid[])|call_lane"
   "screening_v2.impact_facts_sources()|call_lane"
+  "screening_v2.partner_stop_phone(uuid,uuid,timestamptz)|cancelled_in_ashby"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

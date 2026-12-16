@@ -11,7 +11,8 @@
  * input ever reaches a response.
  *
  * Every user-visible message calls the R1 exercise a "mock call" (owner rule
- * 2026-12-04) and uses no em dash.
+ * 2026-12-04) and uses no em dash. The phone product (Christy's AI phone screening)
+ * has its own start messages, PHONE_START_REFUSAL_MESSAGES.
  */
 
 export const PARTNER_ENDPOINTS = ['assessment.list', 'assessment.start', 'assessment.cancel'] as const;
@@ -94,6 +95,32 @@ export type StartRefusalCode = keyof typeof START_REFUSAL_MESSAGES;
 
 export function isStartRefusalCode(code: string): code is StartRefusalCode {
   return Object.prototype.hasOwnProperty.call(START_REFUSAL_MESSAGES, code);
+}
+
+/**
+ * The 422 messages of a PHONE start (products/phone.ts, `partner_start_phone_assessment`, 0213). The R1
+ * messages above stay exactly as they are; these say "screening", never "interview" or "invited",
+ * because starting Christy's assessment in Ashby only starts reporting: the Ashby stage move (Hello
+ * Christy, or New Lead with cold calling on) is what makes Christy call.
+ */
+export const PHONE_START_REFUSAL_MESSAGES = {
+  // the API's own guards
+  type_unavailable: NOT_AVAILABLE,
+  application_not_active: 'The application is not active.',
+  // partner_start_phone_assessment (0213)
+  connection_inactive: NOT_AVAILABLE,
+  phone_job_not_set_up: "This job is not set up for Christy's phone screening in HIKU.",
+  dsar_hold: 'This candidate cannot be screened right now.',
+  daily_cap_reached: 'Daily limit reached; it resets at midnight IST.',
+  // a malformed call or an answer the API does not know
+  invalid_request: "Christy's phone screening could not be started. Please contact support.",
+  start_failed: "Christy's phone screening could not be started. Please contact support.",
+} as const;
+
+export type PhoneStartRefusalCode = keyof typeof PHONE_START_REFUSAL_MESSAGES;
+
+export function isPhoneStartRefusalCode(code: string): code is PhoneStartRefusalCode {
+  return Object.prototype.hasOwnProperty.call(PHONE_START_REFUSAL_MESSAGES, code);
 }
 
 /** 422 message for an incomplete or malformed start request; `field` is a schema path, never input. */

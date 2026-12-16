@@ -37,6 +37,14 @@
  * round through `partner_assessment_view`. Part A's browser start is retired (0167, ruling R6). The
  * invitation address, its HMACs, the invitation id, token and link never reach a response, a log
  * line or a request-log row.
+ *
+ * CHRISTY'S PHONE SCREENING (product `phone`, 0213; products/phone.ts). Listed and startable only when
+ * ASHBY_PARTNER_PRODUCTS and the connection's products both name `phone`, the connection is the HOME
+ * one, and ASHBY_PARTNER_UPDATES_ENABLED is on (without updates its status could never change);
+ * otherwise the type is neither listed nor startable (`type_unavailable`). The start only starts
+ * reporting (the Ashby stage move is what makes Christy call) and drops the candidate's name and email.
+ * `assessment.cancel` reads the view once and goes by the STORED assessment's product: a phone row is
+ * cancelled (and Christy stopped for that application) even after the product was switched off.
  */
 
 import { createHmac } from 'node:crypto';
@@ -45,19 +53,27 @@ import { supabase } from '../../lib/supabase.js';
 import { createLogger, type LoggerDeps } from '../../lib/logger.js';
 import { getClientIp } from '../../lib/rate-limit.js';
 import { getR1Config } from '../../lib/r1/config.js';
-import { loadAshbyPartnerConfig, loadHikuMailConfig, type AshbyPartnerConfig, type HikuMailConfig } from './config.js';
+import {
+  loadAshbyPartnerConfig,
+  loadAshbyPartnerUpdatesConfig,
+  loadHikuMailConfig,
+  type AshbyPartnerConfig,
+  type HikuMailConfig,
+} from './config.js';
 import { createPartnerAuth, principalOf, type PartnerReply } from './auth.js';
 import {
   ALREADY_ASSESSING_MESSAGE,
+  PHONE_START_REFUSAL_MESSAGES,
   START_REFUSAL_MESSAGES,
   incompleteRequestMessage,
   partnerError,
   type PartnerEndpoint,
 } from './errors.js';
-import { parseCancelRequest, parseStartRequest } from './schemas.js';
+import { parseCancelRequest, parseStartRequest, type StartRequest } from './schemas.js';
 import { createSupabasePartnerRouteStore, type InviteMailBy, type PartnerRouteStore, type PartnerStore } from './store.js';
 import { cancelR1BookAssessment, startR1BookInvitation } from './products/r1-book.js';
-import { ashbyStartStatus } from './view.js';
+import { cancelPhonePartnerAssessment, startPhoneAssessment } from './products/phone.js';
+import { ashbyStartStatus, type AshbyDataValue } from './view.js';
 
 /** Request bodies above this many bytes are refused with 413 before parsing. */
 export const PARTNER_BODY_LIMIT = '32kb';
@@ -73,6 +89,8 @@ export interface AshbyPartnerRouterDeps {
   r1Enabled?: () => boolean;
   /** A fresh invitation id per start (tests pin it); defaults to a random UUID. */
   newInviteId?: () => string;
+  /** ASHBY_PARTNER_UPDATES_ENABLED, read per request: the phone product is offered only while it is on. */
+  updatesEnabled?: () => boolean;
   ip?: (req: Request) => string;
   logger?: LoggerDeps;
 }
@@ -92,6 +110,11 @@ function startedUpdateRequest(assessmentId: string, nowMs: number, inviteMailBy:
   return { assessment_id: assessmentId, timestamp: nowMs, assessment_status: ashbyStartStatus(inviteMailBy) };
 }
 
+/** The inline status of a phone start: what the first computed view says (products/phone.ts). */
+function phoneStartedUpdateRequest(assessmentId: string, nowMs: number, status: AshbyDataValue) {
+  return { assessment_id: assessmentId, timestamp: nowMs, assessment_status: status };
+}
+
 function cancelledUpdateRequest(assessmentId: string, nowMs: number) {
   return {
     assessment_id: assessmentId,
@@ -106,6 +129,7 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
   const ip = deps.ip ?? getClientIp;
   const mailConfig = deps.mailConfig ?? (() => loadHikuMailConfig(process.env));
   const r1Enabled = deps.r1Enabled ?? (() => getR1Config().enabled);
+  const updatesEnabled = deps.updatesEnabled ?? (() => loadAshbyPartnerUpdatesConfig(process.env).updatesEnabled);
   const logger = createLogger('ashby-partner', deps.logger);
   let lazyStore: PartnerRouteStore | undefined = deps.store;
   const store = (): PartnerRouteStore => (lazyStore ??= createSupabasePartnerRouteStore(supabase as never));
@@ -174,16 +198,24 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
     fn(req, res).catch(next);
   };
 
-  /** Products listable/startable for this connection: env switch, connection, and implemented. */
-  function enabledProducts(res: Response): Set<string> {
+  /**
+   * Products listable/startable for this connection: env switch, connection, and implemented. `phone`
+   * also needs the update switch and the HOME connection, both read only when `phone` is otherwise on
+   * (so with `phone` off nothing here reads anything more than before).
+   */
+  async function enabledProducts(res: Response): Promise<Set<string>> {
     const principal = principalOf(res);
     const fromEnv = config().products;
-    return new Set(principal.connectionProducts.filter((p) => (fromEnv as ReadonlySet<string>).has(p)));
+    const products = new Set(principal.connectionProducts.filter((p) => (fromEnv as ReadonlySet<string>).has(p)));
+    if (products.has('phone') && (!updatesEnabled() || !(await store().isHomeConnection(principal.connectionId)))) {
+      products.delete('phone');
+    }
+    return products;
   }
 
   router.post('/assessment.list', auth, parseJson, handler(async (req, res) => {
     const { connectionId } = principalOf(res);
-    const products = enabledProducts(res);
+    const products = await enabledProducts(res);
     const types = products.size === 0 ? [] : await store().listActiveTypes(connectionId);
     const results = types
       .filter((t) => t.active && products.has(t.product))
@@ -209,9 +241,15 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
     const request = parsed.request;
 
     // Guard 1: the type is this connection's, active, and its product switched on.
-    const products = enabledProducts(res);
+    const products = await enabledProducts(res);
     const type = products.size === 0 ? null : await store().findType(connectionId, request.assessmentTypeId);
-    if (!type || !type.active || !products.has(type.product) || type.product !== 'r1') return refuse('type_unavailable');
+    if (!type || !type.active || !products.has(type.product) || (type.product !== 'r1' && type.product !== 'phone')) {
+      return refuse('type_unavailable');
+    }
+    if (type.product === 'phone') {
+      await startPhone(req, res, connectionId, request);
+      return;
+    }
     // Guard 2: Ashby's application status.
     if (request.applicationStatus !== 'Active') return refuse('application_not_active');
 
@@ -251,6 +289,35 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
     });
   }));
 
+  /**
+   * Christy's phone start (guard 1 passed). Guard 2 for phone: a Hired or Archived application is
+   * refused; `Lead` is accepted, because reporting a Christy screening starts nothing and a lead can sit
+   * in New Lead. The name and email in the request go no further than this process.
+   */
+  async function startPhone(req: Request, res: Response, connectionId: string, request: StartRequest): Promise<void> {
+    const refuse = (code: keyof typeof PHONE_START_REFUSAL_MESSAGES) =>
+      reply(req, res, { status: 422, body: { message: PHONE_START_REFUSAL_MESSAGES[code] }, outcome: code, connectionId });
+    if (request.applicationStatus !== 'Active' && request.applicationStatus !== 'Lead') return refuse('application_not_active');
+    const outcome = await startPhoneAssessment({ store: store(), nowMs }, connectionId, request);
+    if (outcome.kind === 'already_assessing') {
+      await reply(req, res, { status: 409, body: { message: ALREADY_ASSESSING_MESSAGE }, outcome: 'already_assessing', connectionId });
+      return;
+    }
+    if (outcome.kind === 'refused') return refuse(outcome.code);
+    await reply(req, res, {
+      status: 200,
+      body: {
+        success: true,
+        results: {
+          assessment_id: outcome.assessmentId,
+          update_request: phoneStartedUpdateRequest(outcome.assessmentId, nowMs(), outcome.inlineStatus),
+        },
+      },
+      outcome: outcome.kind === 'started' ? 'started' : 'replayed',
+      connectionId,
+    });
+  }
+
   router.post('/assessment.cancel', auth, parseJson, handler(async (req, res) => {
     const { connectionId } = principalOf(res);
     const assessmentId = parseCancelRequest(req.body);
@@ -258,7 +325,11 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
       await reply(req, res, { status: 200, body: partnerError('invalid_input'), outcome: 'invalid_input', connectionId });
       return;
     }
-    const outcome = await cancelR1BookAssessment({ store: store(), nowMs }, connectionId, assessmentId);
+    // One view read tells the products apart by the STORED assessment (not by today's switches).
+    const first = await store().readAssessmentView(connectionId, assessmentId);
+    const outcome = first.status === 'ok' && first.view.assessment.product === 'phone'
+      ? await cancelPhonePartnerAssessment({ store: store(), nowMs }, connectionId, assessmentId)
+      : await cancelR1BookAssessment({ store: store(), nowMs }, connectionId, assessmentId, first);
     if (outcome.kind === 'not_found' || outcome.kind === 'conflict') {
       await reply(req, res, { status: 200, body: partnerError(outcome.kind), outcome: outcome.kind, connectionId });
       return;

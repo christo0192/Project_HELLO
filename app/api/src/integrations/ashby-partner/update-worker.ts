@@ -7,8 +7,10 @@
  *   1  the assessment's connection (by the job's own id); every read and write after this one is
  *      scoped by that connection id.
  *   2  `partner_assessment_view`: gone -> done; connection `revoked` -> done, nothing sent.
- *   3  compute the view (view.ts); nothing to send (cancelled by Ashby) -> done; its digest equals
- *      what Ashby was last told -> done.
+ *   3  compute the view (view.ts; Christy's phone rows through view-phone.ts); nothing to send
+ *      (cancelled by Ashby, or a settled phone row whose facts are no longer final: ruling R-B) ->
+ *      done, an info line, no retry; no usable report link, or phone facts that do not parse -> defer
+ *      1 h with an error line; its digest equals what Ashby was last told -> done.
  *   4  `updates_paused` -> defer 1 h.
  *   5  the key: source `none` -> defer 1 h and ONE alert (`hiku_ashby_key_missing`, raised only on the
  *      first failure since the last success); status `invalid` -> defer 1 h; `stored` -> opened with
@@ -191,6 +193,11 @@ export function createHikuUpdateHandler(deps: HikuUpdateWorkerDeps): QueueHandle
         if (computed.code === 'report_link_unavailable') {
           deps.log({ level: 'error', outcome: 'update_deferred', code: 'report_link_unavailable', assessment: prefix });
           return defer('hiku_update_report_link', HIKU_UPDATE_WAIT_DEFER_SEC);
+        }
+        // 0213: phone facts that do not parse are never guessed at; the next read may parse.
+        if (computed.code === 'phone_facts_unreadable') {
+          deps.log({ level: 'error', outcome: 'update_deferred', code: 'phone_facts_unreadable', assessment: prefix });
+          return defer('hiku_update_phone_facts', HIKU_UPDATE_WAIT_DEFER_SEC);
         }
         deps.log({ level: 'info', outcome: 'update_nothing_to_send', view: computed.code, assessment: prefix });
         return;

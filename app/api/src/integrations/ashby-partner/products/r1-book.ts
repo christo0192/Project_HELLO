@@ -45,7 +45,7 @@ import { hikuMailProviderReady, type HikuMailConfig } from '../config.js';
 import { isStartRefusalCode, type StartRefusalCode } from '../errors.js';
 import { normalizeInviteEmail, partnerEmailHmacs } from '../invite-token.js';
 import type { StartRequest } from '../schemas.js';
-import type { InviteMailBy, PartnerInvitationStore } from '../store.js';
+import type { AssessmentViewAnswer, InviteMailBy, PartnerInvitationStore } from '../store.js';
 import {
   cancelAssessmentRound,
   cancelR1PartnerAssessment,
@@ -142,12 +142,17 @@ export interface R1BookCancelDeps extends R1CancelDeps {
   store: R1CancelDeps['store'] & Pick<PartnerInvitationStore, 'readAssessmentView'>;
 }
 
+/**
+ * `first`: the view the route already read to tell the products apart (routes.ts); absent, it is read
+ * here. Either way the R1 cancel reads the view exactly as often as before.
+ */
 export async function cancelR1BookAssessment(
   deps: R1BookCancelDeps,
   connectionId: string,
   assessmentId: string,
+  first?: AssessmentViewAnswer,
 ): Promise<R1CancelOutcome> {
-  const read = await deps.store.readAssessmentView(connectionId, assessmentId);
+  const read = first ?? await deps.store.readAssessmentView(connectionId, assessmentId);
   if (read.status === 'not_found' || read.status === 'invalid_request') return { kind: 'not_found' };
   if (read.status !== 'ok') throw new Error('ashby_partner_view_unexpected');
   const { assessment, round } = read.view;

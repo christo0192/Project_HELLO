@@ -4,7 +4,8 @@
  * Mirrors Ashby's published request schemas (contract/*.json, read 2026-12-08) with
  * our own bounds. Only what the product needs survives parsing (owner ruling M9):
  * the three Ashby ids, the candidate's first and last name and email, the
- * application status and the job name. `hiringTeam`, `additional_fields`, `req_id`
+ * application status and the job name. The phone product (products/phone.ts) drops
+ * the name and the email as well: its replay key (`phoneDigest`) leaves them out. `hiringTeam`, `additional_fields`, `req_id`
  * and any unknown key are stripped by zod and never reach a store or a log.
  *
  * The two Ashby URLs are checked (https, an Ashby host, no credentials, no port)
@@ -73,6 +74,11 @@ export interface StartRequest {
   jobName: string;
   /** SHA-256 hex of the normalised request: the replay key. */
   digest: string;
+  /**
+   * The phone product's replay key: SHA-256 hex of the normalised request WITHOUT the candidate's
+   * name and email. Christy's reporting stores neither, not even inside a digest.
+   */
+  phoneDigest: string;
 }
 
 export type StartParse =
@@ -104,6 +110,15 @@ export function parseStartRequest(body: unknown): StartParse {
     b.job.ashby_id,
     b.job.name,
   ];
+  const forPhone = [
+    'phone',
+    b.assessment_type_id.toLowerCase(),
+    b.candidate.ashby_id,
+    b.application.ashby_id,
+    b.application.status,
+    b.job.ashby_id,
+    b.job.name,
+  ];
   return {
     ok: true,
     request: {
@@ -116,6 +131,7 @@ export function parseStartRequest(body: unknown): StartParse {
       jobId: b.job.ashby_id,
       jobName: b.job.name,
       digest: createHash('sha256').update(JSON.stringify(normalised), 'utf8').digest('hex'),
+      phoneDigest: createHash('sha256').update(JSON.stringify(forPhone), 'utf8').digest('hex'),
     },
   };
 }
