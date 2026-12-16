@@ -8,7 +8,8 @@
  * ends, with End test and Check again. Admins save through a confirmation; anyone else reads.
  */
 import { useEffect, useId, useState } from 'react';
-import { Button, Field, InlineNotice, SelectField, cx } from '../design';
+import { Button, Combobox, Field, InlineNotice, cx } from '../design';
+import type { ComboboxOption } from '../design';
 import { ConfirmButton } from './ConfirmButton';
 import {
   LANE_BOT,
@@ -119,32 +120,34 @@ export function LaneAgentPickers({
       <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
         {LANES.map((lane) => {
           const options = agents.filter((a) => a.botType === lane);
+          const pickerOptions: ComboboxOption[] = [
+            { value: OWN, label: ownLabel(lane) },
+            ...options.map((a) => ({ value: a.id, label: a.name })),
+            // A saved bot that is no longer offered (archived, retyped) stays visible.
+            ...(choice[lane] && !options.some((a) => a.id === choice[lane])
+              ? [{ value: choice[lane], label: `${agentName(choice[lane])} (cannot call)` }]
+              : []),
+          ];
           const lineId = `${rawId}-${lane}-line`;
           const line = jobLaneLine(lane, job, control, agentName);
           const blocked = !job[lane].ok || job.status !== 'enabled';
           return (
             <div key={lane} className="flex min-w-0 flex-col gap-1.5">
               <Field label={`${LANE_BOT[lane]} (${LANE_STAGE[lane]})`} id={`${rawId}-${lane}`}>
-                {({ id }) => (
-                  <SelectField
+                {({ id, labelId }) => (
+                  <Combobox
                     id={id}
+                    labelId={labelId}
                     value={choice[lane]}
+                    onChange={(next) => setChoice((c) => ({ ...c, [lane]: next }))}
+                    options={pickerOptions}
+                    placeholder="Choose a bot"
+                    searchLabel={`${LANE_BOT[lane]} options`}
+                    listLabel={`${LANE_BOT[lane]}s`}
+                    searchable={false}
                     disabled={!canEdit || !lanesEnabled}
                     aria-describedby={lineId}
-                    onChange={(e) => setChoice((c) => ({ ...c, [lane]: e.target.value }))}
-                    className="w-full min-w-0 [@media(pointer:coarse)]:h-11"
-                  >
-                    <option value={OWN}>{ownLabel(lane)}</option>
-                    {options.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                    {/* A saved bot that is no longer offered (archived, retyped) stays visible. */}
-                    {choice[lane] && !options.some((a) => a.id === choice[lane]) && (
-                      <option value={choice[lane]}>{agentName(choice[lane])} (cannot call)</option>
-                    )}
-                  </SelectField>
+                  />
                 )}
               </Field>
               <p id={lineId} className={cx('text-xs leading-5', blocked ? 'text-warning-text' : 'text-ink-secondary')}>

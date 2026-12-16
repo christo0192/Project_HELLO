@@ -211,10 +211,14 @@ describe('LaneAgentPickers', () => {
 
   it('pickers offer only agents of their type; the line under each is always visible and linked', () => {
     renderPickers();
-    const cold = screen.getByLabelText('Cold bot (New Lead)') as HTMLSelectElement;
-    expect([...cold.options].map((o) => o.text)).toEqual(["Job's own agent (US advisor)", 'Cold advisor', 'US advisor']);
-    const warm = screen.getByLabelText('Warm bot (Hello Christy)') as HTMLSelectElement;
-    expect([...warm.options].map((o) => o.text)).toEqual(['None', 'Warm advisor']);
+    const cold = screen.getByRole('button', { name: /^Cold bot \(New Lead\)/ });
+    expect(cold).toHaveAccessibleName("Cold bot (New Lead) Job's own agent (US advisor)");
+    fireEvent.click(cold);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(["Job's own agent (US advisor)", 'Cold advisor', 'US advisor']);
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
+    const warm = screen.getByRole('button', { name: /^Warm bot \(Hello Christy\)/ });
+    fireEvent.click(warm);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['None', 'Warm advisor']);
     const line = document.getElementById(warm.getAttribute('aria-describedby') ?? '');
     expect(line?.textContent).toMatch(/No warm bot attached/);
   });
@@ -223,7 +227,8 @@ describe('LaneAgentPickers', () => {
     const request = vi.spyOn(apiClient, 'request').mockResolvedValue({ ok: true, status: 'ok' });
     const { onChanged } = renderPickers();
     expect(screen.getByRole('button', { name: 'Save bots' })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('Warm bot (Hello Christy)'), { target: { value: WARM_BOT } });
+    fireEvent.click(screen.getByRole('button', { name: /^Warm bot \(Hello Christy\)/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Warm advisor' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save bots' }));
     expect(screen.getByText(/Warm bot: Warm advisor\./)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -236,7 +241,7 @@ describe('LaneAgentPickers', () => {
 
   it('read-only for a non-admin', () => {
     renderPickers(false);
-    expect(screen.getByLabelText('Cold bot (New Lead)')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Cold bot \(New Lead\)/ })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Save bots' })).not.toBeInTheDocument();
   });
 

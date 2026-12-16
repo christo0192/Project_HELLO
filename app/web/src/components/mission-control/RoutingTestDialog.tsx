@@ -11,7 +11,8 @@
  */
 import { useEffect, useId, useState } from 'react';
 import type { RefObject } from 'react';
-import { Button, Dialog, Field, InlineNotice, SelectField, TextField } from '../design';
+import { Button, Dialog, Field, InlineNotice, TextField } from '../design';
+import { SegmentedControl } from '../design/SegmentedControl';
 import {
   CALLING_HOURS_NOTE,
   LANE_STAGE,
@@ -38,12 +39,12 @@ export interface RoutingTestDialogProps {
   onChanged: () => Promise<void> | void;
 }
 
-const DURATIONS: Array<{ minutes: number; label: string }> = [
-  { minutes: 60, label: '1 hour' },
-  { minutes: 120, label: '2 hours' },
-  { minutes: 240, label: '4 hours' },
-  { minutes: 480, label: '8 hours' },
-  { minutes: 720, label: '12 hours' },
+const DURATIONS: Array<{ value: string; label: string }> = [
+  { value: '60', label: '1 h' },
+  { value: '120', label: '2 h' },
+  { value: '240', label: '4 h' },
+  { value: '480', label: '8 h' },
+  { value: '720', label: '12 h' },
 ];
 
 export function RoutingTestDialog({ open, onClose, jobName, mappingId, lane, passId: initialPass, returnFocusRef, onChanged }: RoutingTestDialogProps) {
@@ -148,17 +149,15 @@ export function RoutingTestDialog({ open, onClose, jobName, mappingId, lane, pas
                 />
               )}
             </Field>
-            <Field label="Test ends after">
-              {({ id }) => (
-                <SelectField id={id} value={String(minutes)} onChange={(e) => setMinutes(Number(e.target.value))}>
-                  {DURATIONS.map((d) => (
-                    <option key={d.minutes} value={d.minutes}>
-                      {d.label}
-                    </option>
-                  ))}
-                </SelectField>
-              )}
-            </Field>
+            <div className="flex flex-col gap-1.5">
+              <p id={`${rawId}-ends`} className="form-label">Test ends after</p>
+              <SegmentedControl
+                ariaLabel="Test ends after (hours)"
+                value={String(minutes)}
+                onChange={(next) => setMinutes(Number(next))}
+                options={DURATIONS}
+              />
+            </div>
             <div className="flex flex-wrap gap-2">
               <Button type="submit" variant="primary" size="lg" loading={busy} disabled={!link.trim()}>
                 Start test

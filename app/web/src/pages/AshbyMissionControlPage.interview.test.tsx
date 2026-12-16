@@ -19,6 +19,13 @@ const h = vi.hoisted(() => ({
   resumeAshbyMapping: vi.fn(), archiveAshbyMapping: vi.fn(), createAshbyMapping: vi.fn(), createAshbyInterviewMapping: vi.fn(),
   listRoles: vi.fn(), getMe: vi.fn(),
 }));
+// 0208: the Calling rules read goes through `apiClient.request`, not `api`: one more read on the
+// TA Screening view (once per visit). Stubbed here; calling-rules.test.tsx and the e2e cover it.
+vi.mock('../lib/phone-routing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/phone-routing')>()),
+  getPhoneRouting: vi.fn(async () => ({ available: false, lanesEnabled: true, reason: 'database_not_ready' })),
+}));
+
 vi.mock('../api', () => ({
   api: h,
   ApiError: class ApiError extends Error {

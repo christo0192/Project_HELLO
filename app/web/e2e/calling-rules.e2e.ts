@@ -45,7 +45,7 @@ test.describe('Ashby Live Jobs › Calling rules', () => {
     const pickers = page.getByTestId('lane-agents');
     await expect(pickers).toHaveCount(3);
     const live = pickers.first();
-    await expect(live.getByLabel('Cold bot (New Lead)')).toHaveValue(/.+/);
+    await expect(live.getByRole('button', { name: /^Cold bot \(New Lead\) Cold advisor \(US\)/ })).toBeVisible();
     await expect(live.getByText('New Lead: Cold advisor (US). Cold calling is off.')).toBeVisible();
     await expect(live.getByText(/No warm bot attached: nobody in Hello Christy will be called after that/)).toBeVisible();
     await expect(pickers.nth(1).getByText('Paused: nobody on this job is called').first()).toBeVisible();
@@ -84,9 +84,14 @@ test.describe('Ashby Live Jobs › Calling rules', () => {
   test('pickers offer only agents of their type; saving goes through a confirmation', async ({ app, page }, testInfo) => {
     await open(app);
     const live = page.getByTestId('lane-agents').first();
-    const warmPicker = live.getByLabel('Warm bot (Hello Christy)');
-    await expect(warmPicker.locator('option')).toHaveText(['None', 'Warm advisor (US)']);
-    await warmPicker.selectOption({ label: 'Warm advisor (US)' });
+    // The design Combobox, by keyboard: open, read the list, pick.
+    const warmPicker = live.getByRole('button', { name: /^Warm bot \(Hello Christy\)/ });
+    await warmPicker.focus();
+    await page.keyboard.press('Enter');
+    const list = page.getByRole('listbox', { name: 'Warm bots' });
+    await expect(list.getByRole('option')).toHaveText(['None', 'Warm advisor (US)']);
+    await list.getByRole('option', { name: 'Warm advisor (US)' }).click();
+    await expect(warmPicker).toHaveAccessibleName(/Warm advisor \(US\)$/);
     await live.getByRole('button', { name: 'Save bots' }).click();
     await expect(live.getByText(/Warm bot: Warm advisor \(US\)\./)).toBeVisible();
     if (testInfo.project.name === 'desktop') await shot(page, '04-save-bots');

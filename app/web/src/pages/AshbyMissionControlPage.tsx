@@ -459,7 +459,8 @@ export function AshbyMissionControlPage() {
   const legacyInvitesEnabled = useAuthMe()?.legacyBrowserScreeningEnabled !== false;
   // ── 0208 Calling rules: one read for the panel and every job's pickers ──
   const canEditRouting = useAuthRole() === 'admin';
-  const routingState = usePhoneRouting();
+  // Read only for the TA Screening view, once per visit (the AI Screening view has no calling rules).
+  const routingState = usePhoneRouting(pipeline === 'screening');
   const routing = routingState.routing?.available ? routingState.routing : null;
   const [routingTest, setRoutingTest] = useState<{ mappingId: string; lane: Lane; jobName: string; passId: string | null } | null>(null);
   const routingTestTrigger = useRef<HTMLElement | null>(null);

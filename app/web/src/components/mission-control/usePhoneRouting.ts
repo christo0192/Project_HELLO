@@ -12,11 +12,15 @@ export interface PhoneRoutingState {
   reload: () => Promise<void>;
 }
 
-/** One read of GET /routing for the page; `reload` after every write. */
+/**
+ * One read of GET /routing per visit, made the first time `enabled` is true (the TA Screening
+ * view), never on a switch back to it; `reload` after a routing write of this page only.
+ */
 export function usePhoneRouting(enabled = true): PhoneRoutingState {
   const [routing, setRouting] = useState<PhoneRouting | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const seq = useRef(0);
+  const readOnce = useRef(false);
   const reload = useCallback(async () => {
     const mine = ++seq.current;
     try {
@@ -30,7 +34,9 @@ export function usePhoneRouting(enabled = true): PhoneRoutingState {
     }
   }, []);
   useEffect(() => {
-    if (enabled) void reload();
+    if (!enabled || readOnce.current) return;
+    readOnce.current = true;
+    void reload();
   }, [enabled, reload]);
   return { routing, status, reload };
 }
