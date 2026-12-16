@@ -61,6 +61,7 @@ import { createLogger } from '../../lib/logger.js';
 import { createProgressStore, type ProgressStore } from './progress-worker.js';
 import { createTaFeedbackStore, type TaFeedbackStore } from './ta-feedback-worker.js';
 import { createProgressNudgeStore, type ProgressNudgeStore } from './progress-nudge.js';
+import { ashbyRoutingLanesEnabled, createAshbyRoutingPorts, resolveShellRole, type AshbyRoutingPorts } from './routing-lanes.js';
 
 /** Version tags recorded as ingestion provenance (never PII). */
 export const ASHBY_EXTRACTOR_VERSION = 'ashby-ephemeral-1';
@@ -162,6 +163,12 @@ export interface AshbyRuntime {
    * leaves the `ashby-ta-feedback` loop idle.
    */
   taFeedback?: TaFeedbackStore;
+  /**
+   * 0208 routing: the cold lanes (New Lead), the go-live / New Lead stage ids,
+   * the link's routing columns and the shell role. Absent (a runtime built by
+   * hand, or ASHBY_ROUTING_LANES=off) = today's intake exactly.
+   */
+  routing?: AshbyRoutingPorts;
   /** Release pooled resources (parser child processes). Idempotent. */
   shutdown(): Promise<void>;
 }
@@ -539,6 +546,11 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
   const stores = createWorkflowStores(supabase);
   const materialization = createMaterializationStore(supabase);
   const mappings = createMappingResolver(supabase);
+  // 0208: built only while the kill switch is on. Every seam answers "no
+  // routing" on a database before 0208, which is today's behaviour.
+  const routing = ashbyRoutingLanesEnabled(process.env)
+    ? createAshbyRoutingPorts(supabase, { enabled: true, logger: createLogger('ashby-runtime') })
+    : undefined;
   const parserPool = options.parserPool ?? createResumeParserPool();
   const scanner = resolveScanner();
   const resumeTransport = options.resumeTransport ?? createPinnedHttpsTransport();
@@ -610,9 +622,13 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
     // turned into the string "null".
     if (m.mapping_kind === 'r1_interview' || typeof m.role_id !== 'string' || m.role_id === '') return null;
     const mode = m.delivery_mode;
+    // 0208: the agent of the link's lane (cold bot for a New Lead link, the
+    // warm bot once Hello Christy is governed). A non-cold link falls back to
+    // the mapping's role on any error; a cold link throws so the job retries.
+    const roleId = routing ? await resolveShellRole(routing.links, applicationLinkId, m.role_id) : m.role_id;
     return {
       id: String(m.id),
-      roleId: m.role_id,
+      roleId,
       ownerId: String(m.owner_id),
       deliveryMode: mode === 'email' || mode === 'both' ? (mode as 'email' | 'both') : 'manual',
     };
@@ -778,6 +794,7 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
     progress: createProgressStore(supabase),
     progressNudge: createProgressNudgeStore(supabase),
     taFeedback: createTaFeedbackStore(supabase),
+    ...(routing ? { routing } : {}),
     async shutdown() {
       if (shut) return;
       shut = true;

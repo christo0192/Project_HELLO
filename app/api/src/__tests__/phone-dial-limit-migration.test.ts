@@ -104,8 +104,12 @@ describe('0199: frame', () => {
     expect(stripComments(RULE)).not.toMatch(/\b(alter|drop|truncate|delete)\b/i);
   });
 
-  it('the support extractors read the 0199 admission body', () => {
-    expect(functionBody('admit_phone_attempt')).toBe(ADMIT_0199.slice(0, ADMIT_0199.lastIndexOf('\n$$;\n')));
+  it('the support extractors read the newest admission body, which still carries this dial limit', () => {
+    // 0208 (cold / warm routing) re-lifts this body byte for byte plus its own marked hunks
+    // (phone-routing-migration.test.ts strips them back to ADMIT_0199 exactly).
+    const newest = functionBody('admit_phone_attempt');
+    expect(newest).toContain(BLOCK);
+    expect(newest).toContain(hunks['dial limit declare'] ?? '\u0000');
   });
 });
 

@@ -159,6 +159,7 @@ import type {
 } from './ports.js';
 import type { AshbyResult, ApplicationListParams, OpaqueRecord } from './types.js';
 import { admitStageAfterActivation } from './activation-admission.js';
+import { buildColdLaneIndex, matchColdLane, type ColdLane } from './routing-lanes.js';
 import { IDENTIFIER_CODE_RE, identifierCode } from './errors.js';
 export { admitStageAfterActivation } from './activation-admission.js';
 export type { ApplicationHistoryLister, HistoryAdmission } from './activation-admission.js';
@@ -633,6 +634,61 @@ export interface ReconcileDeps {
    * Absent or anything but `first_seen` = `final`.
    */
   tokenRule?: ReconcileTokenRule;
+  /**
+   * 0208: the COLD lanes (New Lead). Read once per pass beside the enabled
+   * mappings; consulted only where today's admission says `stageNotAi` or
+   * `noEnabledMapping`, so it can add work, never remove it. Both seams are
+   * required for a cold lane to admit anything; absent, or a `null` read,
+   * is byte for byte today's pass.
+   */
+  coldLanes?: { list(): Promise<ColdLane[] | null> };
+  admitColdByHistory?: (input: {
+    applicationId: string;
+    stageId: string;
+    fenceAt: string | null;
+    deadlineAt: number;
+    nowMs?: () => number;
+  }) => Promise<HistoryAdmissionVerdict>;
+}
+
+/** A list row admitted through the cold lane: which lane, and whether by a test pass. */
+export interface ColdAdmission {
+  lane: ColdLane;
+  viaTest: boolean;
+}
+
+/** {@link admitApplication} plus the cold lane. With an empty cold index it IS admitApplication. */
+export function admitApplicationWithLanes(
+  view: { applicationId?: string; jobId?: string; currentStageId?: string; candidateId?: string },
+  index: ReadonlyMap<string, string | null>,
+  coldIndex: ReadonlyMap<string, ColdLane>,
+): AdmissionVerdict & { cold?: ColdAdmission } {
+  const verdict = admitApplication(view, index);
+  if (verdict.admit || coldIndex.size === 0) return verdict;
+  if (verdict.reason !== 'stageNotAi' && verdict.reason !== 'noEnabledMapping') return verdict;
+  if (!view.applicationId || !view.jobId || !view.currentStageId) return verdict;
+  const lane = coldIndex.get(view.jobId);
+  const match = matchColdLane(lane, view.currentStageId, view.candidateId);
+  if (!lane || !match) return verdict;
+  return {
+    admit: true,
+    classified: true,
+    applicationId: view.applicationId,
+    jobId: view.jobId,
+    stageId: view.currentStageId,
+    cold: { lane, viaTest: match.viaTest },
+  };
+}
+
+/** One bounded read of the cold lanes; any failure is "no cold lane". */
+async function loadColdIndex(deps: ReconcileDeps): Promise<Map<string, ColdLane>> {
+  if (!deps.coldLanes || !deps.admitColdByHistory) return new Map();
+  try {
+    const lanes = await deps.coldLanes.list();
+    return lanes ? buildColdLaneIndex(lanes) : new Map();
+  } catch {
+    return new Map();
+  }
 }
 
 /**
@@ -1250,13 +1306,15 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     if (!needsLease && rows.length > 0) {
       const loaded = await deps.mappings.listEnabled(maxEnabledMappings);
       const index = buildEnabledStageIndex(loaded.rows ?? []);
+      // 0208: a row the cold lane would admit needs the leased pass too.
+      const coldIndex = await loadColdIndex(deps);
       mappingsLoaded = index.size;
       // A truncated index could skip a row a full index would admit: let the
       // leased pass decide and report it, as it always has.
       if (loaded.truncated === true) needsLease = true;
       for (const raw of rows) {
         if (needsLease) break;
-        const verdict = admitApplication(extractApplicationInfo(raw), index);
+        const verdict = admitApplicationWithLanes(extractApplicationInfo(raw), index, coldIndex);
         if (verdict.admit || verdict.reason === 'unclassified') { needsLease = true; break; }
         skipped[verdict.reason] += 1;
       }
@@ -1342,6 +1400,8 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
   const loaded = await deps.mappings.listEnabled(maxEnabledMappings);
   const index = buildEnabledStageIndex(loaded.rows ?? []);
   const admissionIndex = buildEnabledAdmissionIndex(loaded.rows ?? []);
+  // 0208: the cold lanes, read once per pass like the mappings. Empty = today.
+  const coldIndex = await loadColdIndex(deps);
   const mappingsLoaded = index.size;
   const mappingIndexTruncated = loaded.truncated === true;
 
@@ -1592,7 +1652,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
     if (receiptLookup && deps.receipts.states) {
       const lookup: Array<{ webhookActionId: string; dedupKey: string }> = [];
       for (const raw of pageItems) {
-        const v = admitApplication(extractApplicationInfo(raw), index);
+        const v = admitApplicationWithLanes(extractApplicationInfo(raw), index, coldIndex);
         if (!v.admit) continue;
         const id = stageDedupId(v.applicationId, v.stageId);
         lookup.push({ webhookActionId: id, dedupKey: signalDedupKey(CANDIDATE_STAGE_CHANGE_ACTION, id) });
@@ -1611,7 +1671,7 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       items += 1;
       // ADMISSION FIRST — before ANY receipt write or enqueue. A skipped row
       // costs one map lookup and leaves no durable trace whatsoever.
-      const verdict = admitApplication(extractApplicationInfo(raw), index);
+      const verdict = admitApplicationWithLanes(extractApplicationInfo(raw), index, coldIndex);
       if (!verdict.admit) {
         if (verdict.reason === 'unclassified') {
           unclassified += 1;
@@ -1637,7 +1697,15 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
       }
 
       admitted += 1;
-      const admission = verdict.classified ? admissionIndex.get(verdict.jobId) : undefined;
+      const cold = verdict.admit ? verdict.cold : undefined;
+      // 0208: a cold-lane row is fenced by its lane ("newly added to New Lead
+      // since the cold switch went on"; no fence for a test pass), never by
+      // the Hello Christy activation time.
+      const admission = cold
+        ? (cold.viaTest || cold.lane.fenceAt
+          ? { stageId: verdict.admit ? verdict.stageId : '', activationAt: cold.lane.fenceAt ?? '', activationEpoch: cold.lane.activationEpoch, configVersion: cold.lane.configVersion }
+          : undefined)
+        : verdict.classified ? admissionIndex.get(verdict.jobId) : undefined;
       if (verdict.classified) {
         if (!admission) {
           // SCOPED TO THIS MAPPING, NOT THE RUN. This used to throw, so one
@@ -1667,15 +1735,24 @@ export async function runReconciliation(deps: ReconcileDeps): Promise<ReconcileR
         let historyVerdict: HistoryAdmissionVerdict;
         const passDeadline = startedAt + deadlineMs;
         try {
-          historyVerdict = await deps.admitByHistory({
-            applicationId: verdict.applicationId,
-            stageId: verdict.stageId,
-            activationAt: admission.activationAt,
-            // M045 S1: a per-row budget, so one slow history cannot take the
-            // whole pass's time (0 = the pass budget, as before).
-            deadlineAt: historyRowMs > 0 ? Math.min(nowMs() + historyRowMs, passDeadline) : passDeadline,
-            nowMs,
-          });
+          // M045 S1: a per-row budget, so one slow history cannot take the
+          // whole pass's time (0 = the pass budget, as before).
+          const rowDeadline = historyRowMs > 0 ? Math.min(nowMs() + historyRowMs, passDeadline) : passDeadline;
+          historyVerdict = cold && deps.admitColdByHistory
+            ? await deps.admitColdByHistory({
+                applicationId: verdict.applicationId,
+                stageId: verdict.stageId,
+                fenceAt: cold.viaTest ? null : cold.lane.fenceAt,
+                deadlineAt: rowDeadline,
+                nowMs,
+              })
+            : await deps.admitByHistory({
+                applicationId: verdict.applicationId,
+                stageId: verdict.stageId,
+                activationAt: admission.activationAt,
+                deadlineAt: rowDeadline,
+                nowMs,
+              });
         } catch (error) {
           // ONE BAD ROW MUST NOT WEDGE THE TENANT — AND MUST NOT BE LOST.
           //

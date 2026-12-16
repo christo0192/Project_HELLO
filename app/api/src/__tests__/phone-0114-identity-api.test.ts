@@ -653,7 +653,12 @@ describe('E. countDuplicateApplicationHolds is a bounded, id-only count over hel
     // and leaving that state either clears it (eligible) or is terminal.
     const ensure = functionBody('ensure_ashby_phone_engagement');
     const writes = [...ensure.matchAll(/state_reason = 'duplicate_application'/g)];
-    expect(writes.length).toBe(1);
+    // 0208 adds the same hold for the job's role family (a second write in the SAME C8-b branch,
+    // phone-routing-migration.test.ts); both sit between the pending_prereqs test and the block end.
+    expect(writes.length).toBe(2);
+    const open = ensure.indexOf("if v_eng.state = 'pending_prereqs'");
+    const close = ensure.indexOf('-- ▲ 0114 C8-b duplicate hold');
+    for (const w of writes) expect(w.index! > open && w.index! < close).toBe(true);
     expect(ensure).toMatch(/set state = 'eligible', state_reason = null/);
   });
 

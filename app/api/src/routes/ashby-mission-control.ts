@@ -57,6 +57,11 @@
  *                                    got a card (0204) and runs each through
  *                                    the live scorecard seam; counts only
  *
+ *   /routing, /routing/switch, /mappings/:id/lanes, /routing/tests,
+ *   /routing/tests/:id/check, /routing/tests/:id/end — the 0208 Calling
+ *                                    rules (cold / warm calling), see
+ *                                    ashby-phone-routing.ts
+ *
  * Every mutation is race-safe + audited inside its RPC (0031), the M031
  * stage-catalogue writes included. Candidate results are never exposed here.
  */
@@ -153,6 +158,7 @@ import { createAshbyBacklogImportStore, MAX_SNAPSHOT_ITEMS, type BacklogImportSt
 // is AFTER the store returned success; synchronous, never throws, no I/O, and
 // a no-op unless LOOP_WAKE_MODE=on.
 import { wake } from '../lib/wake-bus.js';
+import { createPhoneRoutingRouter, type PhoneRoutingRouteDeps } from './ashby-phone-routing.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINAL_STATES = new Set(['withdrawn', 'deleted', 'manual_stage_cancel']);
@@ -303,6 +309,8 @@ function optionalOpaqueId(raw: unknown): string | null | false {
 
 export interface AshbyMissionControlDeps {
   store?: MissionControlStore;
+  /** 0208: seams of the Calling rules routes (tests). */
+  phoneRouting?: PhoneRoutingRouteDeps;
   backlogImport?: BacklogImportStore;
   /**
    * Injected read-only tenant reader for the stage probe. Production resolves
@@ -1795,6 +1803,12 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       res.status(500).json({ ok: false, error: 'mission_control_action_error' });
     }
   });
+
+  // 0208: the Calling rules (cold / warm switches, bots per job, tests).
+  router.use(createPhoneRoutingRouter({
+    ...deps.phoneRouting,
+    ...(deps.phoneRouting?.reader ? {} : { reader: () => resolveProbeClient() }),
+  }));
 
   return router;
 }

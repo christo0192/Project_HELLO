@@ -179,30 +179,37 @@ describe('0130 registration and frame', () => {
     // 0200_phone_dial_limit_close.sql (the one-time dial-limit close) is one inline do block that closes waiting rows at apply time and declares no function: no phone body, so it is exempt by exact name too.
     // 0204_ashby_thin_scorecard_backfill.sql (request 2A) adds one read-only list function over the Ashby links and their newest assessments: no phone body, so it is exempt by exact name too.
     // 0205_ashby_ta_feedback.sql (the TA feedback store) and 0206_calibration_reads.sql (the Calibration reads) add new service-role tables and functions with no phone body: exempt by exact name too. 0207_candidate_list_groups.sql (the Candidates page's groups) has no phone body either.
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|^0200_phone_dial_limit_close\.sql$/.test(f));
+    // 0208_phone_routing_lanes.sql (cold / warm routing) lifts admit_phone_attempt (0199), ensure_ashby_phone_engagement (0130) and phone_due_row_dialable (0186) plus marked hunks (phone-routing-migration.test.ts): the newest phone file. 0209_impact_routing_lane.sql (Business impact leaves New Lead leads out) has no phone body: exempt by exact name.
+    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|^0200_phone_dial_limit_close\.sql$|^0209_impact_routing_lane\.sql$/.test(f));
     // 0168 (the interest check) and 0195 (the hang-up cap) re-lift apply_phone_event only; 0199 (the
     // dial limit) re-lifts admit_phone_attempt from 0130 plus marked hunks (phone-dial-limit-migration.test.ts
     // pins that the 0130 body survives byte for byte); they are the newer phone files.
-    expect(nonR1[nonR1.length - 4]).toBe(base);
-    expect(nonR1[nonR1.length - 3]).toMatch(/^0168_phone_interest_check\.sql$/);
-    expect(nonR1[nonR1.length - 2]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
-    expect(nonR1[nonR1.length - 1]).toMatch(/^0199_phone_dial_limit\.sql$/);
+    expect(nonR1[nonR1.length - 5]).toBe(base);
+    expect(nonR1[nonR1.length - 4]).toMatch(/^0168_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 3]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
+    expect(nonR1[nonR1.length - 2]).toMatch(/^0199_phone_dial_limit\.sql$/);
+    // 0208 (cold / warm routing) re-lifts admit (0199) and ensure (0130) plus marked hunks.
+    expect(nonR1[nonR1.length - 1]).toMatch(/^0208_phone_routing_lanes\.sql$/);
   });
 
   it('is the FIRST (newest) entry of PHONE_MIGRATIONS, so the extractors read the 0130 bodies', () => {
     const names = PHONE_MIGRATIONS.map((m) => m.name);
-    // 0199 (the dial limit) re-lifts admit from 0130 plus marked hunks, so it sits first; 0195 (the
+    // 0208 (cold / warm routing) re-lifts admit (from 0199) and ensure (from 0130) plus marked hunks,
+    // so it sits first; 0199 (the dial limit) re-lifts admit from 0130 plus marked hunks; 0195 (the
     // hang-up cap) and 0168 (the interest check) redeclare neither admit nor ensure.
-    expect(names[0]).toBe('0199');
-    expect(names[1]).toBe('0195');
-    expect(names[2]).toBe('0168');
-    expect(names[3]).toBe('0130');
-    expect(names[4]).toBe('0125');
+    expect(names[0]).toBe('0208');
+    expect(names[1]).toBe('0199');
+    expect(names[2]).toBe('0195');
+    expect(names[3]).toBe('0168');
+    expect(names[4]).toBe('0130');
+    expect(names[5]).toBe('0125');
     expect(names.filter((n) => n === '0130')).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[3].sql).toBe(MIGRATION_0130);
+    expect(PHONE_MIGRATIONS[4].sql).toBe(MIGRATION_0130);
     expect(PHONE_MIGRATIONS[0].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
-    expect(PHONE_MIGRATIONS[0].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
-    for (const i of [1, 2]) {
+    expect(PHONE_MIGRATIONS[0].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    expect(PHONE_MIGRATIONS[1].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[1].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    for (const i of [2, 3]) {
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     }
@@ -438,8 +445,14 @@ describe('0130 — the drift check names the 0130 text', () => {
     it(`${name}: one check, whose signature is the 0130 revoke/grant signature and whose token is in the body`, () => {
       // 0199 re-declares admit_phone_attempt and adds its own line on `dial_limit_reached`
       // (phone-dial-limit-migration.test.ts); the 0130 line is the one that is not that.
+      // 0208 (cold / warm routing) adds one line each on admit and ensure, on the routing call its
+      // hunk makes (phone-routing-migration.test.ts).
+      const later: Record<string, string[]> = {
+        admit_phone_attempt: ['dial_limit_reached', 'phone_route_admit'],
+        ensure_ashby_phone_engagement: ['phone_route_sync_agent'],
+      };
       const checks = driftChecks().filter((c) => c.signature.startsWith(`screening_v2.${name}(`)
-        && !(name === 'admit_phone_attempt' && c.token === 'dial_limit_reached'));
+        && !(later[name] ?? []).includes(c.token));
       expect(checks).toHaveLength(1);
       expect(checks[0].signature).toBe(`screening_v2.${name}(${sig.replace(/\s+/g, '')})`);
       expect(bodyIn(M0130, name)).toContain(checks[0].token);

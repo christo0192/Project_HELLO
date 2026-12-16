@@ -1074,6 +1074,11 @@ const NOT_DRIVEN: Record<string, string> = {
   // 0205: the TA feedback worker's status (admin): one RPC (ashby_ta_feedback_health) and the config.
   '/api/integrations/ashby/mission-control/ta-feedback/status':
     'one RPC (ashby_ta_feedback_health) answering counts by state, kind and code, and the last run; no row list',
+  // 0208: the Calling rules (interviewer): one RPC (phone_routing_overview) answering the control
+  // row, one row per live mapping with two counts each, and the running tests; plus the active
+  // cold / warm agents (configuration, capped at 500). No candidate or link list leaves the database.
+  '/api/integrations/ashby/mission-control/routing':
+    'one RPC (phone_routing_overview): one row per mapping (configuration) with counts, and the active cold/warm agents capped at 500; no candidate list',
   '/api/integrations/ashby/mission-control/stage-catalog':
     'at most 51 enabled mappings, then the catalogue rows of their interview plans (stages, not candidates), capped at 501 with an explicit truncated flag',
   '/api/integrations/ashby/review/:applicationLinkId': ONE_CANDIDATE,

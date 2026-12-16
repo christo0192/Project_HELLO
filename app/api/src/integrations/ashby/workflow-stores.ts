@@ -261,6 +261,12 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
           // 0114 (C8-F): opaque Ashby candidate id; null when absent.
           external_candidate_id: input.externalCandidateId ?? null,
           lifecycle: 'imported',
+          // 0208, insert only and only when set: a Hello Christy import sends
+          // neither key, so it also inserts on a database before 0208.
+          ...(input.callLane === 'cold' ? { call_lane: 'cold' } : {}),
+          ...(input.routingBlock === 'stage_conflict'
+            ? { routing_block: 'stage_conflict', routing_blocked_at: new Date().toISOString() }
+            : {}),
         })
         .select('id')
         .single();

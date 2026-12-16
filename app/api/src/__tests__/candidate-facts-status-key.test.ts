@@ -6,7 +6,14 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from '../lib/candidate-facts/status-key.js';
+import {
+  addedAtOf,
+  candidateStatusKeyOf,
+  isInFlightShellOf,
+  VIEWER_VISIBLE_PHONE_REASONS,
+  viewerPhoneStateReason,
+} from '../lib/candidate-facts/status-key.js';
+import { PHONE_PROGRESS_REASON_ALLOWLIST, phoneProgressFields } from '../lib/candidate-phone-progress.js';
 
 const api = fileURLToPath(new URL('../lib/candidate-facts/status-key.ts', import.meta.url));
 const web = fileURLToPath(new URL('../../../web/src/components/talent/status-key.ts', import.meta.url));
@@ -43,7 +50,25 @@ describe('the shared cases, against the API copy', () => {
 
   it.each(cases.map((c) => [`${String(c.status)} / ${String(c.phone_state)} / ${String(c.phone_state_reason)}`, c] as const))('%s', (_l, c) => {
     expect(candidateStatusKeyOf(c)).toBe(c.key);
-    expect(candidateStatusKeyOf({ ...c, phone_state_reason: null })).toBe(c.viewer_key);
+    expect(candidateStatusKeyOf({ ...c, phone_state_reason: viewerPhoneStateReason(c.phone_state_reason) })).toBe(c.viewer_key);
+  });
+
+  it('0208: a stage-conflict cycle reads stage_conflict for viewers too; no other reason reaches a viewer', () => {
+    expect([...VIEWER_VISIBLE_PHONE_REASONS]).toEqual(['stage_conflict']);
+    expect(viewerPhoneStateReason('stage_conflict')).toBe('stage_conflict');
+    for (const r of ['pre_consent_hangup_limit', 'screening_abandoned', 'hr_cancelled', '', null, undefined, 42]) {
+      expect(viewerPhoneStateReason(r)).toBeNull();
+    }
+    // Every viewer-visible reason is an allowlisted one, and the list's viewer redaction keeps it.
+    for (const r of VIEWER_VISIBLE_PHONE_REASONS) expect(PHONE_PROGRESS_REASON_ALLOWLIST as readonly string[]).toContain(r);
+    const progress = new Map([
+      ['c1', { dial_count: 0, phone_state: 'cancelled' as const, phone_state_reason: 'stage_conflict', last_dialed_at: null }],
+      ['c2', { dial_count: 1, phone_state: 'cancelled' as const, phone_state_reason: 'hr_cancelled', last_dialed_at: null }],
+    ]);
+    expect(phoneProgressFields(progress, 'c1', 'viewer').phone_state_reason).toBe('stage_conflict');
+    expect(phoneProgressFields(progress, 'c1', null).phone_state_reason).toBe('stage_conflict');
+    expect(phoneProgressFields(progress, 'c2', 'viewer').phone_state_reason).toBeNull();
+    expect(phoneProgressFields(progress, 'c2', 'interviewer').phone_state_reason).toBe('hr_cancelled');
   });
 
   it('the date added: created_at as given whenever it is a time, null otherwise (no status rule)', () => {

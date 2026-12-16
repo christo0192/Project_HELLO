@@ -127,9 +127,12 @@ export const updateRoleSchema = z
     interest_check: z.boolean().optional(),
     // 0169: the phone bot type; null clears it (today's call).
     bot_type: botTypeSchema.nullable().optional(),
+    // 0208: the operator read the warning that this agent is a job's cold or
+    // warm bot and that changing its type (or archiving it) stops those calls.
+    confirm_lane_change: z.literal(true).optional(),
   })
   .strict()
-  .refine((value) => Object.keys(value).length > 0, {
+  .refine((value) => Object.keys(value).some((k) => k !== 'confirm_lane_change'), {
     message: 'at least one field is required',
   })
   .superRefine((value, ctx) => {

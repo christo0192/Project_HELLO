@@ -230,6 +230,14 @@ describe('0140 shape', () => {
       // columns, read-only position and filter functions, the list reads' successors and statement triggers on
       // the stage catalogue; it touches nothing this test pins.
       '0207_candidate_list_groups.sql',
+      // 0208_phone_routing_lanes.sql (cold / warm routing) adds lane columns to ashby_job_mappings and
+      // ashby_application_links, three phone_routing_* tables and the routing functions, and re-lifts three
+      // phone functions; it touches no table, column or function this test pins.
+      '0208_phone_routing_lanes.sql',
+      // 0209_impact_routing_lane.sql re-declares v_ashby_application_impact (0144) and its 0190 copies with one
+      // marked hunk that leaves New Lead (cold) leads out (pinned by phone-routing-migration.test.ts and
+      // impact-facts-migration.test.ts); the view's columns are unchanged.
+      '0209_impact_routing_lane.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

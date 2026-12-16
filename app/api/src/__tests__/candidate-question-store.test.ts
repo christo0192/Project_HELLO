@@ -255,6 +255,21 @@ describe('currentTemplateFingerprint', () => {
   });
 });
 
+describe('currentEngagementRoleId (0208)', () => {
+  it("reads the engagement's role RIGHT NOW, by id", async () => {
+    const role = await createCandidateQuestionStore(supabase as never).currentEngagementRoleId!('eng-1');
+    const read = calls.filter((c) => c.table === 'phone_engagements').pop();
+    expect(read?.filters).toEqual([['id', 'eng-1']]);
+    expect(read?.columns).toBe('role_id');
+    expect(role).toBe('role-1');
+  });
+
+  it('answers NULL ("do not know") when the engagement cannot be read', async () => {
+    failOn = 'phone_engagements';
+    expect(await createCandidateQuestionStore(supabase as never).currentEngagementRoleId!('eng-1')).toBeNull();
+  });
+});
+
 describe('writing the outcome', () => {
   const questions = [{ id: 'q1', question: 'Tell me about yourself?', weight: 1 }];
 

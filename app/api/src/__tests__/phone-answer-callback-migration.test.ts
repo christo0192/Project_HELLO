@@ -46,13 +46,15 @@ describe('0113 — harness registration', () => {
     // 0168 (the interest check) re-lifts apply_phone_event from 0114, and
     // 0195 (the pre-consent hang-up cap) re-lifts it again from 0168.
     // 0199 (the dial limit) re-lifts admit_phone_attempt from 0130, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0199');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0114');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0113');
+    // 0208 (cold / warm routing) re-lifts admit and ensure from 0199 / 0130, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0208');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0125');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0114');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0113');
     for (const older of ['0112', '0095', '0073', '0045']) {
       expect(idx(older), `${older} is not registered`).toBeGreaterThan(-1);
       expect(idx('0113'), older).toBeLessThan(idx(older));

@@ -848,6 +848,41 @@ const ROUTES: Array<[string, string, Handler]> = [
   }],
   ['POST', `${ASHBY}/mappings/:id/backlog/confirm`, ({ body }) => ok({ ok: true, status: 'queued', run_id: String(body?.run_id ?? ''), queued_count: Number(body?.expected_count ?? 0) })],
   ['GET', `${ASHBY}/mappings/:id/scorecard-binding`, (_r, db) => ok(db.ashby.bindingPreview)],
+  // ── 0208 Calling rules ────────────────────────────────────────────
+  ['GET', `${ASHBY}/routing`, (_r, db) => ok(db.ashby.routing)],
+  ['POST', `${ASHBY}/routing/switch`, ({ body }, db) => {
+    const r = db.ashby.routing;
+    if (Number(body?.expected_version) !== r.control.version) return { status: 409, json: { ok: false, error: 'version_conflict' } };
+    const lane = body?.lane === 'warm' ? 'warm' : 'cold';
+    const at = new Date(FROZEN_NOW_MS).toISOString();
+    const s = r.control[lane];
+    s.on = body?.on === true;
+    if (s.on) { s.on_at = at; s.first_on_at ??= at; }
+    r.control.version += 1;
+    return ok({ ok: true, status: 'ok', version: r.control.version });
+  }],
+  ['POST', `${ASHBY}/mappings/:id/lanes`, ({ params, body }, db) => {
+    const job = db.ashby.routing.jobs.find((j) => j.mapping_id === params.id);
+    if (!job) return { status: 404, json: { ok: false, error: 'not_found' } };
+    for (const lane of ['cold', 'warm'] as const) {
+      const id = (body as Record<string, unknown> | undefined)?.[`${lane}_role_id`];
+      job[lane] = typeof id === 'string'
+        ? { role_id: id, own: true, ok: job.status === 'enabled', reason: job.status === 'enabled' ? null : 'job_not_live' }
+        : { role_id: null, own: false, ok: false, reason: job.status === 'enabled' ? 'no_agent' : 'job_not_live' };
+    }
+    return ok({ ok: true, status: 'ok', mapping_id: params.id });
+  }],
+  ['POST', `${ASHBY}/routing/tests`, ({ body }, db) => {
+    const id = mintId();
+    const expires = new Date(FROZEN_NOW_MS + 2 * 3_600_000).toISOString();
+    db.ashby.routing.tests.push({ id, mapping_id: String(body?.mapping_id), lane: body?.lane === 'warm' ? 'warm' : 'cold', expires_at: expires });
+    return ok({ ok: true, test: { status: 'ok', pass_id: id, expires_at: expires }, check: 'not_in_stage', candidate_name: 'Test Candidate' });
+  }],
+  ['POST', `${ASHBY}/routing/tests/:id/check`, () => ok({ ok: true, check: 'found_in_stage', candidate_name: 'Test Candidate' })],
+  ['POST', `${ASHBY}/routing/tests/:id/end`, ({ params }, db) => {
+    db.ashby.routing.tests = db.ashby.routing.tests.filter((t) => t.id !== params.id);
+    return ok({ ok: true, status: 'ok' });
+  }],
   ['GET', `${ASHBY}/workflows`, (_r, db) => ok({ ok: true, workflows: db.ashby.workflows, truncated: db.ashby.workflowsTruncated === true })],
   ['POST', `${ASHBY}/workflows/:id/cancel`, () => ok({ ok: true, status: 'cancelled', cancelled_operations: 1, cancelled_ingestion: 0 })],
   ['POST', `${ASHBY}/workflows/:id/invite`, () => ok({ ok: true, invite_id: mintId(), join_url: 'https://hello.example.com/candidate/join#invite=e2e-one-time-token', expires_at: new Date(FROZEN_NOW_MS + 24 * 3_600_000).toISOString(), ttl_hours: 24, revoked_invites: 0 } satisfies AshbyManualInviteResponse)],

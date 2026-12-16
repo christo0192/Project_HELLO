@@ -57,6 +57,8 @@ const _contractVisibleEnvReads = [
   process.env.ASHBY_RECONCILE_TOKEN_RULE,
   // Phone-parsing intake kill switch (M017, ADR-0018).
   process.env.ASHBY_PHONE_PARSING_ENABLED,
+  // Cold lane (New Lead) beside Hello Christy, 0208. Default on; `off` = today's intake only.
+  process.env.ASHBY_ROUTING_LANES,
   // Ashby progress worker (M031 S3): the switch, the pass bounds and the cadences.
   process.env.ASHBY_PROGRESS_ENABLED,
   process.env.ASHBY_PROGRESS_INTERVAL_MS,

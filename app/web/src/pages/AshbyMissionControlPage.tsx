@@ -39,9 +39,15 @@ import type { ComboboxOption, StatusTone } from '../components/design';
 import { OverflowMenu } from '../components/design/OverflowMenu';
 import { SegmentedControl } from '../components/design/SegmentedControl';
 import { AshbyInterviewMappings } from '../components/mission-control/AshbyInterviewMappings';
+import { CallingRulesPanel } from '../components/mission-control/CallingRulesPanel';
+import { usePhoneRouting } from '../components/mission-control/usePhoneRouting';
+import { LaneAgentPickers } from '../components/mission-control/LaneAgentPickers';
+import { RoutingTestDialog } from '../components/mission-control/RoutingTestDialog';
+import type { Lane, RoutingJob } from '../lib/phone-routing';
+import { agentLabel } from '../lib/role-label';
 import type { OverflowMenuItem } from '../components/design/OverflowMenu';
 import { apiErrorCopy } from '../lib/api-error-copy';
-import { useAuthMe } from '../lib/auth';
+import { useAuthMe, useAuthRole } from '../lib/auth';
 import { areaKeys, FRESH, queryKeys } from '../lib/query/keys';
 import { cachedAnswer, fetchThroughCache } from '../lib/query/scope';
 import {
@@ -451,6 +457,12 @@ export function AshbyMissionControlPage() {
    * backstop for a lane retired while this page is open.
    */
   const legacyInvitesEnabled = useAuthMe()?.legacyBrowserScreeningEnabled !== false;
+  // ── 0208 Calling rules: one read for the panel and every job's pickers ──
+  const canEditRouting = useAuthRole() === 'admin';
+  const routingState = usePhoneRouting();
+  const routing = routingState.routing?.available ? routingState.routing : null;
+  const [routingTest, setRoutingTest] = useState<{ mappingId: string; lane: Lane; jobName: string; passId: string | null } | null>(null);
+  const routingTestTrigger = useRef<HTMLElement | null>(null);
   /**
    * Discovered feedback-form schema for ONE mapping, held in component state
    * only. Never persisted, never logged, never sent to analytics — these are
@@ -685,6 +697,24 @@ export function AshbyMissionControlPage() {
   }, [jobs]);
   /** The first jobs read is still in flight — "unavailable" would be a false alarm. */
   const jobsPending = jobNames === null && jobsStatus === 'loading';
+  /** 0208: a routing job named like its mapping row. */
+  const routingJobName = useCallback(
+    (job: RoutingJob): string => {
+      const m = mappings.find((x) => x.id === job.mappingId);
+      return m ? mappingName(m, jobNames, jobsPending) : (job.label ?? 'this job');
+    },
+    [mappings, jobNames, jobsPending],
+  );
+  /** 0208: any agent's name, from the roles list or the routing agents. */
+  const routingAgentName = useCallback(
+    (id: string | null): string => {
+      if (!id) return 'no agent';
+      const role = rolesById?.get(id);
+      if (role) return agentLabel(role);
+      return routing?.agents.find((a) => a.id === id)?.name ?? 'an agent';
+    },
+    [rolesById, routing],
+  );
 
   /**
    * The picker: OPEN jobs only, in the API's title order, each named by the
@@ -1601,6 +1631,7 @@ export function AshbyMissionControlPage() {
               onChanged={reloadAfterWrite}
             />
           ) : (<>
+          <CallingRulesPanel state={routingState} canEdit={canEditRouting} jobName={routingJobName} />
           <GlassPanel level="ruled">
             <SectionHeader
               level={2}
@@ -1733,6 +1764,33 @@ export function AshbyMissionControlPage() {
                         <OverflowMenu label={`More actions for ${name}`} items={menuItems} />
                       </div>
 
+                      {(() => {
+                        // 0208: this job's cold and warm bot, and its running test.
+                        const routingJob = routing?.jobs.find((j) => j.mappingId === m.id);
+                        if (!routing || !routingJob) return null;
+                        return (
+                          <LaneAgentPickers
+                            job={routingJob}
+                            jobName={name}
+                            control={routing.control}
+                            agents={routing.agents}
+                            tests={routing.tests}
+                            agentName={routingAgentName}
+                            canEdit={canEditRouting}
+                            lanesEnabled={routing.lanesEnabled}
+                            onChanged={routingState.reload}
+                            onTest={(lane, trigger) => {
+                              routingTestTrigger.current = trigger;
+                              setRoutingTest({ mappingId: m.id, lane, jobName: name, passId: null });
+                            }}
+                            onCheckTest={(test, trigger) => {
+                              routingTestTrigger.current = trigger;
+                              setRoutingTest({ mappingId: m.id, lane: test.lane, jobName: name, passId: test.id });
+                            }}
+                          />
+                        );
+                      })()}
+
                       {(formError?.jobId === m.externalJobId ||
                         formSchema?.jobId === m.externalJobId ||
                         bindingError?.mappingId === m.id ||
@@ -1837,6 +1895,20 @@ export function AshbyMissionControlPage() {
           </GlassPanel>
           </>)}
       </div>
+      )}
+
+      {/* 0208: the one-candidate test of a cold or warm bot. At the page root, like the dialogs below. */}
+      {routingTest && (
+        <RoutingTestDialog
+          open
+          onClose={() => setRoutingTest(null)}
+          jobName={routingTest.jobName}
+          mappingId={routingTest.mappingId}
+          lane={routingTest.lane}
+          passId={routingTest.passId}
+          returnFocusRef={routingTestTrigger}
+          onChanged={routingState.reload}
+        />
       )}
 
       {/* At the page root, on purpose: any transformed ancestor would become the

@@ -111,6 +111,14 @@ const { listAshbyMappings, listAshbyWorkflows, listAshbyJobs, pauseAshbyMapping,
   getMe: vi.fn(),
 }));
 
+// 0208: the Calling rules read goes through `apiClient.request`, not `api`. These tests are about the
+// rest of the page, so the panel reads "not set up yet" and no job row gets bot pickers
+// (calling-rules.test.tsx and e2e/calling-rules.e2e.ts cover them).
+vi.mock('../lib/phone-routing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/phone-routing')>()),
+  getPhoneRouting: vi.fn(async () => ({ available: false, lanesEnabled: true, reason: 'database_not_ready' })),
+}));
+
 vi.mock('../api', () => ({
   api: { listAshbyMappings, listAshbyWorkflows, listAshbyJobs, pauseAshbyMapping, resumeAshbyMapping, archiveAshbyMapping, cancelAshbyWorkflow, retryAshbyOperation, deliverAshbyManualInvite, discoverAshbyFeedbackForm, previewAshbyScorecardBinding, previewAshbyBacklog, confirmAshbyBacklog, createAshbyMapping, listRoles, getMe },
   ApiError: class ApiError extends Error {

@@ -191,6 +191,20 @@ export function createCandidateQuestionStore(
       );
     },
 
+    async currentEngagementRoleId(engagementId): Promise<string | null> {
+      // 0208: the routing hand-over may move a waiting engagement to another
+      // agent while the generation runs. NULL = "do not know" (a read error,
+      // the row gone, or no role): the caller writes, as for the fingerprint.
+      const { data, error } = await client
+        .from('phone_engagements')
+        .select('role_id')
+        .eq('id', engagementId)
+        .maybeSingle();
+      if (error || !data) return null;
+      const roleId = (data as Record<string, unknown>).role_id;
+      return typeof roleId === 'string' ? roleId : null;
+    },
+
     async writeReady(input): Promise<void> {
       const { error } = await client
         .from('candidate_screening_questions')

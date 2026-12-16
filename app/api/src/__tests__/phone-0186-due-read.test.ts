@@ -223,8 +223,12 @@ describe('0186: coupled to the admission function (0130)', () => {
     // (engagement_terminal, a benign row refusal of the due pass), after which
     // it is terminal and never listed again. Any other re-declaration means:
     // re-derive list_phone_due.
+    // 0208 (cold / warm routing) re-declares it as the 0199 body plus two marked `0208` hunks (the
+    // routing gate); the due read mirrors that gate in its own marked hunk of phone_due_row_dialable
+    // (lane refusals leave the read, stage_conflict stays so admission closes it), and
+    // phone-routing-migration.test.ts strips both back to 0199 / 0186 byte for byte.
     expect(redeclaring, 'admit_phone_attempt changed: re-derive list_phone_due')
-      .toEqual(['0199_phone_dial_limit.sql']);
+      .toEqual(['0199_phone_dial_limit.sql', '0208_phone_routing_lanes.sql']);
     const body = (sql: string): string => {
       const start = sql.indexOf('create or replace function screening_v2.admit_phone_attempt(');
       return sql.slice(start, sql.indexOf('\n$$;\n', start));
@@ -233,6 +237,10 @@ describe('0186: coupled to the admission function (0130)', () => {
       .replace(/^[ \t]*-- ▼ 0199 ([^\n]+)\n[\s\S]*?^[ \t]*-- ▲ 0199 \1\n/gm, '');
     expect(stripped, '0199 changed admit beyond its marked hunks: re-derive list_phone_due')
       .toBe(body(read('0130_ashby_phone_parsing_intake.sql')));
+    const stripped0208 = body(read('0208_phone_routing_lanes.sql'))
+      .replace(/^[ \t]*-- ▼ 0208 ([^\n]+)\n[\s\S]*?^[ \t]*-- ▲ 0208 \1\n/gm, '');
+    expect(stripped0208, '0208 changed admit beyond its marked hunks: re-derive list_phone_due')
+      .toBe(body(read('0199_phone_dial_limit.sql')));
   });
 
   const admit = functionBody('admit_phone_attempt').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').toLowerCase();

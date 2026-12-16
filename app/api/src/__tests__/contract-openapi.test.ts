@@ -823,7 +823,10 @@ describe('OpenAPI document integrity', () => {
     // 0205/0206 (Calibration, dark) add FIVE reads: GET /api/calibration/rows, /facets and
     //   /applications/{linkId}, GET /api/candidates/{id}/ta-feedback and the admin
     //   GET /api/integrations/ashby/mission-control/ta-feedback/status. 233 + 5 = 238.
-    expect(Object.keys(paths).length).toBe(238);
+    // 0208 (Calling rules) adds SIX: GET /routing, POST /routing/switch, POST /mappings/{id}/lanes,
+    //   POST /routing/tests, POST /routing/tests/{id}/check and /end under
+    //   /api/integrations/ashby/mission-control. 238 + 6 = 244.
+    expect(Object.keys(paths).length).toBe(244);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -980,7 +983,9 @@ describe('OpenAPI document integrity', () => {
     //   CalibrationAnswer, CalibrationCard, CalibrationNote, CalibrationDetail,
     //   CalibrationDetailResponse, CandidateTaFeedbackResponse, AshbyTaFeedbackCodeCount and
     //   AshbyTaFeedbackStatusResponse. 310 + 14 = 324.
-    expect(Object.keys(schemas).length).toBe(324);
+    // 0208 (Calling rules) adds FIVE: PhoneRoutingOverview, PhoneRoutingWriteResponse,
+    //   PhoneRoutingRefusal, PhoneRoutingTestResponse, PhoneRoutingCheckResponse. 324 + 5 = 329.
+    expect(Object.keys(schemas).length).toBe(329);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

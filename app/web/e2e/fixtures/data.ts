@@ -1419,6 +1419,46 @@ const MAPPINGS: AshbyMcMapping[] = [
   { id: uid('8', 3), externalJobId: JOBS[2].id, status: 'drift', statusReason: 'The TA screening stage no longer exists on this job', deliveryMode: 'manual', hasAiStage: true, hasTaStage: false, label: 'Frontend Engineer', roleId: ROLE_IDS.frontend, updatedAt: ago(26 * HOUR) },
 ];
 
+/**
+ * 0208 Calling rules, as GET /routing answers it: both switches off (warm never on), the live job
+ * with a cold bot of its own and no warm bot, the paused and the out-of-sync job calling nobody.
+ */
+export const ROUTING_COLD_AGENT_ID = uid('8', 9101);
+export const ROUTING_WARM_AGENT_ID = uid('8', 9102);
+export function defaultRoutingState() {
+  const lane = (roleId: string | null, own: boolean, reason: string | null) => ({ role_id: roleId, own, ok: reason === null, reason });
+  return {
+    ok: true,
+    available: true,
+    lanesEnabled: true,
+    status: 'ok',
+    control: {
+      version: 3,
+      new_lead_stage_ids: ['stage_new_lead'],
+      go_live_at: null as string | null,
+      cold: { on: false, on_at: null as string | null, first_on_at: null as string | null },
+      warm: { on: false, on_at: null as string | null, first_on_at: null as string | null },
+    },
+    jobs: MAPPINGS.map((m, i) => ({
+      mapping_id: m.id,
+      external_job_id: m.externalJobId,
+      label: m.label,
+      status: m.status,
+      screening_mode: 'phone_primary',
+      main_role_id: m.roleId,
+      cold: i === 0 ? lane(ROUTING_COLD_AGENT_ID, true, null) : lane(null, false, m.status === 'enabled' ? 'no_agent' : 'job_not_live'),
+      warm: i === 0 ? lane(null, false, 'no_agent') : lane(null, false, 'job_not_live'),
+      queued_hello_christy: i === 0 ? 14 : 0,
+      queued_new_lead: 0,
+    })),
+    tests: [] as Array<{ id: string; mapping_id: string; lane: 'cold' | 'warm'; expires_at: string }>,
+    agents: [
+      { id: ROUTING_COLD_AGENT_ID, name: 'Cold advisor (US)', bot_type: 'cold' },
+      { id: ROUTING_WARM_AGENT_ID, name: 'Warm advisor (US)', bot_type: 'warm' },
+    ],
+  };
+}
+
 export const SCOPED_REVIEW_LINK_ID = uid('a', 1);
 
 const WORKFLOWS: AshbyMcWorkflow[] = [
@@ -1960,6 +2000,8 @@ export interface Dataset {
     /** The stage catalogue (M031). `stagesRead: false` is a catalogue no refresh has filled yet. */
     stages: AshbyStageCatalogStage[];
     stagesRead: boolean;
+    /** 0208: GET /routing's answer (mutated by the routing write mocks). */
+    routing: ReturnType<typeof defaultRoutingState>;
   };
   /**
    * R1-REC. `rounds` are the R1 candidate's, and `otherRounds` any other's by id. `mints` queues the
@@ -2024,7 +2066,7 @@ export function createDataset(): Dataset {
     audit: AUDIT,
     quotas: QUOTAS,
     appointments: APPOINTMENTS,
-    ashby: { mappings: MAPPINGS, jobs: JOBS, withheld: 3, workflows: WORKFLOWS, feedbackForm: FEEDBACK_FORM, bindingPreview: BINDING_PREVIEW, stages: STAGES, stagesRead: true },
+    ashby: { mappings: MAPPINGS, jobs: JOBS, withheld: 3, workflows: WORKFLOWS, feedbackForm: FEEDBACK_FORM, bindingPreview: BINDING_PREVIEW, stages: STAGES, stagesRead: true, routing: defaultRoutingState() },
     r1: { rounds: R1_ROUNDS, otherRounds: {}, queue: R1_QUEUE, deployed: true, mints: {}, review: R1_REVIEW, meet: { enabled: true, bookings: R1_MEET_BOOKINGS } },
     impact: defaultImpactState(),
     reviewMarks: { enabled: false, phone: {}, r1: {} },
