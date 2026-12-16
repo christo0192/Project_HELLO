@@ -337,8 +337,28 @@ as $$
      where l.id = p_link_id), false);
 $$;
 
+-- A thread whose question never reached the person: every try failed or expired and nothing was ever
+-- answered, closed or held. It made no promise, so the cold rule treats it like no thread at all.
+create or replace function screening_v2.whatsapp_never_asked(p_thread_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select exists (
+    select 1 from screening_v2.whatsapp_threads t
+     where t.id = p_thread_id
+       and t.question_sent_at is null and t.answer is null and t.closed_reason is null
+       and t.opted_out_at is null and t.last_inbound_at is null and t.pending_confirm is null
+       and not t.needs_team
+       and not exists (select 1 from screening_v2.whatsapp_messages m
+                        where m.thread_id = t.id and m.purpose = 'cold_question'
+                          and m.status in ('queued', 'sending')));
+$$;
+
 -- Cold WhatsApp is in force for a cold link (W1): cold was ever switched on, or the test mode was
--- ever on and the link has a 0208 cold test pass, or the link has a thread.
+-- ever on and the link has a 0208 cold test pass, or the link has a thread that may have been asked.
 create or replace function screening_v2.whatsapp_cold_in_force(p_link_id uuid, p_now timestamptz)
 returns boolean
 language sql
@@ -349,7 +369,8 @@ as $$
   select coalesce((
     select c.cold_first_on_at is not null
         or (c.tests_first_on_at is not null and screening_v2.whatsapp_link_pass(p_link_id, 'cold', p_now, false))
-        or exists (select 1 from screening_v2.whatsapp_threads t where t.application_link_id = p_link_id)
+        or exists (select 1 from screening_v2.whatsapp_threads t
+                    where t.application_link_id = p_link_id and not screening_v2.whatsapp_never_asked(t.id))
       from screening_v2.whatsapp_control c where c.control_key = 'default'), false);
 $$;
 
@@ -524,9 +545,14 @@ begin
   end if;
   -- The candidate's own deferral wins on both lanes, over a Yes and over Call now (W13, F1), for every
   -- kind but reconnect. Once it has passed: a warm cycle is dialled with no new notice (W12); a cold
-  -- one goes back to its rule (a Yes calls).
+  -- one goes back to its rule (a Yes calls). A slot the candidate booked on a call is their later word
+  -- (a booked cycle refuses "tomorrow"), so it is kept; a slot booked by staff waits like Call now.
   if v_thr.id is not null and v_thr.deferred_until is not null and v_thr.deferral_cycle = v_eng.cycle_number then
-    if v_thr.deferred_until > p_now then
+    if v_thr.deferred_until > p_now
+       and not (p_kind = 'scheduled' and exists (
+             select 1 from screening_v2.phone_appointments ap
+              where ap.engagement_id = v_eng.id and ap.source = 'candidate_voice'
+                and ap.status in ('scheduled', 'confirmed'))) then
       return 'wa_deferred';
     end if;
     if v_link.call_lane is distinct from 'cold' then
@@ -536,7 +562,7 @@ begin
 
   if v_link.call_lane = 'cold' then
     -- THE COLD RULE (W1): every kind but reconnect.
-    if v_thr.id is null then
+    if v_thr.id is null or screening_v2.whatsapp_never_asked(v_thr.id) then
       if not screening_v2.whatsapp_cold_in_force(v_link.id, p_now) then
         return 'ok';        -- cold WhatsApp not in force for this link: today's cold calling
       end if;
@@ -1473,6 +1499,14 @@ begin
      or v_thr.last_inbound_at is not null then
     return;
   end if;
+  -- The 48 hours run from the newest question that did not fail, or not at all: a question that was
+  -- accepted and then failed was never delivered, so it must not close as "no reply".
+  update screening_v2.whatsapp_threads
+     set question_sent_at = (select max(coalesce(m.sent_at, m.claimed_at)) from screening_v2.whatsapp_messages m
+                              where m.thread_id = v_thr.id and m.purpose = 'cold_question'
+                                and m.status in ('sent', 'delivered', 'read', 'unknown')),
+         updated_at = p_now
+   where id = v_thr.id;
   if (select count(*) from screening_v2.whatsapp_messages m
        where m.thread_id = v_thr.id and m.purpose = 'cold_question' and m.attempts > 0) >= 3 then
     update screening_v2.whatsapp_threads

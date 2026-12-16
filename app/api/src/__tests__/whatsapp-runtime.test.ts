@@ -6,6 +6,8 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -302,6 +304,31 @@ describe('inbound parsing', () => {
   });
 });
 
+/** POST whose headers announce 400 KiB but whose body stops after one byte. */
+function postUnfinishedBody(target: express.Express): Promise<{ status: number | undefined; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const server = target.listen(0, '127.0.0.1', () => {
+      const req = http.request({
+        host: '127.0.0.1', port: (server.address() as AddressInfo).port, method: 'POST',
+        path: '/api/integrations/whatsapp/webhook', agent: false,
+        headers: { 'content-type': 'application/json', 'content-length': String(400 * 1024) },
+      }, (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => { text += c; });
+        res.on('end', () => {
+          req.destroy();
+          server.close();
+          server.closeAllConnections();
+          resolve({ status: res.statusCode, body: JSON.parse(text) });
+        });
+      });
+      req.on('error', (e) => { server.close(); reject(e); });   // after the answer: a no-op
+      req.write('x');
+    });
+  });
+}
+
 describe('the webhook (W3)', () => {
   const app = (env: NodeJS.ProcessEnv, store: WhatsappStore) => {
     const a = express();
@@ -316,10 +343,13 @@ describe('the webhook (W3)', () => {
   it('dark (F14: the app secret AND our number id): 200 disabled, the body never read, nothing stored', async () => {
     const darkEnvs = [{}, { ...LIVE_ENV, WHATSAPP_APP_SECRET: 'replace_me' }, { ...LIVE_ENV, WHATSAPP_PHONE_NUMBER_ID: '' },
       { WHATSAPP_APP_SECRET: SECRET, WHATSAPP_VERIFY_TOKEN: VERIFY }];
-    for (const [i, env] of darkEnvs.entries()) {
+    // A body that is announced and never finished: a handler that waited for it would never answer.
+    const unread = fakeStore();
+    expect(await postUnfinishedBody(app({}, unread))).toEqual({ status: 200, body: { status: 'disabled' } });
+    expect(unread.calls).toEqual([]);
+    for (const env of darkEnvs) {
       const store = fakeStore();
-      // Once over the 256 KiB limit (a read body would be a 413), then a small one per dark setting.
-      const body = i === 0 ? 'x'.repeat(400 * 1024) : JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
+      const body = JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
       const r = await request(app(env as NodeJS.ProcessEnv, store)).post('/api/integrations/whatsapp/webhook').set('content-type', 'application/json').send(body);
       expect(r.status).toBe(200);
       expect(r.body).toEqual({ status: 'disabled' });

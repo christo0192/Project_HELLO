@@ -1585,6 +1585,91 @@ begin
 end;
 $$;
 
+-- Recheck N1: a lead whose question never reached them is not stranded when cold goes off and the
+-- rule is ended; one that was really asked keeps its promise.
+do $$
+declare s constant text := 'V16_never_asked_not_stranded'; e uuid; x uuid; k uuid; r jsonb; v integer;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(40));
+  e := _wa.fx('wa-v16', '08031', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(40), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(40), 'failed', 'later');
+  k := _wa.fx('wa-v16k', '08032', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(40, 1), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(40, 1));
+  x := _wa.fx('wa-v16x', '08033', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(40, 2), 200, 1000, 200);       -- queued, never claimed
+  perform _wa.ok(s, 'held_while_in_force', _wa.gate(e, _wa.at(40, 3)) = 'wa_not_asked'
+    and _wa.gate(x, _wa.at(40, 3)) = 'wa_sending' and _wa.gate(k, _wa.at(40, 3)) = 'wa_awaiting_yes', _wa.gate(e, _wa.at(40, 3)));
+  perform _wa.wa(false, false);
+  perform _wa.ok(s, 'still_held_until_ended', _wa.gate(e, _wa.at(40, 4)) = 'wa_not_asked', _wa.gate(e, _wa.at(40, 4)));
+  select version into v from screening_v2.whatsapp_control where control_key = 'default';
+  r := screening_v2.set_whatsapp_switch('cold_rule', false, v, _wa.actor(), _wa.at(40, 5));
+  perform _wa.ok(s, 'failed_try_as_today', r->>'status' = 'ok' and _wa.gate(e, _wa.at(40, 6)) = 'ok'
+    and _wa.dialable(e, _wa.at(40, 6)), r::text || ' ' || _wa.gate(e, _wa.at(40, 6)));
+  perform _wa.ok(s, 'asked_keeps_promise', _wa.gate(k, _wa.at(40, 6)) = 'wa_awaiting_yes', _wa.gate(k, _wa.at(40, 6)));
+  perform screening_v2.whatsapp_reconcile(_wa.at(41), 1000);
+  perform _wa.ok(s, 'expired_queue_as_today', _wa.gate(x, _wa.at(41, 1)) = 'ok', _wa.gate(x, _wa.at(41, 1)));
+end;
+$$;
+
+-- Recheck N9: a question Meta accepted and then failed was never delivered: it goes back to "not
+-- asked", is asked again, and is never closed as "no reply" on the failed question's clock.
+do $$
+declare s constant text := 'V17_failed_after_accept'; e uuid; t screening_v2.whatsapp_threads%rowtype; h text;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(43));
+  e := _wa.fx('wa-v17', '08034', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(43), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(43));
+  perform _wa.ok(s, 'asked', (_wa.thread(e)).question_sent_at is not null);
+  select m.provider_sha256 into h from screening_v2.whatsapp_messages m where m.thread_id = (_wa.thread(e)).id;
+  perform screening_v2.whatsapp_apply_statuses(jsonb_build_array(jsonb_build_object(
+    'id_sha', h, 'status', 'failed', 'code', 'meta_131049', 'kind', 'later')), _wa.at(43, 5));
+  t := _wa.thread(e);
+  perform _wa.ok(s, 'clock_cleared', t.question_sent_at is null and t.closed_reason is null
+    and _wa.gate(e, _wa.at(43, 6)) = 'wa_not_asked', _wa.gate(e, _wa.at(43, 6)));
+  perform screening_v2.whatsapp_reconcile(_wa.at(45, 30), 1000);
+  perform _wa.ok(s, 'not_no_reply', (_wa.thread(e)).closed_reason is null and _wa.state(e) = 'eligible/-', _wa.state(e));
+  perform _wa.beat(_wa.at(45, 31));
+  perform screening_v2.whatsapp_plan(_wa.at(45, 31), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(45, 31));
+  perform _wa.ok(s, 'asked_again', _wa.cold_questions(e) = 2 and (_wa.thread(e)).question_sent_at = _wa.at(45, 31));
+  perform screening_v2.whatsapp_reconcile(_wa.at(47, 32), 1000);
+  perform _wa.ok(s, 'no_reply_after_48h', _wa.state(e) = 'cancelled/whatsapp_no_reply', _wa.state(e));
+end;
+$$;
+
+-- Recheck N5: a slot the candidate booked on a call is their later word and is called at its time; a
+-- slot booked by staff waits for the candidate's own "tomorrow", like Call now (F1).
+do $$
+declare s constant text := 'V18_booked_after_deferral'; e uuid; a uuid; r jsonb;
+begin
+  perform _wa.quiet();
+  perform _wa.route(false, false);
+  perform _wa.wa(true, false);
+  perform _wa.beat(_wa.at(49));
+  e := _wa.fx('wa-v18', '08035');
+  perform screening_v2.whatsapp_plan(_wa.at(49), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(49));
+  r := _wa.inbound(e, 'button', 'tomorrow', null, null, _wa.at(49, 1));
+  insert into screening_v2.phone_appointments (engagement_id, starts_at, ends_at, ist_date, source)
+  values (e, _wa.at(49, 120), _wa.at(49, 150), screening_v2.phone_ist_date(_wa.at(49, 120)), 'hr_manual') returning id into a;
+  perform _wa.ok(s, 'staff_slot_waits', _wa.gate(e, _wa.at(49, 120), 'scheduled') = 'wa_deferred', _wa.gate(e, _wa.at(49, 120), 'scheduled'));
+  update screening_v2.phone_appointments set source = 'candidate_voice' where id = a;
+  perform _wa.ok(s, 'own_slot_kept', _wa.gate(e, _wa.at(49, 120), 'scheduled') = 'ok', _wa.gate(e, _wa.at(49, 120), 'scheduled'));
+  perform _wa.ok(s, 'other_kinds_still_wait', _wa.gate(e, _wa.at(49, 120)) = 'wa_deferred', _wa.gate(e, _wa.at(49, 120)));
+  update screening_v2.phone_appointments set status = 'cancelled' where id = a;
+  perform _wa.ok(s, 'cancelled_slot_waits', _wa.gate(e, _wa.at(49, 120), 'scheduled') = 'wa_deferred');
+end;
+$$;
+
 do $$
 declare n integer;
 begin
