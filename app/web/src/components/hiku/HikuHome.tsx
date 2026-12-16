@@ -57,7 +57,7 @@ export const HIKU_CHARACTER_TRANSITION = 'hiku-character';
 const stage = (n: number) => ({ '--stage': n }) as CSSProperties;
 
 /** How long the starters wait for "Needs you today" before taking their place without it. */
-export const ATTENTION_WAIT_MS = 1_200;
+export const ATTENTION_WAIT_MS = 2_000;
 
 /**
  * Where the block under the buttons ("Needs you today" and "Your agents") goes, decided once per visit:

@@ -412,6 +412,32 @@ describe('attention', () => {
     expect(failed.quiet).toBe(false);
   });
 
+  it('asks every source at once, not one after another, and reports how long each took', async () => {
+    let open = 0;
+    let most = 0;
+    const slow = async <T>(value: T): Promise<T> => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((r) => setTimeout(r, 20));
+      open -= 1;
+      return value;
+    };
+    let timings: Record<string, number> = {};
+    const a = await buildAttention({
+      role: 'admin',
+      clock: () => Date.parse('2026-12-15T06:00:00.000Z'),
+      call: async () => slow({ status: 'failed' as const, code: 'x' }),
+      unresolvedActions: () => slow(0),
+      agentGaps: () => slow({ count: 0, titles: [] }),
+      overdueCallbacks: () => slow({ count: 0, names: [] }),
+      onTimings: (ms) => { timings = ms; },
+    });
+    expect(most).toBe(8);
+    expect(a.items.map((i) => i.code)).toEqual([...ATTENTION_CODES]);
+    expect(Object.keys(timings).sort()).toEqual(['agents', 'ashby', 'callbacks', 'candidates', 'halt', 'lexy', 'meet', 'total_ms', 'unresolved']);
+    expect(Object.values(timings).every((v) => Number.isFinite(v))).toBe(true);
+  });
+
   it('the tool is a read on the reads switch with a strict empty input', () => {
     const tool = productionTools().find((t) => t.name === 'attention.today')!;
     expect(tool.class).toBe('read');
