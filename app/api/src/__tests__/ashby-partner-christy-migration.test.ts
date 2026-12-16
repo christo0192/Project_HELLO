@@ -119,7 +119,7 @@ describe('0213 is partner-only (R4, R7)', () => {
     expect(new Set([...code.matchAll(/alter table screening_v2\.(\w+)/g)].map((m) => m[1])))
       .toEqual(new Set(['partner_assessments', 'partner_assessment_types']));
     expect([...code.matchAll(/add column if not exists (\w+)/g)].map((m) => m[1]))
-      .toEqual(['application_link_id', 'phone_stop_pending', 'phone_stop_requested_at']);
+      .toEqual(['application_link_id', 'phone_stop_pending', 'phone_stop_requested_at', 'call_now']);
     expect([...code.matchAll(/\bdrop\b[^;\n]*/g)].map((m) => m[0].trim())).toEqual([
       'drop constraint if exists chk_partner_assessments_channel',
       'drop constraint if exists chk_partner_assessments_candidate_or_phone',
@@ -129,6 +129,7 @@ describe('0213 is partner-only (R4, R7)', () => {
       'drop constraint if exists chk_partner_assessments_phone_cancel_code',
       'drop constraint if exists chk_partner_assessment_types_role',
       'drop not null', // role_id, the same
+      'drop constraint if exists chk_partner_assessment_types_call_now',
     ]);
     expect([...code.matchAll(/create (unique )?index if not exists (\w+)\s+on screening_v2\.(\w+)/g)].map((m) => `${m[1] ?? ''}${m[2]} ${m[3]}`)).toEqual([
       'idx_partner_assessments_phone_reconcile partner_assessments',
@@ -141,7 +142,7 @@ describe('0213 is partner-only (R4, R7)', () => {
     expect(flat).toContain('create index if not exists idx_partner_assessments_phone_reconcile on screening_v2.partner_assessments '
       + "(reconciled_at asc nulls first, id) where channel = 'phone' and (state in ('starting', 'active') or phone_stop_pending);");
     expect(flat).toContain('create unique index if not exists uq_partner_assessment_types_active_phone on screening_v2.partner_assessment_types '
-      + "(connection_id) where product = 'phone' and active;");
+      + "(connection_id, call_now) where product = 'phone' and active;");
   });
 
   it('the checks: phone is the phone channel, home only; only a phone row may wait for its candidate; a stop knows its time', () => {

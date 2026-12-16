@@ -182,9 +182,19 @@ alter table screening_v2.partner_assessment_types alter column role_id drop not 
 
 -- One ACTIVE phone type per connection: every phone type reports on the same application's one
 -- engagement, so a cancel of one type's assessment would stop the calls another type reports on.
--- A later "Call now" type must replace this index on purpose. Production holds no phone type.
+-- `call_now` keys the index for the follow-up slice ("Call now (Christy)"), which needs a second
+-- type: here its check allows only false, so exactly one phone type can be active. That slice
+-- replaces the check, never the index. Production holds no phone type.
+alter table screening_v2.partner_assessment_types
+  add column if not exists call_now boolean not null default false;
+comment on column screening_v2.partner_assessment_types.call_now is
+  '0213: reserved for the "Call now" phone type. Always false until the slice that adds that type.';
+alter table screening_v2.partner_assessment_types drop constraint if exists chk_partner_assessment_types_call_now;
+alter table screening_v2.partner_assessment_types add constraint chk_partner_assessment_types_call_now check (
+  not call_now) not valid;
+alter table screening_v2.partner_assessment_types validate constraint chk_partner_assessment_types_call_now;
 create unique index if not exists uq_partner_assessment_types_active_phone
-  on screening_v2.partner_assessment_types (connection_id)
+  on screening_v2.partner_assessment_types (connection_id, call_now)
   where product = 'phone' and active;
 
 -- ═══════════════════════════════════════════════════════════════════════

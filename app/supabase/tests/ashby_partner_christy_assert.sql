@@ -404,6 +404,9 @@ $$;
 select _pc.raises('C a second ACTIVE phone type on a connection is refused (uq_partner_assessment_types_active_phone)',
   format($q$insert into screening_v2.partner_assessment_types (connection_id, product, role_id, name, active)
      values (%L, 'phone', null, 'Second phone type', true)$q$, _pc.id(1, 1)), '23505');
+select _pc.raises('C call_now is reserved: no type can set it yet, so it is no way round the one active phone type',
+  format($q$insert into screening_v2.partner_assessment_types (connection_id, product, role_id, name, active, call_now)
+     values (%L, 'phone', null, 'Second phone type', true, true)$q$, _pc.id(1, 1)), '23514');
 select _pc.raises('C an inactive phone type cannot be switched on beside the active one',
   format($q$update screening_v2.partner_assessment_types set active = true where id = %L$q$, _pc.id(3, 3)), '23505');
 do $$
