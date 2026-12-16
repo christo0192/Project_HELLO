@@ -223,6 +223,8 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     report('canvas_unsupported');
     return { setMood() {}, setReducedMotion() {}, surprise() {}, wake() {}, send() {}, stop() {} };
   }
+  /** The context, for `stop()` (a hoisted function, so TypeScript cannot narrow `g` there). */
+  const ctx: CanvasRenderingContext2D = g;
 
   let mood: HikuMood = deps.mood;
   let reduced = deps.reducedMotion;
@@ -570,8 +572,8 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     body = null;
     particles.length = 0;
     // Nothing is left half drawn (after a failed frame the CSS character shows on its own).
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.clearRect(0, 0, fx.width, fx.height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, fx.width, fx.height);
   }
 
   return {
