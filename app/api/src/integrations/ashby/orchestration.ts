@@ -244,8 +244,10 @@ export interface RecommendationTagSource {
    * `no_assessment`: no result on any of the candidate's links, so no tag.
    * `not_interested` (0168): the newest phone engagement ended with a clear no
    * to the opening interest question and no newer result exists.
+   * `superseded_by_new_application` (0212, switch on only): the person waits
+   * on a newer application with no result of its own, so no tag.
    */
-  status: 'ok' | 'no_assessment' | 'not_interested';
+  status: 'ok' | 'no_assessment' | 'not_interested' | 'superseded_by_new_application';
   recommendation: unknown;
   evidenceGrade: 'decision' | 'insufficient' | null;
 }
@@ -263,7 +265,7 @@ export interface WorkflowStores {
     /**
      * 0114 (C8-F): the opaque Ashby candidate id from application.info, or
      * null when the payload carries none. `ensure_ashby_phone_engagement`'s
-     * same-role duplicate hold matches on it (with the job mapping). Optional
+     * same-job duplicate hold matches on it (with the job mapping). Optional
      * so an older injected store keeps compiling; never logged.
      */
     externalCandidateId?: string | null;
@@ -498,6 +500,19 @@ export interface RuntimeWorkflowStores extends WorkflowStores {
    * off. Optional so existing fakes compile.
    */
   enqueueRecommendationTag?(applicationLinkId: string, sessionId: string): Promise<{ status: string }>;
+  /**
+   * 0212: enqueue ONE `recommendation_tag` operation for an application that now
+   * supersedes the person's old result (key `<link>:new_application`). Answers
+   * `disabled` while ASHBY_RECOMMENDATION_TAGS_ENABLED is off and `switch_off`
+   * while ASHBY_TAG_CLEAR_ON_NEW_APPLICATION is off, both without a call.
+   * `opts` serves the admin backfill only: `dryRun` writes nothing (answers
+   * `would_enqueue` or the refusal), `allowPausedMapping` also admits a paused,
+   * unarchived screening mapping. Optional so existing fakes compile.
+   */
+  enqueueNewApplicationTag?(
+    applicationLinkId: string,
+    opts?: ScorecardEnqueueOptions,
+  ): Promise<{ status: string }>;
   /**
    * The tag lane's link read: the link's Ashby candidate and application ids,
    * or null when the link cannot be read. Optional so existing fakes compile.

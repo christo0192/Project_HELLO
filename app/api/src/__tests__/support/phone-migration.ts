@@ -61,6 +61,21 @@ import { fileURLToPath } from 'node:url';
 // each BYTE FOR BYTE plus marked `0208` hunks (phone-routing-migration.test.ts
 // strips them back to the originals), and adds the routing functions and RPCs.
 // It is the newest admit AND ensure body, so it sits FIRST.
+// 0212 (one person on a new job, owner decision 2026-12-16) re-declares
+// ensure_ashby_phone_engagement from 0208 BYTE FOR BYTE plus two marked `0212
+// same job` hunks (the duplicate hold needs the SAME Ashby job;
+// ashby-tag-new-application-migration.test.ts strips them back to 0208), and adds
+// the Christy tag and hold-release functions. It is the newest ensure body, so it
+// sits FIRST.
+export const MIGRATION_0212_PATH = fileURLToPath(
+  new URL(
+    '../../../../supabase/migrations/0212_ashby_tag_new_application.sql',
+    import.meta.url,
+  ),
+);
+
+export const MIGRATION_0212 = readFileSync(MIGRATION_0212_PATH, 'utf8');
+
 export const MIGRATION_0208_PATH = fileURLToPath(
   new URL(
     '../../../../supabase/migrations/0208_phone_routing_lanes.sql',
@@ -460,6 +475,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0212 — one person on a new job: ensure_ashby_phone_engagement (0208 + two
+    // marked hunks), so it precedes 0208.
+    { name: '0212', sql: MIGRATION_0212 },
     // 0208 — cold / warm routing: admit_phone_attempt (0199 + marked hunks),
     // ensure_ashby_phone_engagement (0130 + marked hunks) and the routing
     // functions, so it precedes 0199 and 0130.

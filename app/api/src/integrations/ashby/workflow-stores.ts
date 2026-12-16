@@ -38,7 +38,7 @@ import { readAssessmentEvidence, type StoredAssessmentEvidence } from './assessm
 import { hasThinCallLine, thinCallLine, thinScorecardsEnabled, THIN_MARK_MISSING } from './thin-scorecard.js';
 import { toCandidateColumns } from '../../lib/candidate-phone.js';
 import { chunkIds, mapChunks, POSTGREST_MAX_ROWS, readAllPages } from '../../lib/id-batches.js';
-import { recommendationTagsEnabled } from './recommendation-tags.js';
+import { recommendationTagsEnabled, tagClearOnNewApplicationEnabled } from './recommendation-tags.js';
 // M045 S3: wake the operation pass after an operation row is written.
 import { wake } from '../../lib/wake-bus.js';
 
@@ -506,6 +506,24 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
       if (r.status === 'not_interested') {
         return { status: 'not_interested', recommendation: null, evidenceGrade: null };
       }
+      // 0212: the person waits on a newer application with no result of its
+      // own. Switch on: no tag. Switch off: today's answer, which the SQL
+      // carries along (`superseded_status` and the ok fields), so the lane
+      // does exactly what it did before 0212. Anything else is unreadable.
+      if (r.status === 'superseded_by_new_application') {
+        if (tagClearOnNewApplicationEnabled()) {
+          return { status: 'superseded_by_new_application', recommendation: null, evidenceGrade: null };
+        }
+        if (r.superseded_status === 'not_interested') {
+          return { status: 'not_interested', recommendation: null, evidenceGrade: null };
+        }
+        if (r.superseded_status !== 'ok') return null;
+        return {
+          status: 'ok',
+          recommendation: r.recommendation ?? null,
+          evidenceGrade: parseEvidenceGrade(r.evidence_grade),
+        };
+      }
       if (r.status !== 'ok') return null;
       return {
         status: 'ok',
@@ -829,6 +847,26 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
       if (error) throw new Error('ashby_recommendation_tag_enqueue_error');
       wake('ashby:operation');
       return { status: statusOf(data) };
+    },
+    async enqueueNewApplicationTag(applicationLinkId, opts = {}): Promise<{ status: string }> {
+      // 0212. Both switches off mean no call: pending operations wait, and
+      // with the clear switch off nothing new is enqueued (today's behaviour).
+      if (!recommendationTagsEnabled()) return { status: 'disabled' };
+      if (!tagClearOnNewApplicationEnabled()) return { status: 'switch_off' };
+      const dryRun = opts.dryRun === true;
+      // Every decision (terminal link, screening mapping, paused / drift
+      // mapping, the person's verdict now, the per-link key) is the RPC's.
+      const { data, error } = await client.rpc('enqueue_ashby_new_application_tag', {
+        p_application_link_id: applicationLinkId,
+        p_actor_id: actorId,
+        p_include_paused: opts.allowPausedMapping === true,
+        p_dry_run: dryRun,
+        p_now: new Date().toISOString(),
+      });
+      if (error) throw new Error('ashby_new_application_tag_enqueue_error');
+      const status = statusOf(data);
+      if (!dryRun && status === 'inserted') wake('ashby:operation');
+      return { status };
     },
   };
 }

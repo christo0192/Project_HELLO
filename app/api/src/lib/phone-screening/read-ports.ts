@@ -211,7 +211,7 @@ export interface PhoneReadStore {
   getAttemptContext(input: { attemptId: string }): Promise<PhoneAttemptContext | null>;
 
   /**
-   * 0114 (C8). How many non-terminal engagements are HELD as a same-role
+   * 0114 (C8). How many non-terminal engagements are HELD as a same-job
    * duplicate application (`pending_prereqs` / `duplicate_application`), for
    * the health surface. A count only — never which engagement, candidate or
    * line. Optional so existing fakes keep compiling; the health route reports

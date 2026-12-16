@@ -106,18 +106,20 @@ describe('0125 §5 — ownership and placement', () => {
     // 0195 (the hang-up cap), 0168 (the interest check) and 0130 (M017), the only newer entries, redeclare neither function.
     // 0199 (the dial limit) re-lifts admit_phone_attempt from 0130, so it sits first.
     // 0208 (cold / warm routing) re-lifts admit and ensure from 0199 / 0130, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0208');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0199');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0125');
+    // 0212 (one person on a new job) re-lifts ensure from 0208, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0208');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0125');
     for (const name of [TRG, RPC]) {
-      expect(PHONE_MIGRATIONS[0].sql, name).not.toContain(`create or replace function screening_v2.${name}(`);
       expect(PHONE_MIGRATIONS[1].sql, name).not.toContain(`create or replace function screening_v2.${name}(`);
       expect(PHONE_MIGRATIONS[2].sql, name).not.toContain(`create or replace function screening_v2.${name}(`);
       expect(PHONE_MIGRATIONS[3].sql, name).not.toContain(`create or replace function screening_v2.${name}(`);
       expect(PHONE_MIGRATIONS[4].sql, name).not.toContain(`create or replace function screening_v2.${name}(`);
+      expect(PHONE_MIGRATIONS[5].sql, name).not.toContain(`create or replace function screening_v2.${name}(`);
     }
     const resolved = functionBody(TRG);
     expect(resolved).toContain('-- ▼ 0125 S02-4 zero-answer relabel');

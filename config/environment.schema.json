@@ -158,6 +158,7 @@
         "ASHBY_RESCREEN_SCORECARD_ENABLED": { "requiredInProduction": false, "secret": false },
         "ASHBY_RECOMMENDATION_TAGS_ENABLED": { "requiredInProduction": false, "secret": false },
         "ASHBY_THIN_SCORECARDS_ENABLED": { "requiredInProduction": false, "secret": false },
+        "ASHBY_TAG_CLEAR_ON_NEW_APPLICATION": { "requiredInProduction": false, "secret": false },
         "ASHBY_API_KEY": { "requiredInProduction": false, "secret": true, "external": true },
         "ASHBY_RESUME_HOSTS": { "requiredInProduction": false, "secret": false, "external": true },
         "ASHBY_SIGNAL_POLL_MS": { "requiredInProduction": false, "secret": false },

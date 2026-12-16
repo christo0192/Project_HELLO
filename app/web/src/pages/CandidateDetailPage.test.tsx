@@ -1107,7 +1107,7 @@ describe('CandidateDetailPage', () => {
     expect(within(card).queryByText(/No results yet/)).toBeNull();
   });
 
-  describe('C8: a same-role duplicate-application hold', () => {
+  describe('C8: a same-job duplicate-application hold (0212)', () => {
     const heldCycle = {
       cycle_number: 1, state: 'pending_prereqs', state_reason: 'duplicate_application', version: 2,
       no_answer_attempts: 0, no_answer_limit: 3, reconnects_used: 0, provider_failures: 0,
@@ -1122,7 +1122,7 @@ describe('CandidateDetailPage', () => {
       });
       renderDetailPage("candidate-1", "?tab=overview");
       expect(await screen.findByText('Held: duplicate application')).toBeInTheDocument();
-      expect(screen.getByText(/already has a phone screen for this role on another candidate record/)).toBeInTheDocument();
+      expect(screen.getByText(/already has a phone screen for this job on another application/)).toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', { name: 'Release hold' }));
       await waitFor(() => expect(mockApi.releaseCandidatePhoneDuplicateHold).toHaveBeenCalledWith('candidate-1'));
       expect(await screen.findByRole('status')).toHaveTextContent(/Hold released/);
@@ -1148,7 +1148,7 @@ describe('CandidateDetailPage', () => {
       await userEvent.click(await screen.findByRole('button', { name: 'Call candidate' }));
       await userEvent.click(screen.getByRole('button', { name: 'Confirm call' }));
       const status = await screen.findByRole('status');
-      expect(status).toHaveTextContent(/another candidate record/);
+      expect(status).toHaveTextContent(/for this job on another application/);
       expect(status).not.toHaveTextContent('duplicate_application');
     });
   });

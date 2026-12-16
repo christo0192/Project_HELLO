@@ -19800,8 +19800,12 @@ returns uuid language plpgsql as $c8p$
 declare v_eng uuid;
 begin
   v_eng := _policy_tests.phone_fixture(p_tag, p_state, 'ready', 'enabled', p_consent, p_phone);
+  -- 0212 (owner decision 2026-12-16): the hold applies only to applications on the SAME Ashby job,
+  -- so every C8 fixture's application is on one shared Ashby job id (each keeps its own mapping, as
+  -- an archived and re-added mapping of one job would). The cross-job case is proven in
+  -- ashby_tag_new_application_assert.sql (T5).
   update screening_v2.ashby_application_links
-     set submitted_at = '2026-09-14T05:00:00Z'
+     set submitted_at = '2026-09-14T05:00:00Z', external_job_id = 'pol114c8-shared-job'
    where id = (select application_link_id from screening_v2.phone_engagements where id = v_eng);
   return v_eng;
 end;
@@ -21970,7 +21974,7 @@ begin
 end;
 $$;
 
--- ── 0130-6: the same-role duplicate hold spans the intakes. A phone_parsing
+-- ── 0130-6: the same-role (0212: and same-job) duplicate hold spans the intakes. A phone_parsing
 --    application from the same Ashby person, on the number of a resume row
 --    already being screened, is held; so is a resume row on the number of a
 --    phone_parsing row already being screened. Neither mints consent ──────
@@ -21985,6 +21989,9 @@ begin
                                     p_consent => 'full', p_state => 'eligible',
                                     p_ext => 'pol130-ext-h');
   v_y := _policy_tests.p130_fixture('pol130-hy', p_ext => 'pol130-ext-h');
+  -- 0212: the hold needs the SAME Ashby job; both applications are on one job id.
+  update screening_v2.ashby_application_links set external_job_id = 'pol130-h-shared-job'
+   where id in (v_x, v_y);
   v_res := screening_v2.apply_ashby_candidate_profile(
     v_y, 'phone_parsing', 'Test Person', 'pol130-hy.ashby@example.invalid',
     '+91 98123 45684', '+919812345684', null, v_t);
@@ -22003,6 +22010,8 @@ begin
     '+91 98123 45685', '+919812345685', null, v_t);
   v_q := _policy_tests.p130_fixture('pol130-hq', p_handle => true, p_ingestion => 'ready',
                                     p_phone => '+919812345685', p_resume => true);
+  update screening_v2.ashby_application_links set external_job_id = 'pol130-hpq-shared-job'
+   where id in (v_p, v_q);
   v_res2 := screening_v2.ensure_ashby_phone_engagement(v_q, v_t + interval '1 minute');
   select candidate_id into v_cand from screening_v2.ashby_application_links where id = v_q;
   if coalesce(v_res->>'status', '') not in ('eligible', 'scheduled_next_window')

@@ -184,12 +184,14 @@ describe('0130 registration and frame', () => {
     // 0168 (the interest check) and 0195 (the hang-up cap) re-lift apply_phone_event only; 0199 (the
     // dial limit) re-lifts admit_phone_attempt from 0130 plus marked hunks (phone-dial-limit-migration.test.ts
     // pins that the 0130 body survives byte for byte); they are the newer phone files.
-    expect(nonR1[nonR1.length - 5]).toBe(base);
-    expect(nonR1[nonR1.length - 4]).toMatch(/^0168_phone_interest_check\.sql$/);
-    expect(nonR1[nonR1.length - 3]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
-    expect(nonR1[nonR1.length - 2]).toMatch(/^0199_phone_dial_limit\.sql$/);
+    expect(nonR1[nonR1.length - 6]).toBe(base);
+    expect(nonR1[nonR1.length - 5]).toMatch(/^0168_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 4]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
+    expect(nonR1[nonR1.length - 3]).toMatch(/^0199_phone_dial_limit\.sql$/);
     // 0208 (cold / warm routing) re-lifts admit (0199) and ensure (0130) plus marked hunks.
-    expect(nonR1[nonR1.length - 1]).toMatch(/^0208_phone_routing_lanes\.sql$/);
+    expect(nonR1[nonR1.length - 2]).toMatch(/^0208_phone_routing_lanes\.sql$/);
+    // 0212 (one person on a new job) re-lifts ensure (0208) plus two marked hunks.
+    expect(nonR1[nonR1.length - 1]).toMatch(/^0212_ashby_tag_new_application\.sql$/);
   });
 
   it('is the FIRST (newest) entry of PHONE_MIGRATIONS, so the extractors read the 0130 bodies', () => {
@@ -197,19 +199,23 @@ describe('0130 registration and frame', () => {
     // 0208 (cold / warm routing) re-lifts admit (from 0199) and ensure (from 0130) plus marked hunks,
     // so it sits first; 0199 (the dial limit) re-lifts admit from 0130 plus marked hunks; 0195 (the
     // hang-up cap) and 0168 (the interest check) redeclare neither admit nor ensure.
-    expect(names[0]).toBe('0208');
-    expect(names[1]).toBe('0199');
-    expect(names[2]).toBe('0195');
-    expect(names[3]).toBe('0168');
-    expect(names[4]).toBe('0130');
-    expect(names[5]).toBe('0125');
+    // 0212 (one person on a new job) re-lifts ensure (from 0208) plus two marked hunks, so it sits first.
+    expect(names[0]).toBe('0212');
+    expect(names[1]).toBe('0208');
+    expect(names[2]).toBe('0199');
+    expect(names[3]).toBe('0195');
+    expect(names[4]).toBe('0168');
+    expect(names[5]).toBe('0130');
+    expect(names[6]).toBe('0125');
     expect(names.filter((n) => n === '0130')).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[4].sql).toBe(MIGRATION_0130);
-    expect(PHONE_MIGRATIONS[0].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[5].sql).toBe(MIGRATION_0130);
+    expect(PHONE_MIGRATIONS[0].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
     expect(PHONE_MIGRATIONS[0].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     expect(PHONE_MIGRATIONS[1].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
-    expect(PHONE_MIGRATIONS[1].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
-    for (const i of [2, 3]) {
+    expect(PHONE_MIGRATIONS[1].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    expect(PHONE_MIGRATIONS[2].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[2].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    for (const i of [3, 4]) {
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     }
@@ -449,7 +455,7 @@ describe('0130 — the drift check names the 0130 text', () => {
       // hunk makes (phone-routing-migration.test.ts).
       const later: Record<string, string[]> = {
         admit_phone_attempt: ['dial_limit_reached', 'phone_route_admit'],
-        ensure_ashby_phone_engagement: ['phone_route_sync_agent'],
+        ensure_ashby_phone_engagement: ['phone_route_sync_agent', 'ashby_links_same_job'],
       };
       const checks = driftChecks().filter((c) => c.signature.startsWith(`screening_v2.${name}(`)
         && !(later[name] ?? []).includes(c.token));

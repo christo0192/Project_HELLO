@@ -139,7 +139,7 @@ describe('candidate-page booking refusals (P9)', () => {
     ['candidate_not_found', /could not be found/i, 404, true],
     ['prerequisites_unavailable', /could not be set up/i, 409, false],
     ['invalid_request', /could not be attributed to your account/i, 409, false],
-    ['duplicate_application', /another candidate record.*Release the duplicate-application hold/i, 409, true],
+    ['duplicate_application', /this job on another application.*Release the duplicate-application hold/i, 409, true],
     ['phone_schedule_unavailable', /could not be reached, so nothing was booked/i, 503, false],
     ['appointment_not_found', /no longer exists for this candidate/i, 404, true],
     ['slot_not_yet_eligible', /next eligible time/i, 409, false],
