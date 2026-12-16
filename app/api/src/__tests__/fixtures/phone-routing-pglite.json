@@ -1,0 +1,77 @@
+{
+  "about": "Real answers of phone_routing_state(), ashby_cold_lanes() and phone_routing_overview() on PGlite with 0208 applied, printed by app/supabase/tests/phone_routing_assert.sql (FIXTURE block). Regenerate when 0208 changes.",
+  "ashby_cold_lanes": [
+    {
+      "open": true,
+      "fence_at": "2026-11-28T03:35:00+00:00",
+      "stage_ids": [
+        "rt-new-lead"
+      ],
+      "mapping_id": "646299b6-0020-4ed9-91d8-13f5de660e71",
+      "config_version": 1,
+      "conflict_since": "2026-11-28T03:35:00+00:00",
+      "external_job_id": "rt-fx-job",
+      "activation_epoch": 0,
+      "test_candidate_ids": []
+    }
+  ],
+  "phone_routing_state": {
+    "status": "ok",
+    "go_live_at": "2026-11-28T03:35:00+00:00",
+    "new_lead_stage_ids": [
+      "rt-new-lead"
+    ]
+  },
+  "phone_routing_overview": {
+    "jobs": [
+      {
+        "cold": {
+          "ok": true,
+          "own": true,
+          "reason": null,
+          "role_id": "b12ca686-2a7a-4e2b-9dd4-5e76b1132859"
+        },
+        "warm": {
+          "ok": true,
+          "own": true,
+          "reason": null,
+          "role_id": "3e0de59a-fdfb-4d4a-b6cb-9f992ca4d85f"
+        },
+        "label": null,
+        "status": "enabled",
+        "mapping_id": "646299b6-0020-4ed9-91d8-13f5de660e71",
+        "main_role_id": "5ec2b74c-3a8a-4a6a-91e9-f12dd30cdeca",
+        "screening_mode": "phone_primary",
+        "external_job_id": "rt-fx-job",
+        "queued_new_lead": 0,
+        "queued_hello_christy": 0
+      }
+    ],
+    "tests": [
+      {
+        "id": "5cc10638-3461-493c-9434-83f8ac922348",
+        "lane": "warm",
+        "expires_at": "2026-11-28T04:35:00+00:00",
+        "mapping_id": "646299b6-0020-4ed9-91d8-13f5de660e71"
+      }
+    ],
+    "status": "ok",
+    "control": {
+      "cold": {
+        "on": true,
+        "on_at": "2026-11-28T03:35:00+00:00",
+        "first_on_at": "2026-11-28T03:35:00+00:00"
+      },
+      "warm": {
+        "on": false,
+        "on_at": null,
+        "first_on_at": null
+      },
+      "version": 8,
+      "go_live_at": "2026-11-28T03:35:00+00:00",
+      "new_lead_stage_ids": [
+        "rt-new-lead"
+      ]
+    }
+  }
+}

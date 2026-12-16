@@ -295,3 +295,35 @@ describe('the queue contract', () => {
     expect(CANDIDATE_QUESTIONS_MAX_JOB_ATTEMPTS).toBe(2);
   });
 });
+
+describe('when the engagement is handed to another agent while the job runs (0208)', () => {
+  it('DISCARDS the generation: the set would be for the old agent', async () => {
+    const store = {
+      ...fakeStore(context()),
+      currentEngagementRoleId: vi.fn().mockResolvedValue('role-warm'),
+    };
+    const outcome = await runCandidateQuestionsJob(
+      { applicationLinkId: 'link-1' },
+      { store, model: 'deepseek', generate: generated() },
+    );
+    expect(outcome).toBe('agent_moved');
+    expect(store.currentEngagementRoleId).toHaveBeenCalledWith('eng-1');
+    expect(store.writeReady).not.toHaveBeenCalled();
+    expect(store.writeFailed).not.toHaveBeenCalled();
+  });
+
+  it('WRITES when the role is unchanged or unknown, and without the reader (as before)', async () => {
+    for (const roleNow of ['role-1', null]) {
+      const store = { ...fakeStore(context()), currentEngagementRoleId: vi.fn().mockResolvedValue(roleNow) };
+      const outcome = await runCandidateQuestionsJob(
+        { applicationLinkId: 'link-1' },
+        { store, model: 'deepseek', generate: generated() },
+      );
+      expect(outcome).toBe('generated');
+      expect(store.writeReady).toHaveBeenCalledTimes(1);
+    }
+    const plain = fakeStore(context());
+    expect(await runCandidateQuestionsJob({ applicationLinkId: 'link-1' }, { store: plain, model: 'deepseek', generate: generated() }))
+      .toBe('generated');
+  });
+});

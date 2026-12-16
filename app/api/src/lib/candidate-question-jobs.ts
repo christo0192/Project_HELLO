@@ -78,6 +78,14 @@ export interface CandidateQuestionsStore {
    * window is noticed instead of being overwritten.
    */
   currentTemplateFingerprint(roleId: string): Promise<string | null>;
+  /**
+   * The engagement's role RIGHT NOW, re-read just before the write (0208): the
+   * cold / warm routing may hand a waiting engagement to another agent while
+   * the generation runs, and marks the set built for the old agent failed.
+   * Null means "do not know" (the write goes ahead, as with the fingerprint).
+   * Optional so a store without it behaves exactly as before.
+   */
+  currentEngagementRoleId?(engagementId: string): Promise<string | null>;
   writeReady(input: {
     engagementId: string;
     roleId: string | null;
@@ -125,7 +133,9 @@ export type CandidateQuestionsOutcome =
   /** Recorded as failed. The next call runs the role template, as before. */
   | 'not_generated'
   /** The recruiter edited the template while this job ran; nothing written. */
-  | 'template_moved';
+  | 'template_moved'
+  /** The engagement was handed to another agent while this job ran (0208); nothing written. */
+  | 'agent_moved';
 
 /**
  * Generate this engagement's questions, once.
@@ -183,6 +193,21 @@ export async function runCandidateQuestionsJob(
           error_type: 'discarded',
         });
         return 'template_moved';
+      }
+    }
+    // ── AND SO IS THE ENGAGEMENT'S AGENT (0208) ──────────────────────────
+    // Cold / warm routing hands a waiting engagement to its lane's agent and
+    // marks a set built for another template failed. A generation that was
+    // already running would otherwise overwrite that mark with questions for
+    // the old agent. Same rule as the template: checked, and discarded.
+    if (deps.store.currentEngagementRoleId) {
+      const roleNow = await deps.store.currentEngagementRoleId(context.engagementId);
+      if (roleNow !== null && roleNow !== context.roleId) {
+        logger.info('unknown_event', {
+          error_category: 'candidate_questions_agent_moved',
+          error_type: 'discarded',
+        });
+        return 'agent_moved';
       }
     }
 

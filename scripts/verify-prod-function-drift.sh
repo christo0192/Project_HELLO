@@ -66,6 +66,13 @@
 # dial-limit block, so admit gets a second line on `dial_limit_reached`, a token
 # no earlier body contains; the 0130 line on `phone_parsing` stays.
 #
+# 0208 (cold / warm call routing) re-declares admit_phone_attempt (0199), ensure_ashby_phone_engagement
+# (0130) and phone_due_row_dialable (0186), each verbatim plus marked hunks that call the routing
+# functions: admit on `phone_route_admit`, ensure on `phone_route_sync_agent`, the due read on
+# `phone_route_verdict`, tokens no earlier body contains (the 0130 and 0199 lines stay). The verdict
+# and the cold-lane read are new (a missing one fails the regprocedure cast). 0209 re-declares
+# impact_application_compute and impact_facts_sources with `call_lane`, which no earlier body reads.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -111,6 +118,13 @@ CHECKS=(
   "screening_v2.phone_engagement_reached_dials(uuid)|a.abandon_reason is distinct from"
   "screening_v2.phone_engagement_callback_owed(uuid)|a.admitted_at >= ap.starts_at"
   "screening_v2.admit_phone_attempt(uuid,text,text,integer,timestamptz)|dial_limit_reached"
+  "screening_v2.admit_phone_attempt(uuid,text,text,integer,timestamptz)|phone_route_admit"
+  "screening_v2.ensure_ashby_phone_engagement(uuid,timestamptz)|phone_route_sync_agent"
+  "screening_v2.phone_due_row_dialable(uuid,timestamptz)|phone_route_verdict"
+  "screening_v2.phone_route_verdict(uuid,text,timestamptz)|lane_no_agent"
+  "screening_v2.ashby_cold_lanes(timestamptz)|new_lead_ids"
+  "screening_v2.impact_application_compute(uuid[])|call_lane"
+  "screening_v2.impact_facts_sources()|call_lane"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

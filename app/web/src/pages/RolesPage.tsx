@@ -1521,8 +1521,21 @@ function RoleForm({
 
     setSaving(true);
     try {
-      if (role) await api.updateRole(role.id, body);
-      else await api.createRole(body);
+      if (role) {
+        try {
+          await api.updateRole(role.id, body);
+        } catch (err) {
+          // 0208: this agent is a job's cold or warm bot. The API says what stops if its type
+          // changes; save again only once the operator has read that and agreed.
+          if (!(err instanceof ApiError) || err.code !== "agent_attached_to_lane") throw err;
+          const question = err.message.replace(/ Save again to confirm\.$/, " Save the change anyway?");
+          if (typeof window === "undefined" || !window.confirm(question)) {
+            setFormError(err.message);
+            return;
+          }
+          await api.updateRole(role.id, { ...body, confirm_lane_change: true } as typeof body);
+        }
+      } else await api.createRole(body);
       cacheWrites.afterRoleSaved(role ? role.id : null);
       onSaved();
     } catch (err) {

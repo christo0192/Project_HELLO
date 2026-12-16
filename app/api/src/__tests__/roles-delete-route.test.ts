@@ -45,6 +45,10 @@ interface Scenario {
   sessions: number;
   /** Rows the update/delete write reports back. */
   written?: { id: string } | null;
+  /** 0208: live mappings naming the role as their cold/warm bot (rows of the lane read). */
+  laneRows?: Array<Record<string, unknown>>;
+  /** 0208: ARCHIVED mappings naming the role in a lane column. */
+  archivedLaneMappings?: number;
 }
 let scenario: Scenario;
 /** Every table a request touched, with the operation. */
@@ -88,6 +92,8 @@ function chain(table: string): any {
   const countFor = (): number => {
     if (table === 'ashby_job_mappings') {
       const has = (key: string) => call.filters.some(([col]) => col === key);
+      // 0208: the lane-column reads (an `or` over cold_role_id / warm_role_id).
+      if (has('or')) return has('archived_at not is') ? scenario.archivedLaneMappings ?? 0 : (scenario.laneRows ?? []).length;
       if (has('archived_at not is')) return scenario.archivedMappings ?? 0;
       if (has('archived_at is')) return scenario.mappings;
       return scenario.mappings + (scenario.archivedMappings ?? 0);
@@ -112,6 +118,10 @@ function chain(table: string): any {
     },
     not(col: string, op: string, val: unknown) {
       call.filters.push([`${col} not ${op}`, val]);
+      return self;
+    },
+    or(expr: string) {
+      call.filters.push(['or', expr]);
       return self;
     },
     update(payload: Record<string, unknown>) {
@@ -139,7 +149,11 @@ function chain(table: string): any {
         error: null,
       }),
     then: (res: (v: unknown) => unknown) =>
-      Promise.resolve({ count: self.__counted ? countFor() : 0, data: [], error: null }).then(res),
+      Promise.resolve({
+        count: self.__counted ? countFor() : 0,
+        data: !self.__counted && call.filters.some(([col]) => col === 'or') ? scenario.laneRows ?? [] : [],
+        error: null,
+      }).then(res),
   };
   return self;
 }
@@ -319,5 +333,22 @@ describe('DELETE /api/roles/:id', () => {
     vi.mocked(recordAudit).mockRejectedValue(new Error('sink down') as never);
     const res = await del();
     expect(res.status).toBe(500);
+  });
+});
+
+describe('0208: cold / warm bot columns count as "in use"', () => {
+  it('a live job\'s cold bot cannot be deleted: 409 with the reason, nothing written', async () => {
+    scenario.laneRows = [{ label: 'Program Advisor', role_id: 'other', cold_role_id: ROLE, warm_role_id: null }];
+    const res = await request(app()).delete(`/api/roles/${ROLE}`).set(AUTH);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toMatch(/cold or warm bot of an Ashby job/);
+    expect(touched.some((c) => c.op === 'delete' || c.op === 'update')).toBe(false);
+  });
+
+  it('an archived job that named it as a lane bot is history: archived, not deleted', async () => {
+    scenario.archivedLaneMappings = 1;
+    const res = await request(app()).delete(`/api/roles/${ROLE}`).set(AUTH);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ outcome: 'archived', reason: 'deleted_ashby_mapping_exists', deleted_ashby_mappings: 1 });
   });
 });

@@ -56,6 +56,20 @@ import { fileURLToPath } from 'node:url';
 // dial-limit block after the halt read) and adds phone_max_dials_per_cycle(),
 // phone_engagement_reached_dials and phone_engagement_callback_owed. It is the
 // newest admit body, so it sits FIRST.
+// 0208 (cold / warm call routing) re-declares admit_phone_attempt from 0199,
+// ensure_ashby_phone_engagement from 0130 and phone_due_row_dialable from 0186,
+// each BYTE FOR BYTE plus marked `0208` hunks (phone-routing-migration.test.ts
+// strips them back to the originals), and adds the routing functions and RPCs.
+// It is the newest admit AND ensure body, so it sits FIRST.
+export const MIGRATION_0208_PATH = fileURLToPath(
+  new URL(
+    '../../../../supabase/migrations/0208_phone_routing_lanes.sql',
+    import.meta.url,
+  ),
+);
+
+export const MIGRATION_0208 = readFileSync(MIGRATION_0208_PATH, 'utf8');
+
 export const MIGRATION_0199_PATH = fileURLToPath(
   new URL(
     '../../../../supabase/migrations/0199_phone_dial_limit.sql',
@@ -446,6 +460,10 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0208 — cold / warm routing: admit_phone_attempt (0199 + marked hunks),
+    // ensure_ashby_phone_engagement (0130 + marked hunks) and the routing
+    // functions, so it precedes 0199 and 0130.
+    { name: '0208', sql: MIGRATION_0208 },
     // 0199 — three dials per cycle: admit_phone_attempt (0130 + two marked
     // hunks) and its three helpers, so it precedes 0195 and 0130.
     { name: '0199', sql: MIGRATION_0199 },

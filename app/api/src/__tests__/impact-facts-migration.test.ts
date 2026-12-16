@@ -119,8 +119,12 @@ describe('0190 the refresh computes exactly the view, now and after any later mi
     ]);
   });
 
-  it('the view it copies is 0144 today (update this test with the view)', () => {
-    expect(latest(VIEW_HEAD)).toBe('0144_r1_meet_public_import.sql');
+  it('the view it copies is 0209 today (update this test with the view)', () => {
+    // 0209 (cold / warm routing) re-declares the view AND impact_application_compute with the same
+    // one-line hunk in lk (New Lead leads left out), so the compute is still the view plus its three
+    // 0190 hunks (asserted above against the latest declarations).
+    expect(latest(VIEW_HEAD)).toBe('0209_impact_routing_lane.sql');
+    expect(latest(COMPUTE_HEAD)).toBe('0209_impact_routing_lane.sql');
   });
 });
 

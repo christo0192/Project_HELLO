@@ -33,6 +33,74 @@ export const rolesRouter = Router();
 
 const rolesLogger = createLogger('roles');
 
+/**
+ * 0208: one place an agent is a job's COLD or WARM bot. `explicit` = named in
+ * `cold_role_id` / `warm_role_id`; otherwise it is the job's main agent and,
+ * by its own type, the job's effective bot for that lane (challenge M4).
+ */
+export interface LaneAttachment {
+  lane: 'cold' | 'warm';
+  label: string | null;
+  explicit: boolean;
+}
+
+/** PostgREST / Postgres codes for "that column does not exist" (a database before 0208). */
+const NO_ROUTING_COLUMNS = new Set(['42703', 'PGRST204', 'PGRST100']);
+
+/**
+ * Live (not archived) jobs where this agent calls a lane. On a database
+ * before 0208 the lane columns do not exist: the answer is then "none", which
+ * is exactly today's behaviour. Any other read error throws.
+ */
+export async function readLaneAttachments(roleId: string, botType: unknown): Promise<LaneAttachment[]> {
+  const out: LaneAttachment[] = [];
+  const { data, error } = await supabase
+    .from('ashby_job_mappings')
+    .select('label, role_id, cold_role_id, warm_role_id')
+    .is('archived_at', null)
+    .or(`role_id.eq.${roleId},cold_role_id.eq.${roleId},warm_role_id.eq.${roleId}`);
+  if (error) {
+    if (NO_ROUTING_COLUMNS.has(String((error as { code?: unknown }).code ?? ''))) return out;
+    throw error;
+  }
+  for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+    const label = typeof row.label === 'string' ? row.label : null;
+    if (row.cold_role_id === roleId) out.push({ lane: 'cold', label, explicit: true });
+    if (row.warm_role_id === roleId) out.push({ lane: 'warm', label, explicit: true });
+    if (row.role_id === roleId) {
+      if (botType === 'cold' && row.cold_role_id == null) out.push({ lane: 'cold', label, explicit: false });
+      if (botType === 'warm' && row.warm_role_id == null) out.push({ lane: 'warm', label, explicit: false });
+    }
+  }
+  return out;
+}
+
+/** Archived jobs that still name the agent in a lane column (FK RESTRICT): history, like an archived mapping. */
+async function countArchivedLaneMappings(roleId: string): Promise<number> {
+  const { count, error } = await supabase
+    .from('ashby_job_mappings')
+    .select('id', { count: 'exact', head: true })
+    .not('archived_at', 'is', null)
+    .or(`cold_role_id.eq.${roleId},warm_role_id.eq.${roleId}`);
+  if (error) {
+    if (NO_ROUTING_COLUMNS.has(String((error as { code?: unknown }).code ?? ''))) return 0;
+    throw error;
+  }
+  return count ?? 0;
+}
+
+/** The consequence, in plain words, of an agent leaving its lane(s). */
+export function laneConsequence(attachments: readonly LaneAttachment[], action: 'type' | 'archive'): string {
+  const parts = attachments.map((a) => {
+    const job = a.label ? `"${a.label}"` : 'an Ashby job';
+    return a.lane === 'cold'
+      ? `the cold bot of ${job}: nobody in New Lead on that job will be called`
+      : `the warm bot of ${job}: nobody in Hello Christy on that job will be called by it`;
+  });
+  const verb = action === 'type' ? 'If you change its type' : 'If you archive it';
+  return `This agent is ${parts.join('; and ')}. ${verb}, those calls stop until another agent of that type is attached in Ashby Live Jobs.`;
+}
+
 /** Role ids per `ashby_job_mappings` read on the list route. */
 const ROLE_MAPPING_BATCH = 100;
 
@@ -406,8 +474,38 @@ rolesRouter.put(
   validateParams(roleIdParamSchema),
   validateBody(updateRoleSchema),
   async (req, res, next) => {
-    const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, is_active, interest_check, bot_type } =
+    const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, is_active, interest_check, bot_type, confirm_lane_change } =
       req.body;
+
+    // 0208: an agent that is a job's cold or warm bot is never re-typed or
+    // archived silently: the first save answers 409 with the consequence, and
+    // the editor saves again with `confirm_lane_change: true`.
+    if ((bot_type !== undefined || is_active === false) && confirm_lane_change !== true) {
+      let currentQ = supabase.from('roles').select('bot_type, is_active').eq('id', req.params.id);
+      if (req.authUser?.appRole === 'interviewer') currentQ = currentQ.eq('owner_id', req.authUser.id);
+      const { data: current, error: currentError } = await currentQ.maybeSingle();
+      if (currentError) return next(currentError);
+      if (current) {
+        const retyped = bot_type !== undefined && (bot_type ?? null) !== (current.bot_type ?? null);
+        const archived = is_active === false && current.is_active !== false;
+        if (retyped || archived) {
+          let attachments: LaneAttachment[];
+          try {
+            attachments = await readLaneAttachments(req.params.id, current.bot_type);
+          } catch (err) {
+            return next(err);
+          }
+          if (attachments.length > 0) {
+            return res.status(409).json({
+              error: {
+                type: 'agent_attached_to_lane',
+                message: `${laneConsequence(attachments, retyped ? 'type' : 'archive')} Save again to confirm.`,
+              },
+            });
+          }
+        }
+      }
+    }
 
     // 0169: an R1 role-play agent never carries a phone bot type. The database
     // refuses it too (chk_roles_bot_type_not_r1); answering here gives the
@@ -585,6 +683,21 @@ rolesRouter.delete(
         },
       });
     }
+    // 0208: the cold and warm bot columns count as "in use" too.
+    let deleteLanes: LaneAttachment[];
+    try {
+      deleteLanes = (await readLaneAttachments(roleId, null)).filter((a) => a.explicit);
+    } catch (err) {
+      return next(err);
+    }
+    if (deleteLanes.length > 0) {
+      return res.status(409).json({
+        error: {
+          type: 'conflict',
+          message: 'This agent is a cold or warm bot of an Ashby job. Pick another bot for that job in Ashby Live Jobs first.',
+        },
+      });
+    }
 
     const { count: candidateCount, error: candidateError } = await supabase
       .from('candidates')
@@ -604,12 +717,21 @@ rolesRouter.delete(
       .eq('role_id', roleId);
     if (sessionError) return next(sessionError);
 
-    const { count: archivedMappingCount, error: archivedMappingError } = await supabase
+    const { count: archivedRoleMappingCount, error: archivedMappingError } = await supabase
       .from('ashby_job_mappings')
       .select('id', { count: 'exact', head: true })
       .eq('role_id', roleId)
       .not('archived_at', 'is', null);
     if (archivedMappingError) return next(archivedMappingError);
+    // 0208: an archived job that named the agent as its cold or warm bot
+    // still holds it (FK RESTRICT): history, exactly like an archived mapping.
+    let archivedLaneCount = 0;
+    try {
+      archivedLaneCount = await countArchivedLaneMappings(roleId);
+    } catch (err) {
+      return next(err);
+    }
+    const archivedMappingCount = (archivedRoleMappingCount ?? 0) + archivedLaneCount;
 
     const historyOnlyInMappings =
       (candidateCount ?? 0) === 0 && (sessionCount ?? 0) === 0 && (archivedMappingCount ?? 0) > 0;
@@ -818,6 +940,21 @@ rolesRouter.post(
           type: 'conflict',
           message:
             'This agent is mapped to an Ashby job. Remove the mapping in Ashby Live Jobs first.',
+        },
+      });
+    }
+    // 0208: a job's cold or warm bot is refused too, with the consequence.
+    let archiveLanes: LaneAttachment[];
+    try {
+      archiveLanes = (await readLaneAttachments(roleId, null)).filter((a) => a.explicit);
+    } catch (err) {
+      return next(err);
+    }
+    if (archiveLanes.length > 0) {
+      return res.status(409).json({
+        error: {
+          type: 'conflict',
+          message: `${laneConsequence(archiveLanes, 'archive')} Pick another bot for that job in Ashby Live Jobs first.`,
         },
       });
     }

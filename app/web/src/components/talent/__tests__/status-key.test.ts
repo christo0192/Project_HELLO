@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from '../status-key';
+import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf, viewerPhoneStateReason } from '../status-key';
 import { candidateStatusKey } from '../status';
 import { candidateAddedAt, isInFlightShell } from '../candidateFilters';
 import type { Candidate } from '../../../types';
@@ -38,7 +38,7 @@ describe('the shared status key cases', () => {
     '%s', (_label, c) => {
       const input = { status: c.status, phone_state: c.phone_state, phone_state_reason: c.phone_state_reason };
       expect(candidateStatusKeyOf(input)).toBe(c.key);
-      expect(candidateStatusKeyOf({ ...input, phone_state_reason: null })).toBe(c.viewer_key);
+      expect(candidateStatusKeyOf({ ...input, phone_state_reason: viewerPhoneStateReason(c.phone_state_reason) })).toBe(c.viewer_key);
       // The page's own key (what the Filters panel and the bar count) is the shared one.
       expect(candidateStatusKey(input as never)).toBe(c.key);
     },

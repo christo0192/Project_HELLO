@@ -84,7 +84,10 @@ function chain(table: string): any {
   const rows = () => (db as any)[table] as Row[];
   const match = (r: Row) =>
     q.filters.every(([kind, col, val]) =>
-      kind === 'eq' ? r[col] === val : kind === 'is' ? (r[col] ?? null) === val : (r[col] ?? null) !== val);
+      kind === 'or'
+        // PostgREST `or=(a.eq.x,b.eq.y)`: any one condition.
+        ? col.split(',').some((c) => { const [k, , v] = c.split('.'); return String(r[k] ?? '') === v; })
+        : kind === 'eq' ? r[col] === val : kind === 'is' ? (r[col] ?? null) === val : (r[col] ?? null) !== val);
   const exec = (one: boolean) => {
     if (q.op === 'insert') {
       if (failInsert.has(table)) return { data: null, error: { message: `insert ${table} failed` } };
@@ -133,6 +136,7 @@ function chain(table: string): any {
     eq(col: string, val: unknown) { q.filters.push(['eq', col, val]); return self; },
     is(col: string, val: unknown) { q.filters.push(['is', col, val]); return self; },
     not(col: string, _op: string, val: unknown) { q.filters.push(['not', col, val]); return self; },
+    or(expr: string) { q.filters.push(['or', expr, null]); return self; },
     order(_col: string, opts?: { ascending?: boolean }) { if (opts?.ascending === false) q.desc = true; return self; },
     limit() { return self; },
     insert(p: unknown) { q.op = 'insert'; q.payload = p; return self; },
@@ -363,5 +367,44 @@ describe('POST /api/roles/:id/archive', () => {
   it('an admin may archive any agent', async () => {
     db.roles[0].owner_id = OTHER;
     await request(app('admin')).post(`/api/roles/${SRC}/archive`).set(AUTH).send({}).expect(200);
+  });
+});
+
+describe('0208: an agent that is a job\'s cold or warm bot is never re-typed or archived silently', () => {
+  it('re-typing the warm bot of a live job: 409 with the consequence, nothing written', async () => {
+    db.ashby_job_mappings.push({ id: 'map-1', label: 'Program Advisor', role_id: 'other', cold_role_id: null, warm_role_id: SRC, archived_at: null });
+    const res = await request(app()).put(`/api/roles/${SRC}`).set(AUTH).send({ bot_type: 'cold' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.type).toBe('agent_attached_to_lane');
+    expect(res.body.error.message).toMatch(/the warm bot of "Program Advisor": nobody in Hello Christy on that job will be called by it/);
+    expect(res.body.error.message).toMatch(/Save again to confirm\.$/);
+    expect(roleWrites('update')).toHaveLength(0);
+  });
+
+  it('saved again with confirm_lane_change: written (the flag itself is not a column)', async () => {
+    db.ashby_job_mappings.push({ id: 'map-1', label: 'Program Advisor', role_id: 'other', cold_role_id: null, warm_role_id: SRC, archived_at: null });
+    await request(app()).put(`/api/roles/${SRC}`).set(AUTH).send({ bot_type: 'cold', confirm_lane_change: true }).expect(200);
+    expect(roleWrites('update')[0].payload).toEqual({ bot_type: 'cold' });
+  });
+
+  it('the job\'s main agent that calls a lane by its own type counts too', async () => {
+    db.ashby_job_mappings.push({ id: 'map-1', label: 'US', role_id: SRC, cold_role_id: null, warm_role_id: null, archived_at: null });
+    const res = await request(app()).put(`/api/roles/${SRC}`).set(AUTH).send({ bot_type: 'reactivation' });
+    expect(res.status).toBe(409);
+  });
+
+  it('the same type, or a deleted job, needs no confirmation', async () => {
+    db.ashby_job_mappings.push({ id: 'map-1', label: 'Old', role_id: 'other', cold_role_id: null, warm_role_id: SRC, archived_at: '2026-12-01T00:00:00Z' });
+    await request(app()).put(`/api/roles/${SRC}`).set(AUTH).send({ bot_type: 'cold' }).expect(200);
+    await request(app()).put(`/api/roles/${SRC}`).set(AUTH).send({ bot_type: 'cold' }).expect(200);
+  });
+
+  it('archive is refused for a live job\'s cold bot, with the consequence', async () => {
+    db.roles[0].is_active = true;
+    db.ashby_job_mappings.push({ id: 'map-1', label: 'Program Advisor', role_id: 'other', cold_role_id: SRC, warm_role_id: null, archived_at: null });
+    const res = await request(app()).post(`/api/roles/${SRC}/archive`).set(AUTH).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toMatch(/the cold bot of "Program Advisor": nobody in New Lead on that job will be called/);
+    expect(writes).toHaveLength(0);
   });
 });

@@ -32,6 +32,7 @@
 
 import { supabase } from './supabase.js';
 import { mapChunks } from './id-batches.js';
+import { viewerPhoneStateReason } from './candidate-facts/status-key.js';
 
 /** At most this many candidate ids per `in (...)` query. */
 export const PHONE_PROGRESS_CHUNK_SIZE = 100;
@@ -104,6 +105,10 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   // 0195: abandoned_no_answer — the candidate hung up before consent on the
   // last phone_max_pre_consent_hangups() calls in a row ("Abandoned: hung up").
   'pre_consent_hangup_limit',
+  // 0208: cancelled — the application moved between New Lead and Hello Christy
+  // after cold / warm routing went live, so it is never called ("Not called:
+  // moved between New Lead and Hello Christy"). Viewer-visible too.
+  'stage_conflict',
 ] as const;
 
 const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST);
@@ -411,6 +416,10 @@ export async function loadCandidatePhoneProgress(candidateIds: readonly string[]
  * view (`/:id/phone-cycles` is interviewer+). A viewer keeps `phone_state`,
  * which is what the display status is derived from, but never learns WHY a
  * cycle ended (opt-out, refused the recording notice, emergency stop...).
+ * The one exception (0208, owner): `stage_conflict`, "Not called: moved
+ * between New Lead and Hello Christy", says nothing about the candidate and is
+ * kept for everyone (VIEWER_VISIBLE_PHONE_REASONS in status-key.ts), so a
+ * viewer's status key is `stage_conflict` too.
  */
 export function phoneProgressFields(
   progress: Map<string, PhoneProgress>,
@@ -418,6 +427,6 @@ export function phoneProgressFields(
   appRole?: string | null,
 ): PhoneProgress {
   const p = { ...(progress.get(candidateId) ?? PHONE_PROGRESS_UNKNOWN) };
-  if (appRole !== 'admin' && appRole !== 'interviewer') p.phone_state_reason = null;
+  if (appRole !== 'admin' && appRole !== 'interviewer') p.phone_state_reason = viewerPhoneStateReason(p.phone_state_reason);
   return p;
 }

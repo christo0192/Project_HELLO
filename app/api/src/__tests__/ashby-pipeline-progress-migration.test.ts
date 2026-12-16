@@ -252,6 +252,11 @@ describe('0138 shape', () => {
       // the stage catalogue that only mark list facts dirty, and read-only functions; it changes no table,
       // column or function this test pins.
       '0207_candidate_list_groups.sql',
+      // 0208_phone_routing_lanes.sql (cold / warm routing) adds nullable lane columns to ashby_application_links
+      // and ashby_job_mappings, phone_routing_* tables and functions; it alters no table this test pins.
+      '0208_phone_routing_lanes.sql',
+      // 0209_impact_routing_lane.sql re-declares the impact view and its 0190 copies (one marked hunk).
+      '0209_impact_routing_lane.sql',
     ]);
   });
 

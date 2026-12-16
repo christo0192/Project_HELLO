@@ -78,6 +78,12 @@ import { runImport, runIngestionJob } from './orchestration.js';
 import { admitStageAfterActivation } from './activation-admission.js';
 import { stageDedupId, CANDIDATE_STAGE_CHANGE_ACTION, extractApplicationInfo } from './extractors.js';
 import { decideImport } from './workflow.js';
+import {
+  admitColdByHistory,
+  detectStageConflict,
+  type AshbyRoutingPorts,
+} from './routing-lanes.js';
+import type { ImportRouting } from './orchestration.js';
 import { extractAshbyApplicationStatus, extractAshbyCandidateProfile } from './candidate-profile.js';
 import { publishReconcilePass } from './runtime-health.js';
 import {
@@ -310,6 +316,59 @@ export const STAGE_INTEREST_FAILURE_BACKOFF_MS = 5_000;
  * `false` would skip a real candidate, so `false` is returned ONLY from a
  * complete, untruncated, non-empty set that genuinely lacks the stage.
  */
+/**
+ * 0208: the stage pre-filter must never skip a New Lead stage that a cold
+ * lane names. Fail-open like the filter itself: a cold-lane read that fails
+ * or is unavailable adds nothing, and the legacy filter answers as before.
+ */
+export function withColdStages(
+  filter: (stageId: string) => Promise<boolean> | boolean,
+  routing: AshbyRoutingPorts | undefined,
+): (stageId: string) => Promise<boolean> | boolean {
+  if (!routing) return filter;
+  return async (stageId) => {
+    try {
+      const lanes = await routing.coldLanes.list();
+      if (lanes?.some((lane) => lane.stageIds.includes(stageId))) return true;
+    } catch { /* the legacy filter decides */ }
+    return filter(stageId);
+  };
+}
+
+/** The import's routing seams (orchestration.ts `ImportRouting`) over the runtime. */
+export function importRoutingFor(runtime: Pick<AshbyRuntime, 'client' | 'routing'>): ImportRouting {
+  const routing = runtime.routing!;
+  return {
+    coldLane: (jobId) => routing.coldLanes.forJob(jobId),
+    control: () => routing.control(),
+    admitCold: (input) => admitColdByHistory(runtime.client, input),
+    detectConflict: (input) => detectStageConflict(runtime.client, input),
+    readLinkRouting: (linkId) => routing.links.read(linkId),
+    blockLink: (linkId) => routing.links.block(linkId),
+  };
+}
+
+/**
+ * 0208 profile-job lane rule. `null` = no opinion (a legacy link, or the
+ * routing columns unreadable): today's Hello Christy rule decides. A blocked
+ * link is always profiled (its name is shown with "Not called"); a cold link
+ * only while it sits in a New Lead stage.
+ */
+export function profileLaneAllows(input: {
+  linkLane: 'cold' | null;
+  blocked: boolean;
+  currentStageId: string | null;
+  newLeadStageIds: readonly string[];
+  routingKnown: boolean;
+}): boolean | null {
+  if (!input.routingKnown) return null;
+  if (input.blocked) return true;
+  if (input.linkLane === 'cold') {
+    return input.currentStageId !== null && input.newLeadStageIds.includes(input.currentStageId);
+  }
+  return null;
+}
+
 export function createStageInterestFilter(deps: {
   mappings: EnabledMappingLoader;
   nowMs?: () => number;
@@ -933,7 +992,16 @@ export function buildAshbyHandlers(
         // Local, fail-open pre-filter: spend no provider round-trip on a stage
         // no enabled mapping names. Undefined here simply means no fast path.
         ...(stageInterest && stagePrefilterEnabled
-          ? { isStageOfInterest: stageInterest }
+          ? { isStageOfInterest: withColdStages(stageInterest, runtime.routing) }
+          : {}),
+        // 0208: the cold lane (New Lead), consulted only where today's answer
+        // is `stage_not_ai`. Absent (switch off, hand-built runtime) = today.
+        ...(runtime.routing
+          ? {
+              coldLane: (jobId: string) => runtime.routing!.coldLanes.forJob(jobId),
+              admitColdByHistory: (input: { applicationId: string; stageId: string; fenceAt: string | null; deadlineAt?: number }) =>
+                admitColdByHistory(runtime.client, input),
+            }
           : {}),
         // Freshness for the progress worker, ahead of the pre-filter. Never a
         // decision: absent (switch off) the path is byte-identical.
@@ -1034,6 +1102,8 @@ export function buildAshbyHandlers(
           })) === 'admit';
         },
         readResumeFileHandle: (info) => extractResumeHandle(info),
+        // 0208: the cold lane and the New Lead / Hello Christy conflict rule.
+        ...(runtime.routing ? { routing: importRoutingFor(runtime) } : {}),
         // The shell seam. Ownership is resolved HERE, through the same
         // `resolveMappingForLink` the ready path already uses, so there is one
         // answer to "who owns rows created for this link" and not two.
@@ -1099,6 +1169,15 @@ export function buildAshbyHandlers(
         });
       }
       if (result.status !== 'imported') return;
+
+      // ── 0208: a link blocked at import (moved between New Lead and Hello
+      // Christy) gets its cycle closed now, as cancelled / stage_conflict, so
+      // the list shows "Not called" rather than "In process". ensure creates
+      // and closes it in one call and mints no consent. A failure throws: the
+      // import is idempotent and the queue retries it.
+      if (result.routingBlocked && runtime.stores.ensurePhoneEngagement) {
+        await runtime.stores.ensurePhoneEngagement(result.applicationLinkId);
+      }
 
       // ── Phone parsing (ADR-0018): classify a no-resume application LATER ──
       // Only while the switch is on, so with it off this handler is exactly
@@ -1840,7 +1919,29 @@ export function buildAshbyHandlers(
       // enabled phone_primary one. A candidate moved on by a recruiter, or a
       // mapping paused or switched away from phone, is not profiled.
       const mapping = view.jobId ? await runtime.resolveMappingByJobId(view.jobId) : null;
-      const decision = mapping ? decideImport(view, mapping, null) : null;
+      let decision = mapping ? decideImport(view, mapping, null) : null;
+      // 0208: a link is profiled while the application sits in ITS OWN lane's
+      // stage (New Lead for a cold link), or at any stage once the link is
+      // blocked, so a "Not called" person still gets a name on the dashboard.
+      // No routing (switch off, database before 0208) = today's rule.
+      if (mapping && decision && runtime.routing && mapping.status === 'enabled') {
+        const [routed, control] = await Promise.all([
+          runtime.routing.links.read(linkId),
+          runtime.routing.control(),
+        ]);
+        const allowed = profileLaneAllows({
+          linkLane: routed?.callLane ?? null,
+          blocked: Boolean(routed?.routingBlock),
+          currentStageId: view.currentStageId ?? null,
+          newLeadStageIds: control?.newLeadStageIds ?? [],
+          routingKnown: routed !== null,
+        });
+        if (allowed === true && view.jobId) {
+          decision = { action: 'import', applicationId: view.applicationId ?? link.externalApplicationId, jobId: view.jobId, stageId: view.currentStageId ?? '' };
+        } else if (allowed === false) {
+          decision = { action: 'skip', reason: 'stage_not_ai' };
+        }
+      }
       if (!mapping || !decision || decision.action !== 'import') {
         await recordOutcome(decision?.action === 'skip' && decision.reason === 'stage_not_ai'
           ? 'stage_moved'
@@ -2787,6 +2888,14 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
             // optional reader: `ReconcileDeps.admitByHistory` has no default,
             // so this cannot go missing without a compile error.
             admitByHistory: historyAdmitter(runtime.client),
+            // 0208: the cold lanes (New Lead). Absent = today's pass exactly.
+            ...(runtime.routing
+              ? {
+                  coldLanes: runtime.routing.coldLanes,
+                  admitColdByHistory: (input: { applicationId: string; stageId: string; fenceAt: string | null; deadlineAt: number; nowMs?: () => number }) =>
+                    admitColdByHistory(runtime.client, input),
+                }
+              : {}),
             checkpointKey: DEFAULT_CHECKPOINT_KEY,
             owner,
             // Tunable without a deploy: a backfill against a large corpus

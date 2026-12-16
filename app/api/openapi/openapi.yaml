@@ -9513,6 +9513,287 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/routing:
+    get:
+      tags: [ashby]
+      operationId: getPhoneRouting
+      summary: Calling rules - cold and warm switches, bots per job, tests (0208)
+      description: "Interviewer and up. The two switches (Cold calling for New Lead, Warm calling for Hello Christy), each live screening job's cold and warm bot (the effective agent and why it cannot call: no_agent, wrong_type, agent_archived, job_not_live), the queued counts the confirmations quote, running tests, and the active cold and warm agents the pickers offer. available false when the database has no 0208 (reason database_not_ready) or the read failed. lanesEnabled mirrors the ASHBY_ROUTING_LANES kill switch. Ids, codes, counts, times and agent names only; never a candidate."
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The calling rules, or available false.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingOverview'
+  /api/integrations/ashby/mission-control/routing/switch:
+    post:
+      tags: [ashby]
+      operationId: setPhoneRoutingSwitch
+      summary: Turn cold or warm calling on or off (admin)
+      description: "Admin only. Compare-and-set on the control row version: a stale expected_version answers 409 version_conflict. Turning a lane on refuses new_lead_stage_unknown when no New Lead stage is known. Audited in the database (phone_routing_events, audit_events) and here. 409 routing_lanes_disabled while ASHBY_ROUTING_LANES is off; 503 routing_unavailable before 0208."
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lane, on, expected_version]
+              properties:
+                lane:
+                  type: string
+                  enum: [cold, warm]
+                on:
+                  type: boolean
+                expected_version:
+                  type: integer
+                  minimum: 1
+              additionalProperties: false
+      responses:
+        '200':
+          description: Switched (or already in that state).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingWriteResponse'
+        '400':
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '409':
+          description: version_conflict, new_lead_stage_unknown, routing_lanes_disabled or another refusal code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingRefusal'
+        '503':
+          description: The database has no 0208.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/mappings/{id}/lanes:
+    post:
+      tags: [ashby]
+      operationId: setAshbyMappingLanes
+      summary: Attach the cold bot and the warm bot of a job (admin)
+      description: "Admin only. Both keys are required; null detaches (the job then uses its main agent when that agent is of the lane's type). Refusals: not_found (404), and 409 for an archived or non-screening mapping, an agent of the wrong type, an archived agent, or routing_lanes_disabled. Never changes the job's main agent, status, config version or activation."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cold_role_id, warm_role_id]
+              properties:
+                cold_role_id:
+                  type: string
+                  format: uuid
+                  nullable: true
+                warm_role_id:
+                  type: string
+                  format: uuid
+                  nullable: true
+              additionalProperties: false
+      responses:
+        '200':
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingWriteResponse'
+        '400':
+          description: Invalid id or body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '404':
+          description: Mapping not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingRefusal'
+        '409':
+          description: Refused (code in error).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingRefusal'
+        '503':
+          description: The database has no 0208.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/routing/tests:
+    post:
+      tags: [ashby]
+      operationId: armPhoneRoutingTest
+      summary: Test the cold or warm bot on ONE Ashby candidate (admin)
+      description: "Admin only. Takes the Ashby candidate id only from a bare id or an Ashby candidate link (https, an Ashby host, a candidates/<id> path segment); a job or application link is refused (400 ashby_link_invalid). Looks the candidate up in Ashby FIRST: 404 candidate_not_found when Ashby says the id is not a candidate, 502 ashby_unavailable when Ashby cannot be reached; only then arms a test for that one candidate on that job and lane (10 to 720 minutes, default 120). found_in_stage = their application on this job is in the lane's stage (New Lead for cold, Hello Christy for warm) and the same signal a webhook queues is scheduled about 20 s later (the import reads the lanes through a 15 s cache), so the call is queued within a minute. entered_before_live (warm only) = they entered Hello Christy before the job went live in HIKU and were never imported, so nothing is queued: move them out and back in, or use another person. not_in_stage, no_application or ashby_unavailable otherwise. Every other calling rule still applies (calling hours, consent, number, dial limits). candidate_name is shown once and never stored or logged. A warm test keeps that person with the warm bot after it ends: they are not called again until warm calling is on."
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mapping_id, lane, ashby_link]
+              properties:
+                mapping_id:
+                  type: string
+                  format: uuid
+                lane:
+                  type: string
+                  enum: [cold, warm]
+                ashby_link:
+                  type: string
+                  maxLength: 2000
+                minutes:
+                  type: integer
+                  minimum: 10
+                  maximum: 720
+              additionalProperties: false
+      responses:
+        '200':
+          description: Armed, with the lookup result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingTestResponse'
+        '400':
+          description: Invalid body or ashby_link_invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '404':
+          description: mapping_not_found or candidate_not_found (Ashby says the id is not a candidate).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '409':
+          description: Refused by the database (code in error) or routing_lanes_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingRefusal'
+        '502':
+          description: ashby_unavailable (Ashby could not be reached; nothing armed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '503':
+          description: The database has no 0208.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/routing/tests/{id}/check:
+    post:
+      tags: [ashby]
+      operationId: checkPhoneRoutingTest
+      summary: Check again - look the test candidate up in Ashby again (admin)
+      description: "Admin only. The same lookup as arming, for a running test: found_in_stage schedules the signal (no earlier than about 20 s after the test was armed). 409 pass_not_active for an ended or expired test."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The lookup result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingCheckResponse'
+        '400':
+          description: Invalid id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '404':
+          description: pass_not_found or mapping_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '409':
+          description: pass_not_active or routing_lanes_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/routing/tests/{id}/end:
+    post:
+      tags: [ashby]
+      operationId: endPhoneRoutingTest
+      summary: End a test now (admin)
+      description: Admin only. Ends the test; it also ends on its own at its expiry time.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Ended (or already ended).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingWriteResponse'
+        '400':
+          description: Invalid id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '404':
+          description: Test not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingRefusal'
+        '409':
+          description: Refused or routing_lanes_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneRoutingRefusal'
+        '503':
+          description: The database has no 0208.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
   /api/integrations/ashby/mission-control/mappings/{id}/pause:
     post:
       tags: [ashby]
@@ -16633,6 +16914,99 @@ components:
           type: boolean
       additionalProperties: false
 
+    PhoneRoutingOverview:
+      type: object
+      required: [ok, available, lanesEnabled]
+      description: "available false: only ok, available, lanesEnabled and reason. available true: the phone_routing_overview answer (status, control, jobs, tests) plus agents."
+      properties:
+        ok:
+          type: boolean
+        available:
+          type: boolean
+        lanesEnabled:
+          type: boolean
+        reason:
+          type: string
+          enum: [database_not_ready, read_failed]
+        status:
+          type: string
+        control:
+          type: object
+        jobs:
+          type: array
+          items:
+            type: object
+        tests:
+          type: array
+          items:
+            type: object
+        agents:
+          type: array
+          items:
+            type: object
+            required: [id, name, bot_type]
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              bot_type:
+                type: string
+                enum: [cold, warm]
+            additionalProperties: false
+    PhoneRoutingWriteResponse:
+      type: object
+      required: [ok, status]
+      description: ok true plus the database function's answer (ids, codes, versions, times).
+      properties:
+        ok:
+          type: boolean
+        status:
+          type: string
+          enum: [ok, unchanged, already]
+    PhoneRoutingRefusal:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+        detail:
+          type: object
+          nullable: true
+      additionalProperties: false
+    PhoneRoutingTestResponse:
+      type: object
+      required: [ok, test, check, candidate_name]
+      properties:
+        ok:
+          type: boolean
+        test:
+          type: object
+        check:
+          type: string
+          enum: [found_in_stage, not_in_stage, no_application, entered_before_live, ashby_unavailable]
+        candidate_name:
+          type: string
+          nullable: true
+          description: Shown once to confirm the person. Never stored or logged.
+      additionalProperties: false
+    PhoneRoutingCheckResponse:
+      type: object
+      required: [ok, check, candidate_name]
+      properties:
+        ok:
+          type: boolean
+        check:
+          type: string
+          enum: [found_in_stage, not_in_stage, no_application, entered_before_live, ashby_unavailable]
+        candidate_name:
+          type: string
+          nullable: true
+      additionalProperties: false
+
     AshbyMcError:
       type: object
       required: [ok, error]
@@ -17078,7 +17452,7 @@ components:
 
     CandidatePhoneStateReason:
       type: string
-      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit]
+      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit, stage_conflict]
       nullable: true
       description: Why the latest cycle is in its state, projected server-side through a closed allowlist. The underlying column is not constrained, so any value outside this list - including any free text - is reported as null rather than echoed. Always null for the viewer role (the per-cycle view, /api/candidates/{id}/phone-cycles, is interviewer+).
 
@@ -19781,6 +20155,10 @@ components:
             $ref: '#/components/schemas/ScreeningQuestion'
         is_active:
           type: boolean
+        confirm_lane_change:
+          type: boolean
+          enum: [true]
+          description: "0208: send true to confirm a change the API warned about. When the agent is a live Ashby job's cold or warm bot, changing bot_type or setting is_active false answers 409 agent_attached_to_lane with the consequence in plain words; the editor saves again with this key."
       additionalProperties: false
 
     StartScreeningRequest:

@@ -42,6 +42,7 @@ import { buildScorecard, type ScorecardSource, type ScorecardScale } from './sco
 import { hasThinCallLine, thinScorecardsEnabled, THIN_MARK_MISSING } from './thin-scorecard.js';
 import type { AshbyResult, OpaqueRecord } from './types.js';
 import { createLogger } from '../../lib/logger.js';
+import { matchColdLane, type ColdLane, type LinkRouting, type RoutingControl } from './routing-lanes.js';
 
 /**
  * Metadata only: fixed categories and codes, never an identifier. The same
@@ -266,6 +267,14 @@ export interface WorkflowStores {
      * so an older injected store keeps compiling; never logged.
      */
     externalCandidateId?: string | null;
+    /**
+     * 0208, written on insert only and only when set: 'cold' for a New Lead
+     * import. An ordinary Hello Christy import sends no such key at all, so
+     * it also works on a database before 0208.
+     */
+    callLane?: 'cold';
+    /** 0208: 'stage_conflict' when the import found a move between the two stages. */
+    routingBlock?: 'stage_conflict';
   }): Promise<{ id: string }>;
   /** Backfill source-authentic submission evidence on a reused link. */
   bindLinkSubmittedAt?(applicationLinkId: string, submittedAt: string): Promise<void>;
@@ -584,6 +593,13 @@ export type ImportResult =
        * is unchanged.
        */
       legacyInviteSkipped?: true;
+      /**
+       * 0208: present (true) when this import found a move between New Lead
+       * and Hello Christy and the link is (now) blocked. The caller asks the
+       * database to close its cycle as cancelled / stage_conflict at once, so
+       * the list shows "Not called" instead of "In process".
+       */
+      routingBlocked?: true;
     }
   /**
    * The link and ingestion row are durable but the candidate shell could NOT
@@ -637,6 +653,36 @@ export interface ImportDeps {
    * test fake behaves exactly as before.
    */
   legacyBrowserScreeningEnabled?: () => boolean;
+  /**
+   * 0208 routing (routing-lanes.ts). Absent = today's import exactly. Present,
+   * it may only ADD: a New Lead application of a job with an open cold lane is
+   * imported as a cold link, and a move between New Lead and Hello Christy
+   * after go-live marks the link blocked ("Not called"). Every seam answers
+   * null when the database has no routing (before 0208), which is again
+   * today's import.
+   */
+  routing?: ImportRouting;
+}
+
+/** The import's routing seams (0208). */
+export interface ImportRouting {
+  /** The job's cold lane, or null. Never throws. */
+  coldLane(jobId: string): Promise<ColdLane | null>;
+  /** New Lead stage ids + go-live, or null (no conflict check, no lane check on reuse). */
+  control(): Promise<RoutingControl | null>;
+  /** The cold lane's history fence (null fence = test pass). Throws on a provider failure. */
+  admitCold(input: { applicationId: string; stageId: string; fenceAt: string | null }): Promise<'admit' | 'not_after_activation'>;
+  /** The conflict rule on Ashby history. Throws on a provider failure (the job retries). */
+  detectConflict(input: {
+    applicationId: string;
+    helloChristyStageId: string;
+    newLeadStageIds: readonly string[];
+    goLiveAt: string;
+  }): Promise<boolean>;
+  /** The routing columns of an existing link, or null when unreadable. */
+  readLinkRouting(applicationLinkId: string): Promise<LinkRouting | null>;
+  /** `block_ashby_link_routing(link, 'stage_conflict')`. Throws on an RPC error. */
+  blockLink(applicationLinkId: string): Promise<string>;
 }
 
 /**
@@ -665,11 +711,57 @@ export async function runImport(externalApplicationId: string, deps: ImportDeps)
   if (!jobId) return { status: 'skipped', reason: 'no_job' };
   const mapping = await deps.resolveMapping(jobId);
 
-  const decision = decideImport(view, mapping, existing?.terminalState ?? null);
+  let decision = decideImport(view, mapping, existing?.terminalState ?? null);
+  // ── 0208: the cold lane, only where today's answer is `stage_not_ai` ──────
+  let coldLane: { lane: ColdLane; viaTest: boolean } | null = null;
+  if (decision.action !== 'import' && decision.reason === 'stage_not_ai' && deps.routing && view.applicationId && view.currentStageId) {
+    const lane = await deps.routing.coldLane(jobId);
+    const match = matchColdLane(lane, view.currentStageId, view.candidateId);
+    if (lane && match && lane.mappingId === mapping.id) {
+      coldLane = { lane, viaTest: match.viaTest };
+      decision = { action: 'import', applicationId: view.applicationId, jobId, stageId: view.currentStageId };
+    }
+  }
   if (decision.action !== 'import') return { status: 'skipped', reason: decision.reason };
-  if (deps.admitIntake && !(await deps.admitIntake({
+  if (coldLane) {
+    // The cold lane's own fence: newly added to New Lead since cold went on
+    // (no fence for a test pass). A provider failure throws: the job retries.
+    const fenceAt = coldLane.viaTest ? null : coldLane.lane.fenceAt;
+    if (!coldLane.viaTest && !fenceAt) return { status: 'skipped', reason: 'mapping_inactive' };
+    const verdict = await deps.routing!.admitCold({ applicationId: decision.applicationId, stageId: decision.stageId, fenceAt });
+    if (verdict !== 'admit') return { status: 'skipped', reason: 'mapping_inactive' };
+  } else if (deps.admitIntake && !(await deps.admitIntake({
     applicationId: decision.applicationId, jobId: decision.jobId, stageId: decision.stageId,
   }))) return { status: 'skipped', reason: 'mapping_inactive' };
+
+  // ── 0208: a move between New Lead and Hello Christy after go-live ─────────
+  // Read only when the database has routing and go-live has happened, so
+  // before that this is no read and no write at all.
+  let stageConflict = false;
+  let control: RoutingControl | null = null;
+  if (deps.routing) {
+    control = await deps.routing.control();
+    if (control?.goLiveAt && control.newLeadStageIds.length > 0 && mapping.aiScreeningStageId) {
+      stageConflict = await deps.routing.detectConflict({
+        applicationId: decision.applicationId,
+        helloChristyStageId: mapping.aiScreeningStageId,
+        newLeadStageIds: control.newLeadStageIds,
+        goLiveAt: control.goLiveAt,
+      });
+    }
+  }
+  if (existing && existing.externalApplicationId === appId && deps.routing && control) {
+    const current = await deps.routing.readLinkRouting(existing.id);
+    if (stageConflict) {
+      // Every link, old ones too (M7). Idempotent in SQL; never cuts a call.
+      if (!current?.routingBlock) await deps.routing.blockLink(existing.id);
+    } else if (current && !current.routingBlock && (current.callLane === 'cold') !== (coldLane !== null)) {
+      // The application sits in the other lane's stage with no conflict (only
+      // possible before go-live, under a test pass): the link keeps its lane
+      // and nothing is re-imported for it.
+      return { status: 'skipped', reason: 'lane_mismatch' };
+    }
+  }
 
   // Application-id-only identity: reuse the existing non-terminal link or create one.
   // Ashby does not consistently include candidate-level attachments in
@@ -726,6 +818,9 @@ export async function runImport(externalApplicationId: string, deps: ImportDeps)
       submittedAt: view.submittedAt ?? null,
       // 0114 (C8-F): opaque, bounded by the extractor's safeId; never logged.
       externalCandidateId: view.candidateId ?? null,
+      // 0208: only when set, so a Hello Christy import sends neither key.
+      ...(coldLane ? { callLane: 'cold' as const } : {}),
+      ...(stageConflict ? { routingBlock: 'stage_conflict' as const } : {}),
     });
     linkId = created.id;
     reused = false;
@@ -783,6 +878,7 @@ export async function runImport(externalApplicationId: string, deps: ImportDeps)
   return {
     status: 'imported', applicationLinkId: linkId, reused, decision, candidateId, shell,
     ...(legacyInviteSkipped ? { legacyInviteSkipped: true as const } : {}),
+    ...(stageConflict ? { routingBlocked: true as const } : {}),
   };
 }
 

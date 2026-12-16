@@ -17,14 +17,21 @@
  * 2. Otherwise a terminal phone state other than `completed` becomes its own key
  *    (abandoned_no_answer, phone_failed, wrong_number, opted_out,
  *    phone_cancelled); `failed` with the 0125 reason `screening_abandoned` is
- *    `screening_abandoned`, and `abandoned_no_answer` with the 0195 reason
- *    `pre_consent_hangup_limit` is `abandoned_hung_up`.
+ *    `screening_abandoned`, `abandoned_no_answer` with the 0195 reason
+ *    `pre_consent_hangup_limit` is `abandoned_hung_up`, and `cancelled` with the
+ *    0208 reason `stage_conflict` is `stage_conflict` ("Not called: moved between
+ *    New Lead and Hello Christy").
  * 3. Otherwise the stored status (trimmed; missing or blank is `new`).
  *
  * The key depends on the phone REASON, and the list sends the reason only to
  * interviewers and admins: a viewer's row has none, so a viewer's key for a
  * `failed/screening_abandoned` cycle is `phone_failed`, and for an
  * `abandoned_no_answer/pre_consent_hangup_limit` cycle `abandoned_no_answer`.
+ * The one exception is `stage_conflict` (VIEWER_VISIBLE_PHONE_REASONS): it says
+ * nothing about the candidate, and the owner wants everyone to see who was not
+ * called because of a stage move, so it is sent to viewers too and their key is
+ * `stage_conflict` as well. A viewer's key is the key of
+ * `{ ..., phone_state_reason: viewerPhoneStateReason(reason) }`.
  * The read model stores both keys for that reason (`status_key`,
  * `status_key_viewer`).
  */
@@ -69,6 +76,26 @@ export const PHONE_ABANDONED_REASON_DISPLAY_KEY: Readonly<Record<string, string>
   pre_consent_hangup_limit: 'abandoned_hung_up',
 };
 
+/**
+ * `cancelled` is split by its reason too. 0208 (cold / warm routing) closes a
+ * cycle whose application moved between New Lead and Hello Christy as
+ * `cancelled/stage_conflict`: it was never called and never will be.
+ */
+export const PHONE_CANCELLED_REASON_DISPLAY_KEY: Readonly<Record<string, string>> = {
+  stage_conflict: 'stage_conflict',
+};
+
+/**
+ * The phone reasons a viewer's row carries as well (every other reason is
+ * interviewer and above). Only codes that say nothing about the candidate.
+ */
+export const VIEWER_VISIBLE_PHONE_REASONS: ReadonlySet<string> = new Set(['stage_conflict']);
+
+/** The reason as a viewer's row carries it: the reason when viewer-visible, otherwise null. */
+export function viewerPhoneStateReason(reason: unknown): string | null {
+  return typeof reason === 'string' && VIEWER_VISIBLE_PHONE_REASONS.has(reason) ? reason : null;
+}
+
 /** The display key of a terminal phone state, or undefined when the state has none. */
 export function phoneTerminalDisplayKey(state: string, reason: unknown): string | undefined {
   if (!Object.prototype.hasOwnProperty.call(PHONE_TERMINAL_DISPLAY_KEY, state)) return undefined;
@@ -79,6 +106,10 @@ export function phoneTerminalDisplayKey(state: string, reason: unknown): string 
   if (state === 'abandoned_no_answer' && typeof reason === 'string'
     && Object.prototype.hasOwnProperty.call(PHONE_ABANDONED_REASON_DISPLAY_KEY, reason)) {
     return PHONE_ABANDONED_REASON_DISPLAY_KEY[reason];
+  }
+  if (state === 'cancelled' && typeof reason === 'string'
+    && Object.prototype.hasOwnProperty.call(PHONE_CANCELLED_REASON_DISPLAY_KEY, reason)) {
+    return PHONE_CANCELLED_REASON_DISPLAY_KEY[reason];
   }
   return PHONE_TERMINAL_DISPLAY_KEY[state];
 }

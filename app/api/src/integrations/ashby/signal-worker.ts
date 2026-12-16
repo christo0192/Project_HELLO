@@ -69,6 +69,7 @@ import {
 import type { AshbySignalPayload, EnqueueSpec, ReceiptStore } from './ports.js';
 import type { AshbyResult, OpaqueRecord } from './types.js';
 import { admitStageAfterActivation, type ApplicationHistoryLister } from './activation-admission.js';
+import { matchColdLane, type ColdLane } from './routing-lanes.js';
 import type { QueueJob, FailOutcome } from '../../lib/queue/types.js';
 
 /** Queue name for inbound Ashby webhook signals. */
@@ -290,6 +291,24 @@ export interface SignalWorkerDeps {
    * Default `undefined`: the signal path is byte-identical to before.
    */
   nudgeProgress?: (input: { applicationId: string }) => Promise<unknown> | unknown;
+  /**
+   * The COLD lane (0208, routing-lanes.ts): the job's New Lead lane, or null.
+   * Consulted ONLY where today's path answers `stage_not_ai`, so it can only
+   * add an import, never remove one. Must not throw (the source answers null
+   * on any failure). Absent = byte-identical to before.
+   */
+  coldLane?: (jobId: string) => Promise<ColdLane | null>;
+  /**
+   * The cold lane's history check (the "newly added" fence, or no fence for a
+   * test pass). Required with `coldLane` under the activation fence; a throw
+   * fails the job so the queue retries.
+   */
+  admitColdByHistory?: (input: {
+    applicationId: string;
+    stageId: string;
+    fenceAt: string | null;
+    deadlineAt?: number;
+  }) => Promise<'admit' | 'not_after_activation'>;
 }
 
 /** Queue name for application imports scheduled from an eligible signal. */
@@ -434,6 +453,12 @@ export async function processAshbySignal(
   // The current stage must be the mapping's AI screening stage. A human/TA/other
   // stage → no import.
   if (!stageId || stageId !== mapping.aiScreeningStageId) {
+    // ── 0208: the cold lane (New Lead), added beside today's path ─────────
+    // Only reached where the answer would otherwise be `stage_not_ai`.
+    const cold = stageId ? await coldAdmission(deps, { applicationId, jobId, stageId, candidateId: view.candidateId }, context) : 'no';
+    if (cold === 'admit' && stageId) {
+      return scheduleImport(deps, payload, { applicationId, jobId, stageId });
+    }
     // CONDITIONAL — a human can move the candidate INTO the AI stage, and the
     // stage-centric dedup identity would suppress that re-entry forever if we
     // terminalised here (B2).
@@ -487,6 +512,56 @@ export async function processAshbySignal(
   }
   await mark(deps, payload, 'processed');
   return { decision: 'import_eligible', applicationId, jobId, stageId };
+}
+
+/**
+ * 0208: may this application enter through the job's COLD lane? `no` when
+ * there is no lane, the stage is not its New Lead stage, or the lane is closed
+ * for this candidate; `fenced` when history says it was not newly added.
+ * Under the activation fence the history check is required: without the seam
+ * the answer is `no` (fail closed for the cold lane only).
+ */
+async function coldAdmission(
+  deps: SignalWorkerDeps,
+  input: { applicationId: string; jobId: string; stageId: string; candidateId?: string },
+  context: { deadlineAt?: number },
+): Promise<'admit' | 'fenced' | 'no'> {
+  if (!deps.coldLane) return 'no';
+  let lane: ColdLane | null = null;
+  try {
+    lane = await deps.coldLane(input.jobId);
+  } catch {
+    lane = null;
+  }
+  const match = matchColdLane(lane, input.stageId, input.candidateId);
+  if (!lane || !match) return 'no';
+  if (deps.enforceActivationFence) {
+    if (!deps.admitColdByHistory) return 'no';
+    const fenceAt = match.viaTest ? null : lane.fenceAt;
+    // An open lane with no fence time is a contract breach: admit nobody.
+    if (!match.viaTest && !fenceAt) return 'fenced';
+    // A provider failure throws: the leased queue retries the signal.
+    const verdict = await deps.admitColdByHistory({
+      applicationId: input.applicationId, stageId: input.stageId, fenceAt, deadlineAt: context.deadlineAt,
+    });
+    if (verdict !== 'admit') return 'fenced';
+  }
+  return 'admit';
+}
+
+/** The `import_eligible` tail, identical to the Hello Christy path's. */
+async function scheduleImport(
+  deps: SignalWorkerDeps,
+  payload: AshbySignalPayload,
+  ids: { applicationId: string; jobId: string; stageId: string },
+): Promise<SignalResult> {
+  if (deps.onImportEligible) {
+    const scheduled: { applicationId: string; jobId: string; stageId: string; source?: AshbySignalPayload['source']; explicitImportRunId?: string } = { ...ids };
+    if (payload.source) scheduled.source = payload.source;
+    await deps.onImportEligible(scheduled);
+  }
+  await mark(deps, payload, 'processed');
+  return { decision: 'import_eligible', ...ids };
 }
 
 // ── Leased runner: claim → process → commit under the live lease ─────────────
