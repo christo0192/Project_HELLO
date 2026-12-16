@@ -135,7 +135,7 @@ function column(name: string): Record<string, Element> {
 }
 
 describe('the Review column (Variant 1)', () => {
-  it('is a real column headed "Review", right after Recommendation and before Waiting', async () => {
+  it('is a real column headed "Review", right after Recommendation and before Date', async () => {
     mockApi.listCandidates.mockResolvedValue(ROWS);
     renderPage();
     await waitFor(reviewControl);
@@ -143,7 +143,7 @@ describe('the Review column (Variant 1)', () => {
     const order = headers();
     const review = order.indexOf('Review');
     expect(order[review - 1]).toMatch(/^Recommendation/);
-    expect(order[review + 1]).toMatch(/^Waiting/);
+    expect(order[review + 1]).toMatch(/^Date/);
     // Status only: no sort button in its header.
     expect(within(screen.getByRole('columnheader', { name: 'Review' })).queryByRole('button')).toBeNull();
   });

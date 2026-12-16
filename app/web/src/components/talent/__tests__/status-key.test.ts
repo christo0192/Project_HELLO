@@ -2,15 +2,15 @@
  * M045 S9: the display status key lives in ./status-key.ts, one module the API's list read model
  * compiles too (a byte-identical copy, pinned by the API test candidate-facts-status-key.test.ts).
  * These tests pin the cases both packages share, and that the page's own helpers (the badge key,
- * the arriving-shell flag, the waiting time) agree with the shared functions for every combination
+ * the arriving-shell flag, the date added) agree with the shared functions for every combination
  * the read model stores.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from '../status-key';
+import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from '../status-key';
 import { candidateStatusKey } from '../status';
-import { candidateWaitingSince, isInFlightShell } from '../candidateFilters';
+import { candidateAddedAt, isInFlightShell } from '../candidateFilters';
 import type { Candidate } from '../../../types';
 
 interface KeyCase {
@@ -53,7 +53,7 @@ describe('the page agrees with the shared functions for every combination the re
     }
   });
 
-  it('arriving shell and waiting time', () => {
+  it('arriving shell and date added', () => {
     const names = [null, '', '   ', 'Made Up', ' x '];
     const reviews = [null, 'processing', 'ready', 'needs_review', 'cancelled'];
     const intakes = [null, 'resume_parsing', 'phone_parsing'];
@@ -61,10 +61,12 @@ describe('the page agrees with the shared functions for every combination the re
       const c = { name, resume_review, intake_type } as unknown as Candidate;
       expect(isInFlightShell(c), JSON.stringify(c)).toBe(isInFlightShellOf(c));
     }
+    // The date added is the same for every status and phone state: created_at, or null when unreadable.
     for (const status of STATUSES) for (const phone_state of PHONE_STATES) {
-      for (const created_at of ['2026-11-20T10:00:00.000Z', 'not a date']) {
+      for (const created_at of ['2026-11-20T10:00:00.000Z', '2026-11-20T10:00:00.123456+00:00', 'not a date', '']) {
         const c = { status, phone_state, phone_state_reason: null, created_at } as unknown as Candidate;
-        expect(candidateWaitingSince(c), JSON.stringify(c)).toBe(waitingSinceOf(candidateStatusKeyOf(c), created_at));
+        expect(candidateAddedAt(c), JSON.stringify(c)).toBe(addedAtOf(created_at));
+        expect(candidateAddedAt(c), JSON.stringify(c)).toBe(created_at === 'not a date' || created_at === '' ? null : created_at);
       }
     }
   });

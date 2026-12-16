@@ -50,7 +50,7 @@ function forgetFailedResponses(app: AppHarness) {
 }
 
 test.describe('Candidates page', () => {
-  for (const address of ['/candidates', '/candidates?status=screened', '/candidates?sort=score&dir=asc&size=25', '/candidates?page=2', '/candidates?q=a']) {
+  for (const address of ['/candidates', '/candidates?status=screened', '/candidates?sort=score&dir=asc&size=25', '/candidates?sort=date&dir=asc', '/candidates?page=2', '/candidates?q=a']) {
     test(`shows the same thing in both modes at ${address}`, async ({ app, page }) => {
       app.db.reviewMarks.enabled = true;
       await app.goto(address);

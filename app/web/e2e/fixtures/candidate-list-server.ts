@@ -28,7 +28,7 @@ import type { Candidate } from '../../src/types';
 // (e2e/tsconfig.json). The page's filter, order and status rules are restated below from
 // candidateFilters.ts and status.ts, on the shared dependency-free helpers.
 import { matchesCandidateSearch } from '../../src/components/talent/candidateSearch';
-import { candidateStatusKeyOf, candidateStatusKeyParts, isInFlightShellOf, waitingSinceOf } from '../../src/components/talent/status-key';
+import { addedAtOf, candidateStatusKeyOf, candidateStatusKeyParts, isInFlightShellOf } from '../../src/components/talent/status-key';
 import { candidateMatchesJobState, type FilterableRole } from '../../src/lib/mapped-roles';
 import { nextNotReviewed, othersNotReviewed, reviewQueueOf } from '../../src/lib/review-queue';
 import {
@@ -121,7 +121,7 @@ interface ListFilters {
 interface ListView {
   page: number;
   size: number;
-  sort: 'score' | 'waiting' | null;
+  sort: 'score' | 'date' | null;
   dir: 'asc' | 'desc';
 }
 
@@ -140,7 +140,7 @@ function parseList(params: URLSearchParams): { filters: ListFilters; view: ListV
   const page = Number(params.get('page'));
   const size = Number(params.get('size'));
   const rawSort = params.get('sort');
-  const sort = rawSort === 'score' || rawSort === 'waiting' ? rawSort : null;
+  const sort = rawSort === 'score' || rawSort === 'date' ? rawSort : null;
   return {
     filters: {
       statuses: pickIn(params.get('status'), STATUS_ORDER),
@@ -182,8 +182,9 @@ function orderList(rows: readonly Candidate[], view: ListView, keepArrivals: boo
   if (view.sort === null) return keepArrivals ? [...rows] : [...rows.filter((c) => !isShell(c)), ...rows.filter(isShell)];
   const keyOf = (c: Candidate): number | null => {
     if (view.sort === 'score') return c.latest_score ?? null;
-    const since = waitingSinceOf(statusKey(c), c.created_at);
-    return since === null ? null : -Date.parse(since);
+    // The date added: ascending is oldest first, descending newest first.
+    const added = addedAtOf(c.created_at);
+    return added === null ? null : Date.parse(added);
   };
   const direction = view.dir === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {

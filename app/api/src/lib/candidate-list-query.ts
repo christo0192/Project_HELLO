@@ -126,7 +126,12 @@ export const candidateListQuerySchema = z.object({
   dir: text(8),
 });
 
-export type CandidateSortKey = 'score' | 'waiting';
+/**
+ * The list's sorts (candidateFilters.ts CandidateSortKey): by score, and by the date the candidate was
+ * added. `waiting` (the Date column's name before 2026-12-15) is no longer a sort: an old `sort=waiting`
+ * address reads as no sort, as any unknown value does.
+ */
+export type CandidateSortKey = 'score' | 'date';
 
 export interface CandidateListFilters {
   statuses: string[];
@@ -227,7 +232,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
   if (role !== '' && !ANY_CASE_UUID.test(role)) return { ok: false, field: 'role' };
   const page = Number(raw.page);
   const size = Number(raw.size);
-  const sort = raw.sort === 'score' || raw.sort === 'waiting' ? raw.sort : null;
+  const sort = raw.sort === 'score' || raw.sort === 'date' ? raw.sort : null;
   return {
     ok: true,
     filters: {
@@ -291,13 +296,40 @@ export type CandidateListOrder =
 /**
  * The page's order (orderCandidates): no sort keeps arrivals after the named rows unless the view
  * asks for them (`arriving`, a resume-review filter or a search); a sort and its direction.
+ *
+ * The order names are 0191's (candidate_list_order_sql, its keyset and indexes), which no longer match
+ * the column: 0191's `waiting_*` orders are by `waiting_since`, which holds the date added since facts
+ * version 5. `waiting_desc` ("longest waiting first") is `waiting_since` ASCENDING, so the Date sort maps
+ * across: date asc (oldest first) is `waiting_desc`, date desc (newest first) is `waiting_asc`. Every
+ * case is spelled out, with no cast, so a sort or direction this switch does not map fails to compile
+ * instead of reaching the SQL as an order it refuses (22023, a 400 on every Date sort).
  */
 export function candidateListOrder(filters: CandidateListFilters, view: Pick<CandidateListView, 'sort' | 'dir'>): CandidateListOrder {
-  if (view.sort === null) {
-    const keepArrivals = filters.arriving || filters.resumeReview.length > 0 || filters.query !== '';
-    return keepArrivals ? 'arrivals_in_place' : 'default';
+  switch (view.sort) {
+    case null: {
+      const keepArrivals = filters.arriving || filters.resumeReview.length > 0 || filters.query !== '';
+      return keepArrivals ? 'arrivals_in_place' : 'default';
+    }
+    case 'score':
+      switch (view.dir) {
+        case 'desc': return 'score_desc';
+        case 'asc': return 'score_asc';
+        default: return unmapped(view.dir);
+      }
+    case 'date':
+      switch (view.dir) {
+        case 'desc': return 'waiting_asc';
+        case 'asc': return 'waiting_desc';
+        default: return unmapped(view.dir);
+      }
+    default:
+      return unmapped(view.sort);
   }
-  return `${view.sort}_${view.dir}` as CandidateListOrder;
+}
+
+/** Compile-time exhaustiveness for candidateListOrder: reached only by a value its switch does not map. */
+function unmapped(value: never): never {
+  throw new Error(`candidate_list_order_unmapped:${String(value)}`);
 }
 
 /** Who is asking, as authenticated: the only source of the scope and the redactions. */

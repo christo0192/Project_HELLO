@@ -18,5 +18,5 @@ export { GaugeChart } from './GaugeChart';
 export type { GaugeChartProps } from './GaugeChart';
 export { BarList } from './BarList';
 export type { BarListDatum, BarListProps, BarTone } from './BarList';
-export { formatDayLabel, formatDay, formatDayTime, countPerDay } from './dates';
+export { formatDayLabel, formatDay, formatDayTime, formatRecentDay, countPerDay } from './dates';
 export type { DayFormatOptions } from './dates';

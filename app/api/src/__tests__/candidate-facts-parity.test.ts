@@ -105,10 +105,12 @@ describe('the stored facts equal the legacy list, field by field', () => {
     expect([at(3).dial_count, at(8).dial_count, at(26).dial_count, at(23).dial_count]).toEqual([3, 0, 2, null]);
     // Arriving shells, and a named one that is not.
     expect([at(13).in_flight_shell, at(14).in_flight_shell, at(26).in_flight_shell]).toEqual([true, true, false]);
-    // Waiting since: created_at while the key waits; null once decided or ended.
+    // The date added (version 5, stored as waiting_since): created_at for every candidate, decided or ended too.
     expect(at(0).waiting_since).toBe(fiso(1000));
     expect(at(9).waiting_since).toBe(fiso(1009));
-    expect([at(10).waiting_since, at(3).waiting_since]).toEqual([null, null]);
+    expect([at(10).status_key, at(3).status_key]).toEqual(['advanced', 'abandoned_no_answer']);
+    expect([at(10).waiting_since, at(3).waiting_since]).toEqual([fiso(1010), fiso(1003)]);
+    for (const row of f.values()) expect(row.waiting_since, row.candidate_id).toBe(row.created_at);
     // The R1 assessment is not the latest; only an R1 assessment is no assessment.
     expect([at(15).latest_recommendation, at(15).latest_score, at(15).review_state]).toEqual(['hold', 55, 'reviewed']);
     expect([at(16).latest_recommendation, at(16).latest_score, at(16).review_state]).toEqual([null, null, null]);
