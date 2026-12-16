@@ -330,7 +330,12 @@ function world() {
 const CAND = 'cand-1';
 
 describe('the flow on a fake tenant', () => {
-  beforeEach(() => vi.stubEnv('ASHBY_RECOMMENDATION_TAGS_ENABLED', 'true'));
+  beforeEach(() => {
+    vi.stubEnv('ASHBY_RECOMMENDATION_TAGS_ENABLED', 'true');
+    // Request 2A: the insufficient-evidence cases here are the held path (the
+    // thin-scorecard switch OFF); the switch-on twin follows them.
+    vi.stubEnv('ASHBY_THIN_SCORECARDS_ENABLED', 'false');
+  });
   afterEach(() => vi.unstubAllEnvs());
 
   it('a new verdict tags the candidate, and a second pass writes nothing', async () => {
@@ -416,6 +421,19 @@ describe('the flow on a fake tenant', () => {
     await w.drain();
     expect(w.tenant.christyTitlesOn(CAND)).toEqual([TITLES.reject]);
     expect(w.db.tagOps().at(-1)).toMatchObject({ state: 'succeeded', anchor: 'christy_tag_reject' });
+  });
+
+  it('request 2A, switch on: a thin result with a verdict takes the normal path, and the tag still swaps to its lean', async () => {
+    vi.stubEnv('ASHBY_THIN_SCORECARDS_ENABLED', 'true');
+    const w = world();
+    w.db.addLink('link-1', 'app-1', CAND);
+    await w.complete('link-1', 'session-1', 'advance');
+    await w.drain();
+    const outcome = await w.complete('link-1', 'session-2', 'reject', 'insufficient');
+    // Parked for its scorecard like any result (the card itself is the store's).
+    expect(outcome.status).toBe('parked');
+    await w.drain();
+    expect(w.tenant.christyTitlesOn(CAND)).toEqual([TITLES.reject]);
   });
 
   it('a provisional Reject is tagged Reject', async () => {

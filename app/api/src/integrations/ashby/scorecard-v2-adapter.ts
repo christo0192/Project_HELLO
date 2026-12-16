@@ -118,6 +118,13 @@ export interface ScorecardSourceFromV2Options {
   readonly reviewPath: string;
   /** Opaque Ashby application id, when the caller has it (execute-time needs it). */
   readonly externalApplicationId?: string;
+  /**
+   * Request 2A: a line placed FIRST in the Summary, ahead of the header (the
+   * thin-call line of thin-scorecard.ts). Its length is reserved out of the
+   * whole-line budget, so it always survives the 2000-character bound. Absent,
+   * null or empty: the Summary is byte-for-byte what it was before.
+   */
+  readonly leadLine?: string | null;
 }
 
 /**
@@ -198,6 +205,11 @@ function formatWeighted(weighted: number): string {
  * metric in the order they were configured. Lines are added whole until the
  * total budget is reached, so a rationale is never cut mid-sentence by the
  * summary bound (individual rationales are bounded separately).
+ *
+ * `lead` (request 2A, the thin-call line) goes first, before the header. Its
+ * length and one newline are taken out of the budget before any line is
+ * added, so the lead can never be pushed out; on a long card the last metric
+ * lines leave the Summary instead (their scores stay in their own fields).
  */
 export function buildV2RichSummary(
   weighted: number,
@@ -205,7 +217,11 @@ export function buildV2RichSummary(
   maxTotalLen: number = MAX_SUMMARY_TOTAL_LEN,
   scaleMax: number = SCORE_MAX,
   coverage?: { readonly scored: number; readonly notScored: number },
+  lead?: string | null,
 ): string {
+  if (typeof lead === 'string' && lead.length > 0) {
+    return `${lead}\n${buildV2RichSummary(weighted, lines, maxTotalLen - lead.length - 1, scaleMax, coverage)}`;
+  }
   // COVERAGE IS STATED, NOT IMPLIED. Since partial rows publish (see the gate
   // in `scorecardSourceFromV2Assessment`), a reader in Ashby must be able to
   // tell a 4-of-5 card from a 5-of-5 one WITHOUT counting the lines below —
@@ -390,6 +406,7 @@ export function scorecardSourceFromV2Assessment(
   const summary = buildV2RichSummary(
     weighted, summaryLines, MAX_SUMMARY_TOTAL_LEN, scaleMax,
     { scored: scoredMetricCount, notScored: unscoredLines.length },
+    options.leadLine,
   );
 
   // 6. Provenance — same keys the v1 builder reads, all optional.

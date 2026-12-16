@@ -321,19 +321,23 @@ function resumeConflictsOf(a: Assessment): ResumeConflict[] {
 
 /**
  * "AI scorecard sent 11:58 IST", only over the session the write came from. A link holds one write, so
- * a re-screen or an older session on screen is not what reached Ashby, and a row held from Ashby never
- * reads as sent. It gives the date too when the write did not land on the session's own day.
+ * a re-screen or an older session on screen is not what reached Ashby. The write's own state is the
+ * truth: since request 2A a thin call's card can reach Ashby, so a thin row whose write succeeded reads
+ * "AI scorecard sent ... (for a thin call)": it names the call, not the card, because a few cards written
+ * before 0114 graded calls carry no thin line. One with no succeeded write says nothing. It
+ * gives the date too when the write did not land on the session's own day.
  */
 function scorecardSentNote(
   write: AshbyCandidateWorkflowOperation | undefined,
   sessionCreatedAt: string | null | undefined,
-  held: boolean,
+  thin: boolean,
 ): string | null {
-  if (!write || !sessionCreatedAt || held || write.state !== 'succeeded') return null;
+  if (!write || !sessionCreatedAt || write.state !== 'succeeded') return null;
   if (Date.parse(write.sessionCreatedAt ?? '') !== Date.parse(sessionCreatedAt)) return null;
-  if (!write.updatedAt) return 'AI scorecard sent';
+  const mark = thin ? ' (for a thin call)' : '';
+  if (!write.updatedAt) return `AI scorecard sent${mark}`;
   const sameDay = istDateOf(write.updatedAt) === istDateOf(sessionCreatedAt);
-  return `AI scorecard sent ${sameDay ? formatIstTime(write.updatedAt) : formatIstDateTime(write.updatedAt)}`;
+  return `AI scorecard sent ${sameDay ? formatIstTime(write.updatedAt) : formatIstDateTime(write.updatedAt)}${mark}`;
 }
 
 /** Null-safe: a role_fit worth rendering has at least one tag or a note. */

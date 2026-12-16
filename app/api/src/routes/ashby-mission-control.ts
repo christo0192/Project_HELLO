@@ -52,6 +52,10 @@
  *                                    expected Ashby calls; { dryRun: false }
  *                                    marks every link due for the worker
  *                                    (idempotent, audited, no Ashby call)
+ *   POST /scorecards/thin-backfill — admin (request 2A): { dryRun, scope,
+ *                                    limit? } lists the thin calls that never
+ *                                    got a card (0204) and runs each through
+ *                                    the live scorecard seam; counts only
  *
  * Every mutation is race-safe + audited inside its RPC (0031), the M031
  * stage-catalogue writes included. Candidate results are never exposed here.
@@ -63,7 +67,21 @@ import { requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { createLogger } from '../lib/logger.js';
 import { legacyBrowserScreeningGuard } from '../lib/legacy-browser-screening.js';
-import { createMissionControlStore, type MissionControlStore } from '../integrations/ashby/workflow-stores.js';
+import {
+  createMissionControlStore,
+  createWorkflowStores,
+  type MissionControlStore,
+} from '../integrations/ashby/workflow-stores.js';
+import { thinScorecardsEnabled } from '../integrations/ashby/thin-scorecard.js';
+import {
+  countThinBackfillRows,
+  readThinBackfillRows,
+  runThinBackfill,
+  THIN_BACKFILL_MAX_ROWS,
+  type ThinBackfillCounts,
+  type ThinBackfillEnqueue,
+  type ThinBackfillRow,
+} from '../integrations/ashby/thin-scorecard-backfill.js';
 import {
   loadAshbyConfig,
   loadAshbyRuntimeConfig,
@@ -363,6 +381,44 @@ export interface AshbyMissionControlDeps {
    * 0138 tables through the 0139 functions with the service role.
    */
   progress?: ProgressStore;
+  /**
+   * Request 2A: the thin-call scorecard backfill's two seams (tests).
+   * Production reads the 0204 list with the service role, and enqueues
+   * through `createWorkflowStores(supabase, adminId).enqueueScorecardWrite`,
+   * the live path's seam, under the admin's id.
+   */
+  thinBackfill?: {
+    readRows(includePaused: boolean, limit: number): Promise<ThinBackfillRow[]>;
+    enqueueFor(actorId: string): ThinBackfillEnqueue;
+  };
+}
+
+/** The thin backfill's counts, as the audit rows carry them (flat, counts only). */
+function thinCountsAudit(prefix: string, c: ThinBackfillCounts): Record<string, number> {
+  return {
+    [`${prefix}rows`]: c.rows,
+    [`${prefix}enabled`]: c.byMappingStatus.enabled,
+    [`${prefix}paused`]: c.byMappingStatus.paused,
+    [`${prefix}advance`]: c.byVerdict.advance,
+    [`${prefix}hold`]: c.byVerdict.hold,
+    [`${prefix}reject`]: c.byVerdict.reject,
+    [`${prefix}in_ai_stage`]: c.inAiStage,
+    [`${prefix}answered_none`]: c.answeredNone,
+  };
+}
+
+/** The exact body of the thin backfill, or null. */
+function thinBackfillBody(raw: unknown): { dryRun: boolean; scope: 'enabled' | 'all'; limit: number | null } | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const body = raw as Record<string, unknown>;
+  const keys = Object.keys(body);
+  if (!keys.every((k) => k === 'dryRun' || k === 'scope' || k === 'limit')) return null;
+  if (typeof body.dryRun !== 'boolean') return null;
+  if (body.scope !== 'enabled' && body.scope !== 'all') return null;
+  if (!('limit' in body)) return { dryRun: body.dryRun, scope: body.scope, limit: null };
+  const limit = body.limit;
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > THIN_BACKFILL_MAX_ROWS) return null;
+  return { dryRun: body.dryRun, scope: body.scope, limit };
 }
 
 export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = {}): Router {
@@ -466,6 +522,15 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       enabled: config.enabled,
       runtimeActive: isAshbyRuntimeActive(loadAshbyConfig(source), loadAshbyRuntimeConfig(source)),
     };
+  };
+  // Request 2A: the thin-call backfill's list (0204) and the live scorecard
+  // seam, built under the admin's id so each enqueue's audit row names them.
+  const thinBackfill = deps.thinBackfill ?? {
+    readRows: (includePaused: boolean, limit: number) => readThinBackfillRows(supabase as never, includePaused, limit),
+    enqueueFor(actorId: string): ThinBackfillEnqueue {
+      const stores = createWorkflowStores(supabase as never, actorId);
+      return (applicationLinkId, sessionId, opts) => stores.enqueueScorecardWrite!(applicationLinkId, sessionId, opts);
+    },
   };
   const scorecardPreview = deps.scorecardPreview ?? {
     async readMapping(mappingId: string): Promise<{ roleId: string | null; feedbackFormId: string | null } | undefined> {
@@ -1332,6 +1397,70 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
     });
     // Rows were marked due now: the progress loop starts reading them.
     if (start.marked > 0 || start.seeded > 0) wake('ashby:progress');
+  });
+
+  // ── Thin-call scorecard backfill (admin, request 2A) ──────────────────────
+  // Owner decision (2026-12-15): "push the scorecard in ashby for the
+  // previously missed ones". 0204 lists the links whose newest assessment is a
+  // thin call with a verdict and that never had a card; each one runs, one at
+  // a time, through `enqueueScorecardWrite`, the live path's seam: the same
+  // build, the same thin line, the same refusals and the same marker. Body,
+  // exactly: `{ dryRun: boolean, scope: 'enabled' | 'all', limit?: 1..200 }`.
+  // `scope: 'all'` also takes paused (never archived) screening mappings;
+  // `limit` takes the first rows in 0204's order (paused first, oldest first),
+  // which is how the runbook's canary of one is written. A dry run runs every
+  // check and enqueues nothing (`would_enqueue`, or the refusal the real run
+  // would make, such as `session_mismatch`). Repeat-safe: a link with
+  // any card is never listed again. Answers and audit rows carry counts only.
+  // No stage move, ever. The switch off answers 409 and lists nothing.
+  router.post('/scorecards/thin-backfill', requireRole('admin'), async (req: Request, res: Response) => {
+    const actorId = req.authUser?.id ?? null;
+    if (!actorId) { res.status(403).json({ ok: false, error: 'forbidden' }); return; }
+    const body = thinBackfillBody(req.body as unknown);
+    if (!body) { res.status(400).json({ ok: false, error: 'invalid_thin_backfill_request' }); return; }
+    if (!thinScorecardsEnabled()) { res.status(409).json({ ok: false, error: 'thin_scorecards_off' }); return; }
+
+    let rows: ThinBackfillRow[];
+    try {
+      // One more than may run, so "too many" is visible.
+      rows = await thinBackfill.readRows(body.scope === 'all', THIN_BACKFILL_MAX_ROWS + 1);
+    } catch {
+      // Never echo why (before 0204 is applied PostgREST names the function).
+      res.status(500).json({ ok: false, error: 'mission_control_read_error' }); return;
+    }
+    if (rows.length > THIN_BACKFILL_MAX_ROWS) {
+      res.status(409).json({ ok: false, error: 'too_many', max: THIN_BACKFILL_MAX_ROWS }); return;
+    }
+    const selected = body.limit === null ? rows : rows.slice(0, body.limit);
+    const listed = countThinBackfillRows(rows);
+    const processed = countThinBackfillRows(selected);
+    const trail = {
+      resource: 'ashby_thin_scorecard_backfill',
+      dry_run: body.dryRun,
+      scope: body.scope,
+      limit: body.limit,
+      ...thinCountsAudit('listed_', listed),
+      ...thinCountsAudit('processed_', processed),
+    };
+    try {
+      // Fail closed: no audit row, nothing enqueued (and no dry run either).
+      await recordAudit(req, body.dryRun ? 'resource.read' : 'resource.update', 200, {
+        metadata: { ...trail, phase: 'start' },
+        failClosed: true,
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: body.dryRun ? 'mission_control_read_error' : 'mission_control_action_error' }); return;
+    }
+    const results = await runThinBackfill(selected, thinBackfill.enqueueFor(actorId), {
+      dryRun: body.dryRun,
+      allowPausedMapping: body.scope === 'all',
+    });
+    if (!body.dryRun) {
+      // The enqueues are audited in their own transactions (0134 audit_events
+      // row per operation); this trail is best-effort.
+      await recordProgressTrail(req, { ...trail, phase: 'done', results: { ...results } });
+    }
+    res.json({ ok: true, dryRun: body.dryRun, scope: body.scope, limit: body.limit, listed, processed, results: { ...results } });
   });
 
   // ── Read-only feedback-form schema discovery (admin) ──────────────────────

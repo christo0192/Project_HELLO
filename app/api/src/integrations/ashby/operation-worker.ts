@@ -78,6 +78,7 @@ import {
   BROWSER_SCREENING_RETIRED,
   legacyBrowserScreeningEnabled,
 } from '../../lib/legacy-browser-screening.js';
+import { hasThinCallLine, thinScorecardsEnabled, THIN_MARK_MISSING } from './thin-scorecard.js';
 
 /**
  * `OperationWorkerDeps.onEvent` kind emitted when an invite_delivery operation
@@ -283,10 +284,14 @@ export async function runClaimedAshbyOperation(
         const r = await deps.stores.failOperation(claim.id, claim.leaseToken, 'assessment_missing', true);
         return { claimed: true, operationType: claim.operationType, committed: false, staleLease: r === 'not_owned', code: 'assessment_missing' };
       }
-      // C3 (0114 §4): an operation enqueued before its source was graded (or
-      // whose source was regraded) must never write an INSUFFICIENT-evidence
-      // interview to Ashby. Non-retryable: retrying cannot add evidence.
-      if (source.evidenceGrade === 'insufficient') {
+      // C3 (0114 §4): while ASHBY_THIN_SCORECARDS_ENABLED is OFF, an operation
+      // enqueued before its source was graded (or whose source was regraded)
+      // must never write an INSUFFICIENT-evidence interview to Ashby.
+      // Non-retryable: retrying cannot add evidence (an admin retries it in
+      // Mission Control once the switch is back on). With it on (request 2A)
+      // a thin source is written, marked as thin.
+      const thin = source.evidenceGrade === 'insufficient';
+      if (thin && !thinScorecardsEnabled()) {
         const r = await deps.stores.failOperation(claim.id, claim.leaseToken, 'evidence_insufficient', false);
         return { claimed: true, operationType: claim.operationType, committed: false, staleLease: r === 'not_owned', code: 'evidence_insufficient' };
       }
@@ -294,6 +299,15 @@ export async function runClaimedAshbyOperation(
       if (!built.ok) {
         const r = await deps.stores.failOperation(claim.id, claim.leaseToken, `scorecard_${built.reason}`, false);
         return { claimed: true, operationType: claim.operationType, committed: false, staleLease: r === 'not_owned', code: `scorecard_${built.reason}` };
+      }
+      // M1 (request 2A): a thin card can never reach Ashby without its thin
+      // line. The worker rebuilds the card from the source and never compares
+      // the stored marker, so the content itself is checked. Non-retryable:
+      // the same source would build the same card.
+      if (thin && !hasThinCallLine(built.scorecard.summary)) {
+        const r = await deps.stores.failOperation(claim.id, claim.leaseToken, THIN_MARK_MISSING, false);
+        emit('blocked', THIN_MARK_MISSING);
+        return { claimed: true, operationType: claim.operationType, committed: false, staleLease: r === 'not_owned', code: THIN_MARK_MISSING };
       }
       // ── Which binding? ────────────────────────────────────────────────
       // v1: the verified static table, unchanged.

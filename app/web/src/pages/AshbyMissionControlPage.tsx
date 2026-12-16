@@ -1260,7 +1260,7 @@ export function AshbyMissionControlPage() {
         sentence([
           [workflows.filter((w) => w.operations.some((op) => op.state === 'failed')).length, 'with a failed operation'],
           [workflows.filter(notQueuedForWriteback).length, 'not queued for write-back'],
-          [workflows.filter((w) => w.heldForEvidence === true).length, 'held for interview evidence'],
+          [workflows.filter((w) => w.heldForEvidence === true).length, 'with a thin call and no scorecard'],
           // A phone-parsing link's `failed_review` resume was set aside, not
           // left for review: it fell back to phone parsing (M017).
           [
@@ -1371,15 +1371,17 @@ export function AshbyMissionControlPage() {
                     </span>
                   </StatusBadge>
                 )}
-                {/* C3: parked for a human because the newest scorecard's
-                    interview evidence was too thin to publish. No scorecard
-                    reaches Ashby until someone acts — usually a re-screen
-                    from the candidate page. The Christy tag still follows
-                    the raw verdict's lean (M028). */}
+                {/* C3: the newest call was too thin to decide on (interview
+                    evidence insufficient) and the link has NO scorecard in
+                    Ashby. Since request 2A a thin call with a verdict gets a
+                    card marked as thin, so this badge means a thin call with
+                    no verdict, or one whose write was refused. Usually a
+                    re-screen from the candidate page. The Christy tag still
+                    follows the raw verdict's lean (M028). */}
                 {w.heldForEvidence === true && (
                   <StatusBadge tone="warning">
-                    <span title="The newest scorecard was graded insufficient interview evidence, so it is held for review and will not be written to Ashby. A re-screen is recommended.">
-                      Held for evidence
+                    <span title="The newest call was too thin to decide and no scorecard was written to Ashby for it. A re-screen is recommended.">
+                      Thin call, no scorecard
                     </span>
                   </StatusBadge>
                 )}
@@ -1394,7 +1396,7 @@ export function AshbyMissionControlPage() {
                 )}
                 {w.heldForEvidence === null && (
                   <StatusBadge tone="neutral">
-                    <span title="Whether this scorecard is held for interview evidence could not be read just now. Reload the page to check again.">
+                    <span title="Whether the newest call was too thin to decide could not be read just now. Reload the page to check again.">
                       Evidence hold unknown
                     </span>
                   </StatusBadge>

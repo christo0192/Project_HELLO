@@ -35,6 +35,11 @@ describe('ashbyErrorCodeLabel', () => {
     expect(ASHBY_ERROR_CODE_LABELS.ashby_tag_contended).toBe('Christy tags changed during the update');
   });
 
+  it('words the thin-call codes (request 2A)', () => {
+    expect(ashbyErrorCodeLabel('evidence_insufficient')).toBe('Held: not enough interview evidence');
+    expect(ashbyErrorCodeLabel('thin_mark_missing')).toBe('Not sent: the thin-call line was missing');
+  });
+
   it('is empty for no code', () => {
     expect(ashbyErrorCodeLabel(null)).toBe('');
     expect(ashbyErrorCodeLabel(undefined)).toBe('');

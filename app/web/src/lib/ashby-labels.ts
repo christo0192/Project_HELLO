@@ -14,8 +14,12 @@ export const ASHBY_ERROR_CODE_LABELS: Readonly<Record<string, string>> = {
   provider_timeout: 'Ashby timed out',
   timeout: 'Timed out',
   // C3 (0114): the worker refused to write a scorecard whose interview
-  // evidence was insufficient. Non-retryable by design.
+  // evidence was insufficient, while the thin-scorecard switch was off.
+  // Non-retryable by design; Retry once the switch is back on.
   evidence_insufficient: 'Held: not enough interview evidence',
+  // Request 2A: a thin call's card was built without its "Thin call" line, so
+  // it was not sent (a card cannot be retracted). Tell engineering.
+  thin_mark_missing: 'Not sent: the thin-call line was missing',
   // M027 (0134): the Christy verdict tag lane. None of these touches a scorecard.
   // Each says the cause only: the same code is shown while the operation waits
   // (Pending) and after its wait ran out (Failed), and the state beside it says
