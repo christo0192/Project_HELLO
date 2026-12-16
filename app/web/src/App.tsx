@@ -39,6 +39,7 @@ import { StatusPage } from './pages/StatusPage';
 import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { hikuEnabledFor } from './lib/hiku/flag';
+import { calibrationEnabledFor } from './lib/calibration';
 
 /** Named-export wrapper for React.lazy (pages use named exports). */
 function lazyPage<T extends { [K in string]: unknown }>(
@@ -109,6 +110,8 @@ const BusinessImpactPage = lazyPage(
   () => import('./pages/BusinessImpactPage'),
   'BusinessImpactPage',
 );
+// Calibration (0206, dark): lazy, so nobody without the page downloads it.
+const CalibrationPage = lazyPage(() => import('./pages/CalibrationPage'), 'CalibrationPage');
 
 /**
  * Post-SSO landing. A full-page identity-provider round trip destroys router
@@ -145,6 +148,18 @@ export function HikuGate() {
   const { me, isLoading, isRoleLoading } = useAuth();
   if (isLoading || isRoleLoading) return null;
   if (!hikuEnabledFor(me)) return <CatchAll />;
+  return <Outlet />;
+}
+
+/**
+ * Calibration (0206, dark behind CALIBRATION_PAGE): the route exists only for a person GET /api/me says
+ * `calibration: true` for (a staff interviewer or admin). For everyone else `/calibration` is any unknown
+ * path, exactly as before the page existed. Waits while the session or /api/me is still being read.
+ */
+export function CalibrationGate() {
+  const { me, isLoading, isRoleLoading } = useAuth();
+  if (isLoading || isRoleLoading) return null;
+  if (!calibrationEnabledFor(me)) return <CatchAll />;
   return <Outlet />;
 }
 
@@ -292,6 +307,16 @@ export default function App() {
                 </Suspense>
               }
             />
+          </Route>
+        </Route>
+
+        {/* Calibration (0206) — the gate first (without the flag: the catch-all), then the sign-in check,
+            then the shell. The API scopes and checks every read. */}
+        <Route element={<CalibrationGate />}>
+          <Route element={<ProtectedRoute />}>
+            <Route element={<Layout />}>
+              <Route path="/calibration" element={<CalibrationPage />} />
+            </Route>
           </Route>
         </Route>
 
