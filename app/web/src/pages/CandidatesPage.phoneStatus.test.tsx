@@ -5,14 +5,14 @@
  * adds `dial_count` and the latest cycle's `phone_state`. The page reads both
  * through ONE helper (`candidateDisplayStatus`), so the row badge, its
  * tooltip, the next action, the status bar's counts and the status filter
- * always agree. Covers: "Queued (dialed N)", plain "Queued" when the count is
- * unknown or zero, "Abandoned: no answer" as its own always-offered filter
+ * always agree. Covers: "Queued (dialed N)", plain "In process" when the count is
+ * unknown or zero, "No response" as its own always-offered filter
  * (with deep link), the other phone outcomes only when present or selected,
  * a decided status never overridden, and axe.
  */
 
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
-import { closeFilters, filterGroup, stripFigure } from '../test/candidateFilters';
+import { closeFilters, filterGroup, groupEntry, groupFigure, optionCount } from '../test/candidateFilters';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CandidatesPage } from './CandidatesPage';
@@ -62,7 +62,7 @@ const CANDIDATES = [
     id: 'c-unknown',
     name: 'Unknown Uma',
     status: 'queued',
-    // The server could not stand behind a count: plain "Queued".
+    // The server could not stand behind a count: plain "In process".
     dial_count: null,
     phone_state: null,
   },
@@ -102,8 +102,6 @@ function renderPage(entry = '/candidates') {
 }
 
 const rowFor = (name: string) => screen.getByRole('link', { name }).closest('tr') as HTMLElement;
-// The Stage group of the Filters panel (owner-approved picture "Filter A"), opening the panel.
-const statusGroup = () => filterGroup('Stage');
 const rowNames = () =>
   Array.from(screen.getByRole('table').querySelectorAll('tbody tr')).map(
     (row) => row.querySelector('a')?.textContent ?? '',
@@ -120,22 +118,22 @@ describe('CandidatesPage phone status', () => {
   it('badges a dialled queued row with its reached-dial count', async () => {
     renderPage();
     await screen.findByText('Dialled Dee');
-    const badge = within(rowFor('Dialled Dee')).getByText('Queued (dialed 3)');
+    const badge = within(rowFor('Dialled Dee')).getByText('In process (dialed 3)');
     expect(badge).toHaveAttribute('title', expect.stringContaining('Status: queued'));
     expect(badge).toHaveAttribute('title', expect.stringContaining('Phone cycle – Awaiting retry'));
     expect(badge).toHaveAttribute('title', expect.stringContaining('Last dialed'));
   });
 
-  it('shows plain "Queued" when the dial count is unknown', async () => {
+  it('shows plain "In process" when the dial count is unknown', async () => {
     renderPage();
     await screen.findByText('Unknown Uma');
     const row = rowFor('Unknown Uma');
-    expect(within(row).getByText('Queued')).toBeInTheDocument();
+    expect(within(row).getByText('In process')).toBeInTheDocument();
     expect(within(row).queryByText(/dialed/)).toBeNull();
     // ...and the page says once that some statuses may be the stored value,
-    // so a failed phone read never silently turns "Abandoned" into "Queued".
+    // so a failed phone read never silently turns "Abandoned" into "In process".
     expect(screen.getByText(/Phone progress couldn't load for some candidates/)).toBeInTheDocument();
-    expect(within(row).getByText('Queued')).toHaveAttribute(
+    expect(within(row).getByText('In process')).toHaveAttribute(
       'title',
       expect.stringContaining('Phone progress unavailable'),
     );
@@ -163,22 +161,23 @@ describe('CandidatesPage phone status', () => {
     renderPage();
     await screen.findByText('Abandoned Abe');
     const row = rowFor('Abandoned Abe');
-    const badge = within(row).getByText('Abandoned: no answer');
+    const badge = within(row).getByText('No response');
     expect(badge).toHaveAttribute('title', expect.stringContaining('No answer after every attempt'));
     // The tooltip's facts reach a screen reader too (sr-only, beside the badge).
     expect(
       within(row).getByText(/^, No answer after every attempt · Phone rang 5 times/, { selector: '.sr-only' }),
     ).toBeInTheDocument();
-    // Its next action restates the outcome; it is not a "Queued" row.
+    // Its next action restates the outcome; it is not a "In process" row.
     expect(within(row).getByText('No answer after every attempt', { selector: '.sr-only' })).toBeInTheDocument();
-    expect(within(row).queryByText('Queued for screening')).toBeNull();
+    expect(within(row).queryByText('In process, waiting for the phone screen')).toBeNull();
   });
 
   it('never overrides a decided status with a later phone outcome', async () => {
     renderPage();
     await screen.findByText('Screened Sam');
     const row = rowFor('Screened Sam');
-    expect(within(row).getByText('Screened')).toBeInTheDocument();
+    // Screened with no verdict yet is In process (owner, 2026-12-16), never Disconnected by the later failure.
+    expect(within(row).getByText('In process', { selector: 'span[title^="Status:"]' })).toBeInTheDocument();
     expect(within(row).queryByText(/Phone screen failed|dialed/)).toBeNull();
     // The review link still goes to the Review tab.
     expect(within(row).getByRole('link', { name: /^Review\b/ })).toHaveAttribute(
@@ -187,42 +186,38 @@ describe('CandidatesPage phone status', () => {
     );
   });
 
-  it('counts by display status: abandoned leaves "Queued"', async () => {
+  it('counts by group: an abandoned cycle is No response, never In process; the bar adds up', async () => {
     renderPage();
     await screen.findByText('Dialled Dee');
-    const group = statusGroup();
-    expect(group.querySelector('[data-option-count="queued"]')?.textContent).toBe('2');
-    expect(group.querySelector('[data-option-count="abandoned_no_answer"]')?.textContent).toBe('1');
-    expect(group.querySelector('[data-option-count="screened"]')?.textContent).toBe('1');
-    // The strip's segments still partition the whole loaded set.
-    expect(stripFigure('__remainder')).toBeUndefined();
+    expect(groupFigure('in_process')).toBe('4');
+    expect(groupFigure('no_response')).toBe('1');
+    expect(document.querySelector('[data-group-total]')).toHaveTextContent('Total 5');
+    expect(optionCount('Status', 'no_response')).toBe('1');
   });
 
-  it('always offers "Abandoned: no answer", even at zero', async () => {
+  it('always shows "No response", even at zero', async () => {
     mockApi.listCandidates.mockResolvedValue([CANDIDATES[0], CANDIDATES[1]]);
     renderPage();
     await screen.findByText('Dialled Dee');
-    const toggle = within(statusGroup()).getByRole('checkbox', { name: /^Abandoned: no answer/ });
-    expect(toggle).not.toBeChecked();
-    expect(statusGroup().querySelector('[data-option-count="abandoned_no_answer"]')?.textContent).toBe('0');
+    expect(groupEntry('no_response')).toHaveAttribute('aria-pressed', 'false');
+    expect(groupFigure('no_response')).toBe('0');
+    expect(optionCount('Status', 'no_response')).toBe('0');
   });
 
-  it('filters to abandoned candidates and writes ?status=abandoned_no_answer', async () => {
+  it('filters to No response from the bar and writes ?group=no_response', async () => {
     renderPage();
     await screen.findByText('Dialled Dee');
-    fireEvent.click(within(statusGroup()).getByRole('checkbox', { name: /^Abandoned: no answer/ }));
-    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?status=abandoned_no_answer'));
+    fireEvent.click(groupEntry('no_response'));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?group=no_response'));
     expect(rowNames()).toEqual(['Abandoned Abe']);
-    expect(screen.getByRole('button', { name: 'Remove filter Abandoned: no answer' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove filter No response' })).toBeInTheDocument();
   });
 
-  it('honours the deep link, and Queued no longer includes the abandoned row', async () => {
+  it('honours the old ?status=abandoned_no_answer link, and In process no longer includes the abandoned row', async () => {
     renderPage('/candidates?status=abandoned_no_answer');
     await screen.findByText('Abandoned Abe');
     expect(rowNames()).toEqual(['Abandoned Abe']);
-    expect(
-      within(statusGroup()).getByRole('checkbox', { name: /^Abandoned: no answer/ }),
-    ).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Remove filter Status: No response' })).toBeInTheDocument();
   });
 
   it('a queued filter keeps dialled rows and drops the abandoned one', async () => {
@@ -231,36 +226,27 @@ describe('CandidatesPage phone status', () => {
     expect(rowNames().sort()).toEqual(['Dialled Dee', 'Unknown Uma']);
   });
 
-  it('shows the other phone outcomes only when present or selected', async () => {
-    renderPage();
-    await screen.findByText('Dialled Dee');
-    for (const name of [/^Wrong number/, /^Opted out/, /^Phone screen failed/, /^Phone screen cancelled/]) {
-      expect(within(statusGroup()).queryByRole('checkbox', { name })).toBeNull();
-    }
-  });
-
-  it('shows a present phone outcome, and a selected one at zero', async () => {
+  it('a phone outcome is Disconnected, with its reason in words and its own filter', async () => {
     mockApi.listCandidates.mockResolvedValue([
       ...CANDIDATES,
       { ...mockCandidate, id: 'c-wrong', name: 'Wrong Wes', status: 'queued', dial_count: 1, phone_state: 'wrong_number' },
     ]);
     const { unmount } = renderPage();
     await screen.findByText('Wrong Wes');
-    expect(within(statusGroup()).getByRole('checkbox', { name: /^Wrong number/ })).toBeInTheDocument();
-    // The badge (its title starts with the raw status), not the next-action cell.
-    expect(
-      within(rowFor('Wrong Wes')).getByText('Wrong number', { selector: 'span[title^="Status:"]' }),
-    ).toBeInTheDocument();
+    const row = rowFor('Wrong Wes');
+    expect(within(row).getByText('Disconnected', { selector: 'span[title^="Status:"]' })).toBeInTheDocument();
+    expect(within(row).getByText('Wrong number', { selector: '[data-group-sub-text]' })).toBeInTheDocument();
+    expect(within(filterGroup('Disconnected, by reason')).getByRole('checkbox', { name: /^Wrong number/ })).toBeInTheDocument();
     closeFilters();
     unmount();
 
     mockApi.listCandidates.mockResolvedValue(CANDIDATES);
     renderPage('/candidates?status=opted_out');
     await screen.findByText('No candidates match these filters');
-    expect(within(statusGroup()).getByRole('checkbox', { name: /^Opted out/ })).toBeChecked();
+    expect(within(filterGroup('Disconnected, by reason')).getByRole('checkbox', { name: /^Opted out/ })).toBeChecked();
   });
 
-  it('M013 S02: names a dropped-before-screening cycle, never "Screening", with its own filter', async () => {
+  it('M013 S02: a dropped-before-screening cycle is Disconnected, never Screening, with its own reason filter', async () => {
     mockApi.listCandidates.mockResolvedValue([
       ...CANDIDATES,
       {
@@ -277,18 +263,14 @@ describe('CandidatesPage phone status', () => {
     renderPage();
     await screen.findByText('Dropped Dora');
     const row = rowFor('Dropped Dora');
-    expect(
-      within(row).getByText('Abandoned: dropped before screening', { selector: 'span[title^="Status:"]' }),
-    ).toBeInTheDocument();
-    expect(within(row).queryByText(/^Screening/)).toBeNull();
+    expect(within(row).getByText('Disconnected', { selector: 'span[title^="Status:"]' })).toBeInTheDocument();
+    expect(within(row).getByText('Dropped before screening', { selector: '[data-group-sub-text]' })).toBeInTheDocument();
     expect(within(row).queryByText('Screening in progress')).toBeNull();
     expect(within(row).queryByText(/Phone screen failed/)).toBeNull();
-    const group = statusGroup();
-    expect(group.querySelector('[data-option-count="screening_abandoned"]')?.textContent).toBe('1');
-    // Dora is not counted as Screening: nobody else here is either.
-    expect(group.querySelector('[data-option-count="screening"]')?.textContent).toBe('0');
-    fireEvent.click(within(group).getByRole('checkbox', { name: /^Abandoned: dropped before screening/ }));
-    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?status=screening_abandoned'));
+    const reasons = filterGroup('Disconnected, by reason');
+    expect(reasons.querySelector('[data-option-count="screening_abandoned"]')?.textContent).toBe('1');
+    fireEvent.click(within(reasons).getByRole('checkbox', { name: /^Dropped before screening/ }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?status=screening_abandoned&group=disconnected'));
     expect(rowNames()).toEqual(['Dropped Dora']);
   });
 

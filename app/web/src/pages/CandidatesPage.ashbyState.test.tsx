@@ -1,21 +1,16 @@
 /**
- * CandidatesPage — the Active / Paused Ashby job scope and the search box
- * living in the candidate-list panel.
- *
- * Active = the role has a non-archived mapping that is `enabled` (Live in
- * Ashby Live Jobs); Paused = one that is `paused`; `drift` is in neither. The
- * scope must reach the table, the counts, both bars, the Pipeline-by-role
- * panel and the role dropdown, so no figure counts a hidden candidate.
+ * CandidatesPage — the Active / Paused Ashby job scope is gone (owner, 2026-12-16): no control, and an
+ * old `?ashby=` link opens the full list with the key taken out of the address. Also: the search box
+ * living in the filter row, and the list's edge states.
  */
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
-import { closeFilters, optionCount, stripFigure } from '../test/candidateFilters';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
+import { pickOption } from '../components/design/__tests__/helpers';
 import { CandidatesPage } from './CandidatesPage';
 import { mockCandidate, mockRole } from '../test/helpers';
-import { EMPTY_FUNNEL_TOTALS, funnelTotals } from '../test/funnel';
+import { EMPTY_FUNNEL_TOTALS } from '../test/funnel';
 
 const mockApi = {
   listRoles: vi.fn(),
@@ -85,7 +80,7 @@ const names = () =>
     (row) => row.querySelector('a')?.textContent ?? '',
   );
 
-describe('CandidatesPage Active / Paused scope', () => {
+describe('CandidatesPage: the Active / Paused box is gone (owner, 2026-12-16)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.listRoles.mockResolvedValue(ROLES);
@@ -93,79 +88,28 @@ describe('CandidatesPage Active / Paused scope', () => {
     mockApi.getScreeningFunnel.mockResolvedValue({ totals: EMPTY_FUNNEL_TOTALS });
   });
 
-  it('offers All | Active | Paused with counts, All pressed by default', async () => {
+  it('draws no Active / Paused control', async () => {
     renderPage();
-    const group = await screen.findByRole('group', { name: 'Filter by Ashby job status' });
-    const all = within(group).getByRole('button', { name: /^All/ });
-    expect(all).toHaveAttribute('aria-pressed', 'true');
-    expect(within(group).getByRole('button', { name: /^Active/ })).toHaveTextContent('2');
-    expect(within(group).getByRole('button', { name: /^Paused/ })).toHaveTextContent('1');
+    await screen.findByText('Livia Live');
+    expect(screen.queryByRole('group', { name: 'Filter by Ashby job status' })).not.toBeInTheDocument();
     expect(names()).toHaveLength(5);
   });
 
-  it('Active shows only candidates of live roles; Paused only paused; drift in neither', async () => {
-    renderPage();
-    const group = await screen.findByRole('group', { name: 'Filter by Ashby job status' });
-    fireEvent.click(within(group).getByRole('button', { name: /^Active/ }));
-    expect(screen.getByTestId('location')).toHaveTextContent('ashby=active');
-    expect(names().sort()).toEqual(['Lars Live', 'Livia Live']);
-
-    fireEvent.click(within(group).getByRole('button', { name: /^Paused/ }));
-    expect(screen.getByTestId('location')).toHaveTextContent('ashby=paused');
-    expect(names()).toEqual(['Paula Paused']);
-
-    fireEvent.click(within(group).getByRole('button', { name: /^All/ }));
-    expect(screen.getByTestId('location')).not.toHaveTextContent('ashby');
-    expect(names()).toHaveLength(5);
+  it('an old ?ashby= link opens the full list, and the key leaves the address (page and sort kept)', async () => {
+    renderPage('/candidates?ashby=paused&status=new&sort=date');
+    await screen.findByText('Livia Live');
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('?status=new&sort=date'));
+    expect(screen.queryByText(/Ashby jobs:/)).not.toBeInTheDocument();
+    // Every candidate with status new, whatever its job's state.
+    expect(names().sort()).toEqual(['Dara Drift', 'Livia Live', 'Nobody Role', 'Paula Paused']);
   });
 
-  it('re-bases the heading, the bars and the role dropdown on the scope', async () => {
+  it('an ?ashby= alone leaves an empty address and no "Active filters" line', async () => {
     renderPage('/candidates?ashby=active');
     await screen.findByText('Livia Live');
-    // Heading counts the scoped set, not all five.
-    expect(screen.getByRole('heading', { name: /All candidates/ })).toHaveTextContent('2');
-    // Status counts: 1 new + 1 screened inside the scope, on the strip and in the Filters panel.
-    expect(stripFigure('new')).toBe('1');
-    expect(stripFigure('screened')).toBe('1');
-    expect(optionCount('Stage', 'new')).toBe('1');
-    expect(optionCount('Stage', 'screened')).toBe('1');
-    closeFilters();
-    // The role dropdown still lists EVERY mapped role: the scope and the role
-    // intersect, the scope never narrows or resets the role control.
-    expect(await optionsOf(userEvent.setup(), /^Filter by role/)).toEqual([
-      'All roles',
-      'Drift Role',
-      'Live Role',
-      'Paused Role',
-    ]);
-    // Removable chip.
-    fireEvent.click(screen.getByRole('button', { name: 'Remove filter Ashby jobs: Active' }));
-    expect(screen.getByTestId('location')).not.toHaveTextContent('ashby');
-  });
-
-  it('feeds only in-scope roles to the Pipeline by role panel', async () => {
-    mockApi.getScreeningFunnel.mockResolvedValue({ totals: funnelTotals({ candidates_total: 3 }) });
-    renderPage('/candidates?ashby=paused');
-    await screen.findByText('Paula Paused');
-    // One in-scope role is charted, so the disclosure says "Show 1 role".
-    expect(await screen.findByRole('button', { name: /^Show 1 role/ })).toBeInTheDocument();
-    const charted = mockApi.getScreeningFunnel.mock.calls.map((c) => (c[0] as { role_id: string }).role_id);
-    expect(charted).toEqual(['r-paused']);
-  });
-
-  it('hides the control and ignores ?ashby on an API without ashby_mapping_statuses', async () => {
-    mockApi.listRoles.mockResolvedValue(ROLES.map(({ ashby_mapping_statuses: _s, ...r }: any) => r));
-    renderPage('/candidates?ashby=active');
-    await screen.findByText('Livia Live');
-    expect(screen.queryByRole('group', { name: 'Filter by Ashby job status' })).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(''));
+    expect(screen.queryByText('Active filters:')).not.toBeInTheDocument();
     expect(names()).toHaveLength(5);
-  });
-
-  it('shows the empty-match state, not "No candidates yet", when the scope is empty', async () => {
-    mockApi.listCandidates.mockResolvedValue([cand('c4', 'Dara Drift', 'r-drift')]);
-    renderPage('/candidates?ashby=active');
-    expect(await screen.findByText('No candidates match these filters')).toBeInTheDocument();
-    expect(screen.queryByText('No candidates yet')).not.toBeInTheDocument();
   });
 });
 
@@ -214,142 +158,22 @@ const ONE_ROLE_TWO_JOBS = [
 const byRole = (rows: any[]) => (roleId?: string) =>
   Promise.resolve(roleId ? rows.filter((r) => r.role_id === roleId) : rows);
 
-describe('Active / Paused is attributed per candidate, and intersects with ?role=', () => {
+describe('Candidates list edge states', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.listRoles.mockResolvedValue(ROLES);
     mockApi.listCandidates.mockImplementation(byRole(ONE_ROLE_TWO_JOBS));
     mockApi.getScreeningFunnel.mockResolvedValue({ totals: EMPTY_FUNNEL_TOTALS });
-  });
-
-  it('a candidate on a PAUSED job is not Active just because the role also has a live job', async () => {
-    renderPage();
-    const group = await screen.findByRole('group', { name: 'Filter by Ashby job status' });
-    expect(within(group).getByRole('button', { name: /^Active/ })).toHaveTextContent('1');
-    expect(within(group).getByRole('button', { name: /^Paused/ })).toHaveTextContent('2');
-    fireEvent.click(within(group).getByRole('button', { name: /^Active/ }));
-    expect(names()).toEqual(['Livia Live']);
-    fireEvent.click(within(group).getByRole('button', { name: /^Paused/ }));
-    expect(names().sort()).toEqual(['Pavel Paused', 'Pia Paused']);
-  });
-
-  it('each segment count equals the rows it shows, with a role selected', async () => {
-    renderPage('/candidates?role=r-live');
-    const group = await screen.findByRole('group', { name: 'Filter by Ashby job status' });
-    await screen.findByText('Livia Live');
-    // Counts are over the role-scoped load: 3 candidates, 1 active, 1 paused.
-    expect(within(group).getByRole('button', { name: /^All/ })).toHaveTextContent('3');
-    expect(within(group).getByRole('button', { name: /^Active/ })).toHaveTextContent('1');
-    expect(within(group).getByRole('button', { name: /^Paused/ })).toHaveTextContent('1');
-    fireEvent.click(within(group).getByRole('button', { name: /^Paused/ }));
-    expect(names()).toEqual(['Pavel Paused']);
-  });
-
-  it('choosing a segment KEEPS the role; ?role= and ?ashby= are both in the URL', async () => {
-    renderPage('/candidates?role=r-live');
-    const group = await screen.findByRole('group', { name: 'Filter by Ashby job status' });
-    await screen.findByText('Livia Live');
-    fireEvent.click(within(group).getByRole('button', { name: /^Paused/ }));
-    const search = screen.getByTestId('location').textContent ?? '';
-    expect(search).toContain('role=r-live');
-    expect(search).toContain('ashby=paused');
-    expect(screen.getByRole('button', { name: /^Filter by role/ })).toHaveAccessibleName('Filter by role Live Role');
-    // No second load, no reset: the role was never dropped.
-    expect(mockApi.listCandidates.mock.calls.map((c) => c[0])).toEqual(['r-live']);
-  });
-
-  it('an empty role x scope intersection is a calm empty state with a clear-filter action', async () => {
-    // r-drift's only candidate is on a drift job: neither Active nor Paused.
-    mockApi.listCandidates.mockImplementation(
-      byRole([...ONE_ROLE_TWO_JOBS, withStatus(cand('c9', 'Dara Drift', 'r-drift'), 'drift')]),
-    );
-    renderPage('/candidates?role=r-drift&ashby=paused');
-    expect(await screen.findByText('No candidates match these filters')).toBeInTheDocument();
-    expect(screen.queryByText('No candidates yet')).not.toBeInTheDocument();
-    // The role survives, and the segment advertises exactly what the rows show.
-    expect(screen.getByRole('button', { name: /^Filter by role/ })).toHaveAccessibleName('Filter by role Drift Role');
-    const group = screen.getByRole('group', { name: 'Filter by Ashby job status' });
-    expect(within(group).getByRole('button', { name: /^Paused/ })).toHaveTextContent('0');
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(screen.getByTestId('location').textContent).toBe('');
-  });
-
-  it('falls back to the role-level rule, still keeping the role, when candidates lack the field', async () => {
-    // CANDIDATES carry no ashby_job_status (an older API).
-    mockApi.listCandidates.mockImplementation(byRole(CANDIDATES));
-    renderPage('/candidates?role=r-live');
-    const group = await screen.findByRole('group', { name: 'Filter by Ashby job status' });
-    await screen.findByText('Livia Live');
-    expect(within(group).getByRole('button', { name: /^Paused/ })).toHaveTextContent('0');
-    fireEvent.click(within(group).getByRole('button', { name: /^Paused/ }));
-    expect(screen.getByTestId('location').textContent).toContain('role=r-live');
-    expect(screen.getByRole('button', { name: /^Filter by role/ })).toHaveAccessibleName('Filter by role Live Role');
-    expect(await screen.findByText('No candidates match these filters')).toBeInTheDocument();
-  });
-
-  it('shows the cap notice from the RAW load when an Ashby scope narrows it below 1,000', async () => {
-    const many = Array.from({ length: 1000 }, (_, i) =>
-      withStatus(cand(`m${i}`, `Person ${i}`, 'r-live'), i < 3 ? 'enabled' : 'paused'),
-    );
-    mockApi.listCandidates.mockImplementation(byRole(many));
-    renderPage('/candidates?ashby=active');
-    await screen.findByText('Person 0');
-    expect(names()).toHaveLength(3);
-    expect(screen.getByText(/Showing the newest 1,000 candidates/)).toBeInTheDocument();
-  });
-});
-
-describe('Active / Paused edge states', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockApi.listRoles.mockResolvedValue(ROLES);
-    mockApi.listCandidates.mockImplementation(byRole(ONE_ROLE_TWO_JOBS));
-    mockApi.getScreeningFunnel.mockResolvedValue({ totals: EMPTY_FUNNEL_TOTALS });
-  });
-
-  it('strips an ?ashby= this API cannot answer, with no chip-less "Active filters" row', async () => {
-    mockApi.listRoles.mockResolvedValue(ROLES.map(({ ashby_mapping_statuses: _s, ...r }: any) => r));
-    mockApi.listCandidates.mockImplementation(byRole(CANDIDATES));
-    renderPage('/candidates?ashby=active');
-    await screen.findByText('Livia Live');
-    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(''));
-    expect(screen.queryByText('Active filters:')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Clear all' })).not.toBeInTheDocument();
-  });
-
-  it('strips ?ashby= when the roles call fails and the candidates have no per-candidate field', async () => {
-    mockApi.listRoles.mockRejectedValue(new Error('boom'));
-    mockApi.listCandidates.mockImplementation(byRole(CANDIDATES));
-    renderPage('/candidates?ashby=paused');
-    await screen.findByText('Livia Live');
-    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(''));
-    expect(screen.queryByText('Active filters:')).not.toBeInTheDocument();
-  });
-
-  it('keeps ?ashby= in the URL for an EMPTY load even when the roles call failed', async () => {
-    mockApi.listRoles.mockRejectedValue(new Error('boom'));
-    mockApi.listCandidates.mockResolvedValue([]);
-    renderPage('/candidates?ashby=paused');
-    await screen.findByText('No candidates yet');
-    // Give the (not-fired) strip effect a chance to run.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(screen.getByTestId('location').textContent).toContain('ashby=paused');
-  });
-
-  it('falls back to the role-level rule when the server omits ashby_job_status (failed status read)', async () => {
-    mockApi.listCandidates.mockImplementation(byRole(CANDIDATES));
-    renderPage('/candidates?ashby=active');
-    expect(await screen.findByText('Livia Live')).toBeInTheDocument();
-    expect(screen.getByTestId('location').textContent).toContain('ashby=active');
   });
 
   it('never shows the loading panel and "No candidates yet" together', async () => {
-    // Roles never settle, candidates are empty, deep link carries ?ashby=.
+    // Roles never settle, candidates are empty.
     mockApi.listRoles.mockReturnValue(new Promise(() => {}));
     mockApi.listCandidates.mockResolvedValue([]);
-    renderPage('/candidates?ashby=active');
-    expect(await screen.findByText('Loading candidates…')).toBeInTheDocument();
-    expect(screen.queryByText('No candidates yet')).not.toBeInTheDocument();
+    renderPage('/candidates');
+    // The list no longer waits for the roles (no Active / Paused scope needs them): it says it is empty.
+    expect(await screen.findByText('No candidates yet')).toBeInTheDocument();
+    expect(screen.queryByText('Loading candidates…')).not.toBeInTheDocument();
   });
 
   it('keeps the search box and its live region mounted across a reload', async () => {

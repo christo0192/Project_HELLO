@@ -12,7 +12,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeFilters, openFilters } from '../test/candidateFilters';
+import { closeFilters, groupFacets, openFilters } from '../test/candidateFilters';
 import { funnelTotals } from '../test/funnel';
 import { mockCandidate, mockRole } from '../test/helpers';
 import { CandidatesPage } from './CandidatesPage';
@@ -243,6 +243,10 @@ function serverAnswer(path: string, init?: RequestInit): unknown {
     assessed_total: candidates.filter((c) => Boolean(c.latest_recommendation)).length,
     assessed: candidates.filter((c) => c.latest_score != null).length,
     job_state: { all: candidates.length, active: candidates.length, paused: 0 },
+    // The candidate groups (2026-12-16), over every filter but the group and status ones, the page's way.
+    ...groupFacets(candidates.filter((c) =>
+      matchesCandidateFilters(c, { ...filters, jobId, rubric: ticks, review: filters.review ?? null, groups: [], statuses: [] }, { rubricScope: scope })
+      && matchesCandidateSearch(c, filters.query))),
     review: {
       all: reviewBase.length,
       not_reviewed: reviewBase.filter((c) => c.review_state === 'not_reviewed').length,

@@ -226,6 +226,10 @@ describe('0140 shape', () => {
       // 0206_calibration_reads.sql (the Calibration page's reads) adds read-only functions over 0205's tables,
       // the list facts and the progress tables; it touches nothing this test pins.
       '0206_calibration_reads.sql',
+      // 0207_candidate_list_groups.sql (the Candidates page's groups and date filters) adds five list facts
+      // columns, read-only position and filter functions, the list reads' successors and statement triggers on
+      // the stage catalogue; it touches nothing this test pins.
+      '0207_candidate_list_groups.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

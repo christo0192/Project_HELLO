@@ -41,9 +41,21 @@
  * under "AI recommendation"). While CANDIDATE_TA_DECISION is off the key is not understood: a request that
  * carries it is answered 422 `unsupported_filter`, as an older API answers it, and the web falls back to
  * the legacy list (which then shows the chip as not available, never a quietly wider list).
+ *
+ * THE CANDIDATE GROUPS AND THE DATE FILTERS (0207, owner 2026-12-16). `group=select,reject` is a subset of
+ * the eight groups (candidate-group.ts), unknown values dropped, the bar's order kept, as the page reads it.
+ * `status=` keeps every status key and also takes the Disconnected sub-statuses that are not status keys
+ * (`stage_conflict`, `archived_unscreened`); with groups chosen it narrows Disconnected only (the page's
+ * matchesGroupAndStatus, applied in SQL). `added_from` / `added_to` (the Date column) and `scored_from` /
+ * `scored_to` (the scorecard date) are YYYY-MM-DD India days, inclusive: the page writes `added=7d` and the
+ * like in its own address and resolves them with the India clock before it asks (lib/candidate-list-server.ts
+ * serverFilterParams). Unlike the page's presets, a date the server is sent is never dropped: a malformed
+ * day, a day that does not exist or a start after its end is a 400, so a list is never quietly wider than
+ * its chip. `ashby=active|paused` is still read (older tabs, old links); the page no longer sends it.
  */
 import { z } from 'zod';
 import { isTaDecisionEnabled, TA_DECISIONS, type TaDecision } from './candidate-ta-decision.js';
+import { CANDIDATE_GROUP_ORDER, type CandidateGroup } from './candidate-facts/candidate-group.js';
 
 /** The display status keys, in the page's order (candidateFilters.ts CANDIDATE_STATUS_ORDER). */
 export const CANDIDATE_STATUS_ORDER = [
@@ -51,6 +63,14 @@ export const CANDIDATE_STATUS_ORDER = [
   'abandoned_no_answer', 'abandoned_hung_up', 'phone_failed', 'screening_abandoned', 'wrong_number',
   'opted_out', 'phone_cancelled',
 ] as const;
+/**
+ * Every value `status=` takes (candidateFilters.ts STATUS_FILTER_ORDER): the status keys, then the
+ * Disconnected sub-statuses that are not status keys themselves (0207; `stage_conflict` is the routing
+ * work's "Not called" key).
+ */
+export const STATUS_FILTER_ORDER = [...CANDIDATE_STATUS_ORDER, 'stage_conflict', 'archived_unscreened'] as const;
+/** The candidate groups, in the bar's order (0207). */
+export const GROUP_ORDER: readonly CandidateGroup[] = CANDIDATE_GROUP_ORDER;
 export const RECOMMENDATION_ORDER = ['advance', 'hold', 'reject'] as const;
 /** The resume-review filter's values (ResumeReviewBadge.tsx RESUME_REVIEW_ORDER): `ready` is not one. */
 export const RESUME_REVIEW_ORDER = ['processing', 'needs_review', 'cancelled'] as const;
@@ -80,7 +100,7 @@ const text = (max: number) => z.string().max(max).refine(NO_NUL, 'must not hold 
 /** The list keys the server understands (the page's own address keys). */
 export const LIST_FILTER_KEYS = [
   'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric',
-  'ta', 'q', 'page', 'size', 'sort', 'dir',
+  'ta', 'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'q', 'page', 'size', 'sort', 'dir',
 ] as const;
 
 /** The keys understood only while their switch is on (0198 `ta`: CANDIDATE_TA_DECISION). */
@@ -119,6 +139,11 @@ export const candidateListQuerySchema = z.object({
   review: text(32),
   rubric: text(2048),
   ta: text(64),
+  group: text(256),
+  added_from: text(16),
+  added_to: text(16),
+  scored_from: text(16),
+  scored_to: text(16),
   q: text(1000),
   page: text(32),
   size: text(8),
@@ -148,7 +173,19 @@ export interface CandidateListFilters {
   rubric: RubricChoice[];
   /** The ticked TA decisions (0198), in TA_ORDER; empty when none is ticked. */
   taDecisions: TaDecision[];
+  /** The chosen candidate groups (0207), in GROUP_ORDER; absent when none is chosen (as the page reads it). */
+  groups?: CandidateGroup[];
+  /** The date-added range (0207): India days, inclusive, either end open; absent for any time. */
+  added?: DayRange;
+  /** The scorecard-date range (0207), as `added`. */
+  scored?: DayRange;
   query: string;
+}
+
+/** A range of India days (YYYY-MM-DD), inclusive; null for an open end. Never both null. */
+export interface DayRange {
+  from: string | null;
+  to: string | null;
 }
 
 export type RubricLevel = 1 | 2 | 3 | 4;
@@ -222,6 +259,29 @@ function pick<T extends string>(raw: string | undefined, order: readonly T[]): T
   return order.filter((value) => wanted.has(value));
 }
 
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A YYYY-MM-DD calendar day that exists, or null. */
+export function calendarDayOf(raw: string | undefined): string | null | 'invalid' {
+  if (raw === undefined || raw.trim() === '') return null;
+  const m = DAY.exec(raw.trim());
+  if (!m) return 'invalid';
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  if (y < 2000 || y > 9999 || date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return 'invalid';
+  return raw.trim();
+}
+
+/** A date range from its two keys: absent when neither is given, 'invalid' for a bad day or a start after its end. */
+function dayRangeOf(fromRaw: string | undefined, toRaw: string | undefined): DayRange | null | 'invalid' {
+  const from = calendarDayOf(fromRaw);
+  const to = calendarDayOf(toRaw);
+  if (from === 'invalid' || to === 'invalid') return 'invalid';
+  if (from === null && to === null) return null;
+  if (from !== null && to !== null && from > to) return 'invalid';
+  return { from, to };
+}
+
 export type ParsedCandidateList =
   | { ok: true; filters: CandidateListFilters; view: CandidateListView }
   | { ok: false; field: string };
@@ -233,10 +293,15 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
   const page = Number(raw.page);
   const size = Number(raw.size);
   const sort = raw.sort === 'score' || raw.sort === 'date' ? raw.sort : null;
+  const added = dayRangeOf(raw.added_from, raw.added_to);
+  if (added === 'invalid') return { ok: false, field: 'added' };
+  const scored = dayRangeOf(raw.scored_from, raw.scored_to);
+  if (scored === 'invalid') return { ok: false, field: 'scored' };
+  const groups = pick(raw.group, GROUP_ORDER);
   return {
     ok: true,
     filters: {
-      statuses: pick(raw.status, CANDIDATE_STATUS_ORDER),
+      statuses: pick(raw.status, STATUS_FILTER_ORDER),
       recommendations: pick(raw.recommendation, RECOMMENDATION_ORDER),
       resumeReview: pick(raw.resume, RESUME_REVIEW_ORDER),
       intakeType: pick(raw.intake, INTAKE_TYPE_ORDER),
@@ -248,6 +313,10 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
       review: raw.review === 'reviewed' || raw.review === 'not_reviewed' ? raw.review : null,
       rubric: parseRubricParam(raw.rubric),
       taDecisions: pick(raw.ta, TA_ORDER),
+      // Only when given, as the page reads its address (an older address reads exactly as it did).
+      ...(groups.length > 0 ? { groups } : {}),
+      ...(added ? { added } : {}),
+      ...(scored ? { scored } : {}),
       query: normalizeCandidateQuery(raw.q),
     },
     view: {
@@ -359,6 +428,13 @@ export interface CandidateListSqlQuery {
   rubric_group?: boolean;
   /** The ticked TA decisions (0198): ANDed with the recommendation filter. */
   ta: TaDecision[];
+  /** The chosen candidate groups (0207); the status filter then narrows Disconnected only. */
+  groups: CandidateGroup[];
+  /** The 0207 date ranges: India days, inclusive; null for an open end (0207 candidate_list_groups). */
+  added_from: string | null;
+  added_to: string | null;
+  scored_from: string | null;
+  scored_to: string | null;
   /** The search terms (the page's tokens). Named `terms` in the query object. */
   terms: string[];
   phone_terms: Array<string | null>;
@@ -392,6 +468,11 @@ export function buildCandidateListQuery(
     review: filters.review,
     rubric: filters.rubric.map((c) => ({ key: c.key, levels: [...c.levels] })),
     ta: [...filters.taDecisions],
+    groups: [...(filters.groups ?? [])],
+    added_from: filters.added?.from ?? null,
+    added_to: filters.added?.to ?? null,
+    scored_from: filters.scored?.from ?? null,
+    scored_to: filters.scored?.to ?? null,
     terms: search.tokens,
     phone_terms: withPhone ? search.phoneTokens : search.tokens.map(() => null),
     whole_phone: withPhone ? search.wholePhone : null,

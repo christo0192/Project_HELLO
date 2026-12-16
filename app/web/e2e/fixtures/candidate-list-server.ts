@@ -83,10 +83,15 @@ export function serverListOf(db: Dataset): ServerListSwitches {
 }
 
 /** The keys the list routes know (lib/candidate-list-query.ts LIST_FILTER_KEYS), and each route's own. */
-const LIST_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric', 'q', 'page', 'size', 'sort', 'dir'];
+const LIST_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric', 'q', 'page', 'size', 'sort', 'dir',
+  'group', 'added_from', 'added_to', 'scored_from', 'scored_to'];
+/** The keys an API before the candidate groups (2026-12-16) does not know. */
+const GROUP_KEYS = ['group', 'added_from', 'added_to', 'scored_from', 'scored_to'];
 
-/** An API before 0194 does not know `rubric` (a 422). */
-const keysFor = (db: Dataset) => (serverListOf(db).noRubricCounts ? LIST_KEYS.filter((key) => key !== 'rubric') : LIST_KEYS);
+/** An API before 0194 does not know `rubric` (a 422); one before the groups (`db.noGroups`) not the group keys. */
+const keysFor = (db: Dataset) =>
+  LIST_KEYS.filter((key) => !(serverListOf(db).noRubricCounts && key === 'rubric') && !(noGroups(db) && GROUP_KEYS.includes(key)));
+const noGroups = (db: Dataset) => (db as { noGroups?: boolean }).noGroups === true;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ok = (json: unknown): Res => ({ status: 200, json });
@@ -99,7 +104,10 @@ const on = (db: Dataset) => db.me.serverCandidateList === true && serverListOf(d
 /* ── The page's reading of its URL and its rules (candidateFilters.ts), restated ─────────── */
 
 const STATUS_ORDER = ['new', 'queued', 'screening', 'screened', 'advanced', 'rejected', 'consent_declined',
-  'abandoned_no_answer', 'phone_failed', 'screening_abandoned', 'wrong_number', 'opted_out', 'phone_cancelled'];
+  'abandoned_no_answer', 'abandoned_hung_up', 'phone_failed', 'screening_abandoned', 'wrong_number', 'opted_out', 'phone_cancelled',
+  'stage_conflict', 'archived_unscreened'];
+const GROUP_ORDER = ['in_process', 'select', 'borderline', 'reject', 'no_response', 'disconnected', 'advanced', 'hired'];
+const IST_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const REC_ORDER = ['advance', 'hold', 'reject'];
 const RESUME_ORDER = ['processing', 'needs_review', 'cancelled'];
 const INTAKE_ORDER = ['resume_parsing', 'phone_parsing'];
@@ -117,6 +125,9 @@ interface ListFilters {
   jobId: string | null;
   review: 'reviewed' | 'not_reviewed' | null;
   query: string;
+  groups: string[];
+  added: { from: string; to: string } | null;
+  scored: { from: string; to: string } | null;
 }
 interface ListView {
   page: number;
@@ -154,6 +165,9 @@ function parseList(params: URLSearchParams): { filters: ListFilters; view: ListV
       jobId: job && CANONICAL_UUID.test(job) ? job : null,
       review: review === 'reviewed' || review === 'not_reviewed' ? review : null,
       query: Array.from(collapsed).slice(0, 100).join('').trim(),
+      groups: pickIn(params.get('group'), GROUP_ORDER),
+      added: dayRange(params.get('added_from'), params.get('added_to')),
+      scored: dayRange(params.get('scored_from'), params.get('scored_to')),
     },
     view: {
       page: Number.isInteger(page) && page > 0 ? page : 1,
@@ -167,8 +181,39 @@ function parseList(params: URLSearchParams): { filters: ListFilters; view: ListV
 const statusKey = (c: Candidate) => candidateStatusKeyOf(c);
 const isShell = (c: Candidate) => isInFlightShellOf(c);
 
+/** Both days of a range (IST, inclusive); an open end reaches as far as it can. Null for none. */
+function dayRange(from: string | null, to: string | null): { from: string; to: string } | null {
+  const f = from && IST_DAY.test(from) ? from : null;
+  const t = to && IST_DAY.test(to) ? to : null;
+  return f || t ? { from: f ?? '0000-01-01', to: t ?? '9999-12-31' } : null;
+}
+/** The IST day of an instant (UTC+05:30). */
+const istDay = (iso: unknown) =>
+  typeof iso === 'string' && Number.isFinite(Date.parse(iso)) ? new Date(Date.parse(iso) + 330 * 60_000).toISOString().slice(0, 10) : null;
+const inDays = (iso: unknown, range: { from: string; to: string } | null) => {
+  if (!range) return true;
+  const day = istDay(iso);
+  return day !== null && day >= range.from && day <= range.to;
+};
+
+/**
+ * The group and status filters together, as the API applies them: with no group chosen a status is the
+ * row's status key (or its Disconnected sub-status); with groups chosen a status narrows Disconnected only.
+ */
+function matchesGroupStatus(c: Candidate, f: ListFilters): boolean {
+  const group = c.group ?? null;
+  const sub = group === 'disconnected' ? c.group_sub ?? null : null;
+  if (f.groups.length > 0 && !(group && f.groups.includes(group))) return false;
+  if (f.statuses.length === 0) return true;
+  if (f.groups.length > 0 && group !== 'disconnected') return true;
+  if (sub !== null && f.statuses.includes(sub)) return true;
+  return f.statuses.includes(statusKey(c));
+}
+
 function matchesList(c: Candidate, f: ListFilters, review: ListFilters['review']): boolean {
-  if (f.statuses.length > 0 && !f.statuses.includes(statusKey(c))) return false;
+  if (!matchesGroupStatus(c, f)) return false;
+  if (!inDays(c.created_at, f.added)) return false;
+  if (f.scored && !inDays(c.scorecard_at, f.scored)) return false;
   if (f.recommendations.length > 0 && !(c.latest_recommendation && f.recommendations.includes(c.latest_recommendation))) return false;
   if (f.resumeReview.length > 0 && !(c.resume_review && f.resumeReview.includes(c.resume_review))) return false;
   if (f.intakeType.length > 0 && !(c.intake_type && f.intakeType.includes(c.intake_type))) return false;
@@ -253,6 +298,10 @@ function listOf(db: Dataset, rows: Rows, metricsOf: Metrics, params: URLSearchPa
   const visible = candidates.filter((c) => matchesList(c, filters, review) && rubricOk(c) && matchesCandidateSearch(c, filters.query));
   const ordered = orderList(visible, view, keepArrivals);
   const reviewBase = candidates.filter((c) => matchesList(c, filters, null) && rubricOk(c) && matchesCandidateSearch(c, filters.query));
+  // The groups' base: every filter but the group and status filters themselves.
+  const groupBase = candidates.filter(
+    (c) => matchesList(c, { ...filters, groups: [], statuses: [] }, review) && rubricOk(c) && matchesCandidateSearch(c, filters.query),
+  );
   // The Rubric group, over the scope only (owner, role, job, job state): never narrowed by the ticks.
   const rubricGroup = jobRole && scope
     ? {
@@ -262,7 +311,7 @@ function listOf(db: Dataset, rows: Rows, metricsOf: Metrics, params: URLSearchPa
         metrics: metrics.map((m) => ({ key: m.key, counts: rubricLevelCounts(candidates, [m.key], scope).get(m.key) ?? [0, 0, 0, 0] })),
       }
     : null;
-  return { filters, view, candidates, jobScoped, roleById, visible, ordered, reviewBase, keepArrivals, rubricGroup };
+  return { filters, view, candidates, jobScoped, roleById, visible, ordered, reviewBase, keepArrivals, rubricGroup, groupBase };
 }
 
 function countBy(rows: readonly Candidate[], key: (c: Candidate) => string | null | undefined): Record<string, number> {
@@ -332,7 +381,7 @@ function facets(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
   // A failed counts read (the legacy fake's `rubricReadFails`, here as the API really answers one): a
   // 503. The API has no "ratings read failed" answer of its own: its counts read stored facts only.
   if ((db as { rubricReadFails?: boolean }).rubricReadFails) return { status: 503, json: { error: 'service_unavailable' } };
-  const { candidates, jobScoped, roleById, visible, reviewBase, rubricGroup } = listOf(db, rows, metricsOf, params);
+  const { candidates, jobScoped, roleById, visible, reviewBase, rubricGroup, groupBase } = listOf(db, rows, metricsOf, params);
   const arrivals = visible.filter(isShell);
   const oldest = arrivals.reduce<string | null>((o, c) => (o === null || c.created_at < o ? c.created_at : o), null);
   return ok({
@@ -362,6 +411,14 @@ function facets(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
     pending_refresh: serverListOf(db).pending ?? 0,
     // Always present from an API with this slice (null, the group, or the skipped form); only an API
     // before 0194 leaves it out.
+    // The candidate groups (2026-12-16): left out by an API before them.
+    ...(noGroups(db)
+      ? {}
+      : {
+          group: countBy(groupBase, (c) => c.group),
+          group_sub: countBy(groupBase.filter((c) => c.group === 'disconnected'), (c) => c.group_sub),
+          group_total: groupBase.length,
+        }),
     ...(serverListOf(db).noRubricCounts
       ? {}
       : { rubric: rubricGroup && params.get('rubric_group') === '0' ? { role_id: rubricGroup.role_id, skipped: true } : rubricGroup }),

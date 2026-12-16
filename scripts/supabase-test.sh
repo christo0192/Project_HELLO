@@ -1110,6 +1110,13 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   log 'ERROR: 0198 TA decision assertions FAILED.'
   exit 1
 fi
+
+log '0207: candidate status group assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-list-groups.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0207 candidate status group assertions FAILED.'
+  exit 1
+fi
 log '0198: PASS — TA decision assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================

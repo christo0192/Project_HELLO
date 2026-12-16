@@ -182,10 +182,11 @@ test.describe('the sheet at both desk sizes', () => {
 
     test(`at ${viewport.width} the longest status label still fits the Candidates panel`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
-      // "Abandoned: dropped before screening", the widest label `status.ts` has.
-      Object.assign(app.db.candidates[0], { status: 'screening', phone_state: 'failed', phone_state_reason: 'screening_abandoned' });
+      // The widest words a row's status cell carries (2026-12-16): Disconnected, with the routing work's
+      // reason "Not called: moved between New Lead and Hello Christy" under it.
+      Object.assign(app.db.candidates[0], { status: 'stage_conflict', phone_state: null, phone_state_reason: null, latest_recommendation: null });
       await openRoute(app, routeNamed('candidates'));
-      await expect(page.getByRole('table').getByText('Abandoned: dropped before screening')).toBeVisible();
+      await expect(page.getByRole('table').locator('[data-group-sub-text]', { hasText: 'Not called: moved between New Lead and Hello Christy' })).toBeVisible();
       const box = await page.getByRole('table').evaluate((table) => {
         const scroller = table.parentElement!;
         return { table: table.scrollWidth, panel: scroller.clientWidth, scrolled: scroller.scrollWidth };
@@ -342,23 +343,24 @@ test.describe('colour that carries meaning', () => {
     expect(stroke).toBe(await tokenColour(page, '--closed'));
   });
 
-  test('the status bar draws each stage in its step, keeps its 2px gap, and is never the voice hue', async ({ app, page }) => {
+  test('the colour bar draws each group in its step, keeps its 2px gap, and is never the voice hue', async ({ app, page }) => {
+    // The eight groups (owner, 2026-12-16): Select, Borderline and Reject in the verdict families.
     await openRoute(app, routeNamed('candidates'));
-    const segment = (key: string) => page.locator(`[data-pipeline-segment="${key}"]`);
+    const segment = (key: string) => page.locator(`[data-group-segment="${key}"]`);
     for (const [key, token] of [
-      ['new', '--moving-light'],
-      ['queued', '--moving'],
-      ['screening', '--moving-deep'],
-      ['screened', '--ready-light'],
-      ['advanced', '--ready'],
-      ['rejected', '--closed'],
-      ['consent_declined', '--closed-light'],
-      ['abandoned_no_answer', '--unresolved'],
+      ['in_process', '--moving-light'],
+      ['select', '--ready'],
+      ['borderline', '--unresolved'],
+      ['reject', '--closed'],
+      ['no_response', '--unresolved-light'],
+      ['disconnected', '--closed-light'],
+      ['advanced', '--moving'],
+      ['hired', '--moving-deep'],
     ]) {
       expect(await fillOf(segment(key)), key).toBe(await tokenFill(page, token));
     }
-    expect(await fillOf(segment('screening'))).not.toBe(await tokenFill(page, '--voice-mark'));
-    expect(await drawnWidth(segment('queued'), 'borderLeftWidth'), 'the gap, on screen').toBeCloseTo(2, 2);
+    expect(await fillOf(segment('hired'))).not.toBe(await tokenFill(page, '--voice-mark'));
+    expect(await drawnWidth(segment('select'), 'borderLeftWidth'), 'the gap, on screen').toBeCloseTo(2, 2);
   });
 
   test('the recommendation bar gives Select, Borderline and Reject their families', async ({ app, page }) => {
@@ -492,7 +494,7 @@ test.describe('focus', () => {
     await openRoute(app, routeNamed('candidates-filtered'));
     await page.getByRole('button', { name: /^Filters/ }).click();
     const panel = page.getByRole('dialog', { name: 'Filters' });
-    const chip = panel.getByRole('group', { name: 'Stage' }).getByRole('checkbox', { checked: true }).first();
+    const chip = panel.getByRole('group', { name: 'Status' }).getByRole('checkbox', { checked: true }).first();
     await expect(chip).toBeChecked();
     await tabTo(page, chip);
     const fill = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);

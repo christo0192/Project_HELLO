@@ -10,7 +10,7 @@ import { render, screen, fireEvent, within, waitFor } from '@testing-library/rea
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactNode } from 'react';
-import { closeFilters, filterGroup, optionCount, stripFigure, toggleFilter } from '../test/candidateFilters';
+import { closeFilters, filterGroup, groupFigure, optionCount, toggleFilter } from '../test/candidateFilters';
 import userEvent from '@testing-library/user-event';
 import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
 import { CandidatesPage } from './CandidatesPage';
@@ -184,8 +184,8 @@ describe('CandidatesPage', () => {
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument();
     expect(screen.getByText('jane@example.com')).toBeInTheDocument();
     expect(screen.getAllByText('5 yr').length).toBeGreaterThanOrEqual(1);
-    // Status vocabulary label + actionable next step for a "new" candidate.
-    expect(screen.getAllByText('New').length).toBeGreaterThanOrEqual(1);
+    // The group's name (owner, 2026-12-16) + actionable next step for a "new" candidate.
+    expect(screen.getAllByText('In process').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Start screening')).toBeInTheDocument();
   });
 
@@ -364,7 +364,7 @@ describe('CandidatesPage', () => {
   it('toggles a status filter into the URL and clears it', async () => {
     renderPage();
     await screen.findByText('Jane Doe');
-    toggleFilter('Stage', /^Screened/i);
+    toggleFilter('Status', /^Select/i);
     // After toggling, only the screened candidate remains.
     expect(await screen.findByText('Screened Sam')).toBeInTheDocument();
     expect(screen.queryByText('Jane Doe')).not.toBeInTheDocument();
@@ -386,7 +386,8 @@ describe('CandidatesPage', () => {
     expect(screen.queryByText('Jane Doe')).not.toBeInTheDocument();
     // The recommendation is visibly shown (badge + score) in the table.
     const table = screen.getByRole('table', { name: /candidates in your pipeline/i });
-    expect(within(table).getByText('Select')).toBeInTheDocument();
+    // Twice: the row's group badge and its verdict mark.
+    expect(within(table).getAllByText('Select')).toHaveLength(2);
     expect(within(table).getByText('82')).toBeInTheDocument();
     expect(screen.getByText('Rec: Select')).toBeInTheDocument();
   });
@@ -588,39 +589,29 @@ describe('CandidatesPage', () => {
     expect(table.innerHTML).not.toContain('role-gone');
   });
 
-  it('COUNTS EVERY STATUS, including the one the old pill row omitted', async () => {
-    // `consent_declined` is terminal and URL-only, so the pill row justifiably
-    // left it out. A bar claiming to partition the whole list cannot: those
-    // candidates used to land in an unnamed "Unaccounted" block, and for this
-    // product a consent refusal is the outcome people most need to see.
-    //
-    // This fixture is also what makes the DENOMINATOR testable at all. With
-    // the default three candidates the segment counts sum to exactly
-    // `candidates.length`, so a correct `total` and a bar that rescales to its
-    // own parts are indistinguishable.
+  it('COUNTS EVERY CANDIDATE in exactly one group, a consent refusal included', async () => {
+    // A consent refusal is Disconnected (its reason under it), never an unnamed hole: the eight
+    // numbers add up to the printed total.
     mockApi.listCandidates.mockResolvedValue([
       ...CANDIDATES,
       { ...mockCandidate, id: 'c-declined', name: 'Declined Dana', status: 'consent_declined' },
     ]);
     renderPage();
     await screen.findByText('Declined Dana');
-
-    // The strip on the page, and the Stage option in the Filters panel, both count them.
-    expect(stripFigure('consent_declined')).toBe('1');
-    expect(optionCount('Stage', 'consent_declined')).toBe('1');
-    // ...and therefore no unnamed hole.
-    expect(stripFigure('__remainder')).toBeUndefined();
+    expect(groupFigure('disconnected')).toBe('1');
+    expect(optionCount('Status', 'disconnected')).toBe('1');
+    closeFilters();
+    expect(document.querySelector('[data-group-total]')).toHaveTextContent('Total 4');
     expect(screen.queryByText('Unaccounted')).not.toBeInTheDocument();
   });
 
-  it('charts each status with its own figure', async () => {
+  it('charts each group with its own figure, in the bar and the panel alike', async () => {
     renderPage();
     await screen.findByText('Jane Doe');
-    // Read off the data hooks, not `parentElement.textContent`: `toContain('1')`
-    // also passes for 10, 11 and 21. The strip and the panel say the same.
-    for (const [key, figure] of [['new', '1'], ['screening', '1'], ['screened', '1'], ['advanced', '0']] as const) {
-      expect(stripFigure(key), key).toBe(figure);
-      expect(optionCount('Stage', key), key).toBe(figure);
+    // Read off the data hooks, not `parentElement.textContent`: `toContain('1')` also passes for 10.
+    for (const [key, figure] of [['in_process', '1'], ['select', '1'], ['reject', '1'], ['advanced', '0']] as const) {
+      expect(groupFigure(key), key).toBe(figure);
+      expect(optionCount('Status', key), key).toBe(figure);
     }
   });
 
@@ -660,18 +651,16 @@ describe('CandidatesPage', () => {
     expect(named.querySelector('[data-segment-value="__remainder"]')?.textContent).toBe('1');
   });
 
-  it('names a status the strip has no segment for, on screen, under the strip', async () => {
+  it('puts a status it does not know into Disconnected, with its words, so the bar still adds up', async () => {
     mockApi.listCandidates.mockResolvedValue([
       ...CANDIDATES,
       { ...mockCandidate, id: 'c-odd', name: 'Odd Olu', status: 'archived_somehow' },
     ]);
     renderPage();
     await screen.findByText('Odd Olu');
-    const strip = document.querySelector('[data-status-strip]') as HTMLElement;
-    const named = strip.querySelector('[data-pipeline-discrepancy]') as HTMLElement;
-    expect(named).not.toBeNull();
-    expect(named.className).not.toContain('sr-only');
-    expect(named.querySelector('[data-segment-value="__remainder"]')?.textContent).toBe('1');
+    expect(groupFigure('disconnected')).toBe('1');
+    expect(document.querySelector('[data-group-total]')).toHaveTextContent('Total 4');
+    expect(screen.getAllByText('Archived somehow').length).toBeGreaterThan(0);
   });
 
   it('keeps the recommendation filter REACHABLE with nothing assessed yet', async () => {
@@ -699,49 +688,41 @@ describe('CandidatesPage', () => {
     mockApi.listCandidates.mockResolvedValue([]);
     renderPage();
     await screen.findByText('No candidates yet');
-    expect(within(filterGroup('Stage')).getByRole('checkbox', { name: /^Screened/i })).toBeInTheDocument();
-    // No track is drawn for an empty cohort: not the strip, not the panel's bar.
+    expect(within(filterGroup('Status')).getByRole('checkbox', { name: /^Select/i })).toBeInTheDocument();
+    // No track is drawn for an empty cohort: not the colour bar, not the panel's bar.
     expect(document.querySelector('[data-pipeline-track]')).toBeNull();
+    expect(document.querySelector('[data-group-track]')).toBeNull();
   });
 
   it('THE PANEL IS THE FILTER — a tick applies at once, and the URL contract survives', async () => {
-    // The chip rows are gone; the Stage checkboxes are the toggles (owner-approved picture "Filter A").
+    // The chip rows are gone; the Status checkboxes are toggles too (owner-approved picture "Filter A").
     // A tick applies while the panel is open, with no Apply step; deep links, the checked state and
     // "Clear all" all still hang off the same filters.
     renderPage();
     await screen.findByText('Jane Doe');
-    const screened = within(filterGroup('Stage')).getByRole('checkbox', { name: /^Screened/i });
+    const screened = within(filterGroup('Status')).getByRole('checkbox', { name: /^Select/i });
     expect(screened).not.toBeChecked();
 
     fireEvent.click(screened);
     expect(await screen.findByText('Screened Sam')).toBeInTheDocument();
     expect(screen.queryByText('Jane Doe')).not.toBeInTheDocument();
-    expect(within(filterGroup('Stage')).getByRole('checkbox', { name: /^Screened/i })).toBeChecked();
+    expect(within(filterGroup('Status')).getByRole('checkbox', { name: /^Select/i })).toBeChecked();
     closeFilters();
 
     fireEvent.click(screen.getByRole('button', { name: /clear all/i }));
     expect(await screen.findByText('Jane Doe')).toBeInTheDocument();
   });
 
-  it('says the bar describes the LOADED set, not the filtered one', async () => {
-    // The heading two lines above can read "1 of 3", and a picture under it is
-    // taken to be a picture of the 1. The role filter narrows this bar
-    // server-side; the status filter does not.
+  it('the bar counts the view without its own group and status filters, so it never moves when one is chosen', async () => {
+    // A Dashboard link: status=screened. The list shows 1 of 3; the bar still counts all three, and its
+    // total is the heading's whole figure.
     renderPage('/candidates?status=screened');
     await screen.findByText('Screened Sam');
-    expect(screen.getByText(/Across all 3 loaded candidates/)).toBeInTheDocument();
-
-    // The DENOMINATOR, not just the caption. With a filter active the loaded
-    // set is 3 and the visible set is 1, so measuring the bar against
-    // `visible.length` makes its own segments overflow their stated cohort —
-    // which surfaces as a "Figures disagree" entry. Asserting the caption
-    // alone let `total={visible.length}` pass, i.e. the bar silently became a
-    // picture of the filtered 1 that the caption denies.
-    expect(stripFigure('__overflow')).toBeUndefined();
-    expect(screen.queryByText('Figures disagree, over by')).not.toBeInTheDocument();
-    // Every loaded candidate is still counted, filter or no filter.
-    expect(stripFigure('new')).toBe('1');
-    expect(stripFigure('screened')).toBe('1');
+    expect(screen.getByText('1 of 3')).toBeInTheDocument();
+    expect(document.querySelector('[data-group-total]')).toHaveTextContent('Total 3');
+    expect(groupFigure('in_process')).toBe('1');
+    expect(groupFigure('select')).toBe('1');
+    expect(screen.getByRole('button', { name: 'Remove filter Status: Screened' })).toBeInTheDocument();
   });
 
   it('has no axe violations with candidates', async () => {
@@ -817,7 +798,7 @@ describe('CandidatesPage table columns', () => {
   it('lets a long status break inside its badge, so the column keeps to its budget', async () => {
     renderPage();
     await screen.findByText('Jane Doe');
-    const badge = within(rowOf('Screened Sam')).getByText('Screened').closest('[data-status-badge]');
+    const badge = within(rowOf('Screened Sam')).getByText('Select', { selector: 'span[title^="Status:"]' }).closest('[data-status-badge]');
     expect(badge?.className).not.toContain('whitespace-nowrap');
     expect(badge?.parentElement?.className).toContain('max-w-[11rem]');
   });

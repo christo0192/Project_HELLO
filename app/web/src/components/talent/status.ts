@@ -35,7 +35,8 @@ export function candidateStatusLabel(status: string | null | undefined): string 
     case 'new':
       return 'New';
     case 'queued':
-      return 'Queued';
+      // Owner, 2026-12-16: "change the wording queued to in process".
+      return 'In process';
     case 'screening':
       return 'Screening';
     case 'screened':
@@ -47,7 +48,8 @@ export function candidateStatusLabel(status: string | null | undefined): string 
     case 'consent_declined':
       return 'Consent declined';
     case 'abandoned_no_answer':
-      return 'Abandoned: no answer';
+      // Owner, 2026-12-16: "abandoned no answer is replaced by the word no response".
+      return 'No response';
     case 'abandoned_hung_up':
       // 0195: the candidate hung up before consent on the last three calls in a row.
       return 'Abandoned: hung up';
@@ -63,6 +65,9 @@ export function candidateStatusLabel(status: string | null | undefined): string 
       return 'Opted out';
     case 'phone_cancelled':
       return 'Phone screen cancelled';
+    case 'stage_conflict':
+      // The routing work's key: never called, because the application moved between New Lead and Hello Christy.
+      return 'Not called: moved between New Lead and Hello Christy';
     default:
       return humanizeEnum((status ?? 'new').trim()) || 'New';
   }
@@ -98,6 +103,7 @@ const CANDIDATE_STATUS_MARK = new Map<string, MarkTone>([
   ['wrong_number', 'unresolved'],
   ['screening_abandoned', 'unresolved-light'],
   ['phone_failed', 'danger'],
+  ['stage_conflict', 'closed-light'],
 ]);
 
 /** The step a status is drawn with on a bar. Anything unknown invents no meaning. */
@@ -159,7 +165,7 @@ export function screeningAbandonedEvidenceWords(reason: string | null | undefine
 export interface CandidateDisplayStatus {
   /** Filter / count / next-action key (a stored status or a display key). */
   key: string;
-  /** Badge text, e.g. "Queued (dialed 3)". */
+  /** Badge text, e.g. "In process (dialed 3)". */
   label: string;
   tone: StatusTone;
   /** Operator tooltip: the raw status, phone state, reason and last dial. */

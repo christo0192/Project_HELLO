@@ -32,9 +32,17 @@
  *   lower-case uuid only (anything else is dropped). Applied client-side over
  *   the loaded rows on their `ashby_job_id`, never sent to the candidates API,
  *   so choosing a job never refetches the list.
- * - `ashby` is `active` | `paused`: scope to roles whose Ashby job mapping is
- *   Live (enabled) or Paused in Ashby Live Jobs. Applied client-side from the
- *   roles list (`ashby_mapping_statuses`), never sent to the candidates API.
+ * - `ashby` (`active` | `paused`) is no longer read (owner, 2026-12-16: the Active / Paused
+ *   box is gone). An old link that carries it opens the full list, and the page takes it
+ *   out of the address.
+ * - `group` (owner, 2026-12-16) is a comma-separated subset of the eight candidate groups
+ *   (candidate-group.ts): in_process | select | borderline | reject | no_response |
+ *   disconnected | advanced | hired. The colour bar's entries write it. `status` stays for
+ *   old links and for Disconnected's sub-statuses (candidateGroupView.ts says how the two
+ *   combine).
+ * - `added` and `scored` are the two date filters, Date added and Scorecard date:
+ *   `today` | `yesterday` | `7d` | `30d` | `YYYY-MM-DD..YYYY-MM-DD`, India days
+ *   (candidateDates.ts).
  * - `rubric` (0183) is the rubric filter: `<metric key>:<levels>;…`, levels 1..4 joined by `.`.
  *   Client-side, AND-ed with everything else, and only with a job chosen (rubricFilter.ts holds the
  *   rules and the parser). Changing or clearing the job clears it.
@@ -62,6 +70,9 @@ import type { PageSize } from '../design/Pagination';
 import type { AshbyJobState } from '../../lib/mapped-roles';
 import { RECOMMENDATION_LABELS } from '../../lib/recommendation-labels';
 import { formatRubricParam, matchesRubricFilter, parseRubricParam, type RubricScope, type RubricSelection } from './rubricFilter';
+import { CANDIDATE_GROUP_ORDER, type CandidateGroup } from './candidate-group';
+import { EXTRA_SUB_STATUS_KEYS, matchesGroupAndStatus, parseGroups } from './candidateGroupView';
+import { formatDateFilter, matchesDateFilter, parseDateFilter, type DateFilter } from './candidateDates';
 
 /**
  * Canonical funnel order for the candidate display-status vocabulary. The
@@ -104,6 +115,14 @@ export const PHONE_OUTCOME_STATUS_KEYS: ReadonlySet<string> = new Set([
 export type CandidateStatusKey = (typeof CANDIDATE_STATUS_ORDER)[number];
 
 const STATUS_SET = new Set<string>(CANDIDATE_STATUS_ORDER);
+
+/**
+ * Every value `status=` accepts, in the order the address writes them: the status keys, then
+ * the Disconnected sub-statuses that are not status keys themselves (`stage_conflict`, the
+ * routing work's "Not called" key, and `archived_unscreened`).
+ */
+export const STATUS_FILTER_ORDER: readonly string[] = [...CANDIDATE_STATUS_ORDER, ...EXTRA_SUB_STATUS_KEYS];
+const STATUS_FILTER_SET = new Set<string>(STATUS_FILTER_ORDER);
 
 /** Assessment recommendation vocabulary (assessment.recommendation). */
 export const RECOMMENDATION_ORDER = ['advance', 'hold', 'reject'] as const;
@@ -166,7 +185,10 @@ export interface CandidateFilters {
   assessed: boolean;
   /** Selected role id, or null for all roles. */
   roleId: string | null;
-  /** Ashby job state scope (`active` | `paused`), or null for all. */
+  /**
+   * Ashby job state scope (`active` | `paused`). No longer read from the address (the box is
+   * gone, owner 2026-12-16), so always null from `parseCandidateFilters`.
+   */
   jobState: AshbyJobState | null;
   /** Selected Ashby job (mapping id), or null for all jobs. Client-side. */
   jobId: string | null;
@@ -185,6 +207,15 @@ export interface CandidateFilters {
    * it stays valid. Applied only when the caller says the rows carry the field (`taAvailable`).
    */
   taDecisions?: TaDecision[];
+  /**
+   * The chosen candidate groups (empty or absent = all), in the bar's order. Optional, so a
+   * filter object written before it stays valid.
+   */
+  groups?: CandidateGroup[];
+  /** Date added (the Date column's day), or null / absent for any time. */
+  added?: DateFilter | null;
+  /** Scorecard date (when Christy scored the shown recommendation), or null / absent for any time. */
+  scored?: DateFilter | null;
   /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
@@ -233,8 +264,8 @@ export function normalizeStatus(status: string | null | undefined): string {
 export function parseCandidateFilters(params: URLSearchParams): CandidateFilters {
   const rawStatus = params.get('status');
   const statuses = rawStatus
-    ? CANDIDATE_STATUS_ORDER.filter((s) =>
-        rawStatus.split(',').map((x) => x.trim()).filter((x) => STATUS_SET.has(x)).includes(s),
+    ? STATUS_FILTER_ORDER.filter((s) =>
+        rawStatus.split(',').map((x) => x.trim()).filter((x) => STATUS_FILTER_SET.has(x)).includes(s),
       )
     : [];
   const rawRec = params.get('recommendation');
@@ -256,7 +287,6 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
       )
     : [];
   const roleId = params.get('role');
-  const rawAshby = params.get('ashby');
   const rawJob = params.get('job');
   const rawReview = params.get('review');
   const rubric = parseRubricParam(params.get('rubric'));
@@ -264,6 +294,9 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
   const taDecisions = rawTa
     ? TA_ORDER.filter((t) => rawTa.split(',').map((x) => x.trim()).filter((x) => TA_SET.has(x)).includes(t))
     : [];
+  const groups = parseGroups(params.get('group'));
+  const added = parseDateFilter(params.get('added'));
+  const scored = parseDateFilter(params.get('scored'));
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -272,12 +305,16 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     arriving: params.get('arriving') === '1',
     assessed: params.get('assessed') === '1',
     roleId: roleId && roleId.trim() ? roleId.trim() : null,
-    jobState: rawAshby === 'active' || rawAshby === 'paused' ? rawAshby : null,
+    // `ashby` is not read any more (see the header): an old link opens the full list.
+    jobState: null,
     jobId: rawJob && CANONICAL_UUID.test(rawJob) ? rawJob : null,
     // Only when asked for, so every filter object read from an older link is exactly as it was.
     ...(rawReview === 'reviewed' || rawReview === 'not_reviewed' ? { review: rawReview } : {}),
     ...(rubric.length > 0 ? { rubric } : {}),
     ...(taDecisions.length > 0 ? { taDecisions: [...taDecisions] } : {}),
+    ...(groups.length > 0 ? { groups } : {}),
+    ...(added ? { added } : {}),
+    ...(scored ? { scored } : {}),
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -286,7 +323,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
 export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams {
   const params = new URLSearchParams();
   if (filters.statuses.length > 0) {
-    params.set('status', CANDIDATE_STATUS_ORDER.filter((s) => filters.statuses.includes(s)).join(','));
+    params.set('status', STATUS_FILTER_ORDER.filter((s) => filters.statuses.includes(s)).join(','));
   }
   if (filters.recommendations.length > 0) {
     params.set(
@@ -321,6 +358,12 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   if ((filters.taDecisions?.length ?? 0) > 0) {
     params.set('ta', TA_ORDER.filter((t) => filters.taDecisions!.includes(t)).join(','));
   }
+  // 2026-12-16, after the older keys for the same reason.
+  if ((filters.groups?.length ?? 0) > 0) {
+    params.set('group', CANDIDATE_GROUP_ORDER.filter((g) => filters.groups!.includes(g)).join(','));
+  }
+  if (filters.added) params.set('added', formatDateFilter(filters.added));
+  if (filters.scored) params.set('scored', formatDateFilter(filters.scored));
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -338,13 +381,13 @@ export function candidatesHref(filters: Partial<CandidateFilters> = {}): string 
 }
 
 /**
- * Client-side status predicate (role is filtered server-side). Keyed by the
+ * Client-side status and group predicate (role is filtered server-side). Keyed by the
  * DISPLAY status, so `queued` no longer includes a candidate whose phone
- * cycle ended with no answer, and `abandoned_no_answer` selects exactly them.
+ * cycle ended with no answer, and `abandoned_no_answer` selects exactly them. With groups
+ * chosen, a status narrows Disconnected only (candidateGroupView.ts).
  */
 export function matchesCandidateStatus(candidate: Candidate, filters: CandidateFilters): boolean {
-  if (filters.statuses.length === 0) return true;
-  return filters.statuses.includes(candidateStatusKey(candidate));
+  return matchesGroupAndStatus(candidate, filters.groups ?? [], filters.statuses);
 }
 
 /**
@@ -361,9 +404,20 @@ export function matchesCandidateFilters(
    * read against (0183). `taAvailable`: the rows carry `ta_decision` (0198); without it a ticked TA
    * decision is not applied (the page shows it as not available).
    */
-  context: { rubricScope?: RubricScope | null; taAvailable?: boolean } = {},
+  context: {
+    rubricScope?: RubricScope | null;
+    taAvailable?: boolean;
+    /** The clock the date presets are read with (default: now). */
+    now?: number;
+    /** The rows carry `scorecard_at`; without it a Scorecard date filter is not applied (default true). */
+    scoredAvailable?: boolean;
+  } = {},
 ): boolean {
   if (!matchesCandidateStatus(candidate, filters)) return false;
+  if (filters.added && !matchesDateFilter(candidateAddedAt(candidate), filters.added, context.now)) return false;
+  if (filters.scored && context.scoredAvailable !== false && !matchesDateFilter(candidate.scorecard_at, filters.scored, context.now)) {
+    return false;
+  }
   if (
     filters.recommendations.length > 0 &&
     !(candidate.latest_recommendation && filters.recommendations.includes(candidate.latest_recommendation))
@@ -532,6 +586,9 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     (filters.review ?? null) !== null ||
     (filters.rubric?.length ?? 0) > 0 ||
     (filters.taDecisions?.length ?? 0) > 0 ||
+    (filters.groups?.length ?? 0) > 0 ||
+    Boolean(filters.added) ||
+    Boolean(filters.scored) ||
     filters.query !== ''
   );
 }
@@ -551,7 +608,7 @@ export function candidateNextAction(status: string | null | undefined): {
     case 'new':
       return { label: 'Start screening', emphasis: true };
     case 'queued':
-      return { label: 'Queued for screening', emphasis: false };
+      return { label: 'In process, waiting for the phone screen', emphasis: false };
     case 'screening':
       return { label: 'Screening in progress', emphasis: false };
     case 'screened':
@@ -654,10 +711,10 @@ export function offeredStatuses(counts: ReadonlyMap<string, number>, selected: r
   );
 }
 
-/** How many choices the Filters panel holds: statuses, recommendations, TA decisions, intake, resume, and each ticked rubric metric once. */
+/** How many choices the Filters panel holds: groups, statuses, recommendations, TA decisions, intake, resume, and each ticked rubric metric once. */
 export function panelFilterCount(filters: CandidateFilters): number {
-  return filters.statuses.length + filters.recommendations.length + filters.intakeType.length + filters.resumeReview.length
-    + (filters.rubric?.length ?? 0) + (filters.taDecisions?.length ?? 0);
+  return (filters.groups?.length ?? 0) + filters.statuses.length + filters.recommendations.length + filters.intakeType.length
+    + filters.resumeReview.length + (filters.rubric?.length ?? 0) + (filters.taDecisions?.length ?? 0);
 }
 
 /**

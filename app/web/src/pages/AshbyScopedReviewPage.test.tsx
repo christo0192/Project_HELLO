@@ -116,7 +116,7 @@ describe('scoped review shell', () => {
     });
     renderPage();
     await screen.findByText('Jane Doe');
-    expect(screen.getAllByText('Queued').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('In process').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/dialed/)).toBeNull();
   });
 
@@ -132,8 +132,8 @@ describe('scoped review shell', () => {
     });
     renderPage();
     await screen.findByText('Jane Doe');
-    expect(screen.getAllByText('Abandoned: no answer').length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByText('Queued')).toBeNull();
+    expect(screen.getAllByText('No response').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('In process')).toBeNull();
   });
 
   it('renders no global navigation, no backlinks and no cross-candidate links', async () => {

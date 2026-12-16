@@ -368,10 +368,23 @@ interface OracleCase {
   search: string;
   // `rubric` and `taDecisions` are always present (empty when nothing is ticked): the server reads them
   // (0194, 0198).
-  parsed: { filters: Required<CandidateFilters>; view: ReturnType<typeof parseCandidateListView> };
+  parsed: { filters: Required<Omit<CandidateFilters, OutOfOracle>>; view: ReturnType<typeof parseCandidateListView> };
   page: { ids: string[]; total: number };
   facets: Record<string, unknown>;
   review_next: Array<{ current: string; next_id: string | null; others_not_reviewed: number; current_open: boolean }>;
+}
+
+/**
+ * The candidate groups and the two date filters (2026-12-16) are not in this oracle yet: its addresses
+ * carry none of them, and the cases file keeps its shape. `ashby=` is no longer read by the page (the
+ * Active / Paused box is gone), but the API still applies it for older tabs, so the oracle reads it here
+ * as the API does.
+ */
+type OutOfOracle = 'groups' | 'added' | 'scored';
+function parseOracleFilters(params: URLSearchParams): Omit<CandidateFilters, OutOfOracle> {
+  const { groups: _g, added: _a, scored: _s, ...rest } = parseCandidateFilters(params);
+  const ashby = params.get('ashby');
+  return { ...rest, jobState: ashby === 'active' || ashby === 'paused' ? ashby : null };
 }
 
 /** What the Candidates page shows for this role and address, computed the page's way. */
@@ -393,7 +406,7 @@ function rubricGroupOf(jobId: string | null, candidates: readonly Candidate[]) {
 
 function oracle(role: Role, search: string, group: Group = 'base'): OracleCase {
   const params = new URLSearchParams(search);
-  const parsedFilters = parseCandidateFilters(params);
+  const parsedFilters = parseOracleFilters(params);
   // The page applies a job only when its job filter offers it (CandidatesPage.tsx `selectedJob`).
   const filters = { ...parsedFilters, jobId: parsedFilters.jobId && OFFERED_JOBS.includes(parsedFilters.jobId) ? parsedFilters.jobId : null };
   const view = parseCandidateListView(params);

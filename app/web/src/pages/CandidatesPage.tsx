@@ -31,12 +31,15 @@
  * (`parseCandidateFilters` / `buildCandidateSearch` / `matchesCandidateFilters`)
  * is untouched: the chips, the counts and "Clear all" drive the same URL.
  *
- * ACTIVE / PAUSED (`?ashby=active|paused`) scopes the page to roles whose
- * Ashby job mapping is Live (enabled) or Paused in Ashby Live Jobs, from
- * `GET /api/roles` `ashby_mapping_statuses`. The scope feeds the table, the
- * counts, both bars, the Pipeline-by-role panel and the role dropdown, so no
- * figure counts a candidate the filter hides. Hidden on an API without the
- * field.
+ * GROUPS AND DATES (owner, 2026-12-16). The Active / Paused box is gone: an old
+ * `?ashby=` link opens the full list and the page takes the key out of the address.
+ * The colour bar splits the view into eight groups (In process, Select, Borderline,
+ * Reject, No response, Disconnected, Advanced, Hired: candidate-group.ts), its
+ * entries are the group filter (`?group=`), and its numbers add up to the total
+ * printed above it. Two dropdowns beside the job filter narrow by Date added
+ * (`?added=`) and Scorecard date (`?scored=`), India days (candidateDates.ts).
+ * Both list modes show the same groups, counts and filters: the server list reads
+ * them from the API, the legacy list works them out from its rows.
  *
  * SEARCH (`?q=`) is the fifth URL dimension. It matches name, email and —
  * only when the row carries one, i.e. only for a role the API lets see it —
@@ -54,13 +57,9 @@ import { Link, useLocation, useNavigationType, useSearchParams } from "react-rou
 import type { NavigateOptions } from "react-router-dom";
 import { api, ApiError } from "../api";
 import {
-  candidateMatchesJobState,
   candidatesCarryJobId,
-  candidatesCarryJobStatus,
-  hasMappingStatuses,
   jobFilterOptions,
   roleFilterOptions,
-  roleMatchesJobState,
   shouldResetRoleFilter,
 } from "../lib/mapped-roles";
 import type { Candidate, CandidateAshbyJob, Role } from "../types";
@@ -91,7 +90,6 @@ import {
 import {
   CandidateHeader,
   CandidateShell,
-  PipelineBar,
   RolePipelinePanel,
 } from "../components/talent";
 import {
@@ -99,9 +97,7 @@ import {
   buildCandidateSearch,
   candidateDisplayStatus,
   candidateNextAction,
-  candidateStatusKey,
   candidateStatusLabel,
-  candidateStatusMark,
   hasActiveFilters,
   matchesCandidateFilters,
   matchesCandidateSearch,
@@ -132,6 +128,24 @@ import {
   intakeTypeLabel,
 } from "../components/talent/ResumeReviewBadge";
 import type { PipelineTone } from "../components/talent";
+import { CandidateGroupBar } from "../components/talent/CandidateGroupBar";
+import {
+  CANDIDATE_GROUP_LABEL,
+  CANDIDATE_GROUP_MARK,
+  CANDIDATE_GROUP_ORDER,
+  DISCONNECTED_SUB_ORDER,
+  candidateGroupTone,
+  candidateRowGroup,
+  countGroups,
+  disconnectedSubLabel,
+  groupCountsFromServer,
+  orderedSubs,
+  toggleGroup,
+  type CandidateGroup,
+  type GroupCounts,
+} from "../components/talent/candidateGroupView";
+import { dateChoiceOf, dateFilterLabel, type DateChoice, type DateFilter } from "../components/talent/candidateDates";
+import { DateFilterSelect, DateRangeFields } from "../components/talent/DateFilterControl";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
 import { formatRecentDay } from "../components/charts/dates";
@@ -155,12 +169,9 @@ import {
   type RubricSelection,
 } from "../components/talent/rubricFilter";
 import {
-  CANDIDATE_STATUS_ORDER,
-  STATUS_STAGE_GROUPS,
-  offeredStatuses,
   panelFilterCount,
   rowsCarryTaDecision,
-  statusStageGroup,
+  STATUS_FILTER_ORDER,
   TA_ORDER,
   TA_UNAVAILABLE_NOTE,
   taDecisionCounts,
@@ -182,6 +193,7 @@ import {
   serverListParams,
   serverRubricFits,
   useServerCandidateListMode,
+  useServerGroupCapability,
   useServerRubricCapability,
   useUnsupportedListQuery,
 } from "../lib/candidate-list-server";
@@ -585,8 +597,6 @@ export function CandidatesPage() {
   const rolesQuery = useRolesQuery();
   const roles: Role[] = rolesQuery.data ?? NO_ROLES;
   const rolesLoaded = rolesQuery.data !== undefined;
-  /** True once the roles request has settled either way (success or failure). */
-  const rolesSettled = rolesLoaded || rolesQuery.isError;
   /** The Role column shows a dash for "we do not know"; this says why (hidden while a Retry is out). */
   const rolesFailed = rolesQuery.isError && !rolesQuery.isFetching && !rolesLoaded;
   const refetchRoles = rolesQuery.refetch;
@@ -633,8 +643,14 @@ export function CandidatesPage() {
   /** The rubric view whose counts read failed (that query only: the next one asks the server again). */
   const [rubricCountsFailedFor, setRubricCountsFailedFor] = useState<string | null>(null);
   const rubricNeedsLegacy = rubricView && (serverRubric === "no" || rubricBeyondServer || rubricCountsFailedFor === filterKey);
-  /** This query's mode: the server list, unless it cannot answer this query (422, or a rubric view). */
-  const serverMode = serverSession && !serverUnsupported && !rubricNeedsLegacy;
+  /**
+   * Whether the server counts the candidate groups (2026-12-16). An API older than them answers its
+   * counts without `group`: the page then shows the legacy list, which works the groups out itself, so
+   * both modes show the same bar.
+   */
+  const serverGroups = useServerGroupCapability();
+  /** This query's mode: the server list, unless it cannot answer this query (422, a rubric view, no groups). */
+  const serverMode = serverSession && !serverUnsupported && !rubricNeedsLegacy && serverGroups !== "no";
 
   // The whole list, in legacy mode only (server mode reads one page and the counts below).
   // In a server session the legacy list serves only some views (a rubric view, a query the server
@@ -689,11 +705,6 @@ export function CandidatesPage() {
   const toggleFromList = (list: string[], value: string) =>
     list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 
-  const toggleStatus = useCallback(
-    (status: string) => applyFilters((current) => ({ statuses: toggleFromList(current.statuses, status) })),
-    [applyFilters],
-  );
-
   const toggleRecommendation = useCallback(
     (rec: string) =>
       applyFilters((current) => ({ recommendations: toggleFromList(current.recommendations, rec) })),
@@ -746,8 +757,61 @@ export function CandidatesPage() {
     [applyFilters],
   );
 
-  const setJobState = useCallback(
-    (next: "all" | "active" | "paused") => applyFilters({ jobState: next === "all" ? null : next }),
+  // THE GROUP FILTER (owner, 2026-12-16): the colour bar's entries and the Filters panel's Status ticks.
+  const toggleGroupFilter = useCallback(
+    (group: string) =>
+      applyFilters((current) =>
+        toggleGroup({ groups: current.groups ?? [], statuses: current.statuses }, group as CandidateGroup, isSubStatusKey),
+      ),
+    [applyFilters],
+  );
+  /** A Disconnected sub-status: on or off, with Disconnected kept chosen. */
+  const toggleSubStatus = useCallback(
+    (sub: string) =>
+      applyFilters((current) => {
+        const groups = current.groups ?? [];
+        const statuses = toggleFromList(current.statuses, sub);
+        // Turning a reason ON chooses Disconnected too; turning one off leaves the groups as they are.
+        const on = statuses.includes(sub);
+        return {
+          statuses,
+          groups: !on || groups.includes("disconnected") ? groups : CANDIDATE_GROUP_ORDER.filter((g) => g === "disconnected" || groups.includes(g)),
+        };
+      }),
+    [applyFilters],
+  );
+  const removeGroup = useCallback(
+    (group: CandidateGroup) =>
+      applyFilters((current) => {
+        const groups = (current.groups ?? []).filter((g) => g !== group);
+        return { groups, statuses: groups.includes("disconnected") ? current.statuses : current.statuses.filter((s) => !isSubStatusKey(s)) };
+      }),
+    [applyFilters],
+  );
+
+  // THE DATE FILTERS. "Custom range" opens the two day fields; the range applies once both are set.
+  const [customOpen, setCustomOpen] = useState<{ added: boolean; scored: boolean }>({ added: false, scored: false });
+  const setDateChoice = useCallback(
+    (which: "added" | "scored", choice: DateChoice) => {
+      if (choice === "custom") {
+        setCustomOpen((was) => ({ ...was, [which]: true }));
+        return;
+      }
+      setCustomOpen((was) => ({ ...was, [which]: false }));
+      applyFilters({ [which]: choice === "any" ? null : ({ kind: "preset", preset: choice } as DateFilter) });
+    },
+    [applyFilters],
+  );
+  const applyDateRange = useCallback(
+    (which: "added" | "scored", range: { from: string; to: string }) =>
+      applyFilters({ [which]: { kind: "range", from: range.from, to: range.to } as DateFilter }),
+    [applyFilters],
+  );
+  const removeDate = useCallback(
+    (which: "added" | "scored") => {
+      setCustomOpen((was) => ({ ...was, [which]: false }));
+      applyFilters({ [which]: null });
+    },
     [applyFilters],
   );
 
@@ -766,7 +830,7 @@ export function CandidatesPage() {
   // the panel holds. The "Active filters" line's Clear all still clears every filter, as before.
   const filterRowRef = useRef<HTMLDivElement>(null);
   const clearPanelFilters = useCallback(
-    () => applyFilters({ statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [], taDecisions: [] }),
+    () => applyFilters({ groups: [], statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [], taDecisions: [] }),
     [applyFilters],
   );
 
@@ -796,40 +860,22 @@ export function CandidatesPage() {
   // loaded: REPLACING the history entry, so Back does not return to a filter
   // the control cannot show. No listed roles hides the control, as on the
   // Dashboard.
-  //
-  // ACTIVE / PAUSED is attributed PER CANDIDATE: the status of the Ashby job
-  // the candidate's own application link points at (`ashby_job_status`). An
-  // API that predates the field falls back to the role-level rule (needs the
-  // roles' `ashby_mapping_statuses`). The scope never touches the role
-  // filter: the two intersect, and an empty intersection is a calm empty
-  // state with a clear-filter action.
   const roleById = useMemo(() => {
     const byId = new Map<string, Role>();
     for (const r of roles) byId.set(r.id, r);
     return byId;
   }, [roles]);
-  // Server mode: every row carries its own job status, and the server applies the scope.
-  const perCandidate = useMemo(
-    () => (serverSession ? true : rawCandidates ? candidatesCarryJobStatus(rawCandidates) : false),
-    [rawCandidates, serverSession],
-  );
-  const roleStatusesAvailable = rolesLoaded && hasMappingStatuses(roles);
-  const statusesAvailable = perCandidate || roleStatusesAvailable;
-  /** The EFFECTIVE scope: what the URL asked for, if this API can answer it. */
-  const jobState = statusesAvailable ? filters.jobState : null;
-  // A deep link with `?ashby=` waits for the roles only when it needs them
-  // (the role-level fallback), rather than flashing the unscoped set.
-  const awaitingRoles = filters.jobState !== null && !!rawCandidates && !perCandidate && !rolesSettled;
-  // A scope this API cannot answer is dropped from the URL once that is known,
-  // instead of leaving a chip-less "Active filters / Clear all" row over
-  // unscoped data.
-  const dropUnusableScope =
-    filters.jobState !== null && rolesSettled && rawCandidates !== null && rawCandidates.length > 0 && !statusesAvailable;
+  // THE ACTIVE / PAUSED BOX IS GONE (owner, 2026-12-16). `parseCandidateFilters` no longer reads `ashby`,
+  // so an old link opens the full list; the key is taken out of the address (REPLACE, keeping the page,
+  // its size and sort), so the address says what the page shows.
+  const staleAshbyParam = searchParams.has("ashby");
   useEffect(() => {
-    if (!dropUnusableScope) return;
-    writeSearch((base) => withFilters(base, { jobState: null }), { replace: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dropUnusableScope, filterKey, writeSearch]);
+    if (!staleAshbyParam) return;
+    writeSearch(
+      (base) => applyCandidateListView(buildCandidateSearch(parseCandidateFilters(base)), parseCandidateListView(base)),
+      { replace: true },
+    );
+  }, [staleAshbyParam, writeSearch]);
 
   // THE ASHBY JOB DROPDOWN (owner request 2026-12-07). One role can be mapped
   // to several Ashby jobs, so the dropdown lists JOBS and filters the loaded
@@ -903,7 +949,7 @@ export function CandidatesPage() {
   const appliedRubricMetrics = appliedRubricJob?.rubric_metrics ?? [];
   const rubricGroupKey =
     appliedRubricMetrics.length > 0
-      ? `${serverUserKey ?? ""}|${filters.roleId ?? ""}|${jobId}|${filters.jobState ?? ""}`
+      ? `${serverUserKey ?? ""}|${filters.roleId ?? ""}|${jobId}|`
       : null;
   // The ticks sent: only with an applied job whose jobs entry carries its agent's metrics, and only the
   // keys that agent has (so a link with unknown keys never meets the server's bounds); none otherwise,
@@ -915,7 +961,7 @@ export function CandidatesPage() {
   };
   const serverFilterQuery = serverFilterParams(serverFilters).toString();
   const server = useServerCandidateList({
-    enabled: serverSession && !rubricNeedsLegacy && !awaitingJobs,
+    enabled: serverSession && !rubricNeedsLegacy && !awaitingJobs && serverGroups !== "no",
     filterQuery: serverFilterQuery,
     view,
     userKey: serverUserKey,
@@ -951,18 +997,12 @@ export function CandidatesPage() {
   }, [rawCandidates, jobId]);
 
 
-  /** Roles in the scope: feeds the Pipeline-by-role panel (a role-level funnel). */
-  const scopedRoles = useMemo(
-    () => (jobState && roleStatusesAvailable ? roles.filter((r) => roleMatchesJobState(r, jobState)) : roles),
-    [roles, jobState, roleStatusesAvailable],
-  );
-  /** Candidates inside the Ashby job scope; the rest of the page reads this. */
+  /** Candidates inside the chosen job; the rest of the page reads this. */
   const candidates = useMemo(() => {
     // Server mode loads no list: everything below that reads it reads the server's answers instead.
-    if (serverMode || !jobScoped || awaitingRoles || awaitingJobs) return null;
-    if (!jobState) return jobScoped;
-    return jobScoped.filter((c) => candidateMatchesJobState(c, jobState, perCandidate, roleById));
-  }, [serverMode, jobScoped, awaitingRoles, awaitingJobs, jobState, perCandidate, roleById]);
+    if (serverMode || !jobScoped || awaitingJobs) return null;
+    return jobScoped;
+  }, [serverMode, jobScoped, awaitingJobs]);
 
   /**
    * THE RUBRIC FILTER (0183, owner-approved picture "Variant A, pick a job first"). Needs both halves
@@ -1044,25 +1084,18 @@ export function CandidatesPage() {
   const taSettled = serverMode ? sf !== null : rawCandidates !== null && rawCandidates.length > 0;
   const taAvailable = serverMode ? sf !== null && sf.ta_decision !== undefined : rawCandidates !== null && rowsCarryTaDecision(rawCandidates);
   const taTicksWaiting = taSettled && !taAvailable && (filters.taDecisions?.length ?? 0) > 0;
-  const rubricContext = { rubricScope, taAvailable };
+  /**
+   * The Scorecard date filter needs the rows' `scorecard_at` (legacy: every loaded row carries the field;
+   * server mode: the server applies it, and one that cannot answers 422, which is the legacy list's).
+   * Without it a `scored` in the address is kept with its chip, said not to apply, and not applied.
+   */
+  const scoredAvailable = serverMode || (rawCandidates !== null && rawCandidates.length > 0 && rawCandidates.every((c) => "scorecard_at" in c));
+  const scoredWaiting = !serverMode && rawCandidates !== null && rawCandidates.length > 0 && !scoredAvailable && Boolean(filters.scored);
+  // `now`: the date presets are read with the clock at the time the rows are filtered.
+  const rubricContext = { rubricScope, taAvailable, scoredAvailable, now: Date.now() };
   /** A link's ticks that cannot be applied right now: said beside the chips, never dropped. */
   const rubricTicksWaiting = rubricUnavailable && (filters.rubric?.length ?? 0) > 0;
-  /**
-   * Per-segment counts for the Active / Paused control. Computed over the SAME
-   * loaded set the rows come from (the role-scoped load, narrowed to the
-   * chosen Ashby job) with the SAME predicate, so a segment's number is
-   * exactly the rows it shows.
-   */
-  const jobStateCounts = useMemo(() => {
-    // Server mode: counted over the same scope (owner, role, job) by the server.
-    if (serverMode) return sf && (!serverRawEmpty || roleStatusesAvailable) ? sf.job_state : null;
-    if (!jobScoped || !statusesAvailable) return null;
-    const count = (state: "active" | "paused") =>
-      jobScoped.filter((c) => candidateMatchesJobState(c, state, perCandidate, roleById)).length;
-    return { all: jobScoped.length, active: count("active"), paused: count("paused") };
-  }, [jobScoped, statusesAvailable, perCandidate, roleById, serverMode, sf, serverRawEmpty, roleStatusesAvailable]);
-  // The dropdown lists ALL mapped roles whatever the scope; the scope and the
-  // role intersect.
+  // The dropdown lists ALL mapped roles.
   const roleOptions = useMemo(() => roleFilterOptions(roles), [roles]);
   const resetRole = shouldResetRoleFilter(roleId, rolesLoaded, roleOptions);
   useEffect(() => {
@@ -1114,7 +1147,7 @@ export function CandidatesPage() {
         (c) => matchesCandidateFilters(c, { ...appliedFilters, review }, rubricContext) && matchesCandidateSearch(c, filters.query),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [candidates, filterKey, review, rubric, rubricScope, taAvailable],
+    [candidates, filterKey, review, rubric, rubricScope, taAvailable, scoredAvailable],
   );
   /**
    * Per-choice counts for the review control: over the rows every OTHER filter and the search let through,
@@ -1133,7 +1166,7 @@ export function CandidatesPage() {
       reviewed: base.filter((c) => c.review_state === "reviewed").length,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope, serverMode, sf, taAvailable]);
+  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope, serverMode, sf, taAvailable, scoredAvailable]);
   /**
    * Server mode, a search matching more than 50,000 candidates: the server counts the first 50,000, so
    * the counts that follow the search are floors. The Review choices then show no number, and the
@@ -1362,33 +1395,33 @@ export function CandidatesPage() {
   const visibleCount = serverMode ? (sf?.visible ?? sp?.total ?? 0) : visible.length;
   const visibleText = searchCapped ? `${visibleCount.toLocaleString()}+` : String(visibleCount);
 
-  // From the EFFECTIVE scope and job, so an unusable `?ashby=` or `?job=` never
-  // leaves a chip-less row.
-  const active = hasActiveFilters({ ...appliedFilters, jobState, jobId, review });
-  /** Active filters other than the Ashby scope, which re-bases the figures instead of narrowing them. */
-  const narrowed = hasActiveFilters({ ...appliedFilters, jobState: null, jobId, review });
-  const jobStateLabel = jobState === "active" ? "Active" : jobState === "paused" ? "Paused" : null;
+  // From the EFFECTIVE job, so an unusable `?job=` never leaves a chip-less row.
+  const active = hasActiveFilters({ ...appliedFilters, jobState: null, jobId, review });
+  const narrowed = active;
   const roleTitle = roles.find((r) => r.id === roleId)?.title;
-  /** The job's name stands where the role title stood (the loaded cohort's name). */
-  const cohortTitle = selectedJob?.label ?? roleTitle;
 
   const phoneProgressUnknown = useMemo(
     () => (serverMode ? sf?.phone_progress_unknown === true : anyPhoneProgressUnknown(candidates ?? [])),
     [candidates, serverMode, sf],
   );
 
-  // Live count per DISPLAY status from the currently loaded set (scoped by
-  // role, Ashby job and Active / Paused): the same key the row badge and the status filter use.
-  // Server mode: the same counts over the same scope, from the server (every count below too).
-  const statusCounts = useMemo(() => {
-    if (serverMode) return countMap(sf?.status);
-    const counts = new Map<string, number>();
-    for (const c of candidates ?? []) {
-      const key = candidateStatusKey(c);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return counts;
-  }, [candidates, serverMode, sf]);
+  /**
+   * THE GROUP COUNTS (owner, 2026-12-16): the eight groups and Disconnected's sub-statuses, over the
+   * current view with every filter applied except the group and status filters themselves, so the eight
+   * add up to the total the list shows with no group chosen. Legacy: counted here over the loaded rows,
+   * with the same predicates as the list. Server mode: the server's counts (null when they do not add up,
+   * or have not answered: no bar is drawn then).
+   */
+  const groupCounts: GroupCounts | null = useMemo(() => {
+    if (serverMode) return sf ? groupCountsFromServer(sf.group, sf.group_sub, sf.group_total) : null;
+    if (!candidates) return null;
+    const ungrouped = { ...appliedFilters, groups: [], statuses: [], review };
+    return countGroups(
+      candidates.filter((c) => matchesCandidateFilters(c, ungrouped, rubricContext) && matchesCandidateSearch(c, filters.query)),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candidates, filterKey, review, rubric, rubricScope, taAvailable, scoredAvailable, serverMode, sf]);
+  const selectedGroups: readonly CandidateGroup[] = filters.groups ?? [];
 
   // Live count per recommendation from the currently loaded set.
   const recommendationCounts = useMemo(() => {
@@ -1559,7 +1592,7 @@ export function CandidatesPage() {
           chart with it. */}
       {/* With a job chosen the panel narrows to that job's ROLE (it stays a
           role-level funnel); a role-less job leaves it as with no filter. */}
-      <RolePipelinePanel roles={scopedRoles} roleId={selectedJob?.roleId ?? roleId} />
+      <RolePipelinePanel roles={roles} roleId={selectedJob?.roleId ?? roleId} />
 
       {/* Filter bar — one panel, so the whole filter contract reads as a
           single control surface rather than four stacked rows. */}
@@ -1623,18 +1656,6 @@ export function CandidatesPage() {
             <p role="status" data-search-status="" className="sr-only">
               {searchAnnouncement}
             </p>
-            {jobStateCounts && (
-              <SegmentedControl
-                ariaLabel="Filter by Ashby job status"
-                value={jobState ?? "all"}
-                onChange={setJobState}
-                options={[
-                  { value: "all", label: "All", count: jobStateCounts.all },
-                  { value: "active", label: "Active", count: jobStateCounts.active },
-                  { value: "paused", label: "Paused", count: jobStateCounts.paused },
-                ]}
-              />
-            )}
             {jobMode && jobOptions.length > 0 && (
               <Combobox
                 id="job-filter"
@@ -1673,8 +1694,42 @@ export function CandidatesPage() {
                 className="w-full sm:w-56"
               />
             )}
+            {/* THE DATE FILTERS (owner, 2026-12-16), beside the job filter. */}
+            <DateFilterSelect
+              id="added-filter"
+              label="Date added"
+              value={dateChoiceOf(filters.added, customOpen.added)}
+              onChange={(choice) => setDateChoice("added", choice)}
+              className="w-full sm:w-auto"
+            />
+            <DateFilterSelect
+              id="scored-filter"
+              label="Scorecard date"
+              value={dateChoiceOf(filters.scored, customOpen.scored)}
+              onChange={(choice) => setDateChoice("scored", choice)}
+              className="w-full sm:w-auto"
+            />
           </div>
         </div>
+        {/* Custom range: the two days of each date filter that asked for one, under the toolbar. */}
+        {(customOpen.added || filters.added?.kind === "range" || customOpen.scored || filters.scored?.kind === "range") && (
+          <div data-date-ranges="" className="mt-3 flex flex-col gap-2">
+            {(customOpen.added || filters.added?.kind === "range") && (
+              <DateRangeFields
+                label="Date added"
+                value={filters.added?.kind === "range" ? filters.added : null}
+                onApply={(range) => applyDateRange("added", range)}
+              />
+            )}
+            {(customOpen.scored || filters.scored?.kind === "range") && (
+              <DateRangeFields
+                label="Scorecard date"
+                value={filters.scored?.kind === "range" ? filters.scored : null}
+                onApply={(range) => applyDateRange("scored", range)}
+              />
+            )}
+          </div>
+        )}
 
         {/* The toolbar's second row (owner-approved picture "Filter A", 2026-12-10): the Review control
             (0171), a thin divider, then ONE "Filters" button. Every chip row that used to sit on the page
@@ -1706,21 +1761,34 @@ export function CandidatesPage() {
               syncToken={location}
               activeCount={panelFilterCount(appliedFilters)}
               onClearAll={clearPanelFilters}
-              stage={STATUS_STAGE_GROUPS.map((group) => ({
-                id: group.id,
-                label: group.label,
-                // Counts unknown (server mode): every stage is offered, without a number.
-                options: (countsUnknown ? [...CANDIDATE_STATUS_ORDER] : offeredStatuses(statusCounts, filters.statuses))
-                  .filter((status) => statusStageGroup(status) === group.id)
-                  .map((status) => ({
-                    key: status,
-                    label: candidateStatusLabel(status),
-                    count: countsUnknown ? null : statusCounts.get(status) ?? 0,
-                    tone: candidateStatusMark(status),
+              // The eight groups of the colour bar, with its counts (none while they are unknown), and under
+              // them Disconnected's sub-statuses.
+              status={{
+                group: {
+                  id: "group",
+                  label: "Status",
+                  options: CANDIDATE_GROUP_ORDER.map((group) => ({
+                    key: group,
+                    label: CANDIDATE_GROUP_LABEL[group],
+                    count: groupCounts ? groupCounts.counts[group] : null,
+                    tone: CANDIDATE_GROUP_MARK[group],
                   })),
-                selected: filters.statuses,
-                onToggle: toggleStatus,
-              })).filter((group) => group.options.length > 0)}
+                  selected: selectedGroups,
+                  onToggle: toggleGroupFilter,
+                },
+                // Whenever the counts are known, so a reason unticked at zero keeps its row while the panel is open.
+                subs: groupCounts
+                  ? {
+                      id: "group-sub",
+                      label: "Disconnected, by reason",
+                      options: orderedSubs(groupCounts.subs, filters.statuses.filter(isSubStatusKey))
+                        .filter(([sub]) => STATUS_FILTER_ORDER.includes(sub))
+                        .map(([sub, count]) => ({ key: sub, label: disconnectedSubLabel(sub), count })),
+                      selected: filters.statuses,
+                      onToggle: toggleSubStatus,
+                    }
+                  : null,
+              }}
               recommendation={{
                 id: "recommendation",
                 label: "AI recommendation",
@@ -1776,11 +1844,26 @@ export function CandidatesPage() {
                 onRemove={() => applyFilters({ query: "" })}
               />
             )}
-            {jobStateLabel && (
+            {selectedGroups.map((group) => (
               <FilterChip
                 keepFocus={keepFocus}
-                label={`Ashby jobs: ${jobStateLabel}`}
-                onRemove={() => applyFilters({ jobState: null })}
+                key={`group-${group}`}
+                label={CANDIDATE_GROUP_LABEL[group]}
+                onRemove={() => removeGroup(group)}
+              />
+            ))}
+            {filters.added && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={`Added: ${dateFilterLabel(filters.added)}`}
+                onRemove={() => removeDate("added")}
+              />
+            )}
+            {filters.scored && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={`Scorecard: ${dateFilterLabel(filters.scored)}`}
+                onRemove={() => removeDate("scored")}
               />
             )}
             {review && (
@@ -1810,7 +1893,12 @@ export function CandidatesPage() {
               <FilterChip
                 keepFocus={keepFocus}
                 key={s}
-                label={candidateStatusLabel(s)}
+                // A Disconnected sub-status says so; any other status (an older link) says it is one.
+                label={
+                  isSubStatusKey(s) && (selectedGroups.length === 0 || selectedGroups.includes("disconnected"))
+                    ? `Disconnected: ${disconnectedSubLabel(s)}`
+                    : `Status: ${candidateStatusLabel(s)}`
+                }
                 onRemove={() => removeStatus(s)}
               />
             ))}
@@ -1897,37 +1985,28 @@ export function CandidatesPage() {
             {TA_UNAVAILABLE_NOTE}
           </p>
         )}
-        {/* The stage colour bar stays on the page as a slim strip, with its hover bubbles and its note; its
-            toggles are the Stage checkboxes in the Filters panel now. Its legend is kept for assistive tech
-            only. Rendered whenever candidates have loaded, empty list or not. */}
-        {scopeTotal !== null && (
-          <div data-status-strip="" aria-busy={facetsStale || undefined} className="mt-3">
-            <PipelineBar
-              label="Candidates by status"
-              legend="hidden"
-              size="slim"
-              total={scopeTotal}
-              segments={offeredStatuses(statusCounts, filters.statuses).map((status) => ({
-                key: status,
-                label: candidateStatusLabel(status),
-                value: statusCounts.get(status) ?? 0,
-                tone: candidateStatusMark(status),
-              }))}
-              footnote={
-                // The cohort is the LOADED set, which a role (server-side) or an
-                // Ashby job (in the browser) narrows but the status filter does not. Said plainly,
-                // because the heading a few pixels above can read "1 of 3" and a
-                // picture under it is taken to be a picture of the 1.
-                narrowed
-                  ? `Across all ${scopeTotal.toLocaleString()} loaded candidates${
-                      cohortTitle ? ` in ${cohortTitle}` : ''
-                    }${jobStateLabel ? ` (${jobStateLabel} Ashby jobs)` : ''}, not the current filter.`
-                  : jobStateLabel
-                    ? `${jobStateLabel} Ashby jobs only.`
-                    : undefined
-              }
-            />
-          </div>
+        {/* A `scored` the rows cannot answer (an API older than `scorecard_at`): kept, said, not applied. */}
+        {scoredWaiting && (
+          <p data-scored-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
+            Scorecard dates are not available right now, so the Scorecard date filter is not applied.
+          </p>
+        )}
+        {/* THE COLOUR BAR (owner, 2026-12-16): the eight groups, their counts and shares always printed
+            under it, and its entries ARE the group filter. Drawn once the list or its counts have answered. */}
+        {(serverMode ? serverKnown : candidates !== null) && (
+          <CandidateGroupBar
+            className="mt-4"
+            counts={countsUnknown ? null : groupCounts}
+            selected={selectedGroups}
+            onToggle={toggleGroupFilter}
+            selectedSubs={filters.statuses}
+            onToggleSub={toggleSubStatus}
+            canChooseSub={(sub) => STATUS_FILTER_ORDER.includes(sub)}
+            capped={searchCapped}
+            busy={facetsStale}
+            // Owner, 2026-12-16 (C1): where Advanced ends and Hired begins, said in words under the bar.
+            footnote="Advanced: moved past Hello Christy, before Reference Check. Hired: Reference Check and every later stage."
+          />
         )}
 
         {rolesFailed && (
@@ -1954,8 +2033,8 @@ export function CandidatesPage() {
             action={<RetryButton onRetry={retryList} />}
           >
             Phone progress couldn't load for some candidates. Their status shows the stored
-            value, so a finished phone outcome (such as “Abandoned: no answer”) may read as
-            “Queued”.
+            value, so a finished phone outcome (such as “No response”) may read as
+            “In process”.
           </InlineNotice>
         )}
 
@@ -2068,10 +2147,10 @@ export function CandidatesPage() {
           {/* The list API stops at PostgREST's 1,000-row cap; a search over a
               capped list would silently miss the older rows, and so would the
               Date order: oldest first would start at the oldest of these. */}
-          {!serverMode && (filters.query || jobState || view.sort === "date") && rawCandidates && rawCandidates.length >= 1000 && (
+          {!serverMode && (filters.query || view.sort === "date") && rawCandidates && rawCandidates.length >= 1000 && (
             <InlineNotice tone="warning" className="mt-3">
               Showing the newest {rawCandidates.length.toLocaleString()} candidates; search
-              {view.sort === "date" ? ", the date order" : ""} and the Active / Paused counts cover only these.
+              {view.sort === "date" ? " and the date order cover" : " covers"} only these.
             </InlineNotice>
           )}
 
@@ -2143,7 +2222,16 @@ export function CandidatesPage() {
                       // ONE derivation per row: badge, tooltip, next action and
                       // the review link all read the same display status.
                       const ds = candidateDisplayStatus(c);
-                      const next = candidateNextAction(ds.key);
+                      // The badge names the row's group (the colour bar's eight names); In process keeps
+                      // the "(dialed N)" the display status carries.
+                      const rowGroup = candidateRowGroup(c);
+                      const dialed = rowGroup.group === "in_process" ? /\(dialed \d+\)$/.exec(ds.label)?.[0] : undefined;
+                      const groupBadgeText = dialed ? `${CANDIDATE_GROUP_LABEL[rowGroup.group]} ${dialed}` : CANDIDATE_GROUP_LABEL[rowGroup.group];
+                      // A Disconnected row has nothing to start or review here (an application archived before
+                      // screening keeps a `new` status): its next action restates why, never a button.
+                      const next = rowGroup.group === "disconnected" && rowGroup.sub !== null
+                        ? { label: disconnectedSubLabel(rowGroup.sub), emphasis: false }
+                        : candidateNextAction(ds.key);
                       const role = c.role_id ? roleById.get(c.role_id) : undefined;
                       const displayName = candidateListName(c, now);
                       const addedAt = candidateAddedAt(c);
@@ -2201,13 +2289,19 @@ export function CandidatesPage() {
                                 side by side would force the column wide, and a
                                 flex-wrap broke them at arbitrary points. */}
                             <div className="flex max-w-[11rem] flex-col items-start gap-1">
-                              <StatusBadge tone={ds.tone} wrap>
-                                <span title={ds.title}>{ds.label}</span>
+                              <StatusBadge tone={candidateGroupTone(rowGroup.group)} wrap>
+                                <span title={ds.title}>{groupBadgeText}</span>
                                 {/* The tooltip's phone facts (reason, count,
                                     last dial) for screen-reader users, who never
                                     get a hover. */}
                                 {ds.detail && <span className="sr-only">{`, ${ds.detail}`}</span>}
                               </StatusBadge>
+                              {/* A Disconnected row says why, in visible small text (owner, 2026-12-16). */}
+                              {rowGroup.sub !== null && (
+                                <span data-group-sub-text="" className="text-xs leading-4 text-[var(--c-ink-secondary)]">
+                                  {disconnectedSubLabel(rowGroup.sub)}
+                                </span>
+                              )}
                               {/* Additive only: the candidate's own status is
                                   unchanged and still first. A phone-parsing
                                   candidate has no resume to review. */}
@@ -2342,6 +2436,11 @@ export function CandidatesPage() {
 const SEARCH_COMMIT_MS = 200;
 /** Server mode (design 3d): each commit is a request, so typing settles a little longer. */
 const SERVER_SEARCH_COMMIT_MS = 250;
+
+/** A Disconnected sub-status the address can carry (`status=`). */
+function isSubStatusKey(key: string): boolean {
+  return DISCONNECTED_SUB_ORDER.includes(key);
+}
 
 /** A server count map (only non-zero keys) as the page's count maps. */
 function countMap(counts: Record<string, number> | undefined): Map<string, number> {

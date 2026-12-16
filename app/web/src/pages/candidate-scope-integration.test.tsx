@@ -304,7 +304,7 @@ describe('Candidates list at a 390px viewport', () => {
     await screen.findByRole('button', { name: /^Filters/ });
     // 36px with a mouse, 44px on a touch screen.
     expect(filtersButton().className).toContain('[@media(pointer:coarse)]:min-h-11');
-    const boxes = within(filterGroup('Stage')).getAllByRole('checkbox');
+    const boxes = within(filterGroup('Status')).getAllByRole('checkbox');
     expect(boxes.length).toBeGreaterThan(0);
     for (const box of boxes) {
       // Each option's whole row is the target: 24px with a mouse, 44px on a touch screen.

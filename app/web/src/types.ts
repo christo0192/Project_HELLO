@@ -512,6 +512,19 @@ export interface Candidate {
    */
   ta_decision?: TaDecision | null;
   /**
+   * The candidate's group on the Candidates page (owner, 2026-12-16; list only): one of
+   * in_process | select | borderline | reject | no_response | disconnected | advanced | hired
+   * (candidate-group.ts), and for `disconnected` its sub-status (`group_sub`, else null).
+   * ABSENT on an API that predates it: the page then works the group out from the row.
+   */
+  group?: string | null;
+  group_sub?: string | null;
+  /**
+   * When Christy scored the assessment behind `latest_recommendation` (list only), or null.
+   * ABSENT on an API that predates it: the Scorecard date filter is then not applied.
+   */
+  scorecard_at?: string | null;
+  /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.
    *

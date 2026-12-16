@@ -14,6 +14,7 @@ import type { AshbyJobStatus } from '../candidate-list-enrichment.js';
 import type { CandidateRubric } from '../candidate-rubric.js';
 import type { TaDecision } from '../candidate-ta-decision.js';
 import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from './status-key.js';
+import type { CandidateGroup } from './candidate-group.js';
 
 /** One stored row as the refresher writes it (the apply RPC adds version and times). */
 export interface CandidateFactsRow {
@@ -55,6 +56,16 @@ export interface CandidateFactsRow {
    * null while CANDIDATE_TA_DECISION is off (apply_v2 writes the column as null).
    */
   ta_decision: TaDecision | null;
+  /**
+   * The candidate group (0207, candidate-group.ts) from the staff status key, and from the viewer's (a
+   * viewer's row has no phone reason); each with its Disconnected sub-status (null for any other group).
+   */
+  candidate_group: CandidateGroup;
+  candidate_group_viewer: CandidateGroup;
+  group_sub: string | null;
+  group_sub_viewer: string | null;
+  /** When Christy scored the assessment of the shown recommendation (0207); null when none is shown. */
+  scorecard_at: string | null;
 }
 
 /** A row ready to apply: the facts and the source stamp taken when its mark was claimed. */
@@ -75,6 +86,7 @@ export const FACTS_COLUMNS = [
   'decision_blocked', 'latest_session_id', 'latest_recommendation', 'latest_score', 'resume_review',
   'intake_type', 'ashby_job_mapping_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
   'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric', 'ta_decision',
+  'candidate_group', 'candidate_group_viewer', 'group_sub', 'group_sub_viewer', 'scorecard_at',
   'source_stamp', 'facts_version', 'source_claimed_at', 'refreshed_at',
 ].join(',');
 
@@ -83,6 +95,7 @@ export const COMPARED_FIELDS = [
   'status', 'role_id', 'status_key', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type',
   'ashby_job_status', 'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at',
   'review_state', 'reviewed_at', 'reviewed_by', 'in_flight_shell', 'waiting_since', 'rubric', 'ta_decision',
+  'group', 'group_sub', 'scorecard_at',
 ] as const;
 export type ComparedField = (typeof COMPARED_FIELDS)[number];
 
@@ -214,6 +227,13 @@ export function compareListRowWithFacts(
   check('rubric', sameRubric(legacy.rubric, facts.rubric), 'rubric' in legacy);
   // The legacy list leaves `ta_decision` off every row when the switch is off or its read failed.
   check('ta_decision', sameText(legacy.ta_decision, facts.ta_decision), 'ta_decision' in legacy);
+  // Candidate groups (0207): the role's group (staff or viewer, as the status key). The legacy list leaves
+  // them off every row when its positions read failed, and a row whose phone progress it could not read
+  // computed its group from an unknown status key: neither vouches.
+  check('group', sameText(legacy.group, staff ? facts.candidate_group : facts.candidate_group_viewer), 'group' in legacy && phoneVouched);
+  check('group_sub', sameText(legacy.group_sub, staff ? facts.group_sub : facts.group_sub_viewer), 'group' in legacy && phoneVouched);
+  // The scorecard date depends on the assessments only (a failed read is the list's 503).
+  check('scorecard_at', sameInstant(legacy.scorecard_at, facts.scorecard_at));
   return { missing: false, mismatched, skipped, notCompared, unlisted };
 }
 

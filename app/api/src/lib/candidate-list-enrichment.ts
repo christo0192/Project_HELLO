@@ -34,6 +34,9 @@ import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import type { AshbyScreeningIntakeType } from '../integrations/ashby/orchestration.js';
 import { loadAssessmentRubrics, type CandidateRubric, type RubricRpcClient } from './candidate-rubric.js';
 import { loadCandidateTaDecisions, taDecisionFields, type TaDecision, type TaDecisionRpcClient } from './candidate-ta-decision.js';
+import { loadAshbyPositions, type AshbyPositionRpcClient } from './candidate-ashby-position.js';
+import { candidateGroupOf, type AshbyPosition, type CandidateGroup } from './candidate-facts/candidate-group.js';
+import { candidateStatusKeyOf } from './candidate-facts/status-key.js';
 
 /** The same logger name the route uses, so every log line it wrote is unchanged. */
 const candidateLogger = createLogger('candidates');
@@ -48,6 +51,8 @@ export interface LatestAssessment {
   session_id: string | null;
   /** The assessment row itself: the one the rubric filter (0183) reads the ratings of. */
   assessment_id: string | null; // rubric filter (0183)
+  /** When the assessment was written: the row's `scorecard_at` (0207) when its recommendation is shown. */
+  created_at: string | null;
 }
 
 /**
@@ -238,6 +243,7 @@ export function latestAssessmentByCandidate(
       recommendation: rec,
       session_id: typeof row.session_id === 'string' && row.session_id !== '' ? row.session_id : null,
       assessment_id: typeof row.id === 'string' && row.id !== '' ? row.id : null, // rubric filter (0183)
+      created_at: typeof row.created_at === 'string' && row.created_at !== '' ? row.created_at : null, // 0207
     });
   }
   return map;
@@ -277,6 +283,44 @@ export async function loadListTaDecisions(
   rows: ReadonlyArray<{ id: string; decision_use_blocked_at: string | null }>,
 ): Promise<Map<string, TaDecision | null> | null> {
   return loadCandidateTaDecisions(supabase as unknown as TaDecisionRpcClient, latest, rows);
+}
+
+/**
+ * Candidate groups (0207): where each candidate's application stands in Ashby, through the one rule in
+ * SQL (lib/candidate-ashby-position.ts). Null when the read failed.
+ */
+export async function loadListAshbyPositions(ids: readonly string[]): Promise<Map<string, AshbyPosition> | null> {
+  return loadAshbyPositions(supabase as unknown as AshbyPositionRpcClient, ids);
+}
+
+/** A list row's 0207 fields: the group, its Disconnected sub-status and the scorecard date. */
+export interface GroupFields {
+  group?: CandidateGroup;
+  group_sub?: string | null;
+  scorecard_at: string | null;
+}
+
+/**
+ * A list row's `group` / `group_sub` (on every row, or on none when the Ashby positions could not be read)
+ * and `scorecard_at` (on every row: when Christy scored the assessment of the shown recommendation, thin
+ * calls included; null when none is shown). The group is computed from the row's own status key, so a
+ * viewer's row (no phone reason) gets the viewer's group, exactly as the read model's viewer column.
+ */
+export function groupFields(
+  positions: ReadonlyMap<string, AshbyPosition> | null | undefined,
+  row: { id: string; status: unknown; phone_state: unknown; phone_state_reason: unknown; latest_recommendation: string | null },
+  la: LatestAssessment | undefined,
+): GroupFields {
+  const scorecard_at = row.latest_recommendation !== null ? la?.created_at ?? null : null;
+  if (positions == null) return { scorecard_at };
+  const status = typeof row.status === 'string' ? row.status : '';
+  const { group, sub } = candidateGroupOf({
+    status,
+    status_key: candidateStatusKeyOf({ status, phone_state: row.phone_state, phone_state_reason: row.phone_state_reason }),
+    latest_recommendation: row.latest_recommendation,
+    ashby_position: positions.get(row.id) ?? null,
+  });
+  return { group, group_sub: sub, scorecard_at };
 }
 
 /**
@@ -592,6 +636,12 @@ export interface ListEnrichment extends ListLinkFacts {
    * either way `ta_decision` is left off every row.
    */
   taDecisions?: Map<string, TaDecision | null> | null;
+  /**
+   * Candidate groups (0207): where each candidate's application stands in Ashby. Null when the read
+   * failed, undefined when it was not read: either way `group` and `group_sub` are left off every row
+   * (`scorecard_at` is on every row whatever this holds).
+   */
+  positions?: Map<string, AshbyPosition> | null;
 }
 
 /** A candidate row as the list reads it: at least its id and its decision block. */
@@ -610,9 +660,11 @@ export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, 
   const blocked = decision_use_blocked_at != null;
   const la = e.latest.get(row.id);
   const link = e.linkFacts.get(row.id);
+  const recommendation = blocked ? null : la?.recommendation ?? null;
+  const phone = phoneProgressFields(e.phoneProgress, row.id, role);
   return {
     ...pub,
-    latest_recommendation: blocked ? null : la?.recommendation ?? null,
+    latest_recommendation: recommendation,
     latest_score: blocked ? null : la?.overall_score ?? null,
     // Nullable by design, and truthfully so: a PII-minimal shell created at
     // import has null `name`/`email` and this is the only field that says
@@ -632,7 +684,7 @@ export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, 
     // dial_count / phone_state / phone_state_reason / last_dialed_at.
     // null dial_count = unknown; 0 = never dialled. The reason is
     // interviewer+ only (same floor as /:id/phone-cycles).
-    ...phoneProgressFields(e.phoneProgress, row.id, role),
+    ...phone,
     // review_state: reviewed | not_reviewed | null (nothing to review yet, or an appeal blocks decision
     // use), with who and when. Present on every row or on none.
     ...(e.reviewMarks
@@ -640,6 +692,11 @@ export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, 
       : {}),
     ...rubricFields(e.rubrics ?? null, row.id, blocked), // rubric filter (0183)
     ...taDecisionFields(e.taDecisions, row.id, blocked), // TA decision (0198)
+    // Candidate groups (0207): from the row's own status key (the role's redaction applied above).
+    ...groupFields(e.positions, {
+      id: row.id, status: pub.status, phone_state: phone.phone_state, phone_state_reason: phone.phone_state_reason,
+      latest_recommendation: recommendation,
+    }, la),
   };
 }
 

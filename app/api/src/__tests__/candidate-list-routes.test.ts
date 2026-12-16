@@ -806,3 +806,102 @@ describe('the answers match their OpenAPI documents', () => {
     expect(validateSchema(res.body, me.MeResponse, spec)).toEqual([]);
   });
 });
+
+describe('the candidate groups and the date filters (0207)', () => {
+  const GROUP_COUNTS = { in_process: 3, select: 2, borderline: 1, reject: 0, no_response: 9, disconnected: 4, advanced: 2, hired: 1 };
+  const withGroups = () => {
+    const base = engine.rpc!;
+    engine.rpc = (name, args) => {
+      const out = base(name, args) as { data: unknown; error: unknown };
+      const d = out.data as Record<string, unknown>;
+      if (name === 'candidate_list_page') {
+        return { data: { ...d, rows: [
+          { ...sqlRow(C1), group: 'disconnected', group_sub: 'archived_unscreened', scorecard_at: null },
+          { ...sqlRow(C2), group: 'queued', group_sub: 'x', scorecard_at: '2026-12-16T05:00:00+00:00' },
+        ] }, error: null };
+      }
+      if (name === 'candidate_list_facets') {
+        // `reject` is absent: the answer still carries all eight.
+        const { reject: _r, ...partial } = GROUP_COUNTS;
+        return { data: { ...d, group: partial, group_sub: { archived_unscreened: 1, phone_failed: 3 }, group_total: 22, group_pending: 0 }, error: null };
+      }
+      return out;
+    };
+  };
+
+  it('groups and dates are read as the page sends them, by GET and POST, on page, facets and review-next', async () => {
+    for (const call of [
+      () => get(ADMIN, '/api/candidates/page?group=hired,select,bogus&added_from=2026-12-10&added_to=2026-12-16'),
+      () => post(ADMIN, '/api/candidates/page', { group: 'select,hired', added_from: '2026-12-10', added_to: '2026-12-16', q: 'made' }),
+      () => get(VIEWER, '/api/candidates/facets?group=select,hired&added_from=2026-12-10&added_to=2026-12-16'),
+      () => post(INTERVIEWER, '/api/candidates/facets', { group: 'hired,select', added_from: '2026-12-10', added_to: '2026-12-16' }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&group=select,hired&added_from=2026-12-10&added_to=2026-12-16`),
+    ]) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(200);
+      expect(listCalls()[0]!.args.p_query).toMatchObject({
+        groups: ['select', 'hired'], added_from: '2026-12-10', added_to: '2026-12-16', scored_from: null, scored_to: null,
+      });
+    }
+    calls = [];
+    await get(ADMIN, '/api/candidates/page?scored_to=2026-12-16');
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ groups: [], added_from: null, added_to: null, scored_from: null, scored_to: '2026-12-16' });
+  });
+
+  it('status takes the Disconnected sub-statuses that are not status keys', async () => {
+    await get(ADMIN, '/api/candidates/page?status=archived_unscreened,stage_conflict,phone_failed,nonsense');
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ statuses: ['phone_failed', 'stage_conflict', 'archived_unscreened'] });
+  });
+
+  it('a malformed, impossible or reversed day is a 400 (never dropped), and calls nothing', async () => {
+    for (const q of [
+      'added_from=16-12-2026', 'added_to=2026-12-32', 'scored_from=2026-02-30', 'scored_from=2026-12-17&scored_to=2026-12-16',
+      'added_from=2026-1-1', `added_to=${'9'.repeat(17)}`, 'added_from=1999-12-31',
+    ]) {
+      calls = [];
+      const res = await get(ADMIN, `/api/candidates/page?${q}`);
+      expect(res.status, q).toBe(400);
+      expect(listCalls(), q).toEqual([]);
+    }
+    expect((await post(ADMIN, '/api/candidates/facets', { scored_from: '2026-12-17', scored_to: '2026-12-01' })).status).toBe(400);
+    expect((await get(ADMIN, `/api/candidates/page?group=${'a'.repeat(257)}`)).status).toBe(400);
+  });
+
+  it('old links keep working: `ashby` still filters by job state; an unknown key is still a 422', async () => {
+    await get(ADMIN, '/api/candidates/page?ashby=paused');
+    expect(listCalls()[0]!.args.p_query).toMatchObject({ job_state: 'paused', groups: [] });
+    const res = await get(ADMIN, '/api/candidates/page?added=7d');
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['added'] });
+  });
+
+  it('every row carries group, group_sub and scorecard_at; a value outside the eight is null, a sub-status only on Disconnected', async () => {
+    withGroups();
+    const rows = (await get(ADMIN, '/api/candidates/page')).body.rows as Record<string, unknown>[];
+    expect(rows.map((r) => [r.group, r.group_sub, r.scorecard_at])).toEqual([
+      ['disconnected', 'archived_unscreened', null],
+      [null, null, '2026-12-16T05:00:00+00:00'],
+    ]);
+    const recent = (await get(ADMIN, '/api/dashboard/summary')).body.recent as Record<string, unknown>[];
+    for (const row of recent) for (const k of ['group', 'group_sub', 'scorecard_at']) expect(Object.prototype.hasOwnProperty.call(row, k), k).toBe(true);
+  });
+
+  it('facets answer all eight groups (zeros included), the sub-statuses, the total and the pending rows', async () => {
+    withGroups();
+    const body = (await get(VIEWER, '/api/candidates/facets')).body;
+    expect(body.group).toEqual(GROUP_COUNTS);
+    expect(Object.keys(body.group)).toEqual(['in_process', 'select', 'borderline', 'reject', 'no_response', 'disconnected', 'advanced', 'hired']);
+    expect(body.group_sub).toEqual({ archived_unscreened: 1, phone_failed: 3 });
+    expect(body.group_total).toBe(22);
+    expect(body.group_pending).toBe(0);
+    expect(Object.values(body.group as Record<string, number>).reduce((a, b) => a + b, 0) + body.group_pending).toBe(body.group_total);
+  });
+
+  it('the new keys and fields are documented', () => {
+    const spec = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../openapi/openapi.yaml'), 'utf8');
+    for (const k of ['name: group', 'name: added_from', 'name: added_to', 'name: scored_from', 'name: scored_to', 'group_pending:', 'scorecard_at:']) {
+      expect(spec, k).toContain(k);
+    }
+  });
+});

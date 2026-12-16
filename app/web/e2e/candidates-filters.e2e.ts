@@ -70,8 +70,9 @@ test.describe('desktop', () => {
       const overflowBefore = await page.evaluate(() => getComputedStyle(document.body).overflow);
       await button(page).click();
       await expect(panel(page)).toBeVisible();
-      const stage = panel(page).getByRole('group', { name: 'Stage' });
-      await expect(stage.getByRole('checkbox')).toHaveCount(13);
+      // Status: the eight groups, and under them the six Disconnected reasons this fixture has.
+      const stage = panel(page).getByRole('group', { name: 'Status' });
+      await expect(stage.getByRole('checkbox')).toHaveCount(14);
       await expect(panel(page).getByRole('group', { name: 'Intake' })).toBeVisible();
       await expect(panel(page).getByRole('group', { name: 'Resume' })).toBeVisible();
       // The page is not locked, so nothing moves sideways (a lock drops the scrollbar).
@@ -84,10 +85,10 @@ test.describe('desktop', () => {
         expect(control.y + control.height, name).toBeLessThanOrEqual(view.height);
       }
       await look(page, `open-1366x650-${pipeline}`);
-      // The last Stage row is reachable: the panel scrolls inside, the page does not have to move.
+      // The last Status row is reachable: the panel scrolls inside, the page does not have to move.
       const scrollY = await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
       await panel(page).locator('[data-filters-scroll]').evaluate((el) => el.scrollTo(0, el.scrollHeight));
-      const last = stage.getByRole('checkbox', { name: 'Phone screen cancelled' });
+      const last = stage.getByRole('checkbox', { name: 'Consent declined' });
       const lastBox = await box(last);
       expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(view.height);
       expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(scrollY);
@@ -101,9 +102,9 @@ test.describe('desktop', () => {
 
   test('a double click on a chip × leaves the filter off', async ({ app, page }) => {
     await app.goto('/candidates?status=screened,advanced');
-    await line(page).getByRole('button', { name: 'Remove filter Screened' }).dblclick();
+    await line(page).getByRole('button', { name: 'Remove filter Status: Screened' }).dblclick();
     await expect(page).toHaveURL(/\?status=advanced$/);
-    await expect(line(page).getByRole('button', { name: 'Remove filter Screened' })).toHaveCount(0);
+    await expect(line(page).getByRole('button', { name: 'Remove filter Status: Screened' })).toHaveCount(0);
     app.expectHealthy();
   });
 
@@ -114,14 +115,14 @@ test.describe('desktop', () => {
     await expect(shown(page)).toHaveText(/^\d+$/);
     await button(page).click();
     await panel(page).evaluate((el) => {
-      el.querySelector<HTMLInputElement>('input[data-filter-option="screened"]')!.click();
+      el.querySelector<HTMLInputElement>('input[data-filter-option="select"]')!.click();
       history.back();
     });
     await expect(page).toHaveURL(/\/candidates$/);
-    await expect(panel(page).locator('input[data-filter-option="screened"]')).not.toBeChecked();
+    await expect(panel(page).locator('input[data-filter-option="select"]')).not.toBeChecked();
     await panel(page).locator('input[data-filter-option="advanced"]').check();
-    await expect(page).toHaveURL(/\?status=advanced$/);
-    await expect(panel(page).locator('input[data-filter-option="screened"]')).not.toBeChecked();
+    await expect(page).toHaveURL(/\?group=advanced$/);
+    await expect(panel(page).locator('input[data-filter-option="select"]')).not.toBeChecked();
     app.expectHealthy();
   });
 
@@ -132,7 +133,7 @@ test.describe('desktop', () => {
     const total = Number(await shown(page).textContent());
     await expect(button(page)).toHaveAttribute('aria-expanded', 'false');
     await expect(line(page)).toHaveCount(0);
-    const strip = page.locator('[data-status-strip] [data-pipeline-track]');
+    const strip = page.locator('[data-group-track]');
     const stripBefore = await box(strip);
     await look(page, 'closed');
 
@@ -150,21 +151,21 @@ test.describe('desktop', () => {
     expect((await box(strip)).y).toBe(stripBefore.y);
     await look(page, 'open');
 
-    await panel(page).getByRole('group', { name: 'Stage' }).getByRole('checkbox', { name: /^Screened/ }).check();
+    await panel(page).getByRole('group', { name: 'Status' }).getByRole('checkbox', { name: /^Select/ }).check();
     await expect(shown(page)).toHaveText(new RegExp(`^\\d+ of ${total}$`));
     const screened = Number((await shown(page).textContent())!.split(' ')[0]);
     await panel(page).getByRole('group', { name: 'AI recommendation' }).getByRole('checkbox', { name: /^Borderline/ }).check();
     await expect(shown(page)).not.toHaveText(`${screened} of ${total}`);
     const both = Number((await shown(page).textContent())!.split(' ')[0]);
     expect(both).toBeLessThan(screened);
-    await expect(page).toHaveURL(/status=screened/);
+    await expect(page).toHaveURL(/group=select/);
     await expect(page).toHaveURL(/recommendation=hold/);
 
     await page.keyboard.press('Escape');
     await expect(panel(page)).toHaveCount(0);
     await expect(button(page)).toBeFocused();
     await expect(button(page)).toHaveAccessibleName('Filters, 2 active');
-    await expect(line(page).getByRole('button', { name: 'Remove filter Screened' })).toBeVisible();
+    await expect(line(page).getByRole('button', { name: 'Remove filter Select' })).toBeVisible();
     await expect(line(page).getByRole('button', { name: 'Remove filter Rec: Borderline' })).toBeVisible();
 
     // The one layout change: the chips line pushes the strip (and the list) down by its own height.
@@ -197,10 +198,10 @@ test.describe('desktop', () => {
     // Three ticks in one task: the router applies each inside a transition, so the second and third
     // start while the first is still pending. Each must build on the one before, not on the old URL.
     await panel(page).evaluate((el) => {
-      for (const key of ['screened', 'hold', 'advance']) el.querySelector<HTMLInputElement>(`input[data-filter-option="${key}"]`)!.click();
+      for (const key of ['select', 'hold', 'advance']) el.querySelector<HTMLInputElement>(`input[data-filter-option="${key}"]`)!.click();
     });
-    await expect(page).toHaveURL(/\?status=screened&recommendation=advance%2Chold$/);
-    for (const key of ['screened', 'hold', 'advance']) {
+    await expect(page).toHaveURL(/\?recommendation=advance%2Chold&group=select$/);
+    for (const key of ['select', 'hold', 'advance']) {
       await expect(panel(page).locator(`input[data-filter-option="${key}"]`)).toBeChecked();
     }
     await page.keyboard.press('Escape');
@@ -240,10 +241,11 @@ test.describe('desktop', () => {
     for (const name of ['Meera Iyer', 'Rohan Deshpande', 'Fatima Qureshi', 'Isha Kulkarni', 'Tanvi Joshi', 'Karthik Subramanian']) {
       await expect(page.getByRole('link', { name, exact: true }).first()).toBeVisible();
     }
+    // The old statuses read as status chips; the recommendation is ticked in the panel.
+    await expect(line(page).getByRole('button', { name: 'Remove filter Status: Screened' })).toBeVisible();
+    await expect(line(page).getByRole('button', { name: 'Remove filter Status: Advanced' })).toBeVisible();
     await button(page).click();
-    await expect(panel(page).getByRole('checkbox', { name: /^Screened/ })).toBeChecked();
-    await expect(panel(page).getByRole('checkbox', { name: /^Advanced/ })).toBeChecked();
-    await expect(panel(page).getByRole('checkbox', { name: /^Select/ })).toBeChecked();
+    await expect(panel(page).getByRole('group', { name: 'AI recommendation' }).getByRole('checkbox', { name: /^Select/ })).toBeChecked();
     app.expectHealthy();
   });
 });
@@ -264,8 +266,8 @@ test.describe('phone width', () => {
     expect(Math.round(b.width)).toBe(view.width);
     expect(Math.round(b.y + b.height)).toBe(view.height);
     await look(page, 'phone-open');
-    await sheet.getByRole('group', { name: 'Stage' }).getByRole('checkbox', { name: /^Screened/ }).check();
-    await expect(page).toHaveURL(/status=screened/);
+    await sheet.getByRole('group', { name: 'Status' }).getByRole('checkbox', { name: /^Select/ }).check();
+    await expect(page).toHaveURL(/group=select/);
     // The sheet lives outside the page, yet keeps the page's colours: the Done button is filled ink.
     const done = sheet.getByRole('button', { name: 'Done' });
     expect(await done.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
@@ -279,7 +281,7 @@ test.describe('phone width', () => {
     await page.locator('[data-filters-backdrop]').click({ position: { x: 20, y: 20 } });
     await expect(sheet).toHaveCount(0);
     await expect(button(page)).toBeFocused();
-    await expect(line(page).getByRole('button', { name: 'Remove filter Screened' })).toBeVisible();
+    await expect(line(page).getByRole('button', { name: 'Remove filter Select' })).toBeVisible();
     await noSideways(app);
     app.expectHealthy();
   });

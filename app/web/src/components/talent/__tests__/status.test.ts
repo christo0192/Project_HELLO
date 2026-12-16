@@ -22,7 +22,7 @@ import {
 describe('candidateStatusLabel', () => {
   it('labels the known status vocabulary', () => {
     expect(candidateStatusLabel('new')).toBe('New');
-    expect(candidateStatusLabel('queued')).toBe('Queued');
+    expect(candidateStatusLabel('queued')).toBe('In process');
     expect(candidateStatusLabel('screening')).toBe('Screening');
     expect(candidateStatusLabel('screened')).toBe('Screened');
     expect(candidateStatusLabel('advanced')).toBe('Advanced');
@@ -322,30 +322,30 @@ describe('appeal vocabulary', () => {
 
 describe('candidateDisplayStatus (stored status + phone progress)', () => {
   it('appends the reached-dial count to Queued', () => {
-    expect(candidateDisplayStatus({ status: 'queued', dial_count: 3 }).label).toBe('Queued (dialed 3)');
-    expect(candidateDisplayStatus({ status: 'queued', dial_count: 1 }).label).toBe('Queued (dialed 1)');
+    expect(candidateDisplayStatus({ status: 'queued', dial_count: 3 }).label).toBe('In process (dialed 3)');
+    expect(candidateDisplayStatus({ status: 'queued', dial_count: 1 }).label).toBe('In process (dialed 1)');
     const ds = candidateDisplayStatus({ status: 'queued', dial_count: 3, phone_state: 'awaiting_retry' });
-    expect(ds).toMatchObject({ key: 'queued', label: 'Queued (dialed 3)', tone: 'info' });
+    expect(ds).toMatchObject({ key: 'queued', label: 'In process (dialed 3)', tone: 'info' });
   });
 
   it('shows plain Queued when the count is 0 (never dialled) or unknown', () => {
-    expect(candidateDisplayStatus({ status: 'queued', dial_count: 0 }).label).toBe('Queued');
+    expect(candidateDisplayStatus({ status: 'queued', dial_count: 0 }).label).toBe('In process');
     // null = the server could not stand behind a count; absent = an older payload.
-    expect(candidateDisplayStatus({ status: 'queued', dial_count: null }).label).toBe('Queued');
-    expect(candidateDisplayStatus({ status: 'queued' }).label).toBe('Queued');
+    expect(candidateDisplayStatus({ status: 'queued', dial_count: null }).label).toBe('In process');
+    expect(candidateDisplayStatus({ status: 'queued' }).label).toBe('In process');
     // Malformed runtime values are unknown too, never rendered.
     expect(
       candidateDisplayStatus({ status: 'queued', dial_count: '4' as unknown as number }).label,
-    ).toBe('Queued');
-    expect(candidateDisplayStatus({ status: 'queued', dial_count: -1 }).label).toBe('Queued');
-    expect(candidateDisplayStatus({ status: 'queued', dial_count: 2.5 }).label).toBe('Queued');
+    ).toBe('In process');
+    expect(candidateDisplayStatus({ status: 'queued', dial_count: -1 }).label).toBe('In process');
+    expect(candidateDisplayStatus({ status: 'queued', dial_count: 2.5 }).label).toBe('In process');
   });
 
   it('turns an abandoned_no_answer cycle into its own filterable key, in exactly the owner wording', () => {
     const ds = candidateDisplayStatus({ status: 'queued', dial_count: 5, phone_state: 'abandoned_no_answer' });
     expect(ds.key).toBe('abandoned_no_answer');
     // No "(dialed N)" on a terminal phone key: the count is in detail/title.
-    expect(ds.label).toBe('Abandoned: no answer');
+    expect(ds.label).toBe('No response');
     expect(ds.detail).toContain('Phone rang 5 times');
     expect(ds.tone).toBe('warning');
     expect(candidateStatusKey({ status: 'queued', phone_state: 'abandoned_no_answer' })).toBe(
@@ -354,7 +354,7 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
     // Unknown count: the outcome still shows, without a number.
     expect(
       candidateDisplayStatus({ status: 'queued', dial_count: null, phone_state: 'abandoned_no_answer' }).label,
-    ).toBe('Abandoned: no answer');
+    ).toBe('No response');
   });
 
   it('maps the other terminal phone states', () => {
@@ -456,7 +456,7 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
     for (const [state, words] of cases) {
       const ds = candidateDisplayStatus({ status: 'queued', dial_count: 1, phone_state: state as 'in_call' });
       // The badge keeps the decided wording...
-      expect(ds.label, state).toBe('Queued (dialed 1)');
+      expect(ds.label, state).toBe('In process (dialed 1)');
       // ...and the visible detail and tooltip say what is actually happening.
       expect(ds.detail, state).toContain(words);
       expect(ds.title, state).toContain(words);
@@ -469,7 +469,7 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
   it('flags an UNKNOWN phone read (explicit null) on an unsettled status, and only there', () => {
     const unknown = candidateDisplayStatus({ status: 'queued', dial_count: null, phone_state: null });
     expect(unknown.phoneUnknown).toBe(true);
-    expect(unknown.label).toBe('Queued');
+    expect(unknown.label).toBe('In process');
     expect(unknown.title).toContain('Phone progress unavailable');
     // Never dialled (0) and an older payload (absent) are not "unknown".
     expect(candidateDisplayStatus({ status: 'queued', dial_count: 0 }).phoneUnknown).toBe(false);
@@ -491,8 +491,8 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
         { status: 'queued' },
       ]),
     ).toEqual([
-      { label: 'Queued', value: 2 },
-      { label: 'Abandoned: no answer', value: 1 },
+      { label: 'In process', value: 2 },
+      { label: 'No response', value: 1 },
     ]);
   });
 });
@@ -601,7 +601,7 @@ describe('candidateDisplayStatus: abandoned_no_answer/pre_consent_hangup_limit (
     }
   });
 
-  it('a viewer (no reason on the row) still sees Abandoned: no answer', () => {
+  it('a viewer (no reason on the row) still sees No response', () => {
     expect(candidateStatusKey({ status: 'queued', ...hungUp, phone_state_reason: null })).toBe('abandoned_no_answer');
   });
 
@@ -623,6 +623,6 @@ describe('candidateDisplayStatus: abandoned_no_answer/pre_consent_hangup_limit (
         { status: 'queued', ...hungUp },
         { status: 'queued', phone_state: 'abandoned_no_answer', phone_state_reason: 'no_answer_budget_exhausted' },
       ]).map((c) => c.label).sort(),
-    ).toEqual(['Abandoned: hung up', 'Abandoned: no answer']);
+    ).toEqual(['Abandoned: hung up', 'No response']);
   });
 });
