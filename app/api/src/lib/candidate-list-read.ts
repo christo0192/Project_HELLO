@@ -45,6 +45,7 @@ import {
   type CandidateListView,
 } from './candidate-list-query.js';
 import { isTaDecision, isTaDecisionEnabled, TA_DECISIONS } from './candidate-ta-decision.js';
+import { CANDIDATE_GROUP_ORDER, isCandidateGroup, type CandidateGroup } from './candidate-facts/candidate-group.js';
 
 const logger = createLogger('candidates');
 
@@ -53,7 +54,7 @@ export const LIST_ROW_KEYS = [
   'id', 'name', 'email', 'phone_e164', 'phone_valid', 'skills', 'experience_years', 'status', 'role_id',
   'created_at', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type', 'ashby_job_status',
   'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at', 'review_state',
-  'reviewed_at', 'reviewed_by', 'rubric', 'ta_decision',
+  'reviewed_at', 'reviewed_by', 'rubric', 'ta_decision', 'group', 'group_sub', 'scorecard_at',
 ] as const;
 
 export type ListRow = Record<(typeof LIST_ROW_KEYS)[number], unknown>;
@@ -103,6 +104,11 @@ const INVALID_CODES = new Set(['22023', '22P02']);
  * `ta_decision` (0198) follows the legacy list's on-or-none contract: on every row while
  * CANDIDATE_TA_DECISION is on (accepted / rejected / pending, or null), and OFF every row while it is off
  * (the SQL always answers the column; on the web an absent field hides the TA group).
+ *
+ * `group`, `group_sub` and `scorecard_at` (0207) are on every row, as on the legacy list: the group (one of
+ * the eight, the viewer's for a viewer), its Disconnected sub-status (null otherwise) and the scorecard date.
+ * A group outside the eight (a row the refresher has not rebuilt cannot be served: readiness waits for every
+ * row) is sent as null, never as a made-up group.
  */
 export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole']): ListRow {
   const taOn = isTaDecisionEnabled();
@@ -110,6 +116,14 @@ export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole'])
   for (const key of LIST_ROW_KEYS) {
     if (key === 'ta_decision') {
       if (taOn) ordered[key] = isTaDecision(raw[key]) ? raw[key] : null;
+      continue;
+    }
+    if (key === 'group') {
+      ordered[key] = isCandidateGroup(raw[key]) ? raw[key] : null;
+      continue;
+    }
+    if (key === 'group_sub') {
+      ordered[key] = raw.group === 'disconnected' && typeof raw[key] === 'string' ? raw[key] : null;
       continue;
     }
     ordered[key] = raw[key] ?? null;
@@ -161,6 +175,28 @@ function taGroupOf(value: unknown): TaGroupAnswer {
     return out;
   };
   return { advance: one(group.advance), hold: one(group.hold), reject: one(group.reject) };
+}
+
+/**
+ * The facets' candidate groups (0207): every one of the eight (zeros included), the Disconnected
+ * sub-statuses, their total and the rows not yet given a group (0 once every row is rebuilt).
+ */
+export interface GroupCountsAnswer {
+  group: Record<CandidateGroup, number>;
+  group_sub: Record<string, number>;
+  group_total: number;
+  group_pending: number;
+}
+
+function groupCountsOf(data: Json): GroupCountsAnswer {
+  const raw = isRecord(data.group) ? data.group : {};
+  const group = Object.fromEntries(CANDIDATE_GROUP_ORDER.map((g) => [g, count(raw[g])])) as Record<CandidateGroup, number>;
+  return {
+    group,
+    group_sub: counts(data.group_sub),
+    group_total: count(data.group_total),
+    group_pending: count(data.group_pending),
+  };
 }
 
 function rowsOf(value: unknown, role: CandidateListPrincipal['appRole']): ListRow[] {
@@ -459,6 +495,8 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           rubric: rubricGroupOf(data.rubric),
           // TA decision (0198): only while the switch is on (the SQL always answers it).
           ...(isTaDecisionEnabled() ? { ta_decision: taGroupOf(data.ta_decision) } : {}),
+          // Candidate groups (0207): over the view with every filter but the group and the status.
+          ...groupCountsOf(data),
           search_capped: data.search_capped === true,
           facts_as_of: asOf(data.facts_as_of),
           pending_refresh: count(data.pending_refresh),

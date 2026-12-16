@@ -51,7 +51,7 @@ describe('the phone calendar filter chips', () => {
   it.each([
     ['eligible', 'Eligible', 'var(--moving)'],
     ['completed', 'Completed', 'var(--ready)'],
-    ['abandoned_no_answer', 'Abandoned: no answer', 'var(--unresolved)'],
+    ['abandoned_no_answer', 'No response', 'var(--unresolved)'],
     ['opted_out', 'Opted out', 'var(--closed)'],
     ['failed', 'Failed', 'var(--danger)'],
   ])('keys the engagement facet %s (%s) with %s', (value, word, fill) => {

@@ -105,8 +105,8 @@ describe('page and size in the URL', () => {
     mockApi.listCandidates.mockResolvedValue(Array.from({ length: 60 }, (_, i) => row(i)));
     renderPage('/candidates?size=25&page=2');
     await screen.findByText('Person 25');
-    await user.click(within(filterGroup('Stage')).getByRole('checkbox', { name: /^New/ }));
-    await searchIs('?status=new&size=25');
+    await user.click(within(filterGroup('Status')).getByRole('checkbox', { name: /^In process/ }));
+    await searchIs('?group=in_process&size=25');
   });
 
   it('keeps the size and drops the page when the sort changes', async () => {
@@ -124,8 +124,8 @@ describe('page and size in the URL', () => {
     await screen.findByText('Person 0');
     await pickOption(user, /^Rows per page/, '25');
     await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('?size=25'));
-    await user.click(within(filterGroup('Stage')).getByRole('checkbox', { name: /^New/ }));
-    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('?status=new&size=25'));
+    await user.click(within(filterGroup('Status')).getByRole('checkbox', { name: /^In process/ }));
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('?group=in_process&size=25'));
   });
 
   it('ignores a page or size it cannot honour', async () => {
@@ -254,7 +254,7 @@ describe('sorting', () => {
       view.unmount();
       renderPage('/candidates?sort=date&dir=asc');
       expect(
-        await screen.findByText('Showing the newest 1,000 candidates; search, the date order and the Active / Paused counts cover only these.'),
+        await screen.findByText('Showing the newest 1,000 candidates; search and the date order cover only these.'),
       ).toBeInTheDocument();
     });
 

@@ -15,7 +15,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { pickOption } from '../components/design/__tests__/helpers';
-import { closeFilters, openFilters } from '../test/candidateFilters';
+import { closeFilters, groupFacets, openFilters } from '../test/candidateFilters';
 import { funnelTotals } from '../test/funnel';
 import { mockCandidate, mockRole } from '../test/helpers';
 import { CandidatesPage } from './CandidatesPage';
@@ -170,6 +170,8 @@ const serverRow = (row: (typeof ROWS)[number]) => {
 const FACETS = {
   total: ROWS.length, status: { screened: 7, new: 1 }, recommendation: { advance: 6, hold: 1 }, resume_review: {}, intake_type: {},
   assessed_total: 7, assessed: 7, job_state: { all: ROWS.length, active: ROWS.length, paused: 0 },
+  // The candidate groups (2026-12-16), counted the page's way over the same rows.
+  ...groupFacets(ROWS as never),
   review: { all: ROWS.length, not_reviewed: 7, reviewed: 0 }, visible: ROWS.length, arriving: { count: 0, oldest_created_at: null },
   phone_progress_unknown: false, phone_searchable: false, search_capped: false, facts_as_of: null, pending_refresh: 0,
 };

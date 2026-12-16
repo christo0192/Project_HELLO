@@ -72,7 +72,27 @@ export const FIXTURE_TA: Record<string, 'accepted' | 'rejected' | 'pending'> = {
 };
 
 /**
- * The RPCs as 0183 and 0198 answer them: the ratings of each known assessment id asked for, and the TA
+ * Candidate groups (0207): what `candidate_ashby_positions` answers, by candidate (the rule itself is proved
+ * in SQL, candidate_list_groups_assert.sql). Every position and its effect on the group: 9 (advance) is
+ * advanced in Ashby (group advanced, not select), 10 (stored advanced) hired (hired), 4 (hold) archived
+ * (borderline: an archived candidate goes back to Christy's result), 19 (queued, no verdict) archived
+ * (disconnected / archived_unscreened), 3 (no answer) archived (still no_response), 2 and 17 in or before
+ * Hello Christy, 15 not placeable (null: no Ashby position). Every other candidate has no tracked
+ * application (no row).
+ */
+export const FIXTURE_POSITIONS: Record<string, 'christy_or_before' | 'advanced' | 'hired' | 'archived' | null> = {
+  [fcid(9)]: 'advanced',
+  [fcid(10)]: 'hired',
+  [fcid(4)]: 'archived',
+  [fcid(19)]: 'archived',
+  [fcid(3)]: 'archived',
+  [fcid(2)]: 'christy_or_before',
+  [fcid(17)]: 'christy_or_before',
+  [fcid(15)]: null,
+};
+
+/**
+ * The RPCs as 0183, 0198 and 0207 answer them: the ratings of each known assessment id asked for, and the TA
  * decision of each known session id asked for. Every other RPC fails.
  */
 export function fixtureRpc(name: string, args: unknown): { data: unknown; error: unknown } {
@@ -81,6 +101,15 @@ export function fixtureRpc(name: string, args: unknown): { data: unknown; error:
     return {
       data: sessions.filter((id) => FIXTURE_TA[id] !== undefined).map((id) => ({
         session_id: id, application_link_id: null, ta_decision: FIXTURE_TA[id], archive_reason_type: null, archive_reason_text: null,
+      })),
+      error: null,
+    };
+  }
+  if (name === 'candidate_ashby_positions') {
+    const ids = ((args as { p_candidate_ids?: unknown })?.p_candidate_ids ?? []) as string[];
+    return {
+      data: ids.filter((id) => id in FIXTURE_POSITIONS).map((id) => ({
+        candidate_id: id, application_link_id: null, ashby_position: FIXTURE_POSITIONS[id],
       })),
       error: null,
     };

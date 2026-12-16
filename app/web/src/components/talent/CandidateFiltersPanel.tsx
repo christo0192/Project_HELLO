@@ -8,9 +8,10 @@
  * same rules for what is offered: a phone outcome other than "Abandoned: no answer" only when present or
  * selected, Intake and Resume only when the loaded rows carry them.
  *
- * THE PANEL. "Stage" on the left, in four groups (`STATUS_STAGE_GROUPS`); "AI recommendation", "Intake"
- * and "Resume" on the right. Every option is a real checkbox with its colour square, its label word for
- * word and its count. A fieldset with a legend names each group.
+ * THE PANEL. "Status" on the left: the eight candidate groups of the colour bar (owner, 2026-12-16), the
+ * same names and counts, and under them Disconnected's sub-statuses; "AI recommendation", "Intake" and
+ * "Resume" on the right. Every option is a real checkbox with its colour square, its label word for word
+ * and its count. A fieldset with a legend names each group.
  *
  * WHERE IT IS. On a wide screen the panel is `absolute` under the toolbar row, inside the page. Its
  * left edge is the button's `offsetLeft`, held inside the row (element pixels of the same box). Its
@@ -97,8 +98,11 @@ export type RubricGroupProps =
     };
 
 export interface CandidateFiltersPanelProps {
-  /** "Stage": its four sub-groups. */
-  stage: readonly FilterGroup[];
+  /**
+   * "Status": the eight candidate groups, and Disconnected's sub-statuses nested under them (null: none
+   * to offer).
+   */
+  status: { group: FilterGroup; subs: FilterGroup | null };
   /** "AI recommendation". */
   recommendation: FilterGroup;
   /** Candidates with a recommendation: the bar's total and the line under the options. */
@@ -188,7 +192,7 @@ export function CandidateFiltersButton(props: CandidateFiltersPanelProps & { row
 
 function FiltersPanel({
   id,
-  stage,
+  status,
   recommendation,
   assessedTotal,
   ta,
@@ -308,10 +312,14 @@ function FiltersPanel({
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3" data-filters-scroll="">
         <div className={cx('grid gap-x-6 gap-y-4', sheet ? 'grid-cols-1' : 'grid-cols-2')}>
           <fieldset className={cx('min-w-0', !sheet && 'border-r border-rule pr-6')}>
-            <legend className="text-label font-semibold text-ink">Stage</legend>
-            {stage.map((group) => (
-              <OptionGroup key={group.id} group={group} sub sheet={sheet} syncToken={syncToken} />
-            ))}
+            <legend className="text-label font-semibold text-ink">{status.group.label}</legend>
+            <Options group={status.group} sheet={sheet} syncToken={syncToken} />
+            {status.subs && (
+              <div className="ml-6" data-sub-status-group="">
+                <OptionGroup group={status.subs} sub sheet={sheet} syncToken={syncToken} />
+                {status.subs.options.length === 0 && <p className="mt-1 text-xs text-ink-secondary">Nobody is disconnected here.</p>}
+              </div>
+            )}
           </fieldset>
           <div className="min-w-0 space-y-4">
             <fieldset className="min-w-0">

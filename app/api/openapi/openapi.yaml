@@ -4552,7 +4552,7 @@ paths:
         - name: status
           in: query
           required: false
-          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped."
+          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped. 0207: also the Disconnected sub-statuses that are not status keys (stage_conflict, archived_unscreened); with groups chosen it narrows Disconnected only (see group)."
           schema:
             type: string
         - name: recommendation
@@ -4623,6 +4623,41 @@ paths:
           schema:
             type: string
             maxLength: 64
+        - name: group
+          in: query
+          required: false
+          description: "0207. The candidate groups: a comma-separated subset of in_process, select, borderline, reject, no_response, disconnected, advanced, hired (the Candidates page's colour bar). Read as the page reads it: an unknown value is dropped, never refused (a value over 256 characters is a 400). A candidate matches when its group (the viewer's group for a viewer) is one of the chosen. With groups chosen, status narrows Disconnected only: a row of another chosen group stays, a Disconnected row matches by its sub-status or its status key."
+          schema:
+            type: string
+            maxLength: 256
+        - name: added_from
+          in: query
+          required: false
+          description: "0207. Date added (the Date column, when the candidate was added): the first India (IST) day, YYYY-MM-DD, inclusive. The page resolves its presets (today, yesterday, 7d, 30d) with the India clock and sends days. A day that is malformed or does not exist, or a start after added_to, is a 400 (never dropped)."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: added_to
+          in: query
+          required: false
+          description: "0207. Date added: the last India (IST) day, YYYY-MM-DD, inclusive (up to 23:59:59 IST). Either end may be left open."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: scored_from
+          in: query
+          required: false
+          description: "0207. Scorecard date (when Christy scored the assessment the shown recommendation comes from; thin calls count): the first India (IST) day, YYYY-MM-DD, inclusive. A candidate with no scorecard date never matches. Malformed, impossible or reversed is a 400."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: scored_to
+          in: query
+          required: false
+          description: "0207. Scorecard date: the last India (IST) day, YYYY-MM-DD, inclusive. Either end may be left open."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
         - name: page
           in: query
           required: false
@@ -4785,6 +4820,26 @@ paths:
                   type: string
                   maxLength: 64
                   description: The TA decision filter, as in the GET query string (0198); understood only while CANDIDATE_TA_DECISION is not off (else 422 unsupported_filter).
+                group:
+                  type: string
+                  maxLength: 256
+                  description: The candidate groups, as in the GET query string (0207).
+                added_from:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                added_to:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                scored_from:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                scored_to:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
                 sort:
                   type: string
                 dir:
@@ -4892,7 +4947,7 @@ paths:
         - name: status
           in: query
           required: false
-          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped."
+          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped. 0207: also the Disconnected sub-statuses that are not status keys (stage_conflict, archived_unscreened); with groups chosen it narrows Disconnected only (see group)."
           schema:
             type: string
         - name: recommendation
@@ -4970,6 +5025,41 @@ paths:
           schema:
             type: string
             maxLength: 64
+        - name: group
+          in: query
+          required: false
+          description: "0207. The candidate groups: a comma-separated subset of in_process, select, borderline, reject, no_response, disconnected, advanced, hired (the Candidates page's colour bar). Read as the page reads it: an unknown value is dropped, never refused (a value over 256 characters is a 400). A candidate matches when its group (the viewer's group for a viewer) is one of the chosen. With groups chosen, status narrows Disconnected only: a row of another chosen group stays, a Disconnected row matches by its sub-status or its status key."
+          schema:
+            type: string
+            maxLength: 256
+        - name: added_from
+          in: query
+          required: false
+          description: "0207. Date added (the Date column, when the candidate was added): the first India (IST) day, YYYY-MM-DD, inclusive. The page resolves its presets (today, yesterday, 7d, 30d) with the India clock and sends days. A day that is malformed or does not exist, or a start after added_to, is a 400 (never dropped)."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: added_to
+          in: query
+          required: false
+          description: "0207. Date added: the last India (IST) day, YYYY-MM-DD, inclusive (up to 23:59:59 IST). Either end may be left open."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: scored_from
+          in: query
+          required: false
+          description: "0207. Scorecard date (when Christy scored the assessment the shown recommendation comes from; thin calls count): the first India (IST) day, YYYY-MM-DD, inclusive. A candidate with no scorecard date never matches. Malformed, impossible or reversed is a 400."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: scored_to
+          in: query
+          required: false
+          description: "0207. Scorecard date: the last India (IST) day, YYYY-MM-DD, inclusive. Either end may be left open."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
         - name: page
           in: query
           required: false
@@ -5048,6 +5138,49 @@ paths:
                       - $ref: '#/components/schemas/CandidateListRubricGroupSkipped'
                     nullable: true
                     description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. With rubric_group=0 it is {role_id, skipped: true} instead of the group (still null when there is no group). Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
+                  group:
+                    type: object
+                    additionalProperties: false
+                    required: [in_process, select, borderline, reject, no_response, disconnected, advanced, hired]
+                    description: "0207. The candidate groups of the colour bar: every one of the eight, zeros included (the viewer's groups for a viewer). Counted over the current view with every filter applied except the group and the status filter (the search, the TA filter and the dates included), so the eight plus group_pending add up to group_total, the list's total with no group or status chosen."
+                    properties:
+                      in_process:
+                        type: integer
+                        minimum: 0
+                      select:
+                        type: integer
+                        minimum: 0
+                      borderline:
+                        type: integer
+                        minimum: 0
+                      reject:
+                        type: integer
+                        minimum: 0
+                      no_response:
+                        type: integer
+                        minimum: 0
+                      disconnected:
+                        type: integer
+                        minimum: 0
+                      advanced:
+                        type: integer
+                        minimum: 0
+                      hired:
+                        type: integer
+                        minimum: 0
+                  group_sub:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                    description: "0207. Disconnected by sub-status (the status key: abandoned_hung_up, phone_failed, screening_abandoned, opted_out, phone_cancelled, wrong_number, consent_declined, stage_conflict, any other key; or archived_unscreened, archived in Ashby before any verdict), over the same rows; only sub-statuses with anyone. They add up to group.disconnected."
+                  group_total:
+                    type: integer
+                    minimum: 0
+                    description: 0207. The rows the eight groups are counted over.
+                  group_pending:
+                    type: integer
+                    minimum: 0
+                    description: 0207. Rows of that view not yet given a group by the read model (0 once every row is rebuilt; the list is served only then).
                   ta_decision:
                     type: object
                     additionalProperties: false
@@ -5188,6 +5321,26 @@ paths:
                   type: string
                   maxLength: 64
                   description: The TA decision filter, as in the GET query string (0198); understood only while CANDIDATE_TA_DECISION is not off (else 422 unsupported_filter).
+                group:
+                  type: string
+                  maxLength: 256
+                  description: The candidate groups, as in the GET query string (0207).
+                added_from:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                added_to:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                scored_from:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                scored_to:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
                 rubric_group:
                   description: "0194. '0' or 0 skips the Rubric group; '1', 1 or absent computes it (as in the GET query string)."
 
@@ -5250,6 +5403,49 @@ paths:
                       - $ref: '#/components/schemas/CandidateListRubricGroupSkipped'
                     nullable: true
                     description: "0194. The Rubric group of the Filters panel: null unless a job is applied (the page offers it) and its agent has a rubric. Always present on this answer, so a client in server mode keys 'ratings available' on the field being present. With rubric_group=0 it is {role_id, skipped: true} instead of the group (still null when there is no group). Counted over the scope only (owner, role, job, job state), never narrowed by the other filters, the search or the rubric ticks."
+                  group:
+                    type: object
+                    additionalProperties: false
+                    required: [in_process, select, borderline, reject, no_response, disconnected, advanced, hired]
+                    description: "0207. The candidate groups of the colour bar: every one of the eight, zeros included (the viewer's groups for a viewer). Counted over the current view with every filter applied except the group and the status filter (the search, the TA filter and the dates included), so the eight plus group_pending add up to group_total, the list's total with no group or status chosen."
+                    properties:
+                      in_process:
+                        type: integer
+                        minimum: 0
+                      select:
+                        type: integer
+                        minimum: 0
+                      borderline:
+                        type: integer
+                        minimum: 0
+                      reject:
+                        type: integer
+                        minimum: 0
+                      no_response:
+                        type: integer
+                        minimum: 0
+                      disconnected:
+                        type: integer
+                        minimum: 0
+                      advanced:
+                        type: integer
+                        minimum: 0
+                      hired:
+                        type: integer
+                        minimum: 0
+                  group_sub:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                    description: "0207. Disconnected by sub-status (the status key: abandoned_hung_up, phone_failed, screening_abandoned, opted_out, phone_cancelled, wrong_number, consent_declined, stage_conflict, any other key; or archived_unscreened, archived in Ashby before any verdict), over the same rows; only sub-statuses with anyone. They add up to group.disconnected."
+                  group_total:
+                    type: integer
+                    minimum: 0
+                    description: 0207. The rows the eight groups are counted over.
+                  group_pending:
+                    type: integer
+                    minimum: 0
+                    description: 0207. Rows of that view not yet given a group by the read model (0 once every row is rebuilt; the list is served only then).
                   ta_decision:
                     type: object
                     additionalProperties: false
@@ -5360,7 +5556,7 @@ paths:
         - name: status
           in: query
           required: false
-          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped."
+          description: "Comma-separated display status keys (the Candidates page's own vocabulary); unknown values are dropped. 0207: also the Disconnected sub-statuses that are not status keys (stage_conflict, archived_unscreened); with groups chosen it narrows Disconnected only (see group)."
           schema:
             type: string
         - name: recommendation
@@ -5431,6 +5627,41 @@ paths:
           schema:
             type: string
             maxLength: 64
+        - name: group
+          in: query
+          required: false
+          description: "0207. The candidate groups: a comma-separated subset of in_process, select, borderline, reject, no_response, disconnected, advanced, hired (the Candidates page's colour bar). Read as the page reads it: an unknown value is dropped, never refused (a value over 256 characters is a 400). A candidate matches when its group (the viewer's group for a viewer) is one of the chosen. With groups chosen, status narrows Disconnected only: a row of another chosen group stays, a Disconnected row matches by its sub-status or its status key."
+          schema:
+            type: string
+            maxLength: 256
+        - name: added_from
+          in: query
+          required: false
+          description: "0207. Date added (the Date column, when the candidate was added): the first India (IST) day, YYYY-MM-DD, inclusive. The page resolves its presets (today, yesterday, 7d, 30d) with the India clock and sends days. A day that is malformed or does not exist, or a start after added_to, is a 400 (never dropped)."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: added_to
+          in: query
+          required: false
+          description: "0207. Date added: the last India (IST) day, YYYY-MM-DD, inclusive (up to 23:59:59 IST). Either end may be left open."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: scored_from
+          in: query
+          required: false
+          description: "0207. Scorecard date (when Christy scored the assessment the shown recommendation comes from; thin calls count): the first India (IST) day, YYYY-MM-DD, inclusive. A candidate with no scorecard date never matches. Malformed, impossible or reversed is a 400."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: scored_to
+          in: query
+          required: false
+          description: "0207. Scorecard date: the last India (IST) day, YYYY-MM-DD, inclusive. Either end may be left open."
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
         - name: page
           in: query
           required: false
@@ -5570,6 +5801,26 @@ paths:
                   type: string
                   maxLength: 64
                   description: The TA decision filter, as in the GET query string (0198); understood only while CANDIDATE_TA_DECISION is not off (else 422 unsupported_filter).
+                group:
+                  type: string
+                  maxLength: 256
+                  description: The candidate groups, as in the GET query string (0207).
+                added_from:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                added_to:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                scored_from:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
+                scored_to:
+                  type: string
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  description: As in the GET query string (0207): an India day, inclusive.
                 sort:
                   type: string
                 dir:
@@ -16797,6 +17048,20 @@ components:
           enum: [accepted, rejected, pending]
           nullable: true
           description: "0198 (TA decision). What the TA team did with the Ashby application of the SAME session latest_recommendation comes from: rejected when that application is archived in Ashby (at any stage); accepted when it is hired, or active at a stage past the job's Hello Christy stage; pending otherwise. null when no recommendation is shown (none, or a decision-use block) or the session has no tracked Ashby application (no link, another provider, an R1 public booking, an erased link, a restriction or deletion request): not tracked in Ashby. On every row or on none: OMITTED from every row when CANDIDATE_TA_DECISION is off or the decisions could not be read, so a client shows no TA filter. On the server-side list every row carries it from the read model while the switch is not off."
+        group:
+          type: string
+          enum: [in_process, select, borderline, reject, no_response, disconnected, advanced, hired]
+          nullable: true
+          description: "0207 (candidate groups). The one group of the Candidates page's colour bar, by the first rule that matches: where the application the row shows stands in Ashby when it is not archived (status Hired, or Reference Check itself or any later stage, is hired; past Hello Christy and before Reference Check, or a stored status advanced, is advanced); else Christy's recommendation (advance, hold, reject is select, borderline, reject; a stored status rejected is reject); else the call result (abandoned_no_answer is no_response; new, queued, screening and screened are in_process, unless the application is archived in Ashby: disconnected, archived_unscreened); else disconnected. A viewer's row carries the viewer's group (no phone reason: a hung-up cycle reads no_response). On every row or on none: OMITTED, with group_sub, from every legacy row when where the applications stand in Ashby could not be read (a client then works the group out itself); on the server-side list always present (null only for a row the read model has not given one, which readiness never serves)."
+        group_sub:
+          type: string
+          nullable: true
+          description: "0207. The Disconnected sub-status (the status key, or archived_unscreened); null for every other group. Omitted with group."
+        scorecard_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: "0207. When Christy scored the assessment latest_recommendation comes from (thin calls count); null when no recommendation is shown. On every row."
       additionalProperties: true
 
     CandidateDialCount:

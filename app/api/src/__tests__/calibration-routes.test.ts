@@ -238,17 +238,17 @@ describe('the source rule (M10)', () => {
     }
   });
   it('calibrationSource: list mode shadow or server and the TA decision on; the version moves with the switches', () => {
-    // Facts derivation version 5 (#615): 5 * 4 + 2 (TA decision on) + 1 (phone on) = 23; TA decision off = 21.
+    // Facts derivation version 6 (0207): 6 * 4 + 2 (TA decision on) + 1 (phone on) = 27; TA decision off = 25.
     vi.stubEnv('CANDIDATE_LIST_MODE', 'legacy');
     vi.stubEnv('CANDIDATE_TA_DECISION', 'on');
     vi.stubEnv('PHONE_SCREENING_ENABLED', 'true');
-    expect(calibrationSource()).toEqual({ ok: false, factsVersion: 23 });
+    expect(calibrationSource()).toEqual({ ok: false, factsVersion: 27 });
     vi.stubEnv('CANDIDATE_LIST_MODE', 'server');
-    expect(calibrationSource()).toEqual({ ok: true, factsVersion: 23 });
+    expect(calibrationSource()).toEqual({ ok: true, factsVersion: 27 });
     vi.stubEnv('CANDIDATE_LIST_MODE', 'shadow');
     expect(calibrationSource().ok).toBe(true);
     vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
-    expect(calibrationSource()).toEqual({ ok: false, factsVersion: 21 });
+    expect(calibrationSource()).toEqual({ ok: false, factsVersion: 25 });
   });
   it('a store failure is 500 calibration_read_error, sanitized', async () => {
     const s = store({ rows: vi.fn(async () => { throw new Error('connection to 10.0.0.1 refused'); }) });

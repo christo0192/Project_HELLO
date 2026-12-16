@@ -73,11 +73,20 @@ describe('the page URL, as the server takes it', () => {
         jobState: 'paused',
         jobId: JOB,
         review: 'not_reviewed',
+        groups: ['hired', 'select'],
+        added: { kind: 'range', from: '2026-12-01', to: '2026-12-05' },
         query: '  made   up ',
       },
       { page: 3, size: 25, sort: 'score', dir: 'asc' },
     );
-    expect([...params.keys()]).toEqual(['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'sort', 'dir', 'size', 'page']);
+    // `ashby` is never sent (the box is gone, 2026-12-16); the groups and the date bounds come before `q`.
+    expect([...params.keys()]).toEqual([
+      'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'job', 'review',
+      'group', 'added_from', 'added_to', 'q', 'sort', 'dir', 'size', 'page',
+    ]);
+    expect(params.get('group')).toBe('select,hired');
+    expect(params.get('added_from')).toBe('2026-12-01');
+    expect(params.get('added_to')).toBe('2026-12-05');
     expect(params.get('status')).toBe('queued,screened');
     expect(params.get('recommendation')).toBe('advance,hold');
     expect(params.get('q')).toBe('made up');

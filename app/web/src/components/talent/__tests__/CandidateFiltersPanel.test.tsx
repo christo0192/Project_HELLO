@@ -50,7 +50,8 @@ function Harness({
           rowRef={rowRef}
           activeCount={activeCount}
           onClearAll={onClearAll}
-          stage={[group('in_progress', 'In progress', ['new', 'queued'], selected, toggle), readyGroup]}
+          // "Status": the groups, and a nested sub-group (Disconnected's reasons on the page).
+          status={{ group: group('status', 'Status', ['new', 'queued'], selected, toggle), subs: readyGroup }}
           recommendation={group('recommendation', 'AI recommendation', ['advance', 'hold', 'reject'])}
           assessedTotal={6}
           intake={intake ? group('intake', 'Intake', ['resume_parsing']) : null}
@@ -109,8 +110,7 @@ describe('CandidateFiltersButton', () => {
   it('renders each group under its heading, every option a checkbox named by its label, its count the description', () => {
     render(<Harness />);
     fireEvent.click(button());
-    const stage = screen.getByRole('group', { name: 'Stage' });
-    expect(within(stage).getByRole('group', { name: 'In progress' })).toBeInTheDocument();
+    const stage = screen.getByRole('group', { name: 'Status' });
     expect(within(stage).getByRole('group', { name: 'Ready' })).toBeInTheDocument();
     const fresh = within(stage).getByRole('checkbox', { name: 'New' });
     expect(fresh).not.toBeChecked();

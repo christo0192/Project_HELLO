@@ -248,6 +248,10 @@ describe('0138 shape', () => {
       // 0206_calibration_reads.sql (the Calibration page's reads) adds read-only functions over 0205's tables,
       // the list facts and the progress tables; it touches nothing this test pins.
       '0206_calibration_reads.sql',
+      // 0207_candidate_list_groups.sql (the Candidates page's groups and date filters) adds statement triggers on
+      // the stage catalogue that only mark list facts dirty, and read-only functions; it changes no table,
+      // column or function this test pins.
+      '0207_candidate_list_groups.sql',
     ]);
   });
 

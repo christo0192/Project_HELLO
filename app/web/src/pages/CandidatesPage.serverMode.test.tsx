@@ -73,6 +73,10 @@ const FACETS = {
   assessed_total: 20,
   assessed: 20,
   job_state: { all: 27, active: 0, paused: 0 },
+  // The candidate groups (2026-12-16): an API without them is shown from the legacy list.
+  group: { select: 20, in_process: 7 },
+  group_sub: {},
+  group_total: 27,
   review: { all: 27, not_reviewed: 12, reviewed: 3 },
   visible: 27,
   arriving: { count: 0, oldest_created_at: null },
@@ -301,10 +305,12 @@ describe('CandidatesPage, server mode', () => {
     const review = screen.getByRole('group', { name: /filter by review mark/ });
     expect(within(review).getByRole('button', { name: /Not reviewed/ })).toBeInTheDocument();
     expect(review.textContent).not.toMatch(/\d/);
-    // The panel offers every stage, without a number.
+    // The panel offers every group, without a number; the colour bar draws no bar and no numbers.
+    expect(document.querySelector('[data-group-track]')).toBeNull();
+    expect(document.querySelector('[data-group-count]')).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: /^Filters(, \d+ active)?$/ }));
     const panel = screen.getByRole('dialog', { name: 'Filters' });
-    expect(within(panel).getByRole('checkbox', { name: 'Screened' })).toBeInTheDocument();
+    expect(within(within(panel).getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'Select' })).toBeInTheDocument();
     expect(panel.querySelector('[data-option-count]')).toBeNull();
   });
 

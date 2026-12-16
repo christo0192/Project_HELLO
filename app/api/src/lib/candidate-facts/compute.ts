@@ -28,6 +28,12 @@
  * a wrong null is never stored. Not read while CANDIDATE_TA_DECISION is off (the row then holds null and
  * the refresher writes with apply_v2, which writes the column as null).
  *
+ * The Ashby position (0207) is read by the same loader as the legacy list (loadListAshbyPositions: one call
+ * to the SQL rule per 500 candidates), ONCE for the whole batch; the group, its sub-status (staff and
+ * viewer) and the scorecard date are then set by the same function as the legacy row (groupFields over
+ * candidate-group.ts). A failed read fails the whole batch (`position_read`): never a stored group
+ * computed without the position.
+ *
  * The candidate's name is read only to decide whether the row is an arriving shell; it is never
  * stored, logged or returned. No phone number or email is read at all.
  */
@@ -51,6 +57,8 @@ import {
   loadAssessmentRows,
   loadListRubrics,
   loadListTaDecisions,
+  loadListAshbyPositions,
+  groupFields,
   loadR1SessionIdsAmong,
   readCandidateLinkRows,
   resumeReviewByCandidate,
@@ -76,6 +84,7 @@ export type ComputeFailure =
   | 'review_marks_read'
   | 'rubric_read'
   | 'ta_decision_read'
+  | 'position_read'
   | 'compute_threw';
 
 export type ComputeResult =
@@ -191,18 +200,21 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
     const reviewSessions = [...latest.values()].map((la) => la.session_id).filter((id): id is string => id !== null);
 
     const taOn = isTaDecisionEnabled();
-    const [links, phoneProgress, reviewMarks, rubrics, taDecisions] = await Promise.all([
+    const [links, phoneProgress, reviewMarks, rubrics, taDecisions, positions] = await Promise.all([
       readCandidateLinkRows(presentIds, { tieBreak: true }).catch(() => null),
       readPhoneProgressStrict(presentIds).catch(() => null),
       (readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>).catch(() => null),
       loadListRubrics(latest, candidates).catch(() => null),
       // TA decision (0198): once for the whole batch; not read while the switch is off.
       taOn ? loadListTaDecisions(latest, candidates).catch(() => null) : Promise.resolve(undefined),
+      // Candidate groups (0207): once for the whole batch.
+      loadListAshbyPositions(presentIds).catch(() => null),
     ]);
     if (links === null || links.failed || !links.complete) return { ok: false, reason: 'links_read' };
     if (phoneProgress === null) return { ok: false, reason: 'phone_read' };
     if (reviewMarks === null) return { ok: false, reason: 'review_marks_read' };
     if (taDecisions === null) return { ok: false, reason: 'ta_decision_read' };
+    if (positions === null) return { ok: false, reason: 'position_read' };
     let rubricsRead = rubrics;
     const rubricFailed: string[] = [];
     if (rubricsRead === null) {
@@ -237,6 +249,16 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
       const statusKeyViewer = candidateStatusKeyOf({ status, phone_state: phoneState, phone_state_reason: null });
       const createdAt = String(candidate.created_at);
       const score = row.latest_score;
+      // Candidate groups (0207): the staff group from the staff key, the viewer's from the viewer's (no
+      // phone reason), with the legacy row's own function.
+      const recommendation = text(row.latest_recommendation);
+      const la = latest.get(candidate.id);
+      const staffGroup = groupFields(positions, {
+        id: candidate.id, status, phone_state: phoneState, phone_state_reason: reason, latest_recommendation: recommendation,
+      }, la);
+      const viewerGroup = groupFields(positions, {
+        id: candidate.id, status, phone_state: phoneState, phone_state_reason: null, latest_recommendation: recommendation,
+      }, la);
       return {
         candidate_id: candidate.id,
         role_id: text(candidate.role_id),
@@ -266,6 +288,11 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
         // Null whenever the recommendation is (the column's check): the row builder answers null then.
         ta_decision: isTaDecision(row.ta_decision) && text(row.latest_recommendation) !== null
           ? (row.ta_decision as TaDecision) : null,
+        candidate_group: staffGroup.group ?? 'in_process',
+        candidate_group_viewer: viewerGroup.group ?? 'in_process',
+        group_sub: staffGroup.group_sub ?? null,
+        group_sub_viewer: viewerGroup.group_sub ?? null,
+        scorecard_at: staffGroup.scorecard_at,
       };
     });
     return rubricFailed.length > 0

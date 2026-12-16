@@ -390,7 +390,7 @@ export function DashboardPage() {
       {phoneProgressUnknown && (
         <InlineNotice tone="warning" role="none" className="mt-6">
           Phone progress could not be loaded for some candidates, so they are counted by their
-          stored status: a finished phone outcome (such as “Abandoned: no answer”) may be
+          stored status: a finished phone outcome (such as “No response”) may be
           counted as “In screening”. Refresh to try again.
         </InlineNotice>
       )}
@@ -418,7 +418,7 @@ export function DashboardPage() {
             heroFigure(
               'In screening',
               figures?.inScreening,
-              'Queued or on a call',
+              'In process or on a call',
               candidatesHref({ statuses: ['queued', 'screening'] }),
               'info',
             ),

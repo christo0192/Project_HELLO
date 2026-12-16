@@ -136,9 +136,9 @@ describe('CandidatesPage — imported shell', () => {
     renderPage();
     await findTable();
     const cells = within(row('c-shell'));
-    expect(cells.getByText('Queued')).toBeInTheDocument();
+    expect(cells.getByText('In process')).toBeInTheDocument();
     expect(cells.getByText('Resume needs review')).toBeInTheDocument();
-    expect(cells.getByText('Queued for screening')).toBeInTheDocument();
+    expect(cells.getByText('In process, waiting for the phone screen')).toBeInTheDocument();
   });
 
   it('fabricates no identity and leaks no null/id/code/raw detail in the shell row', async () => {
@@ -165,7 +165,7 @@ describe('CandidatesPage — imported shell', () => {
     renderPage();
     await screen.findByText('Jane Doe');
     const plain = within(row('candidate-1'));
-    expect(plain.getByText('New')).toBeInTheDocument();
+    expect(plain.getByText('In process')).toBeInTheDocument();
     expect(plain.queryByText(/^Resume /)).toBeNull();
   });
 
@@ -231,17 +231,17 @@ describe('CandidatesPage — resume-review facet', () => {
     expect(within(table).queryByText('Resume needs review')).toBeNull();
     expect(screen.getByText('1 of 5')).toBeInTheDocument();
     // Both chips survive together.
-    expect(screen.getByRole('button', { name: 'Remove filter Queued' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove filter Status: In process' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove filter Resume processing' })).toBeInTheDocument();
   });
 
   it('leaves the status vocabulary and its counts unchanged', async () => {
     renderPage();
     await screen.findByText('Jane Doe');
-    const statuses = filterGroup('Stage');
-    // Three shells are queued; the status counts are computed from status only.
-    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^Queued/ }))).toHaveTextContent('3');
-    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^New/ }))).toHaveTextContent('2');
+    const statuses = filterGroup('Status');
+    // Three queued shells and two new candidates, none with a verdict: all five are In process. The
+    // counts are computed from the status, never from the resume review.
+    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^In process/ }))).toHaveTextContent('5');
     // No resume-review value has become a status.
     for (const bad of ['Resume processing', 'Resume needs review', 'Resume cancelled']) {
       expect(within(statuses).queryByRole('checkbox', { name: bad })).toBeNull();
@@ -254,7 +254,7 @@ describe('CandidatesPage — resume-review facet', () => {
     await screen.findByText('Jane Doe');
     expect(queryFilterGroup('Resume')).toBeNull();
     // The pre-existing filter dimensions are untouched.
-    expect(filterGroup('Stage')).toBeInTheDocument();
+    expect(filterGroup('Status')).toBeInTheDocument();
     expect(filterGroup('AI recommendation')).toBeInTheDocument();
   });
 
@@ -314,7 +314,7 @@ describe('CandidatesPage — intake type (M017)', () => {
     await findTable();
     const cells = within(row('c-phone'));
     expect(cells.getByRole('link')).toHaveAccessibleName('Test Person');
-    expect(cells.getByText('Queued')).toBeInTheDocument();
+    expect(cells.getByText('In process')).toBeInTheDocument();
     expect(cells.getByText('Phone parsing')).toBeInTheDocument();
     expect(cells.queryByText(/^Resume /)).toBeNull();
     expect(row('c-phone').textContent ?? '').not.toMatch(/null|undefined|phone_parsing/);
@@ -333,8 +333,8 @@ describe('CandidatesPage — intake type (M017)', () => {
     renderPage();
     await findTable();
     const text = row('c-processing').textContent ?? '';
-    expect(text.indexOf('Queued')).toBeGreaterThan(-1);
-    expect(text.indexOf('Queued')).toBeLessThan(text.indexOf('Resume parsing'));
+    expect(text.indexOf('In process')).toBeGreaterThan(-1);
+    expect(text.indexOf('In process')).toBeLessThan(text.indexOf('Resume parsing'));
     expect(text.indexOf('Resume parsing')).toBeLessThan(text.indexOf('Resume processing'));
   });
 
@@ -369,9 +369,9 @@ describe('CandidatesPage — intake type (M017)', () => {
     expect(optionRow(within(resumeGroup).getByRole('checkbox', { name: /Resume processing/ }))).toHaveTextContent('1');
     expect(optionRow(within(resumeGroup).getByRole('checkbox', { name: /Resume needs review/ }))).toHaveTextContent('1');
     expect(optionRow(within(resumeGroup).getByRole('checkbox', { name: /Resume cancelled/ }))).toHaveTextContent('1');
-    // The phone row is a queued candidate like any other: three shells + it.
-    const statuses = filterGroup('Stage');
-    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^Queued/ }))).toHaveTextContent('4');
+    // The phone row is In process like any other row with no verdict: all seven.
+    const statuses = filterGroup('Status');
+    expect(optionRow(within(statuses).getByRole('checkbox', { name: /^In process/ }))).toHaveTextContent('7');
     // No intake value has become a status.
     expect(within(statuses).queryByRole('checkbox', { name: /parsing/ })).toBeNull();
   });

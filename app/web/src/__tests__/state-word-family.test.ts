@@ -316,7 +316,7 @@ describe('a printed word has one family, whichever screen prints it', () => {
   it('really is looking at words several screens share', () => {
     const shared = [...screensOf].filter(([, families]) => [...families.values()].flat().length > 1).map(([word]) => word);
     expect(shared).toEqual(
-      expect.arrayContaining(['completed', 'cancelled', 'failed', 'in progress', 'ready', 'queued', 'deleted', 'processing']),
+      expect.arrayContaining(['completed', 'cancelled', 'failed', 'in progress', 'ready', 'deleted', 'processing']),
     );
   });
 });

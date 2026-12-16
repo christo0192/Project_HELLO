@@ -30,6 +30,7 @@ function fact(candidateId: string): CandidateFactsRow {
     latest_recommendation: null, latest_score: null, resume_review: null, intake_type: null, ashby_job_mapping_id: null,
     dial_count: 0, phone_state: null, phone_state_reason: null, last_dialed_at: null, review_state: null, reviewed_at: null,
     reviewed_by: null, in_flight_shell: false, waiting_since: '2026-11-20T00:00:00.000Z', rubric: null, ta_decision: null,
+    candidate_group: 'in_process', candidate_group_viewer: 'in_process', group_sub: null, group_sub_viewer: null, scorecard_at: null,
   };
 }
 
@@ -339,11 +340,11 @@ describe('the switch', () => {
     expect(new Set([factsVersion(false, false), factsVersion(true, false), factsVersion(false, true), factsVersion(true, true)]).size).toBe(4);
     // Above every version stored before 0198 (0194 wrote 6 and 7), so turning it on or off rebuilds every row.
     expect(Math.min(factsVersion(false, false), factsVersion(true, false))).toBeGreaterThan(7);
-    // Version 5 (the date added for every candidate): above every value version 4 wrote (16 to 19), so each
-    // stored row is rebuilt once after the deploy.
-    expect(FACTS_DERIVATION_VERSION).toBe(5);
-    expect(Math.min(factsVersion(false, false), factsVersion(true, false), factsVersion(false, true))).toBeGreaterThan(19);
-    expect(factsVersion(true, true)).toBe(23);
+    // Version 6 (0207, the candidate groups and the scorecard date): above every value version 5 wrote (20 to
+    // 23), so each stored row is rebuilt once after the deploy.
+    expect(FACTS_DERIVATION_VERSION).toBe(6);
+    expect(Math.min(factsVersion(false, false), factsVersion(true, false), factsVersion(false, true))).toBeGreaterThan(23);
+    expect(factsVersion(true, true)).toBe(27);
     // The defaults read the environment: on unless CANDIDATE_TA_DECISION=off.
     vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
     expect(factsVersion(true)).toBe(factsVersion(true, false));
@@ -474,26 +475,26 @@ describe('the complete comparison script options', () => {
   });
 });
 
-describe('the store writes through 0198\'s apply, or 0194\'s with the TA decision off (deploy-order guard)', () => {
+describe('the store writes through 0207\'s apply, whatever the TA decision switch (deploy-order guard)', () => {
   const claim = { token: 't1', claimed_at: '2026-12-12T00:00:00.000Z' };
 
-  it('calls candidate_list_apply_v3 (the TA decision is on by default), never 0188\'s apply (which has no rubric)', async () => {
+  it('calls candidate_list_apply_v4 (it stores the groups), never an older apply (which has no group)', async () => {
     const calls: string[] = [];
     const client = { rpc: async (name: string) => { calls.push(name); return { data: { written: 1, removed: 0, marks_cleared: 1 }, error: null }; } };
     const store = createCandidateFactsStore(client as unknown as SupabaseClient);
     await store.apply(claim, 5, [{ ...fact(id(1)), source_stamp: 'a'.repeat(32) }], [], []);
-    expect(calls).toEqual(['candidate_list_apply_v3']);
-    // The kill switch: 0194's apply, which stores no TA decision.
+    expect(calls).toEqual(['candidate_list_apply_v4']);
+    // The TA kill switch: still v4; the rows then hold ta_decision null, which v4 writes (clearing it as v2 did).
     vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
     await store.apply(claim, 5, [{ ...fact(id(1)), source_stamp: 'a'.repeat(32) }], [], []);
-    expect(calls).toEqual(['candidate_list_apply_v3', 'candidate_list_apply_v2']);
+    expect(calls).toEqual(['candidate_list_apply_v4', 'candidate_list_apply_v4']);
   });
 
-  it('before 0194 is applied the call fails, so a pass writes nothing and backs the batch off', async () => {
+  it('before 0207 is applied the call fails, so a pass writes nothing and backs the batch off', async () => {
     // PostgREST's answer for a function that does not exist: no row of the new facts version can be stored
     // without its ratings, and readiness (every row of the API's version) cannot turn true.
     const client = {
-      rpc: async (name: string) => (name === 'candidate_list_apply_v2' || name === 'candidate_list_apply_v3'
+      rpc: async (name: string) => (name === 'candidate_list_apply_v4'
         ? { data: null, error: { code: 'PGRST202', message: 'not found' } }
         : { data: null, error: null }),
     };

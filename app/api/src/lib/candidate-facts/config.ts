@@ -47,8 +47,14 @@ export const CANDIDATE_LIST_MODES: readonly CandidateListMode[] = ['legacy', 'sh
  * those still in progress (status-key.ts addedAtOf), for the list's Date column. Versions 20 to 23, which
  * no earlier version used; every stored row of version 4 is rebuilt, and the read model is not ready
  * (readiness `other_version`) until the last one is.
+ *
+ * 6 (0207): the facts hold the candidate group (staff and viewer), its Disconnected sub-status and the
+ * scorecard date (candidate-group.ts, over the Ashby position of candidate_ashby_positions), written by
+ * apply_v4. Versions 24 to 27, which no earlier version used; every stored row of version 5 is rebuilt,
+ * and the read model is not ready (readiness `other_version`) until the last one is: meanwhile the web
+ * keeps the legacy list, which computes the groups itself, so no count is ever taken from half-built rows.
  */
-export const FACTS_DERIVATION_VERSION = 5;
+export const FACTS_DERIVATION_VERSION = 6;
 
 export interface CandidateFactsConfig {
   mode: CandidateListMode;
@@ -94,7 +100,8 @@ export function parseReadRepairMs(raw: unknown): number {
  * decides whether the list reads the phone tables at all (off: every candidate reads as never dialled),
  * and CANDIDATE_TA_DECISION whether the TA decision is read and written (0198), so a flip of either
  * changes stored facts; folding both into the version makes the drift check rebuild them all.
- * Version 4 answers 16 to 19, which no earlier version (2 to 7) used; version 5 answers 20 to 23.
+ * Version 4 answers 16 to 19, which no earlier version (2 to 7) used; version 5 answers 20 to 23; version 6
+ * answers 24 to 27.
  */
 export function factsVersion(
   phoneScreeningEnabled = process.env.PHONE_SCREENING_ENABLED === 'true',

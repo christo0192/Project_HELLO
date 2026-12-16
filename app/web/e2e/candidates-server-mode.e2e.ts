@@ -41,7 +41,10 @@ async function shownState(page: Page) {
   const heading = (await page.getByRole('heading', { name: /^All candidates/ }).textContent())?.trim() ?? '';
   const names = await page.getByRole('table', { name: 'Candidates in your pipeline' }).locator('tbody tr td:first-child a').allTextContents();
   const pager = (await page.locator('nav[aria-label="candidates pagination"] [role="status"]').textContent())?.trim() ?? '';
-  return { heading, names, pager };
+  // The colour bar (2026-12-16): its total and its eight numbers.
+  const bar = (await page.locator('[data-group-bar] [data-group-total]').textContent())?.trim() ?? '';
+  const groups = await page.locator('[data-group-bar] [data-group-count]').allTextContents();
+  return { heading, names, pager, bar, groups };
 }
 
 function forgetFailedResponses(app: AppHarness) {
@@ -50,7 +53,9 @@ function forgetFailedResponses(app: AppHarness) {
 }
 
 test.describe('Candidates page', () => {
-  for (const address of ['/candidates', '/candidates?status=screened', '/candidates?sort=score&dir=asc&size=25', '/candidates?sort=date&dir=asc', '/candidates?page=2', '/candidates?q=a']) {
+  for (const address of ['/candidates', '/candidates?status=screened', '/candidates?sort=score&dir=asc&size=25', '/candidates?sort=date&dir=asc', '/candidates?page=2', '/candidates?q=a',
+    // 2026-12-16: the groups, a Disconnected reason and a date filter.
+    '/candidates?group=select,disconnected', '/candidates?group=disconnected&status=archived_unscreened', '/candidates?added=7d']) {
     test(`shows the same thing in both modes at ${address}`, async ({ app, page }) => {
       app.db.reviewMarks.enabled = true;
       await app.goto(address);

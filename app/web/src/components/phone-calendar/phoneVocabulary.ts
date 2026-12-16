@@ -58,7 +58,8 @@ const ENGAGEMENT_STATE_TERMS: Record<PhoneEngagementState, Term> = {
   reconnecting: { label: 'Reconnecting', tone: 'info' },
   awaiting_retry: { label: 'Awaiting retry', tone: 'info' },
   completed: { label: 'Completed', tone: 'success' },
-  abandoned_no_answer: { label: 'Abandoned: no answer', tone: 'warning' },
+  // Owner, 2026-12-16: "abandoned no answer is replaced by the word no response".
+  abandoned_no_answer: { label: 'No response', tone: 'warning' },
   opted_out: { label: 'Opted out', tone: 'closed' },
   wrong_number: { label: 'Wrong number', tone: 'warning' },
   failed: { label: 'Failed', tone: 'danger' },

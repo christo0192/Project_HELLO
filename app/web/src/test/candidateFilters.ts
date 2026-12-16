@@ -6,9 +6,14 @@
  * page tests keep asserting what they always did (rows, URL, counts) through the new control.
  */
 import { fireEvent, screen, within } from '@testing-library/react';
+import type { Candidate } from '../types';
+import { countGroups } from '../components/talent/candidateGroupView';
 
-/** The panel's groups by heading: "Stage", "AI recommendation", "Intake", "Resume". */
-export type FilterGroupName = 'Stage' | 'AI recommendation' | 'Intake' | 'Resume';
+/**
+ * The panel's groups by heading: "Status" (the eight candidate groups, 2026-12-16), "Disconnected, by
+ * reason" (nested under it), "AI recommendation", "Intake", "Resume".
+ */
+export type FilterGroupName = 'Status' | 'Disconnected, by reason' | 'AI recommendation' | 'Intake' | 'Resume';
 
 /** The Filters button, whatever its count. */
 export function filtersButton(): HTMLElement {
@@ -44,9 +49,16 @@ export function optionCount(group: FilterGroupName, key: string): string | undef
   return filterGroup(group).querySelector(`[data-option-count="${key}"]`)?.textContent ?? undefined;
 }
 
-/** The slim status strip's legend, kept for assistive tech: its figures by status key. */
-export function stripFigure(key: string): string | undefined {
-  return screen.getByRole('list', { name: 'Candidates by status' }).querySelector(`[data-segment-value="${key}"]`)?.textContent ?? undefined;
+/** The colour bar's number for a group (2026-12-16), as printed under the bar. */
+export function groupFigure(group: string): string | undefined {
+  return document.querySelector(`[data-group-bar] [data-group-count="${group}"]`)?.textContent ?? undefined;
+}
+
+/** The colour bar's entry for a group: a toggle button. */
+export function groupEntry(group: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(`[data-group-bar] button[data-group-entry="${group}"]`);
+  if (!found) throw new Error(`no group entry ${group}`);
+  return found;
 }
 
 /** A group of the panel, or null when the panel does not offer it (the panel is opened first). */
@@ -57,4 +69,17 @@ export function queryFilterGroup(name: FilterGroupName): HTMLElement | null {
 /** The row an option's checkbox sits in: its label, colour square, words and count. */
 export function optionRow(checkbox: HTMLElement): HTMLElement {
   return checkbox.closest('label') as HTMLElement;
+}
+
+/**
+ * The counts answer's candidate groups (2026-12-16) for these rows, as the server counts them: per group
+ * (non-zero only), per Disconnected reason, and their total. For a fake counts answer in a page test.
+ */
+export function groupFacets(rows: ReadonlyArray<Candidate>): { group: Record<string, number>; group_sub: Record<string, number>; group_total: number } {
+  const counted = countGroups(rows);
+  return {
+    group: Object.fromEntries(Object.entries(counted.counts).filter(([, n]) => n > 0)),
+    group_sub: Object.fromEntries(counted.subs),
+    group_total: counted.total,
+  };
 }

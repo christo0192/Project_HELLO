@@ -11,8 +11,8 @@
  *
  * Every name, email and id here is made up.
  */
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
-import { closeFilters, optionCount, stripFigure } from '../test/candidateFilters';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { closeFilters, groupFigure, optionCount } from '../test/candidateFilters';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -199,21 +199,12 @@ describe('choosing a job', () => {
     expect(location()).toContain(`job=${JOB_INDIA}`);
     expect(names().sort()).toEqual(['Avery India', 'Blake India']);
     expect(mockApi.listCandidates).toHaveBeenCalledTimes(1);
-    // Heading, footnote, status bar and chip re-base on the job, as on a role.
+    // Heading, colour bar and chip re-base on the job, as on a role: the bar's total is the job's.
     expect(screen.getByRole('heading', { name: /All candidates/ })).toHaveTextContent('2 of 2');
-    expect(
-      screen.getByText('Across all 2 loaded candidates in Advisor - India, not the current filter.'),
-    ).toBeInTheDocument();
-    expect(stripFigure('new')).toBe('1');
-    expect(stripFigure('screened')).toBe('1');
-    expect(optionCount('Stage', 'new')).toBe('1');
-    expect(optionCount('Stage', 'screened')).toBe('1');
+    expect(document.querySelector('[data-group-total]')).toHaveTextContent('Total 2');
+    expect(groupFigure('in_process')).toBe('2');
+    expect(optionCount('Status', 'in_process')).toBe('2');
     closeFilters();
-    // The Active / Paused counts are inside the job too.
-    const scope = screen.getByRole('group', { name: 'Filter by Ashby job status' });
-    expect(within(scope).getByRole('button', { name: /^All/ })).toHaveTextContent('2');
-    expect(within(scope).getByRole('button', { name: /^Active/ })).toHaveTextContent('0');
-    expect(within(scope).getByRole('button', { name: /^Paused/ })).toHaveTextContent('2');
 
     // The chip removes it.
     fireEvent.click(screen.getByRole('button', { name: 'Remove filter Job: Advisor - India' }));
@@ -233,14 +224,12 @@ describe('choosing a job', () => {
     expect(names()).toEqual(['Finley Interview']);
   });
 
-  it('intersects with Active / Paused', async () => {
+  it('an old Active / Paused link keeps its job, and the ashby key leaves the address', async () => {
     renderPage(`/candidates?ashby=active&job=${JOB_INDIA}`);
-    expect(await screen.findByText('No candidates match these filters')).toBeInTheDocument();
-    const scope = screen.getByRole('group', { name: 'Filter by Ashby job status' });
-    fireEvent.click(within(scope).getByRole('button', { name: /^Paused/ }));
+    await screen.findByText('Avery India');
+    await waitFor(() => expect(location()).not.toContain('ashby='));
     expect(names().sort()).toEqual(['Avery India', 'Blake India']);
     expect(location()).toContain(`job=${JOB_INDIA}`);
-    expect(location()).toContain('ashby=paused');
   });
 
   it('"All jobs" clears the job', async () => {

@@ -46,6 +46,7 @@ import {
 } from '../components/talent/candidateFilters';
 import { isReviewId } from './review-queue';
 import { formatRubricParam, type RubricSelection } from '../components/talent/rubricFilter';
+import { resolveDateFilter } from '../components/talent/candidateDates';
 
 /* ── Mode and fallback ────────────────────────────────────────────────── */
 
@@ -77,6 +78,8 @@ export function resetServerListForTests(): void {
   rubricCapability = 'unknown';
   missingInARow = 0;
   groupFlagRefused = false;
+  groupCapability = 'unknown';
+  groupMissingInARow = 0;
   anchorStore.clear();
   unsupportedQueries.clear();
   unsupportedVersion += 1;
@@ -101,6 +104,10 @@ export function useServerCandidateListMode(): boolean {
   if (me !== boundMe) {
     boundMe = me;
     groupFlagRefused = false;
+    // A new /api/me answer (a deploy may have finished): the server is asked about groups again.
+    // Set quietly (this runs during a render): the page reading it renders on with the new value.
+    if (groupCapability === 'no') groupCapability = 'unknown';
+    groupMissingInARow = 0;
   }
   const backed = useSyncExternalStore(subscribeFallback, serverListFellBack, serverListFellBack);
   return me?.serverCandidateList === true && !backed;
@@ -125,6 +132,8 @@ function forgetOnUserChange(userId: string | null): void {
     unsupportedVersion += 1;
     rubricCapability = 'unknown';
     missingInARow = 0;
+    groupCapability = 'unknown';
+    groupMissingInARow = 0;
   }
   boundUser = userId;
 }
@@ -250,7 +259,11 @@ export function useUnsupportedListQuery(filterQuery: string): boolean {
  * the TA decision switched off (or one that predates it) answers 422, and that query is the legacy list's.
  * Kept by `sanitizeListQuery` too, so "Next not reviewed" and "back to list" keep a TA filter.
  */
-export const LIST_FILTER_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'rubric', 'ta'] as const;
+export const LIST_FILTER_KEYS = [
+  'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'rubric', 'ta',
+  // 2026-12-16: the candidate groups and the two date filters, as the server takes them (India days, inclusive).
+  'group', 'added_from', 'added_to', 'scored_from', 'scored_to',
+] as const;
 /** The list's view keys. */
 export const LIST_VIEW_KEYS = ['page', 'size', 'sort', 'dir'] as const;
 const LIST_KEYS: ReadonlySet<string> = new Set<string>([...LIST_FILTER_KEYS, ...LIST_VIEW_KEYS]);
@@ -281,13 +294,33 @@ export function serverRubricFits(selection: RubricSelection): boolean {
   return selection.length <= SERVER_RUBRIC_MAX_CHOICES && formatRubricParam(selection).length <= SERVER_RUBRIC_MAX_CHARS;
 }
 
-export function serverFilterParams(filters: CandidateFilters): URLSearchParams {
-  return buildCandidateSearch(filters);
+/**
+ * The page's filters as the server reads them. Its canonical URL, except for the two date
+ * filters: the page writes `added=` / `scored=` (a preset such as `7d`, or a range), the
+ * server takes `added_from` / `added_to` and `scored_from` / `scored_to`, IST days, worked out
+ * here with the clock `now`. `ashby` is never sent (the page no longer reads it).
+ */
+export function serverFilterParams(filters: CandidateFilters, now: number = Date.now()): URLSearchParams {
+  const params = buildCandidateSearch({ ...filters, jobState: null });
+  for (const [key, filter] of [['added', filters.added], ['scored', filters.scored]] as const) {
+    params.delete(key);
+    if (!filter) continue;
+    const { from, to } = resolveDateFilter(filter, now);
+    params.set(`${key}_from`, from);
+    params.set(`${key}_to`, to);
+  }
+  // `q` stays last, as in the page's own URL.
+  const q = params.get('q');
+  if (q !== null) {
+    params.delete('q');
+    params.set('q', q);
+  }
+  return params;
 }
 
-/** The filters and the view: the page's canonical URL. */
-export function serverListParams(filters: CandidateFilters, view: CandidateListView): URLSearchParams {
-  return applyCandidateListView(buildCandidateSearch(filters), view);
+/** The filters (as the server reads them) and the view. */
+export function serverListParams(filters: CandidateFilters, view: CandidateListView, now: number = Date.now()): URLSearchParams {
+  return applyCandidateListView(serverFilterParams(filters, now), view);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -404,6 +437,15 @@ export interface CandidateFacetsAnswer {
    * off or predates it: the TA filter is then not shown.
    */
   ta_decision?: Record<'advance' | 'hold' | 'reject', TaCounts>;
+  /**
+   * The candidate groups (2026-12-16): per group (only groups with anyone), per Disconnected
+   * sub-status, and their total. Counted over the view with every other filter applied except
+   * the group and status filters, so the eight add up to `group_total`. ABSENT from an API that
+   * predates them: the page then shows the legacy list, which works the groups out itself.
+   */
+  group?: Record<string, number>;
+  group_sub?: Record<string, number>;
+  group_total?: number;
 }
 
 /** The group not counted this time (`rubric_group=0`): the caller keeps the last full one for the job. */
@@ -621,6 +663,13 @@ export function readFacetsAnswer(raw: unknown): CandidateFacetsAnswer {
     pending_refresh: num(raw.pending_refresh),
     ...('rubric' in raw ? { rubric: rubricGroupOf(raw.rubric) } : {}),
     ...(isRecord(raw.ta_decision) ? { ta_decision: taGroupOf(raw.ta_decision) } : {}),
+    ...(isRecord(raw.group)
+      ? {
+          group: counts(raw.group),
+          group_sub: counts(raw.group_sub),
+          ...(typeof raw.group_total === 'number' && Number.isFinite(raw.group_total) ? { group_total: raw.group_total } : {}),
+        }
+      : {}),
   };
 }
 
@@ -739,7 +788,56 @@ export async function fetchCandidateFacets(
   }
   const answer = readFacetsAnswer(raw);
   noteRubricField(answer.rubric !== undefined);
+  noteGroupField(answer.group !== undefined);
   return answer;
+}
+
+/* ── Can the server count the candidate groups? ───────────────────────── */
+
+/**
+ * Decided from the counts answers, as the rubric capability is: the first answer decides, an
+ * answer WITH `group` upgrades 'no' to 'yes', and two in a row without it downgrade 'yes'. 'no'
+ * means an API older than the groups: the page then shows the legacy list, which works the
+ * groups out itself, until a new /api/me answer asks again.
+ */
+let groupCapability: 'unknown' | 'yes' | 'no' = 'unknown';
+let groupMissingInARow = 0;
+const groupListeners = new Set<() => void>();
+
+function noteGroupField(present: boolean): void {
+  if (present) {
+    groupMissingInARow = 0;
+    setGroupCapability('yes');
+    return;
+  }
+  if (groupCapability === 'unknown') {
+    setGroupCapability('no');
+    return;
+  }
+  groupMissingInARow += 1;
+  if (groupMissingInARow >= 2) setGroupCapability('no');
+}
+
+function setGroupCapability(next: 'unknown' | 'yes' | 'no'): void {
+  if (groupCapability === next) return;
+  groupCapability = next;
+  for (const listener of [...groupListeners]) listener();
+}
+
+export function serverGroupCapability(): 'unknown' | 'yes' | 'no' {
+  return groupCapability;
+}
+
+/** The capability as a page reads it (re-renders when a counts answer changes it). */
+export function useServerGroupCapability(): 'unknown' | 'yes' | 'no' {
+  return useSyncExternalStore(
+    (listener) => {
+      groupListeners.add(listener);
+      return () => groupListeners.delete(listener);
+    },
+    serverGroupCapability,
+    serverGroupCapability,
+  );
 }
 
 /** "Next not reviewed" after `currentId` in the list a query names (sanitized). */

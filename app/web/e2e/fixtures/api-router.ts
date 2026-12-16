@@ -46,6 +46,8 @@ import { ADMIN_USER_ID, PHONE_WINDOW, R1_CANDIDATE_ID, R1_ROUND_ID, SCOPED_REVIE
 import { FROZEN_NOW_MS } from './env';
 import { impactCandidates, impactSummary } from './impact';
 import { candidateListServerRoutes, notificationIntents, r1ReviewNext } from './candidate-list-server';
+import { candidateGroupOf } from '../../src/components/talent/candidate-group';
+import { candidateStatusKeyOf } from '../../src/components/talent/status-key';
 import { fixtureDef } from './rubric';
 import { hikuRoutes } from './hiku';
 
@@ -422,6 +424,39 @@ function bareSessionRow(session: Session): Session {
  * their role's mapping; unmapped roles (and role-less candidates) have no link, so null.
  * `ashby_job_id` is that same mapping's id (the Candidates job filter).
  */
+/**
+ * Where a fixture candidate's application stands in Ashby (the API works it out from the stage
+ * catalog): everyone else is in or before Hello Christy, and a stored `advanced` is past Hello Christy and
+ * before Reference Check. One hired (Reference Check or later, owner's C1), and one archived before any
+ * verdict (Disconnected, "Archived before screening").
+ */
+const ASHBY_POSITION_BY_NAME: Readonly<Record<string, 'hired' | 'advanced' | 'archived'>> = {
+  'Karthik Subramanian': 'hired',
+  'Harsh Vora': 'archived',
+};
+
+/**
+ * The group fields every list row carries (2026-12-16): `group`, `group_sub`, and `scorecard_at` (when
+ * Christy scored the shown recommendation: four hours after the candidate was added, here). A test can
+ * play an API older than them (`db.noGroups`): the fields are then left off every row.
+ */
+export function groupFieldsOf(db: Dataset, c: Dataset['candidates'][number]): Record<string, unknown> {
+  if ((db as { noGroups?: boolean }).noGroups) return {};
+  const position = (c.name && ASHBY_POSITION_BY_NAME[c.name]) || (c.status === 'advanced' ? 'advanced' : 'christy_or_before');
+  const { group, sub } = candidateGroupOf({
+    status: c.status,
+    status_key: candidateStatusKeyOf(c),
+    latest_recommendation: c.latest_recommendation ?? null,
+    ashby_position: position,
+  });
+  const created = Date.parse(c.created_at);
+  return {
+    group,
+    group_sub: sub,
+    scorecard_at: c.latest_recommendation && Number.isFinite(created) ? new Date(created + 4 * 3_600_000).toISOString() : null,
+  };
+}
+
 function legacyListRows(db: Dataset, roleId: string | null): Dataset['candidates'] {
   const rows = roleId ? db.candidates.filter((c) => c.role_id === roleId) : db.candidates;
   const mappingOf = (roleKey: string | null) => db.ashby.mappings.find((m) => m.roleId === roleKey) ?? null;
@@ -433,6 +468,7 @@ function legacyListRows(db: Dataset, roleId: string | null): Dataset['candidates
       ashby_job_status: mapping?.status ?? null,
       ashby_job_id: mapping?.id ?? null,
       ...(db.reviewMarks.enabled ? phoneReviewFields(db, c) : {}),
+      ...groupFieldsOf(db, c),
       // A test can make the ratings read fail: then the field is off every row, as the API leaves it.
       ...((db as { rubricReadFails?: boolean }).rubricReadFails ? {} : { rubric: rubricOf(db, c) }),
     } as Dataset['candidates'][number];

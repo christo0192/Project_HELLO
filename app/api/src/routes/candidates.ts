@@ -40,6 +40,7 @@ import {
   loadLinkFacts,
   loadListRubrics,
   loadListTaDecisions,
+  loadListAshbyPositions,
   resolveIntakeType,
   withoutR1Assessments,
   type AshbyJobStatus,
@@ -373,16 +374,20 @@ export async function enrichCandidateListRows(
   // TA decision (0198): so does the TA decision under each shown recommendation (one RPC per 500
   // sessions); not read at all while CANDIDATE_TA_DECISION is off. A failed read leaves `ta_decision`
   // off every row, so the web hides the TA group rather than calling everyone untracked.
-  const [links, phoneProgress, reviewMarks, rubrics, taDecisions] = await Promise.all([
+  // Candidate groups (0207): where each application stands in Ashby (one RPC per 500 candidates). A failed
+  // read leaves `group` / `group_sub` off every row, so the web works them out itself rather than trust a
+  // group computed without the position.
+  const [links, phoneProgress, reviewMarks, rubrics, taDecisions, positions] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
     loadListRubrics(latest, rows), // rubric filter (0183)
     isTaDecisionEnabled() ? loadListTaDecisions(latest, rows) : Promise.resolve(undefined), // TA decision (0198)
+    loadListAshbyPositions(ids), // candidate groups (0207)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
-  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics, taDecisions }; // rubric filter (0183): rubrics; TA decision (0198): taDecisions
+  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics, taDecisions, positions }; // rubric filter (0183): rubrics; TA decision (0198): taDecisions; groups (0207): positions
   return { ok: true, rows: rows.map((row) => buildCandidateListRow(row, enrichment, role)) };
 }
 

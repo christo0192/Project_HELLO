@@ -687,8 +687,8 @@ describe('DashboardPage', () => {
       // screening (Alice) + queued-and-still-dialling (Dee). Not Abe, Fay, Otto.
       expect(within(hero).getByRole('link', { name: 'In screening: 2' })).toBeInTheDocument();
       const recent = screen.getByRole('list', { name: 'Recent candidates, newest first' });
-      expect(within(recent).getByText('Queued (dialed 3)')).toBeInTheDocument();
-      expect(within(recent).getByText('Abandoned: no answer')).toBeInTheDocument();
+      expect(within(recent).getByText('In process (dialed 3)')).toBeInTheDocument();
+      expect(within(recent).getByText('No response')).toBeInTheDocument();
       expect(within(recent).getByText('Phone screen failed')).toBeInTheDocument();
     });
 
@@ -708,12 +708,12 @@ describe('DashboardPage', () => {
       expect(screen.queryByText(/Phone progress could not be loaded/)).toBeNull();
     });
 
-    it('draws "Abandoned: no answer" as its own drill-down stage', async () => {
+    it('draws "No response" as its own drill-down stage', async () => {
       signedIn.me = VIEWER_ME;
       listCandidates.mockResolvedValue(PHONE_CANDIDATES);
       renderDashboard();
       const link = await screen.findByRole('link', {
-        name: /^Abandoned: no answer: 1 .*View these candidates/,
+        name: /^No response: 1 .*View these candidates/,
       });
       expect(link).toHaveAttribute('href', candidatesHref({ statuses: ['abandoned_no_answer'] }));
     });
@@ -936,13 +936,13 @@ describe('DashboardPage', () => {
       renderDashboard();
       const list = await screen.findByRole('table', { name: 'Pipeline by stage data' });
       expect(barOf(list, 'New')).toHaveClass('bg-moving-light');
-      expect(barOf(list, 'Queued')).toHaveClass('bg-moving');
+      expect(barOf(list, 'In process')).toHaveClass('bg-moving');
       expect(barOf(list, 'Screening')).toHaveClass('bg-moving-deep');
       expect(barOf(list, 'Screened')).toHaveClass('bg-ready-light');
       expect(barOf(list, 'Advanced')).toHaveClass('bg-ready');
       expect(barOf(list, 'Rejected')).toHaveClass('bg-closed');
       expect(barOf(list, 'Consent declined')).toHaveClass('bg-closed-light');
-      expect(barOf(list, 'Abandoned: no answer')).toHaveClass('bg-unresolved');
+      expect(barOf(list, 'No response')).toHaveClass('bg-unresolved');
       expect(barOf(list, 'Phone screen failed')).toHaveClass('bg-error');
       for (const cell of within(list).getAllByRole('cell').filter((c) => /^\d+$/.test(c.textContent ?? ''))) {
         expect(cell).toHaveClass('text-ink');

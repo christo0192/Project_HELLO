@@ -168,8 +168,8 @@ describe('CandidatesPage search', () => {
   it('keeps q when a status toggle rebuilds the URL', async () => {
     renderPage(['/candidates?q=s']);
     await screen.findByText('Screened Sam');
-    toggleFilter('Stage', /^Screened/);
-    await waitFor(() => expect(location()).toBe('?status=screened&q=s'));
+    toggleFilter('Status', /^Select/);
+    await waitFor(() => expect(location()).toBe('?group=select&q=s'));
     expect(rowNames()).toEqual(['Screened Sam']);
     expect(searchbox()).toHaveValue('s');
   });

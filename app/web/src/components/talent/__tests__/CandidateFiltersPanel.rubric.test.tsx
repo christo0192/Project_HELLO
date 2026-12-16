@@ -21,7 +21,7 @@ function Harness({ rubric }: { rubric: RubricGroupProps | null }) {
         rowRef={rowRef}
         activeCount={0}
         onClearAll={vi.fn()}
-        stage={[group('ready', 'Ready')]}
+        status={{ group: group('ready', 'Ready'), subs: null }}
         recommendation={group('recommendation', 'AI recommendation')}
         assessedTotal={3}
         intake={null}

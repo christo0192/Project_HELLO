@@ -111,10 +111,11 @@ describe('buildCandidateSearch / candidatesHref', () => {
     });
   });
 
-  it('round-trips the Ashby job state (ashby=active|paused) before q, and drops unknowns', () => {
+  it('no longer reads the Ashby job state (the Active / Paused box is gone, 2026-12-16)', () => {
+    // A caller that still sets it writes it (the API accepts it for old tabs); the page never reads it back.
     const href = candidatesHref({ roleId: 'r1', jobState: 'active', query: 'sam' });
     expect(href).toBe('/candidates?role=r1&ashby=active&q=sam');
-    expect(parseCandidateFilters(new URLSearchParams('ashby=paused')).jobState).toBe('paused');
+    expect(parseCandidateFilters(new URLSearchParams('ashby=paused')).jobState).toBeNull();
     expect(parseCandidateFilters(new URLSearchParams('ashby=drift')).jobState).toBeNull();
     expect(buildCandidateSearch(f({ jobState: null })).has('ashby')).toBe(false);
   });
@@ -388,12 +389,12 @@ describe('resume-review facet', () => {
     // nowhere in its vocabulary or its counts.
     expect(candidateFunnel(rows)).toEqual([
       { status: 'new', label: 'New', value: 1 },
-      { status: 'queued', label: 'Queued', value: 2 },
+      { status: 'queued', label: 'In process', value: 2 },
     ]);
     // A queued shell stays queued, and its next action is unchanged.
     expect(normalizeStatus(rows[0].status)).toBe('queued');
     expect(candidateNextAction(rows[0].status)).toEqual({
-      label: 'Queued for screening',
+      label: 'In process, waiting for the phone screen',
       emphasis: false,
     });
   });
@@ -481,7 +482,7 @@ describe('intake facet', () => {
       ]),
     ).toEqual([
       { status: 'new', label: 'New', value: 1 },
-      { status: 'queued', label: 'Queued', value: 2 },
+      { status: 'queued', label: 'In process', value: 2 },
     ]);
   });
 });
@@ -489,7 +490,7 @@ describe('intake facet', () => {
 /**
  * Feature: dial status. The status dimension is keyed by the DISPLAY status
  * (`candidateStatusKey`), so a phone cycle's terminal outcome is its own
- * filterable, countable bucket and stops hiding inside "Queued".
+ * filterable, countable bucket and stops hiding inside "In process".
  */
 describe('phone-outcome display keys', () => {
   it('parses and round-trips the new keys in canonical order', () => {
@@ -528,9 +529,9 @@ describe('phone-outcome display keys', () => {
         cand({ status: 'screened', phone_state: 'failed' }),
       ]),
     ).toEqual([
-      { status: 'queued', label: 'Queued', value: 1 },
+      { status: 'queued', label: 'In process', value: 1 },
       { status: 'screened', label: 'Screened', value: 1 },
-      { status: 'abandoned_no_answer', label: 'Abandoned: no answer', value: 1 },
+      { status: 'abandoned_no_answer', label: 'No response', value: 1 },
       { status: 'phone_failed', label: 'Phone screen failed', value: 1 },
     ]);
   });
@@ -580,7 +581,7 @@ describe('abandoned_hung_up display key (0195)', () => {
   const hungUp = cand({ status: 'queued', dial_count: 3, phone_state: 'abandoned_no_answer', phone_state_reason: 'pre_consent_hangup_limit' });
   const noAnswer = cand({ status: 'queued', dial_count: 3, phone_state: 'abandoned_no_answer', phone_state_reason: 'no_answer_budget_exhausted' });
 
-  it('is a filter key with its own deep link, apart from Abandoned: no answer', () => {
+  it('is a filter key with its own deep link, apart from No response', () => {
     const parsed = parseCandidateFilters(new URLSearchParams('status=abandoned_hung_up'));
     expect(parsed.statuses).toEqual(['abandoned_hung_up']);
     expect(candidatesHref({ statuses: ['abandoned_hung_up'] })).toBe('/candidates?status=abandoned_hung_up');
@@ -592,7 +593,7 @@ describe('abandoned_hung_up display key (0195)', () => {
   it('sits in the funnel right after abandoned_no_answer, with the agreed next-action words', () => {
     expect(CANDIDATE_STATUS_ORDER.indexOf('abandoned_hung_up')).toBe(CANDIDATE_STATUS_ORDER.indexOf('abandoned_no_answer') + 1);
     expect(candidateFunnel([hungUp, noAnswer])).toEqual([
-      { status: 'abandoned_no_answer', label: 'Abandoned: no answer', value: 1 },
+      { status: 'abandoned_no_answer', label: 'No response', value: 1 },
       { status: 'abandoned_hung_up', label: 'Abandoned: hung up', value: 1 },
     ]);
     expect(candidateNextAction('abandoned_hung_up')).toEqual({ label: 'Hung up before consent, 3 times in a row', emphasis: false });
@@ -789,7 +790,7 @@ describe("the Filters panel's Stage groups (owner-approved picture \"Filter A\")
     expect(statusStageGroup('something_new')).toBe('needs_a_look');
   });
 
-  it('offers a phone outcome other than "Abandoned: no answer" only when present or selected', () => {
+  it('offers a phone outcome other than "No response" only when present or selected', () => {
     expect(offeredStatuses(new Map(), [])).toEqual(['new', 'queued', 'screening', 'screened', 'advanced', 'rejected', 'consent_declined', 'abandoned_no_answer']);
     expect(offeredStatuses(new Map([['wrong_number', 1]]), ['opted_out'])).toEqual(expect.arrayContaining(['wrong_number', 'opted_out']));
   });

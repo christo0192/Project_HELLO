@@ -518,7 +518,7 @@ describe('CandidateDetailPage', () => {
     expect(screen.getByText('Not provided')).toBeInTheDocument();
     expect(screen.getByText('None parsed')).toBeInTheDocument();
     // Status vocabulary is unchanged: a queued shell is still queued.
-    expect(screen.getAllByText('Queued').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('In process').length).toBeGreaterThanOrEqual(1);
     // No recovery affordance on a candidate page — recovery is admin-only.
     expect(screen.queryByRole('button', { name: /retry|reprocess|re-?parse/i })).toBeNull();
   });
@@ -578,7 +578,7 @@ describe('CandidateDetailPage', () => {
     renderDetailPage();
     await screen.findByText('Jane Doe');
     // Header badge + Overview "Status" field: one derivation, same words.
-    const badges = screen.getAllByText('Queued (dialed 3)');
+    const badges = screen.getAllByText('In process (dialed 3)');
     expect(badges.length).toBe(2);
     expect(badges[0]).toHaveAttribute('title', expect.stringContaining('Phone cycle – Awaiting retry'));
     // The same facts are VISIBLE under the header badge, not hover-only.
@@ -586,7 +586,7 @@ describe('CandidateDetailPage', () => {
     expect(detail?.textContent).toMatch(/Phone rang 3 times .* · Last dialed/);
   });
 
-  it('names an abandoned_no_answer cycle in the header, never "Queued"', async () => {
+  it('names an abandoned_no_answer cycle in the header, never "In process"', async () => {
     mockApi.getCandidate.mockResolvedValue({
       ...mockCandidateDetail,
       candidate: {
@@ -598,8 +598,8 @@ describe('CandidateDetailPage', () => {
     });
     renderDetailPage();
     await screen.findByText('Jane Doe');
-    expect(screen.getAllByText('Abandoned: no answer').length).toBe(2);
-    expect(screen.queryByText('Queued')).toBeNull();
+    expect(screen.getAllByText('No response').length).toBe(2);
+    expect(screen.queryByText('In process')).toBeNull();
   });
 
   it('M013 S02: names a failed/screening_abandoned cycle "Abandoned: dropped before screening", never "Screening"', async () => {
@@ -626,7 +626,7 @@ describe('CandidateDetailPage', () => {
     expect(screen.getAllByText('Abandoned: dropped before screening').length).toBeGreaterThanOrEqual(2);
     // Not the log header's "Screening" label: the status.
     expect(screen.queryByText('Screening', { ignore: 'dt' })).toBeNull();
-    expect(screen.queryByText('Queued')).toBeNull();
+    expect(screen.queryByText('In process')).toBeNull();
     expect(screen.queryByText('Phone screen failed')).toBeNull();
     // The detail line says WHY, from the held assessment's evidence reason.
     const detail = document.querySelector('[data-phone-status-detail]');

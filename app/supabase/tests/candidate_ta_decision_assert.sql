@@ -518,13 +518,14 @@ begin
   perform _tad_tests.ok('T5 a read row marks its candidate', _tad_tests.marks(_tad_tests.cid(12)) = 1);
   delete from screening_v2.candidate_list_dirty;
 
-  -- A catalogue edit no trigger sees (an admin labels the unlabelled stage Christy): the stamp moves,
-  -- so the hourly drift check finds the candidate.
+  -- A catalogue edit (an admin labels the unlabelled stage Christy): the stamp moves, so the hourly drift
+  -- check finds the candidate; since 0207 the catalogue's own trigger marks it at once too (its application
+  -- sits in the edited plan).
   select s.source_stamp into v_stamp from screening_v2.candidate_list_source_stamps(array[_tad_tests.cid(20)]) s;
   update screening_v2.ashby_stage_catalog set milestone = 'christy', milestone_source = 'admin' where stage_id = 'tad-unlabelled';
   select s.source_stamp into v_stamp2 from screening_v2.candidate_list_source_stamps(array[_tad_tests.cid(20)]) s;
   perform _tad_tests.ok('T5 a catalogue edit that changes the decision moves the stamp',
-    v_stamp2 <> v_stamp and _tad_tests.dec(20) = 'pending' and _tad_tests.marks(_tad_tests.cid(20)) = 0);
+    v_stamp2 <> v_stamp and _tad_tests.dec(20) = 'pending' and _tad_tests.marks(_tad_tests.cid(20)) = 1);
   perform _tad_tests.ok('T5 a candidate with no Ashby application keeps a stamp',
     (select s.source_stamp is not null from screening_v2.candidate_list_source_stamps(array[_tad_tests.cid(18)]) s));
 end;

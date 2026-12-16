@@ -25,6 +25,10 @@
  * fixture's `candidate_ta_decisions` stub, FIXTURE_TA). admin-ta-off.json is the admin answer recorded
  * BEFORE that change, byte for byte: with CANDIDATE_TA_DECISION=off the list must still answer exactly it.
  *
+ * Re-recorded for the candidate groups (0207), which add `group`, `group_sub` and `scorecard_at` as the last
+ * three fields of every row (the fixture's `candidate_ashby_positions` stub, FIXTURE_POSITIONS). Checked when
+ * re-recorded: with those three fields taken off, every snapshot is the earlier recording byte for byte.
+ *
  * Three callers, because the answer depends on the role: an admin (every
  * field), a viewer (no phone number, no phone reason) and an interviewer (own
  * candidates only). And one with CANDIDATE_LIST_MODE unset, which is the
@@ -99,7 +103,7 @@ describe('GET /api/candidates is byte-identical to the answer before the move', 
     expect(engine.queries.some((q) => q.table === 'phone_engagements')).toBe(false);
   });
 
-  it('as an admin with the TA decision switched off: exactly the answer before 0198, and no TA read', async () => {
+  it('as an admin with the TA decision switched off: the answer before 0198 (with the 0207 fields), and no TA read', async () => {
     vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
     const rpc = vi.fn();
     engine.rpc = (name, args) => { rpc(name); return fixtureRpc(name, args); };
@@ -117,7 +121,8 @@ describe('GET /api/candidates is byte-identical to the answer before the move', 
     // Give a sampled shadow comparison, were one wrongly scheduled, time to run.
     await new Promise((r) => setTimeout(r, 20));
     expect(engine.queries.map((q) => q.table).filter((t) => t.startsWith('candidate_list'))).toEqual([]);
-    // The list's own rubric read (0183) and TA decision read (0198, on by default) are the only rpcs it makes.
-    expect(rpc.mock.calls.map(([name]) => name).sort()).toEqual(['assessment_rubrics', 'candidate_ta_decisions']);
+    // The list's own rubric read (0183), TA decision read (0198, on by default) and Ashby positions read (0207)
+    // are the only rpcs it makes.
+    expect(rpc.mock.calls.map(([name]) => name).sort()).toEqual(['assessment_rubrics', 'candidate_ashby_positions', 'candidate_ta_decisions']);
   });
 });
