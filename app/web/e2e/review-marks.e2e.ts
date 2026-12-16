@@ -148,14 +148,14 @@ test.describe('the Candidates list Review column, by width', () => {
     test(`at ${width}, ${dates}, the review state shows and the table does not scroll sideways`, async ({ app, page }, testInfo) => {
       test.skip(testInfo.project.name !== 'desktop', 'desk widths');
       markEveryThird(app);
-      // The widest status label `status.ts` has, on the first row: the worst case for the Status column.
+      // The widest Status cell the list has, on the first row: a Disconnected badge with its reason under it.
       Object.assign(app.db.candidates[0], { status: 'screening', phone_state: 'failed', phone_state_reason: 'screening_abandoned' });
       if (lastYear) {
         for (const c of app.db.candidates) c.created_at = new Date(Date.parse(c.created_at) - 366 * 86_400_000).toISOString();
       }
       await page.setViewportSize({ width, height: 900 });
       await app.goto('/candidates');
-      await expect(page.getByRole('table').getByText('Abandoned: dropped before screening')).toBeVisible();
+      await expect(page.getByRole('table').getByText('Dropped before screening')).toBeVisible();
       // The Date cell is the table's only <time>: every row carries the year, or none does.
       const days = page.locator('tbody time');
       await expect(days.first()).toBeVisible();
