@@ -43,7 +43,7 @@ export type HikuRouteParamKind = 'uuid' | 'opaque';
  *   int      1 to 6 digits
  *   code     a lower-case code ([a-z][a-z0-9_-]{0,31})
  */
-export type HikuRouteQueryKind = 'uuid' | 'day' | 'instant' | 'int' | 'code';
+export type HikuRouteQueryKind = 'uuid' | 'day' | 'instant' | 'int' | 'code' | 'tool';
 
 export interface HikuRouteSpec {
   readonly method: HikuRouteMethod;
@@ -59,6 +59,8 @@ const QUERY_KIND_RE: Readonly<Record<HikuRouteQueryKind, RegExp>> = Object.freez
   instant: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/,
   int: /^\d{1,6}$/,
   code: /^[a-z][a-z0-9_-]{0,31}$/,
+  // R71: a Hiku tool name ("ashby.pause_mapping"), as the change log's `action` filter takes it.
+  tool: /^[a-z][a-z0-9_]{0,40}(?:\.[a-z][a-z0-9_]{0,40}){0,2}$/,
 });
 const QUERY_KEY_RE = /^[a-z][a-z_]{0,31}$/;
 

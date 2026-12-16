@@ -1,7 +1,8 @@
 /**
  * The second tab of Recording's right panel: a reviewer's own words, each pinned to a moment.
  *
- * Notes are human words, so nothing here is labelled AI, and they reach no AI (the API fences that). A
+ * Notes are human words, so nothing here is labelled AI. They are never scored; Ask Hiku may read them for
+ * the person who can already see them here (owner ruling R73, the API fences every other reader). A
  * note is append-only: there is no edit and no delete, so a save must never run twice. A second press
  * while one is on its way does nothing, and a failed save keeps the words for Try again. The box takes
  * no typing while a save runs, because words added then could not be added to the note afterwards.

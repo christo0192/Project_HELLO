@@ -13,7 +13,7 @@
  *   - Keys: our own message keeps its client id as the React key from optimistic to stored, so the log
  *     never announces it twice.
  */
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { InlineNotice } from '../design';
 import type { NoticeTone } from '../design';
 import { cx } from '../design/cx';
@@ -28,8 +28,12 @@ import { HikuText } from './HikuText';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
 import { DigestCard } from './cards/DigestCard';
+import { EmailDraftCard } from './cards/EmailDraftCard';
 import { ReportCard } from './cards/ReportCard';
 import { TestCallCard } from './cards/TestCallCard';
+// M047 slice M mount point: the memory and agent proposal cards.
+import { MineCardView } from './mine/MineCards';
+import { parseMineCard } from '../../lib/hiku/mine';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
   verified: 'success',
@@ -51,6 +55,22 @@ export interface MessageListProps {
   onRetryLast: (() => void) | null;
   /** The sentence the page already shows above the composer (not repeated on a failed message). */
   blockText?: string | null;
+  /** The working row (R70), drawn under the newest message, outside the log (it is hidden from screen readers). */
+  after?: ReactNode;
+}
+
+/** Our own message's bubble (also drawn by the page while a new chat is being made). */
+export function UserBubble({ text, failed = false }: { text: string | null; failed?: boolean }) {
+  return (
+    <div
+      className={cx(
+        'max-w-[85%] whitespace-pre-wrap rounded-card border bg-surface-secondary px-4 py-2.5 text-sm leading-6 text-ink [overflow-wrap:anywhere] md:max-w-[75%]',
+        failed ? 'border-error' : 'border-line-strong',
+      )}
+    >
+      {text}
+    </div>
+  );
 }
 
 function Neutral({ body }: { body: string | null }) {
@@ -136,6 +156,9 @@ function UnresolvedNotice({ body, actionId, detail }: { body: string | null; act
 
 function CardView({ message, props }: { message: HikuCachedMessage; props: MessageListProps }) {
   const parsed = useMemo(() => parseCard(message.card), [message.card]);
+  // M047 slice M mount point: a memory or agent proposal card (checked in full) draws itself.
+  const mine = useMemo(() => parseMineCard(message.card), [message.card]);
+  if (mine) return <MineCardView card={mine} />;
   if (!parsed) return <Neutral body={message.body} />;
   switch (parsed.kind) {
     case 'confirm':
@@ -156,6 +179,8 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
       return <TestCallCard card={parsed.card} onPrefill={props.onPrefill} />;
     case 'report':
       return <ReportCard card={parsed.card} />;
+    case 'email_draft':
+      return <EmailDraftCard card={parsed.card} />;
     case 'digest':
       return <DigestCard card={parsed.card} body={message.body} />;
     case 'attachment':
@@ -212,52 +237,48 @@ export function MessageList(props: MessageListProps) {
   const { detail } = props;
   const messages = detail.messages;
   return (
-    <div role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation with Hiku" className="space-y-5">
-      {messages.map((message, i) => {
-        const isLast = i === messages.length - 1;
-        if (message.author === 'user') {
-          const failed = message.local?.state === 'failed';
-          const reason = message.local?.error && message.local.error !== props.blockText ? message.local.error : null;
-          return (
-            <article key={messageKey(message)} aria-label="You said" className="flex flex-col items-end gap-1.5">
-              <div
-                className={cx(
-                  'max-w-[85%] whitespace-pre-wrap rounded-card border bg-surface-secondary px-4 py-2.5 text-sm leading-6 text-ink [overflow-wrap:anywhere] md:max-w-[75%]',
-                  failed ? 'border-error' : 'border-line-strong',
+    <div className="space-y-5">
+      <div role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation with Hiku" className="space-y-5">
+        {messages.map((message, i) => {
+          const isLast = i === messages.length - 1;
+          if (message.author === 'user') {
+            const failed = message.local?.state === 'failed';
+            const reason = message.local?.error && message.local.error !== props.blockText ? message.local.error : null;
+            return (
+              <article key={messageKey(message)} aria-label="You said" className="flex flex-col items-end gap-1.5">
+                <UserBubble text={message.body} failed={failed} />
+                {failed && (
+                  <p className="flex flex-wrap items-center justify-end gap-2 text-label text-error-text">
+                    <span>
+                      {HIKU_COPY.notSent}
+                      {reason ? ` ${reason}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => props.onRetrySend(message.client_message_id ?? '', message.body ?? '')}
+                      className="font-medium text-ink underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+                    >
+                      {HIKU_COPY.retry}
+                    </button>
+                  </p>
                 )}
-              >
-                {message.body}
+              </article>
+            );
+          }
+          // Hiku's mark once per run of Hiku messages (F2: a card under its sentence has none).
+          const prev = messages[i - 1];
+          const showMark = !prev || prev.author === 'user';
+          return (
+            <article key={messageKey(message)} aria-label="Hiku said" data-hiku-message-id={message.id} className="flex gap-3">
+              <span className="w-7 shrink-0">{showMark && <HikuAvatar />}</span>
+              <div className="min-w-0 flex-1 pt-0.5">
+                <HikuBody message={message} props={props} isLast={isLast} />
               </div>
-              {failed && (
-                <p className="flex flex-wrap items-center justify-end gap-2 text-label text-error-text">
-                  <span>
-                    {HIKU_COPY.notSent}
-                    {reason ? ` ${reason}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => props.onRetrySend(message.client_message_id ?? '', message.body ?? '')}
-                    className="font-medium text-ink underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
-                  >
-                    {HIKU_COPY.retry}
-                  </button>
-                </p>
-              )}
             </article>
           );
-        }
-        // Hiku's mark once per run of Hiku messages (F2: a card under its sentence has none).
-        const prev = messages[i - 1];
-        const showMark = !prev || prev.author === 'user';
-        return (
-          <article key={messageKey(message)} aria-label="Hiku said" data-hiku-message-id={message.id} className="flex gap-3">
-            <span className="w-7 shrink-0">{showMark && <HikuAvatar />}</span>
-            <div className="min-w-0 flex-1 pt-0.5">
-              <HikuBody message={message} props={props} isLast={isLast} />
-            </div>
-          </article>
-        );
-      })}
+        })}
+      </div>
+      {props.after}
     </div>
   );
 }

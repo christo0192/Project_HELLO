@@ -44,6 +44,8 @@
  *      for one user is logged as `guard_alert`.
  */
 
+import type { HikuChangeLogStore } from './change-log.js';
+import { describeDraftChange } from './change-log-describe.js';
 import { randomUUID } from 'node:crypto';
 import { checkAdmission, type HikuAdmission } from './budget.js';
 import type { HikuConfig } from './config.js';
@@ -54,7 +56,7 @@ import { HikuEventBus } from './events.js';
 import { CLAIMS_REPAIR_HINT, checkClaims, claimKindsForTargets, claimKindsInData, replaceClaims, type HikuClaimKind } from './guards/claims.js';
 import { HikuAllowedNumbers, checkGrounding, groundingReasons, groundingRepairHint, replaceUnsupported } from './guards/grounding.js';
 import { HIKU_GUARD_TEXT, HIKU_TEXT, queuePositionText } from './messages.js';
-import { modelVerification, verificationSentence } from './verify.js';
+import { modelVerification, verificationSentence, type HikuVerification } from './verify.js';
 import { istDate, newBoundary, renderStepInput, type HikuRenderedToolResult, type HikuSystemPrompt } from './render.js';
 import type {
   HikuFinalTurnState,
@@ -82,6 +84,14 @@ export interface HikuTurnUser {
   role: HikuStaffRole;
   /** Display name; only the first word reaches the model (design 3.8). */
   firstName: string;
+  /**
+   * M047 slice M: the user's own memory and the chat's "My Hiku agent", read at the start of the turn
+   * (mine/personal.ts). `block` is rendered after <hiku_context>, already escaped and fenced; `allowTool`
+   * only narrows the tools the role and the switches allow.
+   */
+  personal?: { block: string | null; ground?: string | null; allowTool?: (name: string) => boolean };
+  /** R71: the account's e-mail as it is now, for the change log only (never sent to the model). */
+  email?: string | null;
 }
 
 export type HikuEngineLog = (
@@ -104,6 +114,8 @@ export interface HikuEngineDeps {
   log?: HikuEngineLog;
   /** Test seams for the timers (the config bounds them to production-safe values). */
   timing?: { renewEveryMs?: number; renewTimeoutMs?: number; claimRetryMs?: number; cancelPollMs?: number; toolTimeoutMs?: number };
+  /** R71: the change log; saved drafts are written to it after their read-back (not fail-closed). */
+  changeLog?: HikuChangeLogStore;
 }
 
 export type HikuEnqueueResult =
@@ -546,6 +558,24 @@ export class HikuEngine {
     }
   }
 
+  /** R71: one change-log row for a saved draft; a lost row is an operator event, never the user's. */
+  private async logDraft(run: TurnRun, saved: { tool: string; callId: string; args: Record<string, unknown>; raw: unknown; verification: HikuVerification | null }): Promise<void> {
+    try {
+      await this.deps.changeLog?.insert({
+        source: 'draft',
+        action: saved.tool,
+        toolCallId: saved.callId,
+        conversationId: run.turn.conversationId,
+        actor: { id: run.user.id, email: run.user.email ?? null, role: run.user.role },
+        ...describeDraftChange(saved.tool, saved.args, saved.raw),
+        outcome: saved.verification?.status === 'mismatch' ? 'different' : 'done',
+        outcomeCode: saved.verification?.status === 'mismatch' ? 'read_back_different' : null,
+      });
+    } catch {
+      this.log('engine_error', { turn_id: run.turn.id, code: 'change_log_draft_failed' });
+    }
+  }
+
   // ── guards (design 6.3, T9) ──
 
   /** The turn's allowed numbers: stored sources once, then this turn's results as they arrive. */
@@ -777,7 +807,9 @@ export class HikuEngine {
 
     const limits = new HikuTurnToolLimits(this.config.limits);
     const results: HikuRenderedToolResult[] = [...run.initialResults];
-    const access = { role: run.user.role, capabilities: this.config.capabilities };
+    // M047 slice M: a chat's own agent narrows the tools (never widens them).
+    const allowTool = run.user.personal?.allowTool;
+    const access = { role: run.user.role, capabilities: this.config.capabilities, ...(allowTool ? { allowTool } : {}) };
     const enabledTools = this.deps.registry.enabledFor(access);
     await this.startOfTurn(run, results);
     let repairHint: string | null = null;
@@ -812,6 +844,7 @@ export class HikuEngine {
           },
           notes,
         },
+        personal: run.user.personal?.block ?? null,
         history,
         olderToolCalls: older,
         currentResults: results,
@@ -825,6 +858,9 @@ export class HikuEngine {
       // Design 6.3 rule 3: the numbers in this step's <hiku_context> may be stated.
       const contextBlock = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(rendered.text);
       if (contextBlock) (await this.groundingFor(run)).addText(contextBlock[0]);
+      // M047 slice M: the user's own memory texts may be repeated back ("you told me 3+ years"); never the
+      // agent's instructions or the fence (review N3).
+      if (run.user.personal?.ground) (await this.groundingFor(run)).addText(run.user.personal.ground);
 
       this.guard(run);
       this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'thinking' } });
@@ -939,6 +975,7 @@ export class HikuEngine {
           },
           timeoutMs: Math.max(0, Math.min(this.toolTimeoutMs, run.wallDeadline - this.clock())),
           onStart: (label) => this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'tool', label } }),
+          onDraftSaved: this.deps.changeLog ? (saved) => this.logDraft(run, saved) : undefined,
         });
         this.guard(run);
         const afterSeq = run.lastSeq;
@@ -972,6 +1009,8 @@ export class HikuEngine {
       events: this.events,
       clock: this.clock,
       toolTimeoutMs: this.toolTimeoutMs,
+      // Review S1: reconcile settles the change log too (started / unclear rows of this account).
+      changeLog: this.deps.changeLog,
       log: (event: 'reconcile_unresolved' | 'reconcile_settled' | 'decision_audit_failed' | 'after_run_error', fields: { code?: string; age_ms?: number }) => {
         if (event === 'decision_audit_failed') return;
         // R45: a settle whose recording threw (its code only).

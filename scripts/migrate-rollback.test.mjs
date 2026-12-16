@@ -288,6 +288,10 @@ function analyzeMigrations(files) {
     const migration = path.basename(String(file.name));
     const sql = String(file.sql ?? "");
     const statements = splitStatements(sql);
+    // Roles this migration creates (inside its DO blocks) and functions it creates: the only targets of the
+    // narrow ownership rule below (0201: a function handed to the NOLOGIN role created next to it).
+    const rolesCreatedHere = new Set([...sql.matchAll(/\bcreate\s+role\s+([a-z_][a-z0-9_]*)\b/gi)].map((m) => m[1].toLowerCase()));
+    const functionsCreatedHere = new Set();
 
     for (const [stmtIndex, stmt] of statements.entries()) {
       const low = lowerTokens(stmt);
@@ -738,6 +742,7 @@ function analyzeMigrations(files) {
       if (/^create\s+(?:or\s+replace\s+)?function\b/.test(low)) {
         const m = /create\s+(?:or\s+replace\s+)?function\s+("?[a-z0-9_.-]+"?)/i.exec(stmt);
         if (m) model.functions.add(m[1].replace(/^"|"$/g, ""));
+        if (m) functionsCreatedHere.add(m[1].replace(/^"|"$/g, "").toLowerCase());
         ok(migration, stmt, "CREATE_FUNCTION", "function creation / replacement (replacement is sanctioned)");
         continue;
       }
@@ -750,6 +755,32 @@ function analyzeMigrations(files) {
           ok(migration, stmt, "REPLACEABLE_DROP_FUNCTION", "DROP FUNCTION IF EXISTS — sanctioned replaceable");
         }
         continue;
+      }
+
+      // ── ALTER FUNCTION ... OWNER TO / ALTER ROLE (0201) ──────────────
+      // Narrow on purpose: a function this SAME migration created may be handed to a role this SAME
+      // migration created (both checked by name), and such a role's attributes may be (re)asserted.
+      // Any other ownership change or role change stays unclassified (RED).
+      {
+        const own = /^alter\s+function\s+([a-z0-9_.]+)\s*\([^)]*\)\s+owner\s+to\s+([a-z_][a-z0-9_]*)\s*;?\s*$/i.exec(stmt.trim());
+        if (own) {
+          if (functionsCreatedHere.has(own[1].toLowerCase()) && rolesCreatedHere.has(own[2].toLowerCase())) {
+            ok(migration, stmt, "ALTER_FUNCTION_OWNER_OWN_ROLE", "a function created here handed to a role created here");
+          } else {
+            red(migration, stmt, "ALTER_FUNCTION_OWNER_UNSANCTIONED", "OWNER TO is allowed only for a function and a role created in the same migration");
+          }
+          continue;
+        }
+        const role = /^alter\s+role\s+([a-z_][a-z0-9_]*)\b/i.exec(stmt.trim());
+        if (role) {
+          // Exactly `alter role <own role> nologin noinherit` (in any order, either one): nothing else.
+          if (rolesCreatedHere.has(role[1].toLowerCase()) && /^alter\s+role\s+[a-z_][a-z0-9_]*(\s+(nologin|noinherit))+\s*;?\s*$/i.test(stmt.trim())) {
+            ok(migration, stmt, "ALTER_ROLE_OWN_ROLE", "attributes of a role created here, only ever narrowing");
+          } else {
+            red(migration, stmt, "ALTER_ROLE_UNSANCTIONED", "ALTER ROLE is allowed only to narrow a role created in the same migration");
+          }
+          continue;
+        }
       }
 
       // ── CREATE / DROP / ALTER VIEW ───────────────────────────────
@@ -842,6 +873,29 @@ function runSelfTests() {
     assert.ok(cond, `${label}: ${detail}`);
     results.push(`PASS: ${label}`);
   };
+
+  // ── 0201: ALTER FUNCTION ... OWNER TO and ALTER ROLE, only for what the same migration created ──
+  {
+    const own = "do $$ begin if not exists (select 1 from pg_roles where rolname = 'r_reader') then create role r_reader nologin; end if; end $$;\n"
+      + "create or replace function screening_v2.f_read(p text) returns json language sql stable as $f$ select '{}'::json $f$;\n";
+    const { findings, reds } = runScannerOn([
+      { name: "9101_positive_owner.sql", sql: own + "alter function screening_v2.f_read(text) owner to r_reader;\nalter role r_reader nologin noinherit;" },
+    ]);
+    check("P-0201 own function to own role → OK", reds.length === 0 && findings.some((f) => f.rule === "ALTER_FUNCTION_OWNER_OWN_ROLE") && findings.some((f) => f.rule === "ALTER_ROLE_OWN_ROLE"), "expected the narrow rules to pass");
+  }
+  {
+    const { reds } = runScannerOn([
+      { name: "9102_negative_owner_other_function.sql", sql: "do $$ begin create role r_reader nologin; end $$;\nalter function screening_v2.someone_elses(uuid) owner to r_reader;" },
+    ]);
+    check("N-0201a OWNER TO for a function not created here → RED", reds.some((r) => r.rule === "ALTER_FUNCTION_OWNER_UNSANCTIONED"), "expected ALTER_FUNCTION_OWNER_UNSANCTIONED");
+  }
+  {
+    const { reds } = runScannerOn([
+      { name: "9103_negative_owner_other_role.sql", sql: "create or replace function screening_v2.f_read(p text) returns json language sql stable as $f$ select '{}'::json $f$;\nalter function screening_v2.f_read(text) owner to postgres;\nalter role authenticator superuser;\ndo $$ begin create role r_other nologin; end $$;\nalter role r_other nologin bypassrls;" },
+    ]);
+    check("N-0201b OWNER TO a role not created here, and ALTER ROLE of another role → RED",
+      reds.some((r) => r.rule === "ALTER_FUNCTION_OWNER_UNSANCTIONED") && reds.some((r) => r.rule === "ALTER_ROLE_UNSANCTIONED"), "expected both unsanctioned rules");
+  }
 
   // ── Negative fixtures: must be RED (prove the gate is not vacuous) ──
   {

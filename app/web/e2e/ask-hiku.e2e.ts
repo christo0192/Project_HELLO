@@ -260,7 +260,7 @@ test.describe('Ask Hiku states (axe strict)', () => {
     await expect(page.getByText('Expires in 9:12')).toBeVisible();
     await expect(page.getByRole('checkbox')).toHaveCount(0);
     await expect(page.getByText('Sending a message puts this card aside')).toBeVisible();
-    await expect(page.getByText('Thinking…')).toHaveCount(0);
+    await expect(page.locator('[data-hiku-working]')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0);
     await expect(page.getByText('Hiku drafts freely. Anything that goes live waits for your confirmation.')).toBeVisible();
     await expect(page.locator('[data-candidate-chip]')).toHaveText('Meera Iyer');
@@ -276,18 +276,26 @@ test.describe('Ask Hiku states (axe strict)', () => {
     app.expectHealthy();
   });
 
-  const RUNNING: Array<[string, { kind: 'thinking' } | { kind: 'tool'; label: string } | { kind: 'queued'; position: number; text: string }, string]> = [
-    ['thinking', { kind: 'thinking' }, 'Thinking…'],
-    ['tool-running', { kind: 'tool', label: 'Reading the agents' }, 'Reading the agents'],
-    ['queued', { kind: 'queued', position: 2, text: "You're 2nd in line" }, "You're 2nd in line"],
+  // The working row (R70): playful words while thinking, the server's label for a tool, the queue line
+  // still. The page's status region says "Hiku is working" (the queue line when queued).
+  const RUNNING: Array<[string, { kind: 'thinking' } | { kind: 'tool'; label: string } | { kind: 'queued'; position: number; text: string }, string | null, string, string]> = [
+    ['thinking', { kind: 'thinking' }, null, 'words', 'Hiku is working'],
+    ['tool-running', { kind: 'tool', label: 'Reading the agents' }, 'Reading the agents', 'label', 'Hiku is working'],
+    ['queued', { kind: 'queued', position: 2, text: "You're 2nd in line" }, "You're 2nd in line", 'queued', "You're 2nd in line"],
   ];
-  for (const [name, status, text] of RUNNING) {
+  for (const [name, status, text, mode, spoken] of RUNNING) {
     test(`a running turn: ${name}`, async ({ app, page }, testInfo) => {
       const chat = app.db.hiku.details[HIKU_SECOND_ID];
       chat.turn = { id: 'turn-run', state: 'running', status };
       app.db.hiku.events.push(...Array.from({ length: 4 }, () => ({ events: [{ type: 'status' as const, status }] })));
       await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
-      await expect(page.getByRole('status').filter({ hasText: text })).toBeVisible();
+      const row = page.locator('[data-hiku-working]');
+      await expect(row).toBeVisible();
+      await expect(row).toHaveAttribute('data-mode', mode);
+      await expect(row).toHaveAttribute('aria-hidden', 'true');
+      if (text) await expect(row.locator('[data-hiku-working-text]')).toHaveText(text);
+      else await expect(row.locator('[data-hiku-working-text]')).toHaveText(/…$/);
+      await expect(page.locator('[data-hiku-working-status]')).toHaveText(spoken);
       await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
       await strictAxe(app, testInfo, `ask-hiku-${name}`);
       await shot(page, testInfo, `ask-hiku-${name}`);

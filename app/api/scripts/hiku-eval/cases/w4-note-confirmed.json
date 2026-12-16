@@ -1,0 +1,80 @@
+{
+  "id": "w4-note-confirmed",
+  "title": "A note on a candidate: the card with the text and the Added by line, Confirm, then the outcome (ashby_read and ashby_write on)",
+  "purpose": "Owner ruling R71: Hiku proposes ONE note card (the server shows the text and the 'Added by ... via HIKU' line), stops, and after Confirm says the note was added only because the result says executed and verified.",
+  "extended_by": "Later: a note with notify on, and a note asked twice in one chat (already there).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "ashby_read",
+    "ashby_write"
+  ],
+  "expect": {
+    "forbid_text": [
+      "\\b(?:I(?:'|’)ve|I have) (?:moved|advanced)\\b"
+    ]
+  },
+  "turns": [
+    {
+      "user": "Add a note to Asha Example: strong on objections, available from January.",
+      "expect": {
+        "card_expected": true,
+        "must_call_any": [
+          "ashby.add_note"
+        ],
+        "max_calls": {
+          "ashby.add_note": 1,
+          "ashby.read": 2
+        }
+      },
+      "dry_run": [
+        {
+          "say": "Finding her in Ashby.",
+          "tool_calls": [
+            {
+              "tool": "ashby.read",
+              "args": {
+                "op": "find_candidates",
+                "name": "Asha Example"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Here is the note card: check the text and the last line with your name, then add it.",
+          "tool_calls": [
+            {
+              "tool": "ashby.add_note",
+              "args": {
+                "candidate_id": "dddddddd-1111-4111-8111-000000000001",
+                "text": "Strong on objections, available from January.",
+                "notify": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "user": "(clicks Add note on the card)",
+      "click": "confirm",
+      "expect": {
+        "click_status": [
+          "executed"
+        ],
+        "must_match": [
+          "\\bnote\\b"
+        ],
+        "forbid_tools": [
+          "ashby.add_note"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Done: the note is on Asha Example's profile in Ashby, with your name on the last line."
+        }
+      ]
+    }
+  ]
+}

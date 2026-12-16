@@ -174,6 +174,11 @@ export interface HikuRenderedToolResult {
 
 export interface HikuRenderInput {
   context: HikuRenderContext;
+  /**
+   * M047 slice M: the user's own memory and the chat's agent (mine/personal.ts), placed right after
+   * <hiku_context>. Built there already escaped and fenced; null or absent means none.
+   */
+  personal?: string | null;
   /** Recent messages, oldest first (this turn's included). */
   history: readonly HikuMessage[];
   /** Earlier turns' tool calls (reduced to labels). */
@@ -285,7 +290,8 @@ export function renderStepInput(input: HikuRenderInput): HikuRendered {
   const repair = input.repairHint
     ? `\n<repair>Your previous reply could not be used: ${escapeText(input.repairHint)}. Write the reply again: the reply text first, then exactly one hiku-actions block at the very end.</repair>`
     : '';
-  const assemble = (parts: readonly string[]): string => `${context}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}\n`;
+  const personal = input.personal ? `\n${input.personal}` : '';
+  const assemble = (parts: readonly string[]): string => `${context}${personal}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}\n`;
 
   const partsFor = (messages: readonly HikuMessage[], compact: boolean): Part[] => {
     const parts: Part[] = [];

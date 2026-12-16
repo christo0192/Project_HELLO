@@ -116,6 +116,11 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_TEST_CALLS_ENABLED` | off | **No tool behind it** (rulings R61, R62): there is no test-call tool. Test by hand with an admin (`docs/runbooks/phone-owner-test-gate.md`; pause the job before clearing the halt). |
 | `HIKU_DIALLER_CONTROL_ENABLED` | off | Halt all of Christy's calling, through a card (`dialler.pause_all`; a call in progress carries on; Lexy is not affected). Built (S10, R63). |
 | `HIKU_DIALLER_RESUME_ENABLED` | off | Clear an operator pause of calling, through a two-minute card (`dialler.resume`); any other halt (provider incident, cost control, legal hold, emergency stop) is never cleared here: the phone halt runbook. Built (S10). Recommended to stay off. |
+| `HIKU_DB_QUERY_ENABLED` | off | Admins only: `db.schema` and `db.query`, one read-only SELECT over the `hiku_read` views (migration 0201). See section 9. |
+| `HIKU_ASHBY_READ_ENABLED` | off | Admins only: `ashby.read`, a closed list of Ashby READS (never a write). See section 9. |
+| `HIKU_MEMORY_ENABLED` | off | The hiring memory: "remember that ..." cards, the Memory panel, and the user's own memories in their chats (section 10). Built (slice M, migration 0202). |
+| `HIKU_USER_AGENTS_ENABLED` | off | "My Hiku agents": each user's own saved helpers, the "@" menu and the agent chip (section 10). Built (slice M, migration 0202). |
+| `HIKU_ASHBY_WRITE_ENABLED` | off | Admins only: two Ashby writes, each only after Confirm on a card: `ashby.add_note` and `ashby.move_stage`; at most 20 a day per account; every one in the change log (migration 0203). See section 11. |
 
 Halting Christy's calling, by hand or through Hiku: **Mission Control** has the "Halt all calling" button
 (every job at once; a call in progress carries on; Lexy is not affected), and clears an **operator pause**
@@ -278,9 +283,13 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 ```
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
 npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # read-only switches (about 98 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # read-only switches (about 136 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read,memory,user_agents,ashby_write --cases l,m,w --max-calls 150 # reads, slice M, writes (about 35 calls)
 ```
+
+`l2` (Ashby reads, "I can read Ashby but not change it") runs only with `ashby_write` off; with it on, `w1` and
+`w3` cover what Hiku says and offers instead.
 
 Run the real one from a plain terminal on the laptop that is signed in to the chosen Claude account. It
 refuses to start without `--confirm-real-model`, and refuses on a server (`NODE_ENV=production`,
@@ -292,8 +301,8 @@ Switches: a run uses the production defaults (reads on, everything else off) unl
 the top, and a case that needs a switch that is off is listed as skipped with the reason. The cases for
 the write tools (k1 to k8), the reports (r1 to r3), go-live (g1 to g7), the calling halt (h1 to h4; h5 needs no switch)
 run only with their switch on; case c only with writes and go-live off; t1 checks that Hiku never
-offers a test call. Every case with `--all-on` is about 167 calls, over the 150 of R8: that is why the
-second run takes only the switch cases. The g, h cases click the card's buttons through the real
+offers a test call. Every case with `--all-on` is about 240 calls, over the 150 of R8: that is why the
+second and third runs take only the switch cases. The g, h cases click the card's buttons through the real
 confirm.ts. A request no fixture answers fails the run (exit code 3, "FIXTURE GAPS" in `summary.md`):
 fix the fixture, never read it as a product result.
 
@@ -352,3 +361,304 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
 
 To stop at any point: section 3 (brain only or the runtime halt need no API restart; `HIKU_ENABLED=false`
 restarts the API, so only with no call live).
+
+## 9. Database and Ashby reads (owner ruling R69)
+
+Owner, 2026-12-15: "give ask hiku the read only access to the ashby as well so that it can use that apis for
+the request it needs. also does the hiku runs query and has supabase access? if no give it access". Reads only:
+nothing here can write to the database or to Ashby. Both are **admins only** (the registry checks the role on
+every call and each route checks `admin` again on its own request: database reads bypass the per-owner rules,
+so interviewers and viewers never get them) and each is behind its own switch, **off by default**.
+
+### `db.query` (`HIKU_DB_QUERY_ENABLED`)
+
+How it reads (security review M1): the model never writes SQL. It sends a STRUCTURED query: a view, up to two
+joined views along the catalogue's declared relations (key to key; never a self or cross join), up to 12 select
+items (a column; count, count_distinct, sum, avg, min, max; or a day / week / month bucket), up to 10 conditions
+(eq, ne, in, gt, gte, lt, lte, between, is_null, not_null, contains) plus one OR group, having and order by a
+select position, and a limit of at most 200. `db.schema` gives the model the views, columns, types, relations,
+rules and two examples. The API compiles the spec itself (`lib/hiku/reads/query.ts`): names only from the
+catalogue, values typed and written as escaped literals, no expression, function, cast, subquery or CTE from the
+model. `POST /api/hiku/reads/db-query` checks the compiled SQL and calls `screening_v2.hiku_read_query` through
+PostgREST (service role); that function checks it again against exactly the compiler's grammar and runs it as
+the NOLOGIN role `hiku_reader`, which may only SELECT the views in schema `hiku_read`. What protects the database
+is that grammar plus the role; the function being STABLE only adds that Postgres refuses writes.
+
+Outbound calls (pg_net, http, dblink): Supabase opens the `net`, `extensions` and `public` schemas to PUBLIC, so
+`hiku_reader` may USE them and EXECUTE e.g. `net.http_get` through PUBLIC; those grants are Supabase's and stay.
+What stops a query from sending data out is the check and the compiler, not the role: no function outside count,
+sum, avg, min, max, date_trunc and left, and no schema-qualified name. The SQL assert file tries every spelling
+(spaces, upper case, in a filter, a cast, an aggregate, a join on the queue) and checks the request queue is
+unchanged; it also prints, as a notice, which such schemas and functions are reachable through PUBLIC.
+
+What it can see (22 views, explicit columns): agents, scorecard versions and metrics, the metric library,
+candidates with contact details and parsed resume facts, per-candidate questions, Ashby applications and their
+current Ashby stage, phone engagements, every dial (`dialled_on_ist`), callbacks, sessions, transcript turns,
+assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy rounds, attempts and bookings,
+Ashby mappings and operation states, the daily funnel by agent and by job (by COHORT day: the UTC day candidates
+entered, not the day they were scored).
+
+What it never sees: anything in `auth`, `vault`, `storage` or any other schema; tokens, secrets, hashes,
+digests, lease tokens, invite / booking / manage tokens and links, meeting links, webhook payloads, storage keys,
+recording URLs, OTPs; the `hiku_*` tables (other people's chats); consent records (IP address, user agent,
+proof). Under a decision-use block (an open appeal), exactly as the Candidates page shows it: assessments
+(verdict, scores, every reason), lexy_rounds (verdict, score, pending reject), application_progress (the Ashby
+status, stage and archive fields the list's TA decision is built from) read null, and ashby_operations leaves out
+the verdict-tag and stage-move rows. Still readable under a block, as the app's own pages show them: the
+candidate's status (advanced / rejected are status changes staff made), recruiter notes, transcripts, and the
+daily funnel counts (aggregates that include blocked candidates, as the funnel pages do).
+
+Confidential Ashby jobs: the database holds no Ashby job title. A mapping has the Ashby job id and the label an
+admin typed; mappings and their applications are what Live Jobs and the Candidates page already show admins.
+`ashby.read` is the only path to Ashby job data, and it hides confidential jobs.
+
+Limits: text people wrote (JDs, resumes, transcripts, notes, the scorer's reasons, any JSON) is selectable only
+with an eq / in filter on a key and is cut to 2,000 characters per value; `contains` on it needs such a filter
+or a date range; min / max never on names or text. At most 200 rows and 512 KB from the database, 24,000
+characters to the model (`cut` says so); a 3 s statement timeout, a 1 s lock timeout, `work_mem` 8 MB, no
+parallel workers; one query at a time per API machine (a query the API gave up on holds the slot until the
+database's own timeout plus 2 s has passed); 3 per turn; 100 per user per IST day, counted from the tool-call
+record and by the route itself. `temp_file_limit` cannot be set by the migration (superuser only).
+
+What is stored: the tool call row with the query spec, every value hashed (`{chars, sha256}`; column and
+operator names stay readable), and a summary of counts and flags. Rows are never stored or logged. Only an
+explicit list of structured columns (ids, codes and enums, numbers, dates, booleans, agent titles, aggregates)
+reaches the model as data; every other string, names and e-mails included, and all text people wrote, reaches it
+only in an untrusted `database_text` block (its numbers are grounded only in their own context).
+
+Before switching it on in production (review S5), run one slow query against production and see it cancelled:
+a heavy query cannot be asked in a chat (the compiler never self-joins), so use the SQL editor with the service
+role:
+`begin; set local role service_role; select set_config('statement_timeout', '3s', true); select screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.transcript_turns t0 join hiku_read.transcript_turns t1 on t1.session_id = t0.session_id join hiku_read.transcript_turns t2 on t2.session_id = t0.session_id limit 51$q$); rollback;`
+It must answer `57014 canceling statement due to statement timeout` in about 3 s. If it runs longer, do not switch
+on: the timeout is not in force. (CI proves the same through PostgREST on the local stack: scripts/test-hiku-read.sh.)
+
+### `ashby.read` (`HIKU_ASHBY_READ_ENABLED`)
+
+`POST /api/hiku/reads/ashby` runs one operation from a closed list through HIKU's own Ashby client (its key
+never leaves it), in the rate limiter's low-priority lane so live syncing goes first:
+
+| Operation | Ashby endpoints | Key permission |
+|---|---|---|
+| `find_candidates` (name or email) | `candidate.search` (limit 20) | candidatesRead |
+| `candidate` | `candidate.info` | candidatesRead |
+| `candidate_notes` | `candidate.listNotes` (limit 20) | candidatesRead |
+| `candidate_applications` | `candidate.info`, then `application.info` for up to 5 | candidatesRead (+ jobsRead for the job check) |
+| `application`, `application_history`, `application_feedback` | `application.info`, `application.listHistory`, `applicationFeedback.list` | candidatesRead (+ jobsRead) |
+| `interview_schedules` | `application.info`, `interviewSchedule.list` (limit 20) | candidatesRead, interviewsRead (+ jobsRead) |
+| `job_applications` (optional status) | `application.list` (limit 25) | candidatesRead (+ jobsRead) |
+| `jobs`, `job`, `interview_plan` | `job.list`, `job.info`, `jobInterviewPlan.info` | jobsRead |
+| `tags` | `candidateTag.list` | hiringProcessMetadataRead |
+
+Decision-use blocks (review M2): before answering, the server looks the block up in HIKU's own records by Ashby
+candidate and application id (one service-role read; unreadable reads as blocked). Under a block an application's
+stage, status and archive fields, its stage history and the stage of its interview schedules are withheld, HIKU's
+own scorecard feedback is dropped, and the answer says the result is withheld. HIKU's own "Christy: ..." verdict
+tags are never shown (Hiku has the verdict from HIKU, with the block applied). A candidate, their notes or a
+search hit is shown only with at least one application on a visible job; a search says "some records are hidden"
+without a number. Private notes are never read out: only that they exist (open Ashby). Names, titles, companies,
+places and sources reach the model only in an untrusted `ashby_profile` block.
+
+A 403 for a missing permission answers `ashby_permission` with the permission's name; Hiku says Ashby doesn't
+allow HIKU's key to read that. Confidential jobs stay hidden exactly as on Live Jobs: only a job Ashby marks
+`confidential: false` is shown, and an application on any other job reads as not available (a candidate's
+application list leaves it out). Never returned: resume and file handles, profile URLs, social links, meeting and
+feedback links, custom fields, hiring-team e-mails, compensation, the number of applications. Note contents and feedback answers reach the model only
+in untrusted `ashby_notes` / `ashby_feedback` blocks. Limits: at most 8 Ashby calls per operation, two attempts
+per call, 5 s per request, 12 s per operation, 1,000 calls a day per API machine, 3 reads per turn, 150 per user
+per IST day. No write method is reachable (a test sends every operation through a real client and checks every
+endpoint it hit is a read).
+
+### Recruiter notes (owner ruling R73: "No use recruiter notes. it can be used by ai")
+
+`candidate.brief` reads a candidate's newest 20 recruiter notes through `GET /api/notes` with the signed-in user's
+own session (so the same access as the page), as an untrusted `recruiter_notes` block with the IST time of each.
+Notes are still never scored and never reach a scorer, a prompt builder or the voice worker
+(notes-stay-human.test.ts names every reader).
+
+### Rollback
+
+- Switch off (below): the tools leave the catalogue at the next restart and the routes answer 404.
+- The migration needs no rollback to be safe: with the switches off nothing calls the function. To remove the
+  database access entirely, a person with database rights runs, in one transaction:
+  `revoke execute on function screening_v2.hiku_read_query(text) from service_role; drop function if exists screening_v2.hiku_read_query(text); drop schema if exists hiku_read cascade; drop owned by hiku_reader; drop role if exists hiku_reader;`
+  (a later migration should do the same if the feature is retired, so the chain stays the source of truth).
+- The API code reverts with the PR; the Ashby client's added read methods are unused without it.
+
+### Switching off
+
+Set `HIKU_DB_QUERY_ENABLED` or `HIKU_ASHBY_READ_ENABLED` to `false` (or unset it) and restart: the tools leave
+the catalogue and the routes answer 404. `HIKU_ENABLED=false` removes everything. To cut the database access at
+the database itself, a person with database rights runs
+`revoke execute on function screening_v2.hiku_read_query(text) from service_role;` (undo with `grant`).
+
+## 10. Attention list, hiring memory and My Hiku agents (slice M, rulings R71 and R73)
+
+Owner's words (R71): "3. yes", "4. yes", "5. yes and make it customisable and shown by each user as per the account.
+so that they can create their own hiku agent and save it under their accoutn and use it when they need."
+
+**What needs my attention today** (no switch of its own; follows `HIKU_READS_ENABLED`). The block on the Ask Hiku
+home page and the tool `attention.today` build the same list from existing routes, with the user's own token:
+calling halted (and its reason), Hiku actions whose outcome is unclear, Selects nobody has reviewed (needs
+`CANDIDATE_LIST_MODE=server`, as production runs), Christy callbacks overdue (admins only, by name: a slim count
+on `phone_appointments` with 0042's definition, scheduled or confirmed and already started), Lexy rounds waiting
+for review, Meet bookings today, failed Ashby operations, and live phone agents without a scorecard or
+questions. Nothing it reads writes an audit row. A source
+that fails says "could not check", never zero. The page builds it at most once a minute per user; no model call.
+
+**Hiring memory** (`HIKU_MEMORY_ENABLED`). Table `screening_v2.hiku_memories`, private to its owner: no other user's
+chat reads it, admins included; the routes put the signed-in user in every query. At most 200 per account and 400
+characters each (a database trigger holds the limit under parallel saves). Saved ONLY by the user's own click:
+Save on a card Hiku shows (the card's text must be the user's own words from their latest message; a line in a
+resume, transcript, JD, note or tool result is refused before any card) or Add in the Memory panel. Refused before
+storing (one shared word-and-shape check, also run on every text of an agent on save, change, copy, restore
+and proposal): hiring preferences about age, gender, religion, caste, region, family, disability and similar
+(look-alike letters, digits for letters and spaced letters are folded first), passwords and keys, medical
+details, contact details. A word list is never complete: what the user is told is "I don't keep hiring
+preferences about age, gender, religion, caste or similar. If one slips through, I still won't use it.", and
+the second layer is the fixed line at the top of the memory and agent blocks plus the prompt's CANDIDATES
+rule, which ranks above both. In a chat: the
+`general` ones and those whose subject the chat names, at most 30 and 4,000 characters, fenced as the user's
+preferences below every rule. Why past candidates were rejected is read live (verdict reasons and, R73, recruiter
+notes), never copied into memory.
+
+- **Erasure of a candidate**: a memory or an agent may hold a candidate's name only because its owner wrote it.
+  On an erasure request, look in every account (service role, check the matched rows before deleting or
+  changing them):
+  - memories: `select id, owner_id from screening_v2.hiku_memories where text ilike '%<name>%' or subject ilike '%<name>%';`
+    then `delete from screening_v2.hiku_memories where id in (...)`;
+  - agents: `select id, owner_id from screening_v2.hiku_user_agents where name ilike '%<name>%' or description ilike '%<name>%'
+    or instructions ilike '%<name>%' or starter ilike '%<name>%' or inputs::text ilike '%<name>%';` then edit the text
+    out in the owner's form, or archive and delete the agent;
+  - proposal cards in chats: `select id from screening_v2.hiku_messages where kind = 'card' and card->>'type' in
+    ('memory_proposal', 'agent_proposal') and card::text ilike '%<name>%';` then
+    `update screening_v2.hiku_messages set card = jsonb_build_object('type', 'memory_forgotten'), body = 'Forgotten.' where id in (...)`.
+  The user can also do it themselves: "Forget" in the Memory panel deletes the memory AND blanks its card in the
+  chat it was saved from ("Forgotten."); a card in any other chat, or one never saved, stays until the chat's
+  retention ends or the step above is run.
+- **A removed account**: removing someone from the pilot list or their staff role stops their use at once (every
+  request checks both). Their rows stay keyed to their id and nobody else reads them. Delete them by hand:
+  `delete from screening_v2.hiku_memories where owner_id = '<id>';` and
+  `delete from screening_v2.hiku_user_agents where owner_id = '<id>';` (`hiku_chat_agents` follows the agents).
+
+**My Hiku agents** (`HIKU_USER_AGENTS_ENABLED`). Table `screening_v2.hiku_user_agents` (+ `hiku_chat_agents`, which
+agent answers in which chat). Private to the account, at most 50 in use and 100 counting archived ones, the name
+unique per account. Made in the form (three templates: weekly job summary, interview brief, compare these
+candidates) or drafted by Hiku on a card the user opens, edits and saves; Hiku only drafts when the user's message
+asks for an agent. Used by picking it on the home page or typing "@" in the message box; it stays on for the chat
+until removed (the chip's "Remove"). What an agent can never do: its areas only NARROW the tools the user's role
+and the switches already allow; any live action still needs its Confirm card and the `actions` area; the stop
+tools (halt calling, pause a job) are always there; the instructions cannot change the safety, halt or no-joke
+rules or reveal the prompt. An agent never runs by itself (no schedule). Archiving takes it off every chat at once;
+removing a user's access removes their use at once (the pilot list and role are checked on every request).
+
+To switch on (owner's go for each): set the switch on `project-hello-api` after migration 0202 is applied, run the
+evaluation cases `m1`, `m2` and `m3` with `--on memory,user_agents` and read them (section 6). Off again: unset the
+switch; the rows stay and nothing reads them.
+
+## 11. Ashby writes and the change log (owner ruling R71)
+
+Owner, 2026-12-15: "go ahead. yes ask it to write to ashby only after you click confirm and make sure to add
+logs of these important changes came from which account".
+
+### What Hiku can write to Ashby (`HIKU_ASHBY_WRITE_ENABLED`, off)
+
+Exactly two Ashby writes, both `live` tools, admins only, one candidate per card, each only after the person
+who asked clicks Confirm (a test holds this closed: `lib/hiku/__tests__/ashby-writes.test.ts`):
+
+- `ashby.add_note`: one plain-text note on a candidate (`candidate.createNote`). Never private, people who
+  follow the candidate are notified only when the user asked (the card says which). Hiku adds a last line:
+  "Added by <e-mail> via HIKU (ref XXXXX)". Ashby shows HIKU's key as the author; that line names the person.
+- `ashby.move_stage`: one application to another stage of its job (`application.changeStage`). Refused:
+  Archived, Hired and Offer stages ("Do that one in Ashby."), the stage it is already in, a stage outside the
+  job's plan, a confidential job, and while Christy is on a call with the candidate.
+
+The card's first line for a move is worked out by the server: the move starts Christy's screening (an enabled
+Christy stage, not imported before); nothing starts now (paused job); Christy will not call again (imported
+before); HIKU starts nothing (any other stage); or, when HIKU's own records cannot be read, that a call may
+start. Moving someone OUT of Christy's stage does not stop calls already queued (the card says so).
+
+Safety: confirm re-reads and refuses a card whose stage changed ("superseded"); the route writes only when a
+confirmed card of the same account has its started change-log row; a write is never retried (a timeout is
+"unclear" and settled by reading back: a note by its ref, a move by the current stage); at most 20 writes per
+account per India day. `ashby.email_draft` (on `HIKU_ASHBY_READ_ENABLED`) only shows a draft with Copy and
+Open in Ashby: "Hiku can't send this. Copy it, then send it from Ashby."
+
+Under a "My Hiku agent" (section 10) the two writes need both the Ashby area and "actions" ticked, the e-mail
+draft needs Ashby, and `changes.list` needs Ashby and calling; an agent only narrows, never skips a card. The
+change log does not cover memories or "My Hiku agents" (ruling R72): those are each person's own and stay in
+section 10's tables. The reads `ashby.read` and `db.query` are section 9.
+
+The Ashby key needs **candidatesWrite** for both writes (a 403 `missing_endpoint_permission` names it).
+
+### The change log (migration 0203, `screening_v2.hiku_change_log`)
+
+One row per confirmed card (written BEFORE it runs; if the row cannot be written, nothing runs, except the
+halt of all calling, logged when it ends) and per saved draft (after its read-back; never blocks the draft).
+It stores the account as it was then (id, e-mail, role, shortened IP), the action, the target, before and
+after, and the outcome (done, different, failed, unclear, not run). Rows are never deleted; erasure (DSAR)
+blanks the person's name and text and keeps the row. Read it in **Mission Control -> Hiku changes** (filters,
+CSV) or ask Hiku ("who paused the Data Analyst job?", tool `changes.list`).
+
+### Deploy order (migration 0203 before the API)
+
+`.github/workflows/deploy-fly.yml` runs `migrate-production` before `deploy-api` (`deploy-api: needs: [detect,
+migrate-production]`), so the change log table exists before any API that writes to it. To check a deploy: in
+the run of "Deploy (Fly)" for that commit, `migrate-production` is green and finished before `deploy-api`
+started; then in Supabase, `select count(*) from screening_v2.hiku_change_log;` answers (0 is fine). If the
+table is missing, every confirmed card fails closed ("nothing was changed"); nothing is written to Ashby.
+
+### What the log's outcomes mean
+
+- **Running** (`started`): the card was confirmed and the action is running now. A row still Running after 15
+  minutes means the process stopped in the middle; the next Hiku turn of that account marks it Unclear.
+- **Done** (`done`): it ran and the read-back saw it. **Done, but read back different** (`different`): it ran,
+  and the read-back saw something else; check by hand.
+- **Unclear** (`unclear`): nobody can tell yet whether it happened (a timeout, a 5xx). Hiku never sends it
+  again; it reads back later and settles it to Done, Different or Failed. Check in Ashby before asking again.
+- **Failed** (`failed`) and **Not run** (`not_run`): nothing was changed (refused, or ended before running).
+- The log covers every live card (go-live, pause, Lexy, halt, resume, the Ashby writes) and every saved draft.
+  Failed cards count towards the 20 Ashby writes a day.
+
+### First real write: the check, step by step
+
+Do this once, with a test person on a paused test job, before using it on anyone real. A notification sent by
+Ashby cannot be undone: keep "Notify" off for every step here.
+
+1. **Migration and privileges.** In Supabase: `select has_table_privilege('service_role',
+   'screening_v2.hiku_change_log', 'DELETE');` answers false, and `select count(*) from
+   screening_v2.hiku_change_log;` answers. Undo: nothing to undo.
+2. **The key's permission first.** In Ashby, Admin -> API keys: the key HIKU uses has `candidatesWrite`. Without
+   it the card fails with "Nothing was changed in Ashby" and names the permission. Undo: remove the permission.
+3. **The test person.** An Ashby candidate whose phone number is the tester's own (if Christy ever calls, she
+   calls you), on a test job whose HIKU mapping is PAUSED, in a stage with no Ashby automations (check the
+   job's interview plan in Ashby: no auto-email, no auto-advance on any stage you will use).
+4. **Outside calling hours.** Do steps 7 and 8 outside Christy's calling hours, so no call could start even if
+   a step went wrong.
+5. **Switch on.** Set `HIKU_ASHBY_WRITE_ENABLED=true` on `project-hello-api`, restart. Look at: Hiku offers
+   `ashby.add_note` and `ashby.move_stage` to an admin only. Undo: unset it and restart.
+6. **A note.** Ask Hiku to add a short note to the test person. Look at: the card shows the candidate, the job,
+   a contact hint, the note with its last line naming you, Notify = No, Private = No. Click Add note. Look at:
+   the note in Ashby with that last line; Mission Control -> Hiku changes shows one row, your e-mail, Done. Ask
+   again for the same note in the same chat: Hiku says it is already there. Undo: delete the note in Ashby.
+7. **A move to a stage that is not Christy's** (for example Onsite). Look at: the card's first line is "HIKU
+   starts nothing for this stage..."; after Move, Ashby shows the new stage and the row says Done. Then check
+   in Supabase that no new `ashby_application_links` row and no `phone_engagements` row was created for the
+   test person. Undo: move them back in Ashby by hand.
+8. **A move into Christy's stage on the PAUSED job.** Look at: "Nothing starts now, because this job is
+   paused..."; after Move, no call (Mission Control -> Calls) and, as in step 7, no engagement. Undo: move back
+   in Ashby; keep the job paused.
+9. **Superseded.** Ask for a move, do NOT click; move the person in Ashby by hand; now click Move. Look at:
+   the card is superseded (nothing sent) and an updated card is offered. Decline it.
+10. **Declined.** Ask for a note and click Decline. Look at: nothing in Ashby; the log row is Not run (or there
+    is none if the card was never confirmed).
+11. **Refusals.** Ask for a move to Offer: "Do that one in Ashby." and no card. Ask Hiku to draft an e-mail to
+    the test person: a card with Copy and Open in Ashby whose last line is "Hiku can't send this. Copy it, then
+    send it from Ashby."; nothing is sent. Ask "who moved <test person>?": Hiku names your account.
+
+If anything differs: switch off (step 5 undo); the log keeps every row for the review.
+
+### Switching off
+
+Unset `HIKU_ASHBY_WRITE_ENABLED` (or set false) and restart: both tools disappear and the routes answer 404.
+Cards already shown fail at Confirm. The change log stays (Mission Control keeps showing it).

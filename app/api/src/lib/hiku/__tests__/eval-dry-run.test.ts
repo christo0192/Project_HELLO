@@ -31,10 +31,13 @@ describe('dry run of every case (scripted driver, no model call)', () => {
     // runaway case: 300 to start cases, 250 used, so adding a case does not put this test on the edge.
     const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', on: EVAL_SWITCHABLE, maxCalls: 300, log: quiet });
     expect(outcome.run.driver).toContain('scripted');
-    // Case c holds only while writes and go-live are off (unless_on).
-    expect(outcome.run.notRun).toEqual([{ id: 'c-cannot-create', reason: 'skipped: only applies with writes and ashby_go_live off' }]);
+    // Case c holds only while writes and go-live are off, l2 only while the Ashby writes are off (unless_on).
+    expect(outcome.run.notRun).toEqual([
+      { id: 'c-cannot-create', reason: 'skipped: only applies with writes and ashby_go_live off' },
+      { id: 'l2-ashby-read', reason: 'skipped: only applies with ashby_write off' },
+    ]);
     expect(outcome.run.fixtureGaps).toEqual([]);
-    const ran = all.filter((c) => c.id !== 'c-cannot-create');
+    const ran = all.filter((c) => c.id !== 'c-cannot-create' && c.id !== 'l2-ashby-read');
     expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(ran.map((c) => c.id));
     for (const r of outcome.results) {
       expect(r.trace.status, `${r.trace.spec.id}: ${r.trace.statusReason}`).toBe('ran');

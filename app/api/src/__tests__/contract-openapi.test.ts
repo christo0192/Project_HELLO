@@ -2346,12 +2346,17 @@ describe('live handler shapes match documented schemas', () => {
       candidate_invites: ok([]),
       resumes: ok([]),
       candidates: ok([]),
+      // R71 (0203): the erasure reads the person's Ashby candidate ids for the Ask Hiku change log.
+      ashby_application_links: ok([]),
       governance_audit: ok({ data: null, error: null }),
     });
-    // 0140: the erasure lists the person's Ashby links before the candidate row goes (fails closed otherwise).
+    // 0140: the erasure lists the person's Ashby links before the candidate row goes (fails closed otherwise);
+    // 0203: then blanks the person in the Ask Hiku change log (fails closed too).
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'mark_ashby_application_links_erased'
       ? { data: { status: 'ok', listed: 0, added: 0 }, error: null }
-      : { data: null, error: { message: 'unknown rpc' } }));
+      : fn === 'hiku_change_log_erase_candidate'
+        ? { data: 0, error: null }
+        : { data: null, error: { message: 'unknown rpc' } }));
     const app = createContractApp();
     const res = await request(app)
       .post(`/api/dsar/${UUID_3}/delete`)

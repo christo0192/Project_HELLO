@@ -162,7 +162,80 @@ export const HIKU_COPY = Object.freeze({
   candidateChip: 'Candidate',
   /** NEW: the limit notice's reset time. */
   resetsAt: (time: string) => `Resets at ${time} IST.`,
+
+  // ── The working row (M047 "alive", ruling R70; NEW, owner approval pending) ──
+  /** NEW: said once to a screen reader while a reply is on its way (the moving words are hidden from it). */
+  working: 'Hiku is working',
+  /** NEW: plain words when it matters (a halt, pause, go-live or resume, and after an error). */
+  workingPlain: 'Working on it',
+  /** NEW: plain words after Confirm or Not yet on a card. */
+  workingConfirm: 'Checking that it went through',
+  /** NEW: a Stop the server did not take (not a 409: the turn runs on; Stop can be pressed again). */
+  stopFailed: 'The stop did not go through. Try again.',
+  /** NEW: after Stop, until the turn ends. */
+  workingStopping: 'Stopping…',
+  /** NEW: a wait longer than about 12 seconds. */
+  workingStill: (seconds: number) => `Still on it · ${seconds} s`,
+  /** NEW: a wait longer than about 30 seconds (with Stop, when there is a turn to stop). */
+  workingSlow: (seconds: number, canStop: boolean) =>
+    canStop ? `Taking longer than usual · ${seconds} s. Stop is below if you need it.` : `Taking longer than usual · ${seconds} s.`,
+  /** NEW: what a screen reader hears once a wait passes about 30 seconds. */
+  workingSlowSpoken: (canStop: boolean) =>
+    canStop ? 'Hiku is still working. Taking longer than usual. Stop is below if you need it.' : 'Hiku is still working. Taking longer than usual.',
+  /** NEW: the chat's scrolling area, a keyboard stop of its own (so a long chat can be scrolled). */
+  messagesRegion: 'Messages',
+  /** NEW: the heading while a new chat is being made (the server's title replaces it). */
+  newChatTitle: 'New chat',
 });
+
+/**
+ * NEW (R70): the playful words while Hiku thinks. Dry, about the process, the tools and Hiku itself; never
+ * about a candidate, a person or the user, and never a claim that some piece of work is being done (no
+ * "Calling…", "Reading…", "Checking…"): the real step, when the server names one, is shown instead.
+ * Never used after Confirm, for a halt, pause, go-live or resume, or after an error (lib/hiku/working.ts).
+ */
+export const HIKU_WORKING_WORDS: readonly string[] = Object.freeze([
+  'Mulling it over',
+  'Thinking in straight lines',
+  'Untangling the question',
+  'Sharpening a pencil',
+  'Overthinking, efficiently',
+  'Choosing words carefully',
+  'Arguing with myself',
+  'Winning the argument',
+  'Rewording the obvious',
+  'Putting the kettle on',
+  'Finding the thread',
+  'Counting to ten, slowly',
+  'Pretending this is effortless',
+  'Assembling a thought',
+  'Clearing my throat',
+  'Ignoring a tempting tangent',
+  'Straightening my tie',
+  'Consulting my inner spreadsheet',
+  'Polishing a sentence',
+  'Removing the waffle',
+  'Being thorough, sorry',
+  'Thinking before talking, for once',
+  'Warming up the neurons',
+  'Humming quietly',
+  'Weighing it up',
+  'Squinting thoughtfully',
+  'Tidying my thoughts',
+  'Resisting a pun',
+  'Making it make sense',
+  'Doodling in the margins',
+  'Cracking my knuckles',
+  'Rehearsing the answer',
+  'Trimming the long version',
+  'Brewing an idea',
+  'Herding my thoughts',
+  'Almost having an opinion',
+  'Stroking an imaginary beard',
+  'Filling in a form about forms',
+  'Promising myself a short answer',
+  'Blinking meaningfully',
+]);
 
 /**
  * The JD upload's refusals: copied EXACTLY from the server (app/api/src/lib/hiku/setup-messages.ts

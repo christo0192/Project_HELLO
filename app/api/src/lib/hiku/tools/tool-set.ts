@@ -12,11 +12,14 @@
 import type { HikuReportStore } from '../report-store.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import type { HikuStatusView } from '../status.js';
+import { createAshbyWriteTools, HIKU_ASHBY_WRITE_ROUTE_LIST } from './ashby-write-tools.js';
 import { calcComputeTool } from './calc.js';
 import { createCandidateTools, HIKU_CANDIDATE_ROUTES } from './candidate-tools.js';
 import { createDiallerTools, HIKU_DIALLER_ROUTE_LIST } from './dialler-tools.js';
 import { createGoLiveTools, HIKU_GO_LIVE_ROUTE_LIST } from './go-live-tools.js';
+import { createMineTools, HIKU_MINE_ROUTE_LIST, type HikuMineToolDeps } from './mine-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from './monitor-tools.js';
+import { createReadAccessTools, HIKU_READ_ACCESS_ROUTE_LIST } from './read-access-tools.js';
 import { createReadTools } from './read-tools.js';
 import type { HikuToolContext, HikuToolDefinition } from './registry.js';
 import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
@@ -34,6 +37,12 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...Object.values(HIKU_REPORT_ROUTES),
   ...HIKU_GO_LIVE_ROUTE_LIST,
   ...HIKU_DIALLER_ROUTE_LIST,
+  // M047 reads (R69): the database query and the Ashby reads (admins only, each on its own switch).
+  ...HIKU_READ_ACCESS_ROUTE_LIST,
+  // M047 slice M: the attention list's reads (the same specs as other tools' where they overlap).
+  ...HIKU_MINE_ROUTE_LIST,
+  // R71: the two Ashby writes (each after Confirm) and the change log.
+  ...HIKU_ASHBY_WRITE_ROUTE_LIST,
 ]);
 
 export interface HikuToolSetDeps {
@@ -54,6 +63,8 @@ export interface HikuToolSetDeps {
   // S8 go-live needs only routes, turnMemo and clock (above).
   // S10 dialler control needs only routes and clock (above); a group with deps of its own adds a named
   // field here.
+  /** M047 slice M: the attention list and the memory / agent proposal cards. */
+  mine: Omit<HikuMineToolDeps, 'routes' | 'clock'>;
   /** TEST SEAM ONLY: extra tool definitions appended last (production passes none). */
   extraTools?: readonly HikuToolDefinition[];
 }
@@ -75,6 +86,12 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createGoLiveTools({ routes, turnMemo, clock }),
     // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
     ...createDiallerTools({ routes, clock }),
+    // M047 reads (R69): db.schema, db.query (HIKU_DB_QUERY_ENABLED) and ashby.read (HIKU_ASHBY_READ_ENABLED), off by default.
+    ...createReadAccessTools({ routes, turnMemo }),
+    // M047 slice M: attention.today (on `reads`), memory.propose and agents_mine.propose (their own switches, off).
+    ...createMineTools({ routes, clock, ...deps.mine }),
+    // R71: ashby.add_note and ashby.move_stage (HIKU_ASHBY_WRITE_ENABLED, off) and changes.list (reads).
+    ...createAshbyWriteTools({ routes, postCard: deps.reports.postCard }),
     ...(deps.extraTools ?? []),
   ];
 }

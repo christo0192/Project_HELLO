@@ -93,6 +93,10 @@ const healthy: HikuHealthResponse = {
   capabilities_on: [],
 };
 
+const workingRow = () => document.querySelector<HTMLElement>('[data-hiku-working]');
+const workingText = () => document.querySelector<HTMLElement>('[data-hiku-working-text]')?.textContent ?? null;
+const workingStatus = () => document.querySelector<HTMLElement>('[data-hiku-working-status]');
+
 function renderPage(path: string) {
   const client = createAppQueryClient();
   const view = render(
@@ -213,10 +217,11 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(api.hikuSendMessage).toHaveBeenCalledTimes(2));
     expect(api.hikuSendMessage.mock.calls[1][1].client_message_id).toBe(api.hikuSendMessage.mock.calls[0][1].client_message_id);
-    // Queued: the poll starts and the status line says Thinking.
+    // Queued: the poll starts, the working row is up and the status region says it once.
     await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(1));
     expect(api.hikuEvents.mock.calls[0][1]).toBe(3);
-    expect(await screen.findByText(HIKU_COPY.thinking)).toBeInTheDocument();
+    await waitFor(() => expect(workingRow()).not.toBeNull());
+    expect(workingStatus()).toHaveTextContent(HIKU_COPY.working);
     expect(screen.getAllByText('Cold call.')).toHaveLength(1);
     await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(2), { timeout: 4_000 });
     await act(async () => {
@@ -229,7 +234,8 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     });
     expect(await screen.findByText('Ashby job')).toBeInTheDocument();
     await waitFor(() => expect(api.hikuProgress).toHaveBeenCalledTimes(2));
-    expect(screen.queryByText(HIKU_COPY.thinking)).toBeNull();
+    expect(workingRow()).toBeNull();
+    expect(workingStatus()).toHaveTextContent('');
     await new Promise((r) => setTimeout(r, 2_100));
     expect(api.hikuEvents).toHaveBeenCalledTimes(2);
   }, 15_000);
@@ -260,7 +266,7 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     });
     renderPage(`/ask-hiku/${CID}`);
     expect(await screen.findByText(HIKU_COPY.pendingCardNote)).toBeInTheDocument();
-    expect(screen.queryByText(HIKU_COPY.thinking)).toBeNull();
+    expect(workingRow()).toBeNull();
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Go live' }));
     expect(api.hikuConfirmAction).toHaveBeenCalledWith('a1', { preview_hash: 'ph-1' });
@@ -948,5 +954,225 @@ describe('AskHikuPage: the morning digest (reports slice)', () => {
     expect(await screen.findByRole('menuitem', { name: 'Archive chat' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
     expect(api.hikuDigest).not.toHaveBeenCalled();
+  });
+});
+
+describe('AskHikuPage: the working row (R70)', () => {
+  it('appears under the message the moment it is sent, before the server answers, with playful words', async () => {
+    let answer: (v: unknown) => void = () => {};
+    api.hikuSendMessage.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+    await userEvent.type(screen.getByRole('textbox'), 'Who did Christy select today?{Enter}');
+    // No server answer yet: the row is already there, hidden from screen readers, after the log.
+    const row = workingRow();
+    expect(row).not.toBeNull();
+    expect(row).toHaveAttribute('aria-hidden', 'true');
+    expect(row).toHaveAttribute('data-mode', 'words');
+    const log = screen.getByRole('log');
+    expect(log.contains(row)).toBe(false);
+    expect(log.compareDocumentPosition(row!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(workingText()).toMatch(/…$/);
+    expect(workingStatus()).toHaveTextContent(HIKU_COPY.working);
+    await act(async () => answer({ status: 'queued', duplicate: false, turn_id: 't5', message: { id: 'm3', seq: 3 } }));
+    expect(workingRow()).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+  });
+
+  it('the server names the step: its label replaces the words; a narration line keeps the row under it', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    let release: (r: HikuEventsResponse) => void = () => {};
+    api.hikuEvents
+      .mockResolvedValueOnce({ events: [{ type: 'status', status: { kind: 'tool', label: 'Reading the agents' } }, { type: 'message', message: message(3, { body: 'Let me look.', turn_id: 't9' }) }] })
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+    renderPage(`/ask-hiku/${CID}`);
+    await waitFor(() => expect(workingText()).toBe('Reading the agents'));
+    expect(workingRow()).toHaveAttribute('data-mode', 'label');
+    expect(await screen.findByText('Let me look.')).toBeInTheDocument();
+    // The row is still under the narration line until the turn ends.
+    const narration = screen.getByText('Let me look.');
+    expect(narration.compareDocumentPosition(workingRow()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+    await act(async () => release({ events: [{ type: 'message', message: message(4, { body: 'Here it is.', turn_id: 't9' }) }, { type: 'turn_end', turn_id: 't9', state: 'done' }] }));
+    expect(await screen.findByText('Here it is.')).toBeInTheDocument();
+    expect(workingRow()).toBeNull();
+  }, 10_000);
+
+  it('a halt, pause, go-live or resume, and after an error: plain words only', async () => {
+    api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't6', message: { id: 'm3', seq: 3 } });
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    const first = renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+    await userEvent.type(screen.getByRole('textbox'), 'Pause the Sales job{Enter}');
+    expect(workingRow()).toHaveAttribute('data-mode', 'plain');
+    expect(workingText()).toBe(HIKU_COPY.workingPlain);
+    first.unmount();
+
+    api.hikuGetConversation.mockResolvedValue(
+      detail({
+        messages: [message(1, { author: 'user', body: 'hi' }), message(2, { kind: 'error', body: HIKU_COPY.wentWrong })],
+        turn: { id: 't1', state: 'failed', status: null },
+      }),
+    );
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByText(HIKU_COPY.wentWrong);
+    await userEvent.type(screen.getByRole('textbox'), 'again{Enter}');
+    expect(workingText()).toBe(HIKU_COPY.workingPlain);
+  });
+
+  it('Confirm: plain words at once and through the confirmation turn; the card stays', async () => {
+    const card = {
+      id: 'a1', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending' as const,
+      preview: { title: 'Ready to go live', facts: [{ label: 'Ashby job', value: 'Senior Backend Engineer' }] },
+      preview_hash: 'ph-1', expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    api.hikuGetConversation.mockResolvedValue(
+      detail({ messages: [message(1, { kind: 'card', body: null, card })], turn: { id: 't1', state: 'awaiting_confirmation', status: null }, pending_action: card, last_seq: 1 }),
+    );
+    let confirmed: (v: unknown) => void = () => {};
+    api.hikuConfirmAction.mockImplementationOnce(() => new Promise((resolve) => (confirmed = resolve)));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    expect(workingRow()).toHaveAttribute('data-mode', 'plain');
+    expect(workingText()).toBe(HIKU_COPY.workingConfirm);
+    await act(async () =>
+      confirmed({ data: { action_id: 'a1', status: 'executed', code: null, verification: null, new_action_id: null, confirmation_turn_id: 't-confirm' } }),
+    );
+    expect(await screen.findByText(HIKU_COPY.cardExecuted)).toBeInTheDocument();
+    expect(workingText()).toBe(HIKU_COPY.workingConfirm);
+    expect(screen.getByText('Ready to go live')).toBeInTheDocument();
+  });
+
+  it('Not yet: plain words, and never "Checking that it went through"', async () => {
+    const card = {
+      id: 'a2', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending' as const,
+      preview: { title: 'Ready to go live', facts: [{ label: 'Ashby job', value: 'Senior Backend Engineer' }] },
+      preview_hash: 'ph-2', expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    api.hikuGetConversation.mockResolvedValue(
+      detail({ messages: [message(1, { kind: 'card', body: null, card })], turn: { id: 't1', state: 'awaiting_confirmation', status: null }, pending_action: card, last_seq: 1 }),
+    );
+    let declined: (v: unknown) => void = () => {};
+    api.hikuDeclineAction.mockImplementationOnce(() => new Promise((resolve) => (declined = resolve)));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Not yet' }));
+    expect(workingRow()).toHaveAttribute('data-mode', 'plain');
+    expect(workingText()).toBe(HIKU_COPY.workingPlain);
+    await act(async () =>
+      declined({ data: { action_id: 'a2', status: 'declined', code: null, verification: null, new_action_id: null, confirmation_turn_id: 't-decline' } }),
+    );
+    expect(workingText()).toBe(HIKU_COPY.workingPlain);
+    expect(screen.queryByText(HIKU_COPY.workingConfirm)).toBeNull();
+  });
+
+  it('a failed turn ends the row at once and shows the error reply', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuEvents.mockResolvedValueOnce({
+      events: [{ type: 'message', message: message(3, { kind: 'error', body: HIKU_COPY.wentWrong, turn_id: 't9' }) }, { type: 'turn_end', turn_id: 't9', state: 'failed' }],
+    });
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText(HIKU_COPY.wentWrong)).toBeInTheDocument();
+    expect(workingRow()).toBeNull();
+    expect(workingStatus()).toHaveTextContent('');
+  });
+
+  it('a refused send ends the row at once ("Not sent.")', async () => {
+    api.hikuSendMessage.mockRejectedValueOnce(new ApiError(HIKU_COPY.busyUser, 429, 'busy_user'));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+    await userEvent.type(screen.getByRole('textbox'), 'x{Enter}');
+    expect(await screen.findByText(/Not sent\./)).toBeInTheDocument();
+    expect(workingRow()).toBeNull();
+  });
+
+  it('Stop: the row goes still at once and says it is stopping', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    api.hikuCancelTurn.mockResolvedValue({ cancel_requested: true });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    expect(api.hikuCancelTurn).toHaveBeenCalledWith('t9');
+    expect(workingRow()).toHaveAttribute('data-mode', 'stopping');
+    expect(workingText()).toBe(HIKU_COPY.workingStopping);
+    expect(workingRow()!.querySelector('[data-hiku-mark]')).toHaveAttribute('data-animate', 'false');
+  });
+
+  it('a Stop the server did not take: the row works again, says so, and Stop can be pressed again', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    api.hikuCancelTurn
+      .mockRejectedValueOnce(new ApiError('500 Internal Server Error', 500))
+      .mockRejectedValueOnce(new ApiError('Could not reach the server.', 0))
+      .mockResolvedValueOnce({ cancel_requested: true });
+    renderPage(`/ask-hiku/${CID}`);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await userEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_COPY.stopFailed);
+      expect(workingRow()).toHaveAttribute('data-mode', 'words');
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(workingRow()).toHaveAttribute('data-mode', 'stopping'));
+    expect(screen.queryByText(HIKU_COPY.stopFailed)).toBeNull();
+    expect(api.hikuCancelTurn).toHaveBeenCalledTimes(3);
+  });
+
+  it('a Stop that finds the turn already over (409) stays still until the chat says how it ended', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    api.hikuCancelTurn.mockRejectedValueOnce(new ApiError('turn_not_active', 409, 'turn_not_active'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(api.hikuCancelTurn).toHaveBeenCalled());
+    expect(workingRow()).toHaveAttribute('data-mode', 'stopping');
+    expect(screen.queryByText(HIKU_COPY.stopFailed)).toBeNull();
+  });
+
+  it('a Confirm on its way in one chat shows no wait in another chat; back in the first, it does', async () => {
+    const OTHER = '99999999-2222-4333-8444-555555555555';
+    const card = {
+      id: 'a3', tool: 'ashby.enable_mapping', label: 'Go live', state: 'pending' as const,
+      preview: { title: 'Ready to go live', facts: [{ label: 'Ashby job', value: 'Senior Backend Engineer' }] },
+      preview_hash: 'ph-3', expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(), summary({ id: OTHER, title: 'Another chat', kind: 'other' })] });
+    api.hikuGetConversation.mockImplementation(async (id: string) =>
+      id === OTHER
+        ? detail({ conversation: summary({ id: OTHER, title: 'Another chat', kind: 'other' }) })
+        : detail({ messages: [message(1, { kind: 'card', body: null, card })], turn: { id: 't1', state: 'awaiting_confirmation', status: null }, pending_action: card, last_seq: 1 }),
+    );
+    api.hikuConfirmAction.mockImplementationOnce(() => new Promise(() => {}));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Go live' }));
+    expect(workingText()).toBe(HIKU_COPY.workingConfirm);
+    await userEvent.click(screen.getByRole('link', { name: /Another chat/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Another chat' })).toBeInTheDocument();
+    expect(workingRow()).toBeNull();
+    expect(workingStatus()).toHaveTextContent('');
+    await userEvent.click(screen.getByRole('link', { name: /Senior Backend Engineer screening/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeInTheDocument();
+    expect(workingText()).toBe(HIKU_COPY.workingConfirm);
+  });
+
+  it('home: the first message and the row show while the chat is being made, then the chat carries on', async () => {
+    let created: (v: unknown) => void = () => {};
+    api.hikuCreateConversation.mockImplementationOnce(() => new Promise((resolve) => (created = resolve)));
+    api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't9', message: { id: 'm1', seq: 1 } });
+    api.hikuGetConversation.mockImplementation(() => new Promise(() => {}));
+    api.hikuEvents.mockImplementation(() => new Promise(() => {}));
+    const { container } = renderPage('/ask-hiku');
+    await userEvent.type(screen.getByRole('textbox'), 'How are my agents doing this week?{Enter}');
+    expect(screen.getByRole('heading', { level: 1, name: HIKU_COPY.newChatTitle })).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'You said' })).toHaveTextContent('How are my agents doing this week?');
+    expect(workingRow()).toHaveAttribute('data-mode', 'words');
+    expect(workingStatus()).toHaveTextContent(HIKU_COPY.working);
+    await expect(container).toHaveNoViolations();
+    await act(async () => created({ conversation: summary({ id: CID, title: 'Agents this week' }) }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Agents this week' })).toBeInTheDocument();
+    expect(workingRow()).not.toBeNull();
+    expect(screen.getAllByText('How are my agents doing this week?')).toHaveLength(1);
   });
 });

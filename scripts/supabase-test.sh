@@ -1113,6 +1113,51 @@ fi
 log '0198: PASS — TA decision assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0201 (M047 reads): Ask Hiku's read-only database access — the
+# hiku_reader role, the hiku_read views and their privileges, the query
+# function's posture and its own statement check, read-only below it,
+# decision-use block suppression and the row / size caps, in one
+# rolled-back transaction; then the 5 s timeout stopping a running
+# query, in SQL and through PostgREST (committed fixtures, deleted again).
+# =====================================================================
+log '0201: Ask Hiku read access assertions and the timeout proof...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" HIKU_READ_SERVICE_KEY="$SERVICE_KEY" HIKU_READ_ANON_KEY="$ANON_KEY" \
+  bash scripts/test-hiku-read.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0201 Ask Hiku read access assertions FAILED.'
+  exit 1
+fi
+log '0201: PASS — Ask Hiku read access assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0202 (M047 slice M): Ask Hiku's hiring memory and "My Hiku agents" —
+# posture, every CHECK, one name per owner, the limits, the frozen
+# owner and the chat-agent guard in one rolled-back transaction; then
+# the 200 / 50 limits under real parallel sessions (committed fixtures,
+# deleted again).
+# =====================================================================
+log '0202: Ask Hiku memory and agents assertions and the parallel limits...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-hiku-mine.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0202 Ask Hiku memory and agents assertions FAILED.'
+  exit 1
+fi
+log '0202: PASS — Ask Hiku memory and agents assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0203 (M047 R71): the Ask Hiku change log — posture, checks, append
+# only (complete once, settle once, never delete) and the candidate
+# erasure, in one rolled-back transaction.
+# =====================================================================
+log '0203: Ask Hiku change log assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-hiku-change-log.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0203 Ask Hiku change log assertions FAILED.'
+  exit 1
+fi
+log '0203: PASS — Ask Hiku change log assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0204: the thin-call scorecard backfill's read-only list (request 2A) —
 # service_role only, the rule and each of its exclusions, the scope, the
 # order (paused first, then oldest) and the limit, in one rolled-back

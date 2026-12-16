@@ -52,13 +52,18 @@ export const HIKU_TOOL_REFUSALS = [
   'after_live_proposal',
   'turn_stopped',
   'pending_card_exists',
+  // M047 slice M: the user's own agent in this chat does not look at that area (not a switch).
+  'not_in_agent',
 ] as const;
 export type HikuToolRefusal = (typeof HIKU_TOOL_REFUSALS)[number];
 
 /** Capabilities whose tools touch candidates, Ashby or dialling: only `live` tools may use them (F10). */
 export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
-  'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits',
+  'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits', 'ashby_write',
 ];
+
+/** Capabilities only `read` tools may use (and every read tool uses one of them). */
+export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read', 'memory', 'user_agents'];
 
 /** The label stored and shown for a refused call (never model text). */
 export const REFUSED_LABEL = 'Refused';
@@ -156,6 +161,11 @@ interface HikuToolBase<A> {
   shaper: (raw: unknown, args: A) => HikuShapedResult;
   /** The read-back after a successful write (design 2.8): required for draft and live tools, optional for reads. */
   verify?: HikuVerifySpec<A>;
+  /**
+   * M047 reads (review NIT): what is stored of the args instead of the args themselves (values hashed). The
+   * result is then digested and redacted like any args. A throw stores `{ unstorable: true }`.
+   */
+  storedArgsOf?: (args: unknown) => Record<string, unknown>;
 }
 
 export interface HikuReadOrDraftTool<A = Record<string, unknown>> extends HikuToolBase<A> {
@@ -228,7 +238,13 @@ export type HikuToolDefinition = HikuReadOrDraftTool<any> | HikuLiveTool<any>;
 
 export interface HikuToolAccess {
   role: HikuStaffRole;
-  capabilities: Readonly<Record<HikuCapability, boolean>>;
+  /** A capability missing here is off (fail closed). */
+  capabilities: Readonly<Partial<Record<HikuCapability, boolean>>>;
+  /**
+   * M047 slice M: a narrowing only (a "My Hiku agent" answering in this chat). A tool it answers false for
+   * is refused as switched off; it is asked only AFTER the role and the switch allowed the tool.
+   */
+  allowTool?: (name: string) => boolean;
 }
 
 export type HikuToolCheck =
@@ -321,8 +337,10 @@ export class HikuToolRegistry {
       if (def.class !== 'read' && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_without_verify:${def.name}`);
       if (def.class === 'read' && def.verify !== undefined && !isVerifySpec(def.verify)) throw new Error(`hiku_tool_verify_invalid:${def.name}`);
       // M047 S7: a read tool is on `reads`, or on `reports` (the report tools store a row of Hiku's own).
-      if (def.class === 'read' && def.capability !== 'reads' && def.capability !== 'reports') throw new Error(`hiku_tool_read_capability:${def.name}`);
-      if (def.class !== 'read' && (def.capability === 'reads' || def.capability === 'reports')) throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
+      // M047 reads (R69): or on `db_query` / `ashby_read`, which only read-class tools may use.
+      // M047 slice M: or on `memory` / `user_agents` (their tools only post a proposal card; the user saves it).
+      if (def.class === 'read' && !HIKU_READ_CAPABILITIES.includes(def.capability)) throw new Error(`hiku_tool_read_capability:${def.name}`);
+      if (def.class !== 'read' && HIKU_READ_CAPABILITIES.includes(def.capability)) throw new Error(`hiku_tool_write_on_reads_switch:${def.name}`);
       // Defence in depth (F10): a tool on a live switch is a live tool, so it can only ever be carded.
       if (HIKU_LIVE_CAPABILITIES.includes(def.capability) && def.class !== 'live') {
         throw new Error(`hiku_tool_live_capability_not_live:${def.name}`);
@@ -349,6 +367,7 @@ export class HikuToolRegistry {
   enabledFor(access: HikuToolAccess): string[] {
     return this.list()
       .filter((def) => def.roles.includes(access.role) && access.capabilities[def.capability] === true)
+      .filter((def) => !access.allowTool || access.allowTool(def.name))
       .map((def) => def.name);
   }
 
@@ -358,6 +377,7 @@ export class HikuToolRegistry {
     if (!def) return { ok: false, code: 'unknown_tool', def: null };
     if (!def.roles.includes(access.role)) return { ok: false, code: 'role_not_allowed', def };
     if (access.capabilities[def.capability] !== true) return { ok: false, code: 'switched_off', def };
+    if (access.allowTool && !access.allowTool(def.name)) return { ok: false, code: 'not_in_agent', def };
     if (hasBadText(call.args) || pgJsonbOctets(call.args) > PG_CAPS.argsOctets) return { ok: false, code: 'invalid_args', def };
     const parsed = def.input.safeParse(call.args);
     if (!parsed.success) return { ok: false, code: 'invalid_args', def };
@@ -495,6 +515,8 @@ export const FREE_TEXT_ARG_KEYS: ReadonlySet<string> = new Set([
   'jd', 'interviewer_instructions', 'question', 'follow_up_hint', 'instruction', 'default_instruction', 'description', 'text',
   // R68: a candidate name searched for (candidates.search) is never stored as text.
   'name_contains',
+  // M047 slice M: a proposed memory or agent is stored with the call as its length and hash only.
+  'subject', 'instructions', 'starter', 'agent_name', 'label', 'hint',
 ]);
 /** Any other string longer than this is stored as `{chars, sha256}` too. */
 export const STORED_ARG_TEXT_MAX = 200;
@@ -519,6 +541,16 @@ export function digestFreeText(value: unknown, key = '', inRubric = false, depth
     return out;
   }
   return value;
+}
+
+/** The args a tool asks to store in their place (`storedArgsOf`), else the args. */
+function storedSource(def: HikuToolDefinition | null | undefined, rawArgs: unknown): unknown {
+  if (!def?.storedArgsOf) return rawArgs;
+  try {
+    return def.storedArgsOf(rawArgs);
+  } catch {
+    return { unstorable: true };
+  }
 }
 
 /** Args as stored: free text digested (R51), redacted (MUST 5), cleaned, canonical, size-capped the Postgres way (F3). */
@@ -620,6 +652,11 @@ export interface ExecuteToolCallInput {
   timeoutMs?: number;
   /** Called with the sanitised label right before the handler or preview runs (the status line). */
   onStart?: (label: string) => void;
+  /**
+   * R71: called once a draft has been saved and read back (the change log's second caller). Best effort: a
+   * throw is swallowed here (the caller reports it as an operator event); the saved draft stays.
+   */
+  onDraftSaved?: (saved: { tool: string; callId: string; args: Record<string, unknown>; raw: unknown; verification: HikuVerification | null }) => Promise<void>;
 }
 
 /** Run one tool call through every check, record it, and return what happened. */
@@ -642,7 +679,7 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     idx: ctx.idx,
     tool: toolName,
     class: def ? def.class : null,
-    args: storedArgs(rawArgs),
+    args: storedArgs(storedSource(def, rawArgs)),
     argsHash: argsHashOf(rawArgs),
     state: checked.ok ? 'executing' : 'refused',
     refusalCode: checked.ok ? null : checked.code,
@@ -657,7 +694,7 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
   const callId = recorded.row.id;
   if (!checked.ok) {
     // S10 review M3: a live tool's own sentence for a refusal before any card (role, switch, arguments).
-    if (def && def.class === 'live' && fixedSentence(def.refusedNotice) && ['role_not_allowed', 'switched_off', 'invalid_args'].includes(checked.code)) {
+    if (def && def.class === 'live' && fixedSentence(def.refusedNotice) && ['role_not_allowed', 'switched_off', 'not_in_agent', 'invalid_args'].includes(checked.code)) {
       try {
         await ctx.notice?.(def.refusedNotice);
       } catch {
@@ -791,6 +828,13 @@ export async function executeToolCall(input: ExecuteToolCallInput): Promise<Hiku
     verification = await runVerify(okDef.verify, { args: checked.args, raw: result.raw, ctx: toolCtx, mode: 'after_execute' }, timeoutMs);
     const v = verification;
     await recordAfterWrite(() => recorder.setToolCallVerification(callId, storedVerification(v)));
+  }
+  if (okDef.class === 'draft' && input.onDraftSaved) {
+    try {
+      await input.onDraftSaved({ tool: okDef.name, callId, args: checked.args, raw: result.raw, verification });
+    } catch {
+      // R71: not fail-closed for drafts; the caller reports a lost row, the saved draft stays.
+    }
   }
   return { kind: 'ok', callId, tool: okDef.name, cls: okDef.class, label: okLabel, result: shaped, httpStatus, verification };
 }

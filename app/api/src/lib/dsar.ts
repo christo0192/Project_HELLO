@@ -758,6 +758,40 @@ export async function deleteDSAR(
   const listedCount = typeof listAnswer.listed === 'number' ? listAnswer.listed : 0;
   deletedEntities.push(`ashby_link_erasure_listed:${listedCount}`);
 
+  // R71: the Ask Hiku change log keeps its rows but loses this person's name and text (0203): by HIKU
+  // candidate id, and by each Ashby candidate id this person was imported under. Before the candidate delete,
+  // while the links still name them. Fail-closed like the steps above: the request stays in progress with a
+  // failure audit, and the erasure stops here until a retry succeeds (the blanking is idempotent).
+  const changeLogFailed = async (code: string): Promise<DSARDeleteResult> => {
+    await client
+      .from('data_subject_requests')
+      .update({ request_status: 'in_progress', notes: `Ask Hiku change log erasure incomplete (${code})` })
+      .eq('id', dsarId);
+    await recordGovernanceAudit({
+      action: 'data_deleted',
+      actorId,
+      entityType: 'candidate',
+      entityId: candidateId,
+      details: { dsar_id: dsarId, stage: 'hiku_change_log_erasure', code },
+      outcome: 'failure',
+      correlationId: corrId,
+    }, clientOverride);
+    return { success: false, deletedEntities, blockedByLegalHolds: [], auditEntryId: null };
+  };
+  const { data: ashbyRows, error: ashbyErr } = await client
+    .from('ashby_application_links')
+    .select('external_candidate_id')
+    .eq('candidate_id', candidateId);
+  if (ashbyErr) return changeLogFailed('hiku_change_log_links_error');
+  const ashbyIds = [...new Set(((ashbyRows ?? []) as Array<{ external_candidate_id: string | null }>).map((r) => r.external_candidate_id).filter((x): x is string => typeof x === 'string'))];
+  let changeLogErased = 0;
+  for (const ashbyId of [null, ...ashbyIds]) {
+    const { data: erased, error: eraseErr } = await client.rpc('hiku_change_log_erase_candidate', { p_candidate_id: candidateId, p_ashby_candidate_id: ashbyId });
+    if (eraseErr) return changeLogFailed('hiku_change_log_erase_error');
+    changeLogErased += typeof erased === 'number' ? erased : 0;
+  }
+  deletedEntities.push(`hiku_change_log_erased:${changeLogErased}`);
+
   // Finally, delete the candidate
   const { error: candidateErr } = await client
     .from('candidates')

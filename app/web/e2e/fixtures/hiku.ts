@@ -17,6 +17,7 @@
  * The events endpoint answers `{events: [], idle: true}` at once unless a spec queued batches, so no test
  * holds a poll.
  */
+import { defaultHikuMineState, hikuMineRoutes, type HikuMineFixture } from './hiku-mine';
 import type {
   HikuActionInfo,
   HikuCard,
@@ -52,6 +53,8 @@ const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 
 export interface HikuFixtureState {
+  /** M047 slice M: attention, memory, My Hiku agents (hiku-mine.ts); off unless a spec switches it on. */
+  mine: HikuMineFixture;
   conversations: HikuConversationSummary[];
   details: Record<string, HikuConversationDetailResponse>;
   progress: Record<string, HikuProgressResponse>;
@@ -230,6 +233,7 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
   const second = shortChat(HIKU_SECOND_ID, 'Why did connect rate drop?', 'question', 2);
   const third = shortChat(HIKU_THIRD_ID, 'Weekly summary, 1 to 7 Sep', 'report', 9);
   return {
+    mine: defaultHikuMineState(),
     conversations: [main, second, third].map(({ conversation }) => ({ ...conversation })),
     details: { [HIKU_CONVERSATION_ID]: main, [HIKU_SECOND_ID]: second, [HIKU_THIRD_ID]: third },
     progress: { [HIKU_CONVERSATION_ID]: PROGRESS, [HIKU_SECOND_ID]: EMPTY_PROGRESS, [HIKU_THIRD_ID]: EMPTY_PROGRESS },
@@ -545,5 +549,7 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         return ok({ conversation_id: params.id, digest_opt_in: body.opt_in });
       },
     ],
+    // M047 slice M mount point.
+    ...hikuMineRoutes(),
   ];
 }

@@ -221,6 +221,8 @@ export function loadBaseFixtureRoutes(dir: URL = FIXTURES_DIR): FixtureRoutes {
     'GET /api/admin/r1/settings': { status: 200, body: monitor.lexy_settings },
     'GET /api/admin/audit': { status: 200, body: monitor.audit },
     'GET /api/recordings/health': { status: 200, body: monitor.recordings_health },
+    // R73: candidate.brief's recruiter notes (none in the fixtures).
+    'GET /api/notes': { status: 200, body: { notes: [] } },
   };
   Object.assign(routes, candidateRoutes(dir));
   for (const job of golive.jobs.jobs) routes[`GET /api/integrations/ashby/mission-control/jobs/${job.id}/stages`] = { status: 200, body: golive.stages };
@@ -312,6 +314,8 @@ export class FixtureRouteClient {
   /** The halt state answer (GET /api/phone/halt-state), changed by halt and clear (0110's rule). */
   haltState: { admission: { control_present: boolean; halted: boolean; halt_reason: string | null } } & Record<string, unknown> = { ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null } };
   readonly scorecards = new Map<string, unknown>();
+  /** M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). */
+  readonly reads = JSON.parse(readFileSync(new URL('reads.json', FIXTURES_DIR), 'utf8')) as { db_query: unknown; ashby: Record<string, unknown> };
 
   /** The route client's per-turn memo (the setup, report and go-live tools keep their turn state there). */
   turnMemo(turnId: string, userId: string): Map<string, unknown> | null {
@@ -404,6 +408,22 @@ export class FixtureRouteClient {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const live = this.liveRoutes(method, path, b);
     if (live) return live;
+    // M047 reads: the database query and the Ashby reads (invented answers, by operation).
+    if (method === 'POST' && path === '/api/hiku/reads/db-query') return { status: 200, body: this.reads.db_query };
+    if (method === 'POST' && path === '/api/hiku/reads/ashby') {
+      const answer = this.reads.ashby[String(b.op)];
+      return { status: 200, body: answer ?? { ok: false, code: 'not_found' } };
+    }
+    // R71: the Ashby writes and the change log (invented answers: one Christy job, one change).
+    if (method === 'POST' && path === '/api/hiku/writes/move/preview') return { status: 200, body: EVAL_MOVE_PREVIEW };
+    if (method === 'POST' && path === '/api/hiku/writes/note/preview') return { status: 200, body: EVAL_NOTE_PREVIEW };
+    // The writes themselves and their read-backs (a case plants a timeout or a 500 to make one unclear).
+    if (method === 'POST' && path === '/api/hiku/writes/note') return { status: 200, body: { ok: true, note_id: 'n0000000-0000-4000-8000-000000000001' } };
+    if (method === 'POST' && path === '/api/hiku/writes/note/check') return { status: 200, body: { ok: true, found: true } };
+    if (method === 'POST' && path === '/api/hiku/writes/move') return { status: 200, body: { ok: true } };
+    if (method === 'POST' && path === '/api/hiku/writes/move/check') return { status: 200, body: { ok: true, stage: 'after' } };
+    if (method === 'POST' && path === '/api/hiku/email-draft') return { status: 200, body: { ok: true, name: 'Asha Example', profileUrl: null } };
+    if (method === 'GET' && path === '/api/hiku/changes') return { status: 200, body: { data: { changes: EVAL_CHANGES, more: false } } };
     if (method === 'GET' && path === '/api/roles') return { status: 200, body: [...this.roles.values()] };
     let m = /^\/api\/roles\/([0-9a-f-]{36})$/.exec(path);
     if (m && method === 'GET') {
@@ -526,3 +546,41 @@ export function duplicateLabel(agentName: unknown, title: string): string {
   const name = typeof agentName === 'string' ? agentName.trim() : '';
   return `${(name || title.trim()).slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
 }
+
+/** R71 eval answers: a move into Christy's stage of a live job (the card's first line per the ruling). */
+const EVAL_APP = 'a1a1a1a1-0000-4000-8000-000000000001';
+const EVAL_MOVE_PREVIEW = {
+  ok: true,
+  material: { application_id: EVAL_APP, stage_now_id: 'd1d1d1d1-0000-4000-8000-000000000001', stage_after_id: 'd1d1d1d1-0000-4000-8000-000000000002', effect: 'starts' },
+  card: {
+    title: 'Move in Ashby',
+    facts: [{ label: 'Candidate', value: 'Asha Example' }, { label: 'Job', value: 'Sales Program Advisor' }, { label: 'Stage now', value: 'Application Review' }, { label: 'Stage after', value: 'AI Screening' }],
+    lines: ["This starts Christy's screening: she will phone Asha Example in calling hours.", 'Ashby may run its own automations for this stage too.'],
+    application_id: EVAL_APP, stage_now_id: 'd1d1d1d1-0000-4000-8000-000000000001', stage_after_id: 'd1d1d1d1-0000-4000-8000-000000000002', effect: 'starts',
+  },
+};
+const EVAL_NOTE_TEXT = `Strong on objections, available from January.\n\nAdded by dana.admin${String.fromCharCode(64)}example.test via HIKU (ref A1B2C)`;
+const EVAL_NOTE_PREVIEW = {
+  ok: true,
+  material: { candidate_id: 'dddddddd-1111-4111-8111-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C' },
+  card: {
+    title: 'Add a note in Ashby',
+    facts: [
+      { label: 'Candidate', value: 'Asha Example' },
+      { label: 'Job', value: 'Sales Program Advisor' },
+      { label: 'Contact', value: 'e-mail ash…' },
+      { label: 'Note', value: EVAL_NOTE_TEXT },
+      { label: 'Notify people who follow this candidate', value: 'No' },
+      { label: 'Private', value: 'No' },
+    ],
+    note_text: EVAL_NOTE_TEXT,
+    lines: ["The note goes into Ashby as written above. Ashby shows HIKU's key as its author, so the last line names you."],
+    candidate_id: 'dddddddd-1111-4111-8111-000000000001', note_sha256: '0'.repeat(64), notify: false, ref: 'A1B2C',
+  },
+};
+const EVAL_CHANGES = [{
+  id: 'log-1', createdAt: '2026-12-15T06:10:00.000Z', completedAt: '2026-12-15T06:10:03.000Z', source: 'confirm', action: 'ashby.pause_mapping',
+  actorId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', actorEmail: `ravi.admin${String.fromCharCode(64)}example.com`, actorRole: 'admin', conversationId: null, pendingActionId: null,
+  targetKind: 'mapping', targetId: null, targetName: 'Data Analyst', ashbyCandidateId: null, ashbyApplicationId: null, ashbyJobId: null,
+  before: 'Live', after: 'Paused', detail: null, outcome: 'done', outcomeCode: null,
+}];

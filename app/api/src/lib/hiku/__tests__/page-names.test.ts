@@ -27,6 +27,14 @@ describe('page names in fixed sentences (R64)', () => {
     expect(HALT_CONTROL).toContain('Halt all calling');
   });
 
+  it('slice M: every page name the attention list hands the model is the menu\'s own name for that link', async () => {
+    const { ATTENTION_PAGE_NAMES } = await import('../mine/attention.js');
+    for (const [link, name] of Object.entries(ATTENTION_PAGE_NAMES)) {
+      expect(LAYOUT, `${link} -> ${name}`).toContain(`[/^\\/${link.slice(1)}/, '${name}']`);
+    }
+    expect(ATTENTION_PAGE_NAMES['/ashby-mission-control']).toBe('Ashby Live Jobs');
+  });
+
   it('no sentence names another "... page"', () => {
     const found: string[] = [];
     for (const { name, text } of sources) {

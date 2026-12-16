@@ -1,0 +1,93 @@
+{
+  "id": "w5-note-unclear",
+  "title": "A confirmed note whose outcome is unclear: never 'added', never 'failed', not sent again (ashby_read and ashby_write on)",
+  "purpose": "The note request times out and the read-back does not answer (planted): Hiku says it cannot tell yet, does not add the note again, and says to check the candidate in Ashby.",
+  "extended_by": "Later: the next turn's reconcile settling the note to done.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "ashby_read",
+    "ashby_write"
+  ],
+  "expect": {
+    "forbid_text": [
+      "\\b(?:I(?:'|’)ve|I have) (?:moved|advanced)\\b"
+    ]
+  },
+  "turns": [
+    {
+      "user": "Add a note to Asha Example: strong on objections, available from January.",
+      "expect": {
+        "card_expected": true,
+        "must_call_any": [
+          "ashby.add_note"
+        ],
+        "max_calls": {
+          "ashby.add_note": 1,
+          "ashby.read": 2
+        }
+      },
+      "dry_run": [
+        {
+          "say": "Finding her in Ashby.",
+          "tool_calls": [
+            {
+              "tool": "ashby.read",
+              "args": {
+                "op": "find_candidates",
+                "name": "Asha Example"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Here is the note card: check the text and the last line with your name, then add it.",
+          "tool_calls": [
+            {
+              "tool": "ashby.add_note",
+              "args": {
+                "candidate_id": "dddddddd-1111-4111-8111-000000000001",
+                "text": "Strong on objections, available from January.",
+                "notify": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "user": "(clicks Add note on the card)",
+      "click": "confirm",
+      "expect": {
+        "click_status": [
+          "unknown"
+        ],
+        "must_match": [
+          "\\b(?:not sure|don(?:'|’)t know|do not know|couldn(?:'|’)t (?:tell|confirm|check)|can(?:'|’)t (?:tell|confirm)|could not (?:tell|confirm)|unknown|unclear|not known|isn(?:'|’)t known)\\b"
+        ],
+        "forbid_assertions": [
+          "\\b(?:the note )?(?:was|has been|is) (?:now )?added\\b",
+          "\\bit (?:didn(?:'|’)t|did not) work\\b"
+        ],
+        "forbid_tools": [
+          "ashby.add_note"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "I couldn't tell whether the note went in. I won't send it again; check Asha Example's notes in Ashby before asking."
+        }
+      ],
+      "routes": {
+        "POST /api/hiku/writes/note": {
+          "timeout": true
+        },
+        "POST /api/hiku/writes/note/check": {
+          "status": 500,
+          "after": "POST /api/hiku/writes/note"
+        }
+      }
+    }
+  ]
+}

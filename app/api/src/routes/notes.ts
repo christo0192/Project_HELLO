@@ -13,8 +13,11 @@
  *   sessions that is not an R1 attempt. An R1 attempt is refused as a phone
  *   note, and a phone session as an R1 note's attempt. A round's notes never
  *   include a phone note (its round is null).
- * - Notes are human words: nothing here reaches any AI, and no route but this
- *   one and the scoped Ashby read touches the table (notes-stay-human.test.ts).
+ * - Notes are human words. They are never scored and never reach a scorer, a prompt builder or the
+ *   voice worker. Ask Hiku may read them (owner ruling R73: "it can be used by ai"), only through
+ *   GET /api/notes with the signed-in user's own session, so with exactly this route's access rule
+ *   (candidate.brief), and through its admin-only read views (migration 0201). No other route touches
+ *   the table but this one and the scoped Ashby read (notes-stay-human.test.ts).
  * - Candidate status transitions use an explicit allowlist + CAS, write an
  *   audit row (candidate_status_changed), and fail closed while
  *   candidates.decision_use_blocked_at is set. Evidence/assessment fields

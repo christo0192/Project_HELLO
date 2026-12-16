@@ -22,8 +22,12 @@ import type { NoticeTone } from '../components/design';
 import { ChatList } from '../components/hiku/ChatList';
 import { Composer, type ComposerKind } from '../components/hiku/Composer';
 import { HikuHome } from '../components/hiku/HikuHome';
-import { MessageList } from '../components/hiku/MessageList';
+// M047 slice M mount points: attention list, memory, "My Hiku agents" (components/hiku/mine).
+import { useHikuMine } from '../components/hiku/mine/useHikuMine';
+import { HikuMineContext } from '../components/hiku/mine/MineCards';
+import { MessageList, UserBubble } from '../components/hiku/MessageList';
 import { ProgressPanel } from '../components/hiku/ProgressPanel';
+import { WorkingRow, WorkingStatus, type WorkingRowProps } from '../components/hiku/WorkingRow';
 import { ApiError } from '../lib/api-client';
 import { actionFor, addOptimistic, emptyDetail, failOptimistic, turnActive } from '../lib/hiku/cache';
 import { parseCard, parseConfirmCard, type ConfirmCardData } from '../lib/hiku/cards';
@@ -33,7 +37,6 @@ import { cancelUpload, refuseUpload, startUpload, useHikuUpload } from '../lib/h
 import type { HikuCachedDetail } from '../lib/hiku/cache';
 import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS, refusalText } from '../lib/hiku/copy';
 import { saveDigestOptIn, useDigestOnOpen } from '../lib/hiku/digest';
-import { clampLabel } from '../lib/hiku/format';
 import {
   activeTurnKey,
   afterSend,
@@ -48,6 +51,7 @@ import {
   useHikuSend,
 } from '../lib/hiku/queries';
 import type { HikuConversationKind, HikuConversationListResponse, HikuHealthResponse } from '../lib/hiku/types';
+import { isSeriousText, isWaiting, plainReason } from '../lib/hiku/working';
 import { queryKeys } from '../lib/query/keys';
 import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 
@@ -91,6 +95,14 @@ function newestPendingCardMessage(detail: HikuCachedDetail | null): string | nul
     return state === 'pending' ? m.id : null;
   }
   return null;
+}
+
+/** When the running turn began, if the chat read says and it is believable (a reload mid-wait keeps its seconds). */
+function turnStartMs(detail: HikuCachedDetail | null): number | null {
+  if (!detail?.turn || !turnActive(detail)) return null;
+  const at = Date.parse(detail.turn.created_at ?? '');
+  const now = Date.now();
+  return Number.isFinite(at) && at <= now && now - at < 10 * 60_000 ? at : null;
 }
 
 function blockFromHealth(health: HikuHealthResponse | undefined): Block | null {
@@ -152,6 +164,14 @@ export function AskHikuPage() {
   const [stickyRefusal, setStickyRefusal] = useState<string | null>(null);
   const [focusActionId, setFocusActionId] = useState<string | null>(null);
   const [chatsOpen, setChatsOpen] = useState(false);
+  // The working row (R70): a new chat being made from the home view (its first message, shown at once),
+  // a Confirm or Not yet press still on its way, the confirmation turn it started, and a Stop pressed.
+  const [starting, setStarting] = useState<{ text: string; kind: ComposerKind } | null>(null);
+  // Per chat (a press in one chat never shows a wait in another): the press still on its way, which
+  // button it was (only a real Confirm says "Checking that it went through"), and the turn it started.
+  const [decisions, setDecisions] = useState<Record<string, { pressed: boolean; which: 'confirm' | 'decline'; turnId: string | null }>>({});
+  const [stoppingTurnId, setStoppingTurnId] = useState<string | null>(null);
+  const [stopFailed, setStopFailed] = useState<string | null>(null);
   const [progressOpen, setProgressOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -190,6 +210,8 @@ export function AskHikuPage() {
 
   const events = useHikuEvents(conversationId, cache, { turnKey, onCardArrived });
   const sender = useHikuSend(conversationId, cache);
+  // M047 slice M mount point.
+  const mine = useHikuMine({ conversationId: conversationId ?? null, text, onText: setText, menuRef });
   const actions = useHikuAction(conversationId, cache);
 
   const readChat = useCallback(() => {
@@ -285,10 +307,18 @@ export function AskHikuPage() {
   const startChat = async (value: string) => {
     setSending(true);
     setHomeError(null);
+    setStarting({ text: value, kind });
     let created: string | null = null;
     try {
       const { conversation } = await api.hikuCreateConversation(kind ? { kind } : {});
       created = conversation.id;
+      // M047 slice M mount point: the agent picked on the home page answers in the new chat. If it could not
+      // be set, nothing is sent: the chat opens with the text kept and the failure shown (review N6).
+      if (!(await mine.applyTo(conversation.id))) {
+        void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+        navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
+        return;
+      }
       const key = queryKeys.hikuConversation(prefix, conversation.id);
       const seed = emptyDetail(conversation);
       const clientMessageId = newClientMessageId();
@@ -307,15 +337,26 @@ export function AskHikuPage() {
       navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
     } catch (error) {
       if (!created) {
+        setStarting(null);
         noteRefusal(error);
         // The API's own words (too many chats) or the design's for its code; never the first-person line.
         const words = sendErrorText(error);
         setHomeError(words === HIKU_COPY.wentWrong ? HIKU_COPY.createFailed : words);
+      } else {
+        // Made but not opened: never leave the "being made" view up with nothing behind it.
+        setStarting(null);
       }
     } finally {
       setSending(false);
     }
   };
+
+  // The new chat's view takes over from the "being made" view only once its address is open: the
+  // router's navigation is a transition, so clearing it with the send would leave a moment with no
+  // wait at all (the row would restart and the status region would speak twice).
+  useEffect(() => {
+    if (conversationId) setStarting(null);
+  }, [conversationId]);
 
   const onPrefill = (value: string) => {
     setText(value);
@@ -342,16 +383,39 @@ export function AskHikuPage() {
   const cancelTurn = async () => {
     const turnId = detail?.turn?.id;
     if (!turnId) return;
+    setStopFailed(null);
+    setStoppingTurnId(turnId);
     try {
       // 202 `{cancel_requested}`: the turn stops between steps and the poll reports how it ended.
       await api.hikuCancelTurn(turnId);
-    } catch {
-      // 409 `turn_not_active`: it already ended; the poll says how.
+    } catch (error) {
+      // 409 `turn_not_active`: it already ended; the poll says how. Anything else: the stop did not
+      // go through and the turn runs on, so the row goes back to working and Stop can be pressed again.
+      if (error instanceof ApiError && error.status === 409) return;
+      setStoppingTurnId((held) => (held === turnId ? null : held));
+      setStopFailed(turnId);
     }
   };
 
-  const onConfirm = (card: ConfirmCardData) => actions.confirm(card, card.preview_hash);
-  const onDecline = (card: ConfirmCardData) => actions.decline(card);
+  /**
+   * Confirm and Not yet: the working row shows at once (plain words), and stays plain for the
+   * confirmation turn the decision starts (its id is in the chat once the answer is written).
+   */
+  const decide = async (which: 'confirm' | 'decline', run: () => ReturnType<typeof actions.confirm>) => {
+    const chat = conversationId;
+    if (!chat) return run();
+    const key = detailKey;
+    setDecisions((all) => ({ ...all, [chat]: { pressed: true, which, turnId: all[chat]?.turnId ?? null } }));
+    try {
+      return await run();
+    } finally {
+      const held = cache.client.getQueryData<HikuCachedDetail>(key);
+      const turnId = held?.turn && turnActive(held) ? held.turn.id : null;
+      setDecisions((all) => ({ ...all, [chat]: { pressed: false, which, turnId: turnId ?? all[chat]?.turnId ?? null } }));
+    }
+  };
+  const onConfirm = (card: ConfirmCardData) => decide('confirm', () => actions.confirm(card, card.preview_hash));
+  const onDecline = (card: ConfirmCardData) => decide('decline', () => actions.decline(card));
 
   /** Archive this chat (409 while a turn runs: the server's words are shown). */
   const archive = async () => {
@@ -391,13 +455,43 @@ export function AskHikuPage() {
   const agentMissing = progressQuery.data?.progress_detail?.role_and_jd === HIKU_AGENT_MISSING;
   const roleId = agentMissing ? null : (detail?.conversation.role_id ?? progressQuery.data?.role_id ?? null);
 
-  const statusText = !active
-    ? null
-    : detail?.status?.kind === 'queued'
-      ? clampLabel(detail.status.text)
-      : detail?.status?.kind === 'tool'
-        ? clampLabel(detail.status.label)
-        : HIKU_COPY.thinking;
+  // The working row (R70): up from the moment a message is sent until the turn ends; a lost connection,
+  // a refusal, a failure or the end of the turn takes it away at once.
+  const here = conversationId ? decisions[conversationId] : undefined;
+  const confirmPressed = here?.pressed === true;
+  const chatWaiting = Boolean(conversationId) && isWaiting(detail, { confirmPressed, lostTouch: events.lostTouch });
+  const homeWaiting = !conversationId && starting !== null;
+  const waiting = chatWaiting || homeWaiting;
+  // When this wait began: kept from the home view into the new chat, started again in another chat.
+  const waitStart = useRef<{ chat: string | null; at: number } | null>(null);
+  if (!waiting) waitStart.current = null;
+  else if (waitStart.current === null || (waitStart.current.chat !== null && waitStart.current.chat !== conversationId)) {
+    waitStart.current = { chat: conversationId, at: turnStartMs(detail) ?? Date.now() };
+  } else waitStart.current.chat = conversationId;
+  const wait: WorkingRowProps | null =
+    waiting && waitStart.current !== null
+      ? {
+          startedAt: waitStart.current.at,
+          status: chatWaiting && active ? (detail?.status ?? null) : null,
+          plain: homeWaiting ? (isSeriousText(starting?.text) ? 'serious' : null) : plainReason(detail, { confirmPressed, confirmTurnId: here?.turnId ?? null, decision: here?.which }),
+          stopping: Boolean(active && detail?.turn && detail.turn.id === stoppingTurnId),
+          canStop: Boolean(active && detail?.turn),
+        }
+      : null;
+  const workingRow = wait ? <WorkingRow {...wait} /> : null;
+
+  // The row comes into view when it appears (unless a confirmation card waits for a decision: then the
+  // card's own rule above holds and nothing moves).
+  const rowShown = wait !== null;
+  useEffect(() => {
+    if (!rowShown) return;
+    const el = scrollerRef.current;
+    if (!el || newestPendingCardMessage(latestDetail.current)) return;
+    const row = el.querySelector<HTMLElement>('[data-hiku-working]');
+    if (!row) return;
+    const over = row.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom + 12;
+    if (over > 0) el.scrollTop += over;
+  }, [rowShown, conversationId]);
 
   const chatList = (
     <ChatList
@@ -458,6 +552,7 @@ export function AskHikuPage() {
     // A short window (a phone on its side, 200-400% zoom): the chat's own height would leave the messages
     // no room at all, so the page grows instead, the messages keep a fixed area and the page scrolls.
     <div className="flex h-[calc(100dvh-4.5rem-2px)] min-h-[420px] overflow-hidden rounded-sheet lg:h-[calc(100vh/var(--app-zoom,1)-1rem-2px)] [@media(max-height:560px)]:h-auto [@media(max-height:560px)]:overflow-visible">
+      <WorkingStatus wait={wait} />
       {!narrow && <div className="flex w-[300px] shrink-0 flex-col border-r border-line-strong bg-surface-secondary">{chatList}</div>}
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -470,6 +565,7 @@ export function AskHikuPage() {
                 {subtitle && <p className="truncate text-label text-ink-secondary">{subtitle}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {!narrow && mine.buttons}
                 {narrow && (
                   <Button ref={chatsButtonRef} size="sm" className={TOUCH} onClick={() => setChatsOpen(true)}>
                     {HIKU_COPY.chatsButton}
@@ -501,6 +597,8 @@ export function AskHikuPage() {
                             },
                           ]
                         : []),
+                      // M047 slice M mount point: on a phone, Memory and My Hiku agents live in this menu.
+                      ...(narrow ? mine.menuItems : []),
                       {
                         key: 'archive',
                         label: HIKU_COPY.archiveChat,
@@ -527,9 +625,18 @@ export function AskHikuPage() {
               </div>
             )}
 
-            <div ref={scrollerRef} data-hiku-scroller="" className="min-h-0 flex-1 scroll-mt-16 overflow-y-auto [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none">
+            {/* Focusable, so a keyboard can scroll a long chat (a chat of plain text has nothing else to focus). */}
+            <div
+              ref={scrollerRef}
+              data-hiku-scroller=""
+              role="region"
+              aria-label={HIKU_COPY.messagesRegion}
+              tabIndex={0}
+              className="min-h-0 flex-1 scroll-mt-16 overflow-y-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none"
+            >
               <div className="mx-auto w-full max-w-[860px] px-4 py-6 sm:px-8">
                 {detail ? (
+                  <HikuMineContext.Provider value={mine.context}>
                   <MessageList
                     detail={detail}
                     focusActionId={focusActionId}
@@ -540,7 +647,9 @@ export function AskHikuPage() {
                     onRetrySend={(id, body) => void sender.retry(id, body).catch(noteRefusal)}
                     onRetryLast={retryLast}
                     blockText={block?.text ?? null}
+                    after={workingRow}
                   />
+                  </HikuMineContext.Provider>
                 ) : detailQuery.isError ? (
                   <ErrorPanel message={HIKU_COPY.chatReadFailed} onRetry={() => void detailQuery.refetch()} retryLabel={HIKU_COPY.retry} />
                 ) : (
@@ -555,10 +664,13 @@ export function AskHikuPage() {
 
             <div className="px-4 pb-3 pt-2 sm:px-8">
               <div className="mx-auto w-full max-w-[860px]">
-                <div className="mb-2 flex min-h-6 items-center gap-3">
-                  <p role="status" aria-live="polite" className="min-w-0 flex-1 truncate text-label text-ink-secondary">
-                    {statusText}
-                  </p>
+                {/* The words of the wait are in the working row; Stop stays here, by the box. */}
+                <div className="mb-2 flex min-h-6 items-center justify-end gap-3">
+                  {active && detail?.turn && stopFailed === detail.turn.id && (
+                    <p role="alert" data-hiku-stop-failed="" className="min-w-0 flex-1 text-label text-error-text">
+                      {HIKU_COPY.stopFailed}
+                    </p>
+                  )}
                   {active && detail?.turn && (
                     <button
                       type="button"
@@ -590,7 +702,9 @@ export function AskHikuPage() {
                     {upload.error.text}
                   </InlineNotice>
                 )}
+                {mine.chip}
                 <Composer
+                  mention={mine.mention}
                   attach={{
                     onFile: attachFile,
                     disabledReason: attachReason,
@@ -615,6 +729,45 @@ export function AskHikuPage() {
               </div>
             </div>
           </>
+        ) : starting ? (
+          // A new chat is being made: the first message and the working row at once, laid out as the chat
+          // will be, so there is no dead gap while the chat is created and opened.
+          <div className="flex min-h-0 flex-1 flex-col" data-hiku-starting="">
+            <header className="flex flex-wrap items-start gap-3 border-b border-line-strong px-4 py-3 sm:px-8">
+              <div className="min-w-0 basis-full md:flex-1 md:basis-0">
+                <h1 className="truncate text-section text-ink">{HIKU_COPY.newChatTitle}</h1>
+              </div>
+            </header>
+            <div
+              role="region"
+              aria-label={HIKU_COPY.messagesRegion}
+              tabIndex={0}
+              className="min-h-0 flex-1 overflow-y-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink [@media(max-height:560px)]:h-[16rem] [@media(max-height:560px)]:flex-none"
+            >
+              <div className="mx-auto w-full max-w-[860px] space-y-5 px-4 py-6 sm:px-8">
+                <article aria-label="You said" className="flex flex-col items-end gap-1.5">
+                  <UserBubble text={starting.text} />
+                </article>
+                {workingRow}
+              </div>
+            </div>
+            <div className="px-4 pb-3 pt-2 sm:px-8">
+              <div className="mx-auto w-full max-w-[860px]">
+                <div className="mb-2 min-h-6" />
+                <Composer
+                  value=""
+                  onChange={() => {}}
+                  onSend={() => {}}
+                  placeholder={HIKU_COPY.replyPlaceholder}
+                  sending
+                  kind={starting.kind}
+                  kindLocked
+                  textareaRef={textareaRef}
+                  rows={2}
+                />
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <HikuHome
@@ -633,6 +786,14 @@ export function AskHikuPage() {
                       {homeError}
                     </InlineNotice>
                   )}
+                  {mine.chip}
+                </>
+              }
+              mention={mine.mention}
+              extra={
+                <>
+                  <div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>
+                  {mine.home}
                 </>
               }
               textareaRef={textareaRef}
@@ -677,6 +838,7 @@ export function AskHikuPage() {
         </Dialog>
       )}
 
+      {mine.panels}
       {narrow && conversationId && (
         <SlideOver open={chatsOpen} onClose={() => setChatsOpen(false)} title={HIKU_COPY.chatsButton} idPrefix="hiku-chats" returnFocusRef={chatsButtonRef}>
           {chatList}
