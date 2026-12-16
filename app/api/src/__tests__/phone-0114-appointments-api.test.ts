@@ -63,15 +63,17 @@ describe('the migration registry', () => {
     // 0199 (the dial limit) re-lifts admit_phone_attempt from 0130, so it sits first.
     // 0208 (cold / warm routing) re-lifts admit and ensure from 0199 / 0130, so it sits first.
     // 0212 (one person on a new job) re-lifts ensure from 0208, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0208');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0199');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[7].name).toBe('0114');
-    expect(PHONE_MIGRATIONS[7].sql).toBe(MIGRATION_0114);
+    // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0208');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0125');
+    expect(PHONE_MIGRATIONS[8].name).toBe('0114');
+    expect(PHONE_MIGRATIONS[8].sql).toBe(MIGRATION_0114);
     const names = PHONE_MIGRATIONS.map((m) => m.name);
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0113'));
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0112'));

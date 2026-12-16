@@ -231,6 +231,16 @@ export const api = {
       body: JSON.stringify({ question }),
     }),
   /**
+   * "Shorten with Ask Hiku": the job description rewritten to at most 1,500
+   * characters from its own facts. Writes nothing; a 422 carries a plain
+   * message, and the caller leaves the person's text as it was.
+   */
+  shortenJobDescription: (jd: string, title?: string) =>
+    request<{ jd: string; dropped_numbers?: string[] }>('/api/roles/jd/shorten', {
+      method: 'POST',
+      body: JSON.stringify(title && title.trim() ? { jd, title: title.trim().slice(0, 200) } : { jd }),
+    }),
+  /**
    * Remove a role. ARCHIVES it when candidates or sessions reference it.
    *
    * The caller must tell the operator WHICH happened — "gone from the list"

@@ -1223,6 +1223,21 @@ fi
 log '0212: PASS — Christy tag on a newer application assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0215: Christy reads up to 1,500 characters of the job description
+# (PHONE_JD_MAX_CHARS). A 2,000+ character JD comes back as exactly its first
+# 1,500 characters, a 556-character one unchanged. One rolled-back transaction.
+# =====================================================================
+log '0215: phone job description cut (1,500 characters) assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/phone_jd_1500_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0215 phone job description cut assertions FAILED.'
+  exit 1
+fi
+log '0215: PASS — get_phone_assessment_state keeps 1,500 characters of the job description.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

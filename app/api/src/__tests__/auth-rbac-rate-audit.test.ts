@@ -1260,6 +1260,17 @@ describe('POST /api/roles/draft is rate limited apart from the rest of /api/role
     expect(res.headers['x-ratelimit-limit']).toBe('20');
   });
 
+  it('SHORTEN WITH ASK HIKU HAS THE STRICT BUCKET too', async () => {
+    // Model-invoking like Rephrase. A blank JD is refused before the generator, after the limiter.
+    const app = createAuthedApp(makeInterviewer());
+    const res = await request(app)
+      .post('/api/roles/jd/shorten')
+      .set('Authorization', VALID_TOKEN)
+      .send({ jd: '   ' });
+    expect(res.status).toBe(400);
+    expect(res.headers['x-ratelimit-limit']).toBe('20');
+  });
+
   it('SCOREBAR ASK HIKU HAS THE STRICT BUCKET too, and only on its POST', async () => {
     // The same hole as Rephrase: without its own `app.post(...)` registration
     // the model-invoking metric draft silently falls back to the loose

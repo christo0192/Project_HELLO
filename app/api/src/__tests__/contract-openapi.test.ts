@@ -829,7 +829,10 @@ describe('OpenAPI document integrity', () => {
     // 0212 adds ONE admin write: POST /api/integrations/ashby/mission-control/tags/new-application-backfill
     //   (the Christy tag backfill for people waiting on a newer application; inline bodies, no new
     //   schema). 244 + 1 = 245.
-    expect(Object.keys(paths).length).toBe(245);
+    // "Shorten with Ask Hiku" adds ONE recruiter path: POST /api/roles/jd/shorten, which rewrites a
+    //   job description to at most 1,500 characters and writes nothing (inline bodies, no new
+    //   schema). 245 + 1 = 246.
+    expect(Object.keys(paths).length).toBe(246);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

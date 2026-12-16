@@ -273,6 +273,9 @@ describe('0138 shape', () => {
       // phone_engagements, alters two partner tables and declares or re-declares partner functions and one
       // read; it alters none of these tables.
       '0214_hiku_ashby_call_now.sql',
+      // 0215_phone_jd_1500.sql (Christy reads 1,500 characters of the job description) re-declares
+      // get_phone_assessment_state with one changed line; it touches none of these tables.
+      '0215_phone_jd_1500.sql',
     ]);
   });
 

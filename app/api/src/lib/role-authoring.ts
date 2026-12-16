@@ -48,6 +48,14 @@ import {
 } from './phone-screening/question-validation.js';
 
 /**
+ * What the draft prompt asks for. Christy reads at most PHONE_JD_MAX_CHARS (1,500) of a phone
+ * agent's job description; the draft aims lower, and the editor counts it and holds Save on a
+ * changed JD over the limit (with "Shorten with Ask Hiku" beside it), so a draft that still runs
+ * long is never saved as is.
+ */
+export const JD_DRAFT_TARGET_CHARS = 1300;
+
+/**
  * Openings the screening worker cannot speak — an instruction TO an
  * interviewer, not a question FOR a candidate.
  */
@@ -283,7 +291,9 @@ export class RoleDraftError extends Error {
       | 'invalid_output'
       | 'output_too_long'
       | 'timeout'
-      | 'provider_error',
+      | 'provider_error'
+      // "Shorten with Ask Hiku" (`jd-shorten.ts`): the pasted text is more than the model is given.
+      | 'input_too_long',
     readonly detail?: readonly string[],
     /**
      * Attempts actually spent. Carried so the job row can record it: without
@@ -386,7 +396,7 @@ JOB ROLE: ${jobRole}
 ${repair}
 Return ONLY a JSON object with exactly these keys:
 {
-  "jd": "a job description of 120-250 words, plain prose, no markdown, no bullet characters",
+  "jd": "a job description of 120-200 words and at most ${JD_DRAFT_TARGET_CHARS} characters, plain prose, no markdown, no bullet characters",
   "required_skills": ["6 to 10 short skill names, each 1-4 words"],
   "profile_relevance": [
     { "question": "...", "weight": 1 }

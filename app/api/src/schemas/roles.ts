@@ -55,6 +55,18 @@ export const rephraseQuestionSchema = z
 
 export type RephraseQuestionInput = z.infer<typeof rephraseQuestionSchema>;
 
+/**
+ * "Shorten with Ask Hiku". The JD bound is the role routes' own 100,000, so anything the editor
+ * can hold can be sent; the model reads at most 30,000 (`JD_SHORTEN_MAX_INPUT_CHARS`), and more
+ * is a 422 in plain words, not a 400.
+ */
+export const shortenJdSchema = z
+  .object({
+    title: z.string().max(200).optional(),
+    jd: z.string().trim().min(1, 'jd is required').max(100_000),
+  })
+  .strict();
+
 // 0169: the three phone bot types. `interest_check` mirrors (bot_type = 'cold').
 export const BOT_TYPES = ['cold', 'warm', 'reactivation'] as const;
 export type BotType = (typeof BOT_TYPES)[number];

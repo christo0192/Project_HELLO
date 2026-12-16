@@ -67,6 +67,16 @@ import { fileURLToPath } from 'node:url';
 // ashby-tag-new-application-migration.test.ts strips them back to 0208), and adds
 // the Christy tag and hold-release functions. It is the newest ensure body, so it
 // sits FIRST.
+// 0215 (Christy reads 1,500 characters of the job description) re-declares
+// get_phone_assessment_state from 0070 BYTE FOR BYTE apart from one marked line
+// (`left(v_role.jd, 1500)`; phone-jd-1500-migration.test.ts strips it back to
+// 0070). It is the newest body of that read, so it sits FIRST.
+export const MIGRATION_0215_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0215_phone_jd_1500.sql', import.meta.url),
+);
+
+export const MIGRATION_0215 = readFileSync(MIGRATION_0215_PATH, 'utf8');
+
 export const MIGRATION_0212_PATH = fileURLToPath(
   new URL(
     '../../../../supabase/migrations/0212_ashby_tag_new_application.sql',
@@ -475,6 +485,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0215 — the 1,500-character job description: get_phone_assessment_state
+    // (0070 + one marked line), so it precedes 0070 and everything else.
+    { name: '0215', sql: MIGRATION_0215 },
     // 0212 — one person on a new job: ensure_ashby_phone_engagement (0208 + two
     // marked hunks), so it precedes 0208.
     { name: '0212', sql: MIGRATION_0212 },

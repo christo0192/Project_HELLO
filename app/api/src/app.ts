@@ -536,6 +536,11 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.post('/api/roles/questions/rephrase', createRateLimitMiddleware({
     config: strictRateLimit, prefix: 'role-rephrase:', useUserKey: true,
   }));
+  // "Shorten with Ask Hiku" on the job description: model-invoking like Rephrase,
+  // so the same strict bucket under its own prefix, mounted on the POST only.
+  app.post('/api/roles/jd/shorten', createRateLimitMiddleware({
+    config: strictRateLimit, prefix: 'role-jd-shorten:', useUserKey: true,
+  }));
   app.use('/api/candidates', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'candidates:', useUserKey: true }));
   app.use('/api/interview-rounds', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'r1-rounds:', useUserKey: true }));
   // R1 candidate routes (link-token authenticated): their own per-IP bucket for

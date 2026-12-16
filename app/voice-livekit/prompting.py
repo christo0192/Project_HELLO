@@ -129,9 +129,12 @@ def system_prompt(
     interviewer_instructions: str | None = None,
     name_unverified: bool = False,
     phone_policy: str | None = None,
+    role_focus_max_chars: int = 900,
 ) -> str:
     first = _first_name(candidate_name)
-    focus = (role_focus or "not specified")[:900]
+    # 900 is the browser lane's cut and stays its default (its prompt is
+    # sha-pinned); only the phone caller passes phone.PHONE_JD_MAX_CHARS (1500).
+    focus = (role_focus or "not specified")[:role_focus_max_chars]
     facts = resume_facts or "(not provided)"
     question_flow = questions or "\n".join(DEFAULT_QUESTIONS)
     guidance = (interviewer_instructions or "").strip()[:10_000] or "(none provided)"
