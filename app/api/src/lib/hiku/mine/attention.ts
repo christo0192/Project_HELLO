@@ -179,7 +179,8 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   };
 
   // All at once (they are independent reads): one after another took 2.6 s on production, 2026-12-16. The same
-  // calls as before, so the per-turn cap and the per-user limiter see no more of them.
+  // calls as before, so the per-turn cap and the per-user limiter see no more of them. (A 429 to one no longer
+  // holds back the others: they are already sent.)
   const callingOn = deps.areasOff?.calling !== true;
   const ashbyOn = deps.areasOff?.ashby !== true;
   const dayStart = new Date(Date.parse(`${day}T00:00:00.000Z`) - IST_MS);
@@ -243,6 +244,20 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   items.sort((a, b) => ATTENTION_CODES.indexOf(a.code) - ATTENTION_CODES.indexOf(b.code));
   const quiet = items.every((i) => i.state === 'ok' && i.count === 0);
   return { day, items, quiet };
+}
+
+const TIMING_KEYS = { total_ms: 't', candidates: 'c', halt: 'h', ashby: 'a', agents: 'g', lexy: 'l', meet: 'm', unresolved: 'u', callbacks: 'b' } as const;
+
+/**
+ * The times as one log code, e.g. `t812:c640:h90` (t is the total, the rest one letter per source, ms). The
+ * logger keeps a code only when it is letters, digits and `_:.-`, at most 64 characters; anything else is
+ * dropped without a word, so nine fields of at most five digits (62 characters).
+ */
+export function attentionTimingsCode(ms: Record<string, number>): string {
+  return Object.entries(TIMING_KEYS)
+    .filter(([name]) => Number.isFinite(ms[name]))
+    .map(([name, key]) => `${key}${Math.min(99_999, Math.max(0, Math.round(ms[name])))}`)
+    .join(':');
 }
 
 /** The tool's summary row: codes, states and counts only (no name is ever stored with a tool call). */

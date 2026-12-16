@@ -17,7 +17,7 @@ import type { HikuRouteClient, HikuTurnSession } from '../route-client.js';
 import type { HikuStore } from '../store.js';
 import type { HikuToolClass, HikuToolContext, HikuToolRegistry } from '../tools/registry.js';
 import type { HikuMineToolDeps } from '../tools/mine-tools.js';
-import { buildAttention, type HikuAttention } from './attention.js';
+import { attentionTimingsCode, buildAttention, type HikuAttention } from './attention.js';
 import { agentUnavailablePersonal, buildPersonal, type HikuPersonal } from './personal.js';
 import { createSupabaseHikuMineStore, type HikuMineStore } from './store.js';
 
@@ -156,8 +156,7 @@ export function createHikuMinePart(opts: {
           unresolvedActions: () => opts.store.countUnresolvedActions(userId),
           agentGaps: () => gapsFor(userId, role),
           overdueCallbacks: () => store.overdueCallbacks(new Date(opts.clock()).toISOString()),
-          // Fixed source names and milliseconds only: which source was slow, when the list was.
-          onTimings: (ms) => opts.log('hiku_attention_built', { code: Object.entries(ms).map(([k, v]) => `${k}=${v}`).join(' ') }),
+          onTimings: (ms) => opts.log('hiku_attention_built', { code: attentionTimingsCode(ms) }),
         });
         cache.set(key, { at: now, attention });
         if (cache.size > 1_000) cache.delete(cache.keys().next().value as string);
