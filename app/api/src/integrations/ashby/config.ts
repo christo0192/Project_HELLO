@@ -503,8 +503,23 @@ function uuidOrNull(raw: string | undefined): string | null {
   return TA_UUID_RE.test(v) ? v : null;
 }
 
+/**
+ * The bot's two Ashby ids (`R1_MEET_ASHBY_DEX_USER_ID`, `R1_MEET_ASHBY_FEEDBACK_FORM_ID`) exactly as
+ * set. This module never reads them: the Meet config module owns every Meet variable (the R1 room
+ * fence) and this folder never imports it (the Ashby fence), so the callers that build the worker
+ * and the status route (src/index.ts, routes/calibration.ts) read them there and pass them in.
+ * Absent = both null, as when the variables are unset.
+ */
+export interface TaFeedbackMeetIds {
+  readonly dexUserId?: string | undefined;
+  readonly feedbackFormId?: string | undefined;
+}
+
 /** Load the TA feedback worker's switch and tunables. No I/O; every number clamped. */
-export function loadAshbyTaFeedbackConfig(source: NodeJS.ProcessEnv = process.env): AshbyTaFeedbackConfig {
+export function loadAshbyTaFeedbackConfig(
+  source: NodeJS.ProcessEnv = process.env,
+  meetIds: TaFeedbackMeetIds = {},
+): AshbyTaFeedbackConfig {
   return {
     enabled: source.ASHBY_TA_FEEDBACK_ENABLED === 'true',
     intervalMs: boundedMs(source.ASHBY_TA_FEEDBACK_INTERVAL_MS, TA_FEEDBACK_BOUNDS.intervalMs),
@@ -515,8 +530,8 @@ export function loadAshbyTaFeedbackConfig(source: NodeJS.ProcessEnv = process.en
     maxLinks: boundedMs(source.ASHBY_TA_FEEDBACK_MAX_LINKS, TA_FEEDBACK_BOUNDS.maxLinks),
     notes: (source.ASHBY_TA_FEEDBACK_NOTES ?? '').trim().toLowerCase() !== 'off',
     privateNotes: (source.ASHBY_TA_FEEDBACK_PRIVATE_NOTES ?? '').trim().toLowerCase() === 'skip' ? 'skip' : 'store',
-    dexUserId: uuidOrNull(source.R1_MEET_ASHBY_DEX_USER_ID),
-    r1FormId: uuidOrNull(source.R1_MEET_ASHBY_FEEDBACK_FORM_ID),
+    dexUserId: uuidOrNull(meetIds.dexUserId),
+    r1FormId: uuidOrNull(meetIds.feedbackFormId),
   };
 }
 
@@ -560,6 +575,8 @@ export function parseResumeHosts(raw: string | undefined): string[] {
  */
 export function loadAshbyRuntimeConfig(
   source: NodeJS.ProcessEnv = process.env,
+  /** The TA feedback worker's two Meet ids, read by the caller (see `TaFeedbackMeetIds`). */
+  taFeedbackMeetIds: TaFeedbackMeetIds = {},
 ): AshbyRuntimeConfig {
   const apiKey = typeof source.ASHBY_API_KEY === 'string' ? source.ASHBY_API_KEY : '';
   const apiKeyConfigured = apiKey.length >= MIN_API_KEY_LENGTH && apiKey !== SECRET_PLACEHOLDER;
@@ -626,7 +643,7 @@ export function loadAshbyRuntimeConfig(
     stagePrefilterEnabled: source.ASHBY_STAGE_PREFILTER_ENABLED === 'true',
     phoneParsingEnabled: ashbyPhoneParsingEnabled(source),
     progress: loadAshbyProgressConfig(source),
-    taFeedback: loadAshbyTaFeedbackConfig(source),
+    taFeedback: loadAshbyTaFeedbackConfig(source, taFeedbackMeetIds),
   };
 }
 

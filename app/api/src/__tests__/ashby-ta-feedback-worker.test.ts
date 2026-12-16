@@ -20,7 +20,8 @@ import { AshbyError } from '../integrations/ashby/errors.js';
 import { ASHBY_OPERATIONS } from '../integrations/ashby/types.js';
 import { currentAshbyLane } from '../integrations/ashby/request-lane.js';
 import { ASHBY_BULK_QUEUES } from '../integrations/ashby/runtime-workers.js';
-import { TA_FEEDBACK_BOUNDS, loadAshbyTaFeedbackConfig, type AshbyTaFeedbackConfig } from '../integrations/ashby/config.js';
+import { TA_FEEDBACK_BOUNDS, loadAshbyRuntimeConfig, loadAshbyTaFeedbackConfig, type AshbyTaFeedbackConfig } from '../integrations/ashby/config.js';
+import { readR1MeetAshbyIds } from '../lib/r1/meet/config.js';
 import {
   CADENCE,
   MAX_BUSY_SKIPS,
@@ -180,8 +181,9 @@ describe('config', () => {
     const c = loadAshbyTaFeedbackConfig({
       ASHBY_TA_FEEDBACK_MIN_CALL_INTERVAL_MS: '5', ASHBY_TA_FEEDBACK_BATCH_SIZE: '999', ASHBY_TA_FEEDBACK_MAX_LINKS: '5',
       ASHBY_TA_FEEDBACK_NOTES: 'off', ASHBY_TA_FEEDBACK_PRIVATE_NOTES: ' Skip ',
+    }, readR1MeetAshbyIds({
       R1_MEET_ASHBY_DEX_USER_ID: 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE', R1_MEET_ASHBY_FEEDBACK_FORM_ID: 'not-a-uuid',
-    });
+    }));
     expect(c.minCallIntervalMs).toBe(TA_FEEDBACK_BOUNDS.minCallIntervalMs.min);
     expect(c.batchSize).toBe(50);
     expect(c.maxLinks).toBe(5);
@@ -189,6 +191,15 @@ describe('config', () => {
     expect(c.privateNotes).toBe('skip');
     expect(c.dexUserId).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
     expect(c.r1FormId).toBeNull();
+  });
+  it('the Meet ids come only from the caller (the Meet config module reads them): the env map alone gives none', () => {
+    const ids = { R1_MEET_ASHBY_DEX_USER_ID: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', R1_MEET_ASHBY_FEEDBACK_FORM_ID: 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee' };
+    expect(loadAshbyTaFeedbackConfig(ids)).toMatchObject({ dexUserId: null, r1FormId: null });
+    expect(loadAshbyTaFeedbackConfig({}, readR1MeetAshbyIds(ids))).toMatchObject({
+      dexUserId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', r1FormId: 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    });
+    expect(loadAshbyRuntimeConfig({}, readR1MeetAshbyIds(ids)).taFeedback?.dexUserId).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    expect(loadAshbyRuntimeConfig(ids).taFeedback?.dexUserId).toBeNull();
   });
 });
 

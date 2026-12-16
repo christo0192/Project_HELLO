@@ -31,6 +31,7 @@ import {
   isAshbyReadOnlyProbeActive,
   type AshbyIntegrationConfig,
   type AshbyRuntimeConfig,
+  type TaFeedbackMeetIds,
 } from './config.js';
 import { createReceiptStore, createCheckpointStore, createMappingResolver, createEnabledMappingLoader, createAshbySignalQueue, createExplicitImportAuthorizer, createSnapshotApplicationAuthorizer } from './stores.js';
 import { createWorkflowStores, createMissionControlStore, type MissionControlStore } from './workflow-stores.js';
@@ -191,6 +192,11 @@ export interface CreateAshbyRuntimeOptions {
   supabase: SupabaseClient;
   config?: AshbyIntegrationConfig;
   runtimeConfig?: AshbyRuntimeConfig;
+  /**
+   * The TA feedback worker's two Meet ids, read by the caller from the Meet config module (this
+   * folder never reads a Meet variable). Used only when `runtimeConfig` is not given.
+   */
+  taFeedbackMeetIds?: TaFeedbackMeetIds;
   /** Test seam: fully replaces the network for the Ashby client. */
   transport?: Parameters<typeof createAshbyClient>[0]['transport'];
   /** Test seam: DNS resolution for the resume fetch. */
@@ -519,7 +525,7 @@ export function createAshbyProbeClient(options: {
  */
 export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRuntime | null {
   const config = options.config ?? loadAshbyConfig();
-  const runtimeConfig = options.runtimeConfig ?? loadAshbyRuntimeConfig();
+  const runtimeConfig = options.runtimeConfig ?? loadAshbyRuntimeConfig(process.env, options.taFeedbackMeetIds);
 
   if (!isAshbyRuntimeActive(config, runtimeConfig)) return null;
 

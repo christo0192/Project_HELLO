@@ -40,6 +40,8 @@ import {
 } from '../lib/calibration.js';
 import { loadAshbyTaFeedbackConfig, type AshbyTaFeedbackConfig } from '../integrations/ashby/config.js';
 import { createTaFeedbackStore, type TaFeedbackStore } from '../integrations/ashby/ta-feedback-worker.js';
+// The worker's two Meet ids, for the status route: the Meet config module owns every Meet variable.
+import { readR1MeetAshbyIds } from '../lib/r1/meet/config.js';
 
 export interface CalibrationRouterDeps {
   store?: CalibrationStore;
@@ -117,7 +119,7 @@ export function createCalibrationRouters(deps: CalibrationRouterDeps = {}): {
   const taStore = (): Pick<TaFeedbackStore, 'health'> => deps.taFeedbackStore ?? (taCached ??= createTaFeedbackStore(supabase as never));
   const pageEnabled = deps.pageEnabled ?? (() => calibrationPageEnabled());
   const source = deps.source ?? calibrationSource;
-  const taConfig = deps.taFeedbackConfig ?? (() => loadAshbyTaFeedbackConfig());
+  const taConfig = deps.taFeedbackConfig ?? (() => loadAshbyTaFeedbackConfig(process.env, readR1MeetAshbyIds()));
   const now = deps.now ?? (() => new Date());
 
   const gate = (req: Request, res: Response, next: NextFunction): void => {
