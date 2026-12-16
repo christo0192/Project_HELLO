@@ -13,7 +13,7 @@ import { classifyInbound } from './classify.js';
 import { parseButtonPayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, StatusItem } from './store.js';
-import { RECIPIENT_FAILURE_CODES } from './client.js';
+import { LATER_FAILURE_CODES, RECIPIENT_FAILURE_CODES } from './client.js';
 
 const MEDIA = new Set(['image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts', 'voice']);
 
@@ -37,7 +37,7 @@ function isoFromSeconds(v: unknown): string | null {
 export interface ParsedWebhook {
   messages: InboundItem[];
   statuses: StatusItem[];
-  /** Entries for a number that is not ours (ignored). */
+  /** Entries for a number that is not ours, or every entry when our number id is not set (ignored). */
   foreign: number;
 }
 
@@ -52,7 +52,8 @@ export function parseWebhook(body: unknown, ownPhoneNumberId: string | null): Pa
       const value = obj(c.value);
       if (value === null) continue;
       const phoneId = str(obj(value.metadata)?.phone_number_id, 64);
-      if (ownPhoneNumberId !== null && phoneId !== ownPhoneNumberId) {
+      // Never act on another number's messages (F14): with no number id of our own, nothing is ours.
+      if (ownPhoneNumberId === null || phoneId !== ownPhoneNumberId) {
         out.foreign += 1;
         continue;
       }
@@ -108,6 +109,7 @@ function parseStatus(s: Record<string, unknown> | null): StatusItem | null {
     if (typeof code === 'number' && Number.isInteger(code)) {
       item.code = `meta_${code}`;
       if (RECIPIENT_FAILURE_CODES.has(code)) item.kind = 'recipient';
+      else if (LATER_FAILURE_CODES.has(code)) item.kind = 'later';
     }
   }
   return item;

@@ -457,7 +457,7 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   // 0216 (M050): closed by the WhatsApp message before the call. Never called for this cycle.
   whatsapp_not_interested: 'Not interested (WhatsApp)',
   whatsapp_no_reply: 'No reply on WhatsApp',
-  whatsapp_undeliverable: 'Not on WhatsApp',
+  whatsapp_undeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
   whatsapp_opt_out: 'Stopped on WhatsApp',
 };
 

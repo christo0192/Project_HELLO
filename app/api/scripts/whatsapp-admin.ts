@@ -3,8 +3,9 @@
  * An operator with the service-role environment runs this; there is no admin page.
  *
  *   npx tsx scripts/whatsapp-admin.ts status
- *       The switches, the pause, whether the sender is running, today's message counts by kind and
- *       status, and how many threads wait for the team. Codes and counts only.
+ *       The switches, the pause, whether the sender is running, whether the cold rule is in force
+ *       (cold_rule_in_force), today's message counts by kind and status, today's first messages not
+ *       sent by code (skipped_today), and how many threads wait for the team. Codes and counts only.
  *   npx tsx scripts/whatsapp-admin.ts switch --switch warm|cold|tests|pause --on yes|no --actor <uuid>
  *       warm   the Hello Christy notice before the call
  *       cold   the New Lead question; Christy then calls only candidates who said yes
@@ -12,6 +13,11 @@
  *       pause  stops first messages only; STOP, replies and the webhook keep working
  *       cold and tests are refused unless the sender has beaten in the last 5 minutes (set
  *       WHATSAPP_ENABLED, the token and the number id, and PHONE_DUE_READ_MODE=dialable first).
+ *   npx tsx scripts/whatsapp-admin.ts switch --switch cold_rule --on no --actor <uuid>
+ *       Ends the cold rule (the New Lead promise "Christy calls only if you tap Yes") for every New
+ *       Lead application with no WhatsApp thread, so they are called as before WhatsApp. Applications
+ *       that were asked keep their answers. Allowed only while cold and tests are off; `--on yes` is
+ *       refused (switching cold or tests on starts the rule again).
  *       Every change is recorded in whatsapp_control_events with the actor.
  *
  * Nothing here sends a message or prints a number, a name or a message.
@@ -21,7 +27,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { WhatsappStore } from '../src/integrations/whatsapp/store.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SWITCHES = ['warm', 'cold', 'tests', 'pause'] as const;
+const SWITCHES = ['warm', 'cold', 'tests', 'pause', 'cold_rule'] as const;
+const USAGE = 'usage: switch --switch warm|cold|tests|pause --on yes|no --actor <uuid> | switch --switch cold_rule --on no --actor <uuid>';
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -48,7 +55,11 @@ export async function runWhatsappAdmin(
     const on = flag(rest, 'on');
     const actor = flag(rest, 'actor');
     if (!SWITCHES.includes(sw as (typeof SWITCHES)[number]) || (on !== 'yes' && on !== 'no') || !actor || !UUID.test(actor)) {
-      deps.err('usage: switch --switch warm|cold|tests|pause --on yes|no --actor <uuid>');
+      deps.err(USAGE);
+      return 2;
+    }
+    if (sw === 'cold_rule' && on !== 'no') {
+      deps.err('cold_rule can only be ended (--on no); switch cold or tests on to start the rule again');
       return 2;
     }
     const o = await deps.store.overview(clock().toISOString());
@@ -61,10 +72,14 @@ export async function runWhatsappAdmin(
       deps.err(`switch refused: ${String(r.status)}`);
       return 1;
     }
-    deps.out(`${sw} ${on === 'yes' ? 'on' : 'off'} (version ${String(r.version)})`);
+    deps.out(
+      sw === 'cold_rule'
+        ? `cold rule ended for applications with no thread (version ${String(r.version)})`
+        : `${sw} ${on === 'yes' ? 'on' : 'off'} (version ${String(r.version)})`,
+    );
     return 0;
   }
-  deps.err('commands: status | switch --switch warm|cold|tests|pause --on yes|no --actor <uuid>');
+  deps.err(`commands: status | ${USAGE.replace('usage: ', '')}`);
   return 2;
 }
 

@@ -114,7 +114,7 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   // Staff only: the viewer sees no reason.
   'cancelled_in_ashby',
   // 0216 (M050): cancelled by the WhatsApp message before the call: the candidate said no on WhatsApp,
-  // never answered the cold question in 48 hours, the number cannot get WhatsApp messages, or the
+  // never answered the cold question in 48 hours, the WhatsApp message could not be delivered, or the
   // candidate stopped this application (an unanswered STOP check). Staff only.
   'whatsapp_not_interested',
   'whatsapp_no_reply',

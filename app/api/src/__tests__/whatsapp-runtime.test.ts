@@ -14,19 +14,22 @@ import { parsePhoneFacts, type PartnerAssessmentView } from '../integrations/ash
 import { computeAshbyView } from '../integrations/ashby-partner/view.js';
 import { PHONE_VIEW_WORDS, PHONE_WHATSAPP_SENTENCES } from '../integrations/ashby-partner/view-phone.js';
 import { allowedFor, historyForModel, runChatTick } from '../integrations/whatsapp/chat-worker.js';
-import { buildReplyBody, buildTemplateBody, classifyMetaError, createWhatsappClient } from '../integrations/whatsapp/client.js';
+import { buildReplyBody, buildTemplateBody, classifyMetaError, classifyThrown, createWhatsappClient, type FetchLike } from '../integrations/whatsapp/client.js';
 import {
   loadWhatsappConfig,
   whatsappCanSend,
   whatsappFirstMessagesActive,
+  whatsappHandshakeActive,
+  whatsappPlanScope,
   whatsappRuntimeWanted,
   whatsappWebhookActive,
+  whatsappWebhookMissingNumberId,
 } from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { buttonPayload, parseButtonPayload, renderReply, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
 import { createWhatsappRuntime } from '../integrations/whatsapp/runtime.js';
 import { firstNameOf, runSenderTick } from '../integrations/whatsapp/sender.js';
-import type { ClaimedChat, ClaimedMessage, Json, WhatsappStore } from '../integrations/whatsapp/store.js';
+import { createSupabaseWhatsappStore, isMissingFunction, type ClaimedChat, type ClaimedMessage, type Json, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import { REPLY_FALLBACK, REPLY_STOP, REPLY_YES_IN_HOURS, WARM_TEMPLATE_BODY } from '../integrations/whatsapp/texts.js';
 import { PHONE_PROGRESS_REASON_ALLOWLIST } from '../lib/candidate-phone-progress.js';
 import { createWhatsappWebhookRouter } from '../routes/whatsapp-webhook.js';
@@ -51,6 +54,10 @@ const LIVE_ENV = {
   WHATSAPP_APP_SECRET: SECRET,
   WHATSAPP_VERIFY_TOKEN: VERIFY,
   PHONE_DUE_READ_MODE: 'dialable',
+  PHONE_SCREENING_ENABLED: 'true',
+  PHONE_RUNTIME_ENABLED: 'true',
+  PHONE_DIAL_MODE: 'live',
+  PHONE_DIAL_SCOPE: 'pipeline',
 } as NodeJS.ProcessEnv;
 
 /** A store that records every call and answers what the test says. */
@@ -99,6 +106,20 @@ describe('config: dark by default', () => {
     expect(whatsappFirstMessagesActive(loadWhatsappConfig(LIVE_ENV), { ...LIVE_ENV, PHONE_DUE_READ_MODE: 'legacy' })).toBe(false);
     expect(whatsappFirstMessagesActive(loadWhatsappConfig({ ...LIVE_ENV, WHATSAPP_ENABLED: 'yes' }), LIVE_ENV)).toBe(false);
     expect(whatsappFirstMessagesActive(loadWhatsappConfig({ ...LIVE_ENV, WHATSAPP_PHONE_NUMBER_ID: '' }), LIVE_ENV)).toBe(false);
+  });
+
+  it('F12: first messages only when the dialler would really dial; F8/F12: the plan scope is read per tick', () => {
+    const c = loadWhatsappConfig(LIVE_ENV);
+    for (const off of [{ PHONE_DIAL_MODE: 'synthetic' }, { PHONE_DIAL_MODE: 'off' }, { PHONE_RUNTIME_ENABLED: 'false' },
+      { PHONE_SCREENING_ENABLED: '' }, { PHONE_DIAL_SCOPE: 'allowlist', PHONE_DIAL_ALLOWLIST: '' }]) {
+      expect(whatsappFirstMessagesActive(c, { ...LIVE_ENV, ...off } as NodeJS.ProcessEnv)).toBe(false);
+    }
+    const digest = sha(PHONE);
+    const allow = { ...LIVE_ENV, PHONE_DIAL_SCOPE: 'allowlist', PHONE_DIAL_ALLOWLIST: digest } as NodeJS.ProcessEnv;
+    expect(whatsappFirstMessagesActive(c, allow)).toBe(true);
+    expect(whatsappPlanScope(allow)).toEqual({ excludePhoneParsing: true, dialAllowlist: [digest] });
+    expect(whatsappPlanScope({ ...LIVE_ENV, ASHBY_PHONE_PARSING_ENABLED: 'true' } as NodeJS.ProcessEnv))
+      .toEqual({ excludePhoneParsing: false, dialAllowlist: null });
   });
 
   it('the base URL is https, or http on localhost only; numbers are bounded', () => {
@@ -199,6 +220,34 @@ describe('the Meta client', () => {
     expect(await none.sendReply(PHONE, THREAD, { kind: 'text', body: 'x' })).toEqual({ ok: false, kind: 'account', code: 'not_configured' });
   });
 
+  it('F7: 131049 and 130472 are "try later", not "cannot get WhatsApp"', async () => {
+    const client = createWhatsappClient(config());
+    meta.failNext(400, 131049);
+    expect(await client.sendTemplate(PHONE, 'cold', THREAD, '', '')).toEqual({ ok: false, kind: 'later', code: 'meta_131049' });
+    expect(classifyMetaError(400, 130472)).toEqual({ kind: 'later', code: 'meta_130472' });
+    expect(classifyMetaError(400, 131026)).toEqual({ kind: 'recipient', code: 'meta_131026' });
+  });
+
+  it('F11: when we cannot know whether Meta accepted it, the result is unknown; a clear busy is transient', async () => {
+    const answer = (status: number, body: unknown): FetchLike => async () => ({ status, json: async () => body });
+    const send = (fetch: FetchLike) =>
+      createWhatsappClient(config(), { fetch, timeoutMs: 20 }).sendTemplate(PHONE, 'cold', THREAD, '', '');
+    expect(await send(answer(200, {}))).toEqual({ ok: false, kind: 'unknown', code: 'no_message_id' });
+    expect(await send(answer(200, null))).toEqual({ ok: false, kind: 'unknown', code: 'no_message_id' });
+    expect(await send(answer(502, null))).toEqual({ ok: false, kind: 'unknown', code: 'http_502' });
+    expect(await send(answer(500, { error: { code: 131000, message: 'x' } }))).toEqual({ ok: false, kind: 'transient', code: 'meta_131000' });
+    expect(await send(answer(429, { error: { message: 'x' } }))).toEqual({ ok: false, kind: 'transient', code: 'http_429' });
+    const hang: FetchLike = (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    });
+    expect(await send(hang)).toEqual({ ok: false, kind: 'unknown', code: 'timeout' });
+    const refused: FetchLike = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); };
+    expect(await send(refused)).toEqual({ ok: false, kind: 'transient', code: 'not_connected' });
+    const reset: FetchLike = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); };
+    expect(await send(reset)).toEqual({ ok: false, kind: 'unknown', code: 'network' });
+    expect(classifyThrown(new Error('x'), true)).toEqual({ kind: 'unknown', code: 'timeout' });
+  });
+
   it('an empty name becomes "there" (W18)', () => {
     const body = buildTemplateBody(config(), DIGITS, 'cold', THREAD, '', 'Sales Lead') as { template: { components: { parameters: { text?: string }[] }[] } };
     expect(body.template.components[0]!.parameters[0]!.text).toBe('there');
@@ -231,6 +280,9 @@ describe('inbound parsing', () => {
     expect(parseWebhook(msg({ type: 'audio', audio: { id: 'm' } }), PHONE_ID).messages[0]!.kind).toBe('media');
     expect(parseWebhook(msg({ type: 'reaction' }), PHONE_ID).messages[0]!.kind).toBe('reaction');
     expect(parseWebhook(msg({ type: 'text', text: { body: 'hi' } }), '999').foreign).toBe(1);
+    // F14: with no number id of our own, nothing is ours.
+    const unowned = parseWebhook(msg({ type: 'text', text: { body: 'STOP' } }), null);
+    expect(unowned).toEqual({ messages: [], statuses: [], foreign: 1 });
     expect(parseWebhook({ object: 'page' }, PHONE_ID).messages).toEqual([]);
     expect(parseWebhook(metaInboundBody(PHONE_ID, 'abc', { id: 'x', timestamp: '1793600000', type: 'text', text: { body: 'x' } }), PHONE_ID).messages).toEqual([]);
   });
@@ -240,10 +292,12 @@ describe('inbound parsing', () => {
       { id: 'wamid.out.1', status: 'delivered', recipient_id: DIGITS },
       { id: 'wamid.out.2', status: 'failed', errors: [{ code: 131026 }] },
       { id: 'wamid.out.3', status: 'deleted' },
+      { id: 'wamid.out.4', status: 'failed', errors: [{ code: 131049 }] },
     ]), PHONE_ID);
     expect(p.statuses).toEqual([
       { id_sha: sha('wamid.out.1'), status: 'delivered' },
       { id_sha: sha('wamid.out.2'), status: 'failed', code: 'meta_131026', kind: 'recipient' },
+      { id_sha: sha('wamid.out.4'), status: 'failed', code: 'meta_131049', kind: 'later' },
     ]);
   });
 });
@@ -259,21 +313,36 @@ describe('the webhook (W3)', () => {
     return { raw, sig: signMetaWebhook(raw, SECRET) };
   };
 
-  it('dark: 200 disabled, the body never read, nothing stored; the handshake is 404', async () => {
-    for (const env of [{}, { ...LIVE_ENV, WHATSAPP_VERIFY_TOKEN: '' }, { ...LIVE_ENV, WHATSAPP_APP_SECRET: 'replace_me' }]) {
+  it('dark (F14: the app secret AND our number id): 200 disabled, the body never read, nothing stored', async () => {
+    const darkEnvs = [{}, { ...LIVE_ENV, WHATSAPP_APP_SECRET: 'replace_me' }, { ...LIVE_ENV, WHATSAPP_PHONE_NUMBER_ID: '' },
+      { WHATSAPP_APP_SECRET: SECRET, WHATSAPP_VERIFY_TOKEN: VERIFY }];
+    for (const [i, env] of darkEnvs.entries()) {
       const store = fakeStore();
-      const huge = 'x'.repeat(400 * 1024);
-      const r = await request(app(env as NodeJS.ProcessEnv, store)).post('/api/integrations/whatsapp/webhook').set('content-type', 'application/json').send(huge);
+      // Once over the 256 KiB limit (a read body would be a 413), then a small one per dark setting.
+      const body = i === 0 ? 'x'.repeat(400 * 1024) : JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
+      const r = await request(app(env as NodeJS.ProcessEnv, store)).post('/api/integrations/whatsapp/webhook').set('content-type', 'application/json').send(body);
       expect(r.status).toBe(200);
       expect(r.body).toEqual({ status: 'disabled' });
       expect(store.calls).toEqual([]);
-      const g = await request(app(env as NodeJS.ProcessEnv, store)).get('/api/integrations/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1');
+    }
+    expect(whatsappWebhookMissingNumberId(loadWhatsappConfig({ WHATSAPP_APP_SECRET: SECRET } as NodeJS.ProcessEnv))).toBe(true);
+    expect(whatsappWebhookMissingNumberId(loadWhatsappConfig(LIVE_ENV))).toBe(false);
+  });
+
+  it('F14: the handshake needs only the verify token; without it 404', async () => {
+    for (const env of [{}, { ...LIVE_ENV, WHATSAPP_VERIFY_TOKEN: '' }]) {
+      const g = await request(app(env as NodeJS.ProcessEnv, fakeStore())).get('/api/integrations/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1');
       expect(g.status).toBe(404);
     }
+    const only = { WHATSAPP_VERIFY_TOKEN: VERIFY } as NodeJS.ProcessEnv;
+    expect(whatsappHandshakeActive(loadWhatsappConfig(only))).toBe(true);
+    const ok = await request(app(only, fakeStore())).get(`/api/integrations/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY}&hub.challenge=5512`);
+    expect(ok.status).toBe(200);
+    expect(ok.text).toBe('5512');
   });
 
   it('works while sending is off: the handshake and the replies', async () => {
-    const env = { WHATSAPP_APP_SECRET: SECRET, WHATSAPP_VERIFY_TOKEN: VERIFY } as NodeJS.ProcessEnv;
+    const env = { WHATSAPP_APP_SECRET: SECRET, WHATSAPP_VERIFY_TOKEN: VERIFY, WHATSAPP_PHONE_NUMBER_ID: PHONE_ID } as NodeJS.ProcessEnv;
     const store = fakeStore();
     const ok = await request(app(env, store)).get(`/api/integrations/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY}&hub.challenge=8172634`);
     expect(ok.status).toBe(200);
@@ -334,8 +403,24 @@ describe('the sender', () => {
     const settles = store.calls.filter((c) => c[0] === 'settle').map((c) => c[1].slice(0, 5));
     expect(settles).toEqual([[MSG, 'sent', sha('wamid.x.1'), null, null], ['m2', 'failed', null, 'http_503', 'transient']]);
     expect(store.calls.map((c) => c[0])).toEqual(['plan', 'claim', 'settle', 'settle', 'heartbeat']);
+    expect(store.calls[0]![1][4]).toEqual({ excludePhoneParsing: false, dialAllowlist: null });
     const flat = lines.join('\n') + JSON.stringify(store.calls.filter((c) => c[0] !== 'claim'));
     for (const secret of [PHONE, DIGITS, 'Asha', 'wamid.x.1', REPLY_YES_IN_HOURS]) expect(flat).not.toContain(secret);
+  });
+
+  it('F11: an unknown send is settled unknown (never sent again by itself); F8/F12: the scope reaches the plan', async () => {
+    const store = fakeStore({ claim: async () => ({ status: 'ok', items: [claimed({ purpose: 'cold_question', lane: 'cold' })] }) });
+    const scope = { excludePhoneParsing: true, dialAllowlist: [sha(PHONE)] };
+    const r = await runSenderTick({
+      store,
+      client: { sendTemplate: async () => ({ ok: false, kind: 'unknown', code: 'timeout' }), sendReply: vi.fn() },
+      config: () => loadWhatsappConfig(LIVE_ENV),
+      firstMessagesActive: () => true,
+      planScope: () => scope,
+    });
+    expect(r.failed).toBe(1);
+    expect(store.calls.find((c) => c[0] === 'plan')![1][4]).toEqual(scope);
+    expect(store.calls.find((c) => c[0] === 'settle')![1].slice(0, 5)).toEqual([MSG, 'unknown', null, 'timeout', null]);
   });
 
   it('first messages off: no plan, no heartbeat (the warm gate never waits on a sender that is not planning)', async () => {
@@ -481,5 +566,37 @@ describe('the operator CLI', () => {
     const refused = fakeStore({ setSwitch: async () => ({ status: 'sender_not_running' }) });
     expect(await runWhatsappAdmin(['switch', '--switch', 'cold', '--on', 'yes', '--actor', THREAD], { store: refused, out: (l) => out.push(l), err: (l) => err.push(l) })).toBe(1);
     expect(err.at(-1)).toBe('switch refused: sender_not_running');
+  });
+
+  it('F3: cold_rule can only be ended, with the actor; --on yes is refused before any call', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const store = fakeStore();
+    const io = { store, out: (l: string) => out.push(l), err: (l: string) => err.push(l) };
+    expect(await runWhatsappAdmin(['switch', '--switch', 'cold_rule', '--on', 'yes', '--actor', THREAD], io)).toBe(2);
+    expect(store.calls).toEqual([]);
+    expect(await runWhatsappAdmin(['switch', '--switch', 'cold_rule', '--on', 'no', '--actor', THREAD], io)).toBe(0);
+    expect(store.calls.find((c) => c[0] === 'setSwitch')![1].slice(0, 4)).toEqual(['cold_rule', false, 3, THREAD]);
+    expect(out.at(-1)).toBe('cold rule ended for applications with no thread (version 4)');
+    const busy = fakeStore({ setSwitch: async () => ({ status: 'switch_still_on' }) });
+    expect(await runWhatsappAdmin(['switch', '--switch', 'cold_rule', '--on', 'no', '--actor', THREAD], { ...io, store: busy })).toBe(1);
+    expect(err.at(-1)).toBe('switch refused: switch_still_on');
+  });
+});
+
+describe('F9: a read before the migration is deployed', () => {
+  const client = (error: { code?: string; message?: string } | null, data: unknown = null) =>
+    ({ rpc: async () => ({ data, error }) }) as unknown as Parameters<typeof createSupabaseWhatsappStore>[0];
+
+  it('a missing function is not_deployed: the panel read is an empty list; a real error stays an error', async () => {
+    expect(isMissingFunction({ code: 'PGRST202', message: 'Could not find the function' })).toBe(true);
+    expect(isMissingFunction({ code: '42883', message: 'function x does not exist' })).toBe(true);
+    expect(isMissingFunction({ code: '57014', message: 'canceling statement' })).toBe(false);
+    const missing = createSupabaseWhatsappStore(client({ code: 'PGRST202', message: 'Could not find the function screening_v2.whatsapp_candidate_view' }));
+    expect(await missing.candidateView(THREAD)).toEqual({ first_name: null, threads: [] });
+    expect(await missing.overview('2026-11-02T03:40:00Z')).toEqual({ status: 'not_deployed' });
+    const broken = createSupabaseWhatsappStore(client({ code: '57014', message: 'canceling statement' }));
+    expect(await broken.candidateView(THREAD)).toBeNull();
+    expect(whatsappPanelThreads({ first_name: null, threads: [] }, null)).toEqual([]);
   });
 });

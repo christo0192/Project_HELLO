@@ -7,18 +7,24 @@
  * in the request body and nowhere else.
  *
  * Failure kinds (whatsapp_settle):
- *   recipient  the number cannot get it (not on WhatsApp, stopped marketing messages, not delivered to
- *              keep the ecosystem healthy): a cold question becomes undeliverable.
+ *   recipient  the number cannot get it (not on WhatsApp, not a valid user): a cold question becomes
+ *              undeliverable.
+ *   later      not delivered now (131049 kept to protect the ecosystem, 130472 part of an experiment):
+ *              a cold question is asked again the next IST day, three tries in all (F7).
  *   account    our side is wrong (token, permission, template missing or paused, spam or quality limit,
  *              payment, policy block): the sender pauses itself.
- *   transient  Meta busy or down, a rate limit, a timeout, a network error: tried again.
+ *   transient  Meta said it is busy (429, a 5xx with an error body, a throughput code) or the
+ *              connection could not be made: tried again.
+ *   unknown    we cannot know whether Meta accepted it (a timeout, the connection lost after sending,
+ *              a 2xx without a message id, a 5xx with no error body): a first message is never sent
+ *              again by itself (F11).
  *   other      anything else.
  */
 import type { WhatsappConfig } from './config.js';
 import { buttonPayload, type OutgoingReply } from './render.js';
 import { templateFor, templateParameters, type WhatsappLane } from './texts.js';
 
-export type FailureKind = 'recipient' | 'account' | 'transient' | 'other';
+export type FailureKind = 'recipient' | 'later' | 'account' | 'transient' | 'unknown' | 'other';
 export type SendResult = { ok: true; messageId: string } | { ok: false; kind: FailureKind; code: string };
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<{
@@ -31,7 +37,9 @@ export interface WhatsappClient {
   sendReply(to: string, threadId: string, reply: OutgoingReply): Promise<SendResult>;
 }
 
-export const RECIPIENT_FAILURE_CODES: ReadonlySet<number> = new Set([131026, 131049, 131050, 131021, 130472]);
+export const RECIPIENT_FAILURE_CODES: ReadonlySet<number> = new Set([131026, 131050, 131021]);
+/** Not delivered now, maybe later: 131049 (ecosystem protection), 130472 (Meta experiment). */
+export const LATER_FAILURE_CODES: ReadonlySet<number> = new Set([131049, 130472]);
 const ACCOUNT_CODES = new Set([
   0, 3, 10, 190, 200, 368, 131031, 131042, 131045, 131048, 132000, 132001, 132005, 132007, 132012,
   132015, 132016, 132068, 132069, 133010,
@@ -41,11 +49,24 @@ const TRANSIENT_CODES = new Set([1, 2, 4, 17, 341, 80007, 130429, 131000, 131016
 export function classifyMetaError(httpStatus: number, code: number | null): { kind: FailureKind; code: string } {
   const label = code === null ? `http_${httpStatus}` : `meta_${code}`;
   if (code !== null && RECIPIENT_FAILURE_CODES.has(code)) return { kind: 'recipient', code: label };
+  if (code !== null && LATER_FAILURE_CODES.has(code)) return { kind: 'later', code: label };
   if (code !== null && ACCOUNT_CODES.has(code)) return { kind: 'account', code: label };
   if (code !== null && TRANSIENT_CODES.has(code)) return { kind: 'transient', code: label };
   if (httpStatus === 401 || httpStatus === 403) return { kind: 'account', code: label };
   if (httpStatus === 429 || httpStatus >= 500) return { kind: 'transient', code: label };
   return { kind: 'other', code: label };
+}
+
+/** Errors raised before the request could reach Meta: nothing was sent, so it is safe to try again. */
+const NOT_CONNECTED_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'EHOSTUNREACH', 'ENETUNREACH']);
+
+/** A thrown fetch error: transient when the connection was never made, otherwise unknown (F11). */
+export function classifyThrown(error: unknown, aborted: boolean): { kind: FailureKind; code: string } {
+  if (aborted) return { kind: 'unknown', code: 'timeout' };
+  const e = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = typeof e?.cause?.code === 'string' ? e.cause.code : typeof e?.code === 'string' ? e.code : null;
+  if (code !== null && NOT_CONNECTED_CODES.has(code)) return { kind: 'transient', code: 'not_connected' };
+  return { kind: 'unknown', code: 'network' };
 }
 
 /** The recipient as Meta wants it: digits only. */
@@ -138,10 +159,14 @@ export function createWhatsappClient(
         return { ok: true, messageId: id };
       }
       const code = typeof p.error?.code === 'number' && Number.isInteger(p.error.code) ? p.error.code : null;
-      if (res.status >= 200 && res.status < 300) return { ok: false, kind: 'other', code: 'no_message_id' };
+      // Accepted with no id: it may have gone out (F11).
+      if (res.status >= 200 && res.status < 300) return { ok: false, kind: 'unknown', code: 'no_message_id' };
+      // A 5xx with no error body is not a clear "busy": it may have gone out (F11).
+      const errorBody = p.error !== null && typeof p.error === 'object';
+      if (res.status >= 500 && !errorBody) return { ok: false, kind: 'unknown', code: `http_${res.status}` };
       return { ok: false, ...classifyMetaError(res.status, code) };
-    } catch {
-      return { ok: false, kind: 'transient', code: controller.signal.aborted ? 'timeout' : 'network' };
+    } catch (error) {
+      return { ok: false, ...classifyThrown(error, controller.signal.aborted) };
     } finally {
       clearTimeout(timer);
     }

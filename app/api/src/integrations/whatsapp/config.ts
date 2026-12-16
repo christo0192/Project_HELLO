@@ -3,13 +3,16 @@
  *
  * DARK BY DEFAULT. Nothing here sends a message on its own:
  *   - WHATSAPP_ENABLED=true lets the sender plan and send FIRST messages (the warm notice and the cold
- *     question), and only while the dialler reads the dialable due read (PHONE_DUE_READ_MODE=dialable).
+ *     question), and only while the dialler reads the dialable due read (PHONE_DUE_READ_MODE=dialable)
+ *     and may really dial (live mode, an allowlist or the pipeline scope, F12). Under the allowlist
+ *     scope only the allowlisted numbers get one; a phone-parsing row held by the due read gets none.
  *     Which lanes go out is decided in the database by the switches set with scripts/whatsapp-admin.ts
  *     (warm, cold, tests, pause), all off until an operator turns one on.
  *   - Replies (answers to the candidate's own messages) go out whenever the access token and the phone
  *     number id are set, so a STOP is always answered.
- *   - The webhook works whenever the app secret and the verify token are both set (ruling W3); without
- *     them it answers 200 `disabled` and reads nothing.
+ *   - The webhook handshake (GET) needs only the verify token. The webhook (POST) reads bodies only
+ *     with the app secret AND our phone number id (F14); without them it answers 200 `disabled` and
+ *     reads nothing, and it never acts on another number's messages.
  *   - WHATSAPP_CHAT_ENABLED=true lets the model answer free-text questions (chat.ts). Off: the fixed
  *     reply.
  *
@@ -18,6 +21,10 @@
  * SECURITY: the access token, the app secret and the verify token are never logged or returned;
  * `describeWhatsappConfig` gives booleans and numbers only.
  */
+
+import { ashbyPhoneParsingEnabled } from '../ashby/config.js';
+import { isLiveDialPermitted, loadPhoneScreeningConfig } from '../../lib/phone-screening/config.js';
+import type { PlanScope } from './store.js';
 
 // Visible to the env-contract checker, which scans for `process.env.<VAR>`.
 const _contractVisibleEnvReads = [
@@ -128,14 +135,40 @@ export function whatsappCanSend(c: WhatsappConfig): boolean {
   return c.accessToken !== null && c.phoneNumberId !== null;
 }
 
-/** First messages can be planned: the switch, a sender, and the dialable due read. */
+/** First messages can be planned: the switch, a sender, the dialable due read, and a dialler that
+ *  may really dial (F12, the same test as the phone runtime's). */
 export function whatsappFirstMessagesActive(c: WhatsappConfig, source: NodeJS.ProcessEnv = process.env): boolean {
-  return c.enabled && whatsappCanSend(c) && (source.PHONE_DUE_READ_MODE ?? '').trim() === 'dialable';
+  return (
+    c.enabled &&
+    whatsappCanSend(c) &&
+    (source.PHONE_DUE_READ_MODE ?? '').trim() === 'dialable' &&
+    isLiveDialPermitted(loadPhoneScreeningConfig(source))
+  );
 }
 
-/** The webhook may read bodies: both the app secret and the verify token (W3). */
+/** Which rows the dialler would dial, read per tick (F8, F12): the due read's phone-parsing hold and,
+ *  under the allowlist scope, the allowlisted digests. */
+export function whatsappPlanScope(source: NodeJS.ProcessEnv = process.env): PlanScope {
+  const phone = loadPhoneScreeningConfig(source);
+  return {
+    excludePhoneParsing: !ashbyPhoneParsingEnabled(source),
+    dialAllowlist: phone.dialScope === 'pipeline' ? null : phone.dialAllowlist,
+  };
+}
+
+/** Meta's subscribe handshake (GET) may be answered: the verify token alone (W3, F14). */
+export function whatsappHandshakeActive(c: WhatsappConfig): boolean {
+  return c.verifyToken !== null;
+}
+
+/** The webhook may read bodies (POST): the app secret AND our phone number id (F14). */
 export function whatsappWebhookActive(c: WhatsappConfig): boolean {
-  return c.appSecret !== null && c.verifyToken !== null;
+  return c.appSecret !== null && c.phoneNumberId !== null;
+}
+
+/** The app secret is set but our number id is not: the webhook stays dark (logged once at start-up). */
+export function whatsappWebhookMissingNumberId(c: WhatsappConfig): boolean {
+  return c.appSecret !== null && c.phoneNumberId === null;
 }
 
 /** Anything to run at all. False with the shipped defaults: no runtime is built. */
@@ -150,6 +183,7 @@ export function describeWhatsappConfig(c: WhatsappConfig): Record<string, boolea
     chatEnabled: c.chatEnabled,
     canSend: whatsappCanSend(c),
     webhook: whatsappWebhookActive(c),
+    handshake: whatsappHandshakeActive(c),
     dailyCap: c.dailyCap,
     warmInFlight: c.warmInFlight,
     graphVersion: c.graphVersion,

@@ -98,7 +98,7 @@ export const PHONE_VIEW_WORDS = Object.freeze({
   whatsappLabel: 'WhatsApp',
   whatsappNo: 'Said no on WhatsApp.',
   whatsappNoReply: 'No reply on WhatsApp in 48 hours, so Christy did not call.',
-  whatsappUndeliverable: 'The number cannot get WhatsApp messages, so Christy did not call.',
+  whatsappUndeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
   whatsappOptOut: 'Candidate stopped the calls on WhatsApp',
 });
 

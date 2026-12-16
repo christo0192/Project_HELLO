@@ -42,18 +42,23 @@
 -- application's answer is yes, or the cycle already has a dial that reached the phone, or cold
 -- WhatsApp is not in force for the link: cold never switched on AND no thread AND no 0208 cold test
 -- pass on the link while the WhatsApp test mode was ever on. A question once sent keeps its rule
--- after any switch-off: "I'll only call if you tap Yes" is a promise.
+-- after any switch-off: "I'll only call if you tap Yes" is a promise. On both lanes a deferral the
+-- candidate asked for ("tomorrow") holds every kind but reconnect until it passes, a Yes and Call now
+-- included.
 -- THE WARM RULE (W2, W6). Hello Christy is never held because a message could not go: no notice,
 -- failed, skipped, unknown, sender unhealthy for 10 minutes, switch off, paused, a dial already in the
 -- cycle, an honoured Call now stamp: all ok. Held only while a notice is queued or sending, for 10
 -- minutes after Meta accepted it, while a deferral the candidate asked for runs, or while a STOP
--- confirmation waits (48 hours, then the application is closed). The sender writes a `skipped` notice
+-- confirmation the code asked for (a STOP phrase inside a longer message) waits (48 hours, then the
+-- application is closed); a STOP the chat model proposed only sends the two buttons and holds nothing. The sender writes a `skipped` notice
 -- with a code for every warm row it decides not to message. One notice per cycle: retries and later
 -- days of the same cycle are dialled without a new one.
 --
 -- DEPLOY: function re-declarations take short catalog locks; new tables only. Forward-only,
--- re-runnable. ROLLBACK: every switch off and the gate answers as today for every link with no
--- thread; links with a thread keep their answers (the cold promise). Additive only (new tables,
+-- re-runnable. ROLLBACK: every switch off: warm calls go as today. The cold rule stays in force for
+-- every cold link (the cold promise) until the operator ends it with the audited `cold_rule` reset
+-- (CLI `switch --switch cold_rule --on no`, allowed only while cold and the test mode are off); after
+-- it, links with no thread are dialled as today and links with a thread keep their answers. Additive only (new tables,
 -- new functions, three re-declared bodies), so scripts/migrate-rollback.test.mjs accepts it. To take
 -- it out entirely, a forward migration re-declares phone_route_admit and phone_due_row_dialable from
 -- 0208 and phone_due_sibling_blocked from 0186 (each is this file's body with its 0216 hunks
@@ -72,6 +77,7 @@ create table if not exists screening_v2.whatsapp_control (
   warm_first_on_at   timestamptz null,
   cold_first_on_at   timestamptz null,
   tests_first_on_at  timestamptz null,
+  ever_on_at         timestamptz null,
   paused_at          timestamptz null,
   pause_reason       text null,
   sender_ok_at       timestamptz null,
@@ -96,7 +102,7 @@ create table if not exists screening_v2.whatsapp_control_events (
   switch_name text not null,
   turned_on   boolean not null,
   version     integer not null,
-  constraint chk_whatsapp_control_events_switch check (switch_name in ('warm', 'cold', 'tests', 'pause'))
+  constraint chk_whatsapp_control_events_switch check (switch_name in ('warm', 'cold', 'tests', 'pause', 'cold_rule'))
 );
 
 create table if not exists screening_v2.whatsapp_threads (
@@ -198,7 +204,7 @@ create unique index if not exists uq_whatsapp_messages_warm_day
   on screening_v2.whatsapp_messages (engagement_id, ist_date) where purpose = 'warm_notice';
 -- One live cold question per application (a failed one may be asked again).
 create unique index if not exists uq_whatsapp_messages_cold_live
-  on screening_v2.whatsapp_messages (thread_id) where purpose = 'cold_question' and status <> 'failed';
+  on screening_v2.whatsapp_messages (thread_id) where purpose = 'cold_question' and status not in ('failed', 'unknown');
 -- AT MOST ONE FIRST MESSAGE PER PERSON PER IST DAY, in the database (W2: only live statuses count;
 -- `unknown` counts too: it may have gone out).
 create unique index if not exists uq_whatsapp_messages_person_day
@@ -406,6 +412,32 @@ as $$
                           and (x.state <> 'abandoned' or x.abandon_reason is distinct from 'infra_deferred')));
 $$;
 
+-- The dialler cannot call a warm row now (F5): halted, a test gate armed, calling hours closed, or
+-- the fleet's daily cap reached. The planner writes no notice then, and the gate never waits for one.
+create or replace function screening_v2.whatsapp_warm_hold(p_now timestamptz)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_gate jsonb;
+begin
+  if not screening_v2.phone_ist_window_open(p_now) then
+    return true;
+  end if;
+  v_gate := screening_v2.phone_due_gate(p_now);
+  return coalesce((v_gate -> 'admission' ->> 'halted')::boolean, true)
+      or jsonb_typeof(v_gate -> 'test_gate') = 'object'
+      or (select count(*) from screening_v2.phone_call_attempts a
+           where a.ist_date = screening_v2.phone_ist_date(p_now)
+             and a.kind in ('initial', 'no_answer_retry', 'scheduled')
+             and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred'))
+         >= coalesce(screening_v2.phone_max_daily_dials(), 2147483647);
+end;
+$$;
+
 -- The notice that governs a warm cycle today: its own notice of the IST day; when that was skipped
 -- because the person already had their one first message of the day (person_day), that message,
 -- so the call waits for the notice the person actually got. Null row when there is none.
@@ -467,10 +499,11 @@ begin
   if coalesce(current_setting('hiku.whatsapp_gate', true), '') = 'bypass' then
     return 'ok';
   end if;
-  -- NEVER ON: one primary-key read, then today's behaviour.
+  -- NEVER ON: one primary-key read, then today's behaviour. ever_on_at is set the first time any
+  -- lane or the test mode is switched on and is never cleared (the cold_rule reset clears only the
+  -- cold and test marks, so threads keep their promise after it).
   select * into v_ctl from screening_v2.whatsapp_control where control_key = 'default';
-  if not found or (v_ctl.warm_first_on_at is null and v_ctl.cold_first_on_at is null
-                   and v_ctl.tests_first_on_at is null) then
+  if not found or v_ctl.ever_on_at is null then
     return 'ok';
   end if;
   select * into v_eng from screening_v2.phone_engagements where id = p_engagement_id;
@@ -488,6 +521,17 @@ begin
   if v_thr.id is not null and v_thr.pending_confirm = 'stop'
      and v_thr.pending_confirm_at > p_now - make_interval(hours => screening_v2.whatsapp_question_hours()) then
     return 'wa_confirm';
+  end if;
+  -- The candidate's own deferral wins on both lanes, over a Yes and over Call now (W13, F1), for every
+  -- kind but reconnect. Once it has passed: a warm cycle is dialled with no new notice (W12); a cold
+  -- one goes back to its rule (a Yes calls).
+  if v_thr.id is not null and v_thr.deferred_until is not null and v_thr.deferral_cycle = v_eng.cycle_number then
+    if v_thr.deferred_until > p_now then
+      return 'wa_deferred';
+    end if;
+    if v_link.call_lane is distinct from 'cold' then
+      return 'ok';
+    end if;
   end if;
 
   if v_link.call_lane = 'cold' then
@@ -535,14 +579,6 @@ begin
   if p_kind not in ('initial', 'no_answer_retry') then
     return 'ok';
   end if;
-  -- A deferral the candidate asked for wins over everything, Call now included (W13). Once it has
-  -- passed the call goes with no new notice (W12).
-  if v_thr.id is not null and v_thr.deferred_until is not null and v_thr.deferral_cycle = v_eng.cycle_number then
-    if v_thr.deferred_until > p_now then
-      return 'wa_deferred';
-    end if;
-    return 'ok';
-  end if;
   if not screening_v2.whatsapp_warm_in_force(v_link.id, p_now) then
     return 'ok';
   end if;
@@ -571,10 +607,15 @@ begin
     end if;
     return 'ok';
   end if;
-  if screening_v2.whatsapp_sender_healthy(p_now) then
+  -- wa_unsent only when the planner could plan this row now (F5): the sender runs, the dialler can
+  -- call (not halted, no test gate armed, calling hours open, fleet cap not reached) and it is not
+  -- past the notice cut-off.
+  if screening_v2.whatsapp_sender_healthy(p_now)
+     and p_now <= screening_v2.whatsapp_ist_at(p_now, 0, screening_v2.phone_ist_window_close_at()) - interval '30 minutes'
+     and not screening_v2.whatsapp_warm_hold(p_now) then
     return 'wa_unsent';
   end if;
-  return 'ok';              -- the sender is not running: call without a message
+  return 'ok';              -- no notice can be planned now: call without a message
 end;
 $$;
 
@@ -1063,7 +1104,8 @@ create or replace function screening_v2.whatsapp_plan(
   p_daily_cap             integer,
   p_in_flight_max         integer,
   p_limit                 integer,
-  p_exclude_phone_parsing boolean default false)
+  p_exclude_phone_parsing boolean default false,
+  p_dial_allowlist        text[] default null)
 returns jsonb
 language plpgsql
 security definer
@@ -1078,8 +1120,8 @@ declare
   v_total      integer := 0;
   v_cold       integer := 0;
   v_close      timestamptz;
-  v_gate       jsonb;
   v_hold       boolean;
+  v_excl       boolean := coalesce(p_exclude_phone_parsing, false);
   v_flight     integer := 0;
   v_stale      boolean := false;
   v_cutoff     boolean;
@@ -1126,17 +1168,26 @@ begin
          and l.terminal_state is null
          and l.lifecycle not in ('completed', 'cancelled')
          and (v_ctl.cold_on or (v_ctl.tests_on and screening_v2.whatsapp_link_pass(l.id, 'cold', p_now, true)))
+         and (not v_excl or l.intake_type is distinct from 'phone_parsing')
          and coalesce(c.phone_valid, false)
          and c.phone_e164 is not null
          and c.phone_e164 ~ '^\+91[6-9][0-9]{9}$'
+         and (p_dial_allowlist is null or screening_v2.sha256_hex(c.phone_e164) = any (p_dial_allowlist))
+         -- Asked again only after a try that did not reach the person (F7, F11): at most one try per
+         -- IST day, three tries in all; never while a question may be live, after any reply or close.
          and not exists (
                select 1 from screening_v2.whatsapp_threads t
                 where t.application_link_id = l.id
-                  and (t.question_sent_at is not null or t.answer is not null or t.closed_reason is not null
-                       or t.opted_out_at is not null
+                  and (t.answer is not null or t.closed_reason is not null or t.opted_out_at is not null
+                       or t.last_inbound_at is not null
                        or exists (select 1 from screening_v2.whatsapp_messages m
                                    where m.thread_id = t.id and m.purpose = 'cold_question'
-                                     and m.status <> 'failed')))
+                                     and (m.ist_date = v_today
+                                          or m.status in ('queued', 'sending', 'sent', 'delivered', 'read')
+                                          or (m.status = 'unknown'
+                                              and coalesce(m.claimed_at, m.status_at) > p_now - interval '24 hours')))
+                       or (select count(*) from screening_v2.whatsapp_messages m
+                            where m.thread_id = t.id and m.purpose = 'cold_question' and m.attempts > 0) >= 3))
          and not exists (select 1 from screening_v2.whatsapp_threads t2
                           where t2.recipient_sha256 = screening_v2.sha256_hex(c.phone_e164)
                             and t2.opted_out_at is not null)
@@ -1176,15 +1227,7 @@ begin
 
   -- ── Warm notices ────────────────────────────────────────────────────────────────────────
   if v_ctl.warm_on or v_ctl.tests_on then
-    v_gate := screening_v2.phone_due_gate(p_now);
-    v_hold := coalesce((v_gate -> 'admission' ->> 'halted')::boolean, true)
-              or jsonb_typeof(v_gate -> 'test_gate') = 'object'
-              or not screening_v2.phone_ist_window_open(p_now)
-              or (select count(*) from screening_v2.phone_call_attempts a
-                   where a.ist_date = v_today
-                     and a.kind in ('initial', 'no_answer_retry', 'scheduled')
-                     and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred'))
-                 >= coalesce(screening_v2.phone_max_daily_dials(), 2147483647);
+    v_hold := screening_v2.whatsapp_warm_hold(p_now);
     if v_hold then
       -- The dialler cannot call now: nothing is promised. The pacing clock restarts when it can.
       update screening_v2.whatsapp_control set warm_held_at = p_now where control_key = 'default';
@@ -1204,7 +1247,10 @@ begin
                           where a.engagement_id = e.id and a.created_at >= m.created_at)
          and not exists (select 1 from screening_v2.whatsapp_threads t
                           where t.id = m.thread_id and t.deferral_cycle = e.cycle_number
-                            and t.deferred_until is not null);
+                            and t.deferred_until is not null)
+         -- only a notice whose row can still be dialled today counts (F15)
+         and (e.next_eligible_at is null or e.next_eligible_at <= v_close - interval '30 minutes')
+         and screening_v2.whatsapp_row_ready(e.id, greatest(p_now, coalesce(e.next_eligible_at, p_now)), v_excl);
       for r in
         select e.id as eng_id, e.cycle_number, e.candidate_id, e.updated_at, e.next_eligible_at,
                l.id as link_id, c.phone_e164
@@ -1215,7 +1261,8 @@ begin
            and e.terminal_at is null
            and l.call_lane is distinct from 'cold'
            and (e.next_eligible_at is null or e.next_eligible_at <= p_now)
-           and (coalesce(p_exclude_phone_parsing, false) is false or l.intake_type is distinct from 'phone_parsing')
+           and (not v_excl or l.intake_type is distinct from 'phone_parsing')
+           and (p_dial_allowlist is null or screening_v2.sha256_hex(c.phone_e164) = any (p_dial_allowlist))
            and screening_v2.whatsapp_warm_in_force(l.id, p_now)
            and not exists (select 1 from screening_v2.whatsapp_messages m
                             where m.engagement_id = e.id and m.purpose = 'warm_notice' and m.ist_date = v_today)
@@ -1225,7 +1272,7 @@ begin
                                    or t.pending_confirm = 'stop'))
            and not screening_v2.whatsapp_cycle_announced(e.id, p_now)
            and not screening_v2.whatsapp_call_now_honoured(e.id, p_now)
-           and screening_v2.whatsapp_row_ready(e.id, p_now, p_exclude_phone_parsing)
+           and screening_v2.whatsapp_row_ready(e.id, p_now, v_excl)
          order by e.updated_at, e.id
          limit v_lim
       loop
@@ -1409,11 +1456,42 @@ begin
 end;
 $$;
 
--- Settle one claimed message. p_outcome: sent | failed. p_failure_kind (failed): recipient (not on
+-- A cold question's try did not reach the person (F7): after the third claimed try the question is
+-- closed as undeliverable (the cycle is not called). Fewer: the thread stays open and the planner
+-- asks again on the next IST day.
+create or replace function screening_v2.whatsapp_cold_try_failed(p_thread_id uuid, p_now timestamptz)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_thr screening_v2.whatsapp_threads%rowtype;
+begin
+  select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
+  if v_thr.id is null or v_thr.closed_reason is not null or v_thr.answer is not null
+     or v_thr.last_inbound_at is not null then
+    return;
+  end if;
+  if (select count(*) from screening_v2.whatsapp_messages m
+       where m.thread_id = v_thr.id and m.purpose = 'cold_question' and m.attempts > 0) >= 3 then
+    update screening_v2.whatsapp_threads
+       set closed_reason = 'whatsapp_undeliverable', closed_at = p_now, last_activity_at = p_now, updated_at = p_now
+     where id = v_thr.id;
+    perform screening_v2.whatsapp_close_cycle(v_thr.application_link_id, 'whatsapp_undeliverable', p_now);
+  end if;
+end;
+$$;
+
+-- Settle one claimed message. p_outcome: sent | failed | unknown. p_failure_kind (failed): recipient (not on
 -- WhatsApp, opted out of marketing: a cold question is then undeliverable and its cycle closed),
 -- account (spam limit, template paused, policy block, token: the sender pauses itself), transient
--- (Meta 5xx, timeout, throughput: queued again up to 3 tries within 10 minutes, then
--- meta_unavailable) or other. Only a `sending` row moves.
+-- (Meta busy: 429 or a 5xx with an error body: queued again up to 3 tries within 10 minutes, then
+-- meta_unavailable), later (131049, 130472: a cold question is asked again the next IST day, three
+-- tries in all, F7) or other. `unknown` (F11): we cannot know whether Meta accepted a first message
+-- (timeout, connection lost after sending, a 2xx without an id); it is never sent again by itself
+-- (a cold question may be asked once more the next IST day when nothing came back in 24 hours). A
+-- reply with an unknown outcome is retried as transient. Only a `sending` row moves.
 create or replace function screening_v2.whatsapp_settle(
   p_message_id      uuid,
   p_outcome         text,
@@ -1431,10 +1509,11 @@ declare
   v_thr  screening_v2.whatsapp_threads%rowtype;
   v_code text;
 begin
-  if p_message_id is null or p_now is null or not isfinite(p_now) or p_outcome not in ('sent', 'failed')
+  if p_message_id is null or p_now is null or not isfinite(p_now) or p_outcome is null
+     or p_outcome not in ('sent', 'failed', 'unknown')
      or (p_outcome = 'sent' and (p_provider_sha256 is null or p_provider_sha256 !~ '^[0-9a-f]{64}$'))
      or (p_outcome = 'failed' and (p_failure_kind is null
-                                   or p_failure_kind not in ('recipient', 'account', 'transient', 'other')))
+                                   or p_failure_kind not in ('recipient', 'account', 'transient', 'later', 'other')))
      or (p_failure_code is not null and p_failure_code !~ '^[a-z0-9_]{1,48}$') then
     return jsonb_build_object('status', 'invalid_request');
   end if;
@@ -1452,13 +1531,28 @@ begin
      where id = v_m.id;
     update screening_v2.whatsapp_threads
        set last_outbound_at = p_now, last_activity_at = p_now, updated_at = p_now,
-           question_sent_at = case when v_m.purpose = 'cold_question' then coalesce(question_sent_at, p_now)
+           question_sent_at = case when v_m.purpose = 'cold_question'
+                                   then greatest(coalesce(question_sent_at, p_now), p_now)
                                    else question_sent_at end
      where id = v_thr.id;
     return jsonb_build_object('status', 'ok', 'state', 'sent');
   end if;
-  v_code := coalesce(p_failure_code, 'meta_error');
-  if p_failure_kind = 'transient' then
+  if p_outcome = 'unknown' and v_m.purpose in ('warm_notice', 'cold_question') then
+    -- It may have gone out: the thread is treated as written to (a reply or a tap matches it).
+    update screening_v2.whatsapp_messages
+       set status = 'unknown', status_at = p_now, failure_code = coalesce(p_failure_code, failure_code)
+     where id = v_m.id;
+    update screening_v2.whatsapp_threads
+       set last_outbound_at = greatest(coalesce(last_outbound_at, p_now), p_now), last_activity_at = p_now,
+           updated_at = p_now,
+           question_sent_at = case when v_m.purpose = 'cold_question'
+                                   then greatest(coalesce(question_sent_at, p_now), p_now)
+                                   else question_sent_at end
+     where id = v_thr.id;
+    return jsonb_build_object('status', 'ok', 'state', 'unknown');
+  end if;
+  v_code := coalesce(p_failure_code, case when p_outcome = 'unknown' then 'meta_unknown' else 'meta_error' end);
+  if p_failure_kind = 'transient' or p_outcome = 'unknown' then
     if v_m.attempts < 3 and v_m.created_at > p_now - interval '10 minutes' then
       update screening_v2.whatsapp_messages
          set status = 'queued', next_attempt_at = p_now + make_interval(secs => 60 * v_m.attempts),
@@ -1477,6 +1571,8 @@ begin
        set closed_reason = 'whatsapp_undeliverable', closed_at = p_now, last_activity_at = p_now, updated_at = p_now
      where id = v_thr.id;
     perform screening_v2.whatsapp_close_cycle(v_thr.application_link_id, 'whatsapp_undeliverable', p_now);
+  elsif v_m.purpose = 'cold_question' and p_failure_kind <> 'account' then
+    perform screening_v2.whatsapp_cold_try_failed(v_thr.id, p_now);
   end if;
   if p_failure_kind = 'account' then
     update screening_v2.whatsapp_control
@@ -1527,6 +1623,9 @@ begin
              status_at = p_now
        where id = v_m.id;
       v_applied := v_applied + 1;
+      if v_m.purpose = 'cold_question' and coalesce(v_item ->> 'kind', '') <> 'recipient' then
+        perform screening_v2.whatsapp_cold_try_failed(v_m.thread_id, p_now);
+      end if;
       if v_m.purpose = 'cold_question' and coalesce(v_item ->> 'kind', '') = 'recipient' then
         select * into v_thr from screening_v2.whatsapp_threads where id = v_m.thread_id for update;
         if v_thr.closed_reason is null and v_thr.answer is null and v_thr.last_inbound_at is null then
@@ -1630,6 +1729,12 @@ begin
     return 'stop_maybe';
   end if;
 
+  -- An older message never overrides a newer answer (F10): by the message's own time.
+  if v_action in ('yes', 'no', 'tomorrow') and v_thr.answer_at is not null and p_at is not null
+     and p_at < v_thr.answer_at then
+    return 'stale';
+  end if;
+
   if v_action = 'yes' then
     if v_thr.lane <> 'cold' then
       update screening_v2.whatsapp_threads
@@ -1663,8 +1768,12 @@ begin
     if v_thr.answer = 'no' then
       return 'no_again';
     end if;
-    if v_thr.answer_at is not null and p_at < v_thr.answer_at then
-      return 'stale';       -- the latest answer by the message's own time wins
+    -- A typed "no" on a warm notice may not mean "do not call me" (F6): the two confirmation buttons,
+    -- and nothing changes until the tap. The tapped button acts at once.
+    if v_thr.lane <> 'cold' and p_source is distinct from 'button' then
+      update screening_v2.whatsapp_threads set last_activity_at = p_now, updated_at = p_now where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_no', p_now);   -- replies go out while paused too
+      return 'confirm_no';
     end if;
     update screening_v2.whatsapp_threads
        set answer = 'no', answer_at = p_at, answer_source = p_source,
@@ -1747,7 +1856,8 @@ $$;
 -- message (context) or the interactive button's thread, each only when the sender's digest is the
 -- thread's; else the one thread written to this number in the last 7 days; several: only a STOP acts
 -- (for the line), anything else gets the fixed reply. Messages older than 7 days or more than 5
--- minutes ahead are kept as receipts only (m5).
+-- minutes ahead are kept as receipts only (m5). A STOP always acts (F4): it matches any thread of the
+-- number whatever its age, and with no thread left it still suppresses every candidate with the number.
 create or replace function screening_v2.whatsapp_record_inbound(
   p_items        jsonb,
   p_chat_enabled boolean,
@@ -1778,6 +1888,8 @@ declare
   v_matched  integer := 0;
   v_actions  jsonb := '{}'::jsonb;
   v_done     text;
+  v_stop     boolean;
+  v_cand     uuid;
 begin
   if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 100
      or p_now is null or not isfinite(p_now) then
@@ -1813,7 +1925,10 @@ begin
       continue;
     end if;
     v_received := v_received + 1;
-    if v_at is null or v_at < p_now - interval '7 days' or v_at > p_now + interval '5 minutes' then
+    v_stop := (v_kind = 'button' and v_choice = 'stop') or (v_kind = 'text' and v_class = 'stop');
+    if v_stop then
+      v_at := least(coalesce(v_at, p_now), p_now);   -- a STOP always acts, whatever its age (F4)
+    elsif v_at is null or v_at < p_now - interval '7 days' or v_at > p_now + interval '5 minutes' then
       update screening_v2.whatsapp_inbound_receipts set class = 'stale' where provider_sha256 = v_mid;
       continue;
     end if;
@@ -1830,6 +1945,28 @@ begin
     if v_thr is null and v_hint is not null then
       select t.id into v_thr from screening_v2.whatsapp_threads t
        where t.id = v_hint and t.recipient_sha256 = v_from;
+    end if;
+    if v_thr is null and v_stop then
+      -- A STOP matches every thread of the number, whatever its age (F4); it acts for the whole line.
+      select t.id into v_thr from screening_v2.whatsapp_threads t
+       where t.recipient_sha256 = v_from
+       order by t.last_activity_at desc, t.id
+       limit 1;
+      if v_thr is null then
+        -- No thread left (the 90-day clean-up): still never call the people with this number again.
+        v_n := 0;
+        for v_cand in select k.id from screening_v2.candidates k
+                       where k.phone_e164 like '+91%' and screening_v2.sha256_hex(k.phone_e164) = v_from loop
+          perform screening_v2.suppress_candidate_phone(v_cand, 'candidate_opt_out', 'candidate', null, p_now);
+          v_n := v_n + 1;
+        end loop;
+        if v_n > 0 then
+          v_actions := v_actions || jsonb_build_object('stop_no_thread',
+                         coalesce((v_actions ->> 'stop_no_thread')::integer, 0) + 1);
+        end if;
+        continue;
+      end if;
+      v_action := 'stop';
     end if;
     if v_thr is null then
       select count(*) into v_n from screening_v2.whatsapp_threads t
@@ -2037,9 +2174,13 @@ begin
     return jsonb_build_object('status', 'ok', 'sent', 'chat');
   end if;
   if v_kind = 'confirm' then
-    update screening_v2.whatsapp_threads
-       set pending_confirm = p_action, pending_confirm_at = p_now
-     where id = v_thr.id;
+    -- A model-proposed STOP sends the two buttons and nothing else (F2): no hold, no expiry, no
+    -- state. Either tap acts as it does for the code's own confirmation.
+    if p_action <> 'stop' then
+      update screening_v2.whatsapp_threads
+         set pending_confirm = p_action, pending_confirm_at = p_now
+       where id = v_thr.id;
+    end if;
     perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_' || p_action, p_now);
     return jsonb_build_object('status', 'ok', 'sent', 'confirm_' || p_action);
   end if;
@@ -2196,9 +2337,13 @@ begin
      order by m.claimed_at limit v_lim for update skip locked
   loop
     update screening_v2.whatsapp_messages set status = 'unknown', status_at = p_now where id = r.id;
-    if r.purpose = 'cold_question' then
+    if r.purpose in ('warm_notice', 'cold_question') then
+      -- It may have gone out: a reply or a tap matches the thread (F11).
       update screening_v2.whatsapp_threads
-         set question_sent_at = coalesce(question_sent_at, r.claimed_at), updated_at = p_now
+         set last_outbound_at = coalesce(last_outbound_at, r.claimed_at),
+             question_sent_at = case when r.purpose = 'cold_question'
+                                     then coalesce(question_sent_at, r.claimed_at) else question_sent_at end,
+             updated_at = p_now
        where id = r.thread_id;
     end if;
     v_unknown := v_unknown + 1;
@@ -2321,9 +2466,11 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- §8c. The switches (CLI), the overview, the HIKU candidate page read.
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
--- p_switch: warm | cold | tests | pause. Compare-and-set on version. Cold and the test mode are
--- refused while the sender has not run in the last 5 minutes (a cold lane without a sender would hold
--- every cold call). One audit row (codes only).
+-- p_switch: warm | cold | tests | pause | cold_rule. Compare-and-set on version. Cold and the test
+-- mode are refused while the sender has not run in the last 5 minutes (a cold lane without a sender
+-- would hold every cold call). cold_rule (F3) can only be turned off, and only while cold and the
+-- test mode are off: it ends the cold rule for every cold link with no thread (clears the cold and
+-- test marks); links with a thread keep their promise. One audit row (codes only).
 create or replace function screening_v2.set_whatsapp_switch(
   p_switch           text,
   p_on               boolean,
@@ -2338,8 +2485,8 @@ as $$
 declare
   v_ctl screening_v2.whatsapp_control%rowtype;
 begin
-  if p_switch is null or p_switch not in ('warm', 'cold', 'tests', 'pause') or p_on is null
-     or p_now is null or not isfinite(p_now) then
+  if p_switch is null or p_switch not in ('warm', 'cold', 'tests', 'pause', 'cold_rule') or p_on is null
+     or p_now is null or not isfinite(p_now) or (p_switch = 'cold_rule' and p_on) then
     return jsonb_build_object('status', 'invalid_request');
   end if;
   select * into v_ctl from screening_v2.whatsapp_control where control_key = 'default' for update;
@@ -2353,6 +2500,18 @@ begin
      and (v_ctl.sender_ok_at is null or v_ctl.sender_ok_at < p_now - interval '5 minutes') then
     return jsonb_build_object('status', 'sender_not_running', 'version', v_ctl.version);
   end if;
+  if p_switch = 'cold_rule' then
+    if v_ctl.cold_on or v_ctl.tests_on then
+      return jsonb_build_object('status', 'switch_still_on', 'version', v_ctl.version);
+    end if;
+    update screening_v2.whatsapp_control
+       set cold_first_on_at = null, tests_first_on_at = null,
+           version = version + 1, updated_at = p_now, updated_by = p_actor_id
+     where control_key = 'default';
+    insert into screening_v2.whatsapp_control_events (at, actor_id, switch_name, turned_on, version)
+    values (p_now, p_actor_id, 'cold_rule', false, v_ctl.version + 1);
+    return jsonb_build_object('status', 'ok', 'version', v_ctl.version + 1);
+  end if;
   update screening_v2.whatsapp_control
      set warm_on = case when p_switch = 'warm' then p_on else warm_on end,
          cold_on = case when p_switch = 'cold' then p_on else cold_on end,
@@ -2363,6 +2522,8 @@ begin
                                  else cold_first_on_at end,
          tests_first_on_at = case when p_switch = 'tests' and p_on then coalesce(tests_first_on_at, p_now)
                                   else tests_first_on_at end,
+         ever_on_at = case when p_on and p_switch in ('warm', 'cold', 'tests') then coalesce(ever_on_at, p_now)
+                           else ever_on_at end,
          paused_at = case when p_switch = 'pause' then (case when p_on then p_now end) else paused_at end,
          pause_reason = case when p_switch = 'pause' then (case when p_on then 'operator' end) else pause_reason end,
          version = version + 1, updated_at = p_now, updated_by = p_actor_id
@@ -2386,6 +2547,9 @@ as $$
     'warm_on', c.warm_on, 'cold_on', c.cold_on, 'tests_on', c.tests_on,
     'warm_ever_on', c.warm_first_on_at is not null, 'cold_ever_on', c.cold_first_on_at is not null,
     'tests_ever_on', c.tests_first_on_at is not null,
+    -- F3: the cold rule holds New Lead calls for links with no thread until the cold_rule reset.
+    'cold_rule_in_force', c.cold_first_on_at is not null or c.tests_first_on_at is not null,
+    'cold_threads', (select count(*) from screening_v2.whatsapp_threads t where t.lane = 'cold'),
     'paused', c.paused_at is not null, 'pause_reason', c.pause_reason,
     'sender_healthy', screening_v2.whatsapp_sender_healthy(p_now),
     'version', c.version,
@@ -2393,6 +2557,13 @@ as $$
                 select m.purpose || ':' || m.status || coalesce(':' || m.failure_code, '') as key, count(*) as n
                   from screening_v2.whatsapp_messages m
                  where m.ist_date = screening_v2.phone_ist_date(p_now)
+                 group by 1) k),
+    -- F15: today's first messages not sent, by code.
+    'skipped_today', (select coalesce(jsonb_object_agg(k.code, k.n), '{}'::jsonb) from (
+                select coalesce(m.failure_code, 'none') as code, count(*) as n
+                  from screening_v2.whatsapp_messages m
+                 where m.ist_date = screening_v2.phone_ist_date(p_now)
+                   and m.purpose in ('warm_notice', 'cold_question') and m.status in ('skipped', 'failed')
                  group by 1) k),
     'needs_team', (select count(*) from screening_v2.whatsapp_threads t where t.needs_team))
     from screening_v2.whatsapp_control c

@@ -1,7 +1,9 @@
 /**
  * whatsapp/store.ts: the database calls of the WhatsApp sender, webhook and panel (M050, migration 0216).
  * Every call is one service-role RPC; every decision is in SQL. A failed call answers
- * `{ status: 'db_error' }` (the error text is never passed on: it could hold a value).
+ * `{ status: 'db_error' }` (the error text is never passed on: it could hold a value), or
+ * `{ status: 'not_deployed' }` when the function does not exist yet (the API is newer than the
+ * migration, F9).
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -57,11 +59,19 @@ export interface StatusItem {
   kind?: string;
 }
 
+/** What the dialler would dial, read per tick (F8, F12). */
+export interface PlanScope {
+  /** The API's due read holds phone-parsing rows (Ashby phone parsing switched off). */
+  excludePhoneParsing: boolean;
+  /** Under the allowlist dial scope: the sha256 digests the dialler may call; null = pipeline scope. */
+  dialAllowlist: readonly string[] | null;
+}
+
 export interface WhatsappStore {
   heartbeat(now: string): Promise<Json>;
-  plan(now: string, dailyCap: number, inFlightMax: number, limit: number): Promise<Json>;
+  plan(now: string, dailyCap: number, inFlightMax: number, limit: number, scope: PlanScope): Promise<Json>;
   claim(now: string, limit: number): Promise<{ status: string; items: ClaimedMessage[] }>;
-  settle(id: string, outcome: 'sent' | 'failed', providerSha: string | null, failureCode: string | null, failureKind: string | null, now: string): Promise<Json>;
+  settle(id: string, outcome: 'sent' | 'failed' | 'unknown', providerSha: string | null, failureCode: string | null, failureKind: string | null, now: string): Promise<Json>;
   applyStatuses(items: StatusItem[], now: string): Promise<Json>;
   recordInbound(items: InboundItem[], chatEnabled: boolean, now: string): Promise<Json>;
   chatClaim(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedChat[] }>;
@@ -72,6 +82,14 @@ export interface WhatsappStore {
   candidateView(candidateId: string): Promise<Json | null>;
 }
 
+/** PostgREST / Postgres: the function is not in the schema cache, or does not exist. */
+export function isMissingFunction(error: { code?: unknown; message?: unknown } | null | undefined): boolean {
+  if (error === null || error === undefined) return false;
+  if (error.code === 'PGRST202' || error.code === '42883') return true;
+  const m = typeof error.message === 'string' ? error.message : '';
+  return /Could not find the function|function .* does not exist/i.test(m);
+}
+
 function asJson(v: unknown): Json {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : { status: 'bad_answer' };
 }
@@ -80,7 +98,7 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
   async function call(fn: string, args: Record<string, unknown>): Promise<Json> {
     try {
       const { data, error } = await client.rpc(fn, args);
-      if (error) return { status: 'db_error' };
+      if (error) return { status: isMissingFunction(error) ? 'not_deployed' : 'db_error' };
       return asJson(data);
     } catch {
       return { status: 'db_error' };
@@ -89,8 +107,15 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
   const items = <T>(j: Json): T[] => (Array.isArray(j.items) ? (j.items as T[]) : []);
   return {
     heartbeat: (now) => call('whatsapp_heartbeat', { p_now: now }),
-    plan: (now, dailyCap, inFlightMax, limit) =>
-      call('whatsapp_plan', { p_now: now, p_daily_cap: dailyCap, p_in_flight_max: inFlightMax, p_limit: limit }),
+    plan: (now, dailyCap, inFlightMax, limit, scope) =>
+      call('whatsapp_plan', {
+        p_now: now,
+        p_daily_cap: dailyCap,
+        p_in_flight_max: inFlightMax,
+        p_limit: limit,
+        p_exclude_phone_parsing: scope.excludePhoneParsing,
+        p_dial_allowlist: scope.dialAllowlist === null ? null : [...scope.dialAllowlist],
+      }),
     async claim(now, limit) {
       const j = await call('whatsapp_claim', { p_now: now, p_limit: limit });
       return { status: String(j.status), items: items<ClaimedMessage>(j) };
@@ -132,6 +157,8 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
       }),
     async candidateView(candidateId) {
       const j = await call('whatsapp_candidate_view', { p_candidate_id: candidateId });
+      // Not deployed yet (F9): nothing to show, not an error.
+      if (j.status === 'not_deployed') return { first_name: null, threads: [] };
       return j.status === 'db_error' || j.status === 'bad_answer' ? null : j;
     },
   };

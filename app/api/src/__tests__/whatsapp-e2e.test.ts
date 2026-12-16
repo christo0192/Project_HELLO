@@ -20,7 +20,7 @@ import request from 'supertest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createWhatsappClient } from '../integrations/whatsapp/client.js';
-import { loadWhatsappConfig, whatsappFirstMessagesActive } from '../integrations/whatsapp/config.js';
+import { loadWhatsappConfig, whatsappFirstMessagesActive, whatsappPlanScope } from '../integrations/whatsapp/config.js';
 import { whatsappPanelThreads } from '../integrations/whatsapp/render.js';
 import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseWhatsappStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
@@ -111,6 +111,7 @@ describe.skipIf(!PGLITE_DIR)('WhatsApp end to end (PGlite + fake Meta)', () => {
       client: createWhatsappClient(loadWhatsappConfig(env)),
       config: () => loadWhatsappConfig(env),
       firstMessagesActive: () => whatsappFirstMessagesActive(loadWhatsappConfig(env), env),
+      planScope: () => whatsappPlanScope(env),
       clock: () => now,
     });
   const hook = (cfgEnv: NodeJS.ProcessEnv) => {
@@ -151,6 +152,11 @@ describe.skipIf(!PGLITE_DIR)('WhatsApp end to end (PGlite + fake Meta)', () => {
       WHATSAPP_VERIFY_TOKEN: VERIFY,
       WHATSAPP_BASE_URL: meta.baseUrl,
       PHONE_DUE_READ_MODE: 'dialable',
+      // F12: first messages only while the dialler would really dial.
+      PHONE_SCREENING_ENABLED: 'true',
+      PHONE_RUNTIME_ENABLED: 'true',
+      PHONE_DIAL_MODE: 'live',
+      PHONE_DIAL_SCOPE: 'pipeline',
     };
     store = createSupabaseWhatsappStore(rpcClient(db));
   }, 900_000);

@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import type { WhatsappClient } from './client.js';
 import type { WhatsappConfig } from './config.js';
 import { renderReply } from './render.js';
-import type { WhatsappStore } from './store.js';
+import type { PlanScope, WhatsappStore } from './store.js';
 
 export const sha256Hex = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex');
 
@@ -31,8 +31,10 @@ export interface SenderDeps {
   store: WhatsappStore;
   client: WhatsappClient;
   config: () => WhatsappConfig;
-  /** First messages may be planned now (switch, sender, dialable due read). */
+  /** First messages may be planned now (switch, sender, dialable due read, live dialling). */
   firstMessagesActive: () => boolean;
+  /** What the dialler would dial, read per tick (F8, F12). Default: no hold, pipeline scope. */
+  planScope?: () => PlanScope;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }
@@ -54,7 +56,8 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
   let healthy = true;
 
   if (active) {
-    const plan = await deps.store.plan(clock().toISOString(), config.dailyCap, config.warmInFlight, SENDER_BOUNDS.planLimit);
+    const scope = deps.planScope?.() ?? { excludePhoneParsing: false, dialAllowlist: null };
+    const plan = await deps.store.plan(clock().toISOString(), config.dailyCap, config.warmInFlight, SENDER_BOUNDS.planLimit, scope);
     out.planned = plan.status === 'ok';
     if (!out.planned) {
       healthy = false;
@@ -88,6 +91,14 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
       const settled = await deps.store.settle(m.message_id, 'sent', sha256Hex(result.messageId), null, null, now);
       if (settled.status !== 'ok') log('whatsapp_settle_error', { code: String(settled.status) });
       out.sent += 1;
+    } else if (result.kind === 'unknown') {
+      // We cannot know whether Meta accepted it (F11): a first message is never sent again by itself;
+      // the database retries a reply as a transient failure.
+      const code = result.code.replace(/[^a-z0-9_]/g, '_').slice(0, 48) || 'meta_unknown';
+      const settled = await deps.store.settle(m.message_id, 'unknown', null, code, null, now);
+      if (settled.status !== 'ok') log('whatsapp_settle_error', { code: String(settled.status) });
+      out.failed += 1;
+      log('whatsapp_send_unknown', { purpose: m.purpose, code });
     } else {
       const code = result.code.replace(/[^a-z0-9_]/g, '_').slice(0, 48) || 'meta_error';
       const settled = await deps.store.settle(m.message_id, 'failed', null, code, result.kind, now);

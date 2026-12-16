@@ -6,7 +6,8 @@
  * it does no I/O; nothing runs until `scheduler.start()`.
  *
  *   whatsapp-sender     every 15 s while a sender is configured: plans first messages (only while
- *                       WHATSAPP_ENABLED and PHONE_DUE_READ_MODE=dialable), sends queued messages and
+ *                       WHATSAPP_ENABLED, PHONE_DUE_READ_MODE=dialable and live dialling; only rows
+ *                       the dialler would dial, F8/F12), sends queued messages and
  *                       replies, beats the heartbeat (sender.ts).
  *   whatsapp-reconcile  every 60 s: stuck sends become unknown, expired rows close, final cold
  *                       verdicts close their calls, STOP confirmations expire, retention (W7).
@@ -25,6 +26,7 @@ import {
   loadWhatsappConfig,
   whatsappCanSend,
   whatsappFirstMessagesActive,
+  whatsappPlanScope,
   whatsappRuntimeWanted,
   type WhatsappConfig,
 } from './config.js';
@@ -77,6 +79,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         client,
         config: () => c,
         firstMessagesActive: () => whatsappFirstMessagesActive(c, env),
+        planScope: () => whatsappPlanScope(env),
         clock,
         log,
       });

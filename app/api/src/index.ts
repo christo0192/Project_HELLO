@@ -54,6 +54,7 @@ import {
   type AshbyPartnerRuntimeHandle,
 } from './integrations/ashby-partner/runtime.js';
 import { createWhatsappRuntime, type WhatsappRuntimeHandle } from './integrations/whatsapp/runtime.js';
+import { loadWhatsappConfig, whatsappWebhookMissingNumberId } from './integrations/whatsapp/config.js';
 // Call now (0214): the due loop reads the urgent queue only while this switch is on.
 import { loadAshbyPartnerCallNowEnabled } from './integrations/ashby-partner/config.js';
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
@@ -265,6 +266,10 @@ try {
 // defaults nothing is constructed: no loop, no timer, no query, no Meta call.
 let whatsappRuntime: WhatsappRuntimeHandle | null = null;
 try {
+  // F14: an app secret with no phone number id keeps the webhook dark; say so once, as a code.
+  if (whatsappWebhookMissingNumberId(loadWhatsappConfig(process.env))) {
+    startupLogger.warn('unknown_event', { error_category: 'whatsapp_webhook_no_number_id' });
+  }
   whatsappRuntime = createWhatsappRuntime();
 } catch {
   startupLogger.warn('unknown_event', { error_category: 'whatsapp_runtime_start_failed' });

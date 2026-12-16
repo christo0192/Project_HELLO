@@ -411,6 +411,8 @@ const SCREENING_QUESTION = /\b(experience|notice period|current (ctc|salary|comp
 const CLOCK_TIME = /\b(\d{1,2})(?:[:.](\d{2}))?\s?(am|pm|a\.m\.|p\.m\.|baje)\b|\b([01]?\d|2[0-3]):([0-5]\d)\b|(\d{1,2})\s?बजे/gi;
 const RELATIVE_TIME = /\b(in|within|after)\s+(about\s+|around\s+|the next\s+)?(\d+|a few|few|an?|one|two|ten|fifteen|thirty)\s+(minutes?|mins?|hours?|hrs?)\b/i;
 
+const CALL_ANOTHER_DAY = /\b((call|ring|phone) you|give you a (call|ring)|calling you)\b[^.!?\n]{0,60}\b(tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal)\b|\bkal\b[^.!?\n]{0,60}\bcall\b|कल[^.!?\n]{0,60}कॉल/i;
+
 /**
  * The reply filter (design 4.10 with challenge m8): word boundaries and real promise patterns,
  * so ordinary words ("hours.", "the role offers", "selected candidates") do not trip it.
@@ -462,6 +464,8 @@ export function filterReply(
   // No promise to call where none is planned (a cold thread before a Yes, a closed thread),
   // unless the same sentence makes it depend on tapping Yes.
   if (call && !mayPromiseCall(call.lane, call.state)) {
+    // A Yes brings a call now, never on another day: "tap Yes and I'll call tomorrow" is untrue.
+    if (call.lane === 'cold' && call.state === 'asked' && CALL_ANOTHER_DAY.test(t)) return 'filter_call_promise';
     for (const sentence of sentencesOf(t)) {
       if (!PROMISE_TO_CALL.some((re) => re.test(sentence))) continue;
       if (YES_WORD.test(sentence) && CONDITION_WORD.test(sentence)) continue;
@@ -555,7 +559,7 @@ export function boldButtons(text: string, labels: readonly string[]): string {
   let out = text;
   for (const label of labels) {
     const name = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "['\u2019]");
-    out = out.replace(new RegExp(`(\\btap(?:ping)?\\s+)["'*\u201c\u2018]?${name}["'*\u201d\u2019]?|["*\u201c]${name}["*\u201d]`, 'gi'),
+    out = out.replace(new RegExp(`(\\btap(?:ping)?\\s+)["'*\u201c\u2018]?${name}["'*\u201d\u2019]?|["'*\u201c\u2018]${name}["'*\u201d\u2019]|${name}(?=\\s+(?:button\\s+)?(?:tap\\b|टैप|दबा))`, 'gi'),
       (_m, lead: string | undefined) => `${lead ?? ''}*${label}*`);
   }
   return out;

@@ -212,6 +212,7 @@ returns void language sql as $$
          warm_first_on_at = case when p_warm then coalesce(warm_first_on_at, _wa.at(-30)) else warm_first_on_at end,
          cold_first_on_at = case when p_cold then coalesce(cold_first_on_at, _wa.at(-30)) else cold_first_on_at end,
          tests_first_on_at = case when p_tests then coalesce(tests_first_on_at, _wa.at(-30)) else tests_first_on_at end,
+         ever_on_at = case when p_warm or p_cold or p_tests then coalesce(ever_on_at, _wa.at(-30)) else ever_on_at end,
          paused_at = case when p_paused then _wa.at(-30) end,
          pause_reason = case when p_paused then 'operator' end,
          updated_at = _wa.at(-30)
@@ -220,7 +221,7 @@ $$;
 create function _wa.never_on() returns void language sql as $$
   update screening_v2.whatsapp_control
      set warm_on = false, cold_on = false, tests_on = false, warm_first_on_at = null, cold_first_on_at = null,
-         tests_first_on_at = null, paused_at = null, pause_reason = null, sender_ok_at = null, warm_held_at = null
+         tests_first_on_at = null, ever_on_at = null, paused_at = null, pause_reason = null, sender_ok_at = null, warm_held_at = null
    where control_key = 'default';
 $$;
 create function _wa.beat(p_now timestamptz) returns void language sql as $$
@@ -1241,6 +1242,346 @@ begin
   r := _wa.inbound(e, 'text', null, 'other', 'Hello?', _wa.at(15, 13), null, true);
   perform _wa.ok(s, 'silent_after_limit', (r->'actions'->>'fallback')::int = 1, r::text);
   update screening_v2.phone_engagements set state = 'cancelled', state_reason = 'test', terminal_at = _wa.at(0) where id = e and terminal_at is null;
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- V  the review fixes (F1 to F15, 2026-12-17). Each scenario starts from a quiet floor: every
+--    waiting cycle of the earlier scenarios is closed, so the planner sees only its own rows.
+-- ═══════════════════════════════════════════════════════════════════════
+create function _wa.quiet() returns void language sql as $$
+  update screening_v2.phone_engagements
+     set state = 'cancelled', state_reason = 'test', terminal_at = _wa.at(0)
+   where terminal_at is null and state in ('pending_prereqs', 'eligible', 'awaiting_retry');
+$$;
+-- One inbound message with no quoted message (typed in the chat), optionally with a button's thread.
+create function _wa.raw_in(p_digest text, p_kind text, p_choice text, p_class text, p_text text,
+                           p_at timestamptz, p_now timestamptz, p_hint uuid default null)
+returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in.' || gen_random_uuid()::text),
+    'from_sha', p_digest, 'thread_hint', p_hint::text,
+    'kind', p_kind, 'choice', p_choice, 'class', p_class, 'text', p_text, 'label', p_choice,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))), false, p_now);
+$$;
+create function _wa.cold_questions(p_eng uuid) returns integer language sql stable as $$
+  select count(*)::integer from screening_v2.whatsapp_messages m
+    join screening_v2.whatsapp_threads t on t.id = m.thread_id
+   where t.application_link_id = _wa.link_of(p_eng) and m.purpose = 'cold_question';
+$$;
+
+-- F1: the candidate's own deferral wins on both lanes, every kind but reconnect.
+do $$
+declare s constant text := 'V1_deferral_both_lanes'; e uuid; r jsonb;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(20));
+  e := _wa.fx('wa-v01', '08001', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(20), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(20));
+  r := _wa.inbound(e, 'button', 'yes', null, null, _wa.at(20, 1));
+  perform _wa.ok(s, 'yes_ok', _wa.gate(e, _wa.at(20, 2)) = 'ok', r::text);
+  r := _wa.inbound(e, 'button', 'tomorrow', null, null, _wa.at(20, 3));
+  perform _wa.ok(s, 'cold_deferred', (r->'actions'->>'tomorrow')::int = 1
+    and _wa.gate(e, _wa.at(20, 4)) = 'wa_deferred' and not _wa.dialable(e, _wa.at(20, 4)),
+    r::text || ' ' || _wa.gate(e, _wa.at(20, 4)));
+  perform _wa.ok(s, 'every_kind_but_reconnect', _wa.gate(e, _wa.at(20, 4), 'scheduled') = 'wa_deferred'
+    and _wa.gate(e, _wa.at(20, 4), 'no_answer_retry') = 'wa_deferred'
+    and _wa.gate(e, _wa.at(20, 4), 'reconnect') = 'ok');
+  perform _wa.ok(s, 'after_deferral_yes_holds', _wa.gate(e, _wa.at(21, 6)) = 'ok', _wa.gate(e, _wa.at(21, 6)));
+end;
+$$;
+
+-- F2: a model-proposed STOP sends the two buttons and nothing else; the taps still act.
+do $$
+declare s constant text := 'V2_model_stop_no_hold'; e uuid; r jsonb; t screening_v2.whatsapp_threads%rowtype;
+begin
+  perform _wa.quiet();
+  perform _wa.route(false, false);
+  perform _wa.wa(true, false);
+  perform _wa.beat(_wa.at(22));
+  e := _wa.fx('wa-v02', '08002');
+  perform screening_v2.whatsapp_plan(_wa.at(22), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(22));
+  r := _wa.inbound(e, 'text', null, 'other', 'is the call going to be long?', _wa.at(22, 1), null, true);
+  t := _wa.thread(e);
+  r := screening_v2.whatsapp_chat_settle(t.id, _wa.at(22, 2), 'confirm', null, 'stop', _wa.at(22, 2));
+  t := _wa.thread(e);
+  perform _wa.ok(s, 'buttons_sent', r->>'sent' = 'confirm_stop' and exists (select 1 from screening_v2.whatsapp_messages
+    where thread_id = t.id and reply_code = 'confirm_stop'), r::text);
+  perform _wa.ok(s, 'no_state', t.pending_confirm is null and t.pending_confirm_at is null, coalesce(t.pending_confirm, '-'));
+  perform _wa.ok(s, 'no_hold', _wa.gate(e, _wa.at(22, 12)) = 'ok', _wa.gate(e, _wa.at(22, 12)));
+  perform screening_v2.whatsapp_reconcile(_wa.at(24, 30), 1000);
+  perform _wa.ok(s, 'no_auto_close', _wa.state(e) = 'eligible/-', _wa.state(e));
+  r := _wa.inbound(e, 'button', 'stop', null, null, _wa.at(24, 31));
+  perform _wa.ok(s, 'tap_still_stops', (r->'actions'->>'stop')::int = 1 and _wa.state(e) = 'cancelled/whatsapp_opt_out',
+    r::text || ' ' || _wa.state(e));
+end;
+$$;
+
+-- F3: cold switched off keeps the rule for links with a thread; the audited reset ends it for the rest.
+do $$
+declare s constant text := 'V3_cold_rule_reset'; e1 uuid; e2 uuid; r jsonb; v integer;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(23));
+  e1 := _wa.fx('wa-v03', '08003', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(23), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(23));
+  perform _wa.wa(false, false);
+  e2 := _wa.fx('wa-v03b', '08004', 'cold');
+  perform _wa.ok(s, 'rule_kept_after_off', _wa.gate(e2, _wa.at(23, 5)) = 'wa_not_asked'
+    and _wa.gate(e1, _wa.at(23, 5)) = 'wa_awaiting_yes', _wa.gate(e2, _wa.at(23, 5)));
+  select version into v from screening_v2.whatsapp_control where control_key = 'default';
+  r := screening_v2.set_whatsapp_switch('cold_rule', true, v, _wa.actor(), _wa.at(23, 6));
+  perform _wa.ok(s, 'on_refused', r->>'status' = 'invalid_request', r::text);
+  update screening_v2.whatsapp_control set cold_on = true where control_key = 'default';
+  r := screening_v2.set_whatsapp_switch('cold_rule', false, v, _wa.actor(), _wa.at(23, 6));
+  perform _wa.ok(s, 'refused_while_cold_on', r->>'status' = 'switch_still_on', r::text);
+  update screening_v2.whatsapp_control set cold_on = false where control_key = 'default';
+  perform _wa.ok(s, 'status_in_force', (screening_v2.whatsapp_overview(_wa.at(23, 6))->>'cold_rule_in_force')::boolean);
+  r := screening_v2.set_whatsapp_switch('cold_rule', false, v, _wa.actor(), _wa.at(23, 7));
+  perform _wa.ok(s, 'reset', r->>'status' = 'ok'
+    and (select cold_first_on_at is null and tests_first_on_at is null and ever_on_at is not null
+           from screening_v2.whatsapp_control where control_key = 'default')
+    and exists (select 1 from screening_v2.whatsapp_control_events
+                 where switch_name = 'cold_rule' and not turned_on and actor_id = _wa.actor()), r::text);
+  perform _wa.ok(s, 'new_lead_as_today', _wa.gate(e2, _wa.at(23, 8)) = 'ok', _wa.gate(e2, _wa.at(23, 8)));
+  perform _wa.ok(s, 'thread_keeps_promise', _wa.gate(e1, _wa.at(23, 8)) = 'wa_awaiting_yes', _wa.gate(e1, _wa.at(23, 8)));
+  perform _wa.ok(s, 'status_ended', not (screening_v2.whatsapp_overview(_wa.at(23, 8))->>'cold_rule_in_force')::boolean);
+end;
+$$;
+
+-- F4: a typed STOP acts whatever the age of our last message; with no thread left it still
+-- suppresses the person with that number. Other text keeps the 7-day limit.
+do $$
+declare s constant text := 'V4_stop_any_age'; e uuid; e2 uuid; r jsonb; d text;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(25));
+  e := _wa.fx('wa-v04', '08005', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(25), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(25));
+  r := _wa.raw_in(_wa.digest_of(e), 'text', null, 'other', 'hello', _wa.at(34), _wa.at(34));
+  perform _wa.ok(s, 'old_text_receipt_only', (r->>'matched')::int = 0, r::text);
+  r := _wa.raw_in(_wa.digest_of(e), 'text', null, 'stop', 'STOP', _wa.at(34, 1), _wa.at(34, 1));
+  perform _wa.ok(s, 'stop_after_9_days', (r->'actions'->>'stop')::int = 1 and (_wa.thread(e)).opted_out_at is not null
+    and exists (select 1 from screening_v2.phone_suppressions where candidate_id = _wa.cand_of(e)
+                 and reason = 'candidate_opt_out'), r::text);
+  e2 := _wa.fx('wa-v04b', '08006', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(25, 1), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(25, 1));
+  d := _wa.digest_of(e2);
+  delete from screening_v2.whatsapp_threads where application_link_id = _wa.link_of(e2);   -- the 90-day clean-up
+  r := _wa.raw_in(d, 'text', null, 'stop', 'STOP', _wa.at(34, 2), _wa.at(34, 2));
+  perform _wa.ok(s, 'stop_without_thread', exists (select 1 from screening_v2.phone_suppressions
+    where candidate_id = _wa.cand_of(e2) and reason = 'candidate_opt_out'), r::text);
+end;
+$$;
+
+-- F5: wa_unsent only when the planner could plan the row now (not with a test gate armed or halted).
+do $$
+declare s constant text := 'V5_unsent_only_when_plannable'; e uuid; g uuid;
+begin
+  perform _wa.quiet();
+  perform _wa.route(false, false);
+  perform _wa.wa(true, false);
+  perform _wa.beat(_wa.at(26));
+  e := _wa.fx('wa-v05', '08007');
+  perform _wa.ok(s, 'unsent_before', _wa.gate(e, _wa.at(26, 1)) = 'wa_unsent', _wa.gate(e, _wa.at(26, 1)));
+  insert into screening_v2.phone_test_gates (candidate_id, engagement_id, actor_id, request_id, created_at, expires_at)
+  values (_wa.cand_of(e), e, _wa.actor(), 'wa-v05-gate', _wa.at(26), _wa.at(26, 60)) returning id into g;
+  perform _wa.ok(s, 'test_gate_ok', _wa.gate(e, _wa.at(26, 1)) = 'ok', _wa.gate(e, _wa.at(26, 1)));
+  update screening_v2.phone_test_gates set consumed_at = _wa.at(26, 2) where id = g;
+  update screening_v2.phone_control set halted_at = _wa.at(26, 2), halt_reason = 'operator_pause', halt_actor_id = _wa.actor()
+   where control_key = 'default';
+  perform _wa.ok(s, 'halted_ok', _wa.gate(e, _wa.at(26, 3)) = 'ok', _wa.gate(e, _wa.at(26, 3)));
+  update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null where control_key = 'default';
+  perform _wa.ok(s, 'unsent_after', _wa.gate(e, _wa.at(26, 4)) = 'wa_unsent', _wa.gate(e, _wa.at(26, 4)));
+end;
+$$;
+
+-- F6: a typed "no" on a warm thread asks first; the tap acts at once.
+do $$
+declare s constant text := 'V6_warm_typed_no_asks'; e uuid; r jsonb;
+begin
+  perform _wa.quiet();
+  perform _wa.route(false, false);
+  perform _wa.wa(true, false);
+  perform _wa.beat(_wa.at(27));
+  e := _wa.fx('wa-v06', '08008');
+  perform screening_v2.whatsapp_plan(_wa.at(27), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(27));
+  r := _wa.inbound(e, 'text', null, 'no', 'No', _wa.at(27, 1));
+  perform _wa.ok(s, 'confirm_first', (r->'actions'->>'confirm_no')::int = 1 and _wa.state(e) = 'eligible/-'
+    and (_wa.thread(e)).answer is null and exists (select 1 from screening_v2.whatsapp_messages m
+      where m.thread_id = (_wa.thread(e)).id and m.reply_code = 'confirm_no'), r::text || ' ' || _wa.state(e));
+  r := _wa.inbound(e, 'button', 'no', null, null, _wa.at(27, 2));
+  perform _wa.ok(s, 'tap_acts', _wa.state(e) = 'cancelled/whatsapp_not_interested', r::text || ' ' || _wa.state(e));
+end;
+$$;
+
+-- F7: a "try later" failure (131049, 130472) asks again the next IST day, three tries in all.
+do $$
+declare s constant text := 'V7_try_later'; e uuid;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(28));
+  e := _wa.fx('wa-v07', '08009', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(28), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(28), 'failed', 'later');
+  perform _wa.ok(s, 'left_open', (_wa.thread(e)).closed_reason is null and _wa.state(e) = 'eligible/-'
+    and _wa.gate(e, _wa.at(28, 1)) = 'wa_not_asked', _wa.state(e));
+  perform screening_v2.whatsapp_plan(_wa.at(28, 1), 200, 1000, 200);
+  perform _wa.ok(s, 'not_same_day', _wa.cold_questions(e) = 1, _wa.cold_questions(e)::text);
+  perform _wa.beat(_wa.at(29));
+  perform screening_v2.whatsapp_plan(_wa.at(29), 200, 1000, 200);
+  perform _wa.ok(s, 'next_day', _wa.cold_questions(e) = 2, _wa.cold_questions(e)::text);
+  perform _wa.send_all(_wa.at(29), 'failed', 'later');
+  perform _wa.beat(_wa.at(30));
+  perform screening_v2.whatsapp_plan(_wa.at(30), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(30), 'failed', 'later');
+  perform _wa.ok(s, 'third_closes', _wa.cold_questions(e) = 3 and (_wa.thread(e)).closed_reason = 'whatsapp_undeliverable'
+    and _wa.state(e) = 'cancelled/whatsapp_undeliverable', _wa.state(e));
+end;
+$$;
+
+-- F10: an older Yes never overrides a newer No.
+do $$
+declare s constant text := 'V10_older_yes'; e uuid; r jsonb;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(31));
+  e := _wa.fx('wa-v10', '08010', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(31), 200, 1000, 200);
+  perform _wa.send_all(_wa.at(31));
+  r := _wa.inbound(e, 'button', 'no', null, null, _wa.at(31, 10));
+  r := _wa.inbound(e, 'button', 'yes', null, null, _wa.at(31, 9), _wa.at(31, 11));
+  perform _wa.ok(s, 'stale', (r->'actions'->>'stale')::int = 1 and (_wa.thread(e)).answer = 'no'
+    and (_wa.thread(e)).late_yes_at is null, r::text);
+end;
+$$;
+
+-- F11: a first message we cannot know went out is `unknown`, never sent again by itself; a cold one
+-- with no status and no answer for 24 hours is asked once more the next IST day; a tap counts as sent.
+do $$
+declare s constant text := 'V11_unknown'; e uuid; e2 uuid; e3 uuid; r jsonb; t screening_v2.whatsapp_threads%rowtype;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(false, true);
+  perform _wa.beat(_wa.at(32));
+  e := _wa.fx('wa-v11', '08011', 'cold');
+  e2 := _wa.fx('wa-v11b', '08012', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(32), 200, 1000, 200);
+  r := _wa.send_all(_wa.at(32), 'unknown');
+  t := _wa.thread(e2);
+  perform _wa.ok(s, 'unknown', (select bool_and(m.status = 'unknown') from screening_v2.whatsapp_messages m
+      where m.thread_id in ((_wa.thread(e)).id, t.id))
+    and t.last_outbound_at is not null and t.question_sent_at is not null, r::text);
+  r := _wa.raw_in(_wa.digest_of(e), 'button', 'yes', null, null, _wa.at(32, 5), _wa.at(32, 5), (_wa.thread(e)).id);
+  perform _wa.ok(s, 'tap_counts_as_sent', (_wa.thread(e)).answer = 'yes' and _wa.gate(e, _wa.at(32, 6)) = 'ok', r::text);
+  perform screening_v2.whatsapp_plan(_wa.at(32, 30), 200, 1000, 200);
+  perform _wa.beat(_wa.at(33, -2));
+  perform screening_v2.whatsapp_plan(_wa.at(33, -2), 200, 1000, 200);
+  perform _wa.ok(s, 'not_within_24h', _wa.cold_questions(e2) = 1, _wa.cold_questions(e2)::text);
+  perform _wa.beat(_wa.at(33, 1));
+  perform screening_v2.whatsapp_plan(_wa.at(33, 1), 200, 1000, 200);
+  perform _wa.ok(s, 'asked_again', _wa.cold_questions(e2) = 2 and _wa.cold_questions(e) = 1,
+    _wa.cold_questions(e2)::text || ' ' || _wa.cold_questions(e)::text);
+  -- the reconcile's stuck send: unknown, and the number is ours to match a reply to.
+  e3 := _wa.fx('wa-v11c', '08014', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(33, 2), 200, 1000, 200);
+  perform screening_v2.whatsapp_claim(_wa.at(33, 3), 50);
+  perform screening_v2.whatsapp_reconcile(_wa.at(33, 10), 1000);
+  perform _wa.ok(s, 'stuck_unknown_has_outbound', (_wa.thread(e3)).last_outbound_at is not null
+    and exists (select 1 from screening_v2.whatsapp_messages m where m.thread_id = (_wa.thread(e3)).id and m.status = 'unknown'));
+end;
+$$;
+
+-- F12: only rows the API would dial: the allowlist of digests is passed per tick.
+do $$
+declare s constant text := 'V12_dial_allowlist'; e uuid; c uuid; p uuid;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(true, true);
+  perform _wa.beat(_wa.at(35));
+  e := _wa.fx('wa-v12', '08015');
+  c := _wa.fx('wa-v12b', '08016', 'cold');
+  perform screening_v2.whatsapp_plan(_wa.at(35), 200, 1000, 200, false, array[repeat('0', 64)]);
+  perform _wa.ok(s, 'not_on_list', not exists (select 1 from screening_v2.whatsapp_messages where engagement_id in (e, c)));
+  perform screening_v2.whatsapp_plan(_wa.at(35, 1), 200, 1000, 200, false, array[_wa.digest_of(e), _wa.digest_of(c)]);
+  perform _wa.ok(s, 'on_list', (select count(*) from screening_v2.whatsapp_messages where engagement_id in (e, c)
+    and status = 'queued') = 2);
+  -- F8: a phone-parsing row held by the due read gets no first message on either lane.
+  p := _wa.fx('wa-v12p', '08021', 'cold');
+  update screening_v2.ashby_application_links set intake_type = 'phone_parsing' where id = _wa.link_of(p);
+  perform screening_v2.whatsapp_plan(_wa.at(35, 2), 200, 1000, 200, true, null);
+  perform _wa.ok(s, 'phone_parsing_held', not exists (select 1 from screening_v2.whatsapp_messages where engagement_id = p));
+  perform screening_v2.whatsapp_plan(_wa.at(35, 3), 200, 1000, 200, false, null);
+  perform _wa.ok(s, 'phone_parsing_released', exists (select 1 from screening_v2.whatsapp_messages where engagement_id = p));
+end;
+$$;
+
+-- F13: a first message queued while paused does not hold another application's warm call.
+do $$
+declare s constant text := 'V13_paused_queue'; ec uuid; ew uuid;
+begin
+  perform _wa.quiet();
+  perform _wa.route(true, false);
+  perform _wa.wa(true, true);
+  perform _wa.beat(_wa.at(36));
+  ec := _wa.fx('wa-v13c', '08017', 'cold');     -- one person (one number), two applications
+  ew := _wa.fx('wa-v13w', '08017');
+  perform screening_v2.whatsapp_plan(_wa.at(36), 200, 1000, 200);
+  perform _wa.ok(s, 'cold_queued_warm_skipped', (select status from screening_v2.whatsapp_messages where engagement_id = ec) = 'queued'
+    and (select failure_code from screening_v2.whatsapp_messages where engagement_id = ew) = 'person_day');
+  perform _wa.wa(true, true, false, true);
+  perform screening_v2.whatsapp_claim(_wa.at(36, 1), 50);
+  perform _wa.beat(_wa.at(36, 2));
+  perform _wa.ok(s, 'warm_not_held', _wa.gate(ew, _wa.at(36, 3)) = 'ok', _wa.gate(ew, _wa.at(36, 3)));
+end;
+$$;
+
+-- F15: a notice whose row can no longer be dialled today does not count for pacing.
+do $$
+declare s constant text := 'V15_pacing'; a uuid; b uuid; d uuid; v jsonb;
+begin
+  perform _wa.quiet();
+  perform _wa.route(false, false);
+  perform _wa.wa(true, false);
+  perform _wa.beat(_wa.at(37));
+  a := _wa.fx('wa-v15', '08018');
+  perform screening_v2.whatsapp_plan(_wa.at(37), 200, 15, 200);
+  perform _wa.send_all(_wa.at(37));
+  update screening_v2.phone_engagements set next_eligible_at = _wa.at(38) where id = a;
+  b := _wa.fx('wa-v15b', '08019');
+  perform _wa.beat(_wa.at(37, 40));
+  perform screening_v2.whatsapp_plan(_wa.at(37, 40), 200, 15, 200);
+  perform _wa.ok(s, 'other_not_blocked', (select status from screening_v2.whatsapp_messages where engagement_id = b) = 'queued',
+    (select status || '/' || coalesce(failure_code, '-') from screening_v2.whatsapp_messages where engagement_id = b));
+  -- a notice whose row became undialable for another reason (its job paused) does not count either
+  perform _wa.send_all(_wa.at(37, 40));
+  update screening_v2.ashby_job_mappings set status = 'paused'
+   where id = (select job_mapping_id from screening_v2.ashby_application_links where id = _wa.link_of(b));
+  d := _wa.fx('wa-v15d', '08020');
+  perform _wa.beat(_wa.at(37, 75));
+  perform screening_v2.whatsapp_plan(_wa.at(37, 75), 200, 15, 200);
+  perform _wa.ok(s, 'undialable_not_counted', (select status from screening_v2.whatsapp_messages where engagement_id = d) = 'queued',
+    (select status || '/' || coalesce(failure_code, '-') from screening_v2.whatsapp_messages where engagement_id = d));
+  v := screening_v2.whatsapp_overview(_wa.at(37, 76));
+  perform _wa.ok(s, 'status_skipped_by_code', jsonb_typeof(v->'skipped_today') = 'object', v::text);
 end;
 $$;
 

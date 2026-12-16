@@ -6,8 +6,9 @@
  * session.
  *
  *   GET  /webhook  the subscription handshake: hub.mode=subscribe and our verify token (compared in
- *                  constant time) answer hub.challenge; anything else 403. Dark: 404.
- *   POST /webhook  DARK (app secret or verify token unset): 200 `{status:'disabled'}` without reading
+ *                  constant time) answer hub.challenge; anything else 403. Needs only the verify
+ *                  token (W3, F14); without it: 404.
+ *   POST /webhook  DARK (app secret or our phone number id unset, F14): 200 `{status:'disabled'}` without reading
  *                  the body. Otherwise: raw body up to 256 KiB, signature checked before parsing (401
  *                  on a bad one), then the replies and button taps go to the database in one call
  *                  (whatsapp_record_inbound: receipts, the words kept, every state change a tap or a
@@ -15,14 +16,19 @@
  *                  (whatsapp_apply_statuses). Both are idempotent, so when either fails we answer 500
  *                  and Meta sends it again: a STOP is never lost.
  *
- * Works whenever the two secrets are set, independent of WHATSAPP_ENABLED and of the pause, so a STOP
- * always acts. Never logs or returns a body, a number, a word or a Meta id: codes and counts only.
+ * Works whenever the app secret and our phone number id are set, independent of WHATSAPP_ENABLED and
+ * of the pause, so a STOP always acts. Only entries for our own number id are read. Never logs or returns a body, a number, a word or a Meta id: codes and counts only.
  */
 import { timingSafeEqual } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { verifyAshbySignature } from '../integrations/ashby/webhook-verify.js';
-import { loadWhatsappConfig, whatsappWebhookActive, type WhatsappConfig } from '../integrations/whatsapp/config.js';
+import {
+  loadWhatsappConfig,
+  whatsappHandshakeActive,
+  whatsappWebhookActive,
+  type WhatsappConfig,
+} from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { createSupabaseWhatsappStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import { createLogger } from '../lib/logger.js';
@@ -61,7 +67,7 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
 
   router.get('/webhook', (req: Request, res: Response) => {
     const c = config();
-    if (!whatsappWebhookActive(c)) {
+    if (!whatsappHandshakeActive(c)) {
       res.status(404).end();
       return;
     }

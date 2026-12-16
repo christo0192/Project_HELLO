@@ -482,12 +482,32 @@ describe('proposeChatReply: own runner and breaker, no text in logs', () => {
   });
 });
 
+describe('a call on another day, before a Yes', () => {
+  const hours = { open: '09:00', close: '21:00' };
+  it.each([
+    'Sure. I can call you tomorrow, but only after you tap Yes, call me.',
+    'Tap Yes, call me and I will ring you on Monday.',
+    'Aap Yes, call me tap karein, main kal call karungi.',
+    'कल मैं आपको कॉल करूँगी, Yes, call me टैप करें।',
+  ])('is refused on an open cold question: %s', (text) => {
+    expect(filterReply(text, hours, '', { lane: 'cold', state: 'asked' })).toBe('filter_call_promise');
+  });
+  it('working days in the job are fine, and so is tomorrow after a warm message', () => {
+    const job = "You'd call working professionals Monday to Friday and help them enrol.";
+    expect(filterReply(job, hours, job, { lane: 'cold', state: 'asked' })).toBeNull();
+    expect(filterReply("You'd call working professionals. It's Monday to Friday.", hours, "You'd call working professionals, Monday to Friday", { lane: 'cold', state: 'asked' })).toBeNull();
+    expect(filterReply('Just tap Call me tomorrow.', hours, '', { lane: 'warm', state: 'notice_sent' })).toBeNull();
+  });
+});
+
 describe('button names in a reply', () => {
   it('are bold, with or without quotes, and nothing else changes', () => {
     const cold = ['Yes, call me', 'Not interested'];
     expect(boldButtons("Just tap Yes, call me and I'll ring you.", cold)).toBe("Just tap *Yes, call me* and I'll ring you.");
     expect(boldButtons('Tap "Yes, call me" if you like.', cold)).toBe('Tap *Yes, call me* if you like.');
-    expect(boldButtons("'Yes, call me' टैप करें", cold)).toBe("'Yes, call me' टैप करें");
+    expect(boldButtons("'Yes, call me' टैप करें", cold)).toBe('*Yes, call me* टैप करें');
+    expect(boldButtons('Aap Yes, call me tap karein.', cold)).toBe('Aap *Yes, call me* tap karein.');
+    expect(boldButtons('अगर आप Yes, call me दबाएँ', cold)).toBe('अगर आप *Yes, call me* दबाएँ');
     expect(boldButtons('You said you are not interested.', cold)).toBe('You said you are not interested.');
     expect(boldButtons('Just tap Don\u2019t call me.', ["Don't call me"])).toBe("Just tap *Don't call me*.");
     expect(boldButtons('No buttons here.', [])).toBe('No buttons here.');

@@ -285,7 +285,7 @@ describe('engagementReasonLabel', () => {
   it('0216: the WhatsApp close reasons read in plain words', () => {
     expect(engagementReasonLabel('whatsapp_not_interested')).toBe('Not interested (WhatsApp)');
     expect(engagementReasonLabel('whatsapp_no_reply')).toBe('No reply on WhatsApp');
-    expect(engagementReasonLabel('whatsapp_undeliverable')).toBe('Not on WhatsApp');
+    expect(engagementReasonLabel('whatsapp_undeliverable')).toBe('The WhatsApp message could not be delivered, so Christy did not call.');
     expect(engagementReasonLabel('whatsapp_opt_out')).toBe('Stopped on WhatsApp');
   });
 

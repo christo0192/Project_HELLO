@@ -98,7 +98,7 @@ export function stateLabel(state: string): { label: string; tone: WhatsappTone }
     case 'no_reply':
       return { label: 'No reply, not called', tone: 'closed' };
     case 'undeliverable':
-      return { label: 'Not reachable on WhatsApp', tone: 'warning' };
+      return { label: 'WhatsApp message not delivered', tone: 'warning' };
     case 'late_yes':
       return { label: 'Said Yes after the question closed', tone: 'warning' };
     case 'not_asked':
