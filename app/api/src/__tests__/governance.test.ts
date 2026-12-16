@@ -246,13 +246,15 @@ function makeFrom(tableName: string) {
 }
 
 /**
- * The database functions the erasure calls, as 0140 defines them. Only
- * `mark_ashby_application_links_erased` exists here: it lists EVERY link of the
- * person (live or already terminal) while they have a deletion request, and
- * refuses otherwise. Every call is logged under the table name `rpc`.
+ * The database functions the erasure calls. `mark_ashby_application_links_erased`
+ * as 0140 defines it: it lists EVERY link of the person (live or already terminal)
+ * while they have a deletion request, and refuses otherwise.
+ * `hiku_change_log_erase_candidate` (0203) blanks the person in the Ask Hiku change
+ * log and answers how many rows. Every call is logged under the table name `rpc`.
  */
 async function fakeRpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }> {
   queryLog.push({ table: 'rpc', method: fn, args: [args] });
+  if (fn === 'hiku_change_log_erase_candidate') return { data: 0, error: null };
   if (fn !== 'mark_ashby_application_links_erased') return { data: null, error: { message: `no function ${fn}` } };
   const candidateId = args.p_candidate_id;
   if (!candidateId) return { data: { status: 'invalid_request' }, error: null };
@@ -720,6 +722,8 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       ['update', { terminal_state: 'deleted', terminal_reason: 'subject_erasure', updated_at: expect.any(String) }],
       ['eq', 'candidate_id', bob],
       ['is', 'terminal_state', null],
+      // 0203: then one read of this person's links, for the Ashby candidate ids the change log holds.
+      ['eq', 'candidate_id', bob],
     ]);
     // `candidate_id` is `on delete set null`, so the order is load-bearing.
     const linkUpdate = queryLog.findIndex(e => e.table === 'ashby_application_links' && e.method === 'update');
@@ -814,12 +818,15 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
     // One call, scoped to the person, after the live links are terminated and before the candidate goes.
     expect(queryLog.filter(e => e.table === 'rpc')).toEqual([
       { table: 'rpc', method: 'mark_ashby_application_links_erased', args: [{ p_candidate_id: bob }] },
+      // 0203: then the Ask Hiku change log loses the person, also before the candidate goes.
+      { table: 'rpc', method: 'hiku_change_log_erase_candidate', args: [{ p_candidate_id: bob, p_ashby_candidate_id: null }] },
     ]);
     const linkUpdate = queryLog.findIndex(e => e.table === 'ashby_application_links' && e.method === 'update');
     const listed = queryLog.findIndex(e => e.table === 'rpc');
     const candidateDelete = queryLog.findIndex(e => e.table === 'candidates' && e.method === 'delete');
     expect(listed).toBeGreaterThan(linkUpdate);
     expect(candidateDelete).toBeGreaterThan(listed);
+    expect(candidateDelete).toBeGreaterThan(queryLog.findIndex(e => e.table === 'rpc' && e.method === 'hiku_change_log_erase_candidate'));
   });
 
   it('a failed or refused erasure listing keeps the candidate and the request in progress, and a retry completes (M031)', async () => {

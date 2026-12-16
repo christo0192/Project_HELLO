@@ -244,7 +244,7 @@ values
   ('02010000-0000-4000-8000-0000000000f2', 'stage_move', 'hiku-read-op-4', 'pending'),
   ('02010000-0000-4000-8000-0000000000f2', 'invite_delivery', 'hiku-read-op-5', 'pending');
 insert into screening_v2.interview_rounds (candidate_id, role_id, link_token_digest, expires_at, created_by, recommendation, overall, pending_reject_until)
-select ('02010000-0000-4000-8000-0000000000c' || n)::uuid, '02010000-0000-4000-8000-0000000000b1', repeat(n::text, 64),
+select ('02010000-0000-4000-8000-0000000000c' || n)::uuid, '02010000-0000-4000-8000-0000000000b1', encode(sha256(convert_to('hiku-read-assert-round-' || n, 'UTF8')), 'hex'),
        now() + interval '1 day', '02010000-0000-4000-8000-0000000000a1', 'reject', 40, now() + interval '1 day'
   from generate_series(1, 2) n;
 insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text, phase)
