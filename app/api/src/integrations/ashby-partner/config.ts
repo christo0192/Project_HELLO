@@ -183,3 +183,86 @@ export function describeHikuMailConfig(config: HikuMailConfig): {
     previousInviteKeyConfigured: config.inviteKeyPrevious !== null,
   };
 }
+
+// ── Status and results back to Ashby (M042 part B, S6) ──────────────────────────
+//
+// `ASHBY_PARTNER_UPDATES_ENABLED` (literal `true`) lets the `ashby-partner-update` queue be claimed and
+// runs the reconcile loop; off, update jobs wait and nothing is sent to Ashby. `ASHBY_PARTNER_SECRET_KEY`
+// (+ optional `ASHBY_PARTNER_SECRET_KEY_PREVIOUS` during a rotation), exactly 32 random bytes in base64,
+// seal a customer's Ashby key at rest (secrets.ts). Read per call, never at import; nothing here throws;
+// the describe function returns booleans only.
+//
+// The HOME connection's key source `home_env` uses the custom integration's own `ASHBY_API_KEY`, and so
+// obeys that integration's "stop all Ashby writes" switches: `ASHBY_INTEGRATION_ENABLED` with a usable
+// `ASHBY_WEBHOOK_SECRET`, AND `ASHBY_RUNTIME_ENABLED` (the same rule the Meet feedback job applies before
+// its Ashby write). The rule is COPIED here, not imported: this module may not import the custom
+// integration (fence test). ashby-partner-update-worker.test.ts proves the copy agrees with the original.
+
+const _contractVisibleUpdateEnvReads = [
+  process.env.ASHBY_PARTNER_UPDATES_ENABLED,
+  process.env.ASHBY_PARTNER_SECRET_KEY,
+  process.env.ASHBY_PARTNER_SECRET_KEY_PREVIOUS,
+  process.env.ASHBY_INTEGRATION_ENABLED,
+  process.env.ASHBY_WEBHOOK_SECRET,
+  process.env.ASHBY_RUNTIME_ENABLED,
+  process.env.ASHBY_API_KEY,
+];
+void _contractVisibleUpdateEnvReads;
+
+const SEALING_KEY_BYTES = 32;
+/** The custom integration's minimum lengths (its webhook secret and its API key). */
+const HOME_MIN_SECRET_LENGTH = 16;
+
+export interface AshbyPartnerUpdatesConfig {
+  /** `ASHBY_PARTNER_UPDATES_ENABLED === 'true'`. */
+  updatesEnabled: boolean;
+  /** The current sealing key (exactly 32 bytes) or null; never log or return it. */
+  secretKey: Buffer | null;
+  /** The previous sealing key, kept during a rotation, or null. */
+  secretKeyPrevious: Buffer | null;
+}
+
+function sealingKeyFrom(raw: unknown): Buffer | null {
+  const value = secretValue(raw);
+  if (value === null || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return null;
+  const bytes = Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  return bytes.length === SEALING_KEY_BYTES ? bytes : null;
+}
+
+/** Never throws; reads only the three update variables. */
+export function loadAshbyPartnerUpdatesConfig(source: NodeJS.ProcessEnv = process.env): AshbyPartnerUpdatesConfig {
+  return {
+    updatesEnabled: source.ASHBY_PARTNER_UPDATES_ENABLED === 'true',
+    secretKey: sealingKeyFrom(source.ASHBY_PARTNER_SECRET_KEY),
+    secretKeyPrevious: sealingKeyFrom(source.ASHBY_PARTNER_SECRET_KEY_PREVIOUS),
+  };
+}
+
+/** Booleans only. */
+export function describeAshbyPartnerUpdatesConfig(config: AshbyPartnerUpdatesConfig): {
+  updatesEnabled: boolean;
+  secretKeyConfigured: boolean;
+  previousSecretKeyConfigured: boolean;
+} {
+  return {
+    updatesEnabled: config.updatesEnabled,
+    secretKeyConfigured: config.secretKey !== null,
+    previousSecretKeyConfigured: config.secretKeyPrevious !== null,
+  };
+}
+
+/**
+ * The custom integration's "stop all Ashby writes" rule, copied: the master switch with a usable
+ * webhook secret, AND the runtime switch. False means no write to the home organisation's Ashby.
+ */
+export function homeAshbyWritesActive(source: NodeJS.ProcessEnv = process.env): boolean {
+  const secret = typeof source.ASHBY_WEBHOOK_SECRET === 'string' ? source.ASHBY_WEBHOOK_SECRET : '';
+  const secretUsable = secret.length >= HOME_MIN_SECRET_LENGTH && secret !== SALT_PLACEHOLDER;
+  return source.ASHBY_INTEGRATION_ENABLED === 'true' && secretUsable && source.ASHBY_RUNTIME_ENABLED === 'true';
+}
+
+/** The home organisation's Ashby key (`ASHBY_API_KEY`) when usable, else null. Never log or return it. */
+export function homeAshbyApiKey(source: NodeJS.ProcessEnv = process.env): string | null {
+  const key = typeof source.ASHBY_API_KEY === 'string' ? source.ASHBY_API_KEY : '';
+  return key.length >= HOME_MIN_SECRET_LENGTH && key !== SALT_PLACEHOLDER ? key : null;
+}

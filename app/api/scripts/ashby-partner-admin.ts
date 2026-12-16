@@ -28,6 +28,16 @@
  *   set-company-name      --connection <uuid> --name <text> --actor <uuid>
  *   set-invite-ttl        --connection <uuid> --hours <24-336> --actor <uuid>
  *
+ * Status and results back to Ashby (M042 part B, S6). A customer's Ashby API key is read from STDIN,
+ * never from argv, never echoed, printed or audited: only its fingerprint (first 8 hex of its sha256)
+ * is shown and recorded. It is sealed (AES-256-GCM, ASHBY_PARTNER_SECRET_KEY) before it is stored:
+ *   set-ashby-key         --connection <uuid> --actor <uuid>   (the key on stdin)
+ *   use-home-ashby-key    --connection <uuid> --actor <uuid>   (home connection only: ASHBY_API_KEY)
+ *   pause-updates         --connection <uuid> --actor <uuid>
+ *   resume-updates        --connection <uuid> --actor <uuid>
+ *   rekey-ashby-keys      --actor <uuid>                       (re-seal under the current sealing key)
+ *   update-status         --assessment <uuid>                  (codes and times only)
+ *
  * `--actor` is the staff user id the action is recorded under in audit_events
  * (resource_create / resource_update). Every change goes through the existing audit
  * helper (lib/audit.ts recordAudit), and a key is only printed once its audit row exists.
@@ -64,6 +74,8 @@ import {
   createSupabasePartnerInvitationStore,
   type MailResendAnswer,
 } from '../src/integrations/ashby-partner/store.js';
+import { loadAshbyPartnerUpdatesConfig, type AshbyPartnerUpdatesConfig } from '../src/integrations/ashby-partner/config.js';
+import { isUsableAshbyKey, resealAshbyKey, sealAshbyKey } from '../src/integrations/ashby-partner/secrets.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY_ID_RE = /^[a-z2-7]{12}$/;
@@ -101,6 +113,8 @@ export interface AdminDeps {
   mintKey?: () => MintedPartnerKey;
   /** The HIKU mail commands; absent, they answer "unavailable". */
   mail?: AdminMailDeps;
+  /** The Ashby update commands (S6); absent, they answer "unavailable". */
+  updates?: AdminUpdateDeps;
 }
 
 /** One outbox row as `mail-status` shows it: codes and times only. */
@@ -188,6 +202,11 @@ const USAGE = [
   '  suppress-email | unsuppress-email --actor <uuid> (one address on stdin)',
   '  set-company-name --connection <uuid> --name <text> --actor <uuid>',
   '  set-invite-ttl --connection <uuid> --hours <24-336> --actor <uuid>',
+  '  set-ashby-key --connection <uuid> --actor <uuid>     (the Ashby key on stdin)',
+  '  use-home-ashby-key --connection <uuid> --actor <uuid>',
+  '  pause-updates | resume-updates --connection <uuid> --actor <uuid>',
+  '  rekey-ashby-keys --actor <uuid>',
+  '  update-status --assessment <uuid>',
 ].join('\n');
 
 /** Runs one command. Returns the process exit code. Never prints a secret except the new key, once. */
@@ -323,6 +342,14 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
       case 'set-invite-ttl':
         if (!deps.mail) throw new UsageError('the mail commands are not available in this run');
         return await runMailCommand(command, opts, deps, deps.mail, now);
+      case 'set-ashby-key':
+      case 'use-home-ashby-key':
+      case 'pause-updates':
+      case 'resume-updates':
+      case 'rekey-ashby-keys':
+      case 'update-status':
+        if (!deps.updates) throw new UsageError('the Ashby update commands are not available in this run');
+        return await runUpdateCommand(command, opts, deps, deps.updates, now);
       default:
         throw new UsageError(command ? `unknown command: ${command}` : 'no command');
     }
@@ -474,6 +501,221 @@ async function runMailCommand(
   }
 }
 
+// ── Ashby update commands (M042 part B, S6) ───────────────────────────────────────
+
+/** `update-status`: codes and times only (never an address, a name, a key or a ciphertext). */
+export interface UpdateStatusRow {
+  assessment_id: string;
+  state: string;
+  cancel_code: string | null;
+  ashby_view_code: string | null;
+  ashby_sent_at: string | null;
+  ashby_failed_at: string | null;
+  connection: { status: string; ashby_key_source: string; ashby_key_status: string; updates_paused: boolean };
+}
+
+export interface AdminConnectionKeyFacts {
+  status: ConnectionStatus;
+  isHome: boolean;
+}
+
+export interface AdminUpdateStore {
+  connectionKeyFacts(connectionId: string): Promise<AdminConnectionKeyFacts | null>;
+  /** Stores a sealed key: source `stored`, status `unset`. */
+  storeSealedKey(connectionId: string, sealed: string, fingerprint: string, now: string): Promise<boolean>;
+  /** Source `home_env`, no stored key, status `unset` (the home connection only). */
+  useHomeKey(connectionId: string, now: string): Promise<boolean>;
+  setUpdatesPaused(connectionId: string, paused: boolean, now: string): Promise<boolean>;
+  /** Every stored sealed key (connection id and value), at most 1000. */
+  listSealedKeys(): Promise<Array<{ connectionId: string; sealed: string }>>;
+  /** Replaces a sealed key only while it is still `previous` (optimistic). */
+  replaceSealedKey(connectionId: string, previous: string, next: string, now: string): Promise<boolean>;
+  updateStatus(assessmentId: string): Promise<UpdateStatusRow | null>;
+}
+
+export interface AdminUpdateDeps {
+  store: AdminUpdateStore;
+  /** The whole of stdin (one Ashby key). */
+  readStdin: () => Promise<string>;
+  config: () => AshbyPartnerUpdatesConfig;
+}
+
+/** One Ashby key from stdin; never echoed (not even in an error). */
+async function stdinAshbyKey(updates: AdminUpdateDeps): Promise<string> {
+  const raw = (await updates.readStdin()).trim();
+  if (raw.includes('\n') || raw.includes('\r')) throw new UsageError('stdin must hold exactly one Ashby key');
+  if (!isUsableAshbyKey(raw)) throw new UsageError('stdin does not hold a usable Ashby key (16 to 512 visible characters, no colon)');
+  return raw;
+}
+
+async function runUpdateCommand(
+  command: string,
+  opts: Map<string, string | true>,
+  deps: AdminDeps,
+  updates: AdminUpdateDeps,
+  now: () => Date,
+): Promise<number> {
+  switch (command) {
+    case 'set-ashby-key': {
+      const connectionId = uuid(opts, 'connection');
+      const actor = uuid(opts, 'actor');
+      const config = updates.config();
+      if (config.secretKey === null) throw new UsageError('ASHBY_PARTNER_SECRET_KEY is not configured (32 random bytes, base64)');
+      const facts = await updates.store.connectionKeyFacts(connectionId);
+      if (!facts) throw new UsageError('no such connection');
+      if (facts.status === 'revoked') throw new UsageError('the connection is revoked');
+      const sealed = sealAshbyKey(await stdinAshbyKey(updates), connectionId, config.secretKey);
+      if (!sealed.ok) throw new UsageError(`the key cannot be sealed (${sealed.code})`);
+      if (!(await updates.store.storeSealedKey(connectionId, sealed.sealed, sealed.fingerprint, now().toISOString()))) {
+        throw new UsageError('no such connection');
+      }
+      await deps.audit(actor, command, 'resource.update', {
+        resource: 'partner_connection', connection_id: connectionId, ashby_key_source: 'stored', ashby_key_fingerprint: sealed.fingerprint,
+      });
+      deps.out(`connection ${connectionId} Ashby key stored (fingerprint ${sealed.fingerprint}); status unset until the first successful update`);
+      return 0;
+    }
+    case 'use-home-ashby-key': {
+      const connectionId = uuid(opts, 'connection');
+      const actor = uuid(opts, 'actor');
+      const facts = await updates.store.connectionKeyFacts(connectionId);
+      if (!facts) throw new UsageError('no such connection');
+      if (!facts.isHome) throw new UsageError('only the home connection may use the home Ashby key');
+      if (!(await updates.store.useHomeKey(connectionId, now().toISOString()))) throw new UsageError('no such home connection');
+      await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', connection_id: connectionId, ashby_key_source: 'home_env' });
+      deps.out(`connection ${connectionId} uses the home Ashby key (ASHBY_API_KEY); it follows the Ashby integration's write switches`);
+      return 0;
+    }
+    case 'pause-updates':
+    case 'resume-updates': {
+      const connectionId = uuid(opts, 'connection');
+      const actor = uuid(opts, 'actor');
+      const paused = command === 'pause-updates';
+      if (!(await updates.store.setUpdatesPaused(connectionId, paused, now().toISOString()))) throw new UsageError('no such connection');
+      await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', connection_id: connectionId, updates_paused: paused });
+      deps.out(`connection ${connectionId} updates to Ashby ${paused ? 'paused' : 'resumed'}`);
+      return 0;
+    }
+    case 'rekey-ashby-keys': {
+      const actor = uuid(opts, 'actor');
+      const config = updates.config();
+      if (config.secretKey === null) throw new UsageError('ASHBY_PARTNER_SECRET_KEY is not configured');
+      const keys = { current: config.secretKey, previous: config.secretKeyPrevious };
+      let resealed = 0;
+      let unchanged = 0;
+      let failed = 0;
+      const nowIso = now().toISOString();
+      for (const row of await updates.store.listSealedKeys()) {
+        const result = resealAshbyKey(row.sealed, row.connectionId, keys);
+        if (!result.ok) {
+          failed += 1;
+          deps.err(`connection ${row.connectionId}: not re-sealed (${result.code})`);
+        } else if (!result.changed) {
+          unchanged += 1;
+        } else if (await updates.store.replaceSealedKey(row.connectionId, row.sealed, result.sealed, nowIso)) {
+          resealed += 1;
+        } else {
+          failed += 1;
+          deps.err(`connection ${row.connectionId}: changed meanwhile, run again`);
+        }
+      }
+      await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', resealed, unchanged, failed });
+      deps.out(`${resealed} re-sealed, ${unchanged} already current, ${failed} failed`);
+      return failed > 0 ? 1 : 0;
+    }
+    case 'update-status': {
+      const assessmentId = uuid(opts, 'assessment');
+      const row = await updates.store.updateStatus(assessmentId);
+      if (!row) throw new UsageError('no such assessment');
+      deps.out(JSON.stringify(row, null, 2));
+      return 0;
+    }
+    default:
+      throw new UsageError(`unknown command: ${command}`);
+  }
+}
+
+export function createSupabaseAdminUpdateStore(client: SupabaseClient): AdminUpdateStore {
+  const fail = (code: string): never => {
+    throw new Error(code);
+  };
+  const one = (data: unknown): boolean => Array.isArray(data) && data.length === 1;
+  return {
+    async connectionKeyFacts(connectionId) {
+      const { data, error } = await client.from('partner_connections').select('status,is_home').eq('id', connectionId).maybeSingle();
+      if (error) fail('read_connection_failed');
+      if (!data) return null;
+      const row = data as { status: ConnectionStatus; is_home: boolean };
+      return { status: row.status, isHome: row.is_home === true };
+    },
+    async storeSealedKey(connectionId, sealed, fingerprint, now) {
+      const { data, error } = await client.from('partner_connections').update({
+        ashby_key_source: 'stored', ashby_key_ciphertext: sealed, ashby_key_fingerprint: fingerprint,
+        ashby_key_status: 'unset', ashby_key_set_at: now, updated_at: now,
+      }).eq('id', connectionId).select('id');
+      if (error) fail('store_key_failed');
+      return one(data);
+    },
+    async useHomeKey(connectionId, now) {
+      const { data, error } = await client.from('partner_connections').update({
+        ashby_key_source: 'home_env', ashby_key_ciphertext: null, ashby_key_fingerprint: null,
+        ashby_key_status: 'unset', ashby_key_set_at: now, updated_at: now,
+      }).eq('id', connectionId).eq('is_home', true).select('id');
+      if (error) fail('use_home_key_failed');
+      return one(data);
+    },
+    async setUpdatesPaused(connectionId, paused, now) {
+      const { data, error } = await client.from('partner_connections')
+        .update({ updates_paused: paused, updated_at: now }).eq('id', connectionId).select('id');
+      if (error) fail('set_updates_paused_failed');
+      return one(data);
+    },
+    async listSealedKeys() {
+      const { data, error } = await client.from('partner_connections')
+        .select('id,ashby_key_ciphertext').eq('ashby_key_source', 'stored').order('id').limit(1000);
+      if (error) fail('list_keys_failed');
+      return (Array.isArray(data) ? data as Array<{ id: string; ashby_key_ciphertext: string | null }> : [])
+        .filter((r) => typeof r.ashby_key_ciphertext === 'string')
+        .map((r) => ({ connectionId: r.id, sealed: r.ashby_key_ciphertext! }));
+    },
+    async replaceSealedKey(connectionId, previous, next, now) {
+      const { data, error } = await client.from('partner_connections')
+        .update({ ashby_key_ciphertext: next, updated_at: now })
+        .eq('id', connectionId).eq('ashby_key_source', 'stored').eq('ashby_key_ciphertext', previous).select('id');
+      if (error) fail('replace_key_failed');
+      return one(data);
+    },
+    async updateStatus(assessmentId) {
+      const a = await client.from('partner_assessments')
+        .select('id,connection_id,state,cancel_code,ashby_view_code,ashby_sent_at,ashby_failed_at')
+        .eq('id', assessmentId).maybeSingle();
+      if (a.error) fail('read_assessment_failed');
+      if (!a.data) return null;
+      const row = a.data as Record<string, unknown>;
+      const c = await client.from('partner_connections')
+        .select('status,ashby_key_source,ashby_key_status,updates_paused')
+        .eq('id', String(row.connection_id)).maybeSingle();
+      if (c.error || !c.data) fail('read_connection_failed');
+      const conn = c.data as Record<string, unknown>;
+      const s = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+      return {
+        assessment_id: String(row.id),
+        state: String(row.state),
+        cancel_code: s(row.cancel_code),
+        ashby_view_code: s(row.ashby_view_code),
+        ashby_sent_at: s(row.ashby_sent_at),
+        ashby_failed_at: s(row.ashby_failed_at),
+        connection: {
+          status: String(conn.status),
+          ashby_key_source: String(conn.ashby_key_source),
+          ashby_key_status: String(conn.ashby_key_status),
+          updates_paused: conn.updates_paused === true,
+        },
+      };
+    },
+  };
+}
+
 export function createSupabaseAdminMailStore(client: SupabaseClient): AdminMailStore {
   const invitations = createSupabasePartnerInvitationStore(client);
   const fail = (code: string): never => {
@@ -521,9 +763,10 @@ export function createSupabaseAdminMailStore(client: SupabaseClient): AdminMailS
   };
 }
 
-async function readAllStdin(): Promise<string> {
+async function readAllStdin(what = 'one address'): Promise<string> {
   if (process.stdin.isTTY) {
-    process.stderr.write('type one address, then press Enter and Ctrl+D (Ctrl+Z on Windows):\n');
+    // A terminal echoes what is typed: an Ashby key is better piped in.
+    process.stderr.write(`type ${what}, then press Enter and Ctrl+D (Ctrl+Z on Windows):\n`);
   }
   const chunks: Buffer[] = [];
   let total = 0;
@@ -662,6 +905,11 @@ async function main(): Promise<void> {
       config: () => loadHikuMailConfig(process.env),
       port: createHikuMailPort,
       webOrigin: () => process.env.WEB_ORIGIN ?? 'http://localhost:5173',
+    },
+    updates: {
+      store: createSupabaseAdminUpdateStore(client),
+      readStdin: () => readAllStdin('the Ashby API key (better: pipe it in)'),
+      config: () => loadAshbyPartnerUpdatesConfig(process.env),
     },
   });
   process.exit(code);

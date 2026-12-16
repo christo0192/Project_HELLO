@@ -32,9 +32,18 @@
  * The key comes from the environment, not the command line (so it stays out of shell
  * history). Only http://localhost / 127.0.0.1 bases are accepted: this is a test tool.
  * It exits 1 when a step does not answer as expected.
+ *
+ * Slice S6 adds the OTHER direction: `createFakeAshby()` is a fake Ashby that RECEIVES
+ * `assessment.update` (a transport for the partner's update client, NODE_ENV=test only), checks
+ * the Basic-auth shape Ashby documents, answers success (or what a test scripts), and records each
+ * update with the fingerprint of the key it came with (never the key). `runFakeAshbyTimeline`
+ * drives a full timeline against an in-memory world through injected steps (start, mail sent,
+ * booked, started, scored), delivering the update jobs after each, and checks that Ashby saw
+ * Invited -> Invitation emailed -> Interview booked -> Started -> Completed with a score and the
+ * report link, and nothing more on a final pass. It prints statuses and codes only.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ status: number; text(): Promise<string> }>;
@@ -173,4 +182,143 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.stderr.write('the fake could not reach the API\n');
     process.exit(1);
   });
+}
+
+// ── The fake Ashby that receives assessment.update (slice S6) ────────────────────────────────
+
+export interface FakeAshbyUpdate {
+  assessmentId: string;
+  /** `assessment_status.value`, or null. */
+  status: string | null;
+  /** `assessment_result.type`, or null. */
+  resultType: string | null;
+  /** `cancelled_reason.value`, or null. */
+  cancelled: string | null;
+  /** First 8 hex of sha256 of the Basic-auth user name (the key that sent it). Never the key. */
+  keyFingerprint: string;
+  /** The whole body (tests assert on it; never printed). */
+  body: Record<string, unknown>;
+}
+
+export interface FakeAshbyScriptedAnswer {
+  status: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+
+export interface FakeAshbyResponse {
+  status: number;
+  headers: { get(name: string): string | null };
+  body: ReadableStream<Uint8Array> | null;
+}
+
+export interface FakeAshby {
+  /** The transport the partner update client is given in tests. */
+  transport: (url: string, init: { method: string; headers: Record<string, string>; body: string; redirect: string }) => Promise<FakeAshbyResponse>;
+  /** Every update Ashby accepted, in order. */
+  updates: FakeAshbyUpdate[];
+  /** Every request seen (accepted or not): url, method, redirect mode, key fingerprint. */
+  requests: Array<{ url: string; method: string; redirect: string; keyFingerprint: string | null }>;
+  /** Answers to give instead of success, first in first out. */
+  scripted: FakeAshbyScriptedAnswer[];
+  latest(assessmentId: string): FakeAshbyUpdate | undefined;
+}
+
+function streamOf(text: string): ReadableStream<Uint8Array> {
+  const bytes = new TextEncoder().encode(text);
+  return new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } });
+}
+
+function answer(status: number, body: unknown, headers: Record<string, string> = {}): FakeAshbyResponse {
+  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return { status, headers: { get: (n) => lower[n.toLowerCase()] ?? null }, body: streamOf(body === undefined ? '' : JSON.stringify(body)) };
+}
+
+/** A Basic-auth user name with a blank password, as Ashby documents; null for any other shape. */
+function basicUserOf(header: string | undefined): string | null {
+  if (!header || !header.startsWith('Basic ')) return null;
+  const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+  const colon = decoded.indexOf(':');
+  if (colon <= 0 || colon !== decoded.length - 1) return null;
+  return decoded.slice(0, colon);
+}
+
+export function createFakeAshby(): FakeAshby {
+  const updates: FakeAshbyUpdate[] = [];
+  const requests: FakeAshby['requests'] = [];
+  const scripted: FakeAshbyScriptedAnswer[] = [];
+  const field = (body: Record<string, unknown>, name: string, key: string): string | null => {
+    const v = body[name];
+    if (!v || typeof v !== 'object') return null;
+    const x = (v as Record<string, unknown>)[key];
+    return typeof x === 'string' ? x : null;
+  };
+  return {
+    updates,
+    requests,
+    scripted,
+    latest: (id) => [...updates].reverse().find((u) => u.assessmentId === id),
+    async transport(url, init) {
+      const user = basicUserOf(init.headers.Authorization);
+      const keyFingerprint = user === null ? null : createHash('sha256').update(user, 'utf8').digest('hex').slice(0, 8);
+      requests.push({ url, method: init.method, redirect: init.redirect, keyFingerprint });
+      if (url !== 'https://api.ashbyhq.com/assessment.update' || init.method !== 'POST') return answer(404, { success: false, errors: [{ message: 'not found' }] });
+      if (user === null) return answer(401, { success: false, errors: [{ message: 'unauthorized' }] });
+      const next = scripted.shift();
+      if (next) return answer(next.status, next.body, next.headers);
+      let body: Record<string, unknown>;
+      try { body = JSON.parse(init.body) as Record<string, unknown>; } catch { return answer(200, { success: false, errors: [{ message: 'bad json' }] }); }
+      const id = typeof body.assessment_id === 'string' ? body.assessment_id : null;
+      if (id === null || typeof body.timestamp !== 'number') return answer(200, { success: false, errors: [{ message: 'missing field' }] });
+      updates.push({
+        assessmentId: id,
+        status: field(body, 'assessment_status', 'value'),
+        resultType: field(body, 'assessment_result', 'type'),
+        cancelled: field(body, 'cancelled_reason', 'value'),
+        keyFingerprint: keyFingerprint!,
+        body,
+      });
+      return answer(200, { success: true, results: { assessmentId: id } });
+    },
+  };
+}
+
+/** The steps of a full timeline against an in-memory world (a test supplies them). */
+export interface FakeTimelineWorld {
+  /** assessment.start; the inline status Ashby got in the 200 answer. */
+  start(): Promise<{ assessmentId: string; inlineStatus: string | null }>;
+  mailSent(assessmentId: string): Promise<void>;
+  booked(assessmentId: string): Promise<void>;
+  started(assessmentId: string): Promise<void>;
+  scored(assessmentId: string): Promise<void>;
+  /** The reconcile pass, then every waiting update job through the real handler. */
+  deliver(): Promise<void>;
+}
+
+export async function runFakeAshbyTimeline(o: { world: FakeTimelineWorld; ashby: FakeAshby; out: (line: string) => void }): Promise<FakeAshbyStep[]> {
+  const steps: FakeAshbyStep[] = [];
+  const record = (step: string, ok: boolean, detail: string) => {
+    steps.push({ step, status: ok ? 200 : 0, ok, detail });
+    o.out(`${ok ? 'ok  ' : 'FAIL'} ${step}: ${detail}`);
+  };
+  const started = await o.world.start();
+  record('start', started.inlineStatus === 'Invited', `inline status ${started.inlineStatus ?? 'none'}`);
+  const id = started.assessmentId;
+  const expect = async (step: string, act: () => Promise<void>, status: string, extra?: (u: FakeAshbyUpdate) => boolean) => {
+    const before = o.ashby.updates.length;
+    await act();
+    await o.world.deliver();
+    const u = o.ashby.latest(id);
+    const ok = o.ashby.updates.length > before && u !== undefined && u.status === status && (extra ? extra(u) : true);
+    record(step, ok, `Ashby shows ${u?.status ?? 'nothing'}${u?.resultType ? ` (result ${u.resultType})` : ''}`);
+  };
+  await expect('mail sent', () => o.world.mailSent(id), 'Invitation emailed');
+  await expect('booked', () => o.world.booked(id), 'Interview booked');
+  await expect('started', () => o.world.started(id), 'Started');
+  await expect('scored', () => o.world.scored(id), 'Completed', (u) => u.resultType === 'numeric_score'
+    && typeof (u.body.assessment_profile_url as Record<string, unknown> | undefined)?.value === 'string');
+  const before = o.ashby.updates.length;
+  await o.world.deliver();
+  record('nothing new', o.ashby.updates.length === before, `${o.ashby.updates.length - before} more update(s)`);
+  return steps;
 }

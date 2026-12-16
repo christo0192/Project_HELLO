@@ -15,11 +15,26 @@
  * itself is executed only by app/supabase/tests/ashby_partner_b_assert.sql in CI.
  *
  * `calls` counts every method call, so a dark test can prove zero database work. Invented data only.
+ *
+ * Slice S6: it is also the PartnerUpdateStore of the Ashby update sender: the connection's key settings
+ * (source, status, sealed key, fingerprint, pause), what Ashby was last told, the mail's sent time and
+ * delivery event, the round's scored assessment (in the R1_SHOWN_VERDICT_COLUMNS shape) and the
+ * candidate's decision block, and the 0210 writes (record sent / failed, requeue) with every write
+ * scoped by the connection id.
  */
 
 import { randomUUID } from 'node:crypto';
 import type {
+  AshbyKeySource,
+  AshbyKeyStatus,
   AssessmentViewAnswer,
+  PartnerKeyMaterial,
+  PartnerUpdateStore,
+  ReconcileAnswer,
+  RecordFailedAnswer,
+  RecordSentAnswer,
+  RecordSentArgs,
+  RequeueAnswer,
   PartnerAssessmentRow,
   PartnerAuthRecord,
   PartnerRequestLogEntry,
@@ -38,6 +53,11 @@ export interface FakeConnection {
   maxLive?: number;
   isHome?: boolean;
   inviteTtlHours?: number;
+  keySource?: AshbyKeySource;
+  keyStatus?: AshbyKeyStatus;
+  sealed?: string | null;
+  fingerprint?: string | null;
+  updatesPaused?: boolean;
 }
 
 export interface FakeKey {
@@ -68,6 +88,11 @@ export interface FakeAssessment {
   inviteExpiresAtMs: number;
   inviteEmail: string;
   createdAtMs: number;
+  updatedAtMs?: number;
+  ashbyViewCode?: string | null;
+  ashbyViewDigest?: string | null;
+  ashbySentAtMs?: number | null;
+  ashbyFailedAtMs?: number | null;
 }
 
 export interface FakeRound {
@@ -77,6 +102,8 @@ export interface FakeRound {
   version: number;
   attemptsCounted: number;
   expiresAtMs: number;
+  /** The scored `assessments` row attached to the round (r1_attach_assessment), or null. */
+  assessmentId?: string | null;
 }
 
 export interface FakeBooking {
@@ -86,6 +113,8 @@ export interface FakeBooking {
   roundId: string;
   status: string;
   createdAtMs: number;
+  reason?: string;
+  startAtMs?: number;
 }
 
 export interface FakeCandidate {
@@ -95,6 +124,7 @@ export interface FakeCandidate {
   atsSource: string;
   atsExternalId: string;
   status: string;
+  decisionUseBlockedAtMs?: number | null;
 }
 
 export interface FakeOutbox {
@@ -104,6 +134,8 @@ export interface FakeOutbox {
   purpose: 'invite' | 'resend';
   seq: number;
   status: string;
+  sentAtMs?: number | null;
+  deliveryEvent?: string | null;
 }
 
 export interface FakeJob {
@@ -123,7 +155,7 @@ function istDayStartMs(nowMs: number): number {
   return local - (local % 86_400_000) - IST_OFFSET_MS;
 }
 
-export class FakePartnerStore implements PartnerRouteStore {
+export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
   calls: string[] = [];
   connections = new Map<string, FakeConnection>();
   keys = new Map<string, FakeKey>();
@@ -151,6 +183,10 @@ export class FakePartnerStore implements PartnerRouteStore {
   afterSettle: ((assessmentId: string) => void) | null = null;
   /** Make a method throw (a database failure). */
   failing = new Set<string>();
+  /** Scored assessments (R1_SHOWN_VERDICT_COLUMNS shape) by assessments.id. */
+  verdicts = new Map<string, Record<string, unknown>>();
+  /** Every S6 write, with the connection id it was scoped by. */
+  recorded: Array<{ fn: string; connectionId: string; assessmentId: string }> = [];
 
   private hit(name: string): void {
     this.calls.push(name);
@@ -449,24 +485,156 @@ export class FakePartnerStore implements PartnerRouteStore {
         assessment: {
           id: a.id, state: a.state, cancelCode: a.cancelCode, product: 'r1', channel: a.channel, origin: a.origin,
           candidateId: a.candidateId, inviteGeneration: a.inviteGeneration, inviteExpiresAt: iso(a.inviteExpiresAtMs),
-          interviewRoundId: roundId ?? null, bookingId: booking?.id ?? null, ashbyViewCode: null, ashbyViewDigest: null,
-          ashbySentAt: null, ashbyFailedAt: null, createdAt: iso(a.createdAtMs), updatedAt: iso(a.createdAtMs),
+          interviewRoundId: roundId ?? null, bookingId: booking?.id ?? null, ashbyViewCode: a.ashbyViewCode ?? null,
+          ashbyViewDigest: a.ashbyViewDigest ?? null, ashbySentAt: a.ashbySentAtMs == null ? null : iso(a.ashbySentAtMs),
+          ashbyFailedAt: a.ashbyFailedAtMs == null ? null : iso(a.ashbyFailedAtMs),
+          createdAt: iso(a.createdAtMs), updatedAt: iso(a.updatedAtMs ?? a.createdAtMs),
         },
         connection: {
-          id: conn.id, status: conn.status, isHome: conn.isHome === true, ashbyKeySource: 'none',
-          ashbyKeyStatus: 'unset', updatesPaused: false,
+          id: conn.id, status: conn.status, isHome: conn.isHome === true, ashbyKeySource: conn.keySource ?? 'none',
+          ashbyKeyStatus: conn.keyStatus ?? 'unset', updatesPaused: conn.updatesPaused === true,
         },
-        mail: mail ? { seq: mail.seq, purpose: mail.purpose, status: mail.status, failureCode: null, deliveryEvent: null, sentAt: null } : null,
+        mail: mail
+          ? {
+              seq: mail.seq, purpose: mail.purpose, status: mail.status, failureCode: null,
+              deliveryEvent: mail.deliveryEvent ?? null, sentAt: mail.sentAtMs == null ? null : iso(mail.sentAtMs),
+            }
+          : null,
         booking: booking
-          ? { id: booking.id, status: booking.status, reason: 'eligible', startAt: iso(booking.createdAtMs + 86_400_000), endAt: iso(booking.createdAtMs + 86_400_000 + 45 * 60_000) }
+          ? (() => {
+              const start = booking.startAtMs ?? booking.createdAtMs + 86_400_000;
+              return { id: booking.id, status: booking.status, reason: booking.reason ?? (LIVE_BOOKING.has(booking.status) ? 'eligible' : booking.status), startAt: iso(start), endAt: iso(start + 45 * 60_000) };
+            })()
           : null,
         round: round
-          ? { id: round.id, status: round.status, attemptsCounted: round.attemptsCounted, attemptsAllowed: 2, assessmentId: null, expiresAt: iso(round.expiresAtMs) }
+          ? { id: round.id, status: round.status, attemptsCounted: round.attemptsCounted, attemptsAllowed: 2, assessmentId: round.assessmentId ?? null, expiresAt: iso(round.expiresAtMs) }
           : null,
-        verdict: null,
-        decisionUseBlockedAt: null,
+        verdict: round?.assessmentId ? (this.verdicts.get(round.assessmentId) ?? null) : null,
+        decisionUseBlockedAt: (() => {
+          const at = this.candidates.get(a.candidateId)?.decisionUseBlockedAtMs;
+          return at == null ? null : iso(at);
+        })(),
       },
     };
+  }
+
+  // ── PartnerUpdateStore (S6: 0210 and the update sender's reads) ─────────────
+
+  async assessmentConnection(assessmentId: string): Promise<string | null> {
+    this.hit('assessmentConnection');
+    return this.assessments.get(assessmentId)?.connectionId ?? null;
+  }
+
+  async readKeyMaterial(connectionId: string): Promise<PartnerKeyMaterial | null> {
+    this.hit('readKeyMaterial');
+    const c = this.connections.get(connectionId);
+    if (!c) return null;
+    const source = c.keySource ?? 'none';
+    return {
+      connectionId: c.id,
+      isHome: c.isHome === true,
+      source,
+      status: c.keyStatus ?? 'unset',
+      sealed: source === 'stored' ? (c.sealed ?? null) : null,
+      fingerprint: c.fingerprint ?? null,
+    };
+  }
+
+  async recordSent(a: RecordSentArgs): Promise<RecordSentAnswer> {
+    this.hit('recordSent');
+    this.recorded.push({ fn: 'recordSent', connectionId: a.connectionId, assessmentId: a.assessmentId });
+    if (!/^[a-z_]{1,48}$/.test(a.viewCode) || !HEX64.test(a.viewDigest)) return { status: 'invalid_request' };
+    const x = this.assessments.get(a.assessmentId);
+    if (!x || x.connectionId !== a.connectionId) return { status: 'not_found' };
+    const nowMs = Date.parse(a.now);
+    x.ashbyViewCode = a.viewCode;
+    x.ashbyViewDigest = a.viewDigest;
+    x.ashbySentAtMs = nowMs;
+    x.ashbyFailedAtMs = null;
+    if (a.complete && LIVE_STATE.has(x.state)) {
+      x.state = 'completed';
+      x.updatedAtMs = nowMs;
+    }
+    return { status: 'ok', state: x.state };
+  }
+
+  async recordFailed(connectionId: string, assessmentId: string, now: string): Promise<RecordFailedAnswer> {
+    this.hit('recordFailed');
+    this.recorded.push({ fn: 'recordFailed', connectionId, assessmentId });
+    const x = this.assessments.get(assessmentId);
+    if (!x || x.connectionId !== connectionId) return { status: 'not_found' };
+    const first = x.ashbyFailedAtMs == null;
+    x.ashbyFailedAtMs = Date.parse(now);
+    return { status: 'ok', first };
+  }
+
+  async setKeyStatus(
+    connectionId: string,
+    used: { source: AshbyKeySource; fingerprint: string | null },
+    status: 'ok' | 'invalid',
+    _now?: string,
+  ): Promise<boolean> {
+    this.hit('setKeyStatus');
+    const c = this.connections.get(connectionId);
+    if (!c || (c.keySource ?? 'none') !== used.source || (c.fingerprint ?? null) !== used.fingerprint) return false;
+    c.keyStatus = status;
+    return true;
+  }
+
+  /** 0166 reconcile, reduced to what the update sender needs: queue a job when the booking/round changed. */
+  async reconcileBookAssessments(now: string, limit: number): Promise<ReconcileAnswer> {
+    this.hit('reconcileBookAssessments');
+    const nowMs = Date.parse(now);
+    let scanned = 0;
+    let queued = 0;
+    for (const a of this.assessments.values()) {
+      if (scanned >= limit) break;
+      if (a.channel !== 'book' || (!LIVE_STATE.has(a.state) && (a.updatedAtMs ?? a.createdAtMs) < nowMs - 48 * 3600_000)) continue;
+      scanned += 1;
+      const b = this.newestBookingSince(a);
+      if (!b) continue;
+      const r = this.rounds.get(b.roundId);
+      const blocked = this.candidates.get(a.candidateId)?.decisionUseBlockedAtMs != null;
+      const seen = [b.id, b.status, b.startAtMs ?? '', r?.status ?? '-', r?.assessmentId ?? '-', r?.attemptsCounted ?? '-', blocked].join('|');
+      if (this.reconcileSeen.get(a.id) === seen) continue;
+      this.reconcileSeen.set(a.id, seen);
+      a.roundId = b.roundId;
+      if (this.queueUpdate(a.id)) queued += 1;
+    }
+    return { status: 'ok', scanned, linked: 0, queued };
+  }
+
+  reconcileSeen = new Map<string, string>();
+
+  /** 0210 backstop: a failure at least an hour old gets its update job again. */
+  async requeueFailedUpdates(now: string, limit: number): Promise<RequeueAnswer> {
+    this.hit('requeueFailedUpdates');
+    const nowMs = Date.parse(now);
+    let scanned = 0;
+    let queued = 0;
+    for (const a of this.assessments.values()) {
+      if (scanned >= limit) break;
+      if (a.channel !== 'book' || a.ashbyFailedAtMs == null || a.ashbyFailedAtMs > nowMs - 3600_000) continue;
+      if (!LIVE_STATE.has(a.state) && (a.updatedAtMs ?? a.createdAtMs) < nowMs - 48 * 3600_000) continue;
+      scanned += 1;
+      if (this.queueUpdate(a.id)) queued += 1;
+    }
+    return { status: 'ok', scanned, queued };
+  }
+
+  /** One `ashby-partner-update` job per assessment while one is waiting (the dedup key). */
+  queueUpdate(assessmentId: string): boolean {
+    const dedup = `ashby-partner:update:${assessmentId}`;
+    if (this.jobs.some((j) => j.dedup === dedup)) return false;
+    this.jobs.push({ name: 'ashby-partner-update', payload: { kind: 'update', assessment_id: assessmentId }, dedup });
+    return true;
+  }
+
+  /** Takes every waiting update job (a test drains them through the handler). */
+  takeUpdateJobs(): FakeJob[] {
+    const taken = this.jobs.filter((j) => j.name === 'ashby-partner-update');
+    this.jobs = this.jobs.filter((j) => j.name !== 'ashby-partner-update');
+    return taken;
   }
 }
 

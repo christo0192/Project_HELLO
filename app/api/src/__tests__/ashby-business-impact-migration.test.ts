@@ -238,6 +238,9 @@ describe('0140 shape', () => {
       // marked hunk that leaves New Lead (cold) leads out (pinned by phone-routing-migration.test.ts and
       // impact-facts-migration.test.ts); the view's columns are unchanged.
       '0209_impact_routing_lane.sql',
+      // 0210_hiku_ashby_updates.sql (Ashby partner API, M042 part B S6) adds three partner functions and one
+      // partner_assessments index; it touches none of these tables.
+      '0210_hiku_ashby_updates.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
