@@ -113,15 +113,17 @@ export function CandidateGroupBar({
                 key={group}
                 data-group-segment={group}
                 onClick={() => onToggle(group)}
-                className="data-fill block h-full min-w-2 cursor-pointer transition-opacity duration-hover motion-reduce:transition-none"
+                className={cx(
+                  'data-fill block h-full min-w-2 cursor-pointer transition-opacity duration-hover motion-reduce:transition-none',
+                  // A chosen block is outlined in ink too, so it reads as chosen whatever its colour.
+                  anySelected && on && 'shadow-[inset_0_0_0_2px_var(--c-ink)]',
+                )}
                 style={{
                   // Shrinks with the others when tiny blocks take their minimum width, so the row
                   // never runs past the track.
                   flex: `0 1 ${(value / total) * 100}%`,
                   backgroundColor: markVar(CANDIDATE_GROUP_MARK[group]),
                   opacity: anySelected && !on ? 0.35 : 1,
-                  // A chosen block is outlined in ink too, so it reads as chosen whatever its colour.
-                  boxShadow: anySelected && on ? 'inset 0 0 0 2px var(--c-ink)' : undefined,
                   // A 2px paper gap between neighbours, inside the block so its share stays exact.
                   borderLeft: i > 0 ? 'calc(2px / var(--app-zoom, 1)) solid var(--c-surface)' : undefined,
                 }}
@@ -157,12 +159,9 @@ export function CandidateGroupBar({
               <span className="flex min-w-0 items-center gap-1.5 text-label font-medium">
                 <span
                   aria-hidden="true"
-                  className={SWATCH}
-                  style={{
-                    backgroundColor: markVar(CANDIDATE_GROUP_MARK[group]),
-                    // A ring in the button's own text colour when pressed, so the key never vanishes on the fill.
-                    boxShadow: on ? '0 0 0 1.5px var(--c-data-label-inside)' : undefined,
-                  }}
+                  // A ring in the button's own text colour when pressed, so the key never vanishes on the fill.
+                  className={cx(SWATCH, on && 'shadow-[0_0_0_1.5px_var(--c-data-label-inside)]')}
+                  style={{ backgroundColor: markVar(CANDIDATE_GROUP_MARK[group]) }}
                 />
                 <span className="min-w-0 truncate">{CANDIDATE_GROUP_LABEL[group]}</span>
                 {on && <Tick />}
