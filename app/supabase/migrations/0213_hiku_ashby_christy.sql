@@ -549,6 +549,9 @@ begin
        and v_peek.state not in ('pending_prereqs', 'eligible', 'scheduled', 'awaiting_retry') then
       return jsonb_build_object('status', 'pending', 'engagement_id', v_peek.id);
     end if;
+    -- No 'phone_admission' lock here, on purpose. It is safe only because admission locks this same
+    -- link row FOR UPDATE before it admits a call, so a stop and an admission cannot interleave. If
+    -- admission ever stops locking the link, this function must take the admission lock as well.
     perform pg_advisory_xact_lock(hashtext('ashby_phone_engagement'), hashtext(v_link_id::text));
     select * into v_link from screening_v2.ashby_application_links where id = v_link_id for update;
     if v_link.id is not null then
