@@ -183,7 +183,7 @@ describe('the address', () => {
     expect(buildCandidateSearch(f).toString()).toBe('status=queued%2Carchived_unscreened&group=select%2Chired&added=7d&scored=2026-12-01..2026-12-05');
     expect(hasActiveFilters({ ...EMPTY_CANDIDATE_FILTERS, added: { kind: 'preset', preset: 'today' } })).toBe(true);
     expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, groups: ['select', 'reject'] })).toBe(2);
-    for (const bad of ['yesterdays', '2026-12-05..2026-12-01', '2026-02-30..2026-03-01', '2026-12-01', '']) {
+    for (const bad of ['yesterdays', '2026-12-05..2026-12-01', '2026-02-30..2026-03-01', '2026-12-01', '', '0202-12-01..2026-12-05', '1999-01-01..2026-12-01']) {
       expect(parseDateFilter(bad)).toBeNull();
     }
   });

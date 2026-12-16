@@ -12,8 +12,7 @@
 import { useEffect, useId, useState } from 'react';
 import { Combobox } from '../design';
 import { cx } from '../design/cx';
-import { isIstDate } from '../../lib/ist-datetime';
-import { DATE_PRESETS, DATE_PRESET_LABEL, type DateChoice } from './candidateDates';
+import { DATE_PRESETS, DATE_PRESET_LABEL, isFilterDay, type DateChoice } from './candidateDates';
 
 
 const OPTIONS: { value: DateChoice; label: string }[] = [
@@ -87,9 +86,9 @@ export function DateRangeFields({
     setTo(value.to);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [valueKey]);
-  const reversed = isIstDate(from) && isIstDate(to) && from > to;
+  const reversed = isFilterDay(from) && isFilterDay(to) && from > to;
   const commit = (nextFrom: string, nextTo: string) => {
-    if (!isIstDate(nextFrom) || !isIstDate(nextTo) || nextFrom > nextTo) return;
+    if (!isFilterDay(nextFrom) || !isFilterDay(nextTo) || nextFrom > nextTo) return;
     if (value && value.from === nextFrom && value.to === nextTo) return;
     onApply({ from: nextFrom, to: nextTo });
   };
@@ -107,7 +106,7 @@ export function DateRangeFields({
         <input
           type="date"
           value={from}
-          max={isIstDate(to) ? to : undefined}
+          max={isFilterDay(to) ? to : undefined}
           aria-invalid={reversed || undefined}
           aria-describedby={reversed ? errorId : undefined}
           onChange={(event) => {
@@ -123,7 +122,7 @@ export function DateRangeFields({
         <input
           type="date"
           value={to}
-          min={isIstDate(from) ? from : undefined}
+          min={isFilterDay(from) ? from : undefined}
           aria-invalid={reversed || undefined}
           aria-describedby={reversed ? errorId : undefined}
           onChange={(event) => {

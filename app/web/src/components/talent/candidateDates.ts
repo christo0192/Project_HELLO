@@ -41,6 +41,14 @@ const PRESET_SPAN: Readonly<Record<DatePreset, { back: number; end: number }>> =
 
 const RANGE = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/;
 
+/**
+ * A real day in this century. A date field reports every digit of a typed year (0002, 0020, 0202, 2026),
+ * and the server refuses a day before 2000, so a half-typed year is not a day yet.
+ */
+export function isFilterDay(value: string): value is IstDate {
+  return isIstDate(value) && value.startsWith('20');
+}
+
 /** A date filter from its address value; null for none or anything it cannot read. */
 export function parseDateFilter(raw: string | null | undefined): DateFilter | null {
   if (typeof raw !== 'string') return null;
@@ -49,7 +57,7 @@ export function parseDateFilter(raw: string | null | undefined): DateFilter | nu
   const match = RANGE.exec(value);
   if (!match) return null;
   const [, from, to] = match;
-  if (!isIstDate(from) || !isIstDate(to) || from > to) return null;
+  if (!isFilterDay(from) || !isFilterDay(to) || from > to) return null;
   return { kind: 'range', from, to };
 }
 
