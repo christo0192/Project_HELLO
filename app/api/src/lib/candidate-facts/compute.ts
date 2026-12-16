@@ -68,7 +68,7 @@ import {
   type ListEnrichment,
 } from '../candidate-list-enrichment.js';
 import { isTaDecisionEnabled, isTaDecision, type TaDecision } from '../candidate-ta-decision.js';
-import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from './status-key.js';
+import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf, viewerPhoneStateReason } from './status-key.js';
 import type { CandidateFactsRow } from './facts.js';
 
 /** The candidate columns the facts need. `name` only decides the arriving-shell flag. */
@@ -246,7 +246,9 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
       const phoneState = text(row.phone_state);
       const reason = text(row.phone_state_reason);
       const statusKey = candidateStatusKeyOf({ status, phone_state: phoneState, phone_state_reason: reason });
-      const statusKeyViewer = candidateStatusKeyOf({ status, phone_state: phoneState, phone_state_reason: null });
+      // The reason a viewer may see (status-key.ts): only stage_conflict.
+      const viewerReason = viewerPhoneStateReason(reason);
+      const statusKeyViewer = candidateStatusKeyOf({ status, phone_state: phoneState, phone_state_reason: viewerReason });
       const createdAt = String(candidate.created_at);
       const score = row.latest_score;
       // Candidate groups (0207): the staff group from the staff key, the viewer's from the viewer's (no
@@ -257,7 +259,7 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
         id: candidate.id, status, phone_state: phoneState, phone_state_reason: reason, latest_recommendation: recommendation,
       }, la);
       const viewerGroup = groupFields(positions, {
-        id: candidate.id, status, phone_state: phoneState, phone_state_reason: null, latest_recommendation: recommendation,
+        id: candidate.id, status, phone_state: phoneState, phone_state_reason: viewerReason, latest_recommendation: recommendation,
       }, la);
       return {
         candidate_id: candidate.id,

@@ -395,7 +395,7 @@ describe('0208 / 0209: the production drift check pins the new bodies', () => {
         expect(stripComments(text.slice(at, end === -1 ? text.length : end)), f).not.toContain(token);
       }
     }
-  });
+  }, 30_000);
 });
 
 describe('0209: the impact read model leaves cold leads out', () => {

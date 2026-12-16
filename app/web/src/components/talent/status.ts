@@ -428,6 +428,7 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   emergency_stop: 'Stopped by the emergency stop',
   ashby_stage_left: 'Left the Ashby stage',
   prereq_lost: 'Prerequisites no longer met',
+  stage_conflict: 'Not called: moved between New Lead and Hello Christy',
   abandoned_pre_disclosure: 'Hung up before the recording notice',
   consent_gate_failed: 'Consent check failed on our side',
   // 0114 (C2): the candidate asked mid-call to be called back and no slot
