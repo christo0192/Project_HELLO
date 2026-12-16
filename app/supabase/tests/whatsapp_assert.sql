@@ -414,11 +414,15 @@ begin
     n := n + 1;
   end loop;
   perform _wa.ok(s, 'functions_counted', n >= 30, n::text);
-  -- the gate bypass is carried by exactly two helpers, through their own SET clause.
+  -- the gate bypass is set by exactly two helpers, in their own body; no function carries a custom
+  -- setting in a SET clause (production's migration role is no superuser and is refused one).
   perform _wa.ok(s, 'bypass_two_helpers', (
     select array_agg(p.proname::text order by p.proname) from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
-     where ns.nspname = 'screening_v2' and exists (select 1 from unnest(p.proconfig) c where c like 'hiku.whatsapp_gate=%'))
+     where ns.nspname = 'screening_v2' and p.prosrc like '%set_config(''hiku.whatsapp_gate''%')
     = array['whatsapp_dialable_ungated', 'whatsapp_row_ready']);
+  perform _wa.ok(s, 'no_custom_set_clause', not exists (
+    select 1 from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace, unnest(p.proconfig) c
+     where ns.nspname = 'screening_v2' and split_part(c, '=', 1) like '%.%'));
   perform _wa.ok(s, 'bypass_not_set_here', coalesce(current_setting('hiku.whatsapp_gate', true), '') = '');
   -- privacy (W14, rule 6): no column for a number, a name, a Meta id or text, but the chat body.
   perform _wa.ok(s, 'no_pii_columns', not exists (
@@ -1087,6 +1091,16 @@ begin
   select t.id, b, 1, 'warm_notice', 'failed', 'test', t.recipient_sha256, screening_v2.phone_ist_date(_wa.at(11)), _wa.at(11), _wa.at(11)
     from screening_v2.whatsapp_threads t where t.application_link_id = _wa.link_of(b);
   perform _wa.ok(s, 'a_gate_only', _wa.gate(a, _wa.at(11)) = 'wa_unsent' and screening_v2.whatsapp_dialable_ungated(a, _wa.at(11)));
+  -- the bypass ends with the call: the next gate read holds again, and a nested call keeps the outer value.
+  perform _wa.ok(s, 'bypass_ends', coalesce(current_setting('hiku.whatsapp_gate', true), '') = ''
+    and _wa.gate(a, _wa.at(11)) = 'wa_unsent');
+  perform screening_v2.whatsapp_row_ready(a, _wa.at(11), false);
+  perform _wa.ok(s, 'bypass_ends_nested', coalesce(current_setting('hiku.whatsapp_gate', true), '') = ''
+    and _wa.gate(a, _wa.at(11)) = 'wa_unsent');
+  perform set_config('hiku.whatsapp_gate', 'bypass', true);
+  perform screening_v2.whatsapp_dialable_ungated(a, _wa.at(11));
+  perform _wa.ok(s, 'bypass_outer_kept', current_setting('hiku.whatsapp_gate', true) = 'bypass');
+  perform set_config('hiku.whatsapp_gate', '', true);
   perform _wa.ok(s, 'b_dialable', _wa.dialable(b, _wa.at(11)));
   perform _wa.ok(s, 'b_not_blocked', not screening_v2.phone_due_sibling_blocked(b, _wa.at(11), 30, false));
   perform _wa.ok(s, 'without_hunk_would_block', _wa.sib_orig(b, _wa.at(11), 30, false));

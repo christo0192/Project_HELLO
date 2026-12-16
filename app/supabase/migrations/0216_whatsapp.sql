@@ -496,8 +496,10 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- First match. Reads by primary key (control row, engagement, link, thread, today's notice). The
 -- setting hiku.whatsapp_gate = 'bypass' answers ok: ONLY whatsapp_dialable_ungated and
--- whatsapp_row_ready set it, through their own SET clause, so it holds for that one call and is gone
--- when it returns ("would this row be dialable if the WhatsApp gate were passed").
+-- whatsapp_row_ready set it, in their own body, and put the old value back, so it holds for that one
+-- call (an error rolls it back with the statement): "would this row be dialable if the WhatsApp gate
+-- were passed". It is NOT a SET clause on the function: the role that applies migrations in
+-- production is no superuser and may not create one with a custom setting.
 create or replace function screening_v2.phone_whatsapp_gate(
   p_engagement_id uuid, p_kind text, p_now timestamptz)
 returns text
@@ -662,16 +664,23 @@ $$;
 -- §4. The three re-declared phone functions (newest body byte for byte plus marked 0216 hunks).
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- "Would this row be dialable if the WhatsApp gate were passed": phone_due_row_dialable with the
--- gate answering ok for this one call (the SET clause ends with the call).
+-- gate answering ok for this one call (the old value is put back before it returns).
 create or replace function screening_v2.whatsapp_dialable_ungated(p_engagement_id uuid, p_now timestamptz)
 returns boolean
-language sql
+language plpgsql
 stable
 security definer
 set search_path = pg_catalog, screening_v2
-set hiku.whatsapp_gate = 'bypass'
 as $$
-  select screening_v2.phone_due_row_dialable(p_engagement_id, p_now);
+declare
+  v_prior text := coalesce(current_setting('hiku.whatsapp_gate', true), '');
+  v_ok    boolean;
+begin
+  perform pg_catalog.set_config('hiku.whatsapp_gate', 'bypass', true);
+  v_ok := screening_v2.phone_due_row_dialable(p_engagement_id, p_now);
+  perform pg_catalog.set_config('hiku.whatsapp_gate', v_prior, true);
+  return v_ok;
+end;
 $$;
 
 -- phone_route_admit: 0208, byte for byte, plus two 0216 hunks.
@@ -983,14 +992,21 @@ comment on function screening_v2.phone_due_sibling_blocked(uuid, timestamptz, in
 create or replace function screening_v2.whatsapp_row_ready(
   p_engagement_id uuid, p_now timestamptz, p_exclude_phone_parsing boolean)
 returns boolean
-language sql
+language plpgsql
 stable
 security definer
 set search_path = pg_catalog, screening_v2
-set hiku.whatsapp_gate = 'bypass'
 as $$
-  select screening_v2.phone_due_row_dialable(p_engagement_id, p_now)
-     and not screening_v2.phone_due_sibling_blocked(p_engagement_id, p_now, 0, p_exclude_phone_parsing);
+declare
+  v_prior text := coalesce(current_setting('hiku.whatsapp_gate', true), '');
+  v_ok    boolean;
+begin
+  perform pg_catalog.set_config('hiku.whatsapp_gate', 'bypass', true);
+  v_ok := screening_v2.phone_due_row_dialable(p_engagement_id, p_now)
+          and not screening_v2.phone_due_sibling_blocked(p_engagement_id, p_now, 0, p_exclude_phone_parsing);
+  perform pg_catalog.set_config('hiku.whatsapp_gate', v_prior, true);
+  return v_ok;
+end;
 $$;
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════

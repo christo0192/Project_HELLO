@@ -137,11 +137,17 @@ describe('rule 8: posture of every new function', () => {
     expect(M0216).toContain("grant execute on function %s to service_role");
   });
 
-  it('the gate bypass is set by exactly two helpers, through their own SET clause', () => {
-    const setters = declared.filter((n) => bodyIn(M0216, n).split('\nas $$')[0]!.includes("set hiku.whatsapp_gate = 'bypass'"));
+  it('the gate bypass is set by exactly two helpers, each putting the old value back', () => {
+    const setters = declared.filter((n) => bodyIn(M0216, n).includes("set_config('hiku.whatsapp_gate'"));
     expect(setters.sort()).toEqual(['whatsapp_dialable_ungated', 'whatsapp_row_ready']);
-    // No statement anywhere sets it by hand.
-    expect(M0216).not.toMatch(/set_config\('hiku\.whatsapp_gate'|set local hiku\.whatsapp_gate/);
+    for (const n of setters) {
+      const calls = bodyIn(M0216, n).match(/set_config\('hiku\.whatsapp_gate', [^)]*\)/g);
+      expect(calls, n).toEqual([
+        "set_config('hiku.whatsapp_gate', 'bypass', true)", "set_config('hiku.whatsapp_gate', v_prior, true)"]);
+    }
+    expect(M0216.match(/set_config\('hiku\.whatsapp_gate'/g)).toHaveLength(4);
+    // A custom setting in a SET clause needs a superuser, and production's migration role is not one.
+    for (const sql of [M0216, M0217]) expect(sql).not.toMatch(/^\s*set\s+(local\s+)?[a-z_]+\.[a-z_]+\s*(=|to\b)/im);
   });
 
   it('the constants live in SQL (W17)', () => {
