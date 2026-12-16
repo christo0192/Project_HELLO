@@ -91,7 +91,7 @@ const CODE_MESSAGES: Record<string, string> = {
   // 0114 (C8). Same meaning as the request/release copy in lib/duplicate-hold.ts,
   // phrased for a booking. The other candidate record is never named.
   duplicate_application:
-    'Not booked: this person already has a phone screen for this role on another candidate record. Release the duplicate-application hold on the candidate page first if this application should be screened.',
+    'Not booked: this person already has a phone screen for this job on another application. Release the duplicate-application hold on the candidate page first if this application should be screened.',
   phone_schedule_unavailable:
     'The booking service could not be reached, so nothing was booked. Try again shortly.',
   // The candidate-page reschedule and cancel routes answer this 404 when the

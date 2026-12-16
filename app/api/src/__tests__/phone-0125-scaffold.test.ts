@@ -63,15 +63,17 @@ describe(`${N} registration`, () => {
     // pre-consent hang-up cap) lifts it again from 0168 and sits first.
     // 0199 (the dial limit) lifts admit_phone_attempt from 0130; 0208 (cold / warm routing) lifts
     // admit and ensure again from 0199 / 0130, so it sits first.
-    expect(names[0]).toBe('0208');
-    expect(names[1]).toBe('0199');
-    expect(names[2]).toBe('0195');
-    expect(names[3]).toBe('0168');
-    expect(names[4]).toBe('0130');
-    expect(names[5]).toBe(N);
-    expect(names[6]).toBe('0114');
+    // 0212 (one person on a new job) lifts ensure again from 0208 and sits first.
+    expect(names[0]).toBe('0212');
+    expect(names[1]).toBe('0208');
+    expect(names[2]).toBe('0199');
+    expect(names[3]).toBe('0195');
+    expect(names[4]).toBe('0168');
+    expect(names[5]).toBe('0130');
+    expect(names[6]).toBe(N);
+    expect(names[7]).toBe('0114');
     expect(names.filter((n) => n === N)).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[5].sql).toBe(MIGRATION_0125);
+    expect(PHONE_MIGRATIONS[6].sql).toBe(MIGRATION_0125);
   });
 
   it('is the one CI-legal 0125 file and the newest NON-R1 migration file before 0130 (M017)', () => {
@@ -123,16 +125,18 @@ describe(`${N} registration`, () => {
     // 0204_ashby_thin_scorecard_backfill.sql (request 2A) adds one read-only, service-role-only list function over the Ashby links and their newest assessments: no phone body, so it is exempt by exact name too.
     // 0205_ashby_ta_feedback.sql (the TA feedback store) and 0206_calibration_reads.sql (the Calibration reads) add new service-role tables and functions with no phone body: exempt by exact name too. 0207_candidate_list_groups.sql (the Candidates page's groups) has no phone body either.
     // 0208_phone_routing_lanes.sql (cold / warm routing) lifts admit_phone_attempt (0199), ensure_ashby_phone_engagement (0130) and phone_due_row_dialable (0186) plus marked hunks (phone-routing-migration.test.ts): the newest phone file. 0209_impact_routing_lane.sql (Business impact leaves New Lead leads out) has no phone body: exempt by exact name.
-    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|_phone_pre_consent_hangup_cap\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|_phone_dial_limit\.sql$|^0200_phone_dial_limit_close\.sql$|_phone_routing_lanes\.sql$|^0209_impact_routing_lane\.sql$/.test(f))).toBe(true);
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|^0200_phone_dial_limit_close\.sql$|^0209_impact_routing_lane\.sql$/.test(f));
-    expect(nonR1[nonR1.length - 6]).toBe(base);
-    expect(nonR1[nonR1.length - 5]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
-    expect(nonR1[nonR1.length - 4]).toMatch(/^0168_phone_interest_check\.sql$/);
-    expect(nonR1[nonR1.length - 3]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
+    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|_phone_pre_consent_hangup_cap\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|_ashby_tag_new_application\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|_phone_dial_limit\.sql$|^0200_phone_dial_limit_close\.sql$|_phone_routing_lanes\.sql$|^0209_impact_routing_lane\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$/.test(f))).toBe(true);
+    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|^0200_phone_dial_limit_close\.sql$|^0209_impact_routing_lane\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$/.test(f));
+    expect(nonR1[nonR1.length - 7]).toBe(base);
+    expect(nonR1[nonR1.length - 6]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
+    expect(nonR1[nonR1.length - 5]).toMatch(/^0168_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 4]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
     // 0199 re-lifts admit_phone_attempt from 0130 (phone-dial-limit-migration.test.ts); 0200 is exempt above.
-    expect(nonR1[nonR1.length - 2]).toMatch(/^0199_phone_dial_limit\.sql$/);
+    expect(nonR1[nonR1.length - 3]).toMatch(/^0199_phone_dial_limit\.sql$/);
     // 0208 re-lifts admit (0199), ensure (0130) and the due read (0186) plus marked hunks (phone-routing-migration.test.ts).
-    expect(nonR1[nonR1.length - 1]).toMatch(/^0208_phone_routing_lanes\.sql$/);
+    expect(nonR1[nonR1.length - 2]).toMatch(/^0208_phone_routing_lanes\.sql$/);
+    // 0212 re-lifts ensure (0208) plus two marked hunks (ashby-tag-new-application-migration.test.ts).
+    expect(nonR1[nonR1.length - 1]).toMatch(/^0212_ashby_tag_new_application\.sql$/);
   });
 });
 

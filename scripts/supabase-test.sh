@@ -1208,6 +1208,21 @@ fi
 log '0206: PASS — Calibration reads assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0212: one person on a new job — posture; the tag rule (another job
+# supersedes the old result at once, the same job once admitted or blocked by
+# routing); the enqueue and the tag backfill list; the duplicate hold only on
+# the same Ashby job, with admit's line guards unchanged; the hold-release list
+# and 0114's release. One rolled-back transaction.
+# =====================================================================
+log '0212: Christy tag on a newer application assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-ashby-tag-new-application.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0212 Christy tag on a newer application assertions FAILED.'
+  exit 1
+fi
+log '0212: PASS — Christy tag on a newer application assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

@@ -447,10 +447,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // dials per cycle) appends four, its constant, its two readers and admit_phone_attempt
     // (phone-dial-limit-migration.test.ts), then 0208 and 0209 (cold / warm call routing)
     // append seven: the three bodies 0208 re-declares, its verdict and cold-lane read, and the
-    // two impact functions 0209 re-declares (phone-routing-migration.test.ts), then 0213 appends
-    // one for partner_stop_phone (ashby-partner-christy-migration.test.ts), and nothing else
-    // follows them.
-    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 1);
+    // two impact functions 0209 re-declares (phone-routing-migration.test.ts), then 0212 (one
+    // person on a new job) appends five: the verdict and ensure it re-declares, its enqueue, its
+    // tag backfill list and its hold-release list (ashby-tag-new-application-migration.test.ts),
+    // then 0213 appends one for partner_stop_phone (ashby-partner-christy-migration.test.ts),
+    // and nothing else follows them.
+    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -493,6 +495,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'ashby_cold_lanes',
       'impact_application_compute',
       'impact_facts_sources',
+      'ashby_candidate_tag_verdict',
+      'enqueue_ashby_new_application_tag',
+      'ashby_new_application_tag_backfill_rows',
+      'ensure_ashby_phone_engagement',
+      'ashby_cross_job_hold_release_rows',
       'partner_stop_phone',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');

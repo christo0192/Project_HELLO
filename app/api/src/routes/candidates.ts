@@ -1033,7 +1033,7 @@ candidatesRouter.post(
         return;
       }
       // 0114 (C8): schedule_candidate_phone_appointment books nothing for a
-      // same-role duplicate application held in pending_prereqs. Named
+      // same-job duplicate application held in pending_prereqs. Named
       // explicitly (it would also fall through below) because the web client
       // keys its release action on this exact code.
       if (status === PHONE_DUPLICATE_APPLICATION_STATUS) {
@@ -1047,7 +1047,7 @@ candidatesRouter.post(
   },
 );
 
-// 0114 (C8-C). Release a same-role duplicate-application hold. The same authz
+// 0114 (C8-C). Release a same-job duplicate-application hold. The same authz
 // as the manual phone request (interviewer, owner-scoped; admin unrestricted),
 // because releasing the hold is what lets that request's engagement proceed.
 // The engagement is resolved SERVER-SIDE from the candidate: the browser never

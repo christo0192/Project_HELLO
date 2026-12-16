@@ -56,6 +56,12 @@
  *                                    limit? } lists the thin calls that never
  *                                    got a card (0204) and runs each through
  *                                    the live scorecard seam; counts only
+ *   POST /tags/new-application-backfill — admin (0212): { dryRun, scope,
+ *                                    limit? } clears the old Christy tag of
+ *                                    people on a newer application (live tag
+ *                                    seam) and releases the duplicate holds
+ *                                    the 0212 rule no longer imposes (0114
+ *                                    release); counts only
  *
  *   /routing, /routing/switch, /mappings/:id/lanes, /routing/tests,
  *   /routing/tests/:id/check, /routing/tests/:id/end — the 0208 Calling
@@ -87,6 +93,26 @@ import {
   type ThinBackfillEnqueue,
   type ThinBackfillRow,
 } from '../integrations/ashby/thin-scorecard-backfill.js';
+import {
+  countHoldReleaseRows,
+  countNewApplicationBackfillRows,
+  NEW_APPLICATION_BACKFILL_MAX_ROWS,
+  readHoldReleaseRows,
+  readNewApplicationBackfillRows,
+  releaseHoldThrough,
+  runHoldRelease,
+  runNewApplicationBackfill,
+  type HoldRelease,
+  type HoldReleaseCounts,
+  type HoldReleaseRow,
+  type NewApplicationBackfillCounts,
+  type NewApplicationBackfillEnqueue,
+  type NewApplicationBackfillRow,
+} from '../integrations/ashby/new-application-tag-backfill.js';
+import {
+  recommendationTagsEnabled,
+  tagClearOnNewApplicationEnabled,
+} from '../integrations/ashby/recommendation-tags.js';
 import {
   loadAshbyConfig,
   loadAshbyRuntimeConfig,
@@ -399,6 +425,44 @@ export interface AshbyMissionControlDeps {
     readRows(includePaused: boolean, limit: number): Promise<ThinBackfillRow[]>;
     enqueueFor(actorId: string): ThinBackfillEnqueue;
   };
+  /**
+   * 0212: the new-application tag backfill's two seams (tests). Production
+   * reads the 0212 list with the service role, and enqueues through
+   * `createWorkflowStores(supabase, adminId).enqueueNewApplicationTag`, the
+   * live path's seam, under the admin's id.
+   */
+  newApplicationBackfill?: {
+    readRows(includePaused: boolean, limit: number): Promise<NewApplicationBackfillRow[]>;
+    enqueueFor(actorId: string): NewApplicationBackfillEnqueue;
+    /** 0212: every current duplicate hold, with the reason it stays (null: releasable). */
+    readHoldRows(limit: number): Promise<HoldReleaseRow[]>;
+    /** 0114's release_phone_identity_hold under the admin's id. */
+    releaseFor(actorId: string): HoldRelease;
+  };
+}
+
+/** The new-application backfill's counts, as the audit rows carry them (flat, counts only). */
+function newApplicationCountsAudit(prefix: string, c: NewApplicationBackfillCounts): Record<string, number> {
+  return {
+    [`${prefix}rows`]: c.rows,
+    [`${prefix}enabled`]: c.byMappingStatus.enabled,
+    [`${prefix}paused`]: c.byMappingStatus.paused,
+    [`${prefix}select`]: c.byOldResult.select,
+    [`${prefix}borderline`]: c.byOldResult.borderline,
+    [`${prefix}reject`]: c.byOldResult.reject,
+    [`${prefix}no_verdict`]: c.byOldResult.no_verdict,
+    [`${prefix}not_interested`]: c.byOldResult.not_interested,
+    [`${prefix}already_enqueued`]: c.alreadyEnqueued,
+  };
+}
+
+/** The hold counts, as the audit rows carry them (flat, counts only). */
+function holdCountsAudit(prefix: string, c: HoldReleaseCounts): Record<string, number> {
+  return {
+    [`${prefix}holds`]: c.rows,
+    [`${prefix}releasable`]: c.releasable,
+    ...Object.fromEntries(Object.entries(c.skipped).map(([k, v]) => [`${prefix}skip_${k}`, v])),
+  };
 }
 
 /** The thin backfill's counts, as the audit rows carry them (flat, counts only). */
@@ -539,6 +603,18 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       const stores = createWorkflowStores(supabase as never, actorId);
       return (applicationLinkId, sessionId, opts) => stores.enqueueScorecardWrite!(applicationLinkId, sessionId, opts);
     },
+  };
+  // 0212: the new-application tag backfill's list and the live tag seam,
+  // built under the admin's id so each enqueue's audit row names them.
+  const newApplicationBackfill = deps.newApplicationBackfill ?? {
+    readRows: (includePaused: boolean, limit: number) =>
+      readNewApplicationBackfillRows(supabase as never, includePaused, limit),
+    enqueueFor(actorId: string): NewApplicationBackfillEnqueue {
+      const stores = createWorkflowStores(supabase as never, actorId);
+      return (applicationLinkId, opts) => stores.enqueueNewApplicationTag!(applicationLinkId, opts);
+    },
+    readHoldRows: (limit: number) => readHoldReleaseRows(supabase as never, limit),
+    releaseFor: (actorId: string) => releaseHoldThrough(supabase as never, actorId),
   };
   const scorecardPreview = deps.scorecardPreview ?? {
     async readMapping(mappingId: string): Promise<{ roleId: string | null; feedbackFormId: string | null } | undefined> {
@@ -1469,6 +1545,118 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       await recordProgressTrail(req, { ...trail, phase: 'done', results: { ...results } });
     }
     res.json({ ok: true, dryRun: body.dryRun, scope: body.scope, limit: body.limit, listed, processed, results: { ...results } });
+  });
+
+  // ── New-application Christy tag backfill and hold release (admin, 0212) ──
+  // Owner decisions (2026-12-16): "Keep tags and clear the old one ...
+  // backfill it up for the exiting candidates", then for the people held as
+  // duplicates: "Clear tag and call them ... The 2 archived people are not
+  // called." Two halves, one request, counted apart:
+  //   tags  — 0212 lists, one row per person, the newest application waiting
+  //           on its own result that supersedes the person's older result; each
+  //           runs, one at a time, through `enqueueNewApplicationTag`, the live
+  //           path's seam (the same RPC, refusals and `<link>:new_application`
+  //           key). `scope: 'all'` also takes paused, unarchived mappings.
+  //   holds — 0212 lists every current duplicate hold with the reason it stays
+  //           (same_job_duplicate, application_closed, job_not_live,
+  //           not_active_in_hello_christy) or none; each releasable one is
+  //           released, one at a time, through 0114's
+  //           `release_phone_identity_hold` under the admin's id (release row,
+  //           audit, the prerequisite evaluator re-run on the same engagement:
+  //           no second cycle, consent and number checks still apply). With
+  //           PHONE_SCREENING_ENABLED off nothing is released. A same-job hold is
+  //           never released; scope does not widen the holds (a live job only).
+  // Body, exactly: `{ dryRun: boolean, scope: 'enabled' | 'all', limit?: 1..200 }`;
+  // `limit` takes the first rows of EACH half (the canary: one of each). A dry
+  // run enqueues and releases nothing. Repeat-safe. Answers and audit rows
+  // carry counts only. Scorecards are untouched. Either tag switch off
+  // (ASHBY_RECOMMENDATION_TAGS_ENABLED, ASHBY_TAG_CLEAR_ON_NEW_APPLICATION)
+  // answers 409 and lists nothing.
+  router.post('/tags/new-application-backfill', requireRole('admin'), async (req: Request, res: Response) => {
+    const actorId = req.authUser?.id ?? null;
+    if (!actorId) { res.status(403).json({ ok: false, error: 'forbidden' }); return; }
+    const body = thinBackfillBody(req.body as unknown);
+    if (!body) { res.status(400).json({ ok: false, error: 'invalid_new_application_backfill_request' }); return; }
+    if (!recommendationTagsEnabled()) { res.status(409).json({ ok: false, error: 'recommendation_tags_off' }); return; }
+    if (!tagClearOnNewApplicationEnabled()) { res.status(409).json({ ok: false, error: 'tag_clear_off' }); return; }
+
+    let rows: NewApplicationBackfillRow[];
+    let holds: HoldReleaseRow[];
+    try {
+      // One more than may run, so "too many" is visible.
+      rows = await newApplicationBackfill.readRows(body.scope === 'all', NEW_APPLICATION_BACKFILL_MAX_ROWS + 1);
+      holds = await newApplicationBackfill.readHoldRows(NEW_APPLICATION_BACKFILL_MAX_ROWS + 1);
+    } catch {
+      // Never echo why (before 0212 is applied PostgREST names the function).
+      res.status(500).json({ ok: false, error: 'mission_control_read_error' }); return;
+    }
+    if (rows.length > NEW_APPLICATION_BACKFILL_MAX_ROWS || holds.length > NEW_APPLICATION_BACKFILL_MAX_ROWS) {
+      res.status(409).json({ ok: false, error: 'too_many', max: NEW_APPLICATION_BACKFILL_MAX_ROWS }); return;
+    }
+    const selected = body.limit === null ? rows : rows.slice(0, body.limit);
+    const releasable = holds.filter((h) => h.skipReason === null);
+    const toRelease = body.limit === null ? releasable : releasable.slice(0, body.limit);
+    const listed = countNewApplicationBackfillRows(rows);
+    const processed = countNewApplicationBackfillRows(selected);
+    const holdsListed = countHoldReleaseRows(holds);
+    const trail = {
+      resource: 'ashby_new_application_tag_backfill',
+      dry_run: body.dryRun,
+      scope: body.scope,
+      limit: body.limit,
+      ...newApplicationCountsAudit('listed_', listed),
+      ...newApplicationCountsAudit('processed_', processed),
+      ...holdCountsAudit('listed_', holdsListed),
+      processed_releases: toRelease.length,
+    };
+    try {
+      // Fail closed: no audit row, nothing enqueued or released (and no dry run either).
+      await recordAudit(req, body.dryRun ? 'resource.read' : 'resource.update', 200, {
+        metadata: { ...trail, phase: 'start' },
+        failClosed: true,
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: body.dryRun ? 'mission_control_read_error' : 'mission_control_action_error' }); return;
+    }
+    const results = await runNewApplicationBackfill(selected, newApplicationBackfill.enqueueFor(actorId), {
+      dryRun: body.dryRun,
+      allowPausedMapping: body.scope === 'all',
+    });
+    const released = await runHoldRelease(toRelease, newApplicationBackfill.releaseFor(actorId), {
+      dryRun: body.dryRun,
+      phoneScreeningOn: process.env.PHONE_SCREENING_ENABLED === 'true',
+    });
+    const tagEnqueued = body.dryRun ? (results.would_enqueue ?? 0) : (results.inserted ?? 0);
+    const holdsReleased = body.dryRun ? (released.results.would_release ?? 0) : (released.results.released ?? 0);
+    const skipped: Record<string, number> = {};
+    for (const [k, v] of Object.entries(results)) {
+      if (k !== 'would_enqueue' && k !== 'inserted') skipped[`tag_${k}`] = v;
+    }
+    for (const [k, v] of Object.entries(holdsListed.skipped)) {
+      if (v > 0) skipped[`hold_${k}`] = v;
+    }
+    for (const [k, v] of Object.entries(released.results)) {
+      if (k !== 'would_release' && k !== 'released') skipped[`hold_${k}`] = v;
+    }
+    const summary = { tag_enqueued: tagEnqueued, holds_released: holdsReleased, skipped };
+    if (!body.dryRun) {
+      // Each enqueue and each release is audited in its own transaction
+      // (enqueue_ashby_operation, release_phone_identity_hold); this trail is
+      // best-effort.
+      await recordProgressTrail(req, {
+        ...trail, phase: 'done', results: { ...results },
+        hold_results: { ...released.results }, after_release: { ...released.afterRelease }, summary,
+      });
+    }
+    res.json({
+      ok: true, dryRun: body.dryRun, scope: body.scope, limit: body.limit,
+      tags: { listed, processed, results: { ...results } },
+      holds: {
+        listed: holdsListed, processed: toRelease.length,
+        results: { ...released.results }, afterRelease: { ...released.afterRelease },
+      },
+      summary,
+    });
   });
 
   // ── Read-only feedback-form schema discovery (admin) ──────────────────────
