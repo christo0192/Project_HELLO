@@ -10,13 +10,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient, ApiError } from '../../lib/api-client';
 import {
+  Combobox,
   Button,
   EmptyPanel,
   ErrorPanel,
   Field,
   LoadingPanel,
   SectionHeader,
-  SelectField,
   TBody,
   TextField,
   THead,
@@ -163,15 +163,20 @@ export function HikuChangesSection() {
       <div className="grid gap-3 sm:grid-cols-4">
         <Field label="Account">{({ id }) => <TextField id={id} value={account} onChange={(e) => { setAccount(e.target.value); setOffset(0); }} placeholder="Any account" />}</Field>
         <Field label="Action">
-          {({ id }) => (
-            <SelectField id={id} value={action} onChange={(e) => { setAction(e.target.value); setOffset(0); }}>
-              <option value="">Any action</option>
-              {HIKU_CHANGE_ACTIONS.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </SelectField>
+          {({ id, labelId }) => (
+            <Combobox
+              id={id}
+              labelId={labelId}
+              size="md"
+              searchable={false}
+              floating
+              value={action}
+              onChange={(next) => { setAction(next); setOffset(0); }}
+              options={[{ value: '', label: 'Any action' }, ...HIKU_CHANGE_ACTIONS.map(([value, label]) => ({ value, label }))]}
+              placeholder="Any action"
+              searchLabel="Action"
+              listLabel="Actions"
+            />
           )}
         </Field>
         <Field label="From (India time)">{({ id }) => <TextField id={id} type="date" value={from} onChange={(e) => { setFrom(e.target.value); setOffset(0); }} />}</Field>

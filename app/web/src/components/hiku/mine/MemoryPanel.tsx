@@ -5,7 +5,7 @@
  */
 import { useId, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Dialog, Field, InlineNotice, SelectField, Skeleton, TextField } from '../../design';
+import { Button, Combobox, Dialog, Field, InlineNotice, Skeleton, TextField } from '../../design';
 import { MINE_COPY, MINE_KEYS, mineApi, mineErrorText, type Memory, type MemoryKind } from '../../../lib/hiku/mine';
 
 const KINDS: MemoryKind[] = ['preference', 'person', 'job', 'note'];
@@ -47,14 +47,19 @@ function MemoryForm({ initial, onSave, onCancel, submitLabel }: { initial: FormV
       </Field>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[10rem_1fr]">
         <Field label={MINE_COPY.memoryKind}>
-          {({ id }) => (
-            <SelectField id={id} value={value.kind} onChange={(e) => setValue({ ...value, kind: e.target.value as MemoryKind })}>
-              {KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {MINE_COPY.memoryKinds[k]}
-                </option>
-              ))}
-            </SelectField>
+          {({ id, labelId }) => (
+            <Combobox
+              id={id}
+              labelId={labelId}
+              size="md"
+              searchable={false}
+              value={value.kind}
+              onChange={(kind) => setValue({ ...value, kind: kind as MemoryKind })}
+              options={KINDS.map((k) => ({ value: k, label: MINE_COPY.memoryKinds[k] }))}
+              placeholder={MINE_COPY.memoryKinds.note}
+              searchLabel={MINE_COPY.memoryKind}
+              listLabel={MINE_COPY.memoryKind}
+            />
           )}
         </Field>
         <Field label={MINE_COPY.memorySubject}>

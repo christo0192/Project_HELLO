@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Field, InlineNotice, SelectField, Skeleton, Switch, TextArea, TextField } from '../../design';
+import { Button, Combobox, Field, InlineNotice, Skeleton, Switch, TextArea, TextField } from '../../design';
 import { cx } from '../../design/cx';
 import {
   AGENT_AREAS,
@@ -79,36 +79,51 @@ function AgentForm({ initial, onSaved, onCancel, editing }: { initial: AgentDraf
       </Field>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Field label={MINE_COPY.agentStyle}>
-          {({ id }) => (
-            <SelectField id={id} value={v.answer_style} onChange={(e) => set({ answer_style: e.target.value as AgentDraft['answer_style'] })}>
-              {AGENT_STYLES.map((s) => (
-                <option key={s} value={s}>
-                  {MINE_COPY.agentStyles[s]}
-                </option>
-              ))}
-            </SelectField>
+          {({ id, labelId }) => (
+            <Combobox
+              id={id}
+              labelId={labelId}
+              size="md"
+              searchable={false}
+              value={v.answer_style}
+              onChange={(next) => set({ answer_style: next as AgentDraft['answer_style'] })}
+              options={AGENT_STYLES.map((s) => ({ value: s, label: MINE_COPY.agentStyles[s] }))}
+              placeholder={MINE_COPY.agentStyle}
+              searchLabel={MINE_COPY.agentStyle}
+              listLabel={MINE_COPY.agentStyle}
+            />
           )}
         </Field>
         <Field label={MINE_COPY.agentIcon}>
-          {({ id }) => (
-            <SelectField id={id} value={v.icon} onChange={(e) => set({ icon: e.target.value as AgentDraft['icon'] })}>
-              {AGENT_ICONS.map((s) => (
-                <option key={s} value={s}>
-                  {MINE_COPY.agentIconNames[s] ?? s}
-                </option>
-              ))}
-            </SelectField>
+          {({ id, labelId }) => (
+            <Combobox
+              id={id}
+              labelId={labelId}
+              size="md"
+              searchable={false}
+              value={v.icon}
+              onChange={(next) => set({ icon: next as AgentDraft['icon'] })}
+              options={AGENT_ICONS.map((s) => ({ value: s, label: MINE_COPY.agentIconNames[s] ?? s }))}
+              placeholder={MINE_COPY.agentIcon}
+              searchLabel={MINE_COPY.agentIcon}
+              listLabel={MINE_COPY.agentIcon}
+            />
           )}
         </Field>
         <Field label={MINE_COPY.agentColour}>
-          {({ id }) => (
-            <SelectField id={id} value={v.colour} onChange={(e) => set({ colour: e.target.value as AgentDraft['colour'] })}>
-              {AGENT_COLOURS.map((s) => (
-                <option key={s} value={s}>
-                  {MINE_COPY.agentColourNames[s] ?? s}
-                </option>
-              ))}
-            </SelectField>
+          {({ id, labelId }) => (
+            <Combobox
+              id={id}
+              labelId={labelId}
+              size="md"
+              searchable={false}
+              value={v.colour}
+              onChange={(next) => set({ colour: next as AgentDraft['colour'] })}
+              options={AGENT_COLOURS.map((s) => ({ value: s, label: MINE_COPY.agentColourNames[s] ?? s }))}
+              placeholder={MINE_COPY.agentColour}
+              searchLabel={MINE_COPY.agentColour}
+              listLabel={MINE_COPY.agentColour}
+            />
           )}
         </Field>
       </div>

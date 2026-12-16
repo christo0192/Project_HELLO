@@ -11,7 +11,7 @@
  *
  * Invented data only (fixtures/hiku-mine.ts).
  */
-import type { Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import { auditA11y } from './fixtures/axe';
 import { expect, test, type AppHarness } from './fixtures/harness';
 import { horizontalOverflow } from './fixtures/layout';
@@ -35,6 +35,20 @@ async function strictAxe(app: AppHarness, testInfo: TestInfo, name: string) {
   if (testInfo.project.name === 'mobile') {
     expect(await horizontalOverflow(app.page), 'no sideways scroll at 390 px').toEqual({ overflowPx: 0, offenders: [] });
   }
+}
+
+/** Our own dropdown (never the browser's): open by its label, Escape closes the list only, then pick an option. */
+async function pick(app: AppHarness, testInfo: TestInfo, panel: Locator, label: string, option: string, shot?: string) {
+  const trigger = panel.getByRole('button', { name: new RegExp(`^${label}\\b`) });
+  await trigger.click();
+  await expect(panel.getByRole('listbox', { name: label })).toBeVisible();
+  await app.page.keyboard.press('Escape');
+  await expect(panel.getByRole('listbox', { name: label })).toHaveCount(0);
+  await expect(panel, 'Escape closes the list, not the panel around it').toBeVisible();
+  await trigger.click();
+  if (shot) await strictAxe(app, testInfo, shot);
+  await panel.getByRole('option', { name: option, exact: true }).click();
+  await expect(trigger).toContainText(option);
 }
 
 async function openHome(app: AppHarness) {
@@ -113,6 +127,8 @@ test.describe('slice M switched on (axe strict)', () => {
 
     await panel.getByRole('button', { name: 'Add to memory' }).click();
     await panel.getByRole('textbox', { name: 'What to remember' }).fill('Always ask about notice period first');
+    await pick(app, testInfo, panel, 'Kind', 'Job', 'ask-hiku-memory-kind-open');
+    await pick(app, testInfo, panel, 'Kind', 'Preference');
     await panel.getByRole('button', { name: 'Save' }).click();
     await expect(panel.getByText('Always ask about notice period first')).toBeVisible();
 
@@ -171,6 +187,9 @@ test.describe('slice M switched on (axe strict)', () => {
 
     await panel.getByRole('button', { name: 'Edit Interview brief' }).click();
     await panel.getByRole('textbox', { name: 'Name' }).fill('Interview brief, short');
+    await pick(app, testInfo, panel, 'Answer style', 'Table');
+    await pick(app, testInfo, panel, 'Icon', 'Compass');
+    await pick(app, testInfo, panel, 'Colour', 'Violet', 'ask-hiku-agent-colour-open');
     await panel.getByRole('button', { name: 'Save' }).click();
     await expect(panel.getByRole('button', { name: 'Use Interview brief, short' })).toBeVisible();
 
