@@ -1,8 +1,9 @@
 /**
  * The home view (R68, R70): Hiku the character large in the middle, then a staged entrance of the
  * heading, the one plain line, the composer, the Memory and My Hiku agents buttons, "Needs you today"
- * when it has items (`extra`), and the four starters, over a very light field of points that moves away
- * from the pointer. On a phone the composer is in view without scrolling (the character follows the
+ * when it has items (`extra`), and the four starters. Hiku's own points gather around it (densest near
+ * the body, thinning out, never behind text), drift, part for the pointer, are drawn in while the person
+ * types and shoot out when they send. On a phone the composer is in view without scrolling (the character follows the
  * window's height).
  *
  *   - The character is a labelled button ("Say hi to Hiku"): each press plays a small surprise, never the
@@ -79,7 +80,7 @@ function useAttentionPlace(on: boolean | null | undefined): { place: 'pending' |
 
 export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, attention, attentionOn, mention }: HikuHomeProps) {
   const { place, settled } = useAttentionPlace(attention ? attentionOn : false);
-  const fieldRef = useRef<HTMLCanvasElement | null>(null);
+  const [sent, setSent] = useState(0);
   const [lookAt, setLookAt] = useState<HTMLElement | null>(null);
   const [surprise, setSurprise] = useState<{ kind: HikuSurprise; n: number } | null>(null);
   const [typedAt, setTypedAt] = useState<number | null>(null);
@@ -146,7 +147,6 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
 
   return (
     <div className="relative isolate min-h-full">
-      <canvas ref={fieldRef} className="hiku-field" aria-hidden="true" data-hiku-field="" />
       <div className="relative z-[1] mx-auto flex w-full max-w-[860px] flex-col items-center px-4 pb-10 pt-6 text-center sm:px-6 md:pt-10 [@media(max-height:620px)]:pt-3">
         <button
           type="button"
@@ -158,10 +158,9 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
         >
           <HikuCharacter
             mood={mood}
-            size="clamp(96px, 22vh, 176px)"
             surprise={surprise}
             lookAt={lookAt}
-            field={fieldRef}
+            sent={sent}
             transitionName={HIKU_CHARACTER_TRANSITION}
           />
         </button>
@@ -176,7 +175,11 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
           <Composer
             value={text}
             onChange={onText}
-            onSend={onSend}
+            onSend={(value) => {
+              // The points shoot out as the message leaves.
+              setSent((n) => n + 1);
+              onSend(value);
+            }}
             placeholder={HIKU_COPY.homePlaceholder}
             disabledReason={disabledReason}
             sending={sending}

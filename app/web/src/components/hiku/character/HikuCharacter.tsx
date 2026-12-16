@@ -12,7 +12,7 @@
  * The eyes look at the pointer, or at `lookAt` (the starter the person points at or focuses).
  */
 import '../../../styles/hiku-character.css';
-import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { HIKU_LOAD_TIMEOUT_MS, HIKU_SURPRISE_MS, hikuLook, type HikuMood, type HikuSurprise } from '../../../lib/hiku/character';
 import type { HikuCharacterEngine, HikuCharacterFailure } from './hiku-character-engine';
 import { hikuCharacterRuntime } from './hiku-character-runtime';
@@ -25,20 +25,18 @@ const GREY = { r: '0.3608 0.5451 0.9020', g: '0.3569 0.5412 0.8902', b: '0.3412 
 
 export interface HikuCharacterProps {
   mood: HikuMood;
-  /** Side: CSS pixels, or any CSS length (a clamp() that follows the window). */
-  size?: number | string;
   /** A surprise to play (a new `n` plays it again). */
   surprise?: { kind: HikuSurprise; n: number } | null;
   /** Look at this element (a hovered or focused starter); else at the pointer. */
   lookAt?: HTMLElement | null;
-  /** The home view's field of points, drawn by the same engine. */
-  field?: RefObject<HTMLCanvasElement | null>;
+  /** A message was sent from here: the points shoot out (a new number plays it again). */
+  sent?: number;
   /** The shared movement into the chat's waiting row (View Transitions). */
   transitionName?: string;
   className?: string;
 }
 
-export function HikuCharacter({ mood, size = 168, surprise = null, lookAt = null, field, transitionName, className }: HikuCharacterProps) {
+export function HikuCharacter({ mood, surprise = null, lookAt = null, sent = 0, transitionName, className }: HikuCharacterProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fxRef = useRef<HTMLCanvasElement | null>(null);
   const rvRef = useRef<HTMLCanvasElement | null>(null);
@@ -55,6 +53,10 @@ export function HikuCharacter({ mood, size = 168, surprise = null, lookAt = null
   useEffect(() => {
     engineRef.current?.setMood(mood);
   }, [mood]);
+
+  useEffect(() => {
+    if (sent) engineRef.current?.send();
+  }, [sent]);
 
   // A surprise: the CSS movement and the engine's part, once.
   useEffect(() => {
@@ -96,7 +98,6 @@ export function HikuCharacter({ mood, size = 168, surprise = null, lookAt = null
             host,
             fx,
             rv,
-            field: field?.current ?? null,
             mood: moodRef.current,
             reducedMotion: media.matches,
             onReady: () => {
@@ -129,8 +130,6 @@ export function HikuCharacter({ mood, size = 168, surprise = null, lookAt = null
       engine?.stop();
       engineRef.current = null;
     };
-    // The field canvas is fixed for the life of the home view.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Where the eyes look: the hovered or focused starter, else the pointer. Written straight to the
@@ -177,7 +176,7 @@ export function HikuCharacter({ mood, size = 168, surprise = null, lookAt = null
     };
   }, [lookAt]);
 
-  const style = { '--hiku-char-size': typeof size === 'number' ? `${size}px` : size, ...(transitionName ? { viewTransitionName: transitionName } : {}) } as CSSProperties;
+  const style = (transitionName ? { viewTransitionName: transitionName } : {}) as CSSProperties;
   return (
     <div
       ref={hostRef}
@@ -192,12 +191,21 @@ export function HikuCharacter({ mood, size = 168, surprise = null, lookAt = null
       style={style}
     >
       <canvas ref={fxRef} className="hiku-char__fx" />
-      <span className="hiku-char__body" />
-      <canvas ref={rvRef} className="hiku-char__rv" width={1} height={1} />
-      <span ref={faceRef} className="hiku-char__face">
-        <span className="hiku-char__eye" />
-        <span className="hiku-char__eye" />
+      <span className="hiku-char__core">
+        <span className="hiku-char__body" />
+        <canvas ref={rvRef} className="hiku-char__rv" width={1} height={1} />
+        <span ref={faceRef} className="hiku-char__face">
+          <span className="hiku-char__eye" />
+          <span className="hiku-char__eye" />
+        </span>
       </span>
+      {/* Two small Hikus for the "split" surprise (hidden otherwise), over the glow. */}
+      {(['l', 'r'] as const).map((side) => (
+        <span key={side} className="hiku-char__twin" data-side={side}>
+          <span className="hiku-char__twin-eye" />
+          <span className="hiku-char__twin-eye" />
+        </span>
+      ))}
       <svg className="hiku-char__filters" width="0" height="0" focusable="false">
         {(
           [

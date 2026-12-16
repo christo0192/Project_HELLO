@@ -1,30 +1,63 @@
 /*
  * Hiku the character on the Ask Hiku home view (M047 "alive", R70). The CSS character is always drawn;
- * the engine adds the shell of points behind it and, once the Rive file is ready, the Rive glow replaces
- * the CSS body (`data-look="rive"`). The eyes are always this file's. Theme tokens only; every movement
- * is transform or opacity; nothing flashes. Reduced motion: nothing moves.
+ * the engine adds Hiku's points around it and, once the Rive file is ready, the Rive glow replaces the
+ * CSS body (`data-look="rive"`). The eyes are always this file's. Theme tokens only; every movement is
+ * transform, opacity or filter; nothing flashes. Reduced motion: nothing moves.
+ *
+ * Sizes follow one number, the body's width `--hiku-body`: about 116 px on a desktop, 90 px on a phone,
+ * smaller in a short window (the composer stays in view at 390 x 844). The box is about twice the body
+ * (the shell around it); the Rive canvas is 1 / 0.325 of the body (the orb fills 32.5 % of the file's
+ * drawing) and overflows the box with its transparent edge only; the points' band is wider than the
+ * box but exactly as tall, so no point is ever drawn behind the heading or a card.
  */
 
 .hiku-char {
+  /* The desktop app is drawn at 80 % (app-scale): 145 CSS pixels are about 116 on the screen. */
+  --hiku-body: clamp(80px, 16vh, 145px);
+  --hiku-box: calc(var(--hiku-body) * 2.1);
   position: relative;
   display: block;
-  width: var(--hiku-char-size, 168px);
-  height: var(--hiku-char-size, 168px);
+  width: var(--hiku-box);
+  height: var(--hiku-box);
   flex-shrink: 0;
   pointer-events: none;
   user-select: none;
-  contain: layout paint;
+}
+@media (max-width: 767px) {
+  .hiku-char {
+    --hiku-body: clamp(64px, 10.6vh, 90px);
+    --hiku-box: calc(var(--hiku-body) * 1.9);
+  }
 }
 
-.hiku-char canvas {
+/* Hiku's points: a band as tall as the box, wider than it, centred on it. */
+.hiku-char__fx {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: min(calc(var(--hiku-body) * 6.4), calc(100vw - 2rem));
+  height: 100%;
+  transform: translateX(-50%);
+  display: block;
+}
+
+/* The core: the body, the Rive canvas and the face, moved together (the somersault). */
+.hiku-char__core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--hiku-body) / 0.325);
+  height: calc(var(--hiku-body) / 0.325);
+  transform: translate(-50%, -50%);
+  transition: filter 400ms ease;
+}
+
+.hiku-char__rv {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
-}
-
-.hiku-char__rv {
   opacity: 0;
   transition: opacity 600ms ease;
   filter: url(#hiku-char-tone);
@@ -32,40 +65,41 @@
 .hiku-char[data-look='rive'] .hiku-char__rv { opacity: 1; }
 .hiku-char[data-mood='worried'] .hiku-char__rv { filter: url(#hiku-char-grey); }
 
-/* The CSS body: a terracotta glow, the colour of the mark. */
+/* The CSS body: a terracotta glow, the colour of the mark, the size of the Rive orb. */
 .hiku-char__body {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 38%;
-  height: 38%;
-  margin: -19% 0 0 -19%;
+  width: var(--hiku-body);
+  height: var(--hiku-body);
+  transform: translate(-50%, -50%);
   border-radius: 46%;
   background:
     radial-gradient(circle at 36% 30%, var(--accent-tint) 0%, rgb(var(--info-rgb) / 0.9) 38%, var(--voice-mark) 62%, var(--voice) 100%);
-  box-shadow: 0 0 0 10px rgb(var(--info-rgb) / 0.1), 0 0 36px 8px rgb(var(--info-rgb) / 0.28);
+  box-shadow: 0 0 0 calc(var(--hiku-body) * 0.08) rgb(var(--info-rgb) / 0.1), 0 0 calc(var(--hiku-body) * 0.3) calc(var(--hiku-body) * 0.06) rgb(var(--info-rgb) / 0.28);
   transition: opacity 600ms ease, filter 400ms ease;
 }
 .hiku-char[data-look='rive'] .hiku-char__body { opacity: 0; }
-/* The Rive orb's centre sits a little right of and below its canvas's centre (7 and 14 of 640). */
-.hiku-char[data-look='rive'] .hiku-char__face { left: 51.1%; top: 52.2%; }
 .hiku-char[data-mood='worried'] .hiku-char__body,
 .hiku-char[data-mood='asleep'] .hiku-char__body { filter: saturate(0.25); }
 
-/* The face, over whichever body is drawn. --lx / --ly (-1..1) are where it looks. */
+/* The face, inside the body. --lx / --ly (-1..1) are where it looks. */
 .hiku-char__face {
   position: absolute;
   left: 50%;
-  top: 50%;
-  width: 21%;
-  height: 10%;
-  margin: -6% 0 0 -10.5%;
+  top: 48%;
+  width: calc(var(--hiku-body) * 0.46);
+  height: calc(var(--hiku-body) * 0.21);
+  margin-left: calc(var(--hiku-body) * -0.23);
+  margin-top: calc(var(--hiku-body) * -0.105);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  transform: translate(calc(var(--lx, 0) * 14%), calc(var(--ly, 0) * 22%));
+  transform: translate(calc(var(--lx, 0) * var(--hiku-body) * 0.1), calc(var(--ly, 0) * var(--hiku-body) * 0.08));
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+/* The Rive orb's centre sits a little right of and below its canvas's centre (7 and 14 of 640). */
+.hiku-char[data-look='rive'] .hiku-char__face { left: 51.1%; top: 50.2%; }
 
 .hiku-char__eye {
   display: block;
@@ -81,15 +115,18 @@
 /* ── Moods ── */
 .hiku-char[data-mood='idle'] .hiku-char__eye,
 .hiku-char[data-mood='listening'] .hiku-char__eye { animation: hiku-char-blink 4.6s ease-in-out infinite; }
-.hiku-char[data-mood='idle'] .hiku-char__face { animation: hiku-char-look-around 9s ease-in-out infinite; }
-.hiku-char[data-mood='idle'],
-.hiku-char[data-mood='listening'],
-.hiku-char[data-mood='thinking'] { animation: hiku-char-breathe 3.2s ease-in-out infinite; }
+.hiku-char[data-mood='idle']:not([data-following]) .hiku-char__face { animation: hiku-char-look-around 9s ease-in-out infinite; }
+.hiku-char[data-mood='idle'] .hiku-char__core,
+.hiku-char[data-mood='listening'] .hiku-char__core { animation: hiku-char-breathe 3.2s ease-in-out infinite; }
 
-.hiku-char[data-mood='listening'] .hiku-char__face { transform: translate(calc(var(--lx, 0) * 14%), calc(12% + var(--ly, 0) * 18%)); }
+/* Listening: leans in (a little forward and down), eyes wide. */
+.hiku-char[data-mood='listening'] .hiku-char__face { transform: translate(calc(var(--lx, 0) * var(--hiku-body) * 0.1), calc(var(--hiku-body) * 0.08)); }
 .hiku-char[data-mood='listening'] .hiku-char__eye { transform: scale(1.12); }
 
-.hiku-char[data-mood='thinking'] .hiku-char__face { animation: hiku-char-wander-up 3.4s ease-in-out infinite; }
+/* Thinking: a brighter core that glows in and out (slowly), the eyes wandering up; the engine turns
+   ribbons around it. */
+.hiku-char[data-mood='thinking'] .hiku-char__core { animation: hiku-char-think-glow 1.6s ease-in-out infinite; }
+.hiku-char[data-mood='thinking'] .hiku-char__face { animation: hiku-char-wander-up 2.6s ease-in-out infinite; }
 
 .hiku-char[data-mood='found'] .hiku-char__eye { transform: scale(1.25); }
 
@@ -98,56 +135,123 @@
   height: 45%;
   background: transparent;
   box-shadow: none;
-  border-top: 3px solid var(--paper);
+  border-top: calc(var(--hiku-body) * 0.035) solid var(--paper);
   border-radius: 50% 50% 0 0;
 }
 
 /* Worried: flat, low, still. */
 .hiku-char[data-mood='worried'] .hiku-char__eye { transform: scaleY(0.55) translateY(20%); }
 
-/* Asleep: closed lines. */
+/* Asleep: closed lines, slow breath. */
 .hiku-char[data-mood='asleep'] .hiku-char__eye { transform: scaleY(0.12); }
-.hiku-char[data-mood='asleep'] { animation: hiku-char-breathe 6s ease-in-out infinite; }
+.hiku-char[data-mood='asleep'] .hiku-char__core { animation: hiku-char-breathe 6s ease-in-out infinite; }
 
-/* ── Surprises (one movement each) ── */
-.hiku-char[data-surprise='spin'] .hiku-char__face,
-.hiku-char[data-surprise='spin'] .hiku-char__body { animation: hiku-char-spin 900ms cubic-bezier(0.34, 1.4, 0.64, 1) both; }
-.hiku-char[data-surprise='hop'] { animation: hiku-char-hop 700ms cubic-bezier(0.34, 1.4, 0.64, 1) both; }
-.hiku-char[data-surprise='wink'] .hiku-char__eye:last-child { animation: hiku-char-wink 900ms ease both; }
+/* ── Surprises (1.2 to 1.3 s, one movement each) ── */
+
+/* A somersault: up, over, and down (the shell trails it, drawn by the engine). */
+.hiku-char[data-surprise='somersault'] .hiku-char__core { animation: hiku-char-somersault 1.2s cubic-bezier(0.45, 0, 0.25, 1) both; }
+
+/* Split: the body shrinks while two small Hikus fly out to its sides, then all bump back together. */
+.hiku-char__twin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--hiku-body) * 0.6);
+  height: calc(var(--hiku-body) * 0.6);
+  margin: calc(var(--hiku-body) * -0.3) 0 0 calc(var(--hiku-body) * -0.3);
+  box-shadow: 0 0 calc(var(--hiku-body) * 0.15) rgb(var(--info-rgb) / 0.35);
+  border-radius: 46%;
+  background: radial-gradient(circle at 36% 30%, var(--accent-tint) 0%, var(--voice-mark) 55%, var(--voice) 100%);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 22%;
+  opacity: 0;
+  transform: scale(0.2);
+}
+.hiku-char__twin-eye {
+  display: block;
+  width: 14%;
+  height: 26%;
+  border-radius: 9999px;
+  background: var(--paper);
+}
+.hiku-char[data-surprise='split'] .hiku-char__core { animation: hiku-char-split-core 1.3s cubic-bezier(0.34, 1.3, 0.64, 1) both; }
+.hiku-char[data-surprise='split'] .hiku-char__twin[data-side='l'] { animation: hiku-char-split-left 1.3s cubic-bezier(0.34, 1.3, 0.64, 1) both; }
+.hiku-char[data-surprise='split'] .hiku-char__twin[data-side='r'] { animation: hiku-char-split-right 1.3s cubic-bezier(0.34, 1.3, 0.64, 1) both; }
+
+/* A wink: one eye closes while a ring of points bursts out and comes back (the engine). */
+.hiku-char[data-surprise='wink'] .hiku-char__eye:last-child { animation: hiku-char-wink 1.3s ease both; }
+.hiku-char[data-surprise='wink'] .hiku-char__core { animation: hiku-char-tilt 1.3s ease both; }
+
+/* Confetti: wide eyes and a bounce (the engine throws the points). */
 .hiku-char[data-surprise='confetti'] .hiku-char__eye { transform: scale(1.3); }
+.hiku-char[data-surprise='confetti'] .hiku-char__core { animation: hiku-char-hop 1.2s cubic-bezier(0.34, 1.4, 0.64, 1) both; }
 
 @keyframes hiku-char-breathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.035); }
+  0%, 100% { transform: translate(-50%, -50%) scale(1); }
+  50% { transform: translate(-50%, -50%) scale(1.035); }
+}
+@keyframes hiku-char-think-glow {
+  0%, 100% { transform: translate(-50%, -50%) scale(1.02); filter: brightness(1.08) saturate(1.1); }
+  50% { transform: translate(-50%, -50%) scale(1.06); filter: brightness(1.22) saturate(1.2); }
 }
 @keyframes hiku-char-blink {
   0%, 93%, 100% { transform: scaleY(1); }
   96% { transform: scaleY(0.1); }
 }
 @keyframes hiku-char-look-around {
-  0%, 18%, 100% { transform: translate(calc(var(--lx, 0) * 14%), calc(var(--ly, 0) * 22%)); }
-  28%, 42% { transform: translate(-12%, -4%); }
-  55%, 68% { transform: translate(12%, 2%); }
+  0%, 18%, 100% { transform: translate(0, 0); }
+  28%, 42% { transform: translate(calc(var(--hiku-body) * -0.09), calc(var(--hiku-body) * -0.03)); }
+  55%, 68% { transform: translate(calc(var(--hiku-body) * 0.09), calc(var(--hiku-body) * 0.02)); }
 }
 @keyframes hiku-char-wander-up {
-  0%, 100% { transform: translate(0, -24%); }
-  33% { transform: translate(-12%, -30%); }
-  66% { transform: translate(12%, -28%); }
+  0%, 100% { transform: translate(0, calc(var(--hiku-body) * -0.1)); }
+  33% { transform: translate(calc(var(--hiku-body) * -0.09), calc(var(--hiku-body) * -0.13)); }
+  66% { transform: translate(calc(var(--hiku-body) * 0.09), calc(var(--hiku-body) * -0.12)); }
 }
-@keyframes hiku-char-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+@keyframes hiku-char-somersault {
+  0% { transform: translate(-50%, -50%) rotate(0deg) scale(1, 1); }
+  12% { transform: translate(-50%, -46%) rotate(0deg) scale(1.1, 0.88); }
+  45% { transform: translate(-50%, -78%) rotate(200deg) scale(0.92, 1.06); }
+  78% { transform: translate(-50%, -54%) rotate(360deg) scale(1, 1); }
+  88% { transform: translate(-50%, -48%) rotate(360deg) scale(1.08, 0.92); }
+  100% { transform: translate(-50%, -50%) rotate(360deg) scale(1, 1); }
 }
-@keyframes hiku-char-hop {
-  0% { transform: translateY(0) scale(1, 1); }
-  20% { transform: translateY(0) scale(1.08, 0.92); }
-  50% { transform: translateY(-18%) scale(0.96, 1.05); }
-  80% { transform: translateY(0) scale(1.05, 0.95); }
-  100% { transform: translateY(0) scale(1, 1); }
+@keyframes hiku-char-split-core {
+  0% { transform: translate(-50%, -50%) scale(1); }
+  20%, 70% { transform: translate(-50%, -50%) scale(0.62); }
+  84% { transform: translate(-50%, -50%) scale(1.14, 0.88); }
+  100% { transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes hiku-char-split-left {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.2); }
+  18% { opacity: 1; }
+  32%, 62% { opacity: 1; transform: translate(calc(var(--hiku-body) * -1.35), calc(var(--hiku-body) * -0.1)) scale(1); }
+  82% { opacity: 1; transform: translate(calc(var(--hiku-body) * -0.2), 0) scale(0.7); }
+  90%, 100% { opacity: 0; transform: translate(0, 0) scale(0.3); }
+}
+@keyframes hiku-char-split-right {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.2); }
+  18% { opacity: 1; }
+  32%, 62% { opacity: 1; transform: translate(calc(var(--hiku-body) * 1.35), calc(var(--hiku-body) * 0.1)) scale(1); }
+  82% { opacity: 1; transform: translate(calc(var(--hiku-body) * 0.2), 0) scale(0.7); }
+  90%, 100% { opacity: 0; transform: translate(0, 0) scale(0.3); }
 }
 @keyframes hiku-char-wink {
   0%, 100% { transform: scaleY(1); }
-  25%, 70% { transform: scaleY(0.1); }
+  20%, 75% { transform: scaleY(0.1); }
+}
+@keyframes hiku-char-tilt {
+  0%, 100% { transform: translate(-50%, -50%) rotate(0deg); }
+  25%, 70% { transform: translate(-50%, -50%) rotate(-9deg); }
+}
+@keyframes hiku-char-hop {
+  0% { transform: translate(-50%, -50%) scale(1, 1); }
+  20% { transform: translate(-50%, -50%) scale(1.1, 0.9); }
+  50% { transform: translate(-50%, -66%) scale(0.95, 1.06); }
+  80% { transform: translate(-50%, -50%) scale(1.06, 0.94); }
+  100% { transform: translate(-50%, -50%) scale(1, 1); }
 }
 
 .hiku-char__filters { position: absolute; width: 0; height: 0; overflow: hidden; }
@@ -170,16 +274,6 @@
   box-shadow: 0 8px 18px -10px rgb(var(--ink-rgb) / 0.35);
 }
 
-/* The field of points behind the home view. */
-.hiku-field {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 0;
-}
-
 /* The character's button (home): a labelled button around the decoration, with a visible focus ring. */
 .hiku-char-button {
   border-radius: 9999px;
@@ -196,7 +290,8 @@
 }
 
 @media (forced-colors: active) {
-  .hiku-char__body { border: 1px solid CanvasText; forced-color-adjust: none; }
+  .hiku-char__body,
+  .hiku-char__twin { border: 1px solid CanvasText; forced-color-adjust: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -206,6 +301,7 @@
     animation: none !important;
     transition: none !important;
   }
+  .hiku-char__twin { opacity: 0 !important; }
   .hiku-starter { transition: none; }
   .hiku-starter:not(:disabled):hover,
   .hiku-starter:not(:disabled):focus-visible { transform: none; }

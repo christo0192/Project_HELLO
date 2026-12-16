@@ -322,13 +322,16 @@ export function AskHikuPage() {
     const doc = document as Document & { startViewTransition?: (update: () => void) => Transition };
     const still = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (typeof doc.startViewTransition === 'function' && !still) {
-      try {
-        const transition = doc.startViewTransition(() => flushSync(begin));
-        // A skipped transition (another one started, the tab hid) only skips the movement.
-        for (const done of [transition?.ready, transition?.finished, transition?.updateCallbackDone]) done?.catch(() => undefined);
-      } catch {
-        begin();
-      }
+      // A moment for the points to shoot out, then the character shrinks into the row.
+      window.setTimeout(() => {
+        try {
+          const transition = doc.startViewTransition?.(() => flushSync(begin));
+          // A skipped transition (another one started, the tab hid) only skips the movement.
+          for (const done of [transition?.ready, transition?.finished, transition?.updateCallbackDone]) done?.catch(() => undefined);
+        } catch {
+          begin();
+        }
+      }, 220);
     } else begin();
     let created: string | null = null;
     try {

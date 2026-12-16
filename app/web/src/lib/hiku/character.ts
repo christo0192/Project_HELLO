@@ -69,8 +69,12 @@ export function hikuMoodIsStill(mood: HikuMood): boolean {
   return mood === 'worried' || mood === 'asleep';
 }
 
-/** What a click on the character does: a small surprise, never the same twice in a row. */
-export const HIKU_SURPRISES = ['spin', 'hop', 'wink', 'confetti'] as const;
+/**
+ * What a click on the character does: a surprise of 1 to 1.5 s, never the same twice in a row. A
+ * somersault with the shell trailing; splitting into three small Hikus that bump back together; a wink
+ * with a ring of points bursting out and returning; a burst of confetti.
+ */
+export const HIKU_SURPRISES = ['somersault', 'split', 'wink', 'confetti'] as const;
 export type HikuSurprise = (typeof HIKU_SURPRISES)[number];
 
 /** The next surprise after `previous` (`roll` in [0, 1); a different one each time). */
@@ -81,7 +85,7 @@ export function nextSurprise(previous: HikuSurprise | null, roll: number): HikuS
 }
 
 /** How long a surprise plays (it never flashes: one movement, then rest). */
-export const HIKU_SURPRISE_MS: Record<HikuSurprise, number> = { spin: 900, hop: 700, wink: 900, confetti: 1_200 };
+export const HIKU_SURPRISE_MS: Record<HikuSurprise, number> = { somersault: 1_200, split: 1_300, wink: 1_300, confetti: 1_200 };
 
 /** What decides whether the engine may draw right now. */
 export interface HikuRunFacts {

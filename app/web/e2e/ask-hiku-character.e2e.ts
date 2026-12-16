@@ -66,6 +66,8 @@ test.describe('Ask Hiku: the character', () => {
   });
 
   test('home: the wording, the staged entrance, the starters and the Rive character from our own bundle', async ({ app, page }, testInfo) => {
+    // The real home: "Needs you today" filled, the Memory and My Hiku agents buttons.
+    enableHikuMine(app.db);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await openHome(app);
     await expect(page.getByText('Ask about candidates, agents and calls, or have Hiku set up an agent for you.')).toBeVisible();
@@ -78,6 +80,10 @@ test.describe('Ask Hiku: the character', () => {
     await expect(page.locator('body')).not.toContainText(/AI interview|test call/i);
     await expect(character(page)).toHaveAttribute('data-look', 'rive', { timeout: 15_000 });
     await expect(character(page)).toHaveAttribute('aria-hidden', 'true');
+    await expect(page.locator('[data-hiku-attention]')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Memory' })).toBeVisible();
+    // On a phone the box is in view without scrolling.
+    if (testInfo.project.name === 'mobile') await expect(composer(page)).toBeInViewport();
     // The entrance has finished: nothing is still hidden.
     await expect(page.locator('.hiku-stage').first()).toHaveCSS('opacity', '1');
     expect(await coveredText(page)).toEqual([]);
@@ -95,14 +101,35 @@ test.describe('Ask Hiku: the character', () => {
     const seen: string[] = [];
     for (let i = 0; i < 4; i += 1) {
       await button.click();
-      await expect(character(page)).toHaveAttribute('data-surprise', /spin|hop|wink|confetti/);
+      await expect(character(page)).toHaveAttribute('data-surprise', /somersault|split|wink|confetti/);
       seen.push((await character(page).getAttribute('data-surprise')) ?? '');
       await expect(character(page)).not.toHaveAttribute('data-surprise', /./, { timeout: 3_000 });
     }
     for (let i = 1; i < seen.length; i += 1) expect(seen[i]).not.toBe(seen[i - 1]);
-    await button.click();
-    await expect(page.locator('.hiku-stage').last()).toHaveCSS('opacity', '1');
-    await shot(page, testInfo, 'b3-surprise');
+    // Pictures of each surprise at its peak (about 45 % through its movement).
+    if (SHOTS) {
+      const pictured = new Set<string>();
+      for (let i = 0; i < 12 && pictured.size < 4; i += 1) {
+        await button.click();
+        const kind = (await character(page).getAttribute('data-surprise')) ?? '';
+        if (!pictured.has(kind)) {
+          // Hold the movement at its peak for the picture (the points keep their own time), then let go.
+          await page.evaluate(() => {
+            for (const a of document.getAnimations()) {
+              if (!/hiku-char-(somersault|split|tilt|hop|wink)/.test((a as CSSAnimation).animationName ?? '')) continue;
+              a.pause();
+              a.currentTime = 560;
+            }
+          });
+          await shot(page, testInfo, `b3-surprise-${kind}`);
+          await page.evaluate(() => {
+            for (const a of document.getAnimations()) if (a.playState === 'paused') a.play();
+          });
+          pictured.add(kind);
+        }
+        await expect(character(page)).not.toHaveAttribute('data-surprise', /./, { timeout: 3_000 });
+      }
+    }
     expect(new Set(seen).size).toBeGreaterThanOrEqual(2);
     // Keyboard too.
     await button.focus();

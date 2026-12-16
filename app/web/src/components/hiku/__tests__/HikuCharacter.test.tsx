@@ -20,6 +20,7 @@ function fakeEngine() {
     setReducedMotion: () => calls.push('reduced'),
     surprise: (k: string) => calls.push(`surprise:${k}`),
     wake: () => undefined,
+    send: () => calls.push('send'),
     stop: () => calls.push('stop'),
   };
   const module = {
@@ -92,10 +93,10 @@ describe('HikuCharacter', () => {
     rerender(<HikuCharacter mood="thinking" />);
     expect(fake.calls).toContain('mood:thinking');
     expect(host).toHaveAttribute('data-mood', 'thinking');
-    rerender(<HikuCharacter mood="thinking" surprise={{ kind: 'hop', n: 1 }} />);
-    expect(fake.calls).toContain('surprise:hop');
-    expect(host).toHaveAttribute('data-surprise', 'hop');
-    act(() => vi.advanceTimersByTime(800));
+    rerender(<HikuCharacter mood="thinking" surprise={{ kind: 'split', n: 1 }} />);
+    expect(fake.calls).toContain('surprise:split');
+    expect(host).toHaveAttribute('data-surprise', 'split');
+    act(() => vi.advanceTimersByTime(1_400));
     expect(host).not.toHaveAttribute('data-surprise');
     unmount();
     expect(fake.calls).toContain('stop');

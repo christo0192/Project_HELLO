@@ -7,11 +7,12 @@
  *   - the body: the Rive file "AI Glow" by alexrengised (CC BY 4.0, credited in THIRD_PARTY_NOTICES.md;
  *     the same file the Meet tile and Lexy's booking orb bundle), played with the low-level canvas-lite
  *     runtime (Canvas 2D, no WebGL); the page draws it through an SVG tone map onto HIKU's terracotta;
- *   - around it, in code: a shell of points that breathes, sorts into turning bands while Hiku thinks,
- *     ripples while the person types, sparks when something lands, blooms once after a confirmed
- *     action, throws confetti for a surprise, and goes grey and still for a problem;
- *   - on the home view only, a very light field of points behind everything that moves away from the
- *     pointer.
+ *   - around it, in code: a shell of points that breathes and trails a somersault; Hiku's own points
+ *     gathered around it (densest near the body, thinning with distance, in a band no taller than the
+ *     character, so never behind text), drifting round it, parting for the pointer, drawn in toward the
+ *     body while the person types and shot out when they send; three ribbons turning round the body
+ *     while Hiku thinks; a ring that bursts out and returns (the wink), sparks, one bloom after a
+ *     confirmed action, confetti; grey and still for a problem.
  * The eyes are the page's own (DOM), so they stay crisp and work without this chunk.
  *
  * Engineering rules, the same as the booking orb's (whose files this one does not import or change):
@@ -31,12 +32,10 @@ export type HikuCharacterFailure = 'canvas_unsupported' | 'wasm_load' | 'riv_loa
 
 export interface HikuCharacterEngineDeps {
   host: HTMLElement;
-  /** The shell of points, behind the body. */
+  /** Hiku's points: the shell, the gathered points around it, the ribbons and the bursts. */
   fx: HTMLCanvasElement;
   /** The Rive body. */
   rv: HTMLCanvasElement;
-  /** The home view's field of points (optional). */
-  field?: HTMLCanvasElement | null;
   mood: HikuMood;
   reducedMotion: boolean;
   onReady: () => void;
@@ -47,15 +46,19 @@ export interface HikuCharacterEngine {
   setMood: (mood: HikuMood) => void;
   setReducedMotion: (reduced: boolean) => void;
   surprise: (kind: HikuSurprise) => void;
-  /** Activity on the page (wakes the loop); with a pointer position for the field. */
+  /** Activity on the page (wakes the loop); with the pointer's position, the points part for it. */
   wake: (pointer?: { x: number; y: number }) => void;
+  /** A message was sent: the points shoot out. */
+  send: () => void;
   stop: () => void;
 }
 
 const STATE_MACHINE = 'State Machine 1';
 const GLOW_INPUT = 'Boolean 1';
 const FX_MAX_DPR = 1.5;
-const RIV_MAX_PX = 600;
+const RIV_MAX_PX = 720;
+/** The Rive orb's radius in its 640 px drawing (104): the body is 32.5 % of the Rive canvas. */
+const BODY_OF_RIV = 104 / 640;
 const TILT_C = Math.cos(0.42);
 const TILT_S = Math.sin(0.42);
 const EMPTY_WASM = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -171,12 +174,12 @@ interface Particle {
   max: number;
   colour: string;
   size: number;
+  gravity: boolean;
 }
 
 /** Start drawing. Returns at once; the Rive file loads in the background. */
 export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacterEngine {
   const { host, fx, rv } = deps;
-  const field = deps.field ?? null;
   const styles = getComputedStyle(host);
   // The page's own tokens (theme Option B); a token the page did not declare draws nothing.
   const token = (name: string) => styles.getPropertyValue(name).trim();
@@ -194,22 +197,21 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     deps.onFail(reason);
   };
   const g = fx.getContext('2d');
-  const fg = field ? field.getContext('2d') : null;
   if (!g) {
     report('canvas_unsupported');
-    return { setMood() {}, setReducedMotion() {}, surprise() {}, wake() {}, stop() {} };
+    return { setMood() {}, setReducedMotion() {}, surprise() {}, wake() {}, send() {}, stop() {} };
   }
 
   let mood: HikuMood = deps.mood;
   let reduced = deps.reducedMotion;
+  // The band (fx canvas) in CSS pixels, the body's centre in it, the body's radius, the shell's.
   let W = 0;
   let H = 0;
-  let R = 0;
   let cx = 0;
   let cy = 0;
+  let bodyR = 0;
+  let shellR = 0;
   let scale = 1;
-  let FW = 0;
-  let FH = 0;
   let t = 0;
   let rot = 0;
   let spin = 0;
@@ -217,145 +219,221 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
   let grey = mood === 'worried' ? 1 : 0;
   let energy = 1;
   let bloom = 0;
-  let ripple = 0;
+  let pull = 0;
+  let shot = 0;
+  let ring = -1;
   let lastActive = performance.now();
   let pointer: { x: number; y: number } | null = null;
   const particles: Particle[] = [];
+  const timers: number[] = [];
 
   // The shell: a Fibonacci sphere.
   let count = 0;
   let px = new Float32Array(0);
   let py = new Float32Array(0);
   let pz = new Float32Array(0);
-  const lay = (n: number): void => {
-    if (n === count) return;
-    count = n;
-    px = new Float32Array(n);
-    py = new Float32Array(n);
-    pz = new Float32Array(n);
-    for (let i = 0; i < n; i += 1) {
-      const y = 1 - (2 * (i + 0.5)) / n;
-      const q = Math.sqrt(1 - y * y);
-      const phase = i * 2.399963;
-      px[i] = Math.cos(phase) * q;
-      py[i] = y;
-      pz[i] = Math.sin(phase) * q;
+  // The gathered points: an orbit radius (as a multiple of the shell's), an angle, a speed, a size.
+  let haloN = 0;
+  let hr = new Float32Array(0);
+  let ha = new Float32Array(0);
+  let hs = new Float32Array(0);
+  let hz = new Float32Array(0);
+  const lay = (shellN: number, halo: number): void => {
+    if (shellN !== count) {
+      count = shellN;
+      px = new Float32Array(shellN);
+      py = new Float32Array(shellN);
+      pz = new Float32Array(shellN);
+      for (let i = 0; i < shellN; i += 1) {
+        const y = 1 - (2 * (i + 0.5)) / shellN;
+        const q = Math.sqrt(1 - y * y);
+        const phase = i * 2.399963;
+        px[i] = Math.cos(phase) * q;
+        py[i] = y;
+        pz[i] = Math.sin(phase) * q;
+      }
+    }
+    if (halo !== haloN) {
+      haloN = halo;
+      hr = new Float32Array(halo);
+      ha = new Float32Array(halo);
+      hs = new Float32Array(halo);
+      hz = new Float32Array(halo);
+      for (let i = 0; i < halo; i += 1) {
+        // Densest near the shell, thinning out: a skewed spread from 1.05 to 3.2 shell radii.
+        const u = ((i * 0.6180339) % 1);
+        hr[i] = 1.05 + Math.pow(u, 1.9) * 2.15;
+        ha[i] = (i * 2.399963) % (Math.PI * 2);
+        hs[i] = (0.18 + 0.35 / hr[i]) * (i % 2 === 0 ? 1 : -0.8);
+        hz[i] = ((i * 0.7548776) % 1);
+      }
     }
   };
-
-  // The field (home only): drifting points, a few per 10,000 square pixels.
-  let fieldX = new Float32Array(0);
-  let fieldY = new Float32Array(0);
-  let fieldP = new Float32Array(0);
 
   let body: RiveBody | null = null;
 
   const layout = (): boolean => {
-    const box = host.getBoundingClientRect();
-    if (!box.width || !box.height) return false;
+    const hostBox = host.getBoundingClientRect();
+    const box = fx.getBoundingClientRect();
+    const rvBox = rv.getBoundingClientRect();
+    if (!box.width || !box.height || !rvBox.width) return false;
     W = box.width;
     H = box.height;
-    R = Math.min(W, H) * 0.3;
-    cx = W / 2;
-    cy = H / 2;
+    cx = hostBox.left + hostBox.width / 2 - box.left;
+    cy = hostBox.top + hostBox.height / 2 - box.top;
+    bodyR = rvBox.width * BODY_OF_RIV;
+    shellR = Math.min(bodyR * 1.95, H / 2 - 2);
     scale = Math.min(FX_MAX_DPR, Math.max(1, window.devicePixelRatio || 1));
     fx.width = Math.round(W * scale);
     fx.height = Math.round(H * scale);
-    const rvPx = Math.min(RIV_MAX_PX, Math.round(Math.min(W, H) * scale));
+    const rvPx = Math.min(RIV_MAX_PX, Math.round(rvBox.width * scale));
     rv.width = rvPx;
     rv.height = rvPx;
-    lay(hikuPointCount(Math.min(W, H)));
-    if (field && fg) {
-      const fb = field.getBoundingClientRect();
-      FW = fb.width;
-      FH = fb.height;
-      field.width = Math.round(FW * scale);
-      field.height = Math.round(FH * scale);
-      const n = Math.min(140, Math.round((FW * FH) / 9_000));
-      fieldX = new Float32Array(n);
-      fieldY = new Float32Array(n);
-      fieldP = new Float32Array(n);
-      for (let i = 0; i < n; i += 1) {
-        fieldX[i] = ((i * 0.6180339) % 1) * FW;
-        fieldY[i] = ((i * 0.7548776) % 1) * FH;
-        fieldP[i] = (i * 2.399963) % (Math.PI * 2);
-      }
-    }
+    lay(hikuPointCount(bodyR * 2), bodyR > 50 ? 170 : 110);
     return true;
   };
 
-  const burst = (n: number, speed: number, colours: string[], gravity: boolean): void => {
+  const burst = (n: number, speed: number, colours: string[], gravity: boolean, from = bodyR * 0.9): void => {
     for (let i = 0; i < n; i += 1) {
       const a = (i / n) * Math.PI * 2 + Math.random() * 0.4;
       const v = speed * (0.6 + Math.random() * 0.6);
       particles.push({
-        x: cx + Math.cos(a) * R * 0.9,
-        y: cy + Math.sin(a) * R * 0.9,
+        x: cx + Math.cos(a) * from,
+        y: cy + Math.sin(a) * from,
         vx: Math.cos(a) * v,
         vy: Math.sin(a) * v - (gravity ? speed * 0.6 : 0),
         life: 0,
         max: 0.9 + Math.random() * 0.5,
         colour: colours[i % colours.length],
-        size: gravity ? 2.6 : 1.8,
+        size: gravity ? 3 : 2,
+        gravity,
       });
     }
-    if (particles.length > 220) particles.splice(0, particles.length - 220);
+    if (particles.length > 260) particles.splice(0, particles.length - 260);
   };
 
-  const drawShell = (dt: number): void => {
+  const dot = (x: number, y: number, s: number, colour: string, alpha: number): void => {
+    if (alpha <= 0.01 || x < -4 || y < -4 || x > W + 4 || y > H + 4) return;
+    g.fillStyle = rgba(colour, alpha);
+    g.fillRect(x - s / 2, y - s / 2, s, s);
+  };
+
+  const draw = (dt: number): void => {
     g.setTransform(scale, 0, 0, scale, 0, 0);
     g.clearRect(0, 0, W, H);
     const thinking = mood === 'thinking';
     const listening = mood === 'listening';
     const still = mood === 'worried' || mood === 'asleep';
     grey = ease(grey, mood === 'worried' ? 1 : 0, dt, 0.4);
-    energy = ease(energy, still ? 0.35 : mood === 'found' || mood === 'success' ? 1.6 : 1, dt, 0.5);
-    band = ease(band, thinking ? 1 : 0, dt, 0.5);
-    ripple = ease(ripple, listening ? 1 : 0, dt, 0.25);
+    energy = ease(energy, still ? 0.3 : mood === 'found' || mood === 'success' ? 1.6 : 1, dt, 0.5);
+    band = ease(band, thinking ? 1 : 0, dt, 0.4);
+    pull = ease(pull, listening ? 1 : 0, dt, 0.35);
+    shot = Math.max(0, shot - dt * 1.4);
     bloom = Math.max(0, bloom - dt * 0.8);
-    rot += dt * (0.25 + band * 0.9) * energy + spin * dt;
-    spin = Math.max(0, spin - dt * 9);
-    const breathe = still ? 1 : 1 + Math.sin(t * 1.6) * 0.025;
-    const shellR = R * (1.55 + ripple * 0.08 * Math.sin(t * 9) + bloom * 0.35) * breathe;
-    const cr = Math.cos(rot);
-    const sr = Math.sin(rot);
+    rot += dt * (0.25 + band * 0.6) * energy + spin * dt;
+    spin = Math.max(0, spin - dt * 7);
     const colour = grey > 0.5 ? GREY : MARK;
     const hot = grey > 0.5 ? INK2 : DEEP;
 
     // The bloom: one soft ring of light.
     if (bloom > 0.01) {
-      const gradient = g.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * (1.4 + (1 - bloom) * 1.4));
+      const gradient = g.createRadialGradient(cx, cy, bodyR * 0.8, cx, cy, bodyR * (1.6 + (1 - bloom) * 2.2));
       gradient.addColorStop(0, rgba(TINT, 0));
-      gradient.addColorStop(0.5, rgba(MARK, 0.22 * bloom));
+      gradient.addColorStop(0.5, rgba(MARK, 0.25 * bloom));
       gradient.addColorStop(1, rgba(MARK, 0));
       g.fillStyle = gradient;
       g.fillRect(0, 0, W, H);
     }
 
-    for (let i = 0; i < count; i += 1) {
-      let x = px[i];
-      let y = py[i];
-      let z = pz[i];
-      // Thinking: each point slides toward the nearest of three bands.
-      if (band > 0.01) {
-        const target = Math.round(y * 1.5) / 1.5;
-        y = y + (target - y) * band * 0.85;
-        const q = Math.sqrt(Math.max(0, 1 - y * y));
-        const len = Math.hypot(x, z) || 1;
-        x = (x / len) * q;
-        z = (z / len) * q;
+    // Hiku's gathered points: drift round it, part for the pointer, drawn in while typing, shot out on send.
+    const fxBox = pointer ? fx.getBoundingClientRect() : null;
+    const pointerX = pointer && fxBox ? pointer.x - fxBox.left : -1e4;
+    const pointerY = pointer && fxBox ? pointer.y - fxBox.top : -1e4;
+    const squash = Math.min(1, (H / 2 - 4) / (shellR * 3.2));
+    for (let i = 0; i < haloN; i += 1) {
+      ha[i] += hs[i] * dt * energy * (still ? 0.3 : 1);
+      let r = hr[i] * shellR;
+      r = r + (bodyR * 1.3 - r) * pull * 0.75;
+      r = r * (1 + shot * 2.4);
+      let x = cx + Math.cos(ha[i]) * r;
+      let y = cy + Math.sin(ha[i]) * r * squash;
+      const dx = x - pointerX;
+      const dy = y - pointerY;
+      const d = Math.hypot(dx, dy);
+      if (d < 80 && d > 0.1) {
+        const push = (1 - d / 80) * 26;
+        x += (dx / d) * push;
+        y += (dy / d) * push;
       }
-      const rx = x * cr - z * sr;
-      const rz = x * sr + z * cr;
-      const ty = y * TILT_C - rz * TILT_S;
-      const tz = y * TILT_S + rz * TILT_C;
+      const far = (hr[i] - 1.05) / 2.15;
+      const alpha = (0.62 * Math.pow(1 - far, 1.6) + 0.06) * (1 - grey * 0.5) * (1 - shot * 0.8);
+      dot(x, y, 2.6 - far * 1.4 + hz[i] * 0.6, hz[i] > 0.82 ? hot : colour, alpha);
+    }
+
+    // The shell: a turning sphere of points (trails a somersault with its own spin).
+    const breathe = still ? 1 : 1 + Math.sin(t * 1.6) * 0.03;
+    const sr0 = shellR * (0.92 + bloom * 0.3) * breathe;
+    const cr = Math.cos(rot);
+    const sr = Math.sin(rot);
+    for (let i = 0; i < count; i += 1) {
+      const rx = px[i] * cr - pz[i] * sr;
+      const rz = px[i] * sr + pz[i] * cr;
+      const ty = py[i] * TILT_C - rz * TILT_S;
+      const tz = py[i] * TILT_S + rz * TILT_C;
       const depth = (tz + 1) / 2;
-      const sx = cx + rx * shellR;
-      const sy = cy + ty * shellR;
-      const alpha = (0.18 + depth * 0.55) * (1 - grey * 0.45);
-      g.fillStyle = rgba(depth > 0.8 ? hot : colour, alpha);
-      const s = 0.8 + depth * 1.6;
-      g.fillRect(sx - s / 2, sy - s / 2, s, s);
+      dot(cx + rx * sr0, cy + ty * sr0, 0.9 + depth * 1.7, depth > 0.8 ? hot : colour, (0.16 + depth * 0.5) * (1 - grey * 0.45) * (1 - band * 0.6));
+    }
+
+    // Thinking: three ribbons turning round the body, the near side bright, the far side faint.
+    if (band > 0.02) {
+      const tilts = [0.35, 1.2, 2.1];
+      for (let k = 0; k < 3; k += 1) {
+        const tilt = tilts[k];
+        const ct = Math.cos(tilt);
+        const st = Math.sin(tilt);
+        const phase = t * (1.6 + k * 0.35) * (k % 2 === 0 ? 1 : -1);
+        const rr = bodyR * (1.32 + k * 0.16);
+        const steps = 56;
+        let lx = 0;
+        let ly = 0;
+        for (let j = 0; j <= steps; j += 1) {
+          const a = (j / steps) * Math.PI * 2;
+          // A ring in the x-z plane, turned by `phase`, tilted by `tilt` round the x axis.
+          const x0 = Math.cos(a + phase);
+          const z0 = Math.sin(a + phase);
+          const y1 = -z0 * st;
+          const z1 = z0 * ct;
+          const x = cx + x0 * rr;
+          const y = cy + y1 * rr * 0.9;
+          if (j > 0) {
+            const depth = (z1 + 1) / 2;
+            // A bright head that runs round the ribbon.
+            const head = Math.pow((Math.cos(a - Math.PI / 2) + 1) / 2, 6);
+            g.strokeStyle = rgba(depth > 0.5 ? hot : colour, band * (0.12 + depth * 0.55 + head * 0.35));
+            g.lineWidth = 1.2 + depth * 1.8 + head * 1.2;
+            g.beginPath();
+            g.moveTo(lx, ly);
+            g.lineTo(x, y);
+            g.stroke();
+          }
+          lx = x;
+          ly = y;
+        }
+      }
+    }
+
+    // The wink: a ring of points that bursts out and comes back.
+    if (ring >= 0) {
+      ring += dt;
+      const k = Math.min(1, ring / 1.25);
+      const out = Math.sin(Math.PI * k);
+      const rr = bodyR * 1.05 + (shellR * 1.9 - bodyR * 1.05) * out;
+      const n = 40;
+      for (let i = 0; i < n; i += 1) {
+        const a = (i / n) * Math.PI * 2 + ring * 0.8;
+        dot(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * squash, 3, i % 3 === 0 ? hot : colour, 0.9 * (1 - k * 0.3));
+      }
+      if (k >= 1) ring = -1;
     }
 
     for (let i = particles.length - 1; i >= 0; i -= 1) {
@@ -365,36 +443,10 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
         particles.splice(i, 1);
         continue;
       }
-      p.vy += p.size > 2 ? 260 * dt : 0;
+      if (p.gravity) p.vy += 300 * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      g.fillStyle = rgba(p.colour, 1 - p.life / p.max);
-      g.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
-    }
-  };
-
-  const drawField = (dt: number): void => {
-    if (!field || !fg) return;
-    fg.setTransform(scale, 0, 0, scale, 0, 0);
-    fg.clearRect(0, 0, FW, FH);
-    const fieldBox = field.getBoundingClientRect();
-    const p = pointer ? { x: pointer.x - fieldBox.left, y: pointer.y - fieldBox.top } : null;
-    fg.fillStyle = rgba(MARK, 0.22);
-    for (let i = 0; i < fieldX.length; i += 1) {
-      fieldP[i] += dt * 0.4;
-      let x = fieldX[i] + Math.sin(fieldP[i]) * 6;
-      let y = fieldY[i] + Math.cos(fieldP[i] * 0.8) * 6;
-      if (p) {
-        const dx = x - p.x;
-        const dy = y - p.y;
-        const d = Math.hypot(dx, dy);
-        if (d < 110 && d > 0.1) {
-          const push = (1 - d / 110) * 22;
-          x += (dx / d) * push;
-          y += (dy / d) * push;
-        }
-      }
-      fg.fillRect(x - 1, y - 1, 2, 2);
+      dot(p.x, p.y, p.size, p.colour, 1 - p.life / p.max);
     }
   };
 
@@ -419,8 +471,7 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
       accumulated = 0;
       last = now;
       t += dt;
-      drawShell(dt);
-      drawField(dt);
+      draw(dt);
       body?.draw(dt, mood !== 'asleep' && mood !== 'worried');
     } catch {
       report('frame_error');
@@ -437,8 +488,7 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     } else {
       // A still frame: reduced motion, asleep, or just coming back.
       try {
-        drawShell(0);
-        drawField(0);
+        draw(0);
         body?.draw(0, mood !== 'asleep' && mood !== 'worried');
       } catch {
         report('frame_error');
@@ -455,13 +505,11 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     if (layout()) kick();
   });
   ro.observe(host);
-  if (field) ro.observe(field);
+  ro.observe(fx);
   const onVisibility = (): void => kick();
   document.addEventListener('visibilitychange', onVisibility);
 
-  if (!layout()) {
-    // Measured again by the ResizeObserver once the box has a size.
-  }
+  layout();
   kick();
 
   void loadRiveBody(rv)
@@ -483,6 +531,8 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     stopped = true;
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
+    for (const timer of timers) window.clearTimeout(timer);
+    timers.length = 0;
     io.disconnect();
     ro.disconnect();
     document.removeEventListener('visibilitychange', onVisibility);
@@ -507,14 +557,26 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     },
     surprise(kind) {
       lastActive = performance.now();
-      if (kind === 'spin') spin = 14;
-      if (kind === 'confetti') burst(46, 220, [MARK, DEEP, TINT, INK2], true);
-      if (kind === 'wink' || kind === 'hop') burst(10, 90, [MARK], false);
+      if (kind === 'somersault') {
+        // The shell trails the body: it starts turning a moment later and keeps going after it lands.
+        timers.push(window.setTimeout(() => (spin = 16), 180));
+      }
+      if (kind === 'split') {
+        // The bump when the three come back together.
+        timers.push(window.setTimeout(() => burst(14, 110, [MARK, DEEP], false, bodyR * 0.7), 1_080));
+      }
+      if (kind === 'wink') ring = 0;
+      if (kind === 'confetti') burst(56, 240, [MARK, DEEP, TINT, INK2], true);
       kick();
     },
     wake(p) {
       lastActive = performance.now();
       if (p) pointer = p;
+      kick();
+    },
+    send() {
+      lastActive = performance.now();
+      shot = 1;
       kick();
     },
     stop,

@@ -45,12 +45,14 @@
   transform-origin: 50% 55%;
 }
 
-/* The shell: a dashed ring that turns while Hiku thinks. */
+/* The ribbon: a bright arc that runs round the mark while Hiku thinks (visible from across a room). */
 .hiku-mark__shell {
   position: absolute;
-  inset: -4px;
-  border-radius: 46%;
-  border: 1.5px dashed rgb(var(--info-rgb) / 0.55);
+  inset: -6px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, rgb(var(--info-rgb) / 0) 0deg, rgb(var(--info-rgb) / 0) 150deg, rgb(var(--info-rgb) / 0.95) 330deg, rgb(var(--info-rgb) / 0) 360deg);
+  -webkit-mask: radial-gradient(circle, transparent 0 62%, black 64% 100%);
+  mask: radial-gradient(circle, transparent 0 62%, black 64% 100%);
   opacity: 0;
   pointer-events: none;
 }
@@ -69,7 +71,12 @@
 
 .hiku-mark[data-mood='thinking'][data-animate='true'] .hiku-mark__shell {
   opacity: 1;
-  animation: hiku-turn 3.2s linear infinite;
+  animation: hiku-turn 1.1s linear infinite;
+}
+
+/* Thinking: a brighter core. */
+.hiku-mark[data-mood='thinking'][data-animate='true'] {
+  filter: brightness(1.12) saturate(1.15);
 }
 
 /* Still (queued, stopping): the face looks level, nothing moves. */
