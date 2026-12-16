@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { refreshOnce, repairDirty, type RefresherDeps } from '../lib/candidate-facts/refresher.js';
 import { createCandidateFactsRuntime } from '../lib/candidate-facts/runtime.js';
-import { factsVersion, loadCandidateFactsConfig, parseCandidateListMode, parseReadRepairMs } from '../lib/candidate-facts/config.js';
+import { FACTS_DERIVATION_VERSION, factsVersion, loadCandidateFactsConfig, parseCandidateListMode, parseReadRepairMs } from '../lib/candidate-facts/config.js';
 import { resetShadowSamplingForTests, runShadowComparison, scheduleCandidateFactsShadow } from '../lib/candidate-facts/shadow.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createCandidateFactsStore, type ApplyResult, type CandidateFactsStore, type Claim, type DriftResult } from '../lib/candidate-facts/store.js';
@@ -339,6 +339,11 @@ describe('the switch', () => {
     expect(new Set([factsVersion(false, false), factsVersion(true, false), factsVersion(false, true), factsVersion(true, true)]).size).toBe(4);
     // Above every version stored before 0198 (0194 wrote 6 and 7), so turning it on or off rebuilds every row.
     expect(Math.min(factsVersion(false, false), factsVersion(true, false))).toBeGreaterThan(7);
+    // Version 5 (the date added for every candidate): above every value version 4 wrote (16 to 19), so each
+    // stored row is rebuilt once after the deploy.
+    expect(FACTS_DERIVATION_VERSION).toBe(5);
+    expect(Math.min(factsVersion(false, false), factsVersion(true, false), factsVersion(false, true))).toBeGreaterThan(19);
+    expect(factsVersion(true, true)).toBe(23);
     // The defaults read the environment: on unless CANDIDATE_TA_DECISION=off.
     vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
     expect(factsVersion(true)).toBe(factsVersion(true, false));

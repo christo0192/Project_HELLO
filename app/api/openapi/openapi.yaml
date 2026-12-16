@@ -4637,7 +4637,7 @@ paths:
         - name: sort
           in: query
           required: false
-          description: "score or waiting; none = the list's own order (arrivals after named rows unless asked for)."
+          description: "score or date (when the candidate was added); none = the list's own order (arrivals after named rows unless asked for). Any other value, including the retired waiting, is none."
           schema:
             type: string
         - name: dir
@@ -4984,7 +4984,7 @@ paths:
         - name: sort
           in: query
           required: false
-          description: "score or waiting; none = the list's own order (arrivals after named rows unless asked for)."
+          description: "score or date (when the candidate was added); none = the list's own order (arrivals after named rows unless asked for). Any other value, including the retired waiting, is none."
           schema:
             type: string
         - name: dir
@@ -5445,7 +5445,7 @@ paths:
         - name: sort
           in: query
           required: false
-          description: "score or waiting; none = the list's own order (arrivals after named rows unless asked for)."
+          description: "score or date (when the candidate was added); none = the list's own order (arrivals after named rows unless asked for). Any other value, including the retired waiting, is none."
           schema:
             type: string
         - name: dir

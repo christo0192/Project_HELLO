@@ -60,7 +60,7 @@ import {
   type ListEnrichment,
 } from '../candidate-list-enrichment.js';
 import { isTaDecisionEnabled, isTaDecision, type TaDecision } from '../candidate-ta-decision.js';
-import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from './status-key.js';
+import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from './status-key.js';
 import type { CandidateFactsRow } from './facts.js';
 
 /** The candidate columns the facts need. `name` only decides the arriving-shell flag. */
@@ -260,7 +260,8 @@ export async function computeCandidateFacts(candidateIds: readonly string[]): Pr
         reviewed_at: text(row.reviewed_at),
         reviewed_by: text(row.reviewed_by),
         in_flight_shell: isInFlightShellOf({ name: candidate.name, resume_review: row.resume_review, intake_type: row.intake_type }),
-        waiting_since: waitingSinceOf(statusKey, createdAt),
+        // The date added, for every candidate (version 5): the list's Date column.
+        waiting_since: addedAtOf(createdAt),
         rubric: (row.rubric as CandidateRubric | null | undefined) ?? null,
         // Null whenever the recommendation is (the column's check): the row builder answers null then.
         ta_decision: isTaDecision(row.ta_decision) && text(row.latest_recommendation) !== null

@@ -4,7 +4,7 @@
  * no locale can turn "Sep" into "Sept".
  */
 import { describe, it, expect } from 'vitest';
-import { countPerDay, formatDay, formatDayLabel, formatDayTime } from '../dates';
+import { countPerDay, formatDay, formatDayLabel, formatDayTime, formatRecentDay, RECENT_DAY_WINDOW_DAYS } from '../dates';
 
 describe('formatDayLabel', () => {
   it('reads a calendar day as "d MMM", with no zero padding', () => {
@@ -36,6 +36,48 @@ describe('formatDay / formatDayTime', () => {
     expect(formatDay(null)).toBeNull();
     expect(formatDay('not a date')).toBeNull();
     expect(formatDayTime('')).toBeNull();
+  });
+});
+
+describe('formatRecentDay', () => {
+  const now = new Date('2026-12-16T06:30:00Z');
+  const DAY = 86_400_000;
+  const opts = { now, timeZone: 'UTC' };
+
+  it('drops the year within the last ~11 months, across a new year too', () => {
+    expect(formatRecentDay('2026-12-15T10:00:00Z', opts)).toBe('15 Dec');
+    expect(formatRecentDay('2026-02-03T10:00:00Z', opts)).toBe('3 Feb');
+    // January's view of December: last year's day, still recent, still no year.
+    expect(formatRecentDay('2025-12-20T10:00:00Z', { now: new Date('2026-01-10T06:30:00Z'), timeZone: 'UTC' })).toBe('20 Dec');
+  });
+
+  it('writes an older day with a two-digit year', () => {
+    expect(formatRecentDay('2025-12-15T10:00:00Z', opts)).toBe('15 Dec 25');
+    expect(formatRecentDay('2025-01-03T10:00:00Z', opts)).toBe('3 Jan 25');
+    expect(formatRecentDay('2009-05-28T10:00:00Z', opts)).toBe('28 May 09');
+  });
+
+  it('turns at the edge of the window, which is shorter than a year', () => {
+    expect(RECENT_DAY_WINDOW_DAYS).toBeLessThan(365);
+    const inside = new Date(now.getTime() - (RECENT_DAY_WINDOW_DAYS * DAY - 60_000));
+    const outside = new Date(now.getTime() - (RECENT_DAY_WINDOW_DAYS * DAY + 60_000));
+    expect(formatRecentDay(inside, opts)).toMatch(/^\d{1,2} [A-Z][a-z]{2}$/);
+    expect(formatRecentDay(outside, opts)).toMatch(/^\d{1,2} [A-Z][a-z]{2} \d{2}$/);
+  });
+
+  it('allows a day ahead for clock skew, and no more', () => {
+    expect(formatRecentDay('2026-12-16T20:00:00Z', opts)).toBe('16 Dec');
+    expect(formatRecentDay('2026-12-20T10:00:00Z', opts)).toBe('20 Dec 26');
+  });
+
+  it('reads the day in the requested zone', () => {
+    // 20:00 UTC on 14 Dec is already 15 Dec in India.
+    expect(formatRecentDay('2026-12-14T20:00:00Z', { now, timeZone: 'Asia/Kolkata' })).toBe('15 Dec');
+  });
+
+  it('is null for a missing or broken value', () => {
+    expect(formatRecentDay(null)).toBeNull();
+    expect(formatRecentDay('not a date')).toBeNull();
   });
 });
 

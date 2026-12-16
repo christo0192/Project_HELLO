@@ -13,7 +13,7 @@
 import type { AshbyJobStatus } from '../candidate-list-enrichment.js';
 import type { CandidateRubric } from '../candidate-rubric.js';
 import type { TaDecision } from '../candidate-ta-decision.js';
-import { candidateStatusKeyOf, isInFlightShellOf, waitingSinceOf } from './status-key.js';
+import { addedAtOf, candidateStatusKeyOf, isInFlightShellOf } from './status-key.js';
 
 /** One stored row as the refresher writes it (the apply RPC adds version and times). */
 export interface CandidateFactsRow {
@@ -39,6 +39,10 @@ export interface CandidateFactsRow {
   reviewed_at: string | null;
   reviewed_by: string | null;
   in_flight_shell: boolean;
+  /**
+   * `waiting_since` keeps its 0188 name and, since version 5, holds the date added (`created_at`) for
+   * every candidate (status-key.ts addedAtOf): the list's Date column and its sort.
+   */
   waiting_since: string | null;
   /**
    * The legacy row's `rubric` (0183, 0194): the latest non-R1 assessment's ratings, or null when that
@@ -204,7 +208,8 @@ export function compareListRowWithFacts(
   check('reviewed_by', sameText(legacy.reviewed_by, facts.reviewed_by), reviewVouched);
 
   check('in_flight_shell', isInFlightShellOf(legacy) === facts.in_flight_shell, linksVouched);
-  check('waiting_since', sameInstant(waitingSinceOf(legacyKey, legacy.created_at), facts.waiting_since), phoneVouched);
+  // The date added depends on no phone data, so a legacy row with an unknown dial count still vouches for it.
+  check('waiting_since', sameInstant(addedAtOf(legacy.created_at), facts.waiting_since));
   // The legacy list leaves `rubric` off every row when its ratings read failed: then it vouches for nothing.
   check('rubric', sameRubric(legacy.rubric, facts.rubric), 'rubric' in legacy);
   // The legacy list leaves `ta_decision` off every row when the switch is off or its read failed.

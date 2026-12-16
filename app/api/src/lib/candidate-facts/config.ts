@@ -42,8 +42,13 @@ export const CANDIDATE_LIST_MODES: readonly CandidateListMode[] = ['legacy', 'sh
  *
  * 4 (0198): the facts hold the legacy row's `ta_decision`, and the version also folds in the
  * CANDIDATE_TA_DECISION switch (factsVersion below), so a flip of it rebuilds every stored row.
+ *
+ * 5 (no migration): `waiting_since` holds the date added (`created_at`) for every candidate, not only
+ * those still in progress (status-key.ts addedAtOf), for the list's Date column. Versions 20 to 23, which
+ * no earlier version used; every stored row of version 4 is rebuilt, and the read model is not ready
+ * (readiness `other_version`) until the last one is.
  */
-export const FACTS_DERIVATION_VERSION = 4;
+export const FACTS_DERIVATION_VERSION = 5;
 
 export interface CandidateFactsConfig {
   mode: CandidateListMode;
@@ -89,7 +94,7 @@ export function parseReadRepairMs(raw: unknown): number {
  * decides whether the list reads the phone tables at all (off: every candidate reads as never dialled),
  * and CANDIDATE_TA_DECISION whether the TA decision is read and written (0198), so a flip of either
  * changes stored facts; folding both into the version makes the drift check rebuild them all.
- * Version 4 answers 16 to 19, which no earlier version (2 to 7) used.
+ * Version 4 answers 16 to 19, which no earlier version (2 to 7) used; version 5 answers 20 to 23.
  */
 export function factsVersion(
   phoneScreeningEnabled = process.env.PHONE_SCREENING_ENABLED === 'true',

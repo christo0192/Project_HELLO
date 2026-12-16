@@ -55,6 +55,7 @@
 
 import type { Candidate, ReviewState, TaDecision } from '../../types';
 import { candidateStatusKey, candidateStatusLabel, candidateStatusMark } from './status';
+import { addedAtOf } from './status-key';
 import { INTAKE_TYPE_ORDER, RESUME_REVIEW_ORDER } from './ResumeReviewBadge';
 import { PAGE_SIZES } from '../design/Pagination';
 import type { PageSize } from '../design/Pagination';
@@ -407,7 +408,7 @@ export function matchesCandidateFilters(
  * the same URL, so a trip to a candidate and back lands on the same rows. The
  * defaults print nothing, so every existing href stays byte-identical.
  */
-export type CandidateSortKey = 'score' | 'waiting';
+export type CandidateSortKey = 'score' | 'date';
 
 export interface CandidateListView {
   page: number;
@@ -422,7 +423,8 @@ export function parseCandidateListView(params: URLSearchParams): CandidateListVi
   const page = Number(params.get('page'));
   const size = Number(params.get('size'));
   const rawSort = params.get('sort');
-  const sort = rawSort === 'score' || rawSort === 'waiting' ? rawSort : null;
+  // `waiting` (the Date column's name before 2026-12-15) is no sort now: an old link opens unsorted.
+  const sort = rawSort === 'score' || rawSort === 'date' ? rawSort : null;
   return {
     page: Number.isInteger(page) && page > 0 ? page : 1,
     size: (PAGE_SIZES as readonly number[]).includes(size) ? (size as PageSize) : 10,
@@ -443,17 +445,22 @@ export function applyCandidateListView(params: URLSearchParams, view: CandidateL
   return next;
 }
 
-/** Statuses a person or the system still has to act on. Anything else is not waiting. */
-const WAITING_STATUSES: ReadonlySet<string> = new Set(['new', 'queued', 'screening', 'screened']);
+/**
+ * The first direction a column sorts in; the second press flips it, the third
+ * hands the order back. The Date column starts oldest first: newest first is
+ * already the list's own order, so a first press that kept it would change
+ * nothing on page 1, or, while an import is arriving, would put the nameless
+ * rows still being read above every named one.
+ */
+export const FIRST_SORT_DIR: Readonly<Record<CandidateSortKey, 'asc' | 'desc'>> = { score: 'desc', date: 'asc' };
 
 /**
- * When a candidate started waiting: the moment they were added, while their
- * status still needs someone to act. The list payload carries no screened time,
- * so this is time in the pipeline and not time since the call.
+ * When the candidate was added (their `created_at`), for every candidate
+ * whatever the status: the list's Date column (status-key.ts addedAtOf, the
+ * same rule the server's read model stores). Null only when it is not a time.
  */
-export function candidateWaitingSince(candidate: Candidate): string | null {
-  if (!WAITING_STATUSES.has(candidateStatusKey(candidate))) return null;
-  return Number.isFinite(Date.parse(candidate.created_at)) ? candidate.created_at : null;
+export function candidateAddedAt(candidate: Candidate): string | null {
+  return addedAtOf(candidate.created_at);
 }
 
 /** "22 min", "5 h", "6 d". Under a minute reads "Just now", never a bare 0. */
@@ -498,9 +505,9 @@ export function orderCandidates(
   }
   const keyOf = (c: Candidate): number | null => {
     if (view.sort === 'score') return c.latest_score ?? null;
-    const since = candidateWaitingSince(c);
-    // Longest wait first is the natural "descending".
-    return since === null ? null : -Date.parse(since);
+    // By the date added: ascending is oldest first, descending newest first.
+    const added = candidateAddedAt(c);
+    return added === null ? null : Date.parse(added);
   };
   const direction = view.dir === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {
