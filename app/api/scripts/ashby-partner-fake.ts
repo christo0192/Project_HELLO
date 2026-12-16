@@ -9,8 +9,11 @@
  * Runs, with Basic auth exactly as Ashby documents it (the key as the username, an
  * empty password; `--password-shape` sends it as the password instead):
  *   1. assessment.list                    -> the types; picks --type or the first one
- *   2. assessment.start                   -> 200 with an id and the inline Invited update
- *   3. (with a probe) the invitation      -> ONE outbox row and ONE mail job for it
+ *   2. assessment.start                   -> 200 with an id and the inline Invited update (a home
+ *                                            connection in 'ashby' mode: "Waiting for the candidate
+ *                                            to book", migration 0211)
+ *   3. (with a probe) the invitation      -> ONE outbox row and ONE mail job for it ('ashby' mode:
+ *                                            none, Ashby's own email carries the /book link)
  *   4. assessment.start, the same body    -> a replay: 200 with the SAME id (and, with a probe,
  *                                            still one outbox row and one mail job)
  *   5. assessment.start, a changed body   -> 409 (already being assessed)
@@ -26,7 +29,8 @@
  * this application yet").
  *
  * The mail itself goes out only from the partner runtime (`ASHBY_PARTNER_MAIL_ENABLED`); with
- * the mail switch, provider or invitation key missing the start answers `mail_unavailable`.
+ * the mail switch, provider or invitation key missing the start answers `mail_unavailable`. A home
+ * connection set to `set-invite-mail --by ashby` needs none of them: the recruiter sends the link.
  * The outbox probe is a test hook: the command line has none and skips step 3.
  *
  * The key comes from the environment, not the command line (so it stays out of shell
@@ -40,7 +44,8 @@
  * drives a full timeline against an in-memory world through injected steps (start, mail sent,
  * booked, started, scored), delivering the update jobs after each, and checks that Ashby saw
  * Invited -> Invitation emailed -> Interview booked -> Started -> Completed with a score and the
- * report link, and nothing more on a final pass. It prints statuses and codes only.
+ * report link, and nothing more on a final pass ('ashby' mode: "Waiting for the candidate to book"
+ * inline, no mail step, then the same). It prints statuses and codes only.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -70,6 +75,8 @@ export interface FakeAshbyStep {
 }
 
 const LOCAL_BASE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/;
+/** The inline status of a fresh start: HIKU mails the link, or (0211, home only) Ashby's email does. */
+export const FAKE_START_STATUS = Object.freeze({ hiku: 'Invited', ashby: 'Waiting for the candidate to book' });
 
 export async function runFakeAshby(o: FakeAshbyOptions): Promise<FakeAshbyStep[]> {
   if (!LOCAL_BASE.test(o.base)) throw new Error('--base must be http://localhost[:port] or http://127.0.0.1[:port]');
@@ -124,19 +131,24 @@ export async function runFakeAshby(o: FakeAshbyOptions): Promise<FakeAshbyStep[]
   const first = await call('assessment.start', body);
   const id: string | undefined = first.json?.results?.assessment_id;
   const status = first.json?.results?.update_request?.assessment_status?.value;
-  record('start', first.status, first.status === 200 && typeof id === 'string' && status === 'Invited',
+  const byAshby = status === FAKE_START_STATUS.ashby;
+  record('start', first.status, first.status === 200 && typeof id === 'string' && (status === FAKE_START_STATUS.hiku || byAshby),
     first.status === 200 ? `assessment ${id}, inline status ${status}` : String(code(first.json)));
   if (!id) return steps;
+  // 'ashby' mode: no outbox row and no mail job, ever.
+  const mails = byAshby ? 0 : 1;
 
   if (o.probe) {
     const q = await o.probe(id);
-    record('invitation queued', first.status, q.outbox === 1 && q.mailJobs === 1, `${q.outbox} outbox row(s), ${q.mailJobs} mail job(s)`);
+    record(byAshby ? 'no HIKU mail (Ashby sends the link)' : 'invitation queued', first.status,
+      q.outbox === mails && q.mailJobs === mails, `${q.outbox} outbox row(s), ${q.mailJobs} mail job(s)`);
   }
 
   const replay = await call('assessment.start', body);
   const after = o.probe ? await o.probe(id) : null;
-  const once = after === null || (after.outbox === 1 && after.mailJobs === 1);
-  record('start again (same body)', replay.status, replay.status === 200 && replay.json?.results?.assessment_id === id && once,
+  const once = after === null || (after.outbox === mails && after.mailJobs === mails);
+  const sameWords = replay.json?.results?.update_request?.assessment_status?.value === status;
+  record('start again (same body)', replay.status, replay.status === 200 && replay.json?.results?.assessment_id === id && once && sameWords,
     replay.status === 200
       ? `assessment ${replay.json?.results?.assessment_id} (${replay.json?.results?.assessment_id === id ? 'replayed, same id' : 'a DIFFERENT id'})`
         + (after ? `, still ${after.outbox} outbox row(s) and ${after.mailJobs} mail job(s)` : '')
@@ -295,14 +307,21 @@ export interface FakeTimelineWorld {
   deliver(): Promise<void>;
 }
 
-export async function runFakeAshbyTimeline(o: { world: FakeTimelineWorld; ashby: FakeAshby; out: (line: string) => void }): Promise<FakeAshbyStep[]> {
+export async function runFakeAshbyTimeline(o: {
+  world: FakeTimelineWorld;
+  ashby: FakeAshby;
+  out: (line: string) => void;
+  /** 'ashby' (0211, a home connection): the inline status differs and there is no mail step. */
+  inviteMailBy?: 'hiku' | 'ashby';
+}): Promise<FakeAshbyStep[]> {
   const steps: FakeAshbyStep[] = [];
   const record = (step: string, ok: boolean, detail: string) => {
     steps.push({ step, status: ok ? 200 : 0, ok, detail });
     o.out(`${ok ? 'ok  ' : 'FAIL'} ${step}: ${detail}`);
   };
+  const byAshby = o.inviteMailBy === 'ashby';
   const started = await o.world.start();
-  record('start', started.inlineStatus === 'Invited', `inline status ${started.inlineStatus ?? 'none'}`);
+  record('start', started.inlineStatus === FAKE_START_STATUS[byAshby ? 'ashby' : 'hiku'], `inline status ${started.inlineStatus ?? 'none'}`);
   const id = started.assessmentId;
   const expect = async (step: string, act: () => Promise<void>, status: string, extra?: (u: FakeAshbyUpdate) => boolean) => {
     const before = o.ashby.updates.length;
@@ -312,7 +331,7 @@ export async function runFakeAshbyTimeline(o: { world: FakeTimelineWorld; ashby:
     const ok = o.ashby.updates.length > before && u !== undefined && u.status === status && (extra ? extra(u) : true);
     record(step, ok, `Ashby shows ${u?.status ?? 'nothing'}${u?.resultType ? ` (result ${u.resultType})` : ''}`);
   };
-  await expect('mail sent', () => o.world.mailSent(id), 'Invitation emailed');
+  if (!byAshby) await expect('mail sent', () => o.world.mailSent(id), 'Invitation emailed');
   await expect('booked', () => o.world.booked(id), 'Interview booked');
   await expect('started', () => o.world.started(id), 'Started');
   await expect('scored', () => o.world.scored(id), 'Completed', (u) => u.resultType === 'numeric_score'

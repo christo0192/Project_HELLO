@@ -2,18 +2,29 @@
  * ashby-partner/products/r1-book.ts — the R1 mock call on the /book channel (M042 part B, slice S3).
  *
  * START. The API has already validated the request and checked guards 1 (type available) and 2
- * (application Active). Then, in this order:
- *   1  the invitation must be sendable: `ASHBY_PARTNER_MAIL_ENABLED`, a configured mail provider and
- *      a usable `HIKU_INVITE_KEY` (N4: every mail, home included, needs the key for the suppression
- *      check). Otherwise `mail_unavailable` and NOTHING is written: a recruiter must never see
- *      "Invited" for a mail that cannot be sent.
- *   2  the address Ashby sent is normalised exactly as /book normalises a typed one
- *      (`normalizeInviteEmail`); an unusable one is the incomplete-request answer naming
- *      `candidate.email`, and nothing is written.
- *   3  its suppression HMACs under the current and the previous invitation key (R2), a fresh random
- *      invitation id, then ONE transaction, `partner_start_r1_invitation` (0166): the guards under the
- *      connection's row lock, the assessment (`channel 'book'`), its outbox row and one job on
- *      `ashby-partner-mail`. No round and no capacity hold: capacity is taken when the candidate books.
+ * (application Active). Who sends the invitation mail is the connection's mode (0211), read with the
+ * connection when the key was checked:
+ *   'hiku'  (every connection by default)
+ *     1  the invitation must be sendable: `ASHBY_PARTNER_MAIL_ENABLED`, a configured mail provider and
+ *        a usable `HIKU_INVITE_KEY` (N4: every mail, home included, needs the key for the suppression
+ *        check). Otherwise `mail_unavailable` and NOTHING is written: a recruiter must never see
+ *        "Invited" for a mail that cannot be sent.
+ *     2  the address normalised (below), and its suppression HMACs under the current and the
+ *        previous invitation key (R2).
+ *   'ashby' (the home connection only, enforced by a check on the row): the recruiter sends the plain
+ *        /book link with Ashby's own email, so neither the mail switch, a provider nor
+ *        `HIKU_INVITE_KEY` is needed, and no HMAC is computed (the suppression list belongs to our
+ *        sender). The address is still normalised and stored, exactly as in 'hiku'.
+ *   The address Ashby sent is normalised exactly as /book normalises a typed one
+ *   (`normalizeInviteEmail`); an unusable one is the incomplete-request answer naming
+ *   `candidate.email`, and nothing is written. Then a fresh random invitation id and ONE transaction,
+ *   `partner_start_r1_invitation` (0166, 0211): the guards under the connection's row lock, the mode
+ *   read AGAIN from that locked row (a 'hiku' row called without HMACs answers `mail_unavailable` and
+ *   writes nothing, so a mode switched in between can never leave an invitation nobody mails), the
+ *   assessment (`channel 'book'`, the mode stored on it) and, in 'hiku' only, its outbox row and one job
+ *   on `ashby-partner-mail`. No round and no capacity hold: capacity is taken when the candidate books.
+ *   The outcome carries the mode the start function answered (a replay: the mode stored at start), and
+ *   the route words Ashby's inline status from it.
  * Every answer maps to a closed outcome. The address, the HMACs and the invitation id go INTO the
  * call only; no outcome below can carry them, and nothing here logs.
  *
@@ -34,7 +45,7 @@ import { hikuMailProviderReady, type HikuMailConfig } from '../config.js';
 import { isStartRefusalCode, type StartRefusalCode } from '../errors.js';
 import { normalizeInviteEmail, partnerEmailHmacs } from '../invite-token.js';
 import type { StartRequest } from '../schemas.js';
-import type { PartnerInvitationStore } from '../store.js';
+import type { InviteMailBy, PartnerInvitationStore } from '../store.js';
 import {
   cancelAssessmentRound,
   cancelR1PartnerAssessment,
@@ -58,8 +69,8 @@ export interface R1BookStartDeps {
 }
 
 export type R1BookStartOutcome =
-  | { kind: 'started'; assessmentId: string }
-  | { kind: 'replay'; assessmentId: string }
+  | { kind: 'started'; assessmentId: string; inviteMailBy: InviteMailBy }
+  | { kind: 'replay'; assessmentId: string; inviteMailBy: InviteMailBy }
   | { kind: 'already_assessing' }
   /** The address Ashby sent is not usable after normalisation; nothing was written. */
   | { kind: 'invalid_email' }
@@ -74,15 +85,22 @@ export async function startR1BookInvitation(
   deps: R1BookStartDeps,
   connectionId: string,
   request: StartRequest,
+  inviteMailBy: InviteMailBy,
 ): Promise<R1BookStartOutcome> {
-  const config = deps.mailConfig();
-  if (!hikuInvitationsAvailable(config) || config.inviteKey === null) {
-    return { kind: 'refused', code: 'mail_unavailable' };
-  }
+  let suppressionHmacs: string[] = [];
   const inviteEmail = normalizeInviteEmail(request.candidateEmail);
-  if (inviteEmail === null) return { kind: 'invalid_email' };
-  const suppressionHmacs = partnerEmailHmacs(inviteEmail, { current: config.inviteKey, previous: config.inviteKeyPrevious });
-  if (suppressionHmacs.length === 0) return { kind: 'invalid_email' };
+  if (inviteMailBy === 'ashby') {
+    // Ashby's own email carries the link: no HIKU mail, so nothing of our sender is needed.
+    if (inviteEmail === null) return { kind: 'invalid_email' };
+  } else {
+    const config = deps.mailConfig();
+    if (!hikuInvitationsAvailable(config) || config.inviteKey === null) {
+      return { kind: 'refused', code: 'mail_unavailable' };
+    }
+    if (inviteEmail === null) return { kind: 'invalid_email' };
+    suppressionHmacs = partnerEmailHmacs(inviteEmail, { current: config.inviteKey, previous: config.inviteKeyPrevious });
+    if (suppressionHmacs.length === 0) return { kind: 'invalid_email' };
+  }
 
   const nowMs = deps.nowMs();
   const answer = await deps.store.startR1Invitation({
@@ -107,7 +125,9 @@ export async function startR1BookInvitation(
     case 'replay': {
       const id = answer.assessmentId.toLowerCase();
       if (!UUID_RE.test(id)) return { kind: 'refused', code: 'start_failed' };
-      return answer.status === 'ok' ? { kind: 'started', assessmentId: id } : { kind: 'replay', assessmentId: id };
+      return answer.status === 'ok'
+        ? { kind: 'started', assessmentId: id, inviteMailBy: answer.inviteMailBy }
+        : { kind: 'replay', assessmentId: id, inviteMailBy: answer.inviteMailBy };
     }
     case 'already_assessing':
       return { kind: 'already_assessing' };

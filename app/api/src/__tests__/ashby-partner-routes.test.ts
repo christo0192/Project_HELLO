@@ -819,7 +819,7 @@ describe('assessment.start: every answer of the start function', () => {
   it('an answer the API does not know, or a malformed id, is start_failed', async () => {
     w.store.startR1Invitation = async () => ({ status: 'unexpected' });
     expect((await start()).body).toEqual({ message: 'This mock call interview could not be started. Please contact support.' });
-    w.store.startR1Invitation = async () => ({ status: 'ok', assessmentId: 'nope', candidateId: 'c', origin: 'partner', outboxId: 'o', inviteExpiresAt: 'x' });
+    w.store.startR1Invitation = async () => ({ status: 'ok', assessmentId: 'nope', candidateId: 'c', origin: 'partner', outboxId: 'o', inviteExpiresAt: 'x', inviteMailBy: 'hiku' });
     const res = await start();
     expect(res.status).toBe(422);
     expect(w.store.logs.at(-1)!.outcome).toBe('start_failed');

@@ -17,6 +17,17 @@ import type { PartnerEndpoint } from './errors.js';
 
 export type PartnerConnectionStatus = 'sandbox' | 'active' | 'suspended' | 'revoked';
 
+/**
+ * Who sends the HIKU invitation mail (0211): `hiku` (our sender, the personal /book link) or `ashby`
+ * (the recruiter sends the plain /book link with Ashby's own email; the home connection only).
+ */
+export type InviteMailBy = 'hiku' | 'ashby';
+
+/** A stored mode; anything else reads as `hiku`, the mode that needs our own mail to start. */
+export function inviteMailByOf(value: unknown): InviteMailBy {
+  return value === 'ashby' ? 'ashby' : 'hiku';
+}
+
 export interface PartnerAuthRecord {
   keyRowId: string;
   keyId: string;
@@ -26,6 +37,8 @@ export interface PartnerAuthRecord {
     id: string;
     status: string;
     products: readonly string[];
+    /** Who sends the invitation mail for a start on this connection (0211). */
+    inviteMailBy: InviteMailBy;
   };
 }
 
@@ -95,7 +108,7 @@ export function createSupabasePartnerStore(client: SupabaseClient): PartnerStore
     async findKey(keyId) {
       const { data, error } = await client
         .from('partner_api_keys')
-        .select('id,key_id,secret_sha256,status,connection:partner_connections(id,status,products)')
+        .select('id,key_id,secret_sha256,status,connection:partner_connections(id,status,products,invite_mail_by)')
         .eq('key_id', keyId)
         .maybeSingle();
       if (error) throw new Error('ashby_partner_key_read_error');
@@ -112,6 +125,7 @@ export function createSupabasePartnerStore(client: SupabaseClient): PartnerStore
           id: String(conn.id),
           status: String(conn.status),
           products: Array.isArray(conn.products) ? conn.products.map(String) : [],
+          inviteMailBy: inviteMailByOf(conn.invite_mail_by),
         },
       };
     },
@@ -253,6 +267,8 @@ export const START_INVITATION_REFUSALS = [
   'already_scheduled',
   'r1_completed',
   'email_suppressed',
+  // 0211: a 'hiku' connection called without the suppression HMACs (the API read the 'ashby' mode)
+  'mail_unavailable',
   // the home branch: r1_meet_public_precheck refusals (capacity_exhausted is not one)
   'application_unknown',
   'application_terminal',
@@ -283,7 +299,11 @@ export interface StartR1InvitationArgs {
   candidateEmail: string;
   /** The invitation address, normalised exactly as /book normalises a typed address. */
   inviteEmail: string;
-  /** HMAC of `inviteEmail` under the current key, and under the previous key when one is set. */
+  /**
+   * HMAC of `inviteEmail` under the current key, and under the previous key when one is set. Empty in
+   * the `ashby` mode (0211: no HIKU mail, no suppression check); a `hiku` connection then answers
+   * `mail_unavailable` and writes nothing.
+   */
   suppressionHmacs: readonly string[];
   /** The random id the /book link carries (partner origin); ignored for the home connection. */
   inviteId: string;
@@ -297,10 +317,14 @@ export type StartInvitationAnswer =
       assessmentId: string;
       candidateId: string;
       origin: InvitationOrigin;
-      outboxId: string;
+      /** The invitation outbox row; null in the `ashby` mode (no HIKU mail). */
+      outboxId: string | null;
       inviteExpiresAt: string;
+      /** The mode read from the locked connection row and stored on the assessment (0211). */
+      inviteMailBy: InviteMailBy;
     }
-  | { status: 'replay'; assessmentId: string }
+  /** The replayed assessment and the mode it was started in. */
+  | { status: 'replay'; assessmentId: string; inviteMailBy: InviteMailBy }
   | { status: StartInvitationRefusal }
   | { status: 'unexpected' };
 
@@ -398,6 +422,8 @@ export interface PartnerAssessmentView {
     ashbyFailedAt: string | null;
     createdAt: string;
     updatedAt: string;
+    /** Who was to send this invitation, fixed at start (0211); the Ashby wording follows THIS value. */
+    inviteMailBy: InviteMailBy;
   };
   connection: {
     id: string;
@@ -406,6 +432,8 @@ export interface PartnerAssessmentView {
     ashbyKeySource: string;
     ashbyKeyStatus: string;
     updatesPaused: boolean;
+    /** The connection's CURRENT mode (0211): it governs later starts only. */
+    inviteMailBy: InviteMailBy;
   };
   mail: {
     seq: number;
@@ -434,7 +462,7 @@ export type AssessmentViewAnswer =
   | { status: 'not_found' | 'invalid_request' | 'unexpected' };
 
 export interface PartnerInvitationStore {
-  /** `partner_start_r1_invitation` (0166): the /book start, one transaction. */
+  /** `partner_start_r1_invitation` (0166, the mode since 0211): the /book start, one transaction. */
   startR1Invitation(args: StartR1InvitationArgs): Promise<StartInvitationAnswer>;
   /** `partner_r1_bookable` (0166): an open partner invitation for this candidate and application. */
   isR1Bookable(candidateId: string, applicationId: string, now: string): Promise<boolean>;
@@ -454,7 +482,7 @@ export interface PartnerInvitationStore {
   expireInvitations(now: string, limit: number): Promise<ExpireAnswer>;
   /** `partner_reconcile_book_assessments` (0166). */
   reconcileBookAssessments(now: string, limit: number): Promise<ReconcileAnswer>;
-  /** `partner_assessment_view` (0166), scoped to the connection. */
+  /** `partner_assessment_view` (0166, both modes since 0211), scoped to the connection. */
   readAssessmentView(connectionId: string, assessmentId: string): Promise<AssessmentViewAnswer>;
 }
 
@@ -474,6 +502,15 @@ function origin(value: unknown): InvitationOrigin | null {
   return oneOf(value, ['home_link', 'partner'] as const);
 }
 
+/**
+ * The mode of a start answer: absent is 0166's answer (always `hiku`); present, it must be one of the
+ * two; anything else is null (the answer is then `unexpected`).
+ */
+function answerMode(value: unknown): InviteMailBy | null {
+  if (value === undefined) return 'hiku';
+  return oneOf(value, ['hiku', 'ashby'] as const);
+}
+
 function mapStartInvitation(row: Row): StartInvitationAnswer {
   const status = row.status;
   if (status === 'ok') {
@@ -482,12 +519,16 @@ function mapStartInvitation(row: Row): StartInvitationAnswer {
     const o = origin(row.origin);
     const outboxId = str(row.outbox_id);
     const inviteExpiresAt = str(row.invite_expires_at);
-    if (!assessmentId || !candidateId || !o || !outboxId || !inviteExpiresAt) return { status: 'unexpected' };
-    return { status: 'ok', assessmentId, candidateId, origin: o, outboxId, inviteExpiresAt };
+    const inviteMailBy = answerMode(row.invite_mail_by);
+    if (!assessmentId || !candidateId || !o || !inviteExpiresAt || !inviteMailBy) return { status: 'unexpected' };
+    // 'hiku' always has its outbox row; 'ashby' never has one.
+    if ((inviteMailBy === 'hiku') !== (outboxId !== null)) return { status: 'unexpected' };
+    return { status: 'ok', assessmentId, candidateId, origin: o, outboxId, inviteExpiresAt, inviteMailBy };
   }
   if (status === 'replay') {
     const assessmentId = str(row.assessment_id);
-    return assessmentId ? { status: 'replay', assessmentId } : { status: 'unexpected' };
+    const inviteMailBy = answerMode(row.invite_mail_by);
+    return assessmentId && inviteMailBy ? { status: 'replay', assessmentId, inviteMailBy } : { status: 'unexpected' };
   }
   const refusal = oneOf(status, START_INVITATION_REFUSALS);
   return refusal ? { status: refusal } : { status: 'unexpected' };
@@ -526,6 +567,7 @@ function mapView(row: Row): AssessmentViewAnswer {
         ashbyFailedAt: str(a.ashby_failed_at),
         createdAt: String(a.created_at),
         updatedAt: String(a.updated_at),
+        inviteMailBy: inviteMailByOf(a.invite_mail_by),
       },
       connection: {
         id: connectionId,
@@ -534,6 +576,7 @@ function mapView(row: Row): AssessmentViewAnswer {
         ashbyKeySource: String(c.ashby_key_source),
         ashbyKeyStatus: String(c.ashby_key_status),
         updatesPaused: c.updates_paused === true,
+        inviteMailBy: inviteMailByOf(c.invite_mail_by),
       },
       mail: mail
         ? {

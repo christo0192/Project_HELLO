@@ -29,7 +29,11 @@
  *
  * R1 IS A /book INVITATION (M042 part B, slice S3). `assessment.start` writes an invitation and its
  * mail (products/r1-book.ts, `partner_start_r1_invitation`); it refuses `mail_unavailable` while the
- * invitation mail cannot be sent. `assessment.cancel` reads the assessment's current booking and
+ * invitation mail cannot be sent. WHO SENDS IT (0211) is the connection's `invite_mail_by`: 'hiku' as
+ * above, or 'ashby' (home connection only) where the recruiter sends the /book link with Ashby's own
+ * email, so no HIKU mail, switch, provider or key is needed and Ashby is told "Waiting for the
+ * candidate to book" instead of "Invited" (view.ts `ashbyStartStatus`, worded from the mode the start
+ * function answered). `assessment.cancel` reads the assessment's current booking and
  * round through `partner_assessment_view`. Part A's browser start is retired (0167, ruling R6). The
  * invitation address, its HMACs, the invitation id, token and link never reach a response, a log
  * line or a request-log row.
@@ -51,8 +55,9 @@ import {
   type PartnerEndpoint,
 } from './errors.js';
 import { parseCancelRequest, parseStartRequest } from './schemas.js';
-import { createSupabasePartnerRouteStore, type PartnerRouteStore, type PartnerStore } from './store.js';
+import { createSupabasePartnerRouteStore, type InviteMailBy, type PartnerRouteStore, type PartnerStore } from './store.js';
 import { cancelR1BookAssessment, startR1BookInvitation } from './products/r1-book.js';
+import { ashbyStartStatus } from './view.js';
 
 /** Request bodies above this many bytes are refused with 413 before parsing. */
 export const PARTNER_BODY_LIMIT = '32kb';
@@ -82,18 +87,17 @@ function endpointOf(req: Request): PartnerEndpoint {
   return ENDPOINT_BY_PATH[req.path] ?? 'unknown';
 }
 
-function updateRequest(assessmentId: string, nowMs: number, kind: 'invited' | 'cancelled') {
-  return kind === 'invited'
-    ? {
-        assessment_id: assessmentId,
-        timestamp: nowMs,
-        assessment_status: { identifier: 'status', label: 'Status', type: 'string', value: 'Invited' },
-      }
-    : {
-        assessment_id: assessmentId,
-        timestamp: nowMs,
-        cancelled_reason: { identifier: 'cancelled_reason', label: 'Cancelled', type: 'string', value: 'Cancelled in Ashby' },
-      };
+/** The inline status of a fresh invitation, in the words of the mode it was started in. */
+function startedUpdateRequest(assessmentId: string, nowMs: number, inviteMailBy: InviteMailBy) {
+  return { assessment_id: assessmentId, timestamp: nowMs, assessment_status: ashbyStartStatus(inviteMailBy) };
+}
+
+function cancelledUpdateRequest(assessmentId: string, nowMs: number) {
+  return {
+    assessment_id: assessmentId,
+    timestamp: nowMs,
+    cancelled_reason: { identifier: 'cancelled_reason', label: 'Cancelled', type: 'string', value: 'Cancelled in Ashby' },
+  };
 }
 
 export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Router {
@@ -188,7 +192,7 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
   }));
 
   router.post('/assessment.start', auth, parseJson, handler(async (req, res) => {
-    const { connectionId } = principalOf(res);
+    const { connectionId, inviteMailBy } = principalOf(res);
     const refuse = (code: keyof typeof START_REFUSAL_MESSAGES) =>
       reply(req, res, { status: 422, body: { message: START_REFUSAL_MESSAGES[code] }, outcome: code, connectionId });
 
@@ -211,11 +215,13 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
     // Guard 2: Ashby's application status.
     if (request.applicationStatus !== 'Active') return refuse('application_not_active');
 
-    // The invitation: mail available, the address normalised, then one transaction (0166).
+    // The invitation: mail available (in 'hiku' mode), the address normalised, then one transaction
+    // (0166, 0211) that reads the mode again under the connection's lock.
     const outcome = await startR1BookInvitation(
       { store: store(), nowMs, r1Enabled, mailConfig, newInviteId: deps.newInviteId },
       connectionId,
       request,
+      inviteMailBy,
     );
     if (outcome.kind === 'invalid_email') {
       await reply(req, res, {
@@ -235,7 +241,10 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
       status: 200,
       body: {
         success: true,
-        results: { assessment_id: outcome.assessmentId, update_request: updateRequest(outcome.assessmentId, nowMs(), 'invited') },
+        results: {
+          assessment_id: outcome.assessmentId,
+          update_request: startedUpdateRequest(outcome.assessmentId, nowMs(), outcome.inviteMailBy),
+        },
       },
       outcome: outcome.kind === 'started' ? 'started' : 'replayed',
       connectionId,
@@ -255,7 +264,7 @@ export function createAshbyPartnerRouter(deps: AshbyPartnerRouterDeps = {}): Rou
       return;
     }
     const results = outcome.kind === 'cancelled'
-      ? { assessment_id: assessmentId, update_request: updateRequest(assessmentId, nowMs(), 'cancelled') }
+      ? { assessment_id: assessmentId, update_request: cancelledUpdateRequest(assessmentId, nowMs()) }
       : { assessment_id: assessmentId };
     await reply(req, res, { status: 200, body: { success: true, results }, outcome: outcome.kind, connectionId });
   }));
