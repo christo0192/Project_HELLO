@@ -222,6 +222,7 @@
         "ASHBY_TA_FEEDBACK_MAX_LINKS": { "requiredInProduction": false, "secret": false },
         "ASHBY_TA_FEEDBACK_NOTES": { "requiredInProduction": false, "secret": false },
         "ASHBY_TA_FEEDBACK_PRIVATE_NOTES": { "requiredInProduction": false, "secret": false },
+        "ASHBY_ROUTING_LANES": { "requiredInProduction": false, "secret": false },
         "ASHBY_PARTNER_ENABLED": { "requiredInProduction": false, "secret": false },
         "ASHBY_PARTNER_PRODUCTS": { "requiredInProduction": false, "secret": false },
         "ASHBY_PARTNER_IP_SALT": { "requiredInProduction": false, "secret": true },
