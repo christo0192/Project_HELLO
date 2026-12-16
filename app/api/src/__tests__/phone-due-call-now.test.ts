@@ -283,7 +283,7 @@ describe('Call now: never two offers to one person or one line', () => {
     const w = world(q, { urgent: (i) => (i === 0 ? [v] : i === 1 ? [u, v] : []) });
     const r = await runPhoneDuePass(w.deps, { now: NOW, limit: 2, clock: () => NOW });
     expect(w.offered).toEqual(['v1', 'd1', 'd2']);
-    expect(r.callNow?.skipped).toEqual({ candidate_already_offered: 1, engagement_already_offered: 1 });
+    expect(r.callNow?.skipped).toEqual({ candidate_already_offered: 1, engagement_already_tried: 1 });
     expect(r.skipped).toEqual({});
   });
 
@@ -414,5 +414,76 @@ describe('Call now: the RPC reader', () => {
     await expect(read({ ...input, nowIso: 'yesterday' })).rejects.toThrow('phone_runtime_bad_now');
     await expect(read({ ...input, reconnectBackoffSeconds: -1 })).rejects.toThrow('phone_runtime_bad_backoff');
     expect(calls).toEqual([]);
+  });
+});
+
+describe('Call now: an urgent row is tried at most once a pass (review m3, m4)', () => {
+  it('a row skipped for no number is not tried again before every ordinary offer', async () => {
+    const u = row('u1');
+    const w = world(queueOf(3), { urgent: () => [u] });
+    const reader = w.deps.reader;
+    w.deps = {
+      ...w.deps,
+      reader: {
+        ...reader,
+        async listDialableNumbers(input) {
+          const out = new Map(await reader.listDialableNumbers(input));
+          out.delete(u.e.candidateId);
+          return out;
+        },
+      },
+    };
+    const r = await runPhoneDuePass(w.deps, { now: NOW, limit: 3, clock: () => NOW });
+    expect(w.offered).toEqual(['d1', 'd2', 'd3']);
+    expect(r.callNow?.skipped.no_dialable_number).toBe(1);
+    expect(r.callNow?.skipped.engagement_already_tried).toBe(w.urgentReads.length - 1);
+  });
+
+  it('a row with no session asks for a session once a pass', async () => {
+    const u = row('u1');
+    const w = world(queueOf(3), { urgent: () => [u] });
+    let asked = 0;
+    const sessions = w.deps.sessions;
+    w.deps = {
+      ...w.deps,
+      sessions: {
+        async ensureSession(input) {
+          if (input.engagementId === 'u1') { asked += 1; return null; }
+          return sessions.ensureSession(input);
+        },
+      },
+    };
+    const r = await runPhoneDuePass(w.deps, { now: NOW, limit: 3, clock: () => NOW });
+    expect(asked).toBe(1);
+    expect(w.offered).toEqual(['d1', 'd2', 'd3']);
+    expect(r.callNow?.skipped.no_session).toBe(1);
+  });
+
+  it('a lane-wide refusal of an urgent dial ends urgent offers for the pass; the queue goes on', async () => {
+    const w = world(queueOf(2), { urgent: () => [row('u1'), row('u2')] });
+    const dialer = w.deps.dialer;
+    w.deps = {
+      ...w.deps,
+      dialer: {
+        async dial(input) {
+          if (input.engagementId === 'u1') {
+            await dialer.dial(input);
+            return { status: 'refused', refusal: 'admission_refused', detail: 'fleet_daily_cap_reached' };
+          }
+          return dialer.dial(input);
+        },
+      },
+    };
+    const r = await runPhoneDuePass(w.deps, { now: NOW, limit: 2, clock: () => NOW });
+    expect(w.offered).toEqual(['u1', 'd1', 'd2']);
+    expect(w.urgentReads).toHaveLength(1);
+    expect(r.callNow).toMatchObject({ offered: 1, dialing: 0 });
+  });
+
+  it('a row refusal of an urgent dial does not end urgent offers', async () => {
+    const w = world(queueOf(1), { urgent: (i) => (i === 0 ? [row('u1'), row('u2')] : []), refuse: new Set(['u1']) });
+    const r = await runPhoneDuePass(w.deps, { now: NOW, limit: 1, clock: () => NOW });
+    expect(w.offered).toEqual(['u1', 'u2', 'd1']);
+    expect(r.callNow).toMatchObject({ offered: 2, dialing: 1 });
   });
 });

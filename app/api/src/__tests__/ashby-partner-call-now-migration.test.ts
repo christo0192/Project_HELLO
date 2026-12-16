@@ -5,13 +5,13 @@
  * app/supabase/tests/ashby_partner_call_now_assert.sql) and in PGlite locally. These pins keep the file
  * to what it claims:
  *
- *   - partner_start_phone_assessment, partner_stop_phone, partner_cancel_phone_assessment and
- *     partner_assessment_view as 0213, VERBATIM except marked hunks (`-- ▼ 0214 <tag>` ...
- *     `-- ▲ 0214 <tag>`); every hunk is a pure insertion, so stripping them gives 0213's body byte for
- *     byte;
+ *   - partner_start_phone_assessment, partner_cancel_phone_assessment and partner_assessment_view as
+ *     0213, VERBATIM except marked hunks (`-- ▼ 0214 <tag>` ... `-- ▲ 0214 <tag>`); every hunk is a
+ *     pure insertion, so stripping them gives 0213's body byte for byte;
+ *   - partner_stop_phone is NOT re-declared (N17): a Call now cancel only withdraws its request;
  *   - no phone function re-declared (N1): admit_phone_attempt, list_phone_due, phone_due_row_dialable,
  *     phone_due_sibling_blocked and every other function an earlier migration declares, other than the
- *     four partner ones, is untouched;
+ *     three partner ones, is untouched;
  *   - the only tables altered are phone_engagements (one nullable column) and the two partner tables;
  *     no trigger, table, view, policy, foreign key, dropped index or `drop not null`;
  *   - the urgent read returns list_phone_due's columns, at most 5 rows, ordered by the request (N4, N7);
@@ -45,7 +45,6 @@ const NEW: Readonly<Record<string, string>> = {
 /** 0213's, re-declared with marked hunks. */
 const REDECLARED: Readonly<Record<string, string>> = {
   partner_start_phone_assessment: 'uuid, uuid, text, text, text, text, text, timestamptz',
-  partner_stop_phone: 'uuid, uuid, timestamptz',
   partner_cancel_phone_assessment: 'uuid, uuid, timestamptz',
   partner_assessment_view: 'uuid, uuid',
 };
@@ -97,7 +96,8 @@ describe('0214 placement', () => {
 });
 
 describe('N1: every phone function stays byte-identical', () => {
-  it('declares only its own seven functions and the four partner ones', () => {
+  it('declares only its own seven functions and the three partner ones (never partner_stop_phone, N17)', () => {
+    expect(code).not.toContain('function screening_v2.partner_stop_phone(');
     const declared = [...code.matchAll(/create or replace function screening_v2\.(\w+)\(/g)].map((m) => m[1]).sort();
     expect(declared).toEqual(Object.keys(ALL).sort());
     for (const name of Object.keys(NEW)) {
@@ -123,8 +123,8 @@ describe('N1: every phone function stays byte-identical', () => {
     expect(phone).toEqual(['add column if not exists call_now_at timestamptz']);
   });
 
-  it('engagement writes: the stamp (call_now_at, next_eligible_at); one state change, awaiting_retry -> eligible, in the press only (N15)', () => {
-    // The new functions only (partner_stop_phone keeps 0213's own cancel write, pinned verbatim above).
+  it('engagement writes: the stamp and the put-back (call_now_at, next_eligible_at); one state change, awaiting_retry -> eligible, in the press only (N15)', () => {
+    // The new functions only.
     const writesOf = (text: string) => [...text.matchAll(/update screening_v2\.phone_engagements\b[^;]*?\bset\b([^;]*?)\bwhere\b([^;]*);/g)]
       .map((m) => ({ set: m[1], where: m[2] }));
     const colsOf = (set: string) => [...set.matchAll(/(?:^|,)\s*(\w+)\s*=/g)].map((m) => m[1]);
@@ -162,7 +162,7 @@ describe('N1: every phone function stays byte-identical', () => {
   });
 });
 
-describe('the four 0213 bodies are verbatim except marked hunks', () => {
+describe('the three 0213 bodies are verbatim except marked hunks', () => {
   for (const name of Object.keys(REDECLARED)) {
     it(`${name}: stripping the hunks gives 0213's body byte for byte`, () => {
       expect(restore(declaration(sql, name)).residue).toBe(declaration(M0213, name));
@@ -171,8 +171,7 @@ describe('the four 0213 bodies are verbatim except marked hunks', () => {
 
   it('carries exactly these hunks, in this order', () => {
     expect(restore(declaration(sql, 'partner_start_phone_assessment')).tags).toEqual(['call now repeat', 'call now cap', 'call now request']);
-    expect(restore(declaration(sql, 'partner_stop_phone')).tags).toEqual(['other open row']);
-    expect(restore(declaration(sql, 'partner_cancel_phone_assessment')).tags).toEqual(['call now drop']);
+    expect(restore(declaration(sql, 'partner_cancel_phone_assessment')).tags).toEqual(['call now withdraw']);
     expect(restore(declaration(sql, 'partner_assessment_view')).tags).toEqual(['call now']);
   });
 
@@ -181,14 +180,18 @@ describe('the four 0213 bodies are verbatim except marked hunks', () => {
     expect(codeOf(start['call now cap'])).toContain("'call_now_cap_reached'");
     expect(codeOf(start['call now cap'])).toContain('>= 100');
     expect(codeOf(start['call now request'])).toContain('call_now_requested_at');
-    const stop = restore(declaration(sql, 'partner_stop_phone')).hunks;
-    expect(codeOf(stop['other open row'])).toContain("o.product = 'phone'");
-    expect(codeOf(stop['other open row'])).toContain("o.state in ('starting', 'active')");
-    const cancel = restore(declaration(sql, 'partner_cancel_phone_assessment')).hunks;
-    expect(codeOf(cancel['call now drop'])).toContain('partner_call_now_clear');
-    expect(codeOf(cancel['call now drop'])).toContain("'cancelled'");
+    const cancel = codeOf(restore(declaration(sql, 'partner_cancel_phone_assessment')).hunks['call now withdraw']);
+    // N17: a Call now cancel withdraws the request and returns before 0213's stop: never a stop, never
+    // a stop pending, never a booking.
+    expect(cancel).toContain('if v_a.call_now then');
+    expect(cancel).toContain('partner_call_now_clear');
+    expect(cancel).toContain("then 'cancelled'");
+    expect(cancel).toContain("return jsonb_build_object('status', 'cancelled', 'stop', 'withdrawn')");
+    expect(cancel).not.toMatch(/phone_stop_pending|partner_stop_phone|phone_appointments/);
     const view = restore(declaration(sql, 'partner_assessment_view')).hunks;
-    for (const k of ['requested_at', 'day', 'outcome', 'call_at', 'opens_at']) expect(codeOf(view['call now'])).toContain(`'${k}'`);
+    for (const k of ['requested_at', 'day', 'outcome', 'call_at', 'opens_at', 'hold_until', 'asked_later']) {
+      expect(codeOf(view['call now'])).toContain(`'${k}'`);
+    }
   });
 });
 
@@ -208,6 +211,16 @@ describe('the urgent read (N4, N7)', () => {
     expect(body).toMatch(/order by a\.call_now_requested_at, a\.id/);
     expect(body).toContain('limit greatest(1, least(coalesce(p_limit, 5), 5))');
     expect(body).toContain("interval '30 minutes'");
+  });
+});
+
+describe('the reconcile (N21)', () => {
+  it('returns the open requests as ids only: stable, no lock, no press, no write', () => {
+    const body = declaration(code, 'partner_reconcile_call_now');
+    expect(body).toMatch(/language plpgsql stable security definer/);
+    expect(body).not.toMatch(/for update|partner_press_call_now|\b(insert|update|delete)\b/);
+    expect(body).toContain("'connection_id', q.connection_id, 'assessment_id', q.id");
+    expect(body).toMatch(/order by q\.call_now_requested_at, q\.id/);
   });
 });
 
@@ -253,11 +266,13 @@ describe('callers pass exactly the parameters', () => {
 });
 
 describe('the drift check', () => {
-  it('pins the re-declared stop and the urgent read on tokens their bodies contain', () => {
+  it('pins the re-declared cancel and the urgent read on tokens their bodies contain', () => {
     const script = read('scripts/verify-prod-function-drift.sh');
-    expect(script).toContain('"screening_v2.partner_stop_phone(uuid,uuid,timestamptz)|o.id <> v_a.id"');
-    expect(declaration(code, 'partner_stop_phone')).toContain('o.id <> v_a.id');
-    expect(declaration(M0213, 'partner_stop_phone')).not.toContain('o.id <> v_a.id');
+    // 0213's own stop line stays; 0214 adds none for the stop (it is not re-declared).
+    expect(script).not.toContain('"screening_v2.partner_stop_phone(uuid,uuid,timestamptz)|o.id <> v_a.id"');
+    expect(script).toContain('"screening_v2.partner_cancel_phone_assessment(uuid,uuid,timestamptz)|partner_call_now_clear"');
+    expect(declaration(code, 'partner_cancel_phone_assessment')).toContain('partner_call_now_clear');
+    expect(declaration(M0213, 'partner_cancel_phone_assessment')).not.toContain('partner_call_now_clear');
     // Every token is pasted into position('<token>' ...): none may hold a quote.
     for (const m of script.matchAll(/^  "[^|"]+\|([^"]*)"$/gm)) expect(m[1], m[1]).not.toContain("'");
     expect(script).toContain('"screening_v2.list_phone_call_now_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"');

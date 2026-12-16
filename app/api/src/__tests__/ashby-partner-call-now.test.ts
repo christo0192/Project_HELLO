@@ -1,7 +1,9 @@
 /**
  * Call now (Christy) (0214) on the partner side: the switch, the routes, the store adapters, the view
- * line, the reconcile tick and the admin script. The fake store answers as the SQL does
- * (support/ashby-partner-fake-store.ts); the SQL itself is proven by ashby_partner_call_now_assert.sql.
+ * line, the reconcile tick and the admin script. The fake store (support/ashby-partner-fake-store.ts)
+ * answers the press only up to the cycle's state and otherwise what a test sets, so these tests prove
+ * the API around the SQL; the SQL's own rules (holds, the retry move and its put-back, the cancel, the
+ * checks) are proven by app/supabase/tests/ashby_partner_call_now_assert.sql only.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -159,8 +161,8 @@ describe('routes: switch on', () => {
   });
 });
 
-describe('cancel (N10, fake store as the SQL)', () => {
-  it('a Call now cancel beside the open ordinary row drops only its request', async () => {
+describe('cancel (N17): the route passes the SQL answer through', () => {
+  it('a Call now cancel beside the open ordinary row withdraws only its request', async () => {
     on(true);
     w.store.homeLinks.set(appId(1), CAND);
     const ord = (await post('assessment.start', startBody({ type: TYPE_HP, application: appId(1) }))).body.results.assessment_id as string;
@@ -169,42 +171,25 @@ describe('cancel (N10, fake store as the SQL)', () => {
     const res = await post('assessment.cancel', { assessment_id: cn });
     expect(res.status).toBe(200);
     expect(w.store.assessments.get(cn)!.callNow!.outcome).toBe('cancelled');
-    expect(w.store.phoneStops.get(cn)).toBe('nothing_to_stop');
+    expect(w.store.phoneStops.get(cn)).toBe('withdrawn');
     expect(w.store.assessments.get(ord)!.state).toBe('active');
   });
 
-  it('alone, a Call now cancel stops Christy as the first type does', async () => {
+  it('alone, a Call now cancel never stops Christy', async () => {
     on(true);
     w.store.homeLinks.set(appId(2), CAND);
     const cn = (await post('assessment.start', callNowBody(2))).body.results.assessment_id as string;
     w.store.phoneFacts.set(cn, { ...w.store.defaultPhoneFacts(w.store.assessments.get(cn)!), engagement: { id: ENG, cycle: 1, state: 'eligible', reason: null } });
-    await post('assessment.cancel', { assessment_id: cn });
-    expect(w.store.phoneStops.get(cn)).toBe('stopped');
-  });
-});
-
-describe('N15 in the fake store (as the SQL)', () => {
-  it('a missed call\'s retry (awaiting_retry) is brought forward to eligible and stamped', async () => {
-    on(true);
-    w.store.homeLinks.set(appId(3), CAND);
-    const id = (await post('assessment.start', callNowBody(3))).body.results.assessment_id as string;
-    w.store.phoneFacts.set(id, { ...w.store.defaultPhoneFacts(w.store.assessments.get(id)!),
-      engagement: { id: ENG, cycle: 1, state: 'awaiting_retry', reason: null } });
-    const r = await w.store.pressCallNow(CONN_H, id, new Date(w.clock.now).toISOString());
-    expect(r).toEqual({ status: 'ok', outcome: 'stamped', changed: true });
-    expect((w.store.phoneFacts.get(id) as { engagement: { state: string } }).engagement.state).toBe('eligible');
+    const res = await post('assessment.cancel', { assessment_id: cn });
+    expect(res.status).toBe(200);
+    expect(w.store.phoneStops.get(cn)).toBe('withdrawn');
+    expect((w.store.phoneFacts.get(cn) as { engagement: { state: string } }).engagement.state).toBe('eligible');
   });
 
-  it('a retry that cannot move keeps its state and says why', async () => {
-    on(true);
-    w.store.homeLinks.set(appId(4), CAND);
-    const id = (await post('assessment.start', callNowBody(4))).body.results.assessment_id as string;
-    w.store.phoneFacts.set(id, { ...w.store.defaultPhoneFacts(w.store.assessments.get(id)!),
-      engagement: { id: ENG, cycle: 1, state: 'awaiting_retry', reason: null } });
-    w.store.callNowEligible.set(appId(4), 'refused_two_today');
-    const r = await w.store.pressCallNow(CONN_H, id, new Date(w.clock.now).toISOString());
-    expect(r).toMatchObject({ outcome: 'refused_two_today' });
-    expect((w.store.phoneFacts.get(id) as { engagement: { state: string } }).engagement.state).toBe('awaiting_retry');
+  it('the store maps the SQL\'s `withdrawn`', async () => {
+    const client = { rpc: async () => ({ data: { status: 'cancelled', stop: 'withdrawn' }, error: null }) } as unknown as SupabaseClient;
+    expect(await createSupabasePartnerPhoneStore(client).cancelPhoneAssessment(CONN_H, '6a000000-0000-4000-8000-0000000000aa', '2026-12-16T06:00:00.000Z'))
+      .toEqual({ status: 'cancelled', stop: 'withdrawn' });
   });
 });
 
@@ -231,11 +216,19 @@ describe('the store adapters', () => {
     await expect(rpc(null, { message: 'x' }).store.pressCallNow!(CONN_H, A, NOW)).rejects.toThrow('ashby_partner_call_now_press_rpc_error');
   });
 
-  it('reconcile: one function, counts only', async () => {
-    const { calls, store } = rpc({ status: 'ok', scanned: 3, stamped: 1, changed: 2 });
-    expect(await store.reconcileCallNow!(NOW, 200)).toEqual({ status: 'ok', scanned: 3, stamped: 1, changed: 2 });
+  it('reconcile: one function, the open requests as ids only (N21)', async () => {
+    const { calls, store } = rpc({ status: 'ok', requests: [{ connection_id: CONN_H, assessment_id: A.toUpperCase() }] });
+    expect(await store.reconcileCallNow!(NOW, 200)).toEqual({ status: 'ok', requests: [{ connectionId: CONN_H, assessmentId: A }] });
     expect(calls).toEqual([{ fn: 'partner_reconcile_call_now', args: { p_now: NOW, p_limit: 200 } }]);
-    expect(mapCallNowReconcile({ status: 'ok', scanned: -1, stamped: 0, changed: 0 })).toEqual({ status: 'unexpected' });
+    expect(mapCallNowReconcile({ status: 'ok', requests: [] })).toEqual({ status: 'ok', requests: [] });
+    for (const bad of [
+      { status: 'ok' },
+      { status: 'ok', requests: {} },
+      { status: 'ok', requests: [{ connection_id: CONN_H }] },
+      { status: 'ok', requests: [{ connection_id: 'x', assessment_id: A }] },
+      { status: 'ok', requests: [null] },
+      { status: 'ok', scanned: 3, stamped: 1, changed: 2 },
+    ]) expect(mapCallNowReconcile(bad)).toEqual({ status: 'unexpected' });
     expect(mapCallNowReconcile({ status: 'invalid_request' })).toEqual({ status: 'invalid_request' });
   });
 
@@ -248,21 +241,29 @@ describe('the store adapters', () => {
   });
 
   it('the view facts parse closed', () => {
-    const good = { requested_at: NOW, day: '2026-12-16', outcome: 'stamped', call_at: null, opens_at: NOW };
-    expect(parseCallNowFacts(good)).toEqual({ ok: true, requestedAt: NOW, day: '2026-12-16', outcome: 'stamped', callAt: null, opensAt: NOW });
+    const good = { requested_at: NOW, day: '2026-12-16', outcome: 'stamped', call_at: null, opens_at: NOW, hold_until: null, asked_later: false };
+    expect(parseCallNowFacts(good)).toEqual({
+      ok: true, requestedAt: NOW, day: '2026-12-16', outcome: 'stamped', callAt: null, opensAt: NOW, holdUntil: null, askedLater: false,
+    });
     expect(parseCallNowFacts({ ...good, outcome: null })).toMatchObject({ ok: true, outcome: null });
+    expect(parseCallNowFacts({ ...good, outcome: 'waiting_hold', hold_until: NOW, asked_later: true }))
+      .toMatchObject({ ok: true, outcome: 'waiting_hold', holdUntil: NOW, askedLater: true });
+    const { hold_until: _h, ...noHold } = good;
     for (const bad of [
       { ...good, outcome: 'dialled' },
       { ...good, extra: 1 },
       { ...good, day: '16/12/2026' },
       { ...good, call_at: 'soon' },
+      { ...good, hold_until: 'later' },
+      { ...good, asked_later: 'yes' },
+      noHold,
       null, [], 'x',
     ]) expect(parseCallNowFacts(bad)).toEqual({ ok: false });
   });
 });
 
-const computeAshbyView = (view: PartnerAssessmentView, _id: string, webOrigin: string) =>
-  computeView({ view: { ...view, assessment: { ...view.assessment, id: _id } }, webOrigin } as Parameters<typeof computeView>[0]);
+const computeAshbyView = (view: PartnerAssessmentView, _id: string, webOrigin: string, callNow = true) =>
+  computeView({ view: { ...view, assessment: { ...view.assessment, id: _id } }, webOrigin, callNow } as Parameters<typeof computeView>[0]);
 
 describe('what the TA reads (N12)', () => {
   it('every sentence is plain: no em dash, no role-play, no digits but the 9 AM and 3 calls', () => {
@@ -272,7 +273,9 @@ describe('what the TA reads (N12)', () => {
       expect(s.endsWith('.'), o).toBe(true);
     }
     expect(Object.keys(CALL_NOW_SENTENCES).sort()).toEqual([...CALL_NOW_OUTCOMES].sort());
-    expect(CALL_NOW_SENTENCES.lapsed).toBe('No call went out today. Start Call now again tomorrow.');
+    expect(CALL_NOW_SENTENCES.lapsed).toBe('No call went out that day. Start Call now again to ask for another day.');
+    // No sentence names a fixed time: times come from the facts (N22, m7).
+    for (const [o, s] of Object.entries(CALL_NOW_SENTENCES)) expect(s ?? '', o).not.toMatch(/\b\d{1,2}(:\d{2})? ?(AM|PM)\b/i);
     expect(CALL_NOW_SENTENCES.refused_three_calls).toBe('Already called 3 times. Ask for a re-screen in HIKU.');
     expect(CALL_NOW_SENTENCES.stamped).toBe('Christy is calling next.');
     // Final for the request, not for Christy: her ordinary queue may call on the next IST day.
@@ -281,14 +284,36 @@ describe('what the TA reads (N12)', () => {
     expect(CALL_NOW_SENTENCES.refused_called_today).toBe('Christy already called this person today. She can try again tomorrow.');
   });
 
+  const facts = (over: Partial<Parameters<typeof callNowSentence>[0]>): Parameters<typeof callNowSentence>[0] => ({
+    ok: true, requestedAt: 'x', day: '2026-12-17', outcome: null, callAt: null, opensAt: 'x', holdUntil: null, askedLater: false, ...over,
+  });
+
   it('a booked call is worded with its IST day and time', () => {
     expect(istDayTime('2026-12-17T10:00:00.000Z')).toBe('Thu 17 Dec, 3:30 PM');
     expect(istDayTime('2026-12-17T18:45:00.000Z')).toBe('Fri 18 Dec, 12:15 AM');
-    expect(callNowSentence({ ok: true, requestedAt: 'x', day: '2026-12-17', outcome: 'refused_booked', callAt: '2026-12-17T10:00:00.000Z', opensAt: 'x' }))
+    expect(callNowSentence(facts({ outcome: 'refused_booked', callAt: '2026-12-17T10:00:00.000Z' })))
       .toBe('The candidate booked a call for Thu 17 Dec, 3:30 PM IST.');
-    expect(callNowSentence({ ok: true, requestedAt: 'x', day: '2026-12-17', outcome: 'refused_booked', callAt: null, opensAt: 'x' }))
-      .toBe('The candidate booked a call.');
-    expect(callNowSentence({ ok: true, requestedAt: 'x', day: '2026-12-17', outcome: null, callAt: null, opensAt: 'x' })).toBeNull();
+    expect(callNowSentence(facts({ outcome: 'refused_booked' }))).toBe('The candidate booked a call.');
+    expect(callNowSentence(facts({}))).toBeNull();
+  });
+
+  it('the times come from the facts: the window opening, the hold, the request day (m7, N18)', () => {
+    expect(callNowSentence(facts({ outcome: 'waiting_window', opensAt: '2026-12-17T03:30:00.000Z' })))
+      .toBe('Calling hours are closed. Christy can call from Thu 17 Dec, 9:00 AM IST.');
+    expect(callNowSentence(facts({ outcome: 'waiting_window', opensAt: 'x' }))).toBe('Calling hours are closed. HIKU checks again every minute.');
+    expect(callNowSentence(facts({ outcome: 'waiting_hold', holdUntil: '2026-12-16T12:30:00.000Z', askedLater: true })))
+      .toBe('The candidate asked to be called later. Christy can call this candidate from Wed 16 Dec, 6:00 PM IST.');
+    expect(callNowSentence(facts({ outcome: 'waiting_hold', holdUntil: '2026-12-16T12:30:00.000Z' })))
+      .toBe('Christy can call this candidate from Wed 16 Dec, 6:00 PM IST.');
+    expect(callNowSentence(facts({ outcome: 'waiting_hold', askedLater: true })))
+      .toBe('The candidate asked to be called later. HIKU checks again every minute.');
+    expect(callNowSentence(facts({ outcome: 'waiting_hold' }))).toBe('Christy cannot call this candidate yet. HIKU checks again every minute.');
+    expect(callNowSentence(facts({ outcome: 'lapsed', day: '2026-12-16' })))
+      .toBe('No call went out on Wed 16 Dec. Start Call now again to ask for another day.');
+    expect(callNowSentence(facts({ outcome: 'lapsed', day: '2026-13-45' })))
+      .toBe('No call went out that day. Start Call now again to ask for another day.');
+    expect(CALL_NOW_SENTENCES.waiting_prereqs).toBe(
+      "Christy cannot call yet: HIKU is waiting on the candidate's details, consent or a hold. HIKU checks again every minute.");
   });
 
   const view = (outcome: CallNowOutcome | null, engagementState: string | null, callNow = true): PartnerAssessmentView => ({
@@ -309,12 +334,15 @@ describe('what the TA reads (N12)', () => {
       },
     } as never,
     ...(callNow ? {
-      callNow: { ok: true as const, requestedAt: '2026-12-16T06:00:00.000Z', day: '2026-12-16', outcome, callAt: null, opensAt: '2026-12-17T03:30:00.000Z' },
+      callNow: {
+        ok: true as const, requestedAt: '2026-12-16T06:00:00.000Z', day: '2026-12-16', outcome, callAt: null,
+        opensAt: '2026-12-17T03:30:00.000Z', holdUntil: null, askedLater: false,
+      },
     } : {}),
   });
   const ASSESSMENT = '6a000000-0000-4000-8000-0000000000ab';
-  const lineOf = (v: PartnerAssessmentView) => {
-    const out = computeAshbyView(v, ASSESSMENT, 'https://hiku.example.com');
+  const lineOf = (v: PartnerAssessmentView, switchOn = true) => {
+    const out = computeAshbyView(v, ASSESSMENT, 'https://hiku.example.com', switchOn);
     const meta = (out.body as { metadata?: Array<{ identifier: string; value: unknown }> } | null)?.metadata ?? [];
     return { out, line: meta.find((m) => m.identifier === 'call_now')?.value ?? null };
   };
@@ -327,9 +355,31 @@ describe('what the TA reads (N12)', () => {
     expect((out.body as { assessment_status: unknown }).assessment_status)
       .toEqual((plain.body as { assessment_status: unknown }).assessment_status);
     expect(out.code).toBe(plain.code);
-    expect(lineOf(view('waiting_window', 'eligible')).line).toBe('Christy will call when calling hours open at 9 AM.');
+    expect(lineOf(view('waiting_window', 'eligible')).line).toBe('Calling hours are closed. Christy can call from Thu 17 Dec, 9:00 AM IST.');
     expect(lineOf(view('waiting_cold_off', 'eligible')).line).toBe('Cold calling is off.');
-    expect(lineOf(view('lapsed', 'eligible')).line).toBe('No call went out today. Start Call now again tomorrow.');
+    expect(lineOf(view('lapsed', 'eligible')).line).toBe('No call went out on Wed 16 Dec. Start Call now again to ask for another day.');
+  });
+
+  it('switch off: no Call now line is sent, the rest of the body is unchanged (N20)', () => {
+    const on1 = lineOf(view('stamped', 'eligible'));
+    const off = lineOf(view('stamped', 'eligible'), false);
+    expect(off.line).toBeNull();
+    expect(off.out.code).toBe(on1.out.code);
+    expect((off.out.body as { assessment_status: unknown }).assessment_status)
+      .toEqual((on1.out.body as { assessment_status: unknown }).assessment_status);
+    // The input without the flag (the update worker before it reads the switch) is off too.
+    const plain = computeView({ view: { ...view('stamped', 'eligible'), assessment: { ...view('stamped', 'eligible').assessment, id: ASSESSMENT } },
+      webOrigin: 'https://hiku.example.com', alwaysActs: false });
+    expect(JSON.stringify(plain.body)).not.toContain('call_now');
+  });
+
+  it('after the ordinary cancel stopped Christy, the Call now row sends no stale line (N17)', () => {
+    // refused_booked was final before the stop; the cycle is now cancelled in Ashby, so the row ends.
+    const v = view('refused_booked', 'cancelled');
+    (v.phone as { facts: { engagement: { reason: string } } }).facts.engagement.reason = 'cancelled_in_ashby';
+    const { out, line } = lineOf(v);
+    expect(line).toBeNull();
+    expect(out.code).toBe('phone_stopped');
   });
 
   it('no line before the first press, after the call, on an ended cycle, or for an ordinary row', () => {
@@ -361,7 +411,7 @@ describe('the reconcile tick', () => {
     mailLog: () => undefined,
   })!;
 
-  it('presses open requests only while the call-now switch is on', async () => {
+  it('reads the open requests only while the call-now switch is on', async () => {
     const store = new FakePartnerStore();
     const spy = vi.spyOn(store, 'reconcileCallNow');
     const env: NodeJS.ProcessEnv = { ASHBY_PARTNER_ENABLED: 'true' };
@@ -371,6 +421,24 @@ describe('the reconcile tick', () => {
     env.ASHBY_PARTNER_CALL_NOW_ENABLED = 'true';
     await rt.tickAll();
     expect(spy).toHaveBeenCalledWith('2026-12-16T06:00:00.000Z', 200);
+    await rt.stop();
+  });
+
+  it('presses each open request in its own call; one failing press never blocks the others (N21)', async () => {
+    const store = new FakePartnerStore();
+    const ids = ['6a000000-0000-4000-8000-0000000000f1', '6a000000-0000-4000-8000-0000000000f2', '6a000000-0000-4000-8000-0000000000f3'];
+    vi.spyOn(store, 'reconcileCallNow').mockResolvedValue({
+      status: 'ok', requests: ids.map((assessmentId) => ({ connectionId: CONN_H, assessmentId })),
+    });
+    const pressed: string[] = [];
+    vi.spyOn(store, 'pressCallNow').mockImplementation(async (_c, a) => {
+      pressed.push(a);
+      if (a === ids[0]) throw new Error('boom');
+      return { status: 'ok', outcome: 'stamped', changed: true };
+    });
+    const rt = build({ ASHBY_PARTNER_ENABLED: 'true', ASHBY_PARTNER_CALL_NOW_ENABLED: 'true' }, store);
+    await rt.tickAll();
+    expect(pressed).toEqual(ids);
     await rt.stop();
   });
 

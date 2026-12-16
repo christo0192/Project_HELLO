@@ -261,10 +261,15 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
   /** 0213: every phone start's arguments, as the store received them. */
   phoneStartArgs: StartPhoneArgs[] = [];
   /** 0213: what each phone cancel did to Christy's calls, by assessment id. */
-  phoneStops = new Map<string, 'stopped' | 'pending' | 'nothing_to_stop'>();
+  phoneStops = new Map<string, 'stopped' | 'pending' | 'nothing_to_stop' | 'withdrawn'>();
   /** 0214: Ashby application ids with an attempt created after their Call now request (`called`). */
   callNowCalled = new Set<string>();
-  /** 0214: what an `eligible` cycle answers to a press (the SQL's eligible branch); default `stamped`. */
+  /**
+   * 0214: what an `eligible` or `awaiting_retry` cycle answers to a press, set by a test (default
+   * `stamped`). The fake does NOT model the SQL's checks on that branch (do-not-call, number, dials,
+   * routing, consent, holds, the dials of the day, Guards A and B, the session): those are proven by
+   * app/supabase/tests/ashby_partner_call_now_assert.sql only.
+   */
   callNowEligible = new Map<string, CallNowOutcome>();
   /** 0214: every press, in order (assessment ids). */
   callNowPresses: string[] = [];
@@ -668,6 +673,8 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
             callAt: null,
             // 09:00 IST on the request's day (the SQL answers phone_next_window_open(now)).
             opensAt: `${a.callNow.day}T03:30:00.000Z`,
+            holdUntil: null,
+            askedLater: false,
           },
         }),
       },
@@ -767,7 +774,9 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
 
   /**
    * 0214 `partner_press_call_now`, reduced to the row's facts (the SQL reads the link's newest cycle):
-   * the same first-match order, the same closed outcomes, one update job when the outcome changed.
+   * the SQL's first-match order up to the cycle's state, the same closed outcomes, one update job when
+   * the outcome changed. Past that it answers what the test set in `callNowEligible` (or the window),
+   * so it proves the API around the press, never the press's own checks (the SQL assert file does).
    */
   async pressCallNow(connectionId: string, assessmentId: string, now: string): Promise<CallNowPressAnswer> {
     this.hit('pressCallNow');
@@ -796,7 +805,8 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     else if (state !== 'eligible' && state !== 'awaiting_retry') outcome = 'waiting_prereqs';
     else if (!istWindowOpenMs(nowMs)) outcome = this.callNowEligible.get(x.applicationId) ?? 'waiting_window';
     else outcome = this.callNowEligible.get(x.applicationId) ?? 'stamped';
-    // N15: a missed call's retry that passes every check is brought forward to eligible, then stamped.
+    // N15: a retry that is stamped is moved to eligible (the SQL also writes its ledger row and,
+    // when the request ends without a call, puts its time back: N19, SQL only).
     if (outcome === 'stamped' && state === 'awaiting_retry' && engagement) {
       this.phoneFacts.set(x.id, { ...facts, engagement: { ...engagement, state: 'eligible' } });
     }
@@ -809,23 +819,17 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     return { status: 'ok', outcome, changed };
   }
 
-  /** 0214 `partner_reconcile_call_now`: every open request, first requested first. */
+  /** 0214 `partner_reconcile_call_now`: the open requests, first requested first, ids only (N21). */
   async reconcileCallNow(now: string, limit: number): Promise<CallNowReconcileAnswer> {
     this.hit('reconcileCallNow');
     const nowMs = Date.parse(now);
     if (!Number.isFinite(nowMs) || !Number.isInteger(limit) || limit < 1 || limit > 1000) return { status: 'invalid_request' };
-    const open = [...this.assessments.values()]
+    const requests = [...this.assessments.values()]
       .filter((x) => x.callNow !== undefined && callNowOpen(x.callNow.outcome))
       .sort((p, q) => (p.callNow!.requestedAtMs - q.callNow!.requestedAtMs) || p.id.localeCompare(q.id))
-      .slice(0, limit);
-    let stamped = 0;
-    let changed = 0;
-    for (const x of open) {
-      const r = await this.pressCallNow(x.connectionId, x.id, now);
-      if (r.status === 'ok' && r.outcome === 'stamped') stamped += 1;
-      if (r.status === 'ok' && r.changed) changed += 1;
-    }
-    return { status: 'ok', scanned: open.length, stamped, changed };
+      .slice(0, limit)
+      .map((x) => ({ connectionId: x.connectionId, assessmentId: x.id }));
+    return { status: 'ok', requests };
   }
 
   async cancelPhoneAssessment(connectionId: string, assessmentId: string, now: string): Promise<CancelPhoneAnswer> {
@@ -841,8 +845,13 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     x.state = 'cancelled';
     x.cancelCode = 'cancelled_in_ashby';
     x.updatedAtMs = nowMs;
-    // 0214: a Call now row's open request is cancelled (its stamp cleared in the SQL).
-    if (x.callNow !== undefined && callNowOpen(x.callNow.outcome)) x.callNow.outcome = 'cancelled';
+    // 0214 N17: a Call now row only withdraws its request (its stamp cleared in the SQL): never a
+    // stop, never a stop pending, whatever else is open.
+    if (x.callNow !== undefined) {
+      if (callNowOpen(x.callNow.outcome)) x.callNow.outcome = 'cancelled';
+      this.phoneStops.set(x.id, 'withdrawn');
+      return { status: 'cancelled', stop: 'withdrawn' };
+    }
     this.phoneStopPending.set(x.id, nowMs);
     return { status: 'cancelled', stop: this.workStop(x, nowMs) };
   }
@@ -851,14 +860,6 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
   private workStop(x: FakeAssessment, nowMs: number): 'stopped' | 'pending' | 'nothing_to_stop' {
     const requestedAt = this.phoneStopPending.get(x.id);
     if (requestedAt === undefined) return 'nothing_to_stop';
-    // 0214 N10: another open phone row of the same application still reports on Christy: no stop.
-    const other = [...this.assessments.values()].some((o) => o.id !== x.id && o.connectionId === x.connectionId
-      && o.applicationId === x.applicationId && o.product === 'phone' && LIVE_STATE.has(o.state));
-    if (other) {
-      this.phoneStopPending.delete(x.id);
-      this.phoneStops.set(x.id, 'nothing_to_stop');
-      return 'nothing_to_stop';
-    }
     const facts = (this.phoneFacts.get(x.id) ?? this.defaultPhoneFacts(x)) as Record<string, unknown>;
     const engagement = facts.engagement as { state?: string; reason?: string | null } | null;
     let stop: 'stopped' | 'pending' | 'nothing_to_stop';

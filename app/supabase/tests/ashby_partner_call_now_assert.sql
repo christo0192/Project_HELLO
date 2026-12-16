@@ -11,7 +11,8 @@
 --   P  posture: the new columns and checks, the new functions and the re-declared ones SECURITY
 --      DEFINER with a pinned search_path and service_role only; the urgent read STABLE.
 --   A  the stamp: a ready eligible cycle is stamped (call_now_at, next_eligible_at kept when already
---      due), updated_at, version and state untouched, one update job, the urgent read returns it.
+--      due), updated_at, version and state untouched, the start's job and then the press's own job
+--      (counted before and after), the urgent read returns it.
 --   W  every waiting reason: not imported, no cycle, prerequisites (pending_prereqs, consent, import
 --      not ready), calling hours closed, cold calling off, job paused, a call in progress (the cycle,
 --      another cycle of the person).
@@ -21,17 +22,30 @@
 --   O  order by first press; at most 5 rows; the 30-minute honour and its renewal.
 --   L  lapse at the end of the IST day; a request after closing time is for the next day.
 --   N  the 100 a day cap; a repeated start keeps the first press, an ended request is asked again.
---   X  cancel: alone (Christy stopped, stamp cleared) and beside the other type's open row (stop
---      dropped, stamp cleared, the cycle untouched).
+--   X  cancel (N17): a Call now cancel only withdraws the request, alone or beside the ordinary row
+--      (never a stop, never a stop pending, the cycle untouched but for the stamp); cancelling the
+--      ordinary row beside an open Call now row stops Christy as 0213 does.
 --   C  a live call: waiting, the stamp kept, never returned; then `called` once an attempt follows
 --      the request, and never returned again.
 --   U  an undialable row is never returned (suppressed, paused job, next try moved later).
---   F  next_eligible_at brought forward for a no-answer retry; a booked callback untouched.
+--   F  an eligible cycle whose no-answer retry is later keeps its time (waiting_hold, N18); 2 today.
 --   T  N15: a missed call's retry (awaiting_retry) brought forward exactly as #27b moves it, with one
 --      ledger row, then admitted as a no_answer_retry; refused with 2 dials today or 3 in the cycle and
 --      every waiting reason with nothing moved; yesterday's attempt; both sweeps before and after;
 --      the stamp expiring and the request lapsing; called after an unanswered call; cancel after a move.
---   V  the view carries the request for a Call now row only; the reconcile presses open requests.
+--   H  N18: every kind of hold kept with the row unchanged, the ordinary read and admission still
+--      waiting; the view's hold time; at the hold's end the press stamps.
+--   B  N19: press then cancel (alone, beside the ordinary row), lapse at closing time, closed, another
+--      outcome: the moved retry gets its original time back and list_phone_due offers it then, not
+--      before; a second press brings it forward again; two dials that day: the next day's opening;
+--      nothing put back when a call went out after the move.
+--   K  N17: a Call now cancel with a booking, beside an open ordinary row and as the only row leaves
+--      Christy running; 0213's reconcile after it stops nothing; the ordinary cancel with a Call now row
+--      open stops her, booked call included, and the Call now row then reads the stop.
+--   M  review minors: a bound session exempts the 3-dial refusal (as admission); an infra_deferred
+--      attempt is not `called`; a dead bound session answers before any write.
+--   V  the view carries the request for a Call now row only; the reconcile lists open requests (ids
+--      only, N21) and the API presses each.
 --
 -- The clock is pinned to 5 December 2045 (06:00Z = 11:30 IST). Fixture ids live in
 -- 7f214000-0000-4000-8000-<kind:4><n:8>: 1 connections, 2 roles, 3 types, 9 users, 10 candidates,
@@ -181,6 +195,23 @@ create function _cn.ringing(p_eng uuid, p_seq integer, p_at timestamptz default 
           p_at, p_at + interval '10 minutes', gen_random_uuid(), 'call-now-test', p_at)
 $$;
 
+-- What the API's reconcile tick does (N21): read the open requests (ids only), then press each one.
+-- Returns how many were pressed.
+create function _cn.reconcile(p_now timestamptz) returns integer language plpgsql as $$
+declare r jsonb; q jsonb; n integer := 0;
+begin
+  r := screening_v2.partner_reconcile_call_now(p_now, 1000);
+  if r ->> 'status' <> 'ok' then
+    raise exception 'ASHBY PARTNER CALL NOW FAIL: reconcile answered %', r;
+  end if;
+  for q in select * from jsonb_array_elements(r -> 'requests') loop
+    perform screening_v2.partner_press_call_now((q ->> 'connection_id')::uuid, (q ->> 'assessment_id')::uuid, p_now);
+    n := n + 1;
+  end loop;
+  return n;
+end;
+$$;
+
 create function _cn.jobs(p_assessment uuid) returns integer language sql stable as $$
   select count(*)::integer from screening_v2.job_queue j
    where j.name = 'ashby-partner-update' and j.payload ->> 'assessment_id' = p_assessment::text
@@ -247,7 +278,6 @@ begin
     'screening_v2.partner_reconcile_call_now(timestamptz, integer)'::regprocedure,
     'screening_v2.list_phone_call_now_due(timestamptz, integer, integer, boolean)'::regprocedure,
     'screening_v2.partner_start_phone_assessment(uuid, uuid, text, text, text, text, text, timestamptz)'::regprocedure,
-    'screening_v2.partner_stop_phone(uuid, uuid, timestamptz)'::regprocedure,
     'screening_v2.partner_cancel_phone_assessment(uuid, uuid, timestamptz)'::regprocedure,
     'screening_v2.partner_assessment_view(uuid, uuid)'::regprocedure]
   loop
@@ -260,6 +290,9 @@ begin
       and not has_function_privilege('authenticated', fn, 'execute')
       and not exists (select 1 from pg_proc x, aclexplode(x.proacl) a where x.oid = fn and a.grantee = 0));
   end loop;
+  perform _cn.assert('P the reconcile is STABLE (ids only, it writes nothing; N21)',
+    (select provolatile = 's' from pg_proc
+      where oid = 'screening_v2.partner_reconcile_call_now(timestamptz, integer)'::regprocedure));
   perform _cn.assert('P the urgent read is STABLE (it writes nothing)',
     (select provolatile = 's' from pg_proc
       where oid = 'screening_v2.list_phone_call_now_due(timestamptz, integer, integer, boolean)'::regprocedure));
@@ -313,6 +346,9 @@ begin
                                  from screening_v2.partner_assessments where id = _cn.aid(1)), r::text);
   a := _cn.aid(1);
   perform _cn.assert('A the start never touches the cycle', (select call_now_at is null from screening_v2.phone_engagements where id = e));
+  perform _cn.assert('A the start queues one update job', _cn.jobs(a) = 1);
+  -- The start's job is taken by the worker; the press must queue its own.
+  delete from screening_v2.job_queue where name = 'ashby-partner-update' and payload ->> 'assessment_id' = a::text;
   r := _cn.press(1);
   perform _cn.assert('A a ready eligible cycle is stamped', r ->> 'outcome' = 'stamped' and (r ->> 'changed')::boolean, r::text);
   select * into after from screening_v2.phone_engagements where id = e;
@@ -321,13 +357,14 @@ begin
   perform _cn.assert('A updated_at, version and state untouched (the ordinary due order is unchanged)',
     after.updated_at = before.updated_at and after.version = before.version and after.state = 'eligible'
     and (to_jsonb(after) - 'call_now_at') = (to_jsonb(before) - 'call_now_at'));
-  perform _cn.assert('A the start and the changed outcome queue update jobs (deduped per assessment)', _cn.jobs(a) >= 1);
+  perform _cn.assert('A the changed outcome queues exactly one update job', _cn.jobs(a) = 1);
+  delete from screening_v2.job_queue where name = 'ashby-partner-update' and payload ->> 'assessment_id' = a::text;
   perform _cn.assert('A the urgent read returns it', _cn.urgent() = array[e]);
   perform _cn.assert('A list_phone_due still returns it (an ordinary due row; N9: the probe sees it)',
     exists (select 1 from screening_v2.list_phone_due(_cn.at(), 200, 60) d where d.id = e));
   r := _cn.press(1, _cn.at(1));
-  perform _cn.assert('A a press a minute later keeps the stamp and changes nothing',
-    r ->> 'outcome' = 'stamped' and not (r ->> 'changed')::boolean
+  perform _cn.assert('A a press a minute later keeps the stamp and changes nothing (no job)',
+    r ->> 'outcome' = 'stamped' and not (r ->> 'changed')::boolean and _cn.jobs(a) = 0
     and (select call_now_at = _cn.at() from screening_v2.phone_engagements where id = e), r::text);
   perform _cn.assert('A no attempt, appointment or cycle was created',
     not exists (select 1 from screening_v2.phone_call_attempts where engagement_id = e)
@@ -338,7 +375,7 @@ $$;
 
 -- ── W. Every waiting reason ──────────────────────────────────────────────────────────────────
 do $$
-declare e uuid; e2 uuid;
+declare e uuid; e2 uuid; r jsonb;
 begin
   perform _cn.assert('W not imported', _cn.go(101) = 'waiting_not_imported');
   perform _cn.person(102);
@@ -350,10 +387,12 @@ begin
   perform _cn.person(105, p_resume => false); perform _cn.eng(105);
   perform _cn.assert('W eligible with the import not ready', _cn.go(105) = 'waiting_prereqs');
   perform _cn.person(106); e := _cn.eng(106);
-  perform _cn.assert('W calling hours closed (21:30 IST)', _cn.go(106, _cn.at(600)) = 'waiting_window'
-    and (select call_now_at is null from screening_v2.phone_engagements where id = e));
+  r := to_jsonb(_cn.go(106, _cn.at(600)));
+  perform _cn.assert('W calling hours closed (21:30 IST)', r #>> '{}' = 'waiting_window'
+    and (select call_now_at is null from screening_v2.phone_engagements where id = e), r::text);
   perform _cn.person(107, p_mapping => 3, p_lane => 'cold'); perform _cn.eng(107, p_role => 3);
-  perform _cn.assert('W cold calling off', _cn.go(107) = 'waiting_cold_off', coalesce(_cn.outcome(107), 'null'));
+  r := to_jsonb(_cn.go(107));
+  perform _cn.assert('W cold calling off', r #>> '{}' = 'waiting_cold_off', r::text);
   perform _cn.person(108); perform _cn.eng(108);
   update screening_v2.ashby_application_links set job_mapping_id = _cn.id(13, 2) where id = _cn.link(108);
   perform _cn.assert('W the job paused (a cycle exists, so the start is allowed)', _cn.go(108) = 'waiting_job_paused');
@@ -521,38 +560,49 @@ begin
 end;
 $$;
 
--- ── X. Cancel ────────────────────────────────────────────────────────────────────────────────
+-- ── X. Cancel (N17: a Call now cancel only withdraws the request) ────────────────────────────
 do $$
 declare e uuid; r jsonb; before jsonb;
 begin
-  -- Alone: the request dropped, the stamp cleared, Christy stopped.
+  -- Alone: the request withdrawn, the stamp cleared, Christy NOT stopped, no stop pending.
   perform _cn.person(601); e := _cn.eng(601);
   perform _cn.assert('X stamped', _cn.go(601) = 'stamped');
+  select to_jsonb(x) - 'call_now_at' into before from screening_v2.phone_engagements x where x.id = e;
   r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(601), _cn.at(1));
-  perform _cn.assert('X a Call now cancel with no other open row stops Christy', r = jsonb_build_object('status', 'cancelled', 'stop', 'stopped'), r::text);
-  perform _cn.assert('X its request is cancelled and the stamp cleared', _cn.outcome(601) = 'cancelled'
-    and (select call_now_at is null and state = 'cancelled' and state_reason = 'cancelled_in_ashby'
-           from screening_v2.phone_engagements where id = e));
-  -- Beside the ordinary type's open row: the stop is dropped, the cycle untouched.
+  perform _cn.assert('X a Call now cancel with no other open row only withdraws the request',
+    r = jsonb_build_object('status', 'cancelled', 'stop', 'withdrawn'), r::text);
+  perform _cn.assert('X its request is cancelled, the row settled, no stop pending, the stamp cleared, the cycle otherwise untouched',
+    _cn.outcome(601) = 'cancelled'
+    and (select state = 'cancelled' and cancel_code = 'cancelled_in_ashby' and not phone_stop_pending
+           from screening_v2.partner_assessments where id = _cn.aid(601))
+    and (select call_now_at is null from screening_v2.phone_engagements where id = e)
+    and (select to_jsonb(x) - 'call_now_at' from screening_v2.phone_engagements x where x.id = e) = before);
+  perform _cn.assert('X never in the urgent read again; the ordinary read still has it',
+    not (_cn.urgent(_cn.at(2)) @> array[e])
+    and exists (select 1 from screening_v2.list_phone_due(_cn.at(2), 1000, 60) d where d.id = e));
+  -- Beside the ordinary type's open row: the same.
   perform _cn.person(602); e := _cn.eng(602);
   perform _cn.assert('X the ordinary type is open', _cn.start(602, p_type => 1) ->> 'status' = 'ok');
   perform _cn.assert('X stamped', _cn.go(602) = 'stamped');
   select to_jsonb(x) - 'call_now_at' into before from screening_v2.phone_engagements x where x.id = e;
   r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(602), _cn.at(1));
-  perform _cn.assert('X beside another open phone row the stop is dropped', r = jsonb_build_object('status', 'cancelled', 'stop', 'nothing_to_stop'), r::text);
-  perform _cn.assert('X the request cancelled, the stamp cleared, the cycle otherwise untouched',
+  perform _cn.assert('X beside another open phone row: withdrawn too', r = jsonb_build_object('status', 'cancelled', 'stop', 'withdrawn'), r::text);
+  perform _cn.assert('X the request cancelled, the stamp cleared, the cycle otherwise untouched, the ordinary row open',
     _cn.outcome(602) = 'cancelled'
     and (select call_now_at is null from screening_v2.phone_engagements where id = e)
-    and (select to_jsonb(x) - 'call_now_at' from screening_v2.phone_engagements x where x.id = e) = before);
+    and (select to_jsonb(x) - 'call_now_at' from screening_v2.phone_engagements x where x.id = e) = before
+    and (select state in ('starting', 'active') and not phone_stop_pending
+           from screening_v2.partner_assessments where id = _cn.aid(602, 1)));
   perform _cn.assert('X never in the urgent read again', not (_cn.urgent(_cn.at(2)) @> array[e]));
-  -- The ordinary row cancelled while the Call now row is open: the stop is dropped too.
+  -- The ordinary row cancelled while the Call now row is open: Christy stops, as 0213.
   perform _cn.person(603); e := _cn.eng(603);
   perform _cn.start(603, p_type => 1);
   perform _cn.assert('X stamped', _cn.go(603) = 'stamped');
   r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(603, 1), _cn.at(1));
-  perform _cn.assert('X cancelling the ordinary row beside an open Call now row stops nothing',
-    r = jsonb_build_object('status', 'cancelled', 'stop', 'nothing_to_stop')
-    and (select state = 'eligible' and call_now_at is not null from screening_v2.phone_engagements where id = e), r::text);
+  perform _cn.assert('X cancelling the ordinary row beside an open Call now row stops Christy (0213)',
+    r = jsonb_build_object('status', 'cancelled', 'stop', 'stopped')
+    and (select state = 'cancelled' and state_reason = 'cancelled_in_ashby' from screening_v2.phone_engagements where id = e)
+    and not (_cn.urgent(_cn.at(2)) @> array[e]), r::text);
 end;
 $$;
 
@@ -602,24 +652,26 @@ begin
 end;
 $$;
 
--- ── F. A no-answer retry brought forward; a booked callback untouched ────────────────────────
+-- ── F. A waiting no-answer retry on an eligible cycle keeps its time (N18) ─────────────────────
 do $$
-declare e uuid; e2 uuid; before jsonb;
+declare e uuid; e2 uuid; before jsonb; r jsonb;
 begin
   perform _cn.person(901); e := _cn.eng(901);
   perform _cn.dial(e, 1, '2045-12-04T05:00:00Z');
   update screening_v2.phone_engagements set no_answer_attempts = 1, next_eligible_at = _cn.at(150) where id = e;
-  perform _cn.assert('F a waiting no-answer retry is stamped', _cn.go(901) = 'stamped');
-  perform _cn.assert('F its next try is brought forward to now',
-    (select next_eligible_at = _cn.at() and call_now_at = _cn.at() and state = 'eligible'
-       from screening_v2.phone_engagements where id = e));
-  perform _cn.assert('F and it is in the urgent read', _cn.urgent(_cn.at(1)) @> array[e]);
-  -- Today's limit used up: not brought forward.
+  select to_jsonb(x) into before from screening_v2.phone_engagements x where x.id = e;
+  r := to_jsonb(_cn.go(901));
+  perform _cn.assert('F an eligible cycle with its next try later: waiting_hold, never shortened', r #>> '{}' = 'waiting_hold', r::text);
+  perform _cn.assert('F the row unchanged, not in the urgent read',
+    (select to_jsonb(x) from screening_v2.phone_engagements x where x.id = e) = before
+    and not (_cn.urgent(_cn.at(1)) @> array[e]));
+  -- Today's limit used up: refused before any hold is looked at.
   perform _cn.person(902); e2 := _cn.eng(902);
   perform _cn.dial(e2, 1, _cn.at(-200)); perform _cn.dial(e2, 2, _cn.at(-100), 2);
-  update screening_v2.phone_engagements set no_answer_attempts = 2, next_eligible_at = '2045-12-06T04:00:00Z' where id = e2;
+  update screening_v2.phone_engagements set no_answer_attempts = 2 where id = e2;
   select to_jsonb(x) into before from screening_v2.phone_engagements x where x.id = e2;
-  perform _cn.assert('F today''s 2 calls used: refused', _cn.go(902) = 'refused_two_today');
+  r := to_jsonb(_cn.go(902));
+  perform _cn.assert('F today''s 2 calls used: refused', r #>> '{}' = 'refused_two_today', r::text);
   perform _cn.assert('F next try untouched', (select to_jsonb(x) from screening_v2.phone_engagements x where x.id = e2) = before);
 end;
 $$;
@@ -706,9 +758,9 @@ begin
     r ->> 'outcome' = 'called'
     and (select state = 'awaiting_retry' and call_now_at is null from screening_v2.phone_engagements where id = e)
     and _cn.ledger(e) = 1, r::text);
-  r := screening_v2.partner_reconcile_call_now(_cn.at(10), 1000);
-  perform _cn.assert('T called is final: the reconcile and later presses leave it',
-    _cn.press(1001, _cn.at(11)) = jsonb_build_object('status', 'final', 'outcome', 'called')
+  r := _cn.press(1001, _cn.at(11));
+  perform _cn.assert('T called is final: a later press leaves it',
+    r = jsonb_build_object('status', 'final', 'outcome', 'called')
     and (select state = 'awaiting_retry' from screening_v2.phone_engagements where id = e)
     and not (_cn.urgent(_cn.at(11)) @> array[e]));
 
@@ -819,18 +871,22 @@ begin
   r := to_jsonb(_cn.go(1017));
   perform _cn.assert('T8 moved and stamped', r #>> '{}' = 'stamped');
   r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1017), _cn.at(1));
-  perform _cn.assert('T cancel alone after a move: request cancelled, Christy stopped (as 0213), stamp cleared',
-    r ->> 'status' = 'cancelled' and r ->> 'stop' = 'stopped'
+  perform _cn.assert('T cancel alone after a move: request withdrawn, Christy not stopped, the retry put back (N17, N19)',
+    r ->> 'status' = 'cancelled' and r ->> 'stop' = 'withdrawn'
     and (select call_now_outcome = 'cancelled' from screening_v2.partner_assessments where id = _cn.aid(1017))
-    and (select state = 'cancelled' and call_now_at is null from screening_v2.phone_engagements where id = e), r::text);
+    and (select state = 'eligible' and call_now_at is null
+                and next_eligible_at = _cn.at(-19) + screening_v2.phone_same_day_retry_delay()
+           from screening_v2.phone_engagements where id = e), r::text);
   e := _cn.retrying(1018, array[_cn.at(-20)]);
   perform _cn.assert('T8 the ordinary type starts', _cn.start(1018, _cn.at(), 1) ->> 'status' = 'ok');
   r := to_jsonb(_cn.go(1018));
   perform _cn.assert('T8 moved and stamped (beside the ordinary row)', r #>> '{}' = 'stamped');
   r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1018), _cn.at(1));
-  perform _cn.assert('T cancel beside the ordinary row: stamp cleared, the cycle stays eligible (the ordinary queue calls)',
+  perform _cn.assert('T cancel beside the ordinary row: stamp cleared, the cycle stays eligible at its original time',
     r ->> 'status' = 'cancelled'
-    and (select state = 'eligible' and call_now_at is null from screening_v2.phone_engagements where id = e), r::text);
+    and (select state = 'eligible' and call_now_at is null
+                and next_eligible_at = _cn.at(-19) + screening_v2.phone_same_day_retry_delay()
+           from screening_v2.phone_engagements where id = e), r::text);
 
   -- b. After refused_booked the booking is untouched by the press, the reconcile and a cancel of the
   -- Call now row beside the open ordinary row. Cancelling the LAST open phone row stops Christy as
@@ -844,17 +900,301 @@ begin
   perform _cn.assert('T b the ordinary type starts', _cn.start(1019, _cn.at(), 1) ->> 'status' = 'ok');
   r := to_jsonb(_cn.go(1019));
   perform _cn.assert('T b refused_booked', r #>> '{}' = 'refused_booked', r::text);
-  r := screening_v2.partner_reconcile_call_now(_cn.at(3), 1000);
+  perform _cn.reconcile(_cn.at(3));
   r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1019), _cn.at(4));
   perform _cn.assert('T b cancel of the Call now row beside the ordinary row: the booking and its cycle untouched',
     r ->> 'status' = 'cancelled'
     and (select status = 'confirmed' from screening_v2.phone_appointments where id = ap)
     and (select state = 'scheduled' from screening_v2.phone_engagements where id = e), r::text);
   r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1019, 1), _cn.at(5));
-  perform _cn.assert('T b then cancelling the last open phone row stops Christy and her booking (0213, N10)',
+  perform _cn.assert('T b then cancelling the ordinary row stops Christy and her booking (0213, N17)',
     r ->> 'stop' = 'stopped'
     and (select status = 'cancelled' from screening_v2.phone_appointments where id = ap)
     and (select state = 'cancelled' from screening_v2.phone_engagements where id = e), r::text);
+end;
+$$;
+
+-- ── H. N18: holds are kept ───────────────────────────────────────────────────────────────────
+-- An eligible cycle whose next try is later (the candidate asked in the call to be called later,
+-- provider pacing, a reclaimed lease, the questions grace) answers waiting_hold: nothing is written,
+-- the ordinary read and admission still wait for the hold. At the hold's end the press stamps it.
+create function _cn.due(p_eng uuid, p_now timestamptz) returns boolean language sql stable as $$
+  select exists (select 1 from screening_v2.list_phone_due(p_now, 1000, 60) d where d.id = p_eng)
+$$;
+
+create function _cn.eng_of(p_n integer) returns uuid language sql stable as $$
+  select e.id from screening_v2.phone_engagements e where e.application_link_id = _cn.link(p_n)
+   order by e.cycle_number desc, e.created_at desc, e.id desc limit 1
+$$;
+
+do $$
+declare e uuid; r jsonb; before jsonb; v jsonb; i integer;
+  reasons text[] := array['callback_deferred_in_call', 'infra_deferred', 'lease_reclaimed', null];
+begin
+  for i in 1..4 loop
+    perform _cn.person(1100 + i); e := _cn.eng(1100 + i);
+    perform _cn.dial(e, 1, _cn.at(-30));
+    update screening_v2.phone_engagements
+       set state_reason = reasons[i], next_eligible_at = _cn.at(90), last_attempt_at = _cn.at(-29)
+     where id = e;
+    select to_jsonb(x) into before from screening_v2.phone_engagements x where x.id = e;
+    r := to_jsonb(_cn.go(1100 + i));
+    perform _cn.assert('H hold ' || coalesce(reasons[i], 'without a reason') || ': waiting_hold',
+      r #>> '{}' = 'waiting_hold', r::text);
+    perform _cn.assert('H hold ' || coalesce(reasons[i], 'without a reason') || ': the row unchanged',
+      (select to_jsonb(x) from screening_v2.phone_engagements x where x.id = e) = before);
+    perform _cn.assert('H hold ' || coalesce(reasons[i], 'without a reason') || ': not urgent, not due',
+      not (_cn.urgent(_cn.at(1)) @> array[e]) and not _cn.due(e, _cn.at(9)));
+    r := screening_v2.admit_phone_attempt(e, 'initial', 'call-now-test', 60, _cn.at(9));
+    perform _cn.assert('H hold ' || coalesce(reasons[i], 'without a reason') || ': admission still refuses',
+      r ->> 'status' <> 'ok', r::text);
+  end loop;
+  v := screening_v2.partner_assessment_view(_cn.id(1, 1), _cn.aid(1101));
+  perform _cn.assert('H the view carries the hold time and that the candidate asked to be called later',
+    (v -> 'call_now' ->> 'hold_until')::timestamptz = _cn.at(90)
+    and (v -> 'call_now' ->> 'asked_later')::boolean, v::text);
+  v := screening_v2.partner_assessment_view(_cn.id(1, 1), _cn.aid(1104));
+  perform _cn.assert('H a hold with no reason: the time, not asked later',
+    (v -> 'call_now' ->> 'hold_until')::timestamptz = _cn.at(90)
+    and not (v -> 'call_now' ->> 'asked_later')::boolean, v::text);
+  r := _cn.press(1101, _cn.at(91));
+  perform _cn.assert('H at the end of the hold the press stamps it',
+    r ->> 'outcome' = 'stamped' and _cn.urgent(_cn.at(92)) @> array[_cn.eng_of(1101)], r::text);
+end;
+$$;
+
+-- ── B. N19: a withdrawn request puts a moved retry back ──────────────────────────────────────
+-- When the stamp is cleared (cancel, lapse, closed, another outcome) and no call went out since the
+-- move, the moved retry stays eligible with its original time: last_attempt_at + the same-day delay,
+-- or the next day's opening when that day's two dials are used. The ordinary read and admission then
+-- wait for that time.
+do $$
+declare e uuid; r jsonb; before jsonb; back timestamptz;
+begin
+  -- B1: cancel of the Call now row, the only row.
+  e := _cn.retrying(1111, array[_cn.at(-10)]);
+  back := _cn.at(-9) + screening_v2.phone_same_day_retry_delay();
+  r := to_jsonb(_cn.go(1111));
+  perform _cn.assert('B1 moved and stamped', r #>> '{}' = 'stamped');
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1111), _cn.at(1));
+  perform _cn.assert('B1 cancel alone: withdrawn, Christy not stopped',
+    r ->> 'status' = 'cancelled' and r ->> 'stop' = 'withdrawn', r::text);
+  perform _cn.assert('B1 the retry gets its original time back, still eligible, stamp cleared',
+    (select state = 'eligible' and call_now_at is null and next_eligible_at = back
+       from screening_v2.phone_engagements where id = e));
+  perform _cn.assert('B1 the ordinary read waits for that time, then offers it',
+    not _cn.due(e, _cn.at(2)) and not _cn.due(e, back - interval '1 minute') and _cn.due(e, back));
+  r := screening_v2.admit_phone_attempt(e, 'no_answer_retry', 'call-now-test', 60, _cn.at(3));
+  perform _cn.assert('B1 admission refuses it before that time', r ->> 'status' <> 'ok', r::text);
+
+  -- B2: cancel of the Call now row beside an open ordinary row (review M2).
+  e := _cn.retrying(1112, array[_cn.at(-10)]);
+  perform _cn.assert('B2 the ordinary type starts', _cn.start(1112, _cn.at(), 1) ->> 'status' = 'ok');
+  r := to_jsonb(_cn.go(1112));
+  perform _cn.assert('B2 moved and stamped', r #>> '{}' = 'stamped');
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1112), _cn.at(1));
+  perform _cn.assert('B2 put back beside the ordinary row: not due 2 minutes later, due at the original time',
+    r ->> 'status' = 'cancelled'
+    and (select state = 'eligible' and next_eligible_at = back from screening_v2.phone_engagements where id = e)
+    and not _cn.due(e, _cn.at(3)) and _cn.due(e, back), r::text);
+  r := screening_v2.admit_phone_attempt(e, 'no_answer_retry', 'call-now-test', 60, _cn.at(3));
+  perform _cn.assert('B2 admission refuses it 2 minutes later', r ->> 'status' <> 'ok', r::text);
+
+  -- B3: the request lapses when calling hours close (a dial at 19:00 IST, moved at 19:10).
+  e := _cn.retrying(1113, array['2045-12-05T13:30:00Z'::timestamptz]);
+  back := '2045-12-05T13:31:00Z'::timestamptz + screening_v2.phone_same_day_retry_delay();
+  r := to_jsonb(_cn.go(1113, '2045-12-05T13:40:00Z'));
+  perform _cn.assert('B3 moved and stamped', r #>> '{}' = 'stamped');
+  r := _cn.press(1113, '2045-12-05T15:31:00Z');
+  perform _cn.assert('B3 lapsed at closing time: put back', r ->> 'outcome' = 'lapsed'
+    and (select state = 'eligible' and call_now_at is null and next_eligible_at = back
+           from screening_v2.phone_engagements where id = e), r::text);
+  perform _cn.assert('B3 the ordinary read waits for the original time',
+    not _cn.due(e, '2045-12-05T15:32:00Z') and not _cn.due(e, back - interval '1 minute') and _cn.due(e, back));
+
+  -- B4: the assessment closes (expired): put back.
+  e := _cn.retrying(1114, array[_cn.at(-10)]);
+  back := _cn.at(-9) + screening_v2.phone_same_day_retry_delay();
+  r := to_jsonb(_cn.go(1114));
+  perform _cn.assert('B4 moved and stamped', r #>> '{}' = 'stamped');
+  update screening_v2.partner_assessments set state = 'cancelled', cancel_code = 'phone_expired' where id = _cn.aid(1114);
+  r := _cn.press(1114, _cn.at(1));
+  perform _cn.assert('B4 closed: put back', r ->> 'outcome' = 'closed'
+    and (select state = 'eligible' and call_now_at is null and next_eligible_at = back
+           from screening_v2.phone_engagements where id = e)
+    and not _cn.due(e, _cn.at(2)), r::text);
+
+  -- B5: another outcome (the job paused), then a second press once it is enabled again.
+  e := _cn.retrying(1115, array[_cn.at(-10)]);
+  r := to_jsonb(_cn.go(1115));
+  perform _cn.assert('B5 moved and stamped', r #>> '{}' = 'stamped');
+  update screening_v2.ashby_application_links set job_mapping_id = _cn.id(13, 2) where id = _cn.link(1115);
+  r := _cn.press(1115, _cn.at(1));
+  perform _cn.assert('B5 job paused: put back', r ->> 'outcome' = 'waiting_job_paused'
+    and (select state = 'eligible' and call_now_at is null and next_eligible_at = back
+           from screening_v2.phone_engagements where id = e), r::text);
+  update screening_v2.ashby_application_links set job_mapping_id = _cn.id(13, 1) where id = _cn.link(1115);
+  r := _cn.press(1115, _cn.at(3));
+  perform _cn.assert('B5 a second press brings it forward again (no second move, no second ledger row)',
+    r ->> 'outcome' = 'stamped' and _cn.ledger(e) = 1
+    and (select state = 'eligible' and next_eligible_at = _cn.at(3) and call_now_at = _cn.at(3)
+           from screening_v2.phone_engagements where id = e), r::text);
+  perform _cn.assert('B5 and the urgent read has it', _cn.urgent(_cn.at(4)) @> array[e]);
+
+  -- B6: that day's two dials used (one dated before the request, so no call followed it): the next
+  -- day's opening.
+  e := _cn.retrying(1116, array[_cn.at(-200)]);
+  r := to_jsonb(_cn.go(1116));
+  perform _cn.assert('B6 moved and stamped', r #>> '{}' = 'stamped');
+  perform _cn.dial(e, 2, _cn.at(-5), 2);
+  update screening_v2.phone_engagements set last_attempt_at = _cn.at(-4) where id = e;
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1116), _cn.at(1));
+  perform _cn.assert('B6 two dials that day: put back to the next day''s opening (09:00 IST)',
+    (select state = 'eligible' and next_eligible_at = '2045-12-06T03:30:00Z'
+       from screening_v2.phone_engagements where id = e), r::text);
+
+  -- B7: a call went out after the move: nothing is put back.
+  e := _cn.retrying(1117, array[_cn.at(-10)]);
+  r := to_jsonb(_cn.go(1117));
+  perform _cn.assert('B7 moved and stamped', r #>> '{}' = 'stamped');
+  r := screening_v2.admit_phone_attempt(e, 'no_answer_retry', 'call-now-test', 60, _cn.at(1));
+  perform _cn.assert('B7 admitted', r ->> 'status' = 'ok', r::text);
+  update screening_v2.phone_call_attempts set state = 'ended', outcome_class = 'no_answer', ended_at = _cn.at(2)
+   where engagement_id = e and state <> 'ended';
+  update screening_v2.phone_engagements set state = 'awaiting_retry', no_answer_attempts = 2, last_attempt_at = _cn.at(2),
+         next_eligible_at = '2045-12-06T03:30:00Z'
+   where id = e;
+  select to_jsonb(x) - 'call_now_at' into before from screening_v2.phone_engagements x where x.id = e;
+  r := _cn.press(1117, _cn.at(3));
+  perform _cn.assert('B7 called: the stamp cleared, nothing else touched', r ->> 'outcome' = 'called'
+    and (select call_now_at is null from screening_v2.phone_engagements where id = e)
+    and (select to_jsonb(x) - 'call_now_at' from screening_v2.phone_engagements x where x.id = e) = before, r::text);
+end;
+$$;
+
+-- ── K. N17: cancelling a Call now row only withdraws the request ─────────────────────────────
+do $$
+declare e uuid; r jsonb; ap uuid; n0 integer;
+begin
+  -- K1: with a booking, as the only row.
+  perform _cn.person(1121); e := _cn.eng(1121, 'scheduled');
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_by, created_at, updated_at)
+  values (e, '2045-12-06T06:00:00Z', '2045-12-06T06:30:00Z', '2045-12-06', 'confirmed', 'candidate_voice',
+          _cn.id(9, 1), _cn.at(-5), _cn.at(-5))
+  returning id into ap;
+  r := to_jsonb(_cn.go(1121));
+  perform _cn.assert('K1 refused_booked', r #>> '{}' = 'refused_booked', r::text);
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1121), _cn.at(1));
+  perform _cn.assert('K1 cancel with a booking: withdrawn, no stop pending, the booking and its cycle untouched',
+    r ->> 'status' = 'cancelled' and r ->> 'stop' = 'withdrawn'
+    and (select state = 'cancelled' and not phone_stop_pending and call_now_outcome = 'refused_booked'
+           from screening_v2.partner_assessments where id = _cn.aid(1121))
+    and (select status = 'confirmed' from screening_v2.phone_appointments where id = ap)
+    and (select state = 'scheduled' from screening_v2.phone_engagements where id = e), r::text);
+  -- K2: beside an open ordinary row.
+  perform _cn.person(1122); e := _cn.eng(1122);
+  perform _cn.assert('K2 the ordinary type starts', _cn.start(1122, _cn.at(), 1) ->> 'status' = 'ok');
+  r := to_jsonb(_cn.go(1122));
+  perform _cn.assert('K2 stamped', r #>> '{}' = 'stamped');
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1122), _cn.at(1));
+  perform _cn.assert('K2 cancel beside the ordinary row: Christy still calls, the ordinary row untouched',
+    r ->> 'stop' = 'withdrawn'
+    and (select state = 'eligible' and call_now_at is null from screening_v2.phone_engagements where id = e)
+    and (select state in ('starting', 'active') and not phone_stop_pending
+           from screening_v2.partner_assessments where id = _cn.aid(1122, 1))
+    and _cn.due(e, _cn.at(2)), r::text);
+  -- K3: the only row, no booking.
+  perform _cn.person(1123); e := _cn.eng(1123);
+  r := to_jsonb(_cn.go(1123));
+  perform _cn.assert('K3 stamped', r #>> '{}' = 'stamped');
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1123), _cn.at(1));
+  perform _cn.assert('K3 cancel as the only row: Christy still calls',
+    r ->> 'stop' = 'withdrawn' and (select call_now_outcome = 'cancelled' and not phone_stop_pending
+                                       from screening_v2.partner_assessments where id = _cn.aid(1123))
+    and (select state = 'eligible' and terminal_at is null from screening_v2.phone_engagements where id = e)
+    and _cn.due(e, _cn.at(2)), r::text);
+  -- K5: 0213's reconcile after those cancels stops nothing.
+  n0 := (select count(*) from screening_v2.phone_call_events where event_type like 'engagement.%cancel%');
+  r := screening_v2.partner_reconcile_phone_assessments(_cn.at(5), 1000);
+  perform _cn.assert('K5 0213''s reconcile after cancelled Call now rows stops nothing',
+    (select state = 'scheduled' from screening_v2.phone_engagements where id = _cn.eng_of(1121))
+    and (select status = 'confirmed' from screening_v2.phone_appointments where id = ap)
+    and (select state = 'eligible' from screening_v2.phone_engagements where id = _cn.eng_of(1122))
+    and (select state = 'eligible' from screening_v2.phone_engagements where id = _cn.eng_of(1123))
+    and (select count(*) from screening_v2.phone_call_events where event_type like 'engagement.%cancel%') = n0, r::text);
+  -- K4: cancelling the ORDINARY row with a Call now row open stops Christy, booked call included.
+  perform _cn.person(1124); e := _cn.eng(1124, 'scheduled');
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_by, created_at, updated_at)
+  values (e, '2045-12-06T06:00:00Z', '2045-12-06T06:30:00Z', '2045-12-06', 'confirmed', 'candidate_voice',
+          _cn.id(9, 1), _cn.at(-5), _cn.at(-5))
+  returning id into ap;
+  perform _cn.assert('K4 the ordinary type starts', _cn.start(1124, _cn.at(), 1) ->> 'status' = 'ok');
+  r := to_jsonb(_cn.go(1124));
+  perform _cn.assert('K4 the Call now row: refused_booked', r #>> '{}' = 'refused_booked', r::text);
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1124, 1), _cn.at(1));
+  perform _cn.assert('K4 cancel of the ordinary row stops Christy and her booking (0213)',
+    r ->> 'stop' = 'stopped'
+    and (select status = 'cancelled' from screening_v2.phone_appointments where id = ap)
+    and (select state = 'cancelled' from screening_v2.phone_engagements where id = e), r::text);
+  perform _cn.assert('K4 the Call now row reads the stop: no booked time, the cycle cancelled in Ashby',
+    (select v -> 'call_now' ->> 'call_at' is null
+            and v -> 'phone' -> 'engagement' ->> 'state' = 'cancelled'
+       from (select screening_v2.partner_assessment_view(_cn.id(1, 1), _cn.aid(1124)) v) q));
+  -- K6: an open Call now request beside it, the ordinary row cancelled: the request then reads the stop.
+  perform _cn.person(1125); e := _cn.eng(1125);
+  perform _cn.assert('K6 the ordinary type starts', _cn.start(1125, _cn.at(), 1) ->> 'status' = 'ok');
+  r := to_jsonb(_cn.go(1125));
+  perform _cn.assert('K6 stamped', r #>> '{}' = 'stamped');
+  r := screening_v2.partner_cancel_phone_assessment(_cn.id(1, 1), _cn.aid(1125, 1), _cn.at(1));
+  perform _cn.assert('K6 the ordinary cancel stops Christy', r ->> 'stop' = 'stopped'
+    and (select state = 'cancelled' from screening_v2.phone_engagements where id = e), r::text);
+  r := _cn.press(1125, _cn.at(2));
+  perform _cn.assert('K6 the Call now request then answers refused_finished and leaves the urgent read',
+    r ->> 'outcome' = 'refused_finished' and not (_cn.urgent(_cn.at(2)) @> array[e]), r::text);
+end;
+$$;
+
+-- ── M. Review minors: 3-dial exemptions, infra_deferred, a dead bound session ────────────────
+do $$
+declare e uuid; r jsonb; s uuid; before jsonb;
+begin
+  -- m2: 3 dials reached, but the cycle is bound to a live session (consent given): exempt, as admission.
+  perform _cn.person(1131); e := _cn.eng(1131);
+  perform _cn.dial(e, 1, '2045-12-02T06:00:00Z'); perform _cn.dial(e, 2, '2045-12-03T06:00:00Z');
+  perform _cn.dial(e, 3, '2045-12-04T06:00:00Z');
+  insert into screening_v2.call_sessions (candidate_id, role_id, mode, provider, status, started_at, phone_engagement_id)
+  values (_cn.id(10, 1131), _cn.id(2, 2), 'live', 'livekit', 'created', _cn.at(-60), e)
+  returning id into s;
+  update screening_v2.phone_engagements set session_id = s, no_answer_attempts = 2 where id = e;
+  r := to_jsonb(_cn.go(1131));
+  perform _cn.assert('M m2 3 dials but a bound session: exempt as admission is, stamped', r #>> '{}' = 'stamped', r::text);
+  -- m5: an attempt abandoned infra_deferred never went out: not `called`. Later in the day, so the
+  -- earlier sections' stamps (30 minutes) no longer fill the urgent read's 5 places.
+  perform _cn.person(1132); e := _cn.eng(1132);
+  r := to_jsonb(_cn.go(1132, _cn.at(200)));
+  perform _cn.assert('M m5 stamped', r #>> '{}' = 'stamped');
+  insert into screening_v2.phone_call_attempts
+    (engagement_id, attempt_seq, epoch, kind, state, abandon_reason, ist_date, ist_day_seq,
+     prior_engagement_state, admitted_at, ended_at, created_at)
+  values (e, 1, 0, 'initial', 'abandoned', 'infra_deferred', screening_v2.phone_ist_date(_cn.at(201)), 1, 'eligible',
+          _cn.at(201), _cn.at(201), _cn.at(201));
+  r := _cn.press(1132, _cn.at(202));
+  perform _cn.assert('M m5 an infra_deferred attempt is not a call: still stamped and in the urgent read',
+    r ->> 'outcome' = 'stamped' and _cn.urgent(_cn.at(203)) @> array[e], r::text);
+  -- m6: a retry bound to a dead session: waiting_retry, nothing moved.
+  e := _cn.retrying(1133, array[_cn.at(-10)]);
+  insert into screening_v2.call_sessions (candidate_id, role_id, mode, provider, status, started_at, phone_engagement_id)
+  values (_cn.id(10, 1133), _cn.id(2, 2), 'live', 'livekit', 'created', _cn.at(-60), e)
+  returning id into s;
+  update screening_v2.call_sessions set status = 'failed' where id = s;
+  update screening_v2.phone_engagements set session_id = s where id = e;
+  select to_jsonb(x) into before from screening_v2.phone_engagements x where x.id = e;
+  r := to_jsonb(_cn.go(1133));
+  perform _cn.assert('M m6 a dead bound session: waiting_retry, the row unchanged, no ledger row',
+    r #>> '{}' = 'waiting_retry'
+    and (select to_jsonb(x) from screening_v2.phone_engagements x where x.id = e) = before and _cn.ledger(e) = 0, r::text);
 end;
 $$;
 
@@ -873,7 +1213,14 @@ begin
   v := screening_v2.partner_assessment_view(_cn.id(1, 1), _cn.aid(602, 1));
   perform _cn.assert('V an ordinary phone row carries none', v -> 'call_now' = 'null'::jsonb and jsonb_typeof(v -> 'phone') = 'object', v::text);
   r := screening_v2.partner_reconcile_call_now(_cn.at(20), 1000);
-  perform _cn.assert('V the reconcile presses every open request', r ->> 'status' = 'ok' and (r ->> 'scanned')::integer >= 10, r::text);
+  perform _cn.assert('V the reconcile lists the open requests, ids only, first requested first',
+    r ->> 'status' = 'ok' and jsonb_array_length(r -> 'requests') >= 10
+    and not exists (select 1 from jsonb_array_elements(r -> 'requests') q
+                     where (select array_agg(k order by k) from jsonb_object_keys(q) k) <> array['assessment_id', 'connection_id'])
+    and not exists (select 1 from jsonb_array_elements(r -> 'requests') q
+                      join screening_v2.partner_assessments a on a.id = (q ->> 'assessment_id')::uuid
+                     where not screening_v2.partner_call_now_open(a.call_now_outcome)), r::text);
+  perform _cn.assert('V and the API presses each', _cn.reconcile(_cn.at(20)) >= 10);
   perform _cn.assert('V the reconcile leaves final requests alone',
     (select call_now_outcome from screening_v2.partner_assessments where id = _cn.aid(208)) = 'refused_do_not_call'
     and (select call_now_outcome from screening_v2.partner_assessments where id = _cn.aid(701)) = 'called');

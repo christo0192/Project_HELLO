@@ -806,15 +806,19 @@ export async function runPhoneDuePass(
   // either, and an ordinary row whose candidate was offered urgently is
   // skipped `candidate_already_offered` (that can only happen after an
   // urgent offer). A failed read is reported once and ends urgent reads for
-  // the pass; the ordinary queue goes on as today.
+  // the pass; the ordinary queue goes on as today. An urgent row is tried at
+  // most once per pass, whether it was offered, skipped or refused, and a
+  // lane-wide refusal of an urgent dial ends urgent offers for the pass.
   const callNowRead = testGate === null ? deps.listCallNowDue : undefined;
   const dialledCandidates = new Set<string>();
   const offeredEngagements = new Set<string>();
+  const callNowTried = new Set<string>();
   const callNowSkipped: Record<string, number> = {};
   let callNowReads = 0;
   let callNowOffered = 0;
   let callNowDialing = 0;
   let callNowFailed = false;
+  let callNowEnded = false;
   let ordinarySinceRead = 0;
   const clock = options.clock ?? (() => new Date());
 
@@ -875,12 +879,14 @@ export async function runPhoneDuePass(
         refunds += 1;
         spent -= 1;
       }
+      // A lane-wide refusal of an urgent dial ends urgent offers for the pass.
+      if (lane === 'urgent' && !PHONE_DUE_ROW_REFUSALS.has(key)) callNowEnded = true;
     }
     return null;
   };
 
   const serveCallNow = async (): Promise<void> => {
-    if (callNowRead === undefined || callNowFailed || callNowOffered >= PHONE_DUE_CALL_NOW_MAX) return;
+    if (callNowRead === undefined || callNowFailed || callNowEnded || callNowOffered >= PHONE_DUE_CALL_NOW_MAX) return;
     ordinarySinceRead = 0;
     let rows: readonly DuePhoneEngagement[];
     callNowReads += 1;
@@ -901,9 +907,11 @@ export async function runPhoneDuePass(
       return;
     }
     for (const row of rows.slice(0, PHONE_DUE_CALL_NOW_MAX)) {
-      if (callNowOffered >= PHONE_DUE_CALL_NOW_MAX) break;
+      if (callNowOffered >= PHONE_DUE_CALL_NOW_MAX || callNowEnded) break;
+      if (callNowTried.has(row.engagementId)) { bump(callNowSkipped, 'engagement_already_tried'); continue; }
       if (offeredEngagements.has(row.engagementId)) { bump(callNowSkipped, 'engagement_already_offered'); continue; }
       if (dialledCandidates.has(row.candidateId)) { bump(callNowSkipped, 'candidate_already_offered'); continue; }
+      callNowTried.add(row.engagementId);
       const kind = dueAttemptKind(row);
       // The read returns `eligible` rows only; anything else is not offered.
       if (kind === null || kind === 'reconnect' || kind === 'scheduled') { bump(callNowSkipped, 'unknown_state'); continue; }

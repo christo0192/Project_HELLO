@@ -451,7 +451,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // person on a new job) appends five: the verdict and ensure it re-declares, its enqueue, its
     // tag backfill list and its hold-release list (ashby-tag-new-application-migration.test.ts),
     // then 0213 appends one for partner_stop_phone (ashby-partner-christy-migration.test.ts),
-    // then 0214 appends two: the stop it re-declares and its urgent read
+    // then 0214 appends two: the cancel it re-declares and its urgent read
     // (ashby-partner-call-now-migration.test.ts), and nothing else follows them.
     expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
@@ -502,7 +502,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'ensure_ashby_phone_engagement',
       'ashby_cross_job_hold_release_rows',
       'partner_stop_phone',
-      'partner_stop_phone',
+      'partner_cancel_phone_assessment',
       'list_phone_call_now_due',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
