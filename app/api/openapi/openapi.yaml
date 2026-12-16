@@ -6161,7 +6161,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '409':
-          description: A phone prerequisite refused the request (error phone_request_refused, with the stable status). Since 0114 (C8) a same-role duplicate application answers error duplicate_application instead - the engagement is held in pending_prereqs because the same person already has a live or completed screen for this role on another candidate row, which is never named. POST /api/candidates/{id}/phone/release-duplicate-hold lifts it. Since 0144 (M035) a candidate the public R1 booking page imported answers error not_phone_screened - such a candidate is never phone-screened, nothing was written, and a retry gives the same answer.
+          description: A phone prerequisite refused the request (error phone_request_refused, with the stable status). Since 0114 (C8) a same-job duplicate application (0212: the same Ashby job; it was the same role before) answers error duplicate_application instead - the engagement is held in pending_prereqs because the same person already has a live or completed screen for this job on another candidate row, which is never named. POST /api/candidates/{id}/phone/release-duplicate-hold lifts it. Since 0144 (M035) a candidate the public R1 booking page imported answers error not_phone_screened - such a candidate is never phone-screened, nothing was written, and a retry gives the same answer.
           content:
             application/json:
               schema:
@@ -6184,7 +6184,7 @@ paths:
     post:
       tags: [candidates, phone]
       operationId: releaseCandidatePhoneDuplicateHold
-      summary: Release a same-role duplicate-application phone hold (interviewer+)
+      summary: Release a same-job duplicate-application phone hold (interviewer+)
       description: 0114 (C8). Same authorization as the manual phone request - interviewers only for candidates they own, admins for any. Requires explicit confirmation. The held engagement is resolved server-side from the candidate (state pending_prereqs, state_reason duplicate_application); the client never names one, and more than one held engagement is refused rather than guessed. The database re-checks the hold under lock, records the release so the engagement is never re-held, writes its own phone_identity_hold_release audit row, and re-runs the prerequisite evaluator. It never creates a call attempt or a queue job. The response carries no phone, email, name or the other candidate row.
       requestBody:
         required: true
@@ -9336,6 +9336,212 @@ paths:
                     type: integer
         '500':
           description: The list could not be read (also before 0204 is applied), or the audit row could not be written; nothing was enqueued. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/tags/new-application-backfill:
+    post:
+      tags: [ashby]
+      operationId: backfillAshbyNewApplicationTags
+      summary: Preview, or run, the Christy tag clearing and the duplicate-hold release for people on a newer application (0212)
+      description: Admin-only. Two halves, counted apart. TAGS - lists, through ashby_new_application_tag_backfill_rows (migration 0212), one row per person whose Christy tag still shows an older result while the person has a newer application with no result of its own (on an Ashby job none of the person's other applications is on: at once; on a job the person already applied to: once admitted to calling), the newest such application on a screening mapping; `scope` enabled lists enabled mappings only, `scope` all also paused, unarchived ones. Each taken row runs through the live path's tag seam (enqueueNewApplicationTag), which enqueues one recommendation_tag operation keyed `ashby:recommendation_tag:<link>:new_application`; the tag worker then takes every Christy tag off the Ashby candidate. HOLDS - lists, through ashby_cross_job_hold_release_rows, every current duplicate hold with the reason it stays (same_job_duplicate, application_closed, job_not_live, not_active_in_hello_christy) or none; each releasable hold is released through release_phone_identity_hold (migration 0114, its release row and audit) under the admin's id, which re-runs the prerequisite evaluator on the same engagement (no second cycle; consent and number checks still apply), so the normal queue calls the person inside the calling window. A same-job hold is never released; with PHONE_SCREENING_ENABLED off nothing is released. Rows come paused first then oldest first (tags) and releasable first then oldest first (holds); `limit` (1 to 200) takes the first rows of EACH half, so a canary of one is one tag and one release. `dryRun` true enqueues and releases nothing (would_enqueue / would_release, or the refusal). Repeat-safe. One audit row before the run (fail-closed, counts only) and, for a real run, one after it with the results. Scorecards are never touched. Counts only - no link, engagement, application or candidate id, and no name.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [dryRun, scope]
+              properties:
+                dryRun:
+                  type: boolean
+                scope:
+                  type: string
+                  enum: [enabled, all]
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 200
+      responses:
+        '200':
+          description: Each half's listed and processed counts and results, and a summary (tag_enqueued, holds_released, skipped by reason; on a dry run the counts of what would happen).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, dryRun, scope, limit, tags, holds, summary]
+                properties:
+                  ok:
+                    type: boolean
+                  dryRun:
+                    type: boolean
+                  scope:
+                    type: string
+                    enum: [enabled, all]
+                  limit:
+                    type: integer
+                    nullable: true
+                  tags:
+                    type: object
+                    additionalProperties: false
+                    required: [listed, processed, results]
+                    properties:
+                      listed:
+                        type: object
+                        additionalProperties: false
+                        required: [rows, byMappingStatus, byOldResult, alreadyEnqueued]
+                        properties:
+                          rows:
+                            type: integer
+                          byMappingStatus:
+                            type: object
+                            additionalProperties: false
+                            required: [enabled, paused]
+                            properties:
+                              enabled:
+                                type: integer
+                              paused:
+                                type: integer
+                          byOldResult:
+                            type: object
+                            additionalProperties: false
+                            required: [select, borderline, reject, no_verdict, not_interested]
+                            description: The person's older result that the newer application supersedes.
+                            properties:
+                              select:
+                                type: integer
+                              borderline:
+                                type: integer
+                              reject:
+                                type: integer
+                              no_verdict:
+                                type: integer
+                              not_interested:
+                                type: integer
+                          alreadyEnqueued:
+                            type: integer
+                            description: Rows whose operation already exists (a repeat enqueues nothing new for them).
+                      processed:
+                        type: object
+                        additionalProperties: false
+                        required: [rows, byMappingStatus, byOldResult, alreadyEnqueued]
+                        properties:
+                          rows:
+                            type: integer
+                          byMappingStatus:
+                            type: object
+                            additionalProperties: false
+                            required: [enabled, paused]
+                            properties:
+                              enabled:
+                                type: integer
+                              paused:
+                                type: integer
+                          byOldResult:
+                            type: object
+                            additionalProperties: false
+                            required: [select, borderline, reject, no_verdict, not_interested]
+                            description: The person's older result that the newer application supersedes.
+                            properties:
+                              select:
+                                type: integer
+                              borderline:
+                                type: integer
+                              reject:
+                                type: integer
+                              no_verdict:
+                                type: integer
+                              not_interested:
+                                type: integer
+                          alreadyEnqueued:
+                            type: integer
+                            description: Rows whose operation already exists (a repeat enqueues nothing new for them).
+                      results:
+                        type: object
+                        description: Rows by the tag seam's status code (would_enqueue, inserted, duplicate, not_superseded, mapping_inactive, blocked_terminal, not_screening, person_unknown, enqueue_error, ...), each a count.
+                  holds:
+                    type: object
+                    additionalProperties: false
+                    required: [listed, processed, results, afterRelease]
+                    properties:
+                      listed:
+                        type: object
+                        additionalProperties: false
+                        required: [rows, releasable, skipped]
+                        properties:
+                          rows:
+                            type: integer
+                          releasable:
+                            type: integer
+                          skipped:
+                            type: object
+                            additionalProperties: false
+                            required: [same_job_duplicate, application_closed, job_not_live, not_active_in_hello_christy]
+                            properties:
+                              same_job_duplicate:
+                                type: integer
+                              application_closed:
+                                type: integer
+                              job_not_live:
+                                type: integer
+                              not_active_in_hello_christy:
+                                type: integer
+                      processed:
+                        type: integer
+                      results:
+                        description: Releases by status (would_release, released, not_held, phone_screening_off, release_error, ...), each a count.
+                        type: object
+                        additionalProperties:
+                          type: integer
+                      afterRelease:
+                        description: What the prerequisite evaluator said after each release (eligible, scheduled_next_window, or the prerequisite still missing), each a count.
+                        type: object
+                        additionalProperties:
+                          type: integer
+                  summary:
+                    type: object
+                    additionalProperties: false
+                    required: [tag_enqueued, holds_released, skipped]
+                    properties:
+                      tag_enqueued:
+                        type: integer
+                      holds_released:
+                        type: integer
+                      skipped:
+                        description: Everything not enqueued or released, by reason (tag_<status>, hold_<reason>), each a count.
+                        type: object
+                        additionalProperties:
+                          type: integer
+        '400':
+          description: invalid_new_application_backfill_request (any key but dryRun, scope and limit; dryRun not a boolean; scope not enabled or all; limit not an integer from 1 to 200).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '403':
+          description: Insufficient role (admin required).
+        '409':
+          description: recommendation_tags_off (ASHBY_RECOMMENDATION_TAGS_ENABLED is not 'true'), tag_clear_off (ASHBY_TAG_CLEAR_ON_NEW_APPLICATION is not 'true'); nothing is listed. Or too_many (more than 200 rows in either list; nothing is run).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, error]
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+                    enum: [recommendation_tags_off, tag_clear_off, too_many]
+                  max:
+                    type: integer
+        '500':
+          description: A list could not be read (also before 0212 is applied), or the audit row could not be written; nothing was enqueued or released. Sanitized.
           content:
             application/json:
               schema:
@@ -21868,7 +22074,7 @@ components:
         backlog_unavailable:
           type: boolean
         identity_holds:
-          description: 0114 (C8). How many non-terminal engagements are held as a same-role duplicate application (pending_prereqs with state_reason duplicate_application) and will not be dialled until a recruiter releases them. A bare count - never which engagement, candidate or line. Not a degradation reason, since a hold is the guard working. Null when phone screening is disabled, the backlog is unavailable, or the count could not be read.
+          description: 0114 (C8). How many non-terminal engagements are held as a same-job duplicate application (pending_prereqs with state_reason duplicate_application) and will not be dialled until a recruiter releases them. A bare count - never which engagement, candidate or line. Not a degradation reason, since a hold is the guard working. Null when phone screening is disabled, the backlog is unavailable, or the count could not be read.
           type: integer
           nullable: true
         stuck_terminal_sessions:

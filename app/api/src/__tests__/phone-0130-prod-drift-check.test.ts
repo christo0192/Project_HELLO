@@ -151,7 +151,7 @@ describe('verify-prod-function-drift.sh covers the functions 0130 declares', () 
   const LATER_LINES: Readonly<Record<string, readonly string[]>> = {
     admit_phone_attempt: ['dial_limit_reached', 'phone_route_admit'],
     // 0208 (cold / warm routing): one line each on the routing call its hunk makes.
-    ensure_ashby_phone_engagement: ['phone_route_sync_agent'],
+    ensure_ashby_phone_engagement: ['phone_route_sync_agent', 'ashby_links_same_job'],
   };
 
   it.each(NAMES)('%s: exactly one check carries its 0130 token, beside only the listed later ones', (name) => {

@@ -826,7 +826,10 @@ describe('OpenAPI document integrity', () => {
     // 0208 (Calling rules) adds SIX: GET /routing, POST /routing/switch, POST /mappings/{id}/lanes,
     //   POST /routing/tests, POST /routing/tests/{id}/check and /end under
     //   /api/integrations/ashby/mission-control. 238 + 6 = 244.
-    expect(Object.keys(paths).length).toBe(244);
+    // 0212 adds ONE admin write: POST /api/integrations/ashby/mission-control/tags/new-application-backfill
+    //   (the Christy tag backfill for people waiting on a newer application; inline bodies, no new
+    //   schema). 244 + 1 = 245.
+    expect(Object.keys(paths).length).toBe(245);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

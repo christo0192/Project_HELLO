@@ -1,8 +1,10 @@
 /**
- * C8 (migration 0114): pure helpers for the same-role duplicate-application
- * hold. One person can sit on several candidate rows (Ashby creates one row
- * per application). When another row of the same person already has a live or
- * completed screen for the SAME role, the phone engagement is held in
+ * C8 (migration 0114): pure helpers for the duplicate-application hold. One
+ * person can sit on several candidate rows (Ashby creates one row per
+ * application). When another row of the same person already has a live or
+ * completed screen for the SAME Ashby job (0212, owner decision 2026-12-16; it
+ * was the same role before, so one person applying to two jobs of one agent
+ * was held), the phone engagement is held in
  * `pending_prereqs` with `state_reason = 'duplicate_application'` and is never
  * dialled until a recruiter releases it. The other row is never named here.
  */
@@ -17,7 +19,7 @@ export interface DuplicateHoldCycle {
   terminal_at: string | null;
 }
 
-/** True when this (current) cycle is held as a same-role duplicate application. */
+/** True when this (current) cycle is held as a same-job duplicate application. */
 export function isDuplicateApplicationHold(cycle: DuplicateHoldCycle | null | undefined): boolean {
   return (
     cycle != null
@@ -29,7 +31,7 @@ export function isDuplicateApplicationHold(cycle: DuplicateHoldCycle | null | un
 
 /** The banner text on the phone card. Recruiter language; never PII. */
 export const DUPLICATE_HOLD_NOTICE =
-  'This person already has a phone screen for this role on another candidate record, so this one will not be called. '
+  'This person already has a phone screen for this job on another application, so this one will not be called. '
   + 'Release the hold only if this is a genuinely separate application that should be screened again.';
 
 /**
@@ -40,7 +42,7 @@ export const DUPLICATE_HOLD_NOTICE =
 export function duplicateHoldErrorMessage(code: string): string | null {
   switch (code) {
     case DUPLICATE_APPLICATION:
-      return 'Not requested: this person already has a phone screen for this role on another candidate record. Release the hold first if this application should be screened.';
+      return 'Not requested: this person already has a phone screen for this job on another application. Release the hold first if this application should be screened.';
     case 'phone_hold_not_held':
       return 'There is no duplicate-application hold to release; it may already have been released.';
     case 'phone_hold_ambiguous':

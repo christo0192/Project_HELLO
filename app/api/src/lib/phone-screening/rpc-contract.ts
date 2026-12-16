@@ -1148,7 +1148,7 @@ export const SCREENING_ABANDONED_REASON = 'screening_abandoned' as const;
 /**
  * The status `ensure_ashby_phone_engagement` (and, through it,
  * `request_candidate_phone_call` and `schedule_candidate_phone_appointment`)
- * answers when the engagement is HELD as a same-role duplicate application:
+ * answers when the engagement is HELD as a same-job duplicate application:
  * still `pending_prereqs`, `state_reason = 'duplicate_application'`, and never
  * dialled until an operator releases it. The other candidate row is never
  * named — only this engagement's own id travels with the status.

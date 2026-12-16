@@ -1178,6 +1178,16 @@ export function buildAshbyHandlers(
       if (result.routingBlocked && runtime.stores.ensurePhoneEngagement) {
         await runtime.stores.ensurePhoneEngagement(result.applicationLinkId);
       }
+      // 0212: a person entering Hello Christy on a NEW job (one none of the
+      // person's other applications is on) loses the old Christy tag at once;
+      // the RPC enqueues only then. A re-application to a job already applied
+      // to waits for admission to calling (admitCalledCandidate). A first
+      // import or a routing block asks; a re-import of a known link does not.
+      // Best effort: a tag never fails an import.
+      if (result.routingBlocked || !result.reused) {
+        await enqueueNewApplicationTag(runtime, logger, result.applicationLinkId,
+          result.routingBlocked ? 'routing_blocked' : 'import');
+      }
 
       // ── Phone parsing (ADR-0018): classify a no-resume application LATER ──
       // Only while the switch is on, so with it off this handler is exactly
@@ -2084,6 +2094,44 @@ export function buildAshbyHandlers(
 }
 
 /**
+ * 0212 (owner decisions 2026-12-16, "keep tags and clear the old one" and
+ * "clear tag and call them"): ask for ONE `recommendation_tag` operation for an
+ * application that was just imported or blocked by routing (a job none of the
+ * person's other applications is on supersedes the older result at once) or
+ * admitted to calling (a job already applied to supersedes it only then). The RPC enqueues only when the person's
+ * verdict is now `superseded_by_new_application`; its key is one per link, so a
+ * redelivery, a retried ingestion or a later trigger is a duplicate. The switches
+ * (ASHBY_RECOMMENDATION_TAGS_ENABLED, ASHBY_TAG_CLEAR_ON_NEW_APPLICATION) are
+ * read in the store: off, nothing is called.
+ *
+ * BEST EFFORT, ITS OWN catch: a tag must never fail an import or an ingestion.
+ * The admin backfill (POST .../tags/new-application-backfill) sweeps anything
+ * missed. Logs are codes only.
+ */
+async function enqueueNewApplicationTag(
+  runtime: AshbyRuntime,
+  logger: ReturnType<typeof createLogger>,
+  linkId: string,
+  origin: AdmitCalledCandidateOrigin | 'routing_blocked' | 'import',
+): Promise<void> {
+  if (!runtime.stores.enqueueNewApplicationTag) return;
+  try {
+    const out = await runtime.stores.enqueueNewApplicationTag(linkId);
+    if (out.status === 'inserted') {
+      logger.info('unknown_event', {
+        error_category: 'ashby_tag_new_application_enqueued',
+        error_type: origin,
+      });
+    }
+  } catch {
+    logger.warn('unknown_event', {
+      error_category: 'ashby_tag_new_application_enqueue_failed',
+      error_type: origin,
+    });
+  }
+}
+
+/**
  * Which path admitted the candidate. It is the `error_type` of a failed
  * enqueue, the one line that would otherwise not say where the job was lost.
  */
@@ -2149,13 +2197,16 @@ async function admitCalledCandidate(
   // engagement stays `pending_prereqs` because the same person already
   // holds a live or completed screen for the SAME role on another
   // candidate row (matched on phone, normalised email, or Ashby
-  // candidate id + job mapping). Nothing dials it until HR releases the
+  // candidate id + job mapping), and since 0212 on the SAME Ashby job. Nothing dials it until HR releases the
   // hold (POST /candidates/:id/phone/release-duplicate-hold), so it is
   // deliberately NOT a will-be-called status: generating questions for
   // it would pay a provider call for a screen that may never happen.
   const willBeCalled = engagement?.status === 'eligible'
     || engagement?.status === 'scheduled_next_window'
     || engagement?.status === 'engagement_active';
+  // 0212: an application admitted to calling supersedes the person's older
+  // Christy result while it waits on its own. Independent of the questions.
+  if (willBeCalled) await enqueueNewApplicationTag(runtime, logger, linkId, origin);
   if (willBeCalled && generateQuestions) {
     try {
       await runtime.queue.enqueue(

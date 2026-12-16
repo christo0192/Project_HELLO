@@ -229,7 +229,10 @@ describe('0208: admit_phone_attempt is the 0199 body plus two marked hunks', () 
   it('the support extractors read the 0208 admission body', () => {
     const decl = bodyIn(ROUTING, 'admit_phone_attempt');
     expect(functionBody('admit_phone_attempt')).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
-    expect(PHONE_MIGRATIONS[0].name).toBe('0208');
+    // 0212 (one person on a new job) re-declares ensure only, so it sits first and 0208 stays the
+    // newest admit body.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0208');
   });
 
   it('re-issues the 0199 revoke and grant', () => {
@@ -291,9 +294,13 @@ describe('0208: ensure_ashby_phone_engagement is the 0130 body plus marked hunks
     for (const [tag, inner] of Object.entries(ENSURE.hunks)) expect(stripComments(inner), tag).not.toMatch(MACHINE_CLOCK);
   });
 
-  it('the support extractors read the 0208 ensure body; the 0130 revoke and grant are re-issued', () => {
+  it('the support extractors read the newest ensure body (0212: the 0208 body plus two marked same-job hunks); the 0130 revoke and grant are re-issued', () => {
     const decl = bodyIn(ROUTING, 'ensure_ashby_phone_engagement');
-    expect(functionBody('ensure_ashby_phone_engagement')).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
+    // 0212 (one person on a new job) re-declares ensure from 0208 plus two `0212 same job` hunks
+    // (ashby-tag-new-application-migration.test.ts); stripping them gives this body back.
+    expect(functionBody('ensure_ashby_phone_engagement')
+      .replace(/[ ]*-- ▼ 0212 same job[\s\S]*?-- ▲ 0212 same job\n/g, ''))
+      .toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
     expect(privilegeLines(ROUTING, 'ensure_ashby_phone_engagement'))
       .toEqual(privilegeLines(M0130, 'ensure_ashby_phone_engagement'));
   });

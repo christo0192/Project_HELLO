@@ -25,6 +25,17 @@
  *     agent with the opener can produce that. When the admin has not created
  *     that tag yet, the operation is SKIPPED (completed, one content-free log
  *     line), never retried, and nothing else changes.
+ *   - 0212 (owner decisions 2026-12-16, "keep tags and clear the old one" and
+ *     "clear tag and call them"): while a person waits on a newer application
+ *     with no result of its own, imported after the person's newest result
+ *     (on a job none of the person's other applications is on: at once; on a
+ *     job the person already applied to: once admitted to calling), the
+ *     verdict answers `superseded_by_new_application` and the lane
+ *     treats it as no target: every Christy tag comes off, none goes on. When
+ *     that application gets a result, it is the newest and the usual rule
+ *     applies. Switch `ASHBY_TAG_CLEAR_ON_NEW_APPLICATION` (exactly `'true'` is
+ *     on): off, the store reads today's answer back out of the superseded one,
+ *     so the lane does exactly what it did before 0212.
  *
  * WHY ITS OWN OPERATION. A tag failure can never resend or disturb a scorecard,
  * which cannot be retracted, and a tag has no dependency on a scorecard (see
@@ -159,6 +170,16 @@ export const TAG_CONTENDED = 'ashby_tag_contended';
 /** Kill switch. Exactly `'true'` is on. */
 export function recommendationTagsEnabled(): boolean {
   return process.env.ASHBY_RECOMMENDATION_TAGS_ENABLED === 'true';
+}
+
+/**
+ * 0212 switch: clear the old Christy tag while the person waits on a newer
+ * application. Exactly `'true'` is on (fly.toml [env] sets it). Off: the
+ * verdict's superseded answer is read as today's answer and no new-application
+ * operation is enqueued, which is exactly the behaviour before 0212.
+ */
+export function tagClearOnNewApplicationEnabled(): boolean {
+  return process.env.ASHBY_TAG_CLEAR_ON_NEW_APPLICATION === 'true';
 }
 
 /**
@@ -609,7 +630,11 @@ export async function executeRecommendationTag(
         ? christyTagForVerdict({ recommendation: source.recommendation })
         : null;
     const targetTitle = target ? CHRISTY_VERDICT_TAG_TITLES[target] : null;
-    const anchor = `christy_tag_${target ?? 'none'}`;
+    // 0212: `superseded_by_new_application` has no target (every Christy tag
+    // comes off); its anchor says why, for Mission Control.
+    const anchor = source.status === 'superseded_by_new_application'
+      ? 'christy_tag_none_new_application'
+      : `christy_tag_${target ?? 'none'}`;
 
     // (d) What the candidate carries now. A repeat ends here, with no write.
     const readChristyTags = async (): Promise<CandidateChristyTag[]> =>

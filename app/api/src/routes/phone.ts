@@ -750,7 +750,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
     // backlog with no worker turning is precisely the silent-stall case.
     reasons.push(...phoneRuntimeDegradeReasons(runtimeBlock));
 
-    // 0114 (C8). Engagements HELD as a same-role duplicate application, as a
+    // 0114 (C8). Engagements HELD as a same-job duplicate application, as a
     // bare count. Not a degradation reason: a hold is the guard working, and
     // only a human can decide to release one. Null — never 0 — when the read
     // is unavailable, for the same reason every count block above is.

@@ -134,6 +134,20 @@ primary_region = "sin"
   # cycle-1 card would block a later re-screen card on the same application.
   # See docs/runbooks/ashby-runtime-activation.md section 14.
   ASHBY_THIN_SCORECARDS_ENABLED = "true"
+  # Clear the old Christy tag while a person waits on a newer application
+  # (0212): ON. A person with an older result who enters Hello Christy on a job
+  # none of their other applications is on loses every Christy tag at import
+  # (a re-application to a job already applied to: once admitted to calling),
+  # until the newer application gets its own result; scorecards stay. The
+  # 0212 duplicate-hold change (a different Ashby job is never a duplicate) has
+  # NO switch: only a forward migration undoes it. KILL SWITCH (tags only), no
+  # deploy needed (a Fly secret overrides [env]):
+  #   fly secrets set ASHBY_TAG_CLEAR_ON_NEW_APPLICATION=false -a project-hello-api
+  # Back on: fly secrets unset ASHBY_TAG_CLEAR_ON_NEW_APPLICATION -a project-hello-api
+  # Off: exactly the behaviour before 0212 (the newest result tags the person,
+  # and no new-application operation is enqueued). Tags already cleared stay
+  # cleared until the next tag operation of that person.
+  ASHBY_TAG_CLEAR_ON_NEW_APPLICATION = "true"
   # Empty ⇒ the resume-download SSRF allowlist stays DISABLED (fail-closed).
   ASHBY_RESUME_HOSTS = ""
   ASHBY_SIGNAL_POLL_MS = "5000"

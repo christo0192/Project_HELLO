@@ -73,6 +73,13 @@
 # and the cold-lane read are new (a missing one fails the regprocedure cast). 0209 re-declares
 # impact_application_compute and impact_facts_sources with `call_lane`, which no earlier body reads.
 #
+# 0212 (one person on a new job) re-declares ashby_candidate_tag_verdict (0168 plus marked hunks) with
+# `superseded_by_new_application`, a token no earlier body contains (the 0134 line on `no_assessment`
+# stays), and ensure_ashby_phone_engagement (0208 plus two marked hunks) with `ashby_links_same_job`,
+# which no earlier ensure body calls (the 0130 and 0208 lines stay). Its enqueue, its tag backfill list
+# and its hold-release list are new (a missing one fails the regprocedure cast): the enqueue on its key
+# suffix `:new_application`, the tag list on the verdict call, the hold list on its same-job guard.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -125,6 +132,11 @@ CHECKS=(
   "screening_v2.ashby_cold_lanes(timestamptz)|new_lead_ids"
   "screening_v2.impact_application_compute(uuid[])|call_lane"
   "screening_v2.impact_facts_sources()|call_lane"
+  "screening_v2.ashby_candidate_tag_verdict(uuid,text)|superseded_by_new_application"
+  "screening_v2.enqueue_ashby_new_application_tag(uuid,uuid,boolean,boolean,timestamptz)|:new_application"
+  "screening_v2.ashby_new_application_tag_backfill_rows(boolean,integer)|ashby_candidate_tag_verdict"
+  "screening_v2.ensure_ashby_phone_engagement(uuid,timestamptz)|ashby_links_same_job"
+  "screening_v2.ashby_cross_job_hold_release_rows(integer)|phone_hold_same_job_blocker"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
