@@ -238,6 +238,9 @@ describe('0138 shape', () => {
       // 0203_hiku_change_log.sql (M047 writes, R71) adds the Ask Hiku change log table, its guard trigger and
       // one erase function; it alters no table and touches nothing this test pins.
       '0203_hiku_change_log.sql',
+      // 0204_ashby_thin_scorecard_backfill.sql (request 2A, the thin-call scorecard backfill) adds one read-only
+      // list function that reads the Ashby links and stage intervals; it writes no Ashby table, row or function.
+      '0204_ashby_thin_scorecard_backfill.sql',
     ]);
   });
 

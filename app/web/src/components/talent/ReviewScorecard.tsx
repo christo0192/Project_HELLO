@@ -73,7 +73,7 @@ export interface ReviewScorecardProps {
    * screening. It is then named as that and never as this call's, and `checks` belong to this call.
    */
   otherCall?: boolean;
-  /** Graded insufficient: not written to Ashby and no change of status, so nothing here takes a hue. */
+  /** Graded insufficient (a thin call): it never rejects or advances the candidate, so nothing here takes a hue. */
   held?: boolean;
 }
 

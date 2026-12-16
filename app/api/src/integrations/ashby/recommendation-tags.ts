@@ -11,8 +11,9 @@
  *   - Evidence graded `insufficient` does NOT suppress the tag (owner decision
  *     2026-11-05, M028): a thin call that still carries a raw verdict is
  *     tagged with that lean, so the team can find it in Ashby. HIKU keeps
- *     showing it as held for insufficient evidence, and its scorecard is still
- *     not written to Ashby.
+ *     showing it as not enough interview evidence, with a re-screen
+ *     recommended. Since request 2A its scorecard is written to Ashby too,
+ *     marked as a thin call (thin-scorecard.ts, ASHBY_THIN_SCORECARDS_ENABLED).
  *   - The newest verdict wins, and a candidate carries at most one Christy tag.
  *     Tags are candidate-wide, not per application.
  *   - The lane touches those three titles and no other tag, and never creates a

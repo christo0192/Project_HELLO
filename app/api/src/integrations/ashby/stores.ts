@@ -113,7 +113,7 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
     async get(checkpointKey): Promise<SyncCheckpoint | null> {
       const { data, error } = await client
         .from('ashby_sync_checkpoints')
-        .select('sync_token, status, token_issued_at, last_success_at, resync_epoch, resync_cursor, resync_cursor_epoch, resync_cursor_at, sweep_mode, sweep_restarts, sweep_enqueued, sweep_halted_at, sweep_halt_reason, resync_pages_done, resync_items_done, full_resync_reason, no_progress_runs, blocked_code, blocked_since, next_retry_at, token_resync_at, stalled_since, stalled_reason, recovery_started_at, recovery_enqueued')
+        .select('sync_token, status, token_issued_at, last_success_at, resync_epoch, resync_cursor, resync_cursor_epoch, resync_cursor_at, sweep_mode, sweep_restarts, sweep_enqueued, sweep_halted_at, sweep_halt_reason, resync_pages_done, resync_items_done, full_resync_reason, no_progress_runs, blocked_code, blocked_since, next_retry_at, token_resync_at, stalled_since, stalled_reason, recovery_started_at, recovery_enqueued, pages_last_run')
         .eq('provider', 'ashby')
         .eq('checkpoint_key', checkpointKey)
         .maybeSingle();
@@ -145,6 +145,7 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         stalled_reason?: string | null;
         recovery_started_at?: string | null;
         recovery_enqueued?: number | null;
+        pages_last_run?: number | null;
       };
       const status: SyncCheckpoint['status'] =
         row.status === 'running' || row.status === 'full_resync_required' ? row.status : 'idle';
@@ -184,6 +185,7 @@ export function createCheckpointStore(client: SupabaseClient): CheckpointStore {
         stalledReason: text(row.stalled_reason),
         recoveryStartedAt: text(row.recovery_started_at),
         recoveryEnqueued: typeof row.recovery_enqueued === 'number' ? row.recovery_enqueued : 0,
+        pagesLastRun: typeof row.pages_last_run === 'number' ? row.pages_last_run : 0,
       };
     },
     async advance(input): Promise<void> {

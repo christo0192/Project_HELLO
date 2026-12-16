@@ -39,6 +39,7 @@ import {
   type EmailProviderState,
 } from './invite-delivery.js';
 import { buildScorecard, type ScorecardSource, type ScorecardScale } from './scorecard.js';
+import { hasThinCallLine, thinScorecardsEnabled, THIN_MARK_MISSING } from './thin-scorecard.js';
 import type { AshbyResult, OpaqueRecord } from './types.js';
 import { createLogger } from '../../lib/logger.js';
 
@@ -320,6 +321,14 @@ export interface WorkflowStores {
  * and every existing fake that implements `WorkflowStores` — are unchanged; a
  * decision function has no business claiming a lease or parking a lifecycle.
  */
+/** Request 2A: the thin-call backfill's options for `enqueueScorecardWrite`. */
+export interface ScorecardEnqueueOptions {
+  /** Run every check (also the RPC's session check), then answer `would_enqueue` instead of enqueuing. */
+  readonly dryRun?: boolean;
+  /** Also admit a PAUSED mapping that is not archived and is a screening mapping. */
+  readonly allowPausedMapping?: boolean;
+}
+
 export interface RuntimeWorkflowStores extends WorkflowStores {
   /**
    * Leased claim of the next runnable operation of `operationType`. Returns
@@ -462,8 +471,18 @@ export interface RuntimeWorkflowStores extends WorkflowStores {
    * and backed off in SQL), returning their ids only.
    */
   claimAshbyProfileDue?(input: { limit: number }): Promise<string[]>;
-  /** Enqueue the verified scorecard sink after a durable assessment insert. */
-  enqueueScorecardWrite?(applicationLinkId: string, sessionId: string): Promise<{ status: string }>;
+  /**
+   * Enqueue the verified scorecard sink after a durable assessment insert.
+   * `opts` serves the admin thin-call backfill only (request 2A): `dryRun`
+   * answers `would_enqueue` after every check (or the real run's refusal,
+   * such as `session_mismatch`) and writes nothing;
+   * `allowPausedMapping` also admits a paused, unarchived screening mapping.
+   */
+  enqueueScorecardWrite?(
+    applicationLinkId: string,
+    sessionId: string,
+    opts?: ScorecardEnqueueOptions,
+  ): Promise<{ status: string }>;
   /**
    * Enqueue the Christy verdict tag for the session's newest assessment (0134).
    * Answers `disabled` without a call while ASHBY_RECOMMENDATION_TAGS_ENABLED is
@@ -878,14 +897,20 @@ export interface SagaDeps {
  */
 export async function enqueueScorecard(source: ScorecardSource, deps: SagaDeps): Promise<SagaResult> {
   if (!deps.gates.enabled) return { status: 'disabled' };
-  // C3 (0114 §4): an INSUFFICIENT-evidence interview is held for a human and
-  // never enqueued — the same gate `enqueueScorecardWrite` applies, checked
-  // before any store call.
-  if (source.evidenceGrade === 'insufficient') {
+  // C3 (0114 §4): while ASHBY_THIN_SCORECARDS_ENABLED is off, an
+  // INSUFFICIENT-evidence interview is held for a human and never enqueued —
+  // the same gate `enqueueScorecardWrite` applies, checked before any store
+  // call. With it on (request 2A) it is enqueued, but only when its Summary
+  // opens with the thin line (M1): the caller builds the source.
+  const thin = source.evidenceGrade === 'insufficient';
+  if (thin && !thinScorecardsEnabled()) {
     return { status: 'blocked_scorecard', reason: 'evidence_insufficient' };
   }
   const built = buildScorecard(source, deps.scale);
   if (!built.ok) return { status: 'blocked_scorecard', reason: built.reason };
+  if (thin && !hasThinCallLine(built.scorecard.summary)) {
+    return { status: 'blocked_scorecard', reason: THIN_MARK_MISSING };
+  }
   // LINK-SCOPED admission, ahead of the enqueue and independent of any key or
   // marker shape — the same guard the authoritative `enqueueScorecardWrite`
   // seam applies, reached through the store rather than re-implemented here.

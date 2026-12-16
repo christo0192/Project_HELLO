@@ -96,10 +96,14 @@ export interface ScorecardSource {
   redFlags?: readonly unknown[];
   /**
    * C3 (0114 §4): the assessment revision's interview-coverage grade, read
-   * tolerantly (a missing column is null = decision). A GATE, not content:
-   * it is never copied into the normalized scorecard, so it is excluded from
-   * the idempotency marker and from the provider form. An `insufficient`
-   * source is refused by the saga and failed non-retryably by the worker.
+   * tolerantly (a missing column is null = decision). The FIELD itself is a
+   * gate, not content: it is never copied into the normalized scorecard. But
+   * since request 2A an `insufficient` row ("a thin call") gets a first
+   * Summary line built from its stored evidence columns when its source is
+   * built (thin-scorecard.ts), so for a thin row the grade does shape the
+   * Summary and therefore the marker. With ASHBY_THIN_SCORECARDS_ENABLED off,
+   * an `insufficient` source is refused by the saga and failed non-retryably
+   * by the worker; with it on, it is written only when that line is there.
    */
   evidenceGrade?: 'decision' | 'insufficient' | null;
 }

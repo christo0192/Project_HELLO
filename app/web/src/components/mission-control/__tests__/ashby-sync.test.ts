@@ -4,7 +4,14 @@
  * after it (the stall and block fields). Every value here is made up.
  */
 import { describe, expect, it } from 'vitest';
-import { ASHBY_SYNC_CODE_MAX, ashbySyncCodeWords, ashbySyncLine, ashbySyncNeedsAttention, ashbySyncState } from '../ashbySync';
+import {
+  ASHBY_SYNC_CODE_MAX,
+  ashbySyncCodeWords,
+  ashbySyncDelaysIntake,
+  ashbySyncLine,
+  ashbySyncNeedsAttention,
+  ashbySyncState,
+} from '../ashbySync';
 import type { AshbyMcHealthResponse } from '../../../types';
 import { formatDateTime } from '../../../lib/datetime';
 
@@ -190,5 +197,60 @@ describe('what the payload cannot say is never OK', () => {
     const idle = { ...OLD_OK, status: 'idle' as const };
     expect(ashbySyncState(idle)).toEqual({ kind: 'off' });
     expect(line(idle)).toBe('Ashby sync: off, the Ashby integration is not switched on');
+  });
+});
+
+describe('stale and window large (the token rule fix)', () => {
+  const stale: AshbyMcHealthResponse = {
+    ...NEW_OK,
+    status: 'degraded',
+    reasons: ['reconciliation_stale'],
+    backlog: { ...NEW_OK.backlog, reconcileLastSuccessAt: ago(7 * 60 + 1) },
+  };
+  const windowLarge: AshbyMcHealthResponse = { ...NEW_OK, status: 'degraded', reasons: ['reconciliation_window_large'] };
+
+  it('stale: no completed sync since the last success, and it needs attention', () => {
+    expect(ashbySyncState(stale)).toEqual({ kind: 'stale', lastSuccessAt: ago(7 * 60 + 1) });
+    expect(line(stale)).toBe(`Ashby sync: no completed sync since ${formatDateTime(ago(7 * 60 + 1))}`);
+    expect(ashbySyncNeedsAttention(ashbySyncState(stale))).toBe(true);
+    expect(ashbySyncLine({ kind: 'stale', lastSuccessAt: null }, NOW)).toBe('Ashby sync: no completed sync recorded');
+  });
+
+  it('window large: slow, re-reading a large backlog, and it needs attention', () => {
+    expect(ashbySyncState(windowLarge)).toEqual({ kind: 'window_large', lastSuccessAt: ago(4) });
+    expect(line(windowLarge)).toBe(
+      'Ashby sync: slow, each pass re-reads a large backlog of Ashby changes. Last success 4 minutes ago',
+    );
+    expect(ashbySyncNeedsAttention(ashbySyncState(windowLarge))).toBe(true);
+    expect(ashbySyncLine({ kind: 'window_large', lastSuccessAt: null }, NOW)).toBe(
+      'Ashby sync: slow, each pass re-reads a large backlog of Ashby changes',
+    );
+  });
+
+  it('a blocked, halted or not advancing sync wins over both', () => {
+    const both = ['reconciliation_stale', 'reconciliation_window_large'];
+    expect(ashbySyncState({ ...stale, reasons: [...both, 'reconciliation_halted'] }).kind).toBe('halted');
+    expect(ashbySyncState({ ...stale, reasons: [...both, 'reconciliation_not_advancing'] }).kind).toBe('not_advancing');
+    expect(ashbySyncState({ ...stale, reasons: both }).kind).toBe('stale');
+  });
+
+  it('the staff banner: a real stall delays intake, window large alone does not', () => {
+    expect(ashbySyncDelaysIntake(ashbySyncState(stale))).toBe(true);
+    expect(ashbySyncDelaysIntake(ashbySyncState(windowLarge))).toBe(false);
+    expect(ashbySyncDelaysIntake({ kind: 'blocked', since: null, code: 'sync_token_expired', nextRetryAt: null })).toBe(true);
+    expect(ashbySyncDelaysIntake({ kind: 'halted', since: null })).toBe(true);
+    expect(ashbySyncDelaysIntake({ kind: 'not_advancing', since: null })).toBe(true);
+    for (const kind of ['ok', 'off', 'unknown'] as const) {
+      expect(ashbySyncDelaysIntake(kind === 'ok' ? { kind, lastSuccessAt: null } : { kind })).toBe(false);
+    }
+    // Stale AND window large: stale wins, so the banner shows.
+    expect(ashbySyncDelaysIntake(ashbySyncState({ ...stale, reasons: ['reconciliation_stale', 'reconciliation_window_large'] }))).toBe(true);
+  });
+
+  it('an older API never sends them: OK stays OK', () => {
+    expect(ashbySyncState(OLD_OK).kind).toBe('ok');
+    expect(ashbySyncNeedsAttention({ kind: 'ok', lastSuccessAt: null })).toBe(false);
+    expect(ashbySyncNeedsAttention({ kind: 'off' })).toBe(false);
+    expect(ashbySyncNeedsAttention({ kind: 'unknown' })).toBe(false);
   });
 });

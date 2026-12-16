@@ -777,9 +777,10 @@ export interface Assessment {
   metric_results?: ScorecardMetricModelResult[];
   /**
    * C3 (0114): interview-coverage grade of this revision. `insufficient` means
-   * too little of the planned screening happened to decide on: the card is
-   * shown but held from Ashby and from the candidate status. Absent/null on
-   * browser rows and pre-0114 payloads (= decision).
+   * too little of the planned screening happened to decide on (a thin call):
+   * the card is shown, it never rejects or advances the candidate, and its
+   * Ashby card, when written since request 2A, opens with a thin line. Absent/null on browser
+   * rows and pre-0114 payloads (= decision).
    */
   evidence_grade?: AssessmentEvidenceGrade | null;
   evidence_reason?: AssessmentEvidenceReason | (string & {}) | null;
@@ -1977,9 +1978,11 @@ export interface AshbyMcWorkflow {
   sessionStatus: string | null;
   sessionId?: string | null;
   /**
-   * C3 (0114): parked for a human because the newest assessment's interview
-   * evidence is insufficient — no scorecard reaches Ashby until someone acts.
-   * The Christy tag still follows the raw verdict's lean (M028).
+   * C3 (0114): the newest assessment is a thin call (interview evidence
+   * insufficient) and the link has NO scorecard in Ashby. Since request 2A a
+   * thin call with a verdict gets a card marked as thin, so this is a thin call
+   * with no verdict, or one whose write was refused. The Christy tag still
+   * follows the raw verdict's lean (M028).
    * null when the server could not read it; absent on older APIs.
    */
   heldForEvidence?: boolean | null;

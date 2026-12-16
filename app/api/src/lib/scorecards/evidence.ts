@@ -13,8 +13,11 @@
  * evidence_planned`) and drives exactly two things:
  *
  *   * the candidate status rule (`canAutoReject`, assessment.ts);
- *   * the Ashby gate — an `insufficient` row is HELD for human review and
- *     never enqueued, executed or written to the provider.
+ *   * the Ashby card — an `insufficient` row ("a thin call") is written to
+ *     Ashby marked as thin, its Summary opening with a line built from these
+ *     columns (integrations/ashby/thin-scorecard.ts), while
+ *     ASHBY_THIN_SCORECARDS_ENABLED is on. With it off, the row is held for
+ *     human review and never enqueued, executed or written to the provider.
  *
  * Scoring itself is untouched: every disconnect mode still gets a scorecard and
  * an MP3. This grades what the scorecard may be USED for, never whether it is

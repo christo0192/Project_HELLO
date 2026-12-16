@@ -50,6 +50,7 @@ default rather than failing the boot.
 | `RESUME_SCANNER`, `RESUME_SCANNER_MAX_DB_AGE_HOURS`, `AV_UPDATER_*` | see §5a | Malware scanner and its signature-update lifecycle. Stage 5 cannot pass without them. |
 | `ASHBY_PHONE_PARSING_ENABLED` | OFF in code; `"true"` in `fly.toml [env]` | Phone-parsing intake kill switch (ADR-0018). Only the literal `true` is ON. See §10. |
 | `ASHBY_RECOMMENDATION_TAGS_ENABLED` | OFF in code; `"true"` in `fly.toml [env]` | Christy verdict tag kill switch (0134). Only the literal `true` is ON. See §11. |
+| `ASHBY_THIN_SCORECARDS_ENABLED` | OFF in code; `"true"` in `fly.toml [env]` | Thin-call scorecard kill switch (request 2A). On: a thin call with a verdict gets its Ashby scorecard, marked as thin. Only the literal `true` is ON. See §14. |
 
 **The runtime starts only when all four of these hold:**
 `ASHBY_INTEGRATION_ENABLED=true` **and** a usable `ASHBY_WEBHOOK_SECRET` **and**
@@ -412,7 +413,9 @@ lifecycle state (0032), and then:
 
 - `scorecard_write` submits the scorecard through `applicationFeedback.submit`,
   bound to the verified form (`HELLO_CHRISTY_SCORECARD_BINDING`, see
-  `ashby-scorecard-fields.md`). An Ashby scorecard cannot be retracted.
+  `ashby-scorecard-fields.md`). An Ashby scorecard cannot be retracted. A thin
+  call (interview evidence graded `insufficient`) that has a verdict gets a card
+  too, marked as thin in the Summary's first line (§14).
 - `recommendation_tag` keeps one Christy verdict tag on the candidate (§11).
 
 And, outside this lifecycle, the R1-over-Meet lane (M034 S09, dark until
@@ -775,9 +778,11 @@ phone-screen assessment only.
 **Thin evidence still gets its lean (owner decision 2026-11-05, M028).** A result
 graded `insufficient` that carries a raw verdict is tagged with that verdict, the
 same as any other. The evidence grade does not change the tag; only a missing verdict
-does. HIKU still shows the result as held for insufficient evidence with a re-screen
-recommended, and its scorecard is still not written to Ashby. So on a thin call the
-Ashby tag shows Christy's lean, while the HIKU card says to re-screen.
+does. HIKU still shows the result as not enough interview evidence, with a re-screen
+recommended. Since request 2A its scorecard is written to Ashby too, marked as a thin
+call in its first Summary line (§14). So on a thin call the Ashby tag and the card's
+Overall show Christy's lean, the card says it is a thin call, and the HIKU card says
+to re-screen.
 - The tag follows the stored verdict only, never the evidence reason. A call graded
   `no_candidate_speech` normally stores no verdict: the scorer marks every metric
   insufficient, giving `human_review`, stored as NULL. So it gets no tag. If such a
@@ -1274,3 +1279,115 @@ It never starts screening, and this is enforced, not assumed:
 Candidates book R1 on a job that is live in **either** list (the public booking page accepts any
 live enabled mapping of the application's job). Pausing or deleting an AI Screening (Lexy) job stops new
 bookings for it; bookings already made stay.
+
+## 14. Thin-call scorecards (request 2A, migration 0204)
+
+**What changed.** A thin call is a phone screening whose interview evidence was
+graded `insufficient`: the call was cut off on our side, the candidate answered
+nothing, or fewer than three in four planned questions were answered. Until request
+2A its scorecard was held from Ashby. Now, when it carries a verdict, its card is
+written like any other, and the card's Summary starts with a thin line built only
+from the stored counts:
+
+- `Thin call: answered 2 of 10 planned questions. Treat the rating as a lean, not a decision.`
+- `Thin call (cut off on our side): answered 1 of 5 planned questions. ...` (our side ended the call)
+- `Thin call: the share of planned questions answered could not be measured. ...`
+- `Thin call: too little of the planned interview took place to decide. ...` (no plan or no counts)
+
+The Overall value follows the verdict as on every card (§11, M029). Calls that
+answered 0 questions but carry a verdict are written too ("answered 0 of N"), as the
+owner chose. A thin call with no verdict gets no card (no Overall value can exist),
+and Mission Control shows it as **Thin call, no scorecard**.
+
+**Nobody is moved.** The card and the Christy tag are written; the application stays
+where it is until TA moves it in Ashby, exactly as for every other scored candidate
+(§7: HIKU has never moved a scored candidate). Thin calls still never reject or
+advance a candidate in HIKU, and HIKU still recommends a re-screen.
+
+**One card per application.** A thin card is the link's one card, as any card is. A
+re-screen gets its own card only while `ASHBY_RESCREEN_SCORECARD_ENABLED` stays
+`"true"` (it is, in `fly.toml [env]`). With that switch off, a thin cycle-1 card
+would block a later re-screen card on the same application for good.
+
+**A guard.** A thin card built without its thin line is refused with
+`thin_mark_missing` at enqueue and in the worker, and is never sent (a card cannot be
+retracted). Seeing that code means a bug: tell engineering.
+
+### The switch: `ASHBY_THIN_SCORECARDS_ENABLED`
+
+Only the exact value `true` is on; `"true"` in `fly.toml [env]`. Kill switch, no
+deploy needed (a Fly secret overrides `[env]`):
+
+```bash
+fly secrets set ASHBY_THIN_SCORECARDS_ENABLED=false -a project-hello-api
+```
+
+Back on: `fly secrets unset ASHBY_THIN_SCORECARDS_ENABLED -a project-hello-api`.
+Check the machines after either (a secrets update has before left one machine
+started and failed the next deploy's last check).
+
+Off: new thin calls are held again (parked `evidence_insufficient_review`, tag only),
+and pending thin operations fail `evidence_insufficient` when the worker reaches
+them. **Cards already written stay in Ashby.** An operation failed that way is never
+listed by the backfill again (any `scorecard_write` row excludes its link): once the
+switch is back on, recover it with **Retry** on that operation in Mission Control,
+one at a time.
+
+### Backfill of the thin calls that never got a card
+
+`POST /api/integrations/ashby/mission-control/scorecards/thin-backfill` (admin). The
+body is exactly `{ "dryRun": <boolean>, "scope": "enabled" | "all", "limit": <1..200> }`
+(`limit` optional). Migration 0204 lists the links whose newest assessment is a thin
+call with a verdict and that never had a card, leaving out terminal, erased,
+public-booking, appeal-blocked and restricted candidates and archived, non-screening
+or unverified-form mappings. `scope: "all"` also lists paused mappings; the owner's
+"the previously missed ones" means `all`. Rows come paused first, then oldest
+first, and `limit` takes the first ones. Each row runs, one at a time, through the
+live path's scorecard seam under the admin's id. The answer is counts only:
+`listed` and `processed` (rows, by mapping status, by verdict, `inAiStage`,
+`answeredNone`) and `results` (rows by status). A dry run answers `would_enqueue`
+per row, or the refusal the real run would make for it (such as `session_mismatch`:
+the session is not a phone engagement of the link), and writes nothing. Errors:
+`409 thin_scorecards_off` (switch off, nothing listed), `409 too_many` (more than
+200 rows), `500 mission_control_read_error` (the list could not be read, also before
+0204 is applied).
+
+Order (do not skip a step; the cards cannot be retracted):
+
+1. Deploy: the PR merges, 0204 applies 15-60 min after main's Quality run, then the
+   API deploys. Until 0204 is applied the route answers `500`.
+2. Right before the dry run, count the population with the route's own list, the 0204
+   function, so the count has exactly the route's filters (read-only, counts only; in
+   the SQL editor, whose role owns the function). Note the rows by mapping status and
+   verdict. Thin calls keep arriving (2-5 a day) until the live path is deployed, and
+   after it new ones get a card on their own, so the number is not fixed.
+
+   ```sql
+   select mapping_status, recommendation, count(*)
+     from screening_v2.ashby_thin_scorecard_backfill_rows(true, 1000)
+    group by 1, 2 order by 1, 2;
+   ```
+3. Dry run: `{ "dryRun": true, "scope": "all" }`. `listed` must match step 2 by
+   mapping status and verdict, and every row must be `would_enqueue`. Anything else:
+   stop and look.
+4. Warn the owner: the cards land on 1-2 month old applications, many on paused jobs,
+   and Ashby may notify hiring teams.
+5. Canary of one: `{ "dryRun": false, "scope": "all", "limit": 1 }`. Expect
+   `results: { "inserted": 1 }`. Its row is the oldest paused one. Watch the
+   operation reach `succeeded` (Mission Control, or the worker event
+   `scorecard_autobind matched_x_unmatched_y` with x at least 1). Then, in the
+   owner's signed-in browser, open that application's card in Ashby and check: the
+   thin line comes first in the Summary, the Overall value matches the verdict, and
+   the metric fields are filled. If the operation failed (for example Ashby refused
+   feedback on an archived application), note the code and stop.
+6. The rest: `{ "dryRun": false, "scope": "all" }`. Expect `inserted` for every
+   listed row. Watch the operations reach `succeeded` or `failed` with a code.
+   The run goes through the Vercel proxy, and up to 200 enqueues run inside one
+   request, so the proxy can time out and show an error while the run finishes on
+   the API. Then rerun the dry run, not the real run, to see what is left (a link
+   with a card is never listed again, so a repeat is safe either way).
+7. Rerun step 2: it now lists 0 rows (every link has a `scorecard_write`). A repeat
+   of step 6 lists nothing and enqueues nothing.
+
+Rollback: the kill switch above. 0204 is forward-only and harmless (one read-only,
+service-role-only function).

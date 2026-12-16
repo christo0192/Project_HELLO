@@ -215,6 +215,10 @@ describe('0140 shape', () => {
       // 0203_hiku_change_log.sql (M047 writes, R71) adds the Ask Hiku change log table, its guard trigger and
       // one erase function; it alters no table and touches nothing this test pins.
       '0203_hiku_change_log.sql',
+      // 0204_ashby_thin_scorecard_backfill.sql (request 2A, the thin-call scorecard backfill) adds one read-only,
+      // service-role-only list function over the Ashby links and their newest assessments; it writes nothing and
+      // touches nothing this test pins.
+      '0204_ashby_thin_scorecard_backfill.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

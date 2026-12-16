@@ -2744,6 +2744,8 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
           const r = await runReconciliation({
             // M045 S1 switch ASHBY_RECONCILE_MODE (default legacy).
             mode: rc.reconcileMode ?? 'legacy',
+            // Switch ASHBY_RECONCILE_TOKEN_RULE (default final; first_seen = the old rule).
+            tokenRule: rc.reconcileTokenRule ?? 'final',
             // One line per stall episode transition (the durable row and the
             // audit row are written by set_ashby_reconcile_stall). Codes only.
             onEpisode: (episode) => {
@@ -2834,6 +2836,15 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
               logger.info('unknown_event', {
                 error_category: 'ashby_reconcile_unblocked',
                 error_type: 'cleared',
+              });
+            }
+            // A drained multi-page incremental sweep re-installed the token it
+            // sent: the incremental window is not shrinking (the frozen-token
+            // symptom). Codes only, never the token.
+            if (r.tokenNotAdvanced) {
+              logger.warn('unknown_event', {
+                error_category: 'ashby_reconcile_token_not_advanced',
+                error_type: r.mode,
               });
             }
             // A truncated index means enabled mappings exist that this pass

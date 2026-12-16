@@ -476,14 +476,21 @@ describe('AshbyMissionControlPage — manual invite delivery (B1)', () => {
     expect(screen.getByText(/\b1 not queued for write-back\b/)).toBeInTheDocument();
   });
 
-  it('C3: flags a workflow held for interview evidence, and counts it', async () => {
+  it('C3: flags a thin call with no scorecard, and counts it (request 2A wording)', async () => {
     listAshbyWorkflows.mockResolvedValue({
       ok: true,
       workflows: [{ ...WORKFLOWS.workflows[0], lifecycle: 'writeback_pending', sessionStatus: 'completed', heldForEvidence: true }],
     });
     renderPage();
-    expect(await screen.findByText('Held for evidence')).toBeInTheDocument();
-    expect(screen.getByText(/\b1 held for interview evidence\b/)).toBeInTheDocument();
+    const badge = await screen.findByText('Thin call, no scorecard');
+    expect(badge).toHaveAttribute(
+      'title',
+      'The newest call was too thin to decide and no scorecard was written to Ashby for it. A re-screen is recommended.',
+    );
+    expect(screen.getByText(/\b1 with a thin call and no scorecard\b/)).toBeInTheDocument();
+    // The old words said the card would never be written; since request 2A a thin card can be.
+    expect(screen.queryByText('Held for evidence')).toBeNull();
+    expect(screen.queryByText(/held for interview evidence/)).toBeNull();
   });
 
   it('C3: no evidence badge at all when not held, or when an older API sends nothing', async () => {
@@ -497,7 +504,7 @@ describe('AshbyMissionControlPage — manual invite delivery (B1)', () => {
     });
     renderPage();
     expect(await screen.findByText('app_2')).toBeInTheDocument();
-    expect(screen.queryByText('Held for evidence')).toBeNull();
+    expect(screen.queryByText('Thin call, no scorecard')).toBeNull();
     expect(screen.queryByText('Evidence hold unknown')).toBeNull();
   });
 
@@ -510,7 +517,7 @@ describe('AshbyMissionControlPage — manual invite delivery (B1)', () => {
     });
     renderPage();
     expect(await screen.findByText('Evidence hold unknown')).toBeInTheDocument();
-    expect(screen.queryByText('Held for evidence')).toBeNull();
+    expect(screen.queryByText('Thin call, no scorecard')).toBeNull();
     expect(screen.getByText(/\b1 with an evidence hold that could not be read\b/)).toBeInTheDocument();
   });
 

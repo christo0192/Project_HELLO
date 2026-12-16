@@ -9,7 +9,7 @@
  * tag. (Since M029 the scorecard path carries the raw verdict too and refuses
  * a missing one, but the tag never depends on it.)
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observeAshbyCompletion, type CompletionStore } from '../integrations/ashby/completion-observer.js';
 import { createWorkflowStores } from '../integrations/ashby/workflow-stores.js';
 
@@ -30,6 +30,24 @@ function store(over: Partial<CompletionStore> = {}) {
 }
 
 describe('observeAshbyCompletion: the tag operation', () => {
+  // Request 2A: the insufficient-evidence cases below are the held path, the
+  // thin-scorecard switch OFF. The switch-on twin is the last test here.
+  beforeEach(() => vi.stubEnv('ASHBY_THIN_SCORECARDS_ENABLED', 'false'));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('request 2A, switch on: insufficient evidence enqueues the scorecard, then the tag, like any result', async () => {
+    vi.stubEnv('ASHBY_THIN_SCORECARDS_ENABLED', 'true');
+    const order: string[] = [];
+    const s = store({
+      enqueueScorecardWrite: vi.fn(async () => { order.push('scorecard'); return { status: 'inserted' }; }),
+      enqueueRecommendationTag: vi.fn(async () => { order.push('tag'); return { status: 'inserted' }; }),
+    });
+    const r = await observeAshbyCompletion(SESSION, observerDeps(s), { evidenceGrade: 'insufficient' });
+    expect(r).toEqual({ status: 'parked', applicationLinkId: 'link-1' });
+    expect(s.markWritebackPending).toHaveBeenCalledWith('link-1', 'scorecard_write_pending');
+    expect(order).toEqual(['scorecard', 'tag']);
+  });
+
   it('normal branch: enqueues the scorecard, then the tag, for this link and session', async () => {
     const order: string[] = [];
     const s = store({

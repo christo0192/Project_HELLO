@@ -850,9 +850,10 @@ async function runAssessmentImpl(
   // Deliberately best-effort with respect to scoring: `observeAshbyCompletion`
   // never throws, so a bookkeeping failure cannot discard a scored assessment.
   //
-  // C3: an INSUFFICIENT-evidence row is held for human review instead — the
-  // observer parks it with `evidence_insufficient_review` and never enqueues
-  // the scorecard write.
+  // C3: an INSUFFICIENT-evidence row ("a thin call") gets its scorecard
+  // written to Ashby marked as thin while ASHBY_THIN_SCORECARDS_ENABLED is on
+  // (request 2A). With it off, the observer parks it with
+  // `evidence_insufficient_review` and never enqueues the scorecard write.
   await observeAshbyCompletion(
     sessionId,
     {
@@ -1047,8 +1048,9 @@ function stripEvidenceOnStaleSchema(
  * C3: the coverage read for one PHONE session — the plan's question count and
  * the per-boundary dispositions (0086). Retried ONCE; a second failure
  * resolves to `read_failed`, which grades a partial call
- * `insufficient/evidence_read_failed` (fail closed: the card is withheld from
- * Ashby and the candidate is not moved, rather than graded on a guess).
+ * `insufficient/evidence_read_failed` (fail closed: the card is marked as a
+ * thin call in Ashby, or withheld while ASHBY_THIN_SCORECARDS_ENABLED is off,
+ * and the candidate is not moved, rather than graded on a guess).
  */
 async function readEvidenceMeasurement(
   sessionId: string,
