@@ -454,6 +454,11 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   // 0213: Ashby cancelled Christy's phone screening assessment, so the waiting
   // cycle was stopped. HR can ask for a re-screen to call again.
   cancelled_in_ashby: 'Stopped from Ashby',
+  // 0216 (M050): closed by the WhatsApp message before the call. Never called for this cycle.
+  whatsapp_not_interested: 'Not interested (WhatsApp)',
+  whatsapp_no_reply: 'No reply on WhatsApp',
+  whatsapp_undeliverable: 'Not on WhatsApp',
+  whatsapp_opt_out: 'Stopped on WhatsApp',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */

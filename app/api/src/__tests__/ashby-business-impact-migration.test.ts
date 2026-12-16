@@ -257,6 +257,11 @@ describe('0140 shape', () => {
       // 0215_phone_jd_1500.sql (Christy reads 1,500 characters of the job description) re-declares
       // get_phone_assessment_state with one changed line; it touches none of these tables.
       '0215_phone_jd_1500.sql',
+      // 0216_whatsapp.sql (M050 WhatsApp before Christy's calls) adds NEW whatsapp_* tables and functions and
+      // re-declares three phone functions; 0217_whatsapp_partner_facts.sql re-declares partner_phone_facts. Neither
+      // alters any of these tables.
+      '0216_whatsapp.sql',
+      '0217_whatsapp_partner_facts.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

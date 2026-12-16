@@ -113,6 +113,13 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   // Ashby partner API), so the waiting cycle was stopped ("Stopped from Ashby").
   // Staff only: the viewer sees no reason.
   'cancelled_in_ashby',
+  // 0216 (M050): cancelled by the WhatsApp message before the call: the candidate said no on WhatsApp,
+  // never answered the cold question in 48 hours, the number cannot get WhatsApp messages, or the
+  // candidate stopped this application (an unanswered STOP check). Staff only.
+  'whatsapp_not_interested',
+  'whatsapp_no_reply',
+  'whatsapp_undeliverable',
+  'whatsapp_opt_out',
 ] as const;
 
 const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST);

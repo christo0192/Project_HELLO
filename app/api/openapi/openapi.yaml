@@ -6863,6 +6863,80 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CalibrationError'
+  /api/candidates/{id}/whatsapp:
+    get:
+      tags: [candidates]
+      operationId: getCandidateWhatsapp
+      summary: The candidate page's WhatsApp messages before Christy's calls (0216). Viewer and above.
+      description: 'One thread per application with its messages, oldest first. Our messages are rendered from their codes (the words live in the API, never in the database); the candidate''s own words are shown as sent. No phone number, WhatsApp id or Meta message id is ever returned. An empty list when the candidate has no thread.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The candidate's WhatsApp threads.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [threads]
+                properties:
+                  threads:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, job_title, lane, state, needs_team, messages]
+                      properties:
+                        id: { type: string, format: uuid }
+                        job_title: { type: string, nullable: true }
+                        lane: { type: string, enum: [warm, cold] }
+                        state: { type: string }
+                        needs_team: { type: boolean }
+                        messages:
+                          type: array
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [id, at, from, kind, text, status]
+                            properties:
+                              id: { type: string }
+                              at: { type: string, format: date-time }
+                              from: { type: string, enum: [christy, candidate] }
+                              kind: { type: string }
+                              text: { type: string }
+                              status: { type: string, nullable: true }
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Below viewer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '404':
+          description: The candidate does not exist or is outside the caller's scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: whatsapp_read_error, the 0216 read could not answer. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
   /api/resumes:
     post:
       tags: [resumes]
@@ -8444,6 +8518,89 @@ paths:
                 $ref: '#/components/schemas/AshbyWebhookError'
 
   # ── Recall.ai webhooks (R1 over Google Meet, M034; pre-auth, dark) ──
+  /api/integrations/whatsapp/webhook:
+    get:
+      tags: [phone]
+      operationId: verifyWhatsappWebhook
+      summary: Meta's webhook subscription handshake (M050)
+      description: 'Not recruiter authenticated; mounted before auth. Answers an empty 404 unless WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN are both set. With hub.mode subscribe and the verify token (compared in constant time) it echoes hub.challenge as text/plain.'
+      parameters:
+        - { name: hub.mode, in: query, required: false, schema: { type: string } }
+        - { name: hub.verify_token, in: query, required: false, schema: { type: string } }
+        - { name: hub.challenge, in: query, required: false, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' } }
+      responses:
+        '200':
+          description: The challenge, as sent.
+          content:
+            text/plain:
+              schema: { type: string }
+        '403':
+          description: Wrong mode, token or challenge.
+        '404':
+          description: The webhook is not set up (dark).
+    post:
+      tags: [phone]
+      operationId: receiveWhatsappWebhook
+      summary: Receive a WhatsApp Cloud API webhook verified by X-Hub-Signature-256 over the raw body (M050)
+      description: 'Not recruiter authenticated; mounted before auth. Dark (WHATSAPP_APP_SECRET or WHATSAPP_VERIFY_TOKEN not set): 200 disabled with no body read. Otherwise the HMAC-SHA256 of the exact raw bytes is checked before any parsing. Messages and delivery statuses for our phone number id are stored as digests and classes (the phone number and Meta ids are hashed; only typed words are kept, in the chat table); anything for another number id is ignored. Every store call is idempotent, so a 500 asks Meta to send it again.'
+      parameters:
+        - name: x-hub-signature-256
+          in: header
+          required: false
+          description: sha256=<hex HMAC-SHA256 of the raw body keyed by the app secret>.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 'disabled (dark) or ok (stored).'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string, enum: [disabled, ok] }
+        '400':
+          description: bad_request, the body is not JSON.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string }
+        '401':
+          description: rejected, missing or wrong signature.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string }
+        '413':
+          description: bad_request, the body is over 256 KiB.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string }
+        '500':
+          description: retry, the database could not store it; Meta sends it again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string }
   /api/integrations/recall/webhook:
     post:
       tags: [r1]
@@ -17709,7 +17866,7 @@ components:
 
     CandidatePhoneStateReason:
       type: string
-      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit, stage_conflict, cancelled_in_ashby]
+      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit, stage_conflict, cancelled_in_ashby, whatsapp_not_interested, whatsapp_no_reply, whatsapp_undeliverable, whatsapp_opt_out]
       nullable: true
       description: Why the latest cycle is in its state, projected server-side through a closed allowlist. The underlying column is not constrained, so any value outside this list - including any free text - is reported as null rather than echoed. Always null for the viewer role (the per-cycle view, /api/candidates/{id}/phone-cycles, is interviewer+).
 

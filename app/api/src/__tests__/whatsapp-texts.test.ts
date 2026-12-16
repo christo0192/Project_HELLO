@@ -1,0 +1,201 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  ALL_CANDIDATE_TEXTS,
+  COLD_TEMPLATE_BODY,
+  CONFIRM_NO,
+  CONFIRM_STOP,
+  CONFIRM_TOMORROW,
+  CONFIRM_YES,
+  REPLY_FALLBACK,
+  REPLY_NOT_INTERESTED,
+  REPLY_STOP,
+  REPLY_TOMORROW,
+  REPLY_YES_IN_HOURS,
+  REPLY_YES_OUT_OF_HOURS,
+  WARM_TEMPLATE_BODY,
+  coldTemplate,
+  confirmationFor,
+  renderTemplateBody,
+  templateBodyForModel,
+  templateParameters,
+  warmTemplate,
+  withHandoff,
+} from '../integrations/whatsapp/texts.js';
+
+// The owner's final wording (brief.md, 2026-12-16 ~23:50 IST), copied by hand from the brief so a
+// change to texts.ts that is not also a change to the owner's words fails here.
+const OWNER_WARM =
+  "Hi {first name}, this is Christy from Interview Kickstart. Thank you for your interest in the {job title} role. I'll call you on this number in about 10 minutes for a short phone screening. The call is recorded so the hiring team can review it. If now isn't a good time, tap Call me tomorrow.";
+const OWNER_COLD =
+  "Hi {first name}, this is Christy from Interview Kickstart. We came across your profile and we're hiring for a {job title} role that may suit you. Can I call you for a short chat about it? The call is recorded so the hiring team can review it. I'll only call if you tap Yes.";
+
+function asOwnerWrote(body: string): string {
+  return body.replace('{{1}}', '{first name}').replace('{{2}}', '{job title}');
+}
+
+describe('WhatsApp texts: first messages are the owner\'s final wording', () => {
+  it('warm body, character for character', () => {
+    expect(asOwnerWrote(WARM_TEMPLATE_BODY)).toBe(OWNER_WARM);
+    expect(warmTemplate().body).toBe(WARM_TEMPLATE_BODY);
+  });
+
+  it('cold body, character for character', () => {
+    expect(asOwnerWrote(COLD_TEMPLATE_BODY)).toBe(OWNER_COLD);
+    expect(coldTemplate().body).toBe(COLD_TEMPLATE_BODY);
+  });
+
+  it('templates: names, language, category, buttons in order with their meaning', () => {
+    const w = warmTemplate();
+    expect(w.name).toBe('christy_warm_before_call_v1');
+    expect(w.language).toBe('en');
+    expect(w.category).toBe('UTILITY');
+    expect(w.buttons.map((b) => [b.label, b.choice])).toEqual([
+      ['Call me tomorrow', 'tomorrow'],
+      ["Don't call me", 'stop'],
+    ]);
+    const c = coldTemplate();
+    expect(c.name).toBe('christy_cold_interest_v1');
+    expect(c.language).toBe('en');
+    expect(c.category).toBe('MARKETING');
+    expect(c.buttons.map((b) => [b.label, b.choice])).toEqual([
+      ['Yes, call me', 'yes'],
+      ['Not interested', 'no'],
+    ]);
+  });
+
+  it('bodies fit Meta\'s rules: one {{1}} and one {{2}}, at most 1,024 characters, start with text', () => {
+    for (const body of [WARM_TEMPLATE_BODY, COLD_TEMPLATE_BODY]) {
+      expect(body.length).toBeLessThanOrEqual(1024);
+      expect(body.match(/\{\{1\}\}/g)).toHaveLength(1);
+      expect(body.match(/\{\{2\}\}/g)).toHaveLength(1);
+      expect(body.match(/\{\{\d+\}\}/g)).toHaveLength(2);
+      expect(body.startsWith('Hi ')).toBe(true);
+    }
+  });
+
+  it('the templates cannot be changed at run time', () => {
+    expect(Object.isFrozen(warmTemplate())).toBe(true);
+    expect(Object.isFrozen(coldTemplate().buttons)).toBe(true);
+  });
+});
+
+describe('WhatsApp texts: fixed replies are the owner\'s draft 1 word for word', () => {
+  it('each reply', () => {
+    expect(REPLY_YES_IN_HOURS).toBe("Thank you. I'll call you shortly.");
+    expect(REPLY_YES_OUT_OF_HOURS).toBe("Thank you. I'll call you when our calling hours open at 9 AM.");
+    expect(REPLY_TOMORROW).toBe("No problem. I'll call you tomorrow instead.");
+    expect(REPLY_NOT_INTERESTED).toBe("Thanks for letting me know. We won't call you about this role.");
+    expect(REPLY_STOP).toBe("Understood. You won't get any more calls or messages from us.");
+    expect(REPLY_FALLBACK).toBe(
+      'Sorry, I can only read the buttons here. Please tap one of them, and our hiring team will see your message.',
+    );
+  });
+});
+
+describe('WhatsApp texts: withHandoff (W16)', () => {
+  it('unchanged when the contact is empty, blank or missing', () => {
+    expect(withHandoff(REPLY_FALLBACK, '')).toBe(REPLY_FALLBACK);
+    expect(withHandoff(REPLY_FALLBACK, '   ')).toBe(REPLY_FALLBACK);
+    expect(withHandoff(REPLY_FALLBACK, null)).toBe(REPLY_FALLBACK);
+    expect(withHandoff(REPLY_FALLBACK, undefined)).toBe(REPLY_FALLBACK);
+  });
+
+  it('appends the exact sentence when set', () => {
+    expect(withHandoff(REPLY_FALLBACK, 'careers@example.test')).toBe(
+      'Sorry, I can only read the buttons here. Please tap one of them, and our hiring team will see your message. For anything else, write to careers@example.test.',
+    );
+  });
+
+  it('flattens the contact to one line and never doubles the full stop', () => {
+    expect(withHandoff('A.', ' team@example.test.\n')).toBe('A. For anything else, write to team@example.test.');
+    expect(withHandoff('A.', 'line one\r\nline two')).toBe('A. For anything else, write to line one line two.');
+  });
+});
+
+describe('WhatsApp texts: template parameters (m11, W18)', () => {
+  it('empty first name becomes "there"', () => {
+    expect(templateParameters('', 'Account Executive')).toEqual(['there', 'Account Executive']);
+    expect(templateParameters('   ', 'Account Executive')[0]).toBe('there');
+    expect(templateParameters(null, 'Account Executive')[0]).toBe('there');
+  });
+
+  it('newlines, tabs and runs of spaces are flattened; the title is cut to 60 characters', () => {
+    const [name, title] = templateParameters('Ana\tMaria', `Senior   Sales\nManager ${'x'.repeat(80)}`);
+    expect(name).toBe('Ana Maria');
+    expect(title).not.toMatch(/[\n\t]| {4,}/);
+    expect(Array.from(title).length).toBeLessThanOrEqual(60);
+    expect(title.startsWith('Senior Sales Manager')).toBe(true);
+  });
+
+  it('renders the warm body as the candidate reads it, and a name with $ signs is taken literally', () => {
+    expect(renderTemplateBody('warm', 'Tara', 'Inside Sales Associate')).toBe(
+      OWNER_WARM.replace('{first name}', 'Tara').replace('{job title}', 'Inside Sales Associate'),
+    );
+    expect(renderTemplateBody('cold', '$&', 'Role')).toContain('Hi $&, this is Christy');
+  });
+
+  it('the model copy of a body never carries the name (m9)', () => {
+    const body = templateBodyForModel('cold', 'Inside Sales Associate');
+    expect(body.startsWith('Hi {name}, this is Christy from Interview Kickstart.')).toBe(true);
+    expect(body).toContain('Inside Sales Associate role');
+  });
+});
+
+describe('WhatsApp texts: house rules for every candidate-facing text', () => {
+  it('no long dashes, never the banned word, plain ASCII quotes', () => {
+    const dashes = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+    const banned = new RegExp(['role', 'play'].join('[- ]?'), 'i');
+    const curly = new RegExp(`[${String.fromCharCode(0x2018, 0x2019, 0x201c, 0x201d)}]`);
+    for (const text of ALL_CANDIDATE_TEXTS) {
+      expect(text).not.toMatch(dashes);
+      expect(text).not.toMatch(banned);
+      expect(text).not.toMatch(curly);
+    }
+  });
+
+  it('confirmation and reply buttons fit Meta\'s 20-character limit; template buttons 25', () => {
+    for (const c of [CONFIRM_STOP, CONFIRM_YES, CONFIRM_NO, CONFIRM_TOMORROW]) {
+      expect(c.buttons).toHaveLength(2);
+      for (const b of c.buttons) expect(b.label.length).toBeLessThanOrEqual(20);
+      expect(new Set(c.buttons.map((b) => b.label)).size).toBe(2);
+      expect(c.body.length).toBeLessThanOrEqual(1024);
+    }
+    for (const t of [warmTemplate(), coldTemplate()]) {
+      for (const b of t.buttons) expect(b.label.length).toBeLessThanOrEqual(25);
+    }
+  });
+
+  it('the STOP confirmation has the two buttons ruling W11 names', () => {
+    expect(CONFIRM_STOP.buttons.map((b) => [b.label, b.choice])).toEqual([
+      ['Stop all calls', 'stop'],
+      ['Call me later', 'later'],
+    ]);
+  });
+
+  it('confirmationFor maps every proposal', () => {
+    expect(confirmationFor('yes')).toBe(CONFIRM_YES);
+    expect(confirmationFor('no')).toBe(CONFIRM_NO);
+    expect(confirmationFor('stop')).toBe(CONFIRM_STOP);
+    expect(confirmationFor('tomorrow')).toBe(CONFIRM_TOMORROW);
+  });
+
+  it('every new text is marked "not yet confirmed" in the source (W21)', () => {
+    const src = readFileSync(resolve(__dirname, '../integrations/whatsapp/texts.ts'), 'utf8');
+    const ownerConstants = new Set([
+      'WARM_TEMPLATE_BODY', 'COLD_TEMPLATE_BODY', 'BUTTON_CALL_ME_TOMORROW', 'BUTTON_DONT_CALL_ME',
+      'BUTTON_YES_CALL_ME', 'BUTTON_NOT_INTERESTED', 'REPLY_YES_IN_HOURS', 'REPLY_YES_OUT_OF_HOURS',
+      'REPLY_TOMORROW', 'REPLY_NOT_INTERESTED', 'REPLY_STOP', 'REPLY_FALLBACK',
+    ]);
+    const lines = src.split('\n');
+    const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);
+    expect(declared.length).toBeGreaterThan(15);
+    for (const name of declared) {
+      if (ownerConstants.has(name)) continue;
+      const at = lines.findIndex((l) => l.startsWith(`export const ${name} =`) || l.startsWith(`export const ${name}:`));
+      const before = lines.slice(Math.max(0, at - 4), at).join('\n');
+      expect(before, name).toContain('not yet confirmed');
+    }
+  });
+});

@@ -53,6 +53,7 @@ import {
   createAshbyPartnerRuntime,
   type AshbyPartnerRuntimeHandle,
 } from './integrations/ashby-partner/runtime.js';
+import { createWhatsappRuntime, type WhatsappRuntimeHandle } from './integrations/whatsapp/runtime.js';
 // Call now (0214): the due loop reads the urgent queue only while this switch is on.
 import { loadAshbyPartnerCallNowEnabled } from './integrations/ashby-partner/config.js';
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
@@ -258,6 +259,18 @@ try {
   ashbyPartnerRuntime = null;
 }
 
+// ── WhatsApp before Christy's calls (M050, disabled by default) ─────────────
+// Its own try/catch, same rule as the ones above. `createWhatsappRuntime` returns null unless
+// WHATSAPP_ENABLED is true or a sender or the webhook secrets are configured, so with the shipped
+// defaults nothing is constructed: no loop, no timer, no query, no Meta call.
+let whatsappRuntime: WhatsappRuntimeHandle | null = null;
+try {
+  whatsappRuntime = createWhatsappRuntime();
+} catch {
+  startupLogger.warn('unknown_event', { error_category: 'whatsapp_runtime_start_failed' });
+  whatsappRuntime = null;
+}
+
 // ── M045 S4: the work probe (disabled by default) ────────────────────────────
 // A NINTH independent try/catch. `createWorkProbe` returns null unless one of ASHBY_PROBE, R1_PROBE,
 // RECORDING_PROBE, WORKER_ORCH_PROBE or PHONE_PROBE is exactly `on` in a runtime that was built, so with the
@@ -356,6 +369,10 @@ server.listen(env.port, () => {
     // Only present when ASHBY_PARTNER_ENABLED and the mail or the updates switch are on: the queue
     // loop over both partner queues, the invitation expiry loop and, with updates on, the reconcile.
     ashbyPartnerRuntime.scheduler.start();
+  }
+  if (whatsappRuntime) {
+    // Only present when WhatsApp is configured (M050): sender, reconcile and chat loops.
+    whatsappRuntime.scheduler.start();
   }
   if (hikuRuntime) {
     // Only present when HIKU_ENABLED is on: the sweeper loop (lapsed turns, unknown tool calls,
@@ -488,6 +505,13 @@ shutdown.boot(server).then(async (code) => {
       // Stopped in its own try, like the others. A mail job in flight either settles or fails UNDER
       // ITS LEASE; a retry carries the same provider idempotency key, so nothing is sent twice.
       await ashbyPartnerRuntime.stop();
+    } catch {
+      // Never let a worker-stop failure change the process exit code.
+    }
+  }
+  if (whatsappRuntime) {
+    try {
+      await whatsappRuntime.stop();
     } catch {
       // Never let a worker-stop failure change the process exit code.
     }
