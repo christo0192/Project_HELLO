@@ -37,7 +37,8 @@ export interface HikuCharacterProps {
 }
 
 export function HikuCharacter({ mood, surprise = null, lookAt = null, sent = 0, transitionName, className }: HikuCharacterProps) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  // A span (display: block): it sits inside the home view's button, which may hold phrasing content only.
+  const hostRef = useRef<HTMLSpanElement | null>(null);
   const fxRef = useRef<HTMLCanvasElement | null>(null);
   const rvRef = useRef<HTMLCanvasElement | null>(null);
   const faceRef = useRef<HTMLSpanElement | null>(null);
@@ -101,9 +102,11 @@ export function HikuCharacter({ mood, surprise = null, lookAt = null, sent = 0, 
             mood: moodRef.current,
             reducedMotion: media.matches,
             onReady: () => {
-              if (cancelled || settled) return;
+              if (cancelled) return;
+              // Even after the time limit: a body that is drawing is shown, never left drawing unseen.
               settled = true;
               window.clearTimeout(timeout);
+              setFallback(undefined);
               setLook('rive');
             },
             onFail: (reason) => {
@@ -164,6 +167,7 @@ export function HikuCharacter({ mood, surprise = null, lookAt = null, sent = 0, 
     };
     const onLeave = (): void => {
       pointer = null;
+      engineRef.current?.wake(null);
       schedule();
     };
     window.addEventListener('pointermove', onMove, { passive: true });
@@ -178,7 +182,7 @@ export function HikuCharacter({ mood, surprise = null, lookAt = null, sent = 0, 
 
   const style = (transitionName ? { viewTransitionName: transitionName } : {}) as CSSProperties;
   return (
-    <div
+    <span
       ref={hostRef}
       className={`hiku-char${className ? ` ${className}` : ''}`}
       aria-hidden="true"
@@ -223,6 +227,6 @@ export function HikuCharacter({ mood, surprise = null, lookAt = null, sent = 0, 
           </filter>
         ))}
       </svg>
-    </div>
+    </span>
   );
 }

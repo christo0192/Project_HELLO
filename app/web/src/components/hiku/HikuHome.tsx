@@ -45,6 +45,8 @@ export interface HikuHomeProps {
   attention?: ReactNode;
   /** Whether "Needs you today" is switched on (the reads switch); null until the health read answers. */
   attentionOn?: boolean | null;
+  /** Whether "Your agents" can show (the user agents switch); null until the health read answers. */
+  agentsOn?: boolean | null;
   /** M047 slice M mount point: the composer's "@" menu. */
   mention?: ComponentProps<typeof Composer>['mention'];
 }
@@ -58,14 +60,28 @@ const stage = (n: number) => ({ '--stage': n }) as CSSProperties;
 export const ATTENTION_WAIT_MS = 1_200;
 
 /**
- * Where "Needs you today" goes, decided once per visit: `above` the starters (it settled in time, or it
- * is switched off), `below` them (it was later than ATTENTION_WAIT_MS), or `pending` (neither shows yet).
+ * Where the block under the buttons ("Needs you today" and "Your agents") goes, decided once per visit:
+ * `above` the starters (both settled in time, or both are switched off), `below` them (later than
+ * ATTENTION_WAIT_MS), or `pending` (neither shows yet). Each part is settled when it is off or its read
+ * has answered (content, nothing, or an error).
  */
-function useAttentionPlace(on: boolean | null | undefined): { place: 'pending' | 'above' | 'below'; settled: boolean } {
-  // Reads the list's own query without fetching it (the block itself fetches).
-  const query = useQuery({ queryKey: MINE_KEYS.attention, queryFn: () => mineApi.attention(), enabled: false });
-  const settled = on === false || query.status !== 'pending';
-  const [place, setPlace] = useState<'pending' | 'above' | 'below'>(on === false ? 'above' : 'pending');
+export function attentionSettled(
+  attentionOn: boolean | null | undefined,
+  agentsOn: boolean | null | undefined,
+  attentionStatus: string,
+  agentsStatus: string,
+): boolean {
+  if (attentionOn == null || agentsOn == null) return attentionOn === false && agentsOn === false;
+  return (!attentionOn || attentionStatus !== 'pending') && (!agentsOn || agentsStatus !== 'pending');
+}
+
+function useAttentionPlace(attentionOn: boolean | null | undefined, agentsOn: boolean | null | undefined): { place: 'pending' | 'above' | 'below'; settled: boolean } {
+  // Reads the two queries without fetching them (the block itself fetches).
+  const attention = useQuery({ queryKey: MINE_KEYS.attention, queryFn: () => mineApi.attention(), enabled: false });
+  const agents = useQuery({ queryKey: MINE_KEYS.agents, queryFn: () => mineApi.agents(), enabled: false });
+  const off = attentionOn === false && agentsOn === false;
+  const settled = attentionSettled(attentionOn, agentsOn, attention.status, agents.status);
+  const [place, setPlace] = useState<'pending' | 'above' | 'below'>(off ? 'above' : 'pending');
   useEffect(() => {
     if (place !== 'pending') return undefined;
     if (settled) {
@@ -78,8 +94,10 @@ function useAttentionPlace(on: boolean | null | undefined): { place: 'pending' |
   return { place, settled };
 }
 
-export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, attention, attentionOn, mention }: HikuHomeProps) {
-  const { place, settled } = useAttentionPlace(attention ? attentionOn : false);
+export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, attention, attentionOn, agentsOn, mention }: HikuHomeProps) {
+  const { place, settled } = useAttentionPlace(attention ? attentionOn : false, attention ? agentsOn : false);
+  // A starter that fills the box is not typing (no listening for it).
+  const fromStarter = useRef(false);
   const [sent, setSent] = useState(0);
   const [lookAt, setLookAt] = useState<HTMLElement | null>(null);
   const [surprise, setSurprise] = useState<{ kind: HikuSurprise; n: number } | null>(null);
@@ -90,7 +108,8 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
 
   // Typing: listening. A starter filling the box is not typing.
   useEffect(() => {
-    if (text !== lastText.current && text.length > lastText.current.length - 1) setTypedAt(Date.now());
+    if (text !== lastText.current && !fromStarter.current) setTypedAt(Date.now());
+    fromStarter.current = false;
     lastText.current = text;
   }, [text]);
 
@@ -129,7 +148,10 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
         <li key={starter.title} className="hiku-stage" style={stage(4 + i)}>
           <button
             type="button"
-            onClick={() => onStarter(starter.prefill, starter.kind)}
+            onClick={() => {
+              fromStarter.current = true;
+              onStarter(starter.prefill, starter.kind);
+            }}
             onPointerEnter={(e) => setLookAt(e.currentTarget)}
             onPointerLeave={() => setLookAt(null)}
             onFocus={(e) => setLookAt(e.currentTarget)}
@@ -164,10 +186,11 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
             transitionName={HIKU_CHARACTER_TRANSITION}
           />
         </button>
-        <h1 className="hiku-stage mt-3 text-title text-ink" style={stage(1)}>
+        {/* Above the character's glow (its canvas reaches a little below its box). */}
+        <h1 className="hiku-stage relative z-[1] mt-3 text-title text-ink" style={stage(1)}>
           {HIKU_COPY.homeHeading}
         </h1>
-        <p className="hiku-stage mt-2 max-w-[720px] text-sm leading-6 text-ink-secondary" style={stage(2)}>
+        <p className="hiku-stage relative z-[1] mt-2 max-w-[720px] text-sm leading-6 text-ink-secondary" style={stage(2)}>
           {HIKU_COPY.homeIntro}
         </p>
         <div className="hiku-stage mt-6 w-full text-left" style={stage(3)}>

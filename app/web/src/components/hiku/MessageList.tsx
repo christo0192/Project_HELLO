@@ -240,18 +240,36 @@ function HikuBody({ message, props, isLast }: { message: HikuCachedMessage; prop
 }
 
 /**
- * The live mark's mood for the newest run of Hiku messages: worried after an error, a bloom when a
- * confirmed action went through in it, a spark when it arrived while the chat was open, else idle.
+ * The live mark's mood for the newest run of Hiku messages, honestly:
+ *   - worried after an error reply, or when a confirmation card in the run failed or has an unclear
+ *     outcome;
+ *   - idle when the newest message is a notice or the system's, or a card that expired or was superseded;
+ *   - a bloom when a confirmed action in the run went through, a spark when a text or a normal card
+ *     arrived while the chat was open; else idle.
  */
-function newestRunMood(detail: HikuCachedDetail, run: HikuCachedMessage[], arrived: boolean): HikuMarkMood {
+export function newestRunMood(detail: HikuCachedDetail, run: HikuCachedMessage[], arrived: boolean): HikuMarkMood {
   const last = run[run.length - 1];
-  if (last?.kind === 'error') return 'worried';
-  if (!arrived) return 'idle';
+  if (!last) return 'idle';
+  if (last.kind === 'error') return 'worried';
+  let executed = false;
   for (const m of run) {
     const parsed = m.kind === 'card' ? parseCard(m.card) : null;
-    if (parsed?.kind === 'confirm' && actionFor(detail, parsed.card.id)?.state === 'executed') return 'success';
+    if (parsed?.kind !== 'confirm') continue;
+    const state = actionFor(detail, parsed.card.id)?.state ?? parsed.card.state;
+    if (state === 'failed' || state === 'unknown') return 'worried';
+    if (state === 'executed') executed = true;
   }
-  return 'found';
+  if (last.kind === 'notice' || last.author === 'system') return 'idle';
+  if (last.kind === 'card') {
+    const parsed = parseCard(last.card);
+    if (parsed?.kind === 'confirm') {
+      const state = actionFor(detail, parsed.card.id)?.state ?? parsed.card.state;
+      if (state === 'expired' || state === 'superseded') return 'idle';
+    }
+  }
+  if (!arrived) return 'idle';
+  if (executed) return 'success';
+  return last.kind === 'text' || last.kind === 'card' ? 'found' : 'idle';
 }
 
 export function MessageList(props: MessageListProps) {

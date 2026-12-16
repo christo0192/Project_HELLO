@@ -46,8 +46,11 @@ export interface HikuCharacterEngine {
   setMood: (mood: HikuMood) => void;
   setReducedMotion: (reduced: boolean) => void;
   surprise: (kind: HikuSurprise) => void;
-  /** Activity on the page (wakes the loop); with the pointer's position, the points part for it. */
-  wake: (pointer?: { x: number; y: number }) => void;
+  /**
+   * Activity on the page (wakes the loop); with the pointer's position the points part for it, and
+   * `null` says the pointer has left the page. Ignored under reduced motion.
+   */
+  wake: (pointer?: { x: number; y: number } | null) => void;
   /** A message was sent: the points shoot out. */
   send: () => void;
   stop: () => void;
@@ -117,18 +120,37 @@ async function loadRiveBody(canvas: HTMLCanvasElement): Promise<RiveBody> {
   }
   const file = await rive.load(new Uint8Array(bytes), undefined, false).catch(() => null);
   if (!file) throw new LoadError('riv_load');
-  const artboard = file.defaultArtboard();
-  if (!artboard) throw new LoadError('riv_shape');
-  artboard.volume = 0;
-  const machine = artboard.stateMachineByName(STATE_MACHINE);
-  if (!machine) throw new LoadError('riv_shape');
-  const instance = new rive.StateMachineInstance(machine, artboard);
+  // From here on every Rive object made is freed again if the file turns out not to fit.
+  let artboard: ReturnType<typeof file.defaultArtboard> | null = null;
+  let instance: InstanceType<typeof rive.StateMachineInstance> | null = null;
+  const release = (): void => {
+    try {
+      instance?.delete();
+      artboard?.delete();
+      file.unref();
+    } catch {
+      // Freed already.
+    }
+  };
   let glowInput: { value: boolean | number | undefined } | null = null;
-  for (let i = 0; i < instance.inputCount(); i += 1) {
-    const input = instance.input(i);
-    if (input.name === GLOW_INPUT) glowInput = input.asBool();
+  try {
+    artboard = file.defaultArtboard();
+    if (!artboard) throw new LoadError('riv_shape');
+    artboard.volume = 0;
+    const machine = artboard.stateMachineByName(STATE_MACHINE);
+    if (!machine) throw new LoadError('riv_shape');
+    instance = new rive.StateMachineInstance(machine, artboard);
+    for (let i = 0; i < instance.inputCount(); i += 1) {
+      const input = instance.input(i);
+      if (input.name === GLOW_INPUT) glowInput = input.asBool();
+    }
+    if (!glowInput) throw new LoadError('riv_shape');
+  } catch (error) {
+    release();
+    throw error instanceof LoadError ? error : new LoadError('riv_shape');
   }
-  if (!glowInput) throw new LoadError('riv_shape');
+  const artboardReady = artboard;
+  const instanceReady = instance;
   const renderer = rive.makeRenderer(canvas);
   const input = glowInput;
   let lastGlow: boolean | null = null;
@@ -140,11 +162,11 @@ async function loadRiveBody(canvas: HTMLCanvasElement): Promise<RiveBody> {
         input.value = glow;
         lastGlow = glow;
       }
-      instance.advanceAndApply(dt);
+      instanceReady.advanceAndApply(dt);
       renderer.clear();
       renderer.save();
-      renderer.align(rive.Fit.contain, rive.Alignment.center, { minX: 0, minY: 0, maxX: canvas.width, maxY: canvas.height }, artboard.bounds);
-      artboard.draw(renderer);
+      renderer.align(rive.Fit.contain, rive.Alignment.center, { minX: 0, minY: 0, maxX: canvas.width, maxY: canvas.height }, artboardReady.bounds);
+      artboardReady.draw(renderer);
       renderer.restore();
       renderer.flush();
       rive.resolveAnimationFrame();
@@ -153,8 +175,8 @@ async function loadRiveBody(canvas: HTMLCanvasElement): Promise<RiveBody> {
       if (freed) return;
       freed = true;
       try {
-        instance.delete();
-        artboard.delete();
+        instanceReady.delete();
+        artboardReady.delete();
         renderer.delete();
         file.unref();
         rive.cleanup();
@@ -272,21 +294,23 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
 
   let body: RiveBody | null = null;
 
+  // Layout sizes (offsetWidth), not painted boxes: a surprise's transform or the page's zoom never
+  // changes them. The band is centred on the character and as tall as it (hiku-character.css).
   const layout = (): boolean => {
-    const hostBox = host.getBoundingClientRect();
-    const box = fx.getBoundingClientRect();
-    const rvBox = rv.getBoundingClientRect();
-    if (!box.width || !box.height || !rvBox.width) return false;
-    W = box.width;
-    H = box.height;
-    cx = hostBox.left + hostBox.width / 2 - box.left;
-    cy = hostBox.top + hostBox.height / 2 - box.top;
-    bodyR = rvBox.width * BODY_OF_RIV;
+    const bandW = fx.offsetWidth;
+    const bandH = fx.offsetHeight;
+    const rvW = rv.offsetWidth;
+    if (!bandW || !bandH || !rvW) return false;
+    W = bandW;
+    H = bandH;
+    cx = W / 2;
+    cy = H / 2;
+    bodyR = rvW * BODY_OF_RIV;
     shellR = Math.min(bodyR * 1.95, H / 2 - 2);
     scale = Math.min(FX_MAX_DPR, Math.max(1, window.devicePixelRatio || 1));
     fx.width = Math.round(W * scale);
     fx.height = Math.round(H * scale);
-    const rvPx = Math.min(RIV_MAX_PX, Math.round(rvBox.width * scale));
+    const rvPx = Math.min(RIV_MAX_PX, Math.round(rvW * scale));
     rv.width = rvPx;
     rv.height = rvPx;
     lay(hikuPointCount(bodyR * 2), bodyR > 50 ? 170 : 110);
@@ -294,6 +318,7 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
   };
 
   const burst = (n: number, speed: number, colours: string[], gravity: boolean, from = bodyR * 0.9): void => {
+    if (reduced) return;
     for (let i = 0; i < n; i += 1) {
       const a = (i / n) * Math.PI * 2 + Math.random() * 0.4;
       const v = speed * (0.6 + Math.random() * 0.6);
@@ -346,9 +371,10 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     }
 
     // Hiku's gathered points: drift round it, part for the pointer, drawn in while typing, shot out on send.
+    // The pointer is in screen pixels; the band's painted box maps it into the band's own pixels.
     const fxBox = pointer ? fx.getBoundingClientRect() : null;
-    const pointerX = pointer && fxBox ? pointer.x - fxBox.left : -1e4;
-    const pointerY = pointer && fxBox ? pointer.y - fxBox.top : -1e4;
+    const pointerX = pointer && fxBox && fxBox.width ? ((pointer.x - fxBox.left) * W) / fxBox.width : -1e4;
+    const pointerY = pointer && fxBox && fxBox.height ? ((pointer.y - fxBox.top) * H) / fxBox.height : -1e4;
     const squash = Math.min(1, (H / 2 - 4) / (shellR * 3.2));
     for (let i = 0; i < haloN; i += 1) {
       ha[i] += hs[i] * dt * energy * (still ? 0.3 : 1);
@@ -454,7 +480,6 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
   let visible = true;
   let raf = 0;
   let last = 0;
-  let accumulated = 0;
   const running = (): boolean =>
     hikuShouldRun({ visible, hidden: document.hidden, reducedMotion: reduced, idleMs: performance.now() - lastActive });
 
@@ -462,13 +487,12 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     raf = 0;
     if (stopped) return;
     try {
-      const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 30;
-      accumulated += now - last;
-      if (last && accumulated < HIKU_FRAME_MS - 1) {
+      // At most 30 frames a second on any screen (60, 120 or 144 Hz): skip until a frame's time has passed.
+      if (last && now - last < HIKU_FRAME_MS - 1) {
         if (running()) raf = requestAnimationFrame(frame);
         return;
       }
-      accumulated = 0;
+      const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 30;
       last = now;
       t += dt;
       draw(dt);
@@ -480,19 +504,25 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     }
     if (running()) raf = requestAnimationFrame(frame);
   };
+  /**
+   * Start the loop when it may run; otherwise draw ONE still frame, and only when something changed
+   * that the picture shows (a layout, a mood, reduced motion, the body arriving, coming back on screen),
+   * never per pointer move, and never off screen or in a hidden tab.
+   */
   const kick = (): void => {
     if (stopped || raf) return;
     if (running()) {
       last = 0;
       raf = requestAnimationFrame(frame);
-    } else {
-      // A still frame: reduced motion, asleep, or just coming back.
-      try {
-        draw(0);
-        body?.draw(0, mood !== 'asleep' && mood !== 'worried');
-      } catch {
-        report('frame_error');
-      }
+      return;
+    }
+    if (!visible || document.hidden) return;
+    try {
+      draw(0);
+      body?.draw(0, mood !== 'asleep' && mood !== 'worried');
+    } catch {
+      report('frame_error');
+      stop();
     }
   };
 
@@ -539,6 +569,9 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     body?.cleanup();
     body = null;
     particles.length = 0;
+    // Nothing is left half drawn (after a failed frame the CSS character shows on its own).
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, fx.width, fx.height);
   }
 
   return {
@@ -553,9 +586,21 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
     },
     setReducedMotion(next) {
       reduced = next;
+      if (next) {
+        // Nothing left mid-movement: the ring, the thrown points, the shot, the spin and the bloom end.
+        ring = -1;
+        particles.length = 0;
+        shot = 0;
+        spin = 0;
+        bloom = 0;
+        pointer = null;
+        for (const timer of timers) window.clearTimeout(timer);
+        timers.length = 0;
+      }
       kick();
     },
     surprise(kind) {
+      if (reduced) return;
       lastActive = performance.now();
       if (kind === 'somersault') {
         // The shell trails the body: it starts turning a moment later and keeps going after it lands.
@@ -570,11 +615,14 @@ export function startHikuCharacter(deps: HikuCharacterEngineDeps): HikuCharacter
       kick();
     },
     wake(p) {
+      if (reduced) return;
       lastActive = performance.now();
-      if (p) pointer = p;
-      kick();
+      if (p !== undefined) pointer = p;
+      // Only (re)starts a loop that may run: a pointer move never draws a still frame.
+      if (running()) kick();
     },
     send() {
+      if (reduced) return;
       lastActive = performance.now();
       shot = 1;
       kick();

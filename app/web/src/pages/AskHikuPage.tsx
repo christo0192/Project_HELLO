@@ -324,6 +324,8 @@ export function AskHikuPage() {
     if (typeof doc.startViewTransition === 'function' && !still) {
       // A moment for the points to shoot out, then the character shrinks into the row.
       window.setTimeout(() => {
+        // The chat opened (or the start ended) meanwhile: no movement into a row that will not be there.
+        if (over || openChat.current) return;
         try {
           const transition = doc.startViewTransition?.(() => flushSync(begin));
           // A skipped transition (another one started, the tab hid) only skips the movement.
@@ -340,6 +342,7 @@ export function AskHikuPage() {
       // M047 slice M mount point: the agent picked on the home page answers in the new chat. If it could not
       // be set, nothing is sent: the chat opens with the text kept and the failure shown (review N6).
       if (!(await mine.applyTo(conversation.id))) {
+        over = true;
         void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
         navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
         return;
@@ -826,6 +829,7 @@ export function AskHikuPage() {
               extra={<div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>}
               attention={mine.home}
               attentionOn={health.data ? (health.data.capabilities_on ?? []).includes('reads') : null}
+              agentsOn={health.data ? agentsOn : null}
               textareaRef={textareaRef}
               onStarter={(prefill, starterKind) => {
                 setText(prefill);

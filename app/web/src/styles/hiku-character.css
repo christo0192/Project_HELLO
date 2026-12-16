@@ -280,7 +280,7 @@
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.hiku-char-button:focus { outline: none; }
+.hiku-char-button:focus { outline: 2px solid transparent; outline-offset: 2px; }
 .hiku-char-button:focus-visible { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--ink); }
 
 /* Sending from home: the character shrinks into the chat's waiting row (View Transitions). */
