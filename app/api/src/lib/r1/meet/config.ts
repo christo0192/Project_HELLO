@@ -567,6 +567,19 @@ export function getR1MeetFeedbackConfig(
   }
 }
 
+/**
+ * The two Meet Ashby ids exactly as set, for the read-only TA feedback worker
+ * (integrations/ashby/config.ts `loadAshbyTaFeedbackConfig`), which only uses them to tell the
+ * bot's own cards and notes apart and normalises them itself. Kept here so every Meet variable is
+ * read in this file (the r1-room-isolation fence). No validation and no log line; `source` is a
+ * test seam, as for `getR1MeetConfig`.
+ */
+export function readR1MeetAshbyIds(
+  source: Pick<R1MeetEnvSource, 'R1_MEET_ASHBY_DEX_USER_ID' | 'R1_MEET_ASHBY_FEEDBACK_FORM_ID'> = process.env,
+): { readonly dexUserId: string | undefined; readonly feedbackFormId: string | undefined } {
+  return { dexUserId: source.R1_MEET_ASHBY_DEX_USER_ID, feedbackFormId: source.R1_MEET_ASHBY_FEEDBACK_FORM_ID };
+}
+
 const DRAIN_UNAVAILABLE: R1MeetDrainConfig = Object.freeze({ available: false as const });
 
 /**

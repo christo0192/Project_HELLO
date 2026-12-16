@@ -41,6 +41,7 @@ tags:
   - name: dsar
   - name: consent
   - name: csp
+  - name: calibration
   - name: r1
 
 paths:
@@ -6508,6 +6509,58 @@ paths:
                 $ref: '#/components/schemas/ErrorBody'
 
   # ── Resumes ────────────────────────────────────────────────────────
+  /api/candidates/{id}/ta-feedback:
+    get:
+      tags: [calibration]
+      operationId: getCandidateTaFeedback
+      summary: The candidate page's short TA feedback section (0206). Interviewer and above.
+      description: Dark behind CALIBRATION_PAGE. The Calibration detail of the candidate's covered application(s), as GET /api/calibration/applications/{linkId} answers each one; an empty list when the candidate is outside the caller's scope or the population. One audit row per read with something to show, counts only. `Cache-Control: no-store`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The candidate's covered applications.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CandidateTaFeedbackResponse'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: forbidden — below interviewer, or a shared view-only principal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '404':
+          description: calibration_disabled — CALIBRATION_PAGE is not on. not_found — the id is not a uuid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '500':
+          description: calibration_read_error — the 0206 functions could not be read. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '503':
+          description: calibration_source_unavailable — the Candidates list facts cannot answer (CANDIDATE_LIST_MODE is not shadow or server, CANDIDATE_TA_DECISION is off, or rows in scope carry another facts version).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
   /api/resumes:
     post:
       tags: [resumes]
@@ -9036,6 +9089,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AshbyMcError'
+  /api/integrations/ashby/mission-control/ta-feedback/status:
+    get:
+      tags: [ashby]
+      operationId: getAshbyTaFeedbackStatus
+      summary: The TA feedback worker, as counts (0205)
+      description: Admin-only, not behind CALIBRATION_PAGE. Whether the `ashby-ta-feedback` worker is on (ASHBY_TA_FEEDBACK_ENABLED is 'true'), its canary cap, batch, pace and notes switches, and counts only — covered links, sync rows (and rows whose link is no longer covered), read and never read, due now, leased, reads whose feedback or notes list was not complete, last read failures by sanitized code (`missing_endpoint_permission` when Ashby named it), feedback cards by author kind and form kind (a TA card on a Christy or R1 form shows here), gone cards, notes by author kind, private notes (and how many keep text), Christy-form cards beyond the link's succeeded scorecard writes (possible human use of the bot form), runs in 24 hours and the last run. Reads HIKU's tables only; no Ashby call; no id, name or text. Not part of GET /health. One audit row per request, counts only.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The worker's state and counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyTaFeedbackStatusResponse'
+        '403':
+          description: forbidden — admin required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '500':
+          description: mission_control_read_error — the 0205 tables could not be read. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
   /api/integrations/ashby/mission-control/jobs/{externalJobId}/feedback-form:
     get:
       tags: [ashby]
@@ -11406,6 +11486,207 @@ paths:
               schema:
                 $ref: '#/components/schemas/ImpactError'
 
+  /api/calibration/rows:
+    get:
+      tags: [calibration]
+      operationId: getCalibrationRows
+      summary: A page of the Calibration list — our bot's verdict next to the TA's decision per candidate (0206). Interviewer and above.
+      description: Dark behind CALIBRATION_PAGE. One row per candidate whose latest AI recommendation came from an Ashby application a Christy scorecard reached (a 0205 sync row) and whose list facts carry a TA decision; every fence of the Candidates list applies (erasure, restriction, public booking imports). Admins see every candidate; an interviewer only the candidates they own (the candidate page's rule). The agreement is computed — agree, disagree (bot Select and TA Reject, or bot Reject and TA accepted), borderline (bot Borderline), withdrawn (archived by the candidate, never a TA reject) and pending (TA pending). Each row has the archive reason (Ashby's catalogue text), the stage reached, the count of TA feedback cards with the newest one's overall label, date and stage, the count of TA notes and the last TA activity; no TA free text. Newest activity first. `Cache-Control: no-store`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: job
+          in: query
+          required: false
+          description: One ashby_job_mappings id.
+          schema:
+            type: string
+            format: uuid
+        - name: agreement
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, agree, disagree, borderline, withdrawn, pending]
+        - name: bot
+          in: query
+          required: false
+          description: Comma list of advance (Select), hold (Borderline), reject; no repeats.
+          schema:
+            type: string
+        - name: ta
+          in: query
+          required: false
+          description: Comma list of accepted, rejected, pending; no repeats.
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+        - name: page_size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: The page and the total.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationRowsResponse'
+        '400':
+          description: invalid_filter — an unknown or repeated parameter, or a value outside its list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: forbidden — below interviewer, or a shared view-only principal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '404':
+          description: calibration_disabled — CALIBRATION_PAGE is not on.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '500':
+          description: calibration_read_error — the 0206 functions could not be read. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '503':
+          description: calibration_source_unavailable — the Candidates list facts cannot answer (CANDIDATE_LIST_MODE is not shadow or server, CANDIDATE_TA_DECISION is off, or rows in scope carry another facts version).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+  /api/calibration/facets:
+    get:
+      tags: [calibration]
+      operationId: getCalibrationFacets
+      summary: Calibration counts by agreement, bot verdict and TA decision (0206). Interviewer and above.
+      description: Dark behind CALIBRATION_PAGE. The same population and scope as GET /api/calibration/rows, under the job filter only. `Cache-Control: no-store`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: job
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationFacetsResponse'
+        '400':
+          description: invalid_filter — an unknown or repeated parameter, or a job that is not a uuid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: forbidden — below interviewer, or a shared view-only principal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '404':
+          description: calibration_disabled — CALIBRATION_PAGE is not on.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '500':
+          description: calibration_read_error — the 0206 functions could not be read. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '503':
+          description: calibration_source_unavailable — the Candidates list facts cannot answer (CANDIDATE_LIST_MODE is not shadow or server, CANDIDATE_TA_DECISION is off, or rows in scope carry another facts version).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+  /api/calibration/applications/{linkId}:
+    get:
+      tags: [calibration]
+      operationId: getCalibrationApplication
+      summary: One application of the Calibration list with the TA's reasons (0206). Interviewer and above.
+      description: Dark behind CALIBRATION_PAGE. The archive reason, the stage path, every TA feedback card (form, stage at submission, author display name, date, overall label, the answers of allowlisted field types), our own bot cards as dates only, and the candidate's TA and system notes (private ones marked), newest first. Staff free text about a candidate, as received; never logged. 404 not_found outside the caller's scope or the population. One audit row per read, counts only. `Cache-Control: no-store`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: linkId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The application.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationDetailResponse'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: forbidden — below interviewer, or a shared view-only principal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '404':
+          description: calibration_disabled — CALIBRATION_PAGE is not on. not_found — outside the caller's scope or the population.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '500':
+          description: calibration_read_error — the 0206 functions could not be read. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
+        '503':
+          description: calibration_source_unavailable — the Candidates list facts cannot answer (CANDIDATE_LIST_MODE is not shadow or server, CANDIDATE_TA_DECISION is off, or rows in scope carry another facts version).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibrationError'
   /api/admin/funnel/summary:
     get:
       tags: [admin]
@@ -14622,6 +14903,498 @@ components:
         remaining:
           description: Covered links the open backfill still has to read.
           type: integer
+      additionalProperties: false
+
+    CalibrationError:
+      type: object
+      description: A Calibration or TA feedback status refusal (0205, 0206). Never a driver message.
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+          enum: [calibration_disabled, forbidden, invalid_filter, calibration_source_unavailable, not_found, calibration_read_error, mission_control_read_error]
+      additionalProperties: false
+
+    CalibrationStage:
+      type: object
+      nullable: true
+      required: [title, milestone, entered_at]
+      properties:
+        title:
+          type: string
+          nullable: true
+        milestone:
+          type: string
+          nullable: true
+          enum: [christy, r1, r2, r3, r4, r5, reference, offer, hired, archived, other, null]
+        entered_at:
+          type: string
+          format: date-time
+          nullable: true
+      additionalProperties: false
+
+    CalibrationReadState:
+      type: object
+      description: How the TA feedback worker last read the application (0205).
+      required: [last_read_at, feedback_complete, notes_complete, error_code]
+      properties:
+        last_read_at:
+          type: string
+          format: date-time
+          nullable: true
+        feedback_complete:
+          type: boolean
+        notes_complete:
+          type: boolean
+        error_code:
+          type: string
+          nullable: true
+      additionalProperties: false
+
+    CalibrationRow:
+      type: object
+      required: [candidate_id, link_id, candidate_name, job_mapping_id, job_name, bot, ta, agreement, archive_reason_type, archive_reason_text, ashby_status, archived_at, stage_reached, furthest_milestone, ta_cards, newest_card, ta_notes, last_ta_activity, read]
+      properties:
+        candidate_id:
+          type: string
+          format: uuid
+        link_id:
+          type: string
+          format: uuid
+        candidate_name:
+          type: string
+          nullable: true
+        job_mapping_id:
+          type: string
+          format: uuid
+          nullable: true
+        job_name:
+          type: string
+          nullable: true
+        bot:
+          type: string
+          enum: [advance, hold, reject]
+        ta:
+          type: string
+          enum: [accepted, rejected, pending]
+        agreement:
+          type: string
+          enum: [agree, disagree, borderline, withdrawn, pending]
+        archive_reason_type:
+          type: string
+          nullable: true
+          enum: [rejected_by_org, rejected_by_candidate, other, null]
+        archive_reason_text:
+          type: string
+          nullable: true
+          description: Ashby's own archive-reason catalogue text, never text typed about the candidate.
+        ashby_status:
+          type: string
+          nullable: true
+          enum: [Active, Hired, Archived, Lead, null]
+        archived_at:
+          type: string
+          format: date-time
+          nullable: true
+        stage_reached:
+          $ref: '#/components/schemas/CalibrationStage'
+        furthest_milestone:
+          type: string
+          nullable: true
+        ta_cards:
+          type: integer
+          minimum: 0
+        newest_card:
+          type: object
+          nullable: true
+          required: [overall_label, submitted_at, stage_title]
+          properties:
+            overall_label:
+              type: string
+              nullable: true
+            submitted_at:
+              type: string
+              format: date-time
+              nullable: true
+            stage_title:
+              type: string
+              nullable: true
+          additionalProperties: false
+        ta_notes:
+          type: integer
+          minimum: 0
+        last_ta_activity:
+          type: string
+          format: date-time
+          nullable: true
+        read:
+          $ref: '#/components/schemas/CalibrationReadState'
+      additionalProperties: false
+
+    CalibrationRowsResponse:
+      type: object
+      required: [ok, total, page, page_size, rows]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalibrationRow'
+      additionalProperties: false
+
+    CalibrationFacetsResponse:
+      type: object
+      required: [ok, total, by]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        total:
+          type: integer
+          minimum: 0
+        by:
+          type: array
+          items:
+            type: object
+            required: [agreement, bot, ta, count]
+            properties:
+              agreement:
+                type: string
+                enum: [agree, disagree, borderline, withdrawn, pending]
+              bot:
+                type: string
+                enum: [advance, hold, reject]
+              ta:
+                type: string
+                enum: [accepted, rejected, pending]
+              count:
+                type: integer
+                minimum: 0
+            additionalProperties: false
+      additionalProperties: false
+
+    CalibrationAnswer:
+      type: object
+      description: One answer of a TA feedback card. Values only for Score, ValueSelect, MultiValueSelect, Boolean, RichText, String, LongText and Number fields; any other field type has title and type only.
+      required: [title, type]
+      properties:
+        title:
+          type: string
+          nullable: true
+        type:
+          type: string
+          nullable: true
+        label:
+          type: string
+        labels:
+          type: array
+          items:
+            type: string
+        score:
+          type: number
+        text:
+          type: string
+        bool:
+          type: boolean
+        number:
+          type: number
+        truncated:
+          type: boolean
+          enum: [true]
+      additionalProperties: false
+
+    CalibrationCard:
+      type: object
+      required: [form_title, author_name, submitted_at, overall_label, stage_title, answers, truncated]
+      properties:
+        form_title:
+          type: string
+          nullable: true
+        author_name:
+          type: string
+          nullable: true
+          description: The Ashby staff member's display name (never an email).
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        overall_label:
+          type: string
+          nullable: true
+        stage_title:
+          type: string
+          nullable: true
+          description: The stage the application was in when the card was submitted.
+        answers:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalibrationAnswer'
+        truncated:
+          type: boolean
+      additionalProperties: false
+
+    CalibrationNote:
+      type: object
+      required: [noted_at, author_kind, author_name, is_private, text, truncated]
+      properties:
+        noted_at:
+          type: string
+          format: date-time
+          nullable: true
+        author_kind:
+          type: string
+          enum: [ta, system]
+        author_name:
+          type: string
+          nullable: true
+        is_private:
+          type: boolean
+          description: Private in Ashby. Its text is kept unless ASHBY_TA_FEEDBACK_PRIVATE_NOTES=skip.
+        text:
+          type: string
+          nullable: true
+        truncated:
+          type: boolean
+      additionalProperties: false
+
+    CalibrationDetail:
+      type: object
+      required: [candidate_id, link_id, candidate_name, job_mapping_id, job_name, bot, ta, agreement, archive_reason_type, archive_reason_text, ashby_status, archived_at, stage_reached, furthest_milestone, read, stages, cards, bot_cards, notes]
+      properties:
+        candidate_id:
+          type: string
+          format: uuid
+        link_id:
+          type: string
+          format: uuid
+        candidate_name:
+          type: string
+          nullable: true
+        job_mapping_id:
+          type: string
+          format: uuid
+          nullable: true
+        job_name:
+          type: string
+          nullable: true
+        bot:
+          type: string
+          enum: [advance, hold, reject]
+        ta:
+          type: string
+          enum: [accepted, rejected, pending]
+        agreement:
+          type: string
+          enum: [agree, disagree, borderline, withdrawn, pending]
+        archive_reason_type:
+          type: string
+          nullable: true
+          enum: [rejected_by_org, rejected_by_candidate, other, null]
+        archive_reason_text:
+          type: string
+          nullable: true
+        ashby_status:
+          type: string
+          nullable: true
+          enum: [Active, Hired, Archived, Lead, null]
+        archived_at:
+          type: string
+          format: date-time
+          nullable: true
+        stage_reached:
+          $ref: '#/components/schemas/CalibrationStage'
+        furthest_milestone:
+          type: string
+          nullable: true
+        read:
+          $ref: '#/components/schemas/CalibrationReadState'
+        stages:
+          type: array
+          items:
+            type: object
+            required: [title, milestone, entered_at, left_at]
+            properties:
+              title:
+                type: string
+                nullable: true
+              milestone:
+                type: string
+                nullable: true
+              entered_at:
+                type: string
+                format: date-time
+                nullable: true
+              left_at:
+                type: string
+                format: date-time
+                nullable: true
+            additionalProperties: false
+        cards:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalibrationCard'
+        bot_cards:
+          type: array
+          description: Our own bot's cards on the application, as dates only.
+          items:
+            type: object
+            required: [kind, submitted_at]
+            properties:
+              kind:
+                type: string
+                enum: [bot_christy, bot_r1]
+              submitted_at:
+                type: string
+                format: date-time
+                nullable: true
+            additionalProperties: false
+        notes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalibrationNote'
+      additionalProperties: false
+
+    CalibrationDetailResponse:
+      type: object
+      required: [ok, application]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        application:
+          $ref: '#/components/schemas/CalibrationDetail'
+      additionalProperties: false
+
+    CandidateTaFeedbackResponse:
+      type: object
+      required: [ok, items]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalibrationDetail'
+      additionalProperties: false
+
+    AshbyTaFeedbackCodeCount:
+      type: object
+      required: [code, count]
+      properties:
+        code:
+          type: string
+        count:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+
+    AshbyTaFeedbackStatusResponse:
+      type: object
+      required: [ok, worker, health]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        worker:
+          type: object
+          required: [enabled, maxLinks, batchSize, minCallIntervalMs, notes, privateNotes, dexUserConfigured]
+          properties:
+            enabled:
+              type: boolean
+            maxLinks:
+              type: integer
+              minimum: 0
+              description: The canary's TOTAL cap on covered links ever seeded; 0 = no cap.
+            batchSize:
+              type: integer
+            minCallIntervalMs:
+              type: integer
+            notes:
+              type: boolean
+            privateNotes:
+              type: string
+              enum: [store, skip]
+            dexUserConfigured:
+              type: boolean
+          additionalProperties: false
+        health:
+          type: object
+          required: [coveredLinks, syncRows, notCoveredRows, read, neverRead, dueNow, leased, feedbackIncomplete, notesIncomplete, errorsByCode, feedbackByKind, feedbackGone, notesByKind, notesPrivate, notesPrivateWithText, notesGone, christyFormCardsBeyondBotWrites, runs24h, lastRun]
+          properties:
+            coveredLinks: { type: integer, minimum: 0 }
+            syncRows: { type: integer, minimum: 0 }
+            notCoveredRows: { type: integer, minimum: 0 }
+            read: { type: integer, minimum: 0 }
+            neverRead: { type: integer, minimum: 0 }
+            dueNow: { type: integer, minimum: 0 }
+            leased: { type: integer, minimum: 0 }
+            feedbackIncomplete: { type: integer, minimum: 0 }
+            notesIncomplete: { type: integer, minimum: 0 }
+            errorsByCode:
+              type: array
+              items:
+                $ref: '#/components/schemas/AshbyTaFeedbackCodeCount'
+            feedbackByKind:
+              type: array
+              items:
+                type: object
+                required: [authorKind, formKind, count]
+                properties:
+                  authorKind:
+                    type: string
+                    enum: [ta, bot_christy, bot_r1]
+                  formKind:
+                    type: string
+                    enum: [christy, r1, other]
+                  count:
+                    type: integer
+                    minimum: 0
+                additionalProperties: false
+            feedbackGone: { type: integer, minimum: 0 }
+            notesByKind:
+              type: object
+              required: [ta, system, bot]
+              properties:
+                ta: { type: integer, minimum: 0 }
+                system: { type: integer, minimum: 0 }
+                bot: { type: integer, minimum: 0 }
+              additionalProperties: false
+            notesPrivate: { type: integer, minimum: 0 }
+            notesPrivateWithText: { type: integer, minimum: 0 }
+            notesGone: { type: integer, minimum: 0 }
+            christyFormCardsBeyondBotWrites: { type: integer, minimum: 0 }
+            runs24h: { type: integer, minimum: 0 }
+            lastRun:
+              type: object
+              nullable: true
+              required: [startedAt, finishedAt, claimed, seeded, checked, changed, errors]
+              properties:
+                startedAt: { type: string, format: date-time, nullable: true }
+                finishedAt: { type: string, format: date-time, nullable: true }
+                claimed: { type: integer, minimum: 0 }
+                seeded: { type: integer, minimum: 0 }
+                checked: { type: integer, minimum: 0 }
+                changed: { type: integer, minimum: 0 }
+                errors:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/AshbyTaFeedbackCodeCount'
+              additionalProperties: false
+          additionalProperties: false
       additionalProperties: false
 
     ImpactError:
@@ -19019,6 +19792,10 @@ components:
           type: boolean
           enum: [true]
           description: "M047: present (true) only while Ask Hiku is switched on (HIKU_ENABLED) and the user is a pilot interviewer or admin (HIKU_PILOT_USER_IDS); the web then shows Ask Hiku. Absent means no Ask Hiku."
+        calibration:
+          type: boolean
+          enum: [true]
+          description: "0206: present (true) only while CALIBRATION_PAGE=on and the user is a staff interviewer or admin; the web then shows the Calibration page and the candidate page's TA feedback section. Absent means neither."
       additionalProperties: false
 
     AdminMember:

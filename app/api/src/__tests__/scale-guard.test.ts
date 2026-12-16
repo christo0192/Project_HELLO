@@ -682,6 +682,126 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expect(res.body).toEqual({ ok: false, error: 'phone_read_error' });
     });
   });
+
+  // 0206 (bot calibration, behind CALIBRATION_PAGE): each list read is ONE database function that
+  // filters, counts and pages in Postgres. calibration_rows clamps its page to 1..100 rows and
+  // calibration_facets answers at most the 45 agreement x bot x ta cells; no table and no id list is
+  // read into the API. The double answers both over one application per candidate of this workspace
+  // (the interviewer owns the even ones, as everywhere here) and honours the page it is asked for, so
+  // the walks prove the route reaches the last application with the true total while never asking
+  // for more than one bounded page.
+  describe('GET /api/calibration rows and facets: one function pages and counts in the database', () => {
+    const MAX_PAGE = 100;
+    const AGREEMENTS = ['agree', 'disagree', 'borderline', 'withdrawn', 'pending'] as const;
+    const BOTS = ['advance', 'hold', 'reject'] as const;
+    const TAS = ['accepted', 'rejected', 'pending'] as const;
+    let calls: Array<{ name: string; args: Record<string, unknown> }>;
+
+    /** The applications the function would see for this owner scope (null = every one). */
+    const population = (ownerId: unknown): Row[] => Array.from({ length: n }, (_, i) => i)
+      .filter((i) => ownerId === null || (ownerId === SCALE_INTERVIEWER_ID && i % 2 === 0))
+      .map((i) => ({
+        candidate_id: scaleIds.candidate(i), link_id: scaleIds.link(i),
+        agreement: AGREEMENTS[i % AGREEMENTS.length], bot: BOTS[i % BOTS.length], ta: TAS[(i >> 1) % TAS.length],
+      }));
+
+    beforeEach(() => {
+      vi.stubEnv('CALIBRATION_PAGE', 'on');
+      vi.stubEnv('CANDIDATE_LIST_MODE', 'server');
+      calls = [];
+      engine.rpc = (name, raw) => {
+        const args = raw as Record<string, unknown>;
+        calls.push({ name, args });
+        const rows = population(args.p_owner_id);
+        if (name === 'calibration_rows') {
+          // As 0206: limit least(greatest(coalesce(p_limit, 50), 1), 100), offset greatest(p_offset, 0).
+          const limit = Math.min(Math.max(Number(args.p_limit ?? 50), 1), MAX_PAGE);
+          const offset = Math.max(Number(args.p_offset ?? 0), 0);
+          return { data: { total: rows.length, stale_rows: 0, rows: rows.slice(offset, offset + limit) }, error: null };
+        }
+        if (name === 'calibration_facets') {
+          const cells = new Map<string, Row>();
+          for (const r of rows) {
+            const key = `${String(r.agreement)}|${String(r.bot)}|${String(r.ta)}`;
+            const cell = cells.get(key) ?? { agreement: r.agreement, bot: r.bot, ta: r.ta, count: 0 };
+            cell.count = Number(cell.count) + 1;
+            cells.set(key, cell);
+          }
+          return { data: { total: rows.length, stale_rows: 0, by: [...cells.values()] }, error: null };
+        }
+        return { data: null, error: { message: `rpc ${name} is not stubbed`, details: '', hint: '', code: 'PGRST202' } };
+      };
+    }, HOOK_TIMEOUT_MS);
+
+    /** Every page of the list, in order. */
+    async function walk(user: AuthUser, pageSize?: number): Promise<{ ids: string[]; total: number }> {
+      const ids: string[] = [];
+      let total = 0;
+      for (let page = 1; ; page += 1) {
+        const size = pageSize === undefined ? '' : `&page_size=${pageSize}`;
+        const res = await get(`/api/calibration/rows?page=${page}${size}`, user);
+        expect(res.status).toBe(200);
+        total = res.body.total as number;
+        const rows = res.body.rows as Row[];
+        expect(rows.length).toBeLessThanOrEqual(res.body.page_size as number);
+        ids.push(...rows.map((row) => row.link_id as string));
+        if (page * (res.body.page_size as number) >= total) return { ids, total };
+      }
+    }
+
+    it('as admin: walks every page at the largest page size, each application once, with the true total', async () => {
+      engine.queries.length = 0;
+      const { ids, total } = await walk(admin, MAX_PAGE);
+      expect(total).toBe(n);
+      expect(ids).toEqual(Array.from({ length: n }, (_, i) => scaleIds.link(i)));
+      expect(calls).toHaveLength(Math.ceil(n / MAX_PAGE));
+      for (const { name, args } of calls) {
+        expect(name).toBe('calibration_rows');
+        expect(args.p_owner_id).toBeNull();
+        expect(args.p_limit).toBe(MAX_PAGE);
+      }
+      expect(engine.queries, 'no table read: the function pages in the database').toEqual([]);
+      expectNoSilentLimit();
+    });
+
+    it('as interviewer: exactly the applications they own, at the default page', async () => {
+      const { ids, total } = await walk(interviewer);
+      const owned = Array.from({ length: n }, (_, i) => i).filter((i) => i % 2 === 0).map((i) => scaleIds.link(i));
+      expect(total).toBe(owned.length);
+      expect(ids).toEqual(owned);
+      for (const { args } of calls) {
+        expect(args.p_owner_id).toBe(SCALE_INTERVIEWER_ID);
+        expect(args.p_limit).toBeLessThanOrEqual(MAX_PAGE);
+      }
+      expectNoSilentLimit();
+    });
+
+    it.each([
+      ['a page larger than the function answers', '?page_size=101'],
+      ['a page past the bound', '?page=10001'],
+    ])('refuses %s before any read', async (_what, query) => {
+      const res = await get(`/api/calibration/rows${query}`, admin);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ ok: false, error: 'invalid_filter' });
+      expect(calls).toEqual([]);
+    });
+
+    it.each([
+      ['admin', admin, n],
+      ['interviewer', interviewer, Math.ceil(n / 2)],
+    ] as const)('facets as %s: one call, counts over every application in scope, at most 45 cells', async (_who, user, expected) => {
+      engine.queries.length = 0;
+      const res = await get('/api/calibration/facets', user);
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(expected);
+      const by = res.body.by as Array<{ count: number }>;
+      expect(by.length).toBeLessThanOrEqual(AGREEMENTS.length * BOTS.length * TAS.length);
+      expect(by.reduce((a, c) => a + c.count, 0)).toBe(expected);
+      expect(calls.map((c) => c.name)).toEqual(['calibration_facets']);
+      expect(engine.queries, 'no table read: the function counts in the database').toEqual([]);
+      expectNoSilentLimit();
+    });
+  });
 });
 
 describe('GET the funnel summary when HR tracking was observed on one late mapping only', { timeout: TEST_TIMEOUT_MS }, () => {
@@ -865,6 +985,8 @@ const DRIVEN_ROUTES = [
   '/api/admin/funnel/failures',
   '/api/admin/funnel/summary',
   '/api/admin/sessions',
+  '/api/calibration/facets',
+  '/api/calibration/rows',
   '/api/candidates',
   '/api/candidates/summary',
   '/api/candidates/scored',
@@ -900,6 +1022,10 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/admin/r1/settings': ONE_RECORD,
   '/api/admin/r1/usage': ONE_RECORD,
   '/api/appeals': ONE_CANDIDATE,
+  // 0206 (bot calibration, 404 unless CALIBRATION_PAGE=on): ONE database function keyed by one
+  // application link (calibration_detail): its stages, TA cards and notes, shaped at most 200, 500 and
+  // 1,000 a link; no id-list read.
+  '/api/calibration/applications/:linkId': "one application link of one candidate, by key: one SQL function, its cards and notes capped; no id-list read",
   '/api/candidate-consent/template': ONE_RECORD,
   '/api/candidates/:id': ONE_CANDIDATE,
   // The Candidates page job filter: the non-archived Ashby job mappings, four fields each.
@@ -919,6 +1045,9 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/candidates/:id/interview-rounds': ONE_CANDIDATE,
   '/api/candidates/:id/phone-attempts': ONE_CANDIDATE,
   '/api/candidates/:id/phone-cycles': ONE_CANDIDATE,
+  // 0206 review S6: calibration_candidate reads one candidate's facts row and links, never the population;
+  // at most 20 applications shaped.
+  '/api/candidates/:id/ta-feedback': ONE_CANDIDATE,
   '/api/consent/:candidateId/status': ONE_CANDIDATE,
   '/api/consent/templates': STAFF_SIZED,
   // With include_export: one data subject. lib/dsar.ts reads transcript_turns by
@@ -942,6 +1071,9 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/integrations/ashby/mission-control/mappings/:id/scorecard-binding': ONE_RECORD,
   '/api/integrations/ashby/mission-control/progress/status':
     'one RPC (ashby_progress_overview) answering counts by status and code, and the last ten runs; no row list',
+  // 0205: the TA feedback worker's status (admin): one RPC (ashby_ta_feedback_health) and the config.
+  '/api/integrations/ashby/mission-control/ta-feedback/status':
+    'one RPC (ashby_ta_feedback_health) answering counts by state, kind and code, and the last run; no row list',
   '/api/integrations/ashby/mission-control/stage-catalog':
     'at most 51 enabled mappings, then the catalogue rows of their interview plans (stages, not candidates), capped at 501 with an explicit truncated flag',
   '/api/integrations/ashby/review/:applicationLinkId': ONE_CANDIDATE,

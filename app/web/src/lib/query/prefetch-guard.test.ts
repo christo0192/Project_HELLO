@@ -299,6 +299,9 @@ describe('every prefetchable read writes nothing when read (design 3m)', () => {
     ['GET /api/integrations/ashby/mission-control/workflows', 'ashby-mission-control.ts', /router\.get\('\/workflows',/],
     ['GET /api/integrations/ashby/mission-control/jobs', 'ashby-mission-control.ts', /router\.get\('\/jobs',/],
     ['GET /api/integrations/ashby/mission-control/stage-catalog', 'ashby-mission-control.ts', /router\.get\('\/stage-catalog',/],
+    // 0206: one application's TA reasons, and the candidate page's TA feedback section.
+    ['GET /api/calibration/applications/:linkId', 'calibration.ts', /calibration\.get\('\/applications\/:linkId',/],
+    ['GET /api/candidates/:id/ta-feedback', 'calibration.ts', /candidates\.get\('\/:id\/ta-feedback',/],
   ] as const)('%s is listed as audited, and its handler does audit the read', (read, file, registration) => {
     expect(AUDITED_READS as readonly string[]).toContain(read);
     expect(PREFETCHABLE_READS as readonly string[]).not.toContain(read);

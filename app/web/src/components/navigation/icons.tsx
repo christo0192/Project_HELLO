@@ -180,6 +180,22 @@ export function ImpactIcon({ className }: IconProps) {
   );
 }
 
+/**
+ * A balance: Calibration, our bot's verdict weighed against the TA's decision.
+ * Decorative and `aria-hidden` like every sibling; the nav item's text is its name.
+ */
+export function CalibrationIcon({ className }: IconProps) {
+  return (
+    <svg {...base(className)}>
+      <path d="M12 4v16" />
+      <path d="M8 20h8" />
+      <path d="M5 7h14" />
+      <path d="m5 7-3 6a3 3 0 0 0 6 0z" />
+      <path d="m19 7-3 6a3 3 0 0 0 6 0z" />
+    </svg>
+  );
+}
+
 /** A speech bubble: the Ask Hiku chat (M047). */
 export function ChatIcon({ className }: IconProps) {
   return (

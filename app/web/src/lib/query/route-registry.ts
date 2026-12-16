@@ -60,6 +60,9 @@ export const AUDITED_READS = [
   'GET /api/integrations/ashby/mission-control/workflows',
   'GET /api/integrations/ashby/mission-control/jobs',
   'GET /api/integrations/ashby/mission-control/stage-catalog',
+  // 0206 (Calibration): one application's TA reasons, and the candidate page's TA feedback section.
+  'GET /api/calibration/applications/:linkId',
+  'GET /api/candidates/:id/ta-feedback',
 ] as const;
 
 /**

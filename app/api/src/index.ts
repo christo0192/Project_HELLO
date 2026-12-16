@@ -47,6 +47,8 @@ import {
   type R1RuntimeHandle,
   type R1StorageRuntimeHandle,
 } from './lib/r1/runtime.js';
+// The TA feedback worker's two Meet ids: the Meet config module owns every Meet variable.
+import { readR1MeetAshbyIds } from './lib/r1/meet/config.js';
 import {
   createAshbyPartnerRuntime,
   type AshbyPartnerRuntimeHandle,
@@ -92,7 +94,7 @@ const shutdown = createShutdownController({ graceMs: env.shutdownGraceMs });
 // handoff described the corrected order, so the code now matches the claim.)
 let ashbyWorkers: AshbyWorkers | null = null;
 try {
-  const runtime = createAshbyRuntime({ supabase: supabase as never });
+  const runtime = createAshbyRuntime({ supabase: supabase as never, taFeedbackMeetIds: readR1MeetAshbyIds() });
   if (runtime) {
     ashbyWorkers = createAshbyWorkers({ runtime });
   }

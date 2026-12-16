@@ -59,10 +59,12 @@ import type { QueryPrefix } from '../lib/query/keys';
 import { fetchThroughCache, useAppQueryClient } from '../lib/query/scope';
 import { routePrefetchTask } from '../lib/query/route-prefetch';
 import { hikuEnabledFor } from '../lib/hiku/flag';
+import { calibrationEnabledFor } from '../lib/calibration';
 import {
   Brand,
   BriefcaseIcon,
   CalendarIcon,
+  CalibrationIcon,
   ChatIcon,
   CloseIcon,
   DashboardIcon,
@@ -181,6 +183,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/ask-hiku/, 'Ask Hiku'],
   [/^\/dashboard/, 'Dashboard'],
   [/^\/impact/, 'Business impact'],
+  [/^\/calibration/, 'Calibration'],
   [/^\/candidates\/./, 'Candidate'],
   [/^\/candidates/, 'Candidates'],
   [/^\/interviews\/meet-bookings/, 'Meet bookings'],
@@ -204,6 +207,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
   [/^\/ask-hiku/, 'Ask Hiku'],
   [/^\/dashboard/, 'Dashboard'],
   [/^\/impact/, 'Business impact'],
+  [/^\/calibration/, 'Calibration'],
   [/^\/candidates\/[^/]+/, 'Candidate'],
   [/^\/candidates/, 'Candidates'],
   [/^\/interviews\/meet-bookings/, 'Meet bookings'],
@@ -272,6 +276,8 @@ export function Layout() {
   const haltLine = useCallingHaltLine(role, location.pathname, cachePrefix);
   // M047: the Ask Hiku item only when /api/me says so (absent = off) and the role may chat.
   const showHiku = hikuEnabledFor(me);
+  // 0206: the Calibration item only when /api/me says so (absent = off), for staff interviewers and admins.
+  const showCalibration = calibrationEnabledFor(me);
   // The chat fills the sheet edge to edge (its own columns carry the padding).
   const fullBleed = showHiku && location.pathname.startsWith('/ask-hiku');
   // M045 S14 (design 4c): a sidebar link warms its route (chunk and first reads) after 100 ms of hover or
@@ -429,6 +435,15 @@ export function Layout() {
                 onIntent={intentFor("/impact")}
                 label="Business impact"
                 icon={<ImpactIcon className="h-4 w-4" />}
+                onNavigate={closeDrawer}
+              />
+            )}
+            {/* 0206: no prefetch (the route is not registered): its reads are read on visit only. */}
+            {showCalibration && (
+              <NavLinkItem
+                to="/calibration"
+                label="Calibration"
+                icon={<CalibrationIcon className="h-4 w-4" />}
                 onNavigate={closeDrawer}
               />
             )}

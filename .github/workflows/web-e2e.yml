@@ -60,7 +60,8 @@ jobs:
   e2e-project:
     name: web-e2e (${{ matrix.project }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The desktop project ran 24 minutes of tests on 2026-12-16 and was cut off at 25 with every test passed.
+    timeout-minutes: 40
     strategy:
       # Both projects always finish, so one failure does not hide the other's.
       fail-fast: false
