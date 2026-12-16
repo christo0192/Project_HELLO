@@ -34,9 +34,11 @@
 --      call_now_at is set and next_eligible_at brought forward), a `waiting_*`
 --      reason, a final `refused_*` reason, `called` (an attempt was created
 --      after the request), `lapsed` (the IST day's calling hours ended with
---      no call) or `closed` (the assessment closed). It never creates an
---      engagement, an appointment, a cycle or an attempt, and never changes
---      an engagement's state.
+--      no call) or `closed` (the assessment closed). A cycle waiting to retry
+--      a missed call (`awaiting_retry`) that passes every check is first
+--      brought forward to `eligible` (N15): the one state change this file
+--      makes, the #27b edge apply_phone_event takes, with one ledger row.
+--      It never creates an engagement, an appointment, a cycle or an attempt.
 --   4. partner_reconcile_call_now: every 60 s (API, call-now switch on
 --      only): presses every open request again, first requested first.
 --   5. list_phone_call_now_due: the urgent read the due loop makes between
@@ -63,12 +65,15 @@
 -- answers `waiting_in_call` at once (never queued behind a live call).
 --
 -- THE STAMP AND THE TRIGGERS. Writing call_now_at / next_eligible_at with
--- the state unchanged: trg_phone_engagement_transition (BEFORE UPDATE, 0042)
+-- the state unchanged (an eligible cycle): trg_phone_engagement_transition (BEFORE UPDATE, 0042)
 -- returns the row unchanged for a same-state update and does not touch
 -- updated_at; trg_candidate_list_dirty_upd (AFTER UPDATE, 0188) fires only
 -- when candidate_id, cycle_number, created_at, state or state_reason
 -- change, so it does not fire. updated_at and version are not written, so
--- the ordinary due order (updated_at ascending) is unchanged.
+-- the ordinary due order (updated_at ascending) is unchanged. A retry brought
+-- forward (N15) is a real transition and is written as #27b writes it:
+-- updated_at = now and version + 1, so the dirty trigger fires as it does
+-- for the retry sweep.
 --
 -- Forward-only, re-runnable (if not exists / drop constraint if exists then
 -- add not valid and validate / create or replace). No index dropped, no
@@ -214,9 +219,9 @@ $$;
 --                                                                    refused_no_number (wrong number) |
 --                                                                    refused_finished
 --   a booked call (scheduled, or a live appointment)              -> refused_booked
---   awaiting_retry (the retry sweep owns that state)              -> waiting_retry
 --   pending_prereqs                                               -> waiting_prereqs
---   eligible: do-not-call (line or person)                        -> refused_do_not_call
+--   eligible or awaiting_retry (N15):
+--             do-not-call (line or person)                        -> refused_do_not_call
 --             no valid number                                     -> refused_no_number
 --             3 dials reached (0199) or no-answer budget used     -> refused_three_calls
 --             job mapping not enabled                             -> waiting_job_paused
@@ -228,9 +233,20 @@ $$;
 --             2 dials today on this cycle                         -> refused_two_today
 --             a call in progress for this person or line          -> waiting_in_call
 --             a cold dial today on another application (Guard B)  -> refused_called_today
---             else STAMP: call_now_at = p_now (kept when under 10 minutes old), next_eligible_at
---             brought forward to p_now when later; then phone_due_row_dialable must be true, else the
---             stamp is undone                                     -> stamped | waiting_not_dialable
+--             else, for an awaiting_retry cycle only (N15): the retry is brought forward. One
+--             guarded update (awaiting_retry -> eligible, the edge the transition guard allows and
+--             apply_phone_event takes on #27b) writing exactly what #27b writes: state, state_reason
+--             ('call_now'), version + 1, updated_at (no session detach, next_eligible_at kept, no
+--             budget); and ONE applied ledger row, written as partner_stop_phone writes its own
+--             (source internal, 'call_now:<engagement>:<latest attempt>', engagement.call_now_retry).
+--             Then, for both states, STAMP: call_now_at = p_now (kept when under 10 minutes old),
+--             next_eligible_at brought forward to p_now when later; then phone_due_row_dialable must
+--             be true, else the stamp, the move and the ledger row are undone
+--                                                                 -> stamped | waiting_not_dialable
+--                                                                    (waiting_retry for a retry)
+--             A sweep that runs after a move finds no awaiting_retry row; a press after a sweep's
+--             move finds an eligible row. admit_phone_attempt still refuses a third dial in a day
+--             and a fourth in a cycle.
 -- Any outcome but stamped clears the application's stamp (partner_call_now_clear). A changed
 -- outcome is stored and queues ONE ashby-partner-update job. {status: ok, outcome, changed}.
 
@@ -251,6 +267,9 @@ declare
   v_verdict text;
   v_max     integer;
   v_changed boolean;
+  v_retry   boolean;
+  v_last    uuid;
+  v_ledger  uuid;
 begin
   if p_connection_id is null or p_assessment_id is null or p_now is null or not isfinite(p_now) then
     return jsonb_build_object('status', 'invalid_request');
@@ -317,9 +336,7 @@ begin
               select 1 from screening_v2.phone_appointments ap
                where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed')) then
         v_out := 'refused_booked';
-      elsif v_eng.state = 'awaiting_retry' then
-        v_out := 'waiting_retry';
-      elsif v_eng.state <> 'eligible' then
+      elsif v_eng.state not in ('eligible', 'awaiting_retry') then
         v_out := 'waiting_prereqs';
       elsif exists (select 1 from screening_v2.phone_suppressions s1
                      where s1.phone_sha256 = screening_v2.sha256_hex(v_cand.phone_e164))
@@ -402,8 +419,35 @@ begin
           v_out := 'refused_called_today';
         else
           -- The stamp, then the due read's own test on the stamped row. A row the due read would
-          -- not offer is never stamped: the subtransaction is undone.
+          -- not offer is never stamped: the subtransaction is undone (with the retry's move).
+          v_retry := v_eng.state = 'awaiting_retry';
           begin
+            if v_retry then
+              -- N15: bring the no-answer retry forward, exactly as apply_phone_event's #27b moves it.
+              select a.id into v_last from screening_v2.phone_call_attempts a
+               where a.engagement_id = v_eng.id
+               order by a.admitted_at desc, a.attempt_seq desc
+               limit 1;
+              insert into screening_v2.phone_call_events
+                (source, provider_event_id, engagement_id, attempt_id, epoch, event_type,
+                 received_at, applied, ignored_reason, metadata, created_at)
+              values
+                ('internal', 'call_now:' || v_eng.id::text || ':' || coalesce(v_last::text, 'none'), v_eng.id,
+                 null, null, 'engagement.call_now_retry', p_now, true, null,
+                 jsonb_build_object('prior_state', 'awaiting_retry', 'reason', 'call_now', 'site', 'partner_call_now'),
+                 p_now)
+              on conflict (source, provider_event_id) do nothing
+              returning id into v_ledger;
+              if v_ledger is null then
+                raise exception using errcode = 'PCN01', message = 'call now: retry already brought forward once';
+              end if;
+              update screening_v2.phone_engagements
+                 set state = 'eligible', state_reason = 'call_now', version = version + 1, updated_at = p_now
+               where id = v_eng.id and state = 'awaiting_retry' and terminal_at is null;
+              if not found then
+                raise exception using errcode = 'PCN01', message = 'call now: the retry moved meanwhile';
+              end if;
+            end if;
             update screening_v2.phone_engagements
                set call_now_at = case when call_now_at is not null and call_now_at <= p_now
                                            and call_now_at > p_now - interval '10 minutes'
@@ -419,7 +463,7 @@ begin
             v_out := 'stamped';
           exception
             when sqlstate 'PCN01' then
-              v_out := 'waiting_not_dialable';
+              v_out := case when v_retry then 'waiting_retry' else 'waiting_not_dialable' end;
           end;
         end if;
       end if;
@@ -444,8 +488,9 @@ $$;
 
 comment on function screening_v2.partner_press_call_now(uuid, uuid, timestamptz) is
   'Ashby partner API, Call now (0214): decides one request. Stamps the application''s eligible '
-  'cycle only while the due read would offer it (never a dial, a cycle, an appointment or a state '
-  'change), or answers why not. Partner row, then the phone lane''s lock order. Codes only.';
+  'cycle only while the due read would offer it, bringing an awaiting_retry cycle forward to eligible '
+  'first (N15: the #27b edge, one ledger row); never a dial, a cycle or an appointment. Or answers why '
+  'not. Partner row, then the phone lane''s lock order. Codes only.';
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- 4. partner_reconcile_call_now: every 60 s (call-now switch on only)

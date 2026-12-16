@@ -277,13 +277,16 @@ export const CALL_NOW_SENTENCES: Readonly<Record<CallNowOutcome, string | null>>
   waiting_no_agent: 'No Christy agent is set up for this job.',
   waiting_job_paused: 'This job is paused in HIKU.',
   waiting_in_call: 'A call with this candidate is in progress.',
+  // Only when a missed call's retry cannot be brought forward and no other reason explains it (N15).
   waiting_retry: 'Christy will call at the next retry time.',
   waiting_not_dialable: 'Christy cannot call yet. HIKU checks again every minute.',
   refused_booked: 'The candidate booked a call.',
   refused_finished: 'The screening is finished. Ask for a re-screen in HIKU.',
   refused_three_calls: 'Already called 3 times. Ask for a re-screen in HIKU.',
-  refused_two_today: 'Already called twice today.',
-  refused_called_today: 'Already called today for another job.',
+  // Final for the request only: Christy's ordinary queue may still call on the next IST day.
+  refused_two_today: 'Already called twice today. Christy can try again tomorrow.',
+  // Guard B counts any other cycle of the person or line (another application, or an earlier cycle).
+  refused_called_today: 'Christy already called this person today. She can try again tomorrow.',
   refused_do_not_call: 'The candidate asked not to be called.',
   refused_no_number: 'No valid phone number.',
   refused_closed: 'The application is closed in HIKU.',

@@ -793,10 +793,13 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     else if (state === 'wrong_number') outcome = 'refused_no_number';
     else if (['completed', 'failed', 'cancelled'].includes(state)) outcome = 'refused_finished';
     else if (state === 'scheduled' || facts.call_at) outcome = 'refused_booked';
-    else if (state === 'awaiting_retry') outcome = 'waiting_retry';
-    else if (state !== 'eligible') outcome = 'waiting_prereqs';
+    else if (state !== 'eligible' && state !== 'awaiting_retry') outcome = 'waiting_prereqs';
     else if (!istWindowOpenMs(nowMs)) outcome = this.callNowEligible.get(x.applicationId) ?? 'waiting_window';
     else outcome = this.callNowEligible.get(x.applicationId) ?? 'stamped';
+    // N15: a missed call's retry that passes every check is brought forward to eligible, then stamped.
+    if (outcome === 'stamped' && state === 'awaiting_retry' && engagement) {
+      this.phoneFacts.set(x.id, { ...facts, engagement: { ...engagement, state: 'eligible' } });
+    }
     const changed = req.outcome !== outcome;
     if (changed) {
       req.outcome = outcome;

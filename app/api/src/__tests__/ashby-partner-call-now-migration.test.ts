@@ -123,16 +123,42 @@ describe('N1: every phone function stays byte-identical', () => {
     expect(phone).toEqual(['add column if not exists call_now_at timestamptz']);
   });
 
-  it('the stamp writes only call_now_at and next_eligible_at on an engagement, never its state, version or updated_at', () => {
+  it('engagement writes: the stamp (call_now_at, next_eligible_at); one state change, awaiting_retry -> eligible, in the press only (N15)', () => {
     // The new functions only (partner_stop_phone keeps 0213's own cancel write, pinned verbatim above).
-    const mine = Object.keys(NEW).map((n) => declaration(code, n)).join("\n");
-    const writes = [...mine.matchAll(/update screening_v2\.phone_engagements\b[^;]*?\bset\b([^;]*?)\bwhere\b/g)].map((m) => m[1]);
-    expect(writes.length).toBeGreaterThan(0);
-    for (const w of writes) {
-      const cols = [...w.matchAll(/(?:^|,)\s*(\w+)\s*=/g)].map((m) => m[1]);
-      expect(cols.every((c) => c === 'call_now_at' || c === 'next_eligible_at'), w).toBe(true);
+    const writesOf = (text: string) => [...text.matchAll(/update screening_v2\.phone_engagements\b[^;]*?\bset\b([^;]*?)\bwhere\b([^;]*);/g)]
+      .map((m) => ({ set: m[1], where: m[2] }));
+    const colsOf = (set: string) => [...set.matchAll(/(?:^|,)\s*(\w+)\s*=/g)].map((m) => m[1]);
+    const stateWrites: string[] = [];
+    let stamps = 0;
+    for (const name of Object.keys(NEW)) {
+      for (const w of writesOf(declaration(code, name))) {
+        const cols = colsOf(w.set);
+        if (cols.includes('state')) {
+          expect(name).toBe('partner_press_call_now');
+          stateWrites.push(`${w.set.replace(/\s+/g, ' ').trim()} | ${w.where.replace(/\s+/g, ' ').trim()}`);
+        } else {
+          expect(cols.every((c) => c === 'call_now_at' || c === 'next_eligible_at'), w.set).toBe(true);
+          stamps += 1;
+        }
+      }
     }
+    expect(stamps).toBeGreaterThan(0);
+    // Exactly what apply_phone_event writes on #27b (no session detach, no budget, next_eligible_at kept),
+    // guarded on the state it leaves.
+    expect(stateWrites).toEqual([
+      "state = 'eligible', state_reason = 'call_now', version = version + 1, updated_at = p_now"
+        + " | id = v_eng.id and state = 'awaiting_retry' and terminal_at is null",
+    ]);
     expect(code).not.toMatch(/insert into screening_v2\.(phone_engagements|phone_call_attempts|phone_appointments)/);
+  });
+
+  it('the one ledger row: in the press, internal, keyed per retry, written as partner_stop_phone writes its own', () => {
+    const inserts = Object.keys(NEW).flatMap((n) => [...declaration(code, n).matchAll(/insert into screening_v2\.phone_call_events/g)].map(() => n));
+    expect(inserts).toEqual(['partner_press_call_now']);
+    const press = declaration(code, 'partner_press_call_now');
+    expect(press).toContain("'internal', 'call_now:' || v_eng.id::text || ':' || coalesce(v_last::text, 'none')");
+    expect(press).toContain("'engagement.call_now_retry'");
+    expect(press).toContain('on conflict (source, provider_event_id) do nothing');
   });
 });
 
@@ -252,7 +278,7 @@ describe('the SQL harness runs in CI', () => {
 
   it('the assert file covers every section and is rolled back', () => {
     const assert = read('app/supabase/tests/ashby_partner_call_now_assert.sql');
-    for (const label of ["'S ", "'P ", "'A ", "'W ", "'R ", "'O ", "'L ", "'N ", "'X ", "'C ", "'U ", "'F ", "'V ", "'Z "]) {
+    for (const label of ["'S ", "'P ", "'A ", "'W ", "'R ", "'O ", "'L ", "'N ", "'X ", "'C ", "'U ", "'F ", "'T ", "'V ", "'Z "]) {
       expect(assert, label).toContain(label);
     }
     expect(assert).toMatch(/\nbegin;\n/);

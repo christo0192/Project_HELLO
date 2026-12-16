@@ -183,6 +183,31 @@ describe('cancel (N10, fake store as the SQL)', () => {
   });
 });
 
+describe('N15 in the fake store (as the SQL)', () => {
+  it('a missed call\'s retry (awaiting_retry) is brought forward to eligible and stamped', async () => {
+    on(true);
+    w.store.homeLinks.set(appId(3), CAND);
+    const id = (await post('assessment.start', callNowBody(3))).body.results.assessment_id as string;
+    w.store.phoneFacts.set(id, { ...w.store.defaultPhoneFacts(w.store.assessments.get(id)!),
+      engagement: { id: ENG, cycle: 1, state: 'awaiting_retry', reason: null } });
+    const r = await w.store.pressCallNow(CONN_H, id, new Date(w.clock.now).toISOString());
+    expect(r).toEqual({ status: 'ok', outcome: 'stamped', changed: true });
+    expect((w.store.phoneFacts.get(id) as { engagement: { state: string } }).engagement.state).toBe('eligible');
+  });
+
+  it('a retry that cannot move keeps its state and says why', async () => {
+    on(true);
+    w.store.homeLinks.set(appId(4), CAND);
+    const id = (await post('assessment.start', callNowBody(4))).body.results.assessment_id as string;
+    w.store.phoneFacts.set(id, { ...w.store.defaultPhoneFacts(w.store.assessments.get(id)!),
+      engagement: { id: ENG, cycle: 1, state: 'awaiting_retry', reason: null } });
+    w.store.callNowEligible.set(appId(4), 'refused_two_today');
+    const r = await w.store.pressCallNow(CONN_H, id, new Date(w.clock.now).toISOString());
+    expect(r).toMatchObject({ outcome: 'refused_two_today' });
+    expect((w.store.phoneFacts.get(id) as { engagement: { state: string } }).engagement.state).toBe('awaiting_retry');
+  });
+});
+
 describe('the store adapters', () => {
   const rpc = (answer: unknown, error: unknown = null) => {
     const calls: Array<{ fn: string; args: Record<string, unknown> }> = [];
@@ -250,6 +275,10 @@ describe('what the TA reads (N12)', () => {
     expect(CALL_NOW_SENTENCES.lapsed).toBe('No call went out today. Start Call now again tomorrow.');
     expect(CALL_NOW_SENTENCES.refused_three_calls).toBe('Already called 3 times. Ask for a re-screen in HIKU.');
     expect(CALL_NOW_SENTENCES.stamped).toBe('Christy is calling next.');
+    // Final for the request, not for Christy: her ordinary queue may call on the next IST day.
+    expect(CALL_NOW_SENTENCES.refused_two_today).toBe('Already called twice today. Christy can try again tomorrow.');
+    // Guard B counts any other cycle of the person or line, so the sentence names no job.
+    expect(CALL_NOW_SENTENCES.refused_called_today).toBe('Christy already called this person today. She can try again tomorrow.');
   });
 
   it('a booked call is worded with its IST day and time', () => {
