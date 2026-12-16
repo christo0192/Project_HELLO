@@ -1,7 +1,7 @@
 /**
  * "Needs you today" on the Ask Hiku home page (R71 item 3, design M1). It loads after the page (its own
  * query; the page never waits for it) and uses no model call. No polling (review S3): it loads when the home
- * page opens, again when the window regains focus after five minutes, and on the Refresh button (the server
+ * page opens and on the Refresh button, never on focus (no-focus-refetch.test.ts) (the server
  * builds it at most once a minute per user whatever is asked). An item the server could not check says so; nothing due is
  * one plain line. Names are text only. Keyboard: every row with a page is one link.
  */
@@ -61,7 +61,6 @@ export function AttentionBlock() {
     queryKey: MINE_KEYS.attention,
     queryFn: () => mineApi.attention(),
     staleTime: ATTENTION_STALE_MS,
-    refetchOnWindowFocus: true,
     retry: false,
   });
   const attention = query.data?.attention ?? null;

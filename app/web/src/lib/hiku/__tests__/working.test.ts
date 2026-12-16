@@ -21,7 +21,7 @@ const msg = (author: 'user' | 'hiku', body: string, kind: HikuCachedMessage['kin
   id: `m${++n}`, seq: n, author, kind, body, card: null, turn_id: null, created_at: at, ...(local ? { local } : {}),
 });
 const detail = (messages: HikuCachedMessage[], turn: HikuCachedDetail['turn'] = null): HikuCachedDetail => ({
-  conversation: { id: 'c1', title: 'x', kind: 'other', status: 'active', created_at: at, updated_at: at } as HikuCachedDetail['conversation'],
+  conversation: { id: 'c1', title: 'x', kind: 'other', status: 'active', created_at: at, last_message_at: at },
   messages, has_more: false, last_seq: n, turn, status: null, actions: [],
 });
 
