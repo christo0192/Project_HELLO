@@ -4,7 +4,7 @@
  *
  *   ASHBY_PARTNER_FAKE_KEY=hlp_... npx tsx scripts/ashby-partner-fake.ts \
  *     [--base http://localhost:8787] [--type <assessment_type_id>] [--password-shape] \
- *     [--application <Ashby application id>]
+ *     [--application <Ashby application id>] [--phone --job <Ashby job id>]
  *
  * Runs, with Basic auth exactly as Ashby documents it (the key as the username, an
  * empty password; `--password-shape` sends it as the password instead):
@@ -46,6 +46,13 @@
  * Invited -> Invitation emailed -> Interview booked -> Started -> Completed with a score and the
  * report link, and nothing more on a final pass ('ashby' mode: "Waiting for the candidate to book"
  * inline, no mail step, then the same). It prints statuses and codes only.
+ *
+ * Christy's phone screening (0213), `--phone` (the HOME connection's key; `--job` is an Ashby job id
+ * set up for Christy, `--application` an application id): list -> the phone type ("AI phone
+ * screening (Christy)", or --type) -> start (200, inline status "Waiting for Christy" or what the
+ * phone rows already say; nothing is dialled) -> the same body again (the same id) -> a changed body
+ * (409) -> cancel ("Cancelled in Ashby"; Christy is stopped for that application) -> cancel again.
+ * A start for a job that is not set up answers 422 (phone_job_not_set_up). Statuses and ids only.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -166,6 +173,98 @@ export async function runFakeAshby(o: FakeAshbyOptions): Promise<FakeAshbyStep[]
   return steps;
 }
 
+/** The phone type's name as `ashby-partner-admin add-type --product phone` creates it. */
+export const FAKE_PHONE_TYPE_NAME = 'AI phone screening (Christy)';
+/** Every inline status a phone start may carry (the first computed view, view-phone.ts). */
+export const FAKE_PHONE_START_STATUSES: readonly string[] = Object.freeze([
+  'Waiting for Christy', 'Not received by HIKU yet', 'Christy is calling', 'Call booked', 'Christy will call again',
+  'Not being called', 'Not called', 'Call finished, scoring', 'Result under review', 'Completed', 'Candidate is not interested',
+  'Calls stopped from Ashby', 'Screening cancelled in HIKU', 'Not reached', 'Candidate declined the AI call', 'Wrong number',
+  'Candidate left the call early', 'Screening could not be completed',
+]);
+
+export interface FakeAshbyPhoneOptions extends Omit<FakeAshbyOptions, 'probe'> {
+  /** An Ashby job id set up for Christy (a routing lane with an agent). */
+  jobId: string;
+}
+
+/** Christy's phone screening, Ashby's side: list, start, replay, 409, cancel, cancel again. */
+export async function runFakeAshbyPhone(o: FakeAshbyPhoneOptions): Promise<FakeAshbyStep[]> {
+  if (!LOCAL_BASE.test(o.base)) throw new Error('--base must be http://localhost[:port] or http://127.0.0.1[:port]');
+  const auth = `Basic ${Buffer.from(o.passwordShape ? `:${o.key}` : `${o.key}:`).toString('base64')}`;
+  const steps: FakeAshbyStep[] = [];
+  const call = async (route: string, body: unknown): Promise<{ status: number; json: any }> => {
+    const res = await o.fetch(`${o.base}/api/integrations/ashby-partner/${route}`, {
+      method: 'POST',
+      headers: { Authorization: auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { status: res.status, json };
+  };
+  const record = (step: string, status: number, ok: boolean, detail: string) => {
+    steps.push({ step, status, ok, detail });
+    o.out(`${ok ? 'ok  ' : 'FAIL'} ${step}: HTTP ${status} ${detail}`);
+  };
+  const code = (json: any) => json?.errorInfo?.code ?? json?.message ?? 'no body';
+
+  const listed = await call('assessment.list', {});
+  const types: Array<{ assessment_type_id: string; name: string }> = Array.isArray(listed.json?.results) ? listed.json.results : [];
+  const phoneType = o.typeId ?? types.find((t) => t.name === FAKE_PHONE_TYPE_NAME)?.assessment_type_id;
+  record('list', listed.status, listed.status === 200 && listed.json?.success === true && phoneType !== undefined,
+    listed.status === 200 ? `${types.length} type(s), phone type ${phoneType ?? 'not listed'}` : String(code(listed.json)));
+  if (!phoneType) {
+    o.out('the phone type is not listed: it needs the home connection, ASHBY_PARTNER_PRODUCTS and the connection products naming phone, and ASHBY_PARTNER_UPDATES_ENABLED on');
+    return steps;
+  }
+
+  const run = o.runId ?? randomUUID().slice(0, 8);
+  const applicationId = o.applicationId ?? randomUUID();
+  const body = (jobId: string, jobName = 'Inside Sales Associate') => ({
+    assessment_type_id: phoneType,
+    candidate: {
+      ashby_id: `fake-cand-${run}`,
+      first_name: 'Asha',
+      last_name: 'Example',
+      email: `asha.example+${run}@example.com`,
+      ashby_profile_url: `https://app.ashbyhq.com/candidates/fake-cand-${run}`,
+    },
+    application: { ashby_id: applicationId, status: 'Active' },
+    job: { ashby_id: jobId, name: jobName, ashby_job_url: `https://app.ashbyhq.com/jobs/${jobId}` },
+  });
+
+  const notSetUp = await call('assessment.start', body(`fake-job-not-set-up-${run}`));
+  record('start for a job not set up', notSetUp.status, notSetUp.status === 422,
+    notSetUp.status === 422 ? 'refused, as expected' : String(code(notSetUp.json)));
+
+  const first = await call('assessment.start', body(o.jobId));
+  const id: string | undefined = first.json?.results?.assessment_id;
+  const status = first.json?.results?.update_request?.assessment_status?.value;
+  record('start', first.status, first.status === 200 && typeof id === 'string' && FAKE_PHONE_START_STATUSES.includes(status),
+    first.status === 200 ? `assessment ${id}, inline status ${status}` : String(code(first.json)));
+  if (!id) return steps;
+
+  const replay = await call('assessment.start', body(o.jobId));
+  record('start again (same body)', replay.status, replay.status === 200 && replay.json?.results?.assessment_id === id,
+    replay.status === 200
+      ? `assessment ${replay.json?.results?.assessment_id} (${replay.json?.results?.assessment_id === id ? 'replayed, same id' : 'a DIFFERENT id'})`
+      : String(code(replay.json)));
+
+  const changed = await call('assessment.start', body(o.jobId, 'Inside Sales Associate II'));
+  record('start again (changed body)', changed.status, changed.status === 409, changed.status === 409 ? 'already being assessed' : String(code(changed.json)));
+
+  const cancelled = await call('assessment.cancel', { assessment_id: id });
+  const reason = cancelled.json?.results?.update_request?.cancelled_reason?.value;
+  record('cancel', cancelled.status, cancelled.status === 200 && cancelled.json?.success === true && reason === 'Cancelled in Ashby',
+    cancelled.json?.success ? `reason "${reason ?? 'none'}"` : String(code(cancelled.json)));
+
+  const again = await call('assessment.cancel', { assessment_id: id });
+  record('cancel again', again.status, again.status === 200 && again.json?.success === true, again.json?.success ? 'idempotent success' : String(code(again.json)));
+  return steps;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const value = (name: string) => {
@@ -176,6 +275,24 @@ async function main(): Promise<void> {
   if (!key) {
     process.stderr.write('set ASHBY_PARTNER_FAKE_KEY to a key from ashby-partner-admin create-key\n');
     process.exit(2);
+  }
+  if (args.includes('--phone')) {
+    const jobId = value('job');
+    if (!jobId) {
+      process.stderr.write('--phone needs --job <an Ashby job id set up for Christy>\n');
+      process.exit(2);
+    }
+    const phoneSteps = await runFakeAshbyPhone({
+      base: value('base') ?? 'http://localhost:8787',
+      key,
+      jobId,
+      typeId: value('type'),
+      applicationId: value('application'),
+      passwordShape: args.includes('--password-shape'),
+      fetch: (url, init) => fetch(url, init),
+      out: (line) => process.stdout.write(`${line}\n`),
+    });
+    process.exit(phoneSteps.length > 0 && phoneSteps.every((s) => s.ok) ? 0 : 1);
   }
   const steps = await runFakeAshby({
     base: value('base') ?? 'http://localhost:8787',

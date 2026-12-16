@@ -19,6 +19,11 @@ export const TYPE_A = '6a000000-0000-4000-8000-0000000000a1';
 export const TYPE_A_OFF = '6a000000-0000-4000-8000-0000000000a2';
 export const TYPE_B = '6a000000-0000-4000-8000-0000000000b1';
 export const TYPE_H = '6a000000-0000-4000-8000-0000000000c1';
+/** Christy's phone screening type on the HOME connection (0213); offered only with `phone` on. */
+export const TYPE_HP = '6a000000-0000-4000-8000-0000000000c2';
+export const PHONE_TYPE_NAME = 'AI phone screening (Christy)';
+/** The Ashby job the phone tests set up for Christy (startBody's job). */
+export const PHONE_JOB = 'job-example-0001';
 export const TYPE_NAME = 'AI Sales Mock Call Interview (20 min)';
 /** 2026-12-08 11:30 IST. */
 export const NOW_MS = Date.parse('2026-12-08T06:00:00.000Z');
@@ -89,6 +94,8 @@ export interface PartnerWorld {
   keyH: string;
   clock: { now: number };
   env: { enabled: boolean; products: Set<PartnerProduct> };
+  /** ASHBY_PARTNER_UPDATES_ENABLED as the router reads it (off, as shipped). */
+  updates: { enabled: boolean };
   r1: { enabled: boolean };
   mail: PartnerMailSwitches;
   /** The next invitation ids the router uses (a queue; random when empty). */
@@ -115,10 +122,19 @@ export function partnerWorld(): PartnerWorld {
   store.types.set(TYPE_A_OFF, { id: TYPE_A_OFF, connectionId: CONN_A, name: 'Retired type', description: null, product: 'r1', active: false });
   store.types.set(TYPE_B, { id: TYPE_B, connectionId: CONN_B, name: TYPE_NAME, description: null, product: 'r1', active: true });
   store.types.set(TYPE_H, { id: TYPE_H, connectionId: CONN_H, name: TYPE_NAME, description: null, product: 'r1', active: true });
+  store.types.set(TYPE_HP, {
+    id: TYPE_HP,
+    connectionId: CONN_H,
+    name: PHONE_TYPE_NAME,
+    description: 'Reports Christy\'s AI phone screening. Starting it does not place a call.',
+    product: 'phone',
+    active: true,
+  });
 
   const clock = { now: NOW_MS };
   const env = { enabled: true, products: new Set<PartnerProduct>(['r1']) };
   const r1 = { enabled: true };
+  const updates = { enabled: false };
   // Built from parts: a test key is never a long literal.
   const mail: PartnerMailSwitches = {
     enabled: true,
@@ -153,11 +169,12 @@ export function partnerWorld(): PartnerWorld {
     mailConfig,
     nowMs: () => clock.now,
     r1Enabled: () => r1.enabled,
+    updatesEnabled: () => updates.enabled,
     newInviteId: () => inviteIds.shift() ?? globalThis.crypto.randomUUID(),
     ip: () => ip.value,
     logger: { writer: (line) => lines.push(line), clock: () => new Date(clock.now).toISOString() },
   }));
   // What would sit behind the router in app.ts: if anything fell through, this would answer.
   app.use((_req, res) => res.status(418).json({ fell_through: true }));
-  return { app, store, keyA, keyA2, keyB, keyH, clock, env, r1, mail, inviteIds, lines, ip };
+  return { app, store, keyA, keyA2, keyB, keyH, clock, env, updates, r1, mail, inviteIds, lines, ip };
 }

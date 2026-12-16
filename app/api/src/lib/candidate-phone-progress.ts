@@ -109,6 +109,10 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   // after cold / warm routing went live, so it is never called ("Not called:
   // moved between New Lead and Hello Christy"). Viewer-visible too.
   'stage_conflict',
+  // 0213: cancelled — Ashby cancelled Christy's phone screening assessment (the
+  // Ashby partner API), so the waiting cycle was stopped ("Stopped from Ashby").
+  // Staff only: the viewer sees no reason.
+  'cancelled_in_ashby',
 ] as const;
 
 const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST);

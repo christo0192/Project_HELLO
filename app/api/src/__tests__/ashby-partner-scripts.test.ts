@@ -12,8 +12,10 @@
  * shape of Basic auth printing the key; a dark API, or the mail switched off, fails it.
  */
 import type { AddressInfo } from 'node:net';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  PHONE_TYPE_ALREADY_ACTIVE,
   createSupabaseAdminStore,
   runAshbyPartnerAdmin,
   type AdminAudit,
@@ -31,7 +33,14 @@ const ROLE = '6b000000-0000-4000-8000-0000000000a3';
 
 function fakeAdmin() {
   const calls: Array<[string, unknown[]]> = [];
-  const state = { status: 'sandbox' as string | null, keys: [] as Array<{ keyId: string; secretSha256: string; status: string }>, failInsert: false };
+  const state = {
+    status: 'sandbox' as string | null,
+    keys: [] as Array<{ keyId: string; secretSha256: string; status: string }>,
+    failInsert: false,
+    isHome: false,
+    /** 0213's one-active-phone-type index already holds a row for this connection. */
+    phoneTypeTaken: false,
+  };
   const rec = (name: string, ...args: unknown[]) => calls.push([name, args]);
   const store: AdminStore = {
     async createConnection(input) { rec('createConnection', input); return CONN; },
@@ -57,6 +66,11 @@ function fakeAdmin() {
     },
     async salesR1RoleId() { rec('salesR1RoleId'); return ROLE; },
     async insertType(input) { rec('insertType', input); return '6b000000-0000-4000-8000-0000000000b1'; },
+    async insertPhoneType(input) {
+      rec('insertPhoneType', input);
+      return state.phoneTypeTaken ? { status: 'already_active' } : { status: 'ok', id: '6b000000-0000-4000-8000-0000000000b2' };
+    },
+    async connectionIsHome(id) { rec('connectionIsHome', id); return id === CONN ? state.isHome : null; },
     async setAttestation(id, attested, actor, now) { rec('setAttestation', id, attested, actor, now); return id === CONN; },
     async setStatus(id, status) { rec('setStatus', id, status); state.status = status; return id === CONN; },
     async setMaxLive(id, maxLive, now) { rec('setMaxLive', id, maxLive, now); return id === CONN; },
@@ -154,12 +168,75 @@ describe('ashby-partner-admin', () => {
     expect(await a.run(['revoke-key', '--key-id', keyId, '--actor', ACTOR])).toBe(0);
     expect(a.audits.at(-1)!.metadata).toEqual({ resource: 'partner_api_key', connection_id: CONN, key_id: keyId, status: 'revoked' });
     expect(await a.run(['revoke-key', '--key-id', keyId, '--actor', ACTOR])).toBe(2);
-    expect(await a.run(['set-products', '--connection', CONN, '--products', 'phone', '--actor', ACTOR])).toBe(2);
+    // Christy's phone screening exists since 0213: r1, phone, both, or none; nothing else.
+    expect(await a.run(['set-products', '--connection', CONN, '--products', 'phone', '--actor', ACTOR])).toBe(0);
+    expect(a.calls.filter((c) => c[0] === 'setProducts').at(-1)![1]).toEqual([CONN, ['phone']]);
+    expect(await a.run(['set-products', '--connection', CONN, '--products', 'r1,phone', '--actor', ACTOR])).toBe(0);
+    expect(a.calls.filter((c) => c[0] === 'setProducts').at(-1)![1]).toEqual([CONN, ['r1', 'phone']]);
+    expect(a.audits.at(-1)!.metadata).toEqual({ resource: 'partner_connection', connection_id: CONN, products: 'r1,phone' });
+    expect(await a.run(['set-products', '--connection', CONN, '--products', 'none', '--actor', ACTOR])).toBe(0);
+    expect(a.calls.filter((c) => c[0] === 'setProducts').at(-1)![1]).toEqual([CONN, []]);
+    const setCalls = a.calls.filter((c) => c[0] === 'setProducts').length;
+    expect(await a.run(['set-products', '--connection', CONN, '--products', 'r1,meet', '--actor', ACTOR])).toBe(2);
+    expect(await a.run(['set-products', '--connection', CONN, '--products', 'PHONE', '--actor', ACTOR])).toBe(2);
+    expect(a.calls.filter((c) => c[0] === 'setProducts')).toHaveLength(setCalls);
     expect(await a.run(['set-products', '--connection', CONN, '--products', 'r1', '--actor', ACTOR])).toBe(0);
     expect(await a.run(['add-type', '--connection', CONN, '--name', 'AI Sales Mock Call Interview (20 min)', '--actor', ACTOR])).toBe(0);
     expect(a.calls.find((c) => c[0] === 'insertType')![1]).toEqual([{ connectionId: CONN, roleId: ROLE, name: 'AI Sales Mock Call Interview (20 min)', description: null }]);
     expect(await a.run(['nonsense'])).toBe(2);
     expect(await a.run(['add-type', '--connection', 'not-a-uuid', '--name', 'x', '--actor', ACTOR])).toBe(2);
+  });
+
+  it('add-type --product phone: home connection only, no role, a default name and a plain description', async () => {
+    const a = fakeAdmin();
+    // Not the home connection: refused before any insert.
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--actor', ACTOR])).toBe(2);
+    expect(a.err.at(-1)).toContain('home connection only');
+    expect(a.calls.map((c) => c[0])).not.toContain('insertPhoneType');
+    // No such connection.
+    expect(await a.run(['add-type', '--connection', '6b000000-0000-4000-8000-0000000000ff', '--product', 'phone', '--actor', ACTOR])).toBe(2);
+    // A product this build does not know.
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'meet', '--actor', ACTOR])).toBe(2);
+    a.state.isHome = true;
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--actor', ACTOR])).toBe(0);
+    const input = a.calls.find((c) => c[0] === 'insertPhoneType')![1][0] as { connectionId: string; name: string; description: string };
+    expect(input.connectionId).toBe(CONN);
+    expect(input.name).toBe('AI phone screening (Christy)');
+    expect(input.description).toContain('does not place a call');
+    expect(input.description).not.toMatch(/role-?play|\u2014/i);
+    expect(input.description).not.toContain('\u2014');
+    // The phone type never reads or uses the sales_r1 role.
+    expect(a.calls.map((c) => c[0])).not.toContain('salesR1RoleId');
+    expect(a.calls.map((c) => c[0])).not.toContain('insertType');
+    expect(a.audits.at(-1)!.metadata).toEqual({
+      resource: 'partner_assessment_type', connection_id: CONN, type_id: '6b000000-0000-4000-8000-0000000000b2', product: 'phone',
+    });
+    expect(a.out.join('\n')).toContain('(phone) added');
+    // A name given is used.
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--name', 'Christy call', '--actor', ACTOR])).toBe(0);
+    expect((a.calls.filter((c) => c[0] === 'insertPhoneType').at(-1)![1][0] as { name: string }).name).toBe('Christy call');
+  });
+
+  it('add-type --product phone a second time: one plain line, no usage dump, no database text, nothing audited (R-E)', async () => {
+    const a = fakeAdmin();
+    a.state.isHome = true;
+    a.state.phoneTypeTaken = true;
+    const audited = a.audits.length;
+    expect(await a.run(['add-type', '--connection', CONN, '--product', 'phone', '--actor', ACTOR])).toBe(1);
+    expect(a.err).toEqual([PHONE_TYPE_ALREADY_ACTIVE]);
+    expect(PHONE_TYPE_ALREADY_ACTIVE).toBe('this connection already has an active phone assessment type; only one is allowed, so nothing was added');
+    expect(a.audits).toHaveLength(audited);
+    expect(a.out.join('\n')).not.toContain('added to connection');
+  });
+
+  it('the Supabase adapter reads 23505 (the unique index) as already_active; any other error stays a fixed failure', async () => {
+    const insertWith = (answer: { data: unknown; error: unknown }) => createSupabaseAdminStore({
+      from: () => ({ insert: () => ({ select: () => ({ single: async () => answer }) }) }),
+    } as unknown as SupabaseClient).insertPhoneType({ connectionId: CONN, name: 'x', description: 'y' });
+    expect(await insertWith({ data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "uq_x" DETAIL: secret' } }))
+      .toEqual({ status: 'already_active' });
+    expect(await insertWith({ data: { id: 'abc' }, error: null })).toEqual({ status: 'ok', id: 'abc' });
+    await expect(insertWith({ data: null, error: { code: '23503', message: 'fk DETAIL: secret' } })).rejects.toThrow(/^insert_type_failed$/);
   });
 
   it('set-live-cap sets 1 to 200 and is audited like the other connection changes', async () => {

@@ -411,7 +411,8 @@ export interface PartnerAssessmentView {
     product: string;
     channel: string;
     origin: string;
-    candidateId: string;
+    /** Null only for a phone row whose application HIKU has not imported yet (0213). */
+    candidateId: string | null;
     inviteGeneration: number;
     inviteExpiresAt: string | null;
     interviewRoundId: string | null;
@@ -455,6 +456,166 @@ export interface PartnerAssessmentView {
   /** The round's scored assessment in the R1_SHOWN_VERDICT_COLUMNS shape (lib/r1/verdict.ts), or null. */
   verdict: Record<string, unknown> | null;
   decisionUseBlockedAt: string | null;
+  /**
+   * `partner_phone_facts` (0213) for a phone row, parsed closed: `{ ok: false }` when any key is
+   * missing or carries a value outside its closed set (never shown, view.ts). Absent or null for R1.
+   */
+  phone?: PhoneFactsRead | null;
+}
+
+// ── Christy's phone screening (design-phone, migration 0213) ───────────────────────────────────
+
+/**
+ * `chk_phone_engagements_state` (0042): the engagement states `partner_phone_facts` can report. A local
+ * copy, because the partner API does not import the phone lane's core (phone-screening-structural);
+ * ashby-partner-phone-routes.test.ts pins it to lib/phone-screening/vocabulary.ts in both directions.
+ */
+export const PHONE_FACT_ENGAGEMENT_STATES = [
+  'pending_prereqs',
+  'eligible',
+  'scheduled',
+  'dialing',
+  'in_call',
+  'reconnecting',
+  'awaiting_retry',
+  'completed',
+  'abandoned_no_answer',
+  'opted_out',
+  'wrong_number',
+  'failed',
+  'cancelled',
+] as const;
+export type PhoneFactEngagementState = (typeof PHONE_FACT_ENGAGEMENT_STATES)[number];
+
+/**
+ * The cancel codes 0213 writes on a phone assessment (closed list; view-phone.ts words each one, any
+ * other close of a phone row reads "Cancelled in HIKU"):
+ *   cancelled_in_ashby  Ashby cancelled it (nothing is sent back)
+ *   phone_expired       nothing happened in 30 days
+ *   phone_unscored      the call finished but was not scored within 7 days (ruling R-A)
+ */
+export const PHONE_CANCEL_CODES = ['cancelled_in_ashby', 'phone_expired', 'phone_unscored'] as const;
+export type PhoneCancelCode = (typeof PHONE_CANCEL_CODES)[number];
+
+/** Why the chosen cycle is not being called, first match (`partner_phone_facts.block`). */
+export const PHONE_BLOCKS = [
+  'link_closed',
+  'stage_conflict',
+  'job_paused',
+  'no_phone',
+  'duplicate',
+  'do_not_call',
+  'lane_off',
+  'lane_no_agent',
+  'lane_agent_type',
+] as const;
+export type PhoneBlock = (typeof PHONE_BLOCKS)[number];
+
+export const PHONE_RECOMMENDATIONS = ['advance', 'hold', 'reject'] as const;
+export type PhoneRecommendation = (typeof PHONE_RECOMMENDATIONS)[number];
+
+/** `partner_phone_facts`: closed codes, numbers, booleans, opaque ids and instants only. */
+export interface PhoneFacts {
+  linked: boolean;
+  /** Not linked and created more than 30 minutes ago (the only value that moves with time). */
+  late: boolean;
+  candidateId: string | null;
+  block: PhoneBlock | null;
+  engagement: { id: string; cycle: number; state: PhoneFactEngagementState; reason: string | null } | null;
+  callsMade: number;
+  callsMax: number;
+  /** The live appointment's start, or null. */
+  callAt: string | null;
+  result: { assessmentId: string; recommendation: PhoneRecommendation | null; overallScore: number | null; thin: boolean } | null;
+  decisionBlocked: boolean;
+}
+
+export type PhoneFactsRead = { ok: true; facts: PhoneFacts } | { ok: false };
+
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** `chk_phone_engagements_reason` (0042): a code, never free text. */
+const PHONE_REASON_SHAPE = /^[a-z0-9_.:-]{1,64}$/;
+const PHONE_FACT_KEYS = [
+  'linked', 'late', 'candidate_id', 'block', 'engagement', 'calls_made', 'calls_max', 'call_at', 'result', 'decision_blocked',
+] as const;
+
+function instantOrNull(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+function uuidOrNull(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === 'string' && UUID_SHAPE.test(value) ? value.toLowerCase() : undefined;
+}
+
+function count(value: unknown, max: number): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max ? value : null;
+}
+
+/**
+ * Parses `partner_phone_facts` closed. Every key must be present with a value of its own closed set;
+ * any extra key, unknown code, free-text reason or malformed id makes the whole answer `{ ok: false }`.
+ */
+export function parsePhoneFacts(value: unknown): PhoneFactsRead {
+  const bad: PhoneFactsRead = { ok: false };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return bad;
+  const f = value as Row;
+  const keys = Object.keys(f);
+  if (keys.length !== PHONE_FACT_KEYS.length || !PHONE_FACT_KEYS.every((k) => keys.includes(k))) return bad;
+  if (typeof f.linked !== 'boolean' || typeof f.late !== 'boolean' || typeof f.decision_blocked !== 'boolean') return bad;
+  const candidateId = uuidOrNull(f.candidate_id);
+  const callAt = instantOrNull(f.call_at);
+  const callsMade = count(f.calls_made, 1000);
+  const callsMax = count(f.calls_max, 1000);
+  if (candidateId === undefined || callAt === undefined || callsMade === null || callsMax === null) return bad;
+  let block: PhoneBlock | null = null;
+  if (f.block !== null) {
+    block = oneOf(f.block, PHONE_BLOCKS);
+    if (block === null) return bad;
+  }
+  let engagement: PhoneFacts['engagement'] = null;
+  if (f.engagement !== null) {
+    const e = f.engagement;
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return bad;
+    const er = e as Row;
+    const id = uuidOrNull(er.id);
+    const cycle = count(er.cycle, 1000);
+    const state = oneOf(er.state, PHONE_FACT_ENGAGEMENT_STATES);
+    const reason = er.reason === null ? null : typeof er.reason === 'string' && PHONE_REASON_SHAPE.test(er.reason) ? er.reason : undefined;
+    if (!id || cycle === null || cycle < 1 || state === null || reason === undefined || Object.keys(er).length !== 4) return bad;
+    engagement = { id, cycle, state, reason };
+  }
+  let result: PhoneFacts['result'] = null;
+  if (f.result !== null) {
+    const r = f.result;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return bad;
+    const rr = r as Row;
+    const assessmentId = uuidOrNull(rr.assessment_id);
+    const recommendation = rr.recommendation === null ? null : oneOf(rr.recommendation, PHONE_RECOMMENDATIONS) ?? undefined;
+    const overallScore = rr.overall_score === null ? null
+      : typeof rr.overall_score === 'number' && Number.isFinite(rr.overall_score) ? rr.overall_score : undefined;
+    if (!assessmentId || recommendation === undefined || overallScore === undefined || typeof rr.thin !== 'boolean'
+        || Object.keys(rr).length !== 4) {
+      return bad;
+    }
+    result = { assessmentId, recommendation, overallScore, thin: rr.thin };
+  }
+  return {
+    ok: true,
+    facts: {
+      linked: f.linked,
+      late: f.late,
+      candidateId,
+      block,
+      engagement,
+      callsMade,
+      callsMax,
+      callAt,
+      result,
+      decisionBlocked: f.decision_blocked,
+    },
+  };
 }
 
 export type AssessmentViewAnswer =
@@ -542,7 +703,9 @@ function mapView(row: Row): AssessmentViewAnswer {
   const id = str(a.id);
   const connectionId = str(c.id);
   const candidateId = str(a.candidate_id);
-  if (!id || !connectionId || !candidateId) return { status: 'unexpected' };
+  // 0213: a phone row may exist before its application is imported (no candidate yet); R1 never.
+  const isPhone = a.product === 'phone';
+  if (!id || !connectionId || (!candidateId && !isPhone)) return { status: 'unexpected' };
   const mail = row.mail ? asRow(row.mail) : null;
   const booking = row.booking ? asRow(row.booking) : null;
   const round = row.round ? asRow(row.round) : null;
@@ -609,6 +772,7 @@ function mapView(row: Row): AssessmentViewAnswer {
         : null,
       verdict: row.verdict && typeof row.verdict === 'object' ? (row.verdict as Record<string, unknown>) : null,
       decisionUseBlockedAt: str(row.decision_use_blocked_at),
+      ...(isPhone ? { phone: parsePhoneFacts(row.phone) } : {}),
     },
   };
 }
@@ -796,19 +960,162 @@ export function createSupabasePartnerInvitationStore(client: SupabaseClient): Pa
   };
 }
 
+// ── Christy's phone screening (migration 0213) ──────────────────────────────────────────────
+//
+// Three SECURITY DEFINER functions, each answering closed jsonb: the start (reporting only: it never
+// dials, imports or changes an engagement), the cancel (settles the assessment and stops Christy for
+// this application in ONE transaction) and the reconcile pass (counts only). Nothing here carries a
+// name, an address or a number: the start is called WITHOUT the candidate's name and email.
+
+/** Every refusal `partner_start_phone_assessment` can answer besides `already_assessing`. */
+export const PHONE_START_REFUSALS = [
+  'invalid_request',
+  'connection_inactive',
+  'type_unavailable',
+  'phone_job_not_set_up',
+  'dsar_hold',
+  'daily_cap_reached',
+] as const;
+export type PhoneStartRefusal = (typeof PHONE_START_REFUSALS)[number];
+
+export interface StartPhoneArgs {
+  connectionId: string;
+  assessmentTypeId: string;
+  applicationId: string;
+  candidateExternalId: string;
+  jobId: string;
+  jobName: string | null;
+  /** The phone replay key (schemas.ts `phoneDigest`): no name, no email. */
+  requestDigest: string;
+  now: string;
+}
+
+export type StartPhoneAnswer =
+  /** `attached`: the application was already imported, so the row is linked to it now. */
+  | { status: 'ok' | 'replay'; assessmentId: string; attached: boolean }
+  | { status: 'already_assessing' }
+  | { status: PhoneStartRefusal }
+  | { status: 'unexpected' };
+
+export const PHONE_STOP_OUTCOMES = ['stopped', 'pending', 'nothing_to_stop'] as const;
+export type PhoneStopOutcome = (typeof PHONE_STOP_OUTCOMES)[number];
+
+export type CancelPhoneAnswer =
+  /** `stop`: what happened to Christy's calls (absent when the assessment was already settled). */
+  | { status: 'cancelled'; stop: PhoneStopOutcome | null }
+  | { status: 'finished' }
+  | { status: 'not_found' | 'invalid_request' | 'unexpected' };
+
+export type PhoneReconcileAnswer =
+  | { status: 'ok'; scanned: number; linked: number; queued: number; stopped: number; expired: number }
+  | { status: 'invalid_request' | 'unexpected' };
+
+export interface PartnerPhoneStore {
+  /**
+   * `partner_connections.is_home`: Christy's phone product is offered on the HOME connection only. Read
+   * by the routes only when `phone` is otherwise on (the env list and the connection's own list).
+   */
+  isHomeConnection(connectionId: string): Promise<boolean>;
+  /** `partner_start_phone_assessment` (0213). */
+  startPhoneAssessment(args: StartPhoneArgs): Promise<StartPhoneAnswer>;
+  /** `partner_cancel_phone_assessment` (0213), scoped to the connection. */
+  cancelPhoneAssessment(connectionId: string, assessmentId: string, now: string): Promise<CancelPhoneAnswer>;
+  /** `partner_reconcile_phone_assessments` (0213). */
+  reconcilePhoneAssessments(now: string, limit: number): Promise<PhoneReconcileAnswer>;
+}
+
+function mapStartPhone(row: Row): StartPhoneAnswer {
+  if (row.status === 'ok' || row.status === 'replay') {
+    const id = str(row.assessment_id);
+    if (!id || !UUID_SHAPE.test(id) || typeof row.attached !== 'boolean') return { status: 'unexpected' };
+    return { status: row.status, assessmentId: id.toLowerCase(), attached: row.attached };
+  }
+  if (row.status === 'already_assessing') return { status: 'already_assessing' };
+  const refusal = oneOf(row.status, PHONE_START_REFUSALS);
+  return refusal ? { status: refusal } : { status: 'unexpected' };
+}
+
+function mapCancelPhone(row: Row): CancelPhoneAnswer {
+  if (row.status === 'cancelled') {
+    if (row.stop === undefined || row.stop === null) return { status: 'cancelled', stop: null };
+    const stop = oneOf(row.stop, PHONE_STOP_OUTCOMES);
+    return stop ? { status: 'cancelled', stop } : { status: 'unexpected' };
+  }
+  if (row.status === 'finished') return { status: 'finished' };
+  return { status: oneOf(row.status, ['not_found', 'invalid_request'] as const) ?? 'unexpected' };
+}
+
+function mapPhoneReconcile(row: Row): PhoneReconcileAnswer {
+  if (row.status === 'ok') {
+    const n = [row.scanned, row.linked, row.queued, row.stopped, row.expired].map(int);
+    if (n.some((x) => x === null || x < 0)) return { status: 'unexpected' };
+    return { status: 'ok', scanned: n[0]!, linked: n[1]!, queued: n[2]!, stopped: n[3]!, expired: n[4]! };
+  }
+  return { status: row.status === 'invalid_request' ? 'invalid_request' : 'unexpected' };
+}
+
+export function createSupabasePartnerPhoneStore(client: SupabaseClient): PartnerPhoneStore {
+  async function call(fn: string, args: Record<string, unknown>, failure: string): Promise<Row> {
+    const { data, error } = await client.rpc(fn, args);
+    if (error) throw new Error(failure);
+    return asRow(data);
+  }
+  return {
+    async isHomeConnection(connectionId) {
+      const { data, error } = await client
+        .from('partner_connections')
+        .select('is_home')
+        .eq('id', connectionId)
+        .maybeSingle();
+      if (error) throw new Error('ashby_partner_connection_read_error');
+      return asRow(data).is_home === true;
+    },
+    async startPhoneAssessment(a) {
+      return mapStartPhone(await call('partner_start_phone_assessment', {
+        p_connection_id: a.connectionId,
+        p_assessment_type_id: a.assessmentTypeId,
+        p_external_application_id: a.applicationId,
+        p_external_candidate_id: a.candidateExternalId,
+        p_external_job_id: a.jobId,
+        p_job_name: a.jobName,
+        p_request_digest: a.requestDigest,
+        p_now: a.now,
+      }, 'ashby_partner_phone_start_rpc_error'));
+    },
+    async cancelPhoneAssessment(connectionId, assessmentId, now) {
+      return mapCancelPhone(await call('partner_cancel_phone_assessment', {
+        p_connection_id: connectionId,
+        p_assessment_id: assessmentId,
+        p_now: now,
+      }, 'ashby_partner_phone_cancel_rpc_error'));
+    },
+    async reconcilePhoneAssessments(now, limit) {
+      return mapPhoneReconcile(await call('partner_reconcile_phone_assessments', { p_now: now, p_limit: limit },
+        'ashby_partner_phone_reconcile_rpc_error'));
+    },
+  };
+}
+
 /**
  * What the partner routes need (slice S3): part A's port, plus the /book start and the view the cancel
- * reads the assessment's current booking and round through (never the stored booking or round id).
+ * reads the assessment's current booking and round through (never the stored booking or round id),
+ * plus Christy's phone start and cancel (0213).
  */
-export type PartnerRouteStore = PartnerStore & Pick<PartnerInvitationStore, 'startR1Invitation' | 'readAssessmentView'>;
+export type PartnerRouteStore = PartnerStore
+  & Pick<PartnerInvitationStore, 'startR1Invitation' | 'readAssessmentView'>
+  & Pick<PartnerPhoneStore, 'isHomeConnection' | 'startPhoneAssessment' | 'cancelPhoneAssessment'>;
 
-/** The production route store: both Supabase adapters over one client. Building it does no I/O. */
+/** The production route store: the Supabase adapters over one client. Building it does no I/O. */
 export function createSupabasePartnerRouteStore(client: SupabaseClient): PartnerRouteStore {
   const invitations = createSupabasePartnerInvitationStore(client);
+  const phone = createSupabasePartnerPhoneStore(client);
   return {
     ...createSupabasePartnerStore(client),
     startR1Invitation: (a) => invitations.startR1Invitation(a),
     readAssessmentView: (c, a) => invitations.readAssessmentView(c, a),
+    isHomeConnection: (c) => phone.isHomeConnection(c),
+    startPhoneAssessment: (a) => phone.startPhoneAssessment(a),
+    cancelPhoneAssessment: (c, a, n) => phone.cancelPhoneAssessment(c, a, n),
   };
 }
 
@@ -980,8 +1287,10 @@ export interface PartnerUpdateStore {
   setKeyStatus(connectionId: string, used: { source: AshbyKeySource; fingerprint: string | null }, status: 'ok' | 'invalid', now: string): Promise<boolean>;
   /** `partner_reconcile_book_assessments` (0166). */
   reconcileBookAssessments(now: string, limit: number): Promise<ReconcileAnswer>;
-  /** `partner_requeue_failed_updates` (0210). */
+  /** `partner_requeue_failed_updates` (0210; both channels since 0213). */
   requeueFailedUpdates(now: string, limit: number): Promise<RequeueAnswer>;
+  /** `partner_reconcile_phone_assessments` (0213). */
+  reconcilePhoneAssessments(now: string, limit: number): Promise<PhoneReconcileAnswer>;
 }
 
 const KEY_SOURCES: readonly AshbyKeySource[] = ['none', 'stored', 'home_env'];
@@ -990,6 +1299,7 @@ const FINGERPRINT_RE = /^[a-f0-9]{8}$/;
 
 export function createSupabasePartnerUpdateStore(client: SupabaseClient): PartnerUpdateStore {
   const invitations = createSupabasePartnerInvitationStore(client);
+  const phone = createSupabasePartnerPhoneStore(client);
   async function call(fn: string, args: Record<string, unknown>, failure: string): Promise<Row> {
     const { data, error } = await client.rpc(fn, args);
     if (error) throw new Error(failure);
@@ -1070,6 +1380,8 @@ export function createSupabasePartnerUpdateStore(client: SupabaseClient): Partne
     },
 
     reconcileBookAssessments: (now, limit) => invitations.reconcileBookAssessments(now, limit),
+
+    reconcilePhoneAssessments: (now, limit) => phone.reconcilePhoneAssessments(now, limit),
 
     async requeueFailedUpdates(now, limit) {
       const row = await call('partner_requeue_failed_updates', { p_now: now, p_limit: limit },

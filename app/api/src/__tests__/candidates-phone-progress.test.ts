@@ -33,9 +33,11 @@ import {
   PHONE_PROGRESS_ENGAGEMENT_STATES,
   PHONE_PROGRESS_REASON_ALLOWLIST,
   PHONE_PROGRESS_SELECT,
+  phoneProgressFields,
   type RawEngagementRow,
 } from '../lib/candidate-phone-progress.js';
 import { PHONE_ENGAGEMENT_STATES } from '../lib/phone-screening/vocabulary.js';
+import { candidateStatusKeyOf, viewerPhoneStateReason } from '../lib/candidate-facts/status-key.js';
 import { PHONE_OUTCOME_MIGRATION_REASONS } from '../lib/phone-screening/budget.js';
 
 // ─── Supabase mock: per-table results, every builder call recorded ──────
@@ -309,6 +311,21 @@ describe('phone_state_reason allowlist', () => {
     const m = reducePhoneProgress([engagement('c1', { state: 'cancelled', state_reason: 'identity_unconfirmed' })]);
     expect(m.get('c1')?.phone_state).toBe('cancelled');
     expect(m.get('c1')?.phone_state_reason).toBe('identity_unconfirmed');
+  });
+
+  it('0213: a cycle Ashby cancelled (cancelled/cancelled_in_ashby) passes through for staff', () => {
+    expect(PHONE_PROGRESS_REASON_ALLOWLIST).toContain('cancelled_in_ashby');
+    const m = reducePhoneProgress([engagement('c1', { state: 'cancelled', state_reason: 'cancelled_in_ashby' })]);
+    expect(m.get('c1')?.phone_state).toBe('cancelled');
+    expect(m.get('c1')?.phone_state_reason).toBe('cancelled_in_ashby');
+    // Staff see the reason; a viewer sees none; the status key stays phone_cancelled for both.
+    const progress = new Map([['c1', m.get('c1')!]]);
+    expect(phoneProgressFields(progress, 'c1', 'interviewer').phone_state_reason).toBe('cancelled_in_ashby');
+    expect(phoneProgressFields(progress, 'c1', 'viewer').phone_state_reason).toBeNull();
+    expect(viewerPhoneStateReason('cancelled_in_ashby')).toBeNull();
+    for (const reason of ['cancelled_in_ashby', null]) {
+      expect(candidateStatusKeyOf({ status: 'queued', phone_state: 'cancelled', phone_state_reason: reason })).toBe('phone_cancelled');
+    }
   });
 
   it('the reducer applies it to the latest cycle', () => {

@@ -80,6 +80,9 @@
 # and its hold-release list are new (a missing one fails the regprocedure cast): the enqueue on its key
 # suffix `:new_application`, the tag list on the verdict call, the hold list on its same-job guard.
 #
+# 0213 (Christy in the Ashby partner API) adds partner_stop_phone, the one partner function that
+# writes phone rows; it is new (a missing one fails the regprocedure cast), pinned on `cancelled_in_ashby`.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -137,6 +140,7 @@ CHECKS=(
   "screening_v2.ashby_new_application_tag_backfill_rows(boolean,integer)|ashby_candidate_tag_verdict"
   "screening_v2.ensure_ashby_phone_engagement(uuid,timestamptz)|ashby_links_same_job"
   "screening_v2.ashby_cross_job_hold_release_rows(integer)|phone_hold_same_job_blocker"
+  "screening_v2.partner_stop_phone(uuid,uuid,timestamptz)|cancelled_in_ashby"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

@@ -4,8 +4,11 @@
  * DARK BY DEFAULT. The partner routes exist only when `ASHBY_PARTNER_ENABLED`
  * is the literal `true`; unset or anything else answers 404 with no database
  * call (routes.ts). `ASHBY_PARTNER_PRODUCTS` (comma list, default empty) names
- * the products the API may list and start; only `r1` is implemented, any other
- * word is ignored. The connection's own `products` must name it too.
+ * the products the API may list and start: `r1` (the mock call on /book) and
+ * `phone` (Christy's AI phone screening, reported only, never a dial); any
+ * other word is ignored. The connection's own `products` must name it too, and
+ * `phone` is further limited to the HOME connection with the update switch on
+ * (routes.ts).
  *
  * Read lazily per request from an injectable env map, never at import, and this
  * module never throws: nothing here can slow or stop API start-up.
@@ -27,7 +30,7 @@ const _contractVisibleEnvReads = [
 void _contractVisibleEnvReads;
 
 /** Products this build implements. A word outside this set is never enabled. */
-export const IMPLEMENTED_PARTNER_PRODUCTS = ['r1'] as const;
+export const IMPLEMENTED_PARTNER_PRODUCTS = ['r1', 'phone'] as const;
 export type PartnerProduct = (typeof IMPLEMENTED_PARTNER_PRODUCTS)[number];
 
 const SALT_PLACEHOLDER = 'replace_me';
