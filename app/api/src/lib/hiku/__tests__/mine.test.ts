@@ -14,7 +14,8 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { AGENT_ALWAYS_TOOLS, DEFAULT_AGENT_AREAS, agentToolFilter, toolArea } from '../mine/areas.js';
-import { buildAttention, ATTENTION_CODES } from '../mine/attention.js';
+import { attentionTimingsCode, buildAttention, ATTENTION_CODES } from '../mine/attention.js';
+import { createLogger } from '../../logger.js';
 import { MEMORY_CONTEXT_MAX_CHARS, MEMORY_CONTEXT_MAX_ENTRIES, memoryRefusal } from '../mine/memory-text.js';
 import { buildPersonal, fenceText, selectMemories } from '../mine/personal.js';
 import { MemoryHikuMineStore, type HikuMemoryRow, type HikuUserAgentFields } from '../mine/store.js';
@@ -410,6 +411,46 @@ describe('attention', () => {
     const failed = await buildAttention({ ...base, overdueCallbacks: async () => { throw new Error('down'); } });
     expect(failed.items.find((i) => i.code === 'callbacks_overdue')).toMatchObject({ state: 'unavailable', count: null });
     expect(failed.quiet).toBe(false);
+  });
+
+  it('asks every source at once, not one after another, and reports how long each took', async () => {
+    let open = 0;
+    let most = 0;
+    const slow = async <T>(value: T): Promise<T> => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((r) => setTimeout(r, 20));
+      open -= 1;
+      return value;
+    };
+    let timings: Record<string, number> = {};
+    const a = await buildAttention({
+      role: 'admin',
+      clock: () => Date.parse('2026-12-15T06:00:00.000Z'),
+      call: async () => slow({ status: 'failed' as const, code: 'x' }),
+      unresolvedActions: () => slow(0),
+      agentGaps: () => slow({ count: 0, titles: [] }),
+      overdueCallbacks: () => slow({ count: 0, names: [] }),
+      onTimings: (ms) => { timings = ms; },
+    });
+    expect(most).toBe(8);
+    expect(a.items.map((i) => i.code)).toEqual([...ATTENTION_CODES]);
+    expect(Object.keys(timings).sort()).toEqual(['agents', 'ashby', 'callbacks', 'candidates', 'halt', 'lexy', 'meet', 'total_ms', 'unresolved']);
+    expect(Object.values(timings).every((v) => Number.isFinite(v))).toBe(true);
+  });
+
+  it('the times reach the log as they are: the real logger drops a code it does not like', () => {
+    const write = (ms: Record<string, number>): unknown => {
+      const lines: string[] = [];
+      createLogger('hiku', { writer: (l: string) => lines.push(l) }).warn('unknown_event', { error_category: 'hiku_attention_built', error_type: attentionTimingsCode(ms) });
+      return JSON.parse(lines[0]).error_type;
+    };
+    expect(write({ total_ms: 812, candidates: 640, halt: 90, ashby: 300, agents: 120, lexy: 700, meet: 210, unresolved: 40, callbacks: 80 }))
+      .toBe('t812:c640:h90:a300:g120:l700:m210:u40:b80');
+    // The longest it can be, and an interviewer's list (no callbacks).
+    const worst = Object.fromEntries(['total_ms', 'candidates', 'halt', 'ashby', 'agents', 'lexy', 'meet', 'unresolved', 'callbacks'].map((k) => [k, 9_999_999]));
+    expect(write(worst)).toBe('t99999:c99999:h99999:a99999:g99999:l99999:m99999:u99999:b99999');
+    expect(write({ total_ms: 5, candidates: 4 })).toBe('t5:c4');
   });
 
   it('the tool is a read on the reads switch with a strict empty input', () => {

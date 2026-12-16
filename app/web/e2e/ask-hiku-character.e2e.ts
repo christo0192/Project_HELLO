@@ -217,7 +217,7 @@ test.describe('Ask Hiku: the character', () => {
     });
   }
 
-  // "Needs you today" never moves the page: the starters wait for it (at most 1.2 s) and both come in
+  // "Needs you today" never moves the page: the starters wait for it (at most 2 s) and both come in
   // together; later than that, the starters take their place and it goes below them for the visit.
   for (const order of ['fast', 'slow', 'error', 'off'] as const) {
     test(`home, "Needs you today" ${order}: nothing moves (layout shift under 0.1)`, async ({ app, page }) => {
@@ -225,7 +225,7 @@ test.describe('Ask Hiku: the character', () => {
       if (order === 'error') app.db.hiku.mine.attentionStatus = 500;
       if (order === 'slow') {
         await page.route('**/api/hiku/attention', async (route) => {
-          await new Promise((r) => setTimeout(r, 2_500));
+          await new Promise((r) => setTimeout(r, 4_000));
           await route.fallback();
         });
       }

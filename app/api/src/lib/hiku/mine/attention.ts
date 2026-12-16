@@ -107,6 +107,8 @@ export interface HikuAttentionDeps {
   areasOff?: { calling?: boolean; ashby?: boolean };
   role: 'admin' | 'interviewer';
   clock: () => number;
+  /** How long each source took (fixed names and milliseconds), for the log. */
+  onTimings?: (ms: Record<string, number>) => void;
 }
 
 type Obj = Record<string, unknown>;
@@ -163,29 +165,44 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
     }
   };
 
-  // One at a time: six loopback calls, well under the per-turn cap and the per-user limiter.
+  /** One source: null when it failed (its item says "could not check"); its time goes to the log, code and ms only. */
+  const took: Record<string, number> = {};
+  const timed = async <T>(name: string, run: () => Promise<T>): Promise<T | null> => {
+    const started = Date.now();
+    try {
+      return await run();
+    } catch {
+      return null;
+    } finally {
+      took[name] = Date.now() - started;
+    }
+  };
+
+  // All at once (they are independent reads): one after another took 2.6 s on production, 2026-12-16. The same
+  // calls as before, so the per-turn cap and the per-user limiter see no more of them. (A 429 to one no longer
+  // holds back the others: they are already sent.)
   const callingOn = deps.areasOff?.calling !== true;
   const ashbyOn = deps.areasOff?.ashby !== true;
-  const page = obj(await read(ATTENTION_ROUTES.candidatesPage, { recommendation: 'advance', review: 'not_reviewed', page: '1', size: '10' }));
-  const phone = callingOn ? obj(await read(ATTENTION_ROUTES.haltState)) : null;
-  const ashby = ashbyOn ? obj(await read(ATTENTION_ROUTES.ashbyHealth)) : null;
-  let gaps: { count: number; titles: string[] } | null = null;
-  if (ashbyOn) {
-    try {
-      gaps = await deps.agentGaps();
-    } catch {
-      gaps = null;
-    }
-  }
-  const rounds = obj(await read(ATTENTION_ROUTES.lexyRounds, undefined, { view: 'to-review', page_size: '10' }));
   const dayStart = new Date(Date.parse(`${day}T00:00:00.000Z`) - IST_MS);
-  const meet = obj(await read(ATTENTION_ROUTES.meetBookings, undefined, { from: dayStart.toISOString(), to: new Date(dayStart.getTime() + DAY_MS).toISOString(), limit: '100' }));
-  let unresolved: number | null = null;
-  try {
-    unresolved = count(await deps.unresolvedActions());
-  } catch {
-    unresolved = null;
-  }
+  const started = Date.now();
+  const [pageRaw, phoneRaw, ashbyRaw, gaps, roundsRaw, meetRaw, unresolvedRaw, overdue] = await Promise.all([
+    timed('candidates', () => read(ATTENTION_ROUTES.candidatesPage, { recommendation: 'advance', review: 'not_reviewed', page: '1', size: '10' })),
+    callingOn ? timed('halt', () => read(ATTENTION_ROUTES.haltState)) : null,
+    ashbyOn ? timed('ashby', () => read(ATTENTION_ROUTES.ashbyHealth)) : null,
+    ashbyOn ? timed('agents', () => deps.agentGaps()) : null,
+    timed('lexy', () => read(ATTENTION_ROUTES.lexyRounds, undefined, { view: 'to-review', page_size: '10' })),
+    timed('meet', () => read(ATTENTION_ROUTES.meetBookings, undefined, { from: dayStart.toISOString(), to: new Date(dayStart.getTime() + DAY_MS).toISOString(), limit: '100' })),
+    timed('unresolved', () => deps.unresolvedActions()),
+    // Admins only (review N5); "could not check" only when the read really failed.
+    callingOn && admin ? timed('callbacks', () => deps.overdueCallbacks()) : null,
+  ]);
+  deps.onTimings?.({ total_ms: Date.now() - started, ...took });
+  const page = obj(pageRaw);
+  const phone = obj(phoneRaw);
+  const ashby = obj(ashbyRaw);
+  const rounds = obj(roundsRaw);
+  const meet = obj(meetRaw);
+  const unresolved = count(unresolvedRaw);
 
   const items: HikuAttentionItem[] = [];
 
@@ -205,14 +222,7 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   items.push(item('selects_unreviewed', '/candidates?recommendation=advance&review=not_reviewed',
     page && pageTotal !== null ? { count: pageTotal, names: namesOf(arr(page.rows, 10), 'name') } : null));
 
-  // Admins only (review N5); "could not check" only when the read really failed.
   if (callingOn && admin) {
-    let overdue: { count: number; names: string[] } | null = null;
-    try {
-      overdue = await deps.overdueCallbacks();
-    } catch {
-      overdue = null;
-    }
     items.push(item('callbacks_overdue', '/phone-calendar', overdue ? { count: overdue.count, names: overdue.names.map((n) => personName(n).name).filter((n): n is string => n !== null) } : null));
   }
 
@@ -234,6 +244,20 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   items.sort((a, b) => ATTENTION_CODES.indexOf(a.code) - ATTENTION_CODES.indexOf(b.code));
   const quiet = items.every((i) => i.state === 'ok' && i.count === 0);
   return { day, items, quiet };
+}
+
+const TIMING_KEYS = { total_ms: 't', candidates: 'c', halt: 'h', ashby: 'a', agents: 'g', lexy: 'l', meet: 'm', unresolved: 'u', callbacks: 'b' } as const;
+
+/**
+ * The times as one log code, e.g. `t812:c640:h90` (t is the total, the rest one letter per source, ms). The
+ * logger keeps a code only when it is letters, digits and `_:.-`, at most 64 characters; anything else is
+ * dropped without a word, so nine fields of at most five digits (62 characters).
+ */
+export function attentionTimingsCode(ms: Record<string, number>): string {
+  return Object.entries(TIMING_KEYS)
+    .filter(([name]) => Number.isFinite(ms[name]))
+    .map(([name, key]) => `${key}${Math.min(99_999, Math.max(0, Math.round(ms[name])))}`)
+    .join(':');
 }
 
 /** The tool's summary row: codes, states and counts only (no name is ever stored with a tool call). */
