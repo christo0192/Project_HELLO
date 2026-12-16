@@ -447,6 +447,11 @@ describe('2. no provider, no dialing, no network, no Ashby mutation', () => {
       // timer, scheduler, or dialer, so the module's "nothing here dials/loops"
       // posture is preserved.
       'services/assessment.ts',
+      // WhatsApp before the call (M050). It imports the config reader only, to ask
+      // `isLiveDialPermitted` and read the dial scope, so Christy never promises a
+      // call by WhatsApp that the dialler would not make. A second copy of that rule
+      // could drift from it. It dials nothing and writes no phone row from here.
+      'integrations/whatsapp/config.ts',
     ]);
     const seen = new Set<string>();
     for (const file of allSourceFiles(SRC_DIR)) {
