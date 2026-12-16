@@ -820,7 +820,10 @@ describe('OpenAPI document integrity', () => {
     //   counts and rows from one set; CandidatesScored). 231 + 1 = 232.
     // Request 2A adds ONE admin write: POST /api/integrations/ashby/mission-control/scorecards/thin-backfill
     //   (the thin-call scorecard backfill over the 0204 list; inline bodies, no new schema). 232 + 1 = 233.
-    expect(Object.keys(paths).length).toBe(233);
+    // 0205/0206 (Calibration, dark) add FIVE reads: GET /api/calibration/rows, /facets and
+    //   /applications/{linkId}, GET /api/candidates/{id}/ta-feedback and the admin
+    //   GET /api/integrations/ashby/mission-control/ta-feedback/status. 233 + 5 = 238.
+    expect(Object.keys(paths).length).toBe(238);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -972,7 +975,12 @@ describe('OpenAPI document integrity', () => {
     //   rubric_group=0 form (role_id, skipped), both additionalProperties:false. 305 + 2 = 307.
     // M047: GET /api/candidates/scored adds THREE: CandidatesScored, CandidatesScoredCounts and
     //   CandidatesScoredRow, all additionalProperties:false. 307 + 3 = 310.
-    expect(Object.keys(schemas).length).toBe(310);
+    // 0205/0206 (Calibration, dark) add FOURTEEN: CalibrationError, CalibrationStage,
+    //   CalibrationReadState, CalibrationRow, CalibrationRowsResponse, CalibrationFacetsResponse,
+    //   CalibrationAnswer, CalibrationCard, CalibrationNote, CalibrationDetail,
+    //   CalibrationDetailResponse, CandidateTaFeedbackResponse, AshbyTaFeedbackCodeCount and
+    //   AshbyTaFeedbackStatusResponse. 310 + 14 = 324.
+    expect(Object.keys(schemas).length).toBe(324);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

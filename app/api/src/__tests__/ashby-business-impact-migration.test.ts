@@ -219,6 +219,13 @@ describe('0140 shape', () => {
       // service-role-only list function over the Ashby links and their newest assessments; it writes nothing and
       // touches nothing this test pins.
       '0204_ashby_thin_scorecard_backfill.sql',
+      // 0205_ashby_ta_feedback.sql (the TA feedback store for bot calibration) adds four NEW service-role tables,
+      // their functions and an AFTER INSERT trigger on the erasure list; it changes no column, constraint or
+      // function this test pins.
+      '0205_ashby_ta_feedback.sql',
+      // 0206_calibration_reads.sql (the Calibration page's reads) adds read-only functions over 0205's tables,
+      // the list facts and the progress tables; it touches nothing this test pins.
+      '0206_calibration_reads.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

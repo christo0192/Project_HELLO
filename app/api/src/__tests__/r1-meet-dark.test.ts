@@ -298,6 +298,15 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/integrity/staff-store.js',
     'app/api/src/lib/r1/meet/integrity/staff.js',
   ],
+  // 0205 TA feedback (bot calibration): the boot (src/index.ts) and the worker's status route read the
+  // two Meet Ashby ids the read-only worker uses to tell the bot's own cards and notes apart, and pass
+  // them to the Ashby integration (which never imports a Meet module). A pure reader: no I/O, no log.
+  'app/api/src/index.ts': [
+    'app/api/src/lib/r1/meet/config.js',
+  ],
+  'app/api/src/routes/calibration.ts': [
+    'app/api/src/lib/r1/meet/config.js',
+  ],
   // M035 S03: the owner-run OAuth consent helper (local, never in CI or the API process).
   'app/api/scripts/m035-google-oauth-consent.ts': [
     'app/api/src/integrations/google/errors.js',
@@ -396,10 +405,13 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
     expect(wired).toEqual([
       'app/api/scripts/m035-google-oauth-consent.ts',
       'app/api/scripts/m035-google-spike.ts',
+      // 0205 TA feedback: the two Meet Ashby ids only (readR1MeetAshbyIds).
+      'app/api/src/index.ts',
       'app/api/src/lib/r1/recording/meet-video-runtime.ts',
       'app/api/src/lib/r1/recording/meet-video.ts',
       'app/api/src/lib/r1/runtime.ts',
       'app/api/src/routes/ashby-webhook.ts',
+      'app/api/src/routes/calibration.ts',
       'app/api/src/routes/r1-book.ts',
       'app/api/src/routes/r1-candidate.ts',
       // M044 S02: the integrity routes (404 while R1_MEET_INTEGRITY is off).

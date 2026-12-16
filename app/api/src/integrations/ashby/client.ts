@@ -29,6 +29,8 @@ import {
   type AshbyCallOptions,
   type ApplicationListParams,
   type ApplicationHistoryParams,
+  type ApplicationFeedbackListParams,
+  type CandidateListNotesParams,
   type CandidateTagListParams,
   type InterviewStageListParams,
   type JobListParams,
@@ -823,19 +825,27 @@ export class AshbyClient {
   }
 
   /**
-   * Ask Hiku reads: one page of a candidate's notes (permission `candidatesRead`). Body exactly
-   * `{ candidateId, limit, cursor? }`; Ashby caps an explicit limit at 100.
+   * One page of a candidate's notes (permission `candidatesRead`). Read by Ask Hiku (reads, and the
+   * writer's duplicate check) and by the TA feedback worker (0205, ta-feedback-worker.ts). Body exactly
+   * `{ candidateId, limit?, cursor? }`; Ashby caps an explicit limit at 100. Timing comes from `options`
+   * (Ask Hiku) or from the params' internal `deadlineAt` / `failFastPastDeadline` (the worker), which are
+   * never sent. Notes are staff free text: never logged.
    */
   async candidateListNotes<T = OpaqueRecord[]>(
-    params: { candidateId: string; limit: number; cursor?: string },
+    params: CandidateListNotesParams,
     options: AshbyCallOptions = {},
   ): Promise<AshbyResult<T>> {
     const body: OpaqueRecord = { candidateId: validateId('candidate.listNotes', 'candidateId', params.candidateId) };
-    const limit = boundedInt(params.limit, 0, 1, 100);
-    if (limit === 0) throw new AshbyError('invalid_request', { code: 'invalid_limit', operation: 'candidate.listNotes' });
-    body.limit = limit;
+    if (params.limit !== undefined) {
+      const limit = boundedInt(params.limit, 0, 1, 100);
+      if (limit === 0) throw new AshbyError('invalid_request', { code: 'invalid_limit', operation: 'candidate.listNotes' });
+      body.limit = limit;
+    }
     if (params.cursor !== undefined) body.cursor = validateId('candidate.listNotes', 'cursor', params.cursor);
-    return this.request<T>('candidate.listNotes', body, callTiming(options));
+    return this.request<T>('candidate.listNotes', body, callTiming({
+      deadlineAt: options.deadlineAt ?? params.deadlineAt,
+      failFastPastDeadline: options.failFastPastDeadline ?? params.failFastPastDeadline,
+    }));
   }
 
   /**
@@ -944,6 +954,23 @@ export class AshbyClient {
   async applicationFeedbackList<T = OpaqueRecord>(applicationId: string, extra?: OpaqueRecord, options: AshbyCallOptions = {}): Promise<AshbyResult<T>> {
     validateId('applicationFeedback.list', 'applicationId', applicationId);
     return this.request<T>('applicationFeedback.list', { applicationId, ...(extra ?? {}) }, callTiming(options));
+  }
+
+  /**
+   * One page of an application's submitted feedback (permission `candidatesRead`), for the TA
+   * feedback worker (0205). A NEW method: `applicationFeedbackList` above stays exactly as the R1 Meet
+   * path uses it. The body is exactly `{ applicationId, limit?, cursor? }`. The answer carries staff
+   * free text: the caller never logs it, and neither does this client.
+   */
+  async applicationFeedbackListPage<T = OpaqueRecord[]>(params: ApplicationFeedbackListParams): Promise<AshbyResult<T>> {
+    const body: OpaqueRecord = { applicationId: validateId('applicationFeedback.list', 'applicationId', params.applicationId) };
+    if (params.cursor !== undefined) body.cursor = validateId('applicationFeedback.list', 'cursor', params.cursor);
+    if (params.limit !== undefined) {
+      const limit = boundedInt(params.limit, 0, 1, 100);
+      if (limit === 0) throw new AshbyError('invalid_request', { code: 'invalid_limit', operation: 'applicationFeedback.list' });
+      body.limit = limit;
+    }
+    return this.request<T>('applicationFeedback.list', body, callTiming(params));
   }
 
   async applicationFeedbackRequestCreate<T = OpaqueRecord>(req: FeedbackRequestCreateRequest): Promise<AshbyResult<T>> {

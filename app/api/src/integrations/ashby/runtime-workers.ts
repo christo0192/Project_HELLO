@@ -96,7 +96,8 @@ import { LEGACY_INVITE_SKIPPED_EVENT, runAshbyOperationPass } from './operation-
 import { createChristyTagResolver, recommendationTagsEnabled } from './recommendation-tags.js';
 import { runProgressPass, type ProgressPassResult } from './progress-worker.js';
 import { createProgressNudge } from './progress-nudge.js';
-import { loadAshbyDrainConfig, loadAshbyProgressConfig } from './config.js';
+import { loadAshbyDrainConfig, loadAshbyProgressConfig, loadAshbyTaFeedbackConfig } from './config.js';
+import { runTaFeedbackPass, type TaFeedbackPassResult } from './ta-feedback-worker.js';
 import { probeFeedbackFormDefinition, type FormDefinitionReader, type ProbeFeedbackForm } from './probe.js';
 
 /**
@@ -188,6 +189,8 @@ const PROFILE_SWEEP_LIMIT = 25;
 
 /** The M031 progress worker's loop name (plan section 5). */
 export const ASHBY_PROGRESS_LOOP = 'ashby-progress';
+/** The TA feedback worker's loop name (0205, bot calibration). */
+export const ASHBY_TA_FEEDBACK_LOOP = 'ashby-ta-feedback';
 
 /**
  * Should a candidate admitted to phone screening get questions written about
@@ -2618,6 +2621,15 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
   // runs records the count on its run row, and the count starts over.
   let progressScannerSkips = 0;
 
+  // ── TA feedback worker (0205) ───────────────────────────────────────────
+  // Off unless ASHBY_TA_FEEDBACK_ENABLED is 'true'. A runtime built by hand without the config or the
+  // store reads as off: the loop ticks and does nothing, with no query and no Ashby call.
+  const taFeedbackConfig = rc.taFeedback ?? loadAshbyTaFeedbackConfig({});
+  const taFeedbackStore = runtime.taFeedback;
+  let lastTaFeedbackPass: TaFeedbackPassResult | null = null;
+  let taFeedbackBusySkips = 0;
+  const taFeedbackState = { privateTextCleared: false };
+
   let questionPartsBackfillQueued = false;
   // ── M045 S4: the work probe (ASHBY_PROBE, design 1C) ───────────────────
   // Off (default): `wrapAll` returns every loop object itself, unchanged. On: the signal, questions,
@@ -3001,6 +3013,35 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
           return r.checked > 0;
         },
       },
+      {
+        // ── TA feedback (0205, bot calibration) ──────────────────────────
+        // Copies the feedback forms and candidate notes staff write in Ashby for every application our
+        // bot's scorecard reached (integrations/ashby/ta-feedback-worker.ts). Read-only toward Ashby,
+        // its own pacing (one call every 2 s per machine by default) in the limiter's bulk lane, no pass
+        // while a bulk upload's jobs wait or the progress worker was just rate limited. The claim,
+        // lease, cap and cadence live in the 0205 functions.
+        name: ASHBY_TA_FEEDBACK_LOOP,
+        intervalMs: taFeedbackConfig.intervalMs,
+        intervalMsFor: () => (lastTaFeedbackPass?.drain ? taFeedbackConfig.drainIntervalMs : taFeedbackConfig.intervalMs),
+        tick: async () => {
+          if (!taFeedbackConfig.enabled || !taFeedbackStore) return false;
+          const r = await runTaFeedbackPass({
+            reader: runtime.client, store: taFeedbackStore, config: taFeedbackConfig,
+            busySkips: taFeedbackBusySkips, state: taFeedbackState,
+          });
+          lastTaFeedbackPass = r;
+          taFeedbackBusySkips = r.skipped !== null && r.skipped !== 'disabled' ? taFeedbackBusySkips + 1 : 0;
+          if (r.skipped === null && (r.claimed > 0 || r.seeded > 0)) {
+            // Counts only, as a sanitized code: never an id or a text.
+            logger.info('unknown_event', {
+              error_category: 'ashby_ta_feedback_pass',
+              error_type: r.rateLimited ? 'rate_limited' : r.deadlineHit ? 'deadline' : r.trickle ? 'busy_trickle' : 'complete',
+              schema: `checked_${r.checked}_changed_${r.changed}_deferred_${r.deferred}_errors_${Object.values(r.errors).reduce((n, v) => n + v, 0)}`,
+            });
+          }
+          return r.checked > 0;
+        },
+      },
     ])),
   });
   probeGate.bind(scheduler); // M045 S4 (a no-op with ASHBY_PROBE off)
@@ -3017,6 +3058,7 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
       reclaim: rc.reclaimIntervalMs,
       profile_sweep: PROFILE_SWEEP_INTERVAL_MS,
       [ASHBY_PROGRESS_LOOP]: progressConfig.intervalMs,
+      [ASHBY_TA_FEEDBACK_LOOP]: taFeedbackConfig.intervalMs,
     },
     async tickAll() {
       await runner.tick();

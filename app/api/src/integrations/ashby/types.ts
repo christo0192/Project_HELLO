@@ -142,6 +142,8 @@ export const ASHBY_OPERATIONS: Readonly<Record<AshbyOperation, AshbyOperationSpe
   'candidate.search':                  { path: '/candidate.search',                  mutation: false },
   // Ask Hiku reads (M047, owner ruling R69: read calls only). A candidate's notes (permission
   // `candidatesRead`), one job (`jobsRead`) and an application's interview schedules (`interviewsRead`).
+  // candidate.listNotes is also read by the TA feedback worker (ta-feedback-worker.ts, 0205): id,
+  // createdAt, isPrivate, content and the author, kept for bot calibration (staff only, never logged).
   'candidate.listNotes':               { path: '/candidate.listNotes',               mutation: false },
   'job.info':                          { path: '/job.info',                          mutation: false },
   'interviewSchedule.list':            { path: '/interviewSchedule.list',            mutation: false },
@@ -230,6 +232,34 @@ export interface JobListParams {
 export interface ApplicationHistoryParams {
   applicationId: string;
   cursor?: string;
+  limit?: number;
+  /** Internal wall-clock deadline; never sent to Ashby. */
+  deadlineAt?: number;
+  /** Internal; see {@link AshbyCallOptions.failFastPastDeadline}. Never sent. */
+  failFastPastDeadline?: boolean;
+}
+
+/**
+ * `applicationFeedback.list` paging for the TA feedback worker (0205). The body is exactly
+ * `{ applicationId, limit?, cursor? }`; nothing else (no createdAfter, syncToken or richTextFormat:
+ * unverified on the tenant, and a full re-read is cheap).
+ */
+export interface ApplicationFeedbackListParams {
+  applicationId: string;
+  cursor?: string;
+  /** Page size, 1..100. */
+  limit?: number;
+  /** Internal wall-clock deadline; never sent to Ashby. */
+  deadlineAt?: number;
+  /** Internal; see {@link AshbyCallOptions.failFastPastDeadline}. Never sent. */
+  failFastPastDeadline?: boolean;
+}
+
+/** `candidate.listNotes` paging (0205). The body is exactly `{ candidateId, limit?, cursor? }`. */
+export interface CandidateListNotesParams {
+  candidateId: string;
+  cursor?: string;
+  /** Page size, 1..100. */
   limit?: number;
   /** Internal wall-clock deadline; never sent to Ashby. */
   deadlineAt?: number;

@@ -9,7 +9,8 @@
  *
  *   ASHBY_PROBE         the Ashby loops (signal, questions, operation, reclaim, profile_sweep,
  *                       ashby-progress). The reconcile is not under the probe: its work is in
- *                       Ashby, not in our database.
+ *                       Ashby, not in our database. Nor is the TA feedback loop (0205), for the
+ *                       same reason.
  *   R1_PROBE            r1-assessment, r1-status, r1-storage. Not r1-sweep (see lib/r1/runtime.ts).
  *   RECORDING_PROBE     recording-finalize, recording-sweep, recording-reclaim, recording-reap.
  *   WORKER_ORCH_PROBE   worker-orchestration-terminal-release. Not the reaper (see

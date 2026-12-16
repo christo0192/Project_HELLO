@@ -33,7 +33,11 @@ export function queueWork(q: WorkProbeAnswer['queues'], served: readonly string[
 }
 
 // ── Ashby ──────────────────────────────────────────────────────────────────────────────────
-/** The Ashby loops under ASHBY_PROBE. The reconcile is not: its work is in Ashby, not our database. */
+/**
+ * The Ashby loops under ASHBY_PROBE. The reconcile is not: its work is in Ashby, not our database.
+ * Nor is the TA feedback loop (0205, `ashby-ta-feedback`): the new feedback it copies is written in
+ * Ashby, the probe reads none of its state, and it reads nothing while ASHBY_TA_FEEDBACK_ENABLED is off.
+ */
 export const ASHBY_PROBE_LOOPS = ['signal', 'questions', 'operation', 'reclaim', 'profile_sweep', 'ashby-progress'] as const;
 
 export function ashbyProbeWork(opts: {

@@ -8,10 +8,11 @@
  */
 
 import { Router, type Request } from 'express';
-import { requireRole } from '../lib/rbac.js';
+import { hasRoleAtLeast, requireRole } from '../lib/rbac.js';
 import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.js';
 import type { MeResponse } from '../schemas/me.js';
 import { serverCandidateListServing } from './candidate-list.js';
+import { calibrationPageEnabled } from '../lib/calibration.js';
 
 export const meRouter = Router();
 
@@ -52,6 +53,10 @@ meRouter.get('/', async (req, res, next) => { try {
     // this answer is byte for byte what it was. True only for a pilot interviewer or admin while Hiku
     // is on (lib/hiku/access.ts); app.ts sets the check only when the Hiku runtime exists.
     ...(hikuVisible(req) ? { hiku: true as const } : {}),
+    // 0206 (Calibration, dark): sent only when true, so with CALIBRATION_PAGE unset this answer is byte
+    // for byte what it was. True for an interviewer or admin staff member while the page is on.
+    ...(user.shared !== true && hasRoleAtLeast(user.appRole, 'interviewer') && calibrationPageEnabled()
+      ? { calibration: true as const } : {}),
   };
   res.json(body);
 } catch (e) { next(e); } });

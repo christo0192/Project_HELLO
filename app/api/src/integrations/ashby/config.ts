@@ -69,6 +69,16 @@ const _contractVisibleEnvReads = [
   process.env.ASHBY_PROGRESS_TERMINAL_HOURS,
   process.env.ASHBY_PROGRESS_TERMINAL_OLD_HOURS,
   process.env.ASHBY_PROGRESS_HISTORY_MAX_AGE_HOURS,
+  // TA feedback worker (0205): the switch, the pass bounds, the canary cap and the notes switches.
+  process.env.ASHBY_TA_FEEDBACK_ENABLED,
+  process.env.ASHBY_TA_FEEDBACK_INTERVAL_MS,
+  process.env.ASHBY_TA_FEEDBACK_DRAIN_INTERVAL_MS,
+  process.env.ASHBY_TA_FEEDBACK_BATCH_SIZE,
+  process.env.ASHBY_TA_FEEDBACK_PASS_DEADLINE_MS,
+  process.env.ASHBY_TA_FEEDBACK_MIN_CALL_INTERVAL_MS,
+  process.env.ASHBY_TA_FEEDBACK_MAX_LINKS,
+  process.env.ASHBY_TA_FEEDBACK_NOTES,
+  process.env.ASHBY_TA_FEEDBACK_PRIVATE_NOTES,
   // M045 S3: burst drain knobs (read only under QUEUE_DRAIN_MODE=on).
   process.env.ASHBY_RUNNER_CONCURRENCY,
   process.env.ASHBY_QUEUE_CONCURRENCY_SIGNAL,
@@ -357,6 +367,11 @@ export interface AshbyRuntimeConfig {
    * it reads as OFF.
    */
   progress?: AshbyProgressConfig;
+  /**
+   * The TA feedback worker (0205), off unless `ASHBY_TA_FEEDBACK_ENABLED` is the literal 'true'.
+   * Optional so a runtime built by hand (tests) without it reads as OFF.
+   */
+  taFeedback?: AshbyTaFeedbackConfig;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -432,6 +447,94 @@ export function loadAshbyProgressConfig(source: NodeJS.ProcessEnv = process.env)
   };
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// Ashby TA feedback worker (0205, bot calibration)
+// ═══════════════════════════════════════════════════════════════════════
+//
+// The `ashby-ta-feedback` loop copies the feedback forms and candidate notes staff write in Ashby for
+// every application our bot's scorecard reached (integrations/ashby/ta-feedback-worker.ts). Every
+// number is clamped. Its own pacing, per API machine: one Ashby call every 2 s by default. fly.toml lets
+// the API fleet start a second machine (auto_start_machines, min 1), and each machine paces its own
+// passes, so 2 s keeps the fleet at one call a second with two machines (review S4). With exactly one
+// machine for certain, 1000 is the faster backfill.
+
+export const TA_FEEDBACK_BOUNDS = {
+  /** Base loop interval (lib/scheduler caps idle backoff at 60 s). */
+  intervalMs: { def: 120_000, min: 30_000, max: 3_600_000 },
+  /** Interval while the last pass filled its batch (the backfill draining). */
+  drainIntervalMs: { def: 5_000, min: 1_000, max: 60_000 },
+  /** Links one pass claims: about 2 calls each, 8 x 2 x 2 s fits the 45 s pass. */
+  batchSize: { def: 8, min: 1, max: 50 },
+  /** Wall-clock budget of one pass, every Ashby call and retry included. */
+  passDeadlineMs: { def: 45_000, min: 5_000, max: 300_000 },
+  /** Gap between two Ashby calls on one machine: 2,000 ms is one a second for a fleet of two. */
+  minCallIntervalMs: { def: 2_000, min: 250, max: 10_000 },
+  /** TOTAL links ever seeded (the canary): 0 = no cap. */
+  maxLinks: { def: 0, min: 0, max: 1_000_000 },
+} as const;
+
+export interface AshbyTaFeedbackConfig {
+  /** KILL SWITCH (`ASHBY_TA_FEEDBACK_ENABLED=true`). Default false: the loop ticks and does nothing. */
+  enabled: boolean;
+  intervalMs: number;
+  drainIntervalMs: number;
+  batchSize: number;
+  passDeadlineMs: number;
+  minCallIntervalMs: number;
+  /** `ASHBY_TA_FEEDBACK_MAX_LINKS`: sync rows are seeded only while fewer exist (0 = no cap). */
+  maxLinks: number;
+  /** `ASHBY_TA_FEEDBACK_NOTES` (on unless `off`): read candidate notes too. */
+  notes: boolean;
+  /**
+   * `ASHBY_TA_FEEDBACK_PRIVATE_NOTES`: `store` (default, owner D1: full text, staff only) or `skip`
+   * (private notes keep date and author only, and the stored private text is cleared).
+   */
+  privateNotes: 'store' | 'skip';
+  /** `R1_MEET_ASHBY_DEX_USER_ID` lower-cased when a UUID: cards and notes by that user are the bot's. */
+  dexUserId: string | null;
+  /** `R1_MEET_ASHBY_FEEDBACK_FORM_ID` lower-cased when a UUID: a form kind only, never a bot rule. */
+  r1FormId: string | null;
+}
+
+const TA_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function uuidOrNull(raw: string | undefined): string | null {
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return TA_UUID_RE.test(v) ? v : null;
+}
+
+/**
+ * The bot's two Ashby ids (`R1_MEET_ASHBY_DEX_USER_ID`, `R1_MEET_ASHBY_FEEDBACK_FORM_ID`) exactly as
+ * set. This module never reads them: the Meet config module owns every Meet variable (the R1 room
+ * fence) and this folder never imports it (the Ashby fence), so the callers that build the worker
+ * and the status route (src/index.ts, routes/calibration.ts) read them there and pass them in.
+ * Absent = both null, as when the variables are unset.
+ */
+export interface TaFeedbackMeetIds {
+  readonly dexUserId?: string | undefined;
+  readonly feedbackFormId?: string | undefined;
+}
+
+/** Load the TA feedback worker's switch and tunables. No I/O; every number clamped. */
+export function loadAshbyTaFeedbackConfig(
+  source: NodeJS.ProcessEnv = process.env,
+  meetIds: TaFeedbackMeetIds = {},
+): AshbyTaFeedbackConfig {
+  return {
+    enabled: source.ASHBY_TA_FEEDBACK_ENABLED === 'true',
+    intervalMs: boundedMs(source.ASHBY_TA_FEEDBACK_INTERVAL_MS, TA_FEEDBACK_BOUNDS.intervalMs),
+    drainIntervalMs: boundedMs(source.ASHBY_TA_FEEDBACK_DRAIN_INTERVAL_MS, TA_FEEDBACK_BOUNDS.drainIntervalMs),
+    batchSize: boundedMs(source.ASHBY_TA_FEEDBACK_BATCH_SIZE, TA_FEEDBACK_BOUNDS.batchSize),
+    passDeadlineMs: boundedMs(source.ASHBY_TA_FEEDBACK_PASS_DEADLINE_MS, TA_FEEDBACK_BOUNDS.passDeadlineMs),
+    minCallIntervalMs: boundedMs(source.ASHBY_TA_FEEDBACK_MIN_CALL_INTERVAL_MS, TA_FEEDBACK_BOUNDS.minCallIntervalMs),
+    maxLinks: boundedMs(source.ASHBY_TA_FEEDBACK_MAX_LINKS, TA_FEEDBACK_BOUNDS.maxLinks),
+    notes: (source.ASHBY_TA_FEEDBACK_NOTES ?? '').trim().toLowerCase() !== 'off',
+    privateNotes: (source.ASHBY_TA_FEEDBACK_PRIVATE_NOTES ?? '').trim().toLowerCase() === 'skip' ? 'skip' : 'store',
+    dexUserId: uuidOrNull(meetIds.dexUserId),
+    r1FormId: uuidOrNull(meetIds.feedbackFormId),
+  };
+}
+
 /** Clamp a raw env integer into [min,max]; any malformed value yields `def`. */
 function boundedMs(raw: string | undefined, bound: { def: number; min: number; max: number }): number {
   if (typeof raw !== 'string' || !/^\d{1,12}$/.test(raw.trim())) return bound.def;
@@ -472,6 +575,8 @@ export function parseResumeHosts(raw: string | undefined): string[] {
  */
 export function loadAshbyRuntimeConfig(
   source: NodeJS.ProcessEnv = process.env,
+  /** The TA feedback worker's two Meet ids, read by the caller (see `TaFeedbackMeetIds`). */
+  taFeedbackMeetIds: TaFeedbackMeetIds = {},
 ): AshbyRuntimeConfig {
   const apiKey = typeof source.ASHBY_API_KEY === 'string' ? source.ASHBY_API_KEY : '';
   const apiKeyConfigured = apiKey.length >= MIN_API_KEY_LENGTH && apiKey !== SECRET_PLACEHOLDER;
@@ -538,6 +643,7 @@ export function loadAshbyRuntimeConfig(
     stagePrefilterEnabled: source.ASHBY_STAGE_PREFILTER_ENABLED === 'true',
     phoneParsingEnabled: ashbyPhoneParsingEnabled(source),
     progress: loadAshbyProgressConfig(source),
+    taFeedback: loadAshbyTaFeedbackConfig(source, taFeedbackMeetIds),
   };
 }
 

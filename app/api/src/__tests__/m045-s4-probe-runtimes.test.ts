@@ -22,7 +22,7 @@ vi.mock('../integrations/ashby/scheduler.js', async (importOriginal) => {
 
 // ORDER MATTERS (see ashby-profile-sweep.test.ts): runtime-health before runtime-workers.
 import { clearAshbySchedulerRegistration } from '../integrations/ashby/runtime-health.js';
-import { ASHBY_PROGRESS_LOOP, createAshbyWorkers } from '../integrations/ashby/runtime-workers.js';
+import { ASHBY_PROGRESS_LOOP, ASHBY_TA_FEEDBACK_LOOP, createAshbyWorkers } from '../integrations/ashby/runtime-workers.js';
 import { createRecordingRuntime } from '../lib/recording/runtime.js';
 import { RECORDING_FINALIZE_QUEUE, type RecordingRuntimeConfig } from '../lib/recording/config.js';
 import { createWorkerOrchestrationRuntime, BROWSER_FLY_APP, PHONE_FLY_APP } from '../lib/worker-orchestration-runtime.js';
@@ -92,7 +92,9 @@ const gatedNames = (loops: Array<{ name: string; tick: () => Promise<boolean> }>
 describe('switches off (the default): every runtime exactly as before', () => {
   it('Ashby: no loop gated, no gate handed out', () => {
     const { workers, loops } = ashby();
-    expect(loops.length).toBe(7);
+    // The six probe loops, the reconcile, and (0205) the TA feedback loop.
+    expect(loops.map((l) => l.name).sort()).toEqual([...ASHBY_PROBE_LOOPS, 'reconcile', ASHBY_TA_FEEDBACK_LOOP].sort());
+    expect(loops.length).toBe(8);
     expect(gatedNames(loops)).toEqual([]);
     expect(workers.probeGate).toBeNull();
   });
@@ -118,7 +120,7 @@ describe('switches off (the default): every runtime exactly as before', () => {
 });
 
 describe('switches on', () => {
-  it('ASHBY_PROBE: signal, questions, operation, reclaim, profile_sweep and ashby-progress; never the reconcile', () => {
+  it('ASHBY_PROBE: signal, questions, operation, reclaim, profile_sweep and ashby-progress; never the reconcile or the TA feedback loop', () => {
     process.env.ASHBY_PROBE = 'on';
     const { workers, loops } = ashby();
     expect(workers.probeGate).not.toBeNull();
@@ -126,6 +128,13 @@ describe('switches on', () => {
     expect(loops.find((l) => l.name === 'reconcile')).toBeDefined();
     expect(isProbeGatedLoop(loops.find((l) => l.name === 'reconcile')!)).toBe(false);
     expect(ASHBY_PROBE_LOOPS).toContain(ASHBY_PROGRESS_LOOP);
+    // 0205: the TA feedback loop keeps its own timer. The probe reads no TA feedback state (no key in
+    // ashbyProbeWork), so gating it would hold it to the safety net; what it looks for (new feedback
+    // staff write in Ashby) is in Ashby, as for the reconcile; and with ASHBY_TA_FEEDBACK_ENABLED off
+    // (the default) its tick returns before any read.
+    expect(loops.find((l) => l.name === ASHBY_TA_FEEDBACK_LOOP)).toBeDefined();
+    expect(isProbeGatedLoop(loops.find((l) => l.name === ASHBY_TA_FEEDBACK_LOOP)!)).toBe(false);
+    expect(ASHBY_PROBE_LOOPS).not.toContain(ASHBY_TA_FEEDBACK_LOOP);
   });
 
   it('RECORDING_PROBE: the four loops, with the probe told this config\'s windows and age', () => {

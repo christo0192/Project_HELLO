@@ -18,6 +18,7 @@ import { cspReportRouter } from './routes/csp.js';
 import { adminRouter } from './routes/admin.js';
 import { funnelRouter } from './routes/funnel.js';
 import { impactRouter } from './routes/impact.js';
+import { calibrationCandidateRouter, calibrationRouter, taFeedbackStatusRouter } from './routes/calibration.js';
 import { statusRouter } from './routes/status.js';
 import { meRouter } from './routes/me.js';
 import { notesRouter } from './routes/notes.js';
@@ -739,6 +740,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Ashby integration stays out of the core candidates route; `/:id` above
   // never matches `/:id/ashby-workflow`, so ordering is not load-bearing.
   app.use('/api/candidates', ashbyCandidateWorkflowRouter);
+  // The candidate page's short TA feedback section (0206, dark behind CALIBRATION_PAGE): interviewer+,
+  // the candidate page's scope; never on the shared-viewer list. `/:id` above never matches it.
+  app.use('/api/candidates', calibrationCandidateRouter);
   app.use('/api/screening', screeningRouter);
   app.use('/api/livekit', invitesRouter);
   app.use('/api/livekit', livekitRouter);
@@ -757,6 +761,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Business impact (M031 S5): the read model in 0140. Each route states its own gate
   // (interviewer+ for the page, admin for the per-mapping switch) inside the router.
   app.use('/api/impact', impactRouter);
+  // Calibration (0206, dark behind CALIBRATION_PAGE): the bot's verdict next to the TA's decision, with the
+  // TA's reasons. Interviewer+ (interviewers their own candidates), never a shared viewer.
+  app.use('/api/calibration', calibrationRouter);
   app.use('/api/status', statusRouter);
   app.use('/api/me', meRouter);
   app.use('/api/notes', notesRouter);
@@ -772,6 +779,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/export', exportRouter);
   app.use('/api/appeals', appealsRouter);
   app.use('/api/integrations/ashby/mission-control', ashbyMissionControlRouter);
+  // The TA feedback worker's counts (0205), admin only, audited; not on /health (its timing budget).
+  app.use('/api/integrations/ashby/mission-control', taFeedbackStatusRouter);
   app.use('/api/integrations/ashby/review', ashbyReviewRouter);
   // Phone screening operator API. Disabled by default: while
   // PHONE_SCREENING_ENABLED is off, its reads answer `enabled: false` without
