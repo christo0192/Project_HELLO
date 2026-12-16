@@ -18,7 +18,12 @@
 #   4. ashby_partner_s6_assert.sql (M042 part B S6, migration 0210): the Ashby update
 #      sender's writes (record sent / failed, scoped by connection) and the failed-send
 #      requeue backstop, posture. One transaction, rolled back.
-#   5. the daily-cap race on the /book start (partner_start_r1_invitation): a blocker
+#   5. ashby_partner_s3b_assert.sql (M042 part B S3b, migration 0211): who sends the
+#      invitation mail ('hiku' or, for the home connection only, 'ashby'): the checks, an
+#      'ashby' start with no outbox row and no mail job, replay, 409, caps, expiry and the
+#      home precheck in that mode, 'hiku' with no HMACs writing nothing, a mode switch after
+#      a start changing nothing for it, the view, posture. One transaction, rolled back.
+#   6. the daily-cap race on the /book start (partner_start_r1_invitation): a blocker
 #      holds the connection row; two starts of different
 #      applications with ONE start left queue behind it; after release exactly one is `ok`
 #      and the other `daily_cap_reached`. Its fixtures are committed (parallel sessions
@@ -62,6 +67,11 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
   < "$TESTS/ashby_partner_s6_assert.sql"
 
+log 'Running the part B S3b (0211) assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/ashby_partner_s3b_assert.sql"
+
 log 'Daily-cap race: committing the race fixtures...'
 docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
@@ -94,4 +104,4 @@ printf 'commit;\n' >&9; exec 9>&-; wait
   && [ "$(psql_q "select count(*) from screening_v2.candidates where ats_source = 'ashby_partner' and ats_external_id like 'race-cand-%'")" = 1 ] \
   || { log 'ERROR: the race left other than one assessment and one candidate'; exit 1; }
 
-log 'PASS: partner API assertions (part A, part B S1, S3 and S6) and the daily-cap race (exactly one of two concurrent /book starts)'
+log 'PASS: partner API assertions (part A, part B S1, S3, S6 and S3b) and the daily-cap race (exactly one of two concurrent /book starts)'

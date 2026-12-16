@@ -16,6 +16,11 @@
  *
  * `calls` counts every method call, so a dark test can prove zero database work. Invented data only.
  *
+ * Slice S3b (0211): the connection's `inviteMailBy` and the mode stored on each assessment. The start
+ * reads the mode after the connection check exactly as the SQL does: 'ashby' (home only) writes no
+ * outbox row and no mail job and skips the suppression list; 'hiku' with no HMACs answers
+ * `mail_unavailable` and writes nothing; ok and replay answer the mode; the view carries both modes.
+ *
  * Slice S6: it is also the PartnerUpdateStore of the Ashby update sender: the connection's key settings
  * (source, status, sealed key, fingerprint, pause), what Ashby was last told, the mail's sent time and
  * delivery event, the round's scored assessment (in the R1_SHOWN_VERDICT_COLUMNS shape) and the
@@ -25,6 +30,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type {
+  InviteMailBy,
   AshbyKeySource,
   AshbyKeyStatus,
   AssessmentViewAnswer,
@@ -58,6 +64,8 @@ export interface FakeConnection {
   sealed?: string | null;
   fingerprint?: string | null;
   updatesPaused?: boolean;
+  /** Who sends the invitation mail (0211); absent = 'hiku'. 'ashby' takes effect only on a home row. */
+  inviteMailBy?: InviteMailBy;
 }
 
 export interface FakeKey {
@@ -93,6 +101,8 @@ export interface FakeAssessment {
   ashbyViewDigest?: string | null;
   ashbySentAtMs?: number | null;
   ashbyFailedAtMs?: number | null;
+  /** The mode the assessment was started in (0211); absent = 'hiku'. */
+  inviteMailBy?: InviteMailBy;
 }
 
 export interface FakeRound {
@@ -265,7 +275,7 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
       keyId: key.keyId,
       secretSha256: key.secretSha256,
       keyStatus: key.status,
-      connection: { id: conn.id, status: conn.status, products: [...conn.products] },
+      connection: { id: conn.id, status: conn.status, products: [...conn.products], inviteMailBy: conn.inviteMailBy ?? 'hiku' },
     };
   }
 
@@ -346,11 +356,14 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
     const e = a.inviteEmail;
     if (!Number.isFinite(nowMs) || !HEX64.test(a.requestDigest) || !a.candidateEmail.includes('@')
         || e.length < 3 || e.length > 254 || e.indexOf('@') < 1 || e !== e.trim() || /[A-Z\s]/.test(e)
-        || a.suppressionHmacs.length < 1 || a.suppressionHmacs.length > 2 || !a.suppressionHmacs.every((h) => HEX64.test(h))) {
+        || a.suppressionHmacs.length > 2 || !a.suppressionHmacs.every((h) => HEX64.test(h))) {
       return { status: 'invalid_request' };
     }
     const conn = this.connections.get(a.connectionId);
     if (!conn || !['sandbox', 'active'].includes(conn.status)) return { status: 'connection_inactive' };
+    // 0211: the mode, read under the (here implicit) connection lock.
+    const mailBy: InviteMailBy = conn.inviteMailBy === 'ashby' && conn.isHome ? 'ashby' : 'hiku';
+    if (mailBy === 'hiku' && a.suppressionHmacs.length === 0) return { status: 'mail_unavailable' };
     const type = this.types.get(a.assessmentTypeId);
     if (!type || type.connectionId !== a.connectionId || !type.active || type.product !== 'r1' || !conn.products.includes('r1')) {
       return { status: 'type_unavailable' };
@@ -381,7 +394,7 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
         live.cancelCode = closed === 'round_completed' ? null : closed;
       } else {
         if (live.digest === a.requestDigest && live.createdAtMs > nowMs - 10 * 60_000) {
-          return { status: 'replay', assessmentId: live.id };
+          return { status: 'replay', assessmentId: live.id, inviteMailBy: live.inviteMailBy ?? 'hiku' };
         }
         return { status: 'already_assessing' };
       }
@@ -411,7 +424,7 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
       }
     }
 
-    if (a.suppressionHmacs.some((h) => this.suppressed.has(h))) return { status: 'email_suppressed' };
+    if (mailBy === 'hiku' && a.suppressionHmacs.some((h) => this.suppressed.has(h))) return { status: 'email_suppressed' };
 
     // 7
     if (origin === 'partner') {
@@ -453,10 +466,14 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
       inviteExpiresAtMs: expiresAtMs,
       inviteEmail: a.inviteEmail,
       createdAtMs: nowMs,
+      inviteMailBy: mailBy,
     });
-    const outboxId = randomUUID();
-    this.outbox.push({ id: outboxId, connectionId: a.connectionId, assessmentId: id, purpose: 'invite', seq: 1, status: 'pending' });
-    this.jobs.push({ name: 'ashby-partner-mail', payload: { kind: 'mail', outbox_id: outboxId }, dedup: `ashby-partner:mail:${outboxId}` });
+    let outboxId: string | null = null;
+    if (mailBy === 'hiku') {
+      outboxId = randomUUID();
+      this.outbox.push({ id: outboxId, connectionId: a.connectionId, assessmentId: id, purpose: 'invite', seq: 1, status: 'pending' });
+      this.jobs.push({ name: 'ashby-partner-mail', payload: { kind: 'mail', outbox_id: outboxId }, dedup: `ashby-partner:mail:${outboxId}` });
+    }
     return {
       status: 'ok',
       assessmentId: id,
@@ -464,6 +481,7 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
       origin,
       outboxId,
       inviteExpiresAt: new Date(expiresAtMs).toISOString(),
+      inviteMailBy: mailBy,
     };
   }
 
@@ -489,10 +507,12 @@ export class FakePartnerStore implements PartnerRouteStore, PartnerUpdateStore {
           ashbyViewDigest: a.ashbyViewDigest ?? null, ashbySentAt: a.ashbySentAtMs == null ? null : iso(a.ashbySentAtMs),
           ashbyFailedAt: a.ashbyFailedAtMs == null ? null : iso(a.ashbyFailedAtMs),
           createdAt: iso(a.createdAtMs), updatedAt: iso(a.updatedAtMs ?? a.createdAtMs),
+          inviteMailBy: a.inviteMailBy ?? 'hiku',
         },
         connection: {
           id: conn.id, status: conn.status, isHome: conn.isHome === true, ashbyKeySource: conn.keySource ?? 'none',
           ashbyKeyStatus: conn.keyStatus ?? 'unset', updatesPaused: conn.updatesPaused === true,
+          inviteMailBy: conn.inviteMailBy ?? 'hiku',
         },
         mail: mail
           ? {

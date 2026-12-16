@@ -20,9 +20,16 @@
  *   booked              a live booking (a moved booking re-sends its new time)
  *   booking_cancelled   the candidate cancelled the booking; the invitation is still open
  *   missed              the booking failed or was drained, or the round expired, before an attempt
+ *   awaiting_booking    'ashby' mode (0211), nothing above has happened: we cannot know whether the
+ *                       recruiter has sent the /book link, so never "Invited"
  *   invite_failed       the invitation mail failed, was suppressed, bounced or drew a complaint
  *   invite_emailed      the invitation mail was sent
- *   invited             nothing has happened yet
+ *   invited             nothing has happened yet ('hiku' mode)
+ *
+ * THE MODE is the ASSESSMENT's (`assessment.inviteMailBy`, fixed at start), never the connection's
+ * current one: an assessment started in 'hiku' mode keeps its mail and its wording after the
+ * connection switches to 'ashby', and the reverse. The start answer's inline status
+ * (`ashbyStartStatus`) is exactly what this view computes before anything has happened.
  *
  * NEVER IN A BODY: transcript text, a name, an address, a phone number, the Meet or manage link, the
  * invitation link, or any id other than Ashby's own `assessment_id` and the round id inside the one
@@ -33,7 +40,7 @@
 import { createHash } from 'node:crypto';
 import { r1ShownVerdictOfSelect } from '../../lib/r1/verdict.js';
 import { firstWebOrigin } from './invite-token.js';
-import type { PartnerAssessmentView } from './store.js';
+import type { InviteMailBy, PartnerAssessmentView } from './store.js';
 
 /** Ashby's `AssessmentDataValue.type` (OpenAPI, read 2026-12-09). */
 export const ASHBY_VALUE_TYPES = [
@@ -70,6 +77,7 @@ export type AshbyUpdateRequest = AshbyUpdateBody & { timestamp: number };
 
 export const ASHBY_VIEW_CODES = [
   'invited',
+  'awaiting_booking',
   'invite_emailed',
   'invite_failed',
   'booked',
@@ -102,6 +110,9 @@ export interface AshbyViewInput {
 /** The recruiter-visible words. Never "role-play": the exercise is a mock call. */
 export const ASHBY_VIEW_WORDS = Object.freeze({
   invited: 'Invited',
+  /** 'ashby' mode: the recruiter sends the /book link from Ashby; we cannot know whether it went. */
+  awaitingBooking: 'Waiting for the candidate to book',
+  awaitingBookingHelp: 'Send the candidate the HIKU booking link from Ashby if you have not yet.',
   inviteEmailed: 'Invitation emailed',
   inviteFailed: 'Invitation email could not be delivered',
   inviteFailedHelp: "Check the candidate's email address in Ashby, cancel this assessment and start it again.",
@@ -144,6 +155,16 @@ function instantMs(iso: string | null | undefined): number | null {
 function timeValue(identifier: string, label: string, iso: string | null | undefined): AshbyDataValue[] {
   const ms = instantMs(iso);
   return ms === null ? [] : [{ identifier, label, type: 'numeric_timestamp_milliseconds', value: ms }];
+}
+
+/**
+ * The status the `assessment.start` answer carries inline (routes.ts) for a fresh invitation in this
+ * mode. The first computed view (nothing has happened yet) says exactly the same.
+ */
+export function ashbyStartStatus(inviteMailBy: InviteMailBy): AshbyDataValue {
+  return inviteMailBy === 'ashby'
+    ? status(ASHBY_VIEW_WORDS.awaitingBooking, ASHBY_VIEW_WORDS.awaitingBookingHelp)
+    : status(ASHBY_VIEW_WORDS.invited);
 }
 
 /** The report link: the R1 review page of the round. Null when WEB_ORIGIN or the id is not usable. */
@@ -227,7 +248,10 @@ export function computeAshbyView(input: AshbyViewInput): AshbyView {
     return send('missed', { assessment_status: status(ASHBY_VIEW_WORDS.missed), ...withMeta(bookBy) });
   }
 
-  // 5. The invitation mail.
+  // 5. 'ashby' mode: no HIKU mail exists, and whether the recruiter sent the link is unknown.
+  if (a.inviteMailBy === 'ashby') return send('awaiting_booking', { assessment_status: ashbyStartStatus('ashby') });
+
+  // 6. The invitation mail.
   const mail = view.mail;
   if (mail !== null) {
     if (mail.deliveryEvent === 'bounced' || mail.deliveryEvent === 'complained' || mail.status === 'failed' || mail.status === 'suppressed') {
@@ -240,7 +264,7 @@ export function computeAshbyView(input: AshbyViewInput): AshbyView {
       });
     }
   }
-  return send('invited', { assessment_status: status(ASHBY_VIEW_WORDS.invited) });
+  return send('invited', { assessment_status: ashbyStartStatus('hiku') });
 }
 
 /** JSON with every object's keys sorted, so equal bodies always serialise equally. */

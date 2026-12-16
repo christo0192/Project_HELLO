@@ -28,6 +28,15 @@
  *   set-company-name      --connection <uuid> --name <text> --actor <uuid>
  *   set-invite-ttl        --connection <uuid> --hours <24-336> --actor <uuid>
  *
+ * Who sends the invitation mail (M042 part B, S3b, migration 0211). `hiku` (every connection by
+ * default): our sender mails the personal /book link. `ashby` (the HOME connection only): the recruiter
+ * sends the plain /book link with Ashby's own email template, so a start needs no HIKU mail switch,
+ * provider or HIKU_INVITE_KEY, and Ashby shows "Waiting for the candidate to book". Refused for any
+ * other connection: a candidate of another company needs the personal link only our mail carries.
+ * It affects LATER starts only; `resend-invite` refuses while either the assessment or its connection
+ * is in `ashby` mode:
+ *   set-invite-mail       --connection <uuid> --by hiku|ashby --actor <uuid>
+ *
  * Status and results back to Ashby (M042 part B, S6). A customer's Ashby API key is read from STDIN,
  * never from argv, never echoed, printed or audited: only its fingerprint (first 8 hex of its sha256)
  * is shown and recorded. It is sealed (AES-256-GCM, ASHBY_PARTNER_SECRET_KEY) before it is stored:
@@ -72,6 +81,8 @@ import type { HikuMailPort } from '../src/integrations/ashby-partner/mail/port.j
 import { createHikuMailPort } from '../src/integrations/ashby-partner/mail/worker.js';
 import {
   createSupabasePartnerInvitationStore,
+  inviteMailByOf,
+  type InviteMailBy,
   type MailResendAnswer,
 } from '../src/integrations/ashby-partner/store.js';
 import { loadAshbyPartnerUpdatesConfig, type AshbyPartnerUpdatesConfig } from '../src/integrations/ashby-partner/config.js';
@@ -130,8 +141,20 @@ export interface MailStatusRow {
   sent_at: string | null;
 }
 
+/** What `set-invite-mail` checks before it writes (0211). */
+export interface AdminInviteMailFacts {
+  isHome: boolean;
+  inviteMailBy: InviteMailBy;
+}
+
 export interface AdminMailStore {
   resendInvite(assessmentId: string, actor: string, rotate: boolean, now: string): Promise<MailResendAnswer>;
+  /** The connection's home flag and current mode; null when there is no such connection. */
+  inviteMailFacts(connectionId: string): Promise<AdminInviteMailFacts | null>;
+  /** Sets the mode; `ashby` only on the home connection (the row check refuses it elsewhere too). */
+  setInviteMailBy(connectionId: string, by: InviteMailBy, now: string): Promise<boolean>;
+  /** The mode an assessment was started in and its connection's current mode; null when unknown. */
+  assessmentInviteMail(assessmentId: string): Promise<{ assessment: InviteMailBy; connection: InviteMailBy } | null>;
   mailStatus(assessmentId: string): Promise<{ found: boolean; rows: MailStatusRow[] }>;
   /** Inserts the HMAC (reason operator); false when it was already suppressed. */
   suppress(hmac: string): Promise<boolean>;
@@ -202,6 +225,7 @@ const USAGE = [
   '  suppress-email | unsuppress-email --actor <uuid> (one address on stdin)',
   '  set-company-name --connection <uuid> --name <text> --actor <uuid>',
   '  set-invite-ttl --connection <uuid> --hours <24-336> --actor <uuid>',
+  '  set-invite-mail --connection <uuid> --by hiku|ashby --actor <uuid>   (ashby: the home connection only)',
   '  set-ashby-key --connection <uuid> --actor <uuid>     (the Ashby key on stdin)',
   '  use-home-ashby-key --connection <uuid> --actor <uuid>',
   '  pause-updates | resume-updates --connection <uuid> --actor <uuid>',
@@ -340,6 +364,7 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
       case 'unsuppress-email':
       case 'set-company-name':
       case 'set-invite-ttl':
+      case 'set-invite-mail':
         if (!deps.mail) throw new UsageError('the mail commands are not available in this run');
         return await runMailCommand(command, opts, deps, deps.mail, now);
       case 'set-ashby-key':
@@ -434,6 +459,16 @@ async function runMailCommand(
       const assessmentId = uuid(opts, 'assessment');
       const actor = uuid(opts, 'actor');
       const rotate = opts.get('rotate') === true;
+      // 0211: never queue a HIKU mail for an invitation Ashby's own email carries.
+      const modes = await mail.store.assessmentInviteMail(assessmentId);
+      if (modes?.assessment === 'ashby') {
+        deps.err('resend refused: invite_mail_by_ashby (this invitation was started for Ashby\'s own email; send the /book link again from Ashby)');
+        return 1;
+      }
+      if (modes?.connection === 'ashby') {
+        deps.err('resend refused: invite_mail_by_ashby (the connection\'s invitations are sent by Ashby now; send the /book link from Ashby, or set-invite-mail --by hiku first)');
+        return 1;
+      }
       const answer = await mail.store.resendInvite(assessmentId, actor, rotate, now().toISOString());
       if (answer.status !== 'ok') {
         deps.err(`resend refused: ${answer.status}`);
@@ -494,6 +529,27 @@ async function runMailCommand(
       if (!(await mail.store.setInviteTtl(connectionId, hours, now().toISOString()))) throw new UsageError('no such connection');
       await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', connection_id: connectionId, invite_ttl_hours: hours });
       deps.out(`connection ${connectionId} invitation lifetime: ${hours} hours`);
+      return 0;
+    }
+    case 'set-invite-mail': {
+      const connectionId = uuid(opts, 'connection');
+      const actor = uuid(opts, 'actor');
+      const by = opts.get('by');
+      if (by !== 'hiku' && by !== 'ashby') throw new UsageError('--by must be hiku or ashby');
+      const facts = await mail.store.inviteMailFacts(connectionId);
+      if (!facts) throw new UsageError('no such connection');
+      if (by === 'ashby' && !facts.isHome) {
+        throw new UsageError(
+          '--by ashby is for the home connection only: a candidate of another company needs the personal HIKU link, which only HIKU\'s own mail carries',
+        );
+      }
+      if (!(await mail.store.setInviteMailBy(connectionId, by, now().toISOString()))) throw new UsageError('no such connection');
+      await deps.audit(actor, command, 'resource.update', {
+        resource: 'partner_connection', connection_id: connectionId, invite_mail_by: by, previous_invite_mail_by: facts.inviteMailBy,
+      });
+      deps.out(by === 'ashby'
+        ? `connection ${connectionId} invitation mail: sent by Ashby (recruiters send the /book link from Ashby; HIKU sends none). Later starts only.`
+        : `connection ${connectionId} invitation mail: sent by HIKU (needs ASHBY_PARTNER_MAIL_ENABLED, a provider and HIKU_INVITE_KEY). Later starts only.`);
       return 0;
     }
     default:
@@ -723,6 +779,32 @@ export function createSupabaseAdminMailStore(client: SupabaseClient): AdminMailS
   };
   return {
     resendInvite: (assessmentId, actor, rotate, now) => invitations.resendMail(assessmentId, actor, rotate, now),
+    async inviteMailFacts(connectionId) {
+      const { data, error } = await client.from('partner_connections').select('is_home,invite_mail_by').eq('id', connectionId).maybeSingle();
+      if (error) fail('read_connection_failed');
+      if (!data) return null;
+      const row = data as { is_home: boolean; invite_mail_by: unknown };
+      return { isHome: row.is_home === true, inviteMailBy: inviteMailByOf(row.invite_mail_by) };
+    },
+    async setInviteMailBy(connectionId, by, now) {
+      let q = client.from('partner_connections').update({ invite_mail_by: by, updated_at: now }).eq('id', connectionId);
+      if (by === 'ashby') q = q.eq('is_home', true);
+      const { data, error } = await q.select('id');
+      if (error) fail('set_invite_mail_failed');
+      return Array.isArray(data) && data.length === 1;
+    },
+    async assessmentInviteMail(assessmentId) {
+      const a = await client.from('partner_assessments').select('connection_id,invite_mail_by').eq('id', assessmentId).maybeSingle();
+      if (a.error) fail('read_assessment_failed');
+      if (!a.data) return null;
+      const row = a.data as { connection_id: string; invite_mail_by: unknown };
+      const c = await client.from('partner_connections').select('invite_mail_by').eq('id', row.connection_id).maybeSingle();
+      if (c.error || !c.data) fail('read_connection_failed');
+      return {
+        assessment: inviteMailByOf(row.invite_mail_by),
+        connection: inviteMailByOf((c.data as { invite_mail_by: unknown }).invite_mail_by),
+      };
+    },
     async mailStatus(assessmentId) {
       const a = await client.from('partner_assessments').select('id').eq('id', assessmentId).maybeSingle();
       if (a.error) fail('read_assessment_failed');
@@ -858,7 +940,7 @@ export function createSupabaseAdminStore(client: SupabaseClient): AdminStore {
     },
     async list(connectionId) {
       let connections = client.from('partner_connections')
-        .select('id,label,status,is_home,products,daily_start_cap,max_live_assessments,india_location_attested,india_location_attested_at,created_at');
+        .select('id,label,status,is_home,products,invite_mail_by,daily_start_cap,max_live_assessments,india_location_attested,india_location_attested_at,created_at');
       // Never the secret digest.
       let keys = client.from('partner_api_keys').select('connection_id,key_id,status,label,created_at,last_used_at,revoked_at');
       let types = client.from('partner_assessment_types').select('connection_id,id,product,name,active,created_at');

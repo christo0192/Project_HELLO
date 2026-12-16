@@ -128,12 +128,12 @@ describe('PartnerInvitationStore: one 0166 function per method, with its exact p
 });
 
 describe('startR1Invitation', () => {
-  it('maps ok, with the origin and the deadline', async () => {
+  it('maps ok, with the origin and the deadline (no mode is 0166\'s answer: hiku)', async () => {
     const { store } = fakeClient({
       status: 'ok', assessment_id: A, candidate_id: B, origin: 'home_link', outbox_id: C, invite_expires_at: NOW,
     });
     expect(await store.startR1Invitation(START_ARGS)).toEqual({
-      status: 'ok', assessmentId: A, candidateId: B, origin: 'home_link', outboxId: C, inviteExpiresAt: NOW,
+      status: 'ok', assessmentId: A, candidateId: B, origin: 'home_link', outboxId: C, inviteExpiresAt: NOW, inviteMailBy: 'hiku',
     });
   });
 
@@ -146,7 +146,7 @@ describe('startR1Invitation', () => {
 
   it('maps replay with its id', async () => {
     expect(await fakeClient({ status: 'replay', assessment_id: A }).store.startR1Invitation(START_ARGS))
-      .toEqual({ status: 'replay', assessmentId: A });
+      .toEqual({ status: 'replay', assessmentId: A, inviteMailBy: 'hiku' });
   });
 
   it.each([...START_INVITATION_REFUSALS])('maps the refusal %s', async (code) => {
@@ -286,7 +286,9 @@ describe('readAssessmentView', () => {
     expect(out.view.assessment).toMatchObject({ id: A, channel: 'book', origin: 'partner', bookingId: A, interviewRoundId: C });
     expect(out.view.connection).toEqual({
       id: C, status: 'sandbox', isHome: false, ashbyKeySource: 'none', ashbyKeyStatus: 'unset', updatesPaused: false,
+      inviteMailBy: 'hiku',
     });
+    expect(out.view.assessment.inviteMailBy).toBe('hiku');
     expect(out.view.booking).toEqual({ id: A, status: 'pending', reason: 'eligible', startAt: NOW, endAt: NOW });
     expect(out.view.round).toMatchObject({ id: C, status: 'invited', attemptsCounted: 0, attemptsAllowed: 2 });
     expect(out.view.mail).toMatchObject({ seq: 1, status: 'sent', sentAt: NOW });

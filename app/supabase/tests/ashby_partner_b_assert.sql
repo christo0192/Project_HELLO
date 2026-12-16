@@ -626,7 +626,14 @@ begin
   perform _pb.assert('Q an untrimmed invitation address is invalid_request', res ->> 'status' = 'invalid_request', res::text);
   res := screening_v2.partner_start_r1_invitation(_pb.id(1, 3), _pb.id(3, 3), _pb.app(305), 'c', 'job', null,
     _pb.digest('r'), 'Name', 'p-305@example.invalid', 'p-305@example.invalid', array[]::text[], gen_random_uuid(), true, c);
-  perform _pb.assert('Q no suppression key is invalid_request', res ->> 'status' = 'invalid_request', res::text);
+  -- Since 0211 an empty array is well formed (the 'ashby' mode sends none); on a 'hiku' connection it
+  -- is mail_unavailable and writes nothing (ashby_partner_s3b_assert.sql covers both modes).
+  perform _pb.assert('Q no suppression key on a hiku connection is mail_unavailable (0211), nothing written',
+    res ->> 'status' = 'mail_unavailable' and _pb.rows_for(_pb.app(305)) = '{"assessments": 0, "outbox": 0}'::jsonb, res::text);
+  res := screening_v2.partner_start_r1_invitation(_pb.id(1, 3), _pb.id(3, 3), _pb.app(305), 'c', 'job', null,
+    _pb.digest('r'), 'Name', 'p-305@example.invalid', 'p-305@example.invalid',
+    array[_pb.hmac('x'), _pb.hmac('y'), _pb.hmac('z')], gen_random_uuid(), true, c);
+  perform _pb.assert('Q three suppression keys are invalid_request', res ->> 'status' = 'invalid_request', res::text);
   res := screening_v2.partner_start_r1_invitation(_pb.id(1, 3), _pb.id(3, 3), _pb.app(305), 'c', 'job', null,
     _pb.digest('r'), 'Name', 'p-305@example.invalid', 'p-305@example.invalid', array['not-hex'], gen_random_uuid(), true, c);
   perform _pb.assert('Q a suppression key that is not 64 hex is invalid_request', res ->> 'status' = 'invalid_request', res::text);

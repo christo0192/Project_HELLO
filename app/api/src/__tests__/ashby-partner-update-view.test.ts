@@ -52,12 +52,12 @@ function view(origin: 'partner' | 'home_link', o: Over = {}): PartnerAssessmentV
     assessment: {
       id: ASSESS, state: 'active', cancelCode: null, product: 'r1', channel: 'book', origin, candidateId: CAND,
       inviteGeneration: 1, inviteExpiresAt: EXPIRES, interviewRoundId: null, bookingId: null, ashbyViewCode: null,
-      ashbyViewDigest: null, ashbySentAt: null, ashbyFailedAt: null, createdAt: T, updatedAt: T,
+      ashbyViewDigest: null, ashbySentAt: null, ashbyFailedAt: null, createdAt: T, updatedAt: T, inviteMailBy: 'hiku',
       ...(o.assessment ?? {}),
     },
     connection: {
       id: CONN, status: 'sandbox', isHome: origin === 'home_link', ashbyKeySource: 'stored', ashbyKeyStatus: 'ok',
-      updatesPaused: false, ...(o.connection ?? {}),
+      updatesPaused: false, inviteMailBy: 'hiku', ...(o.connection ?? {}),
     },
     mail: o.mail === undefined ? null : o.mail,
     booking: o.booking === undefined ? null : o.booking,

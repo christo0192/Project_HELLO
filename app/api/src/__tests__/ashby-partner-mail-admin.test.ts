@@ -51,6 +51,11 @@ function harness(stdin = `${OPERATOR}\n`, e: NodeJS.ProcessEnv = env()) {
     async unsuppress(hs) { calls.push(['unsuppress', [hs]]); let n = 0; for (const h of hs) if (suppressed.delete(h)) n += 1; return n; },
     async setCompanyName(c, n, now) { calls.push(['setCompanyName', [c, n, now]]); return c === CONN; },
     async setInviteTtl(c, h, now) { calls.push(['setInviteTtl', [c, h, now]]); return c === CONN; },
+    // 0211 (S3b): every fixture here is in 'hiku' mode; ashby-partner-invite-mail-by.test.ts covers 'ashby'.
+    async inviteMailFacts(c) { calls.push(['inviteMailFacts', [c]]); return c === CONN ? { isHome: false, inviteMailBy: 'hiku' } : null; },
+    async setInviteMailBy(c, by, now) { calls.push(['setInviteMailBy', [c, by, now]]); return c === CONN; },
+    // A read before the resend; not recorded, so `calls` still lists the writes these tests check.
+    async assessmentInviteMail(a) { return a === ASSESS ? { assessment: 'hiku', connection: 'hiku' } : null; },
   };
   const audits: Array<{ command: string; metadata: Record<string, unknown> }> = [];
   const audit: AdminAudit = async (_actor, command, _event, metadata) => { audits.push({ command, metadata }); };

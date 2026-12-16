@@ -36,7 +36,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { consumeToken, getRateLimitStore, refillBucket, type RateLimitConfig } from '../../lib/rate-limit.js';
 import { partnerError, type PartnerErrorEnvelope } from './errors.js';
 import { parsePartnerApiKey, partnerSecretMatches } from './keys.js';
-import type { PartnerStore } from './store.js';
+import type { InviteMailBy, PartnerStore } from './store.js';
 
 /** At most 10 failed authentications per minute per (IP, presented key id), or per IP for unparseable headers. */
 export const AUTH_FAILURE_LIMIT: RateLimitConfig = { limit: 10, windowSec: 60, maxKeys: 100_000 };
@@ -57,6 +57,12 @@ export interface PartnerPrincipal {
   connectionId: string;
   keyRowId: string;
   connectionProducts: readonly string[];
+  /**
+   * Who sends the invitation mail on this connection, read with the connection in the key lookup
+   * (0211). Only decides what the API checks before the start; the start function reads the mode
+   * again under the connection's row lock and its answer is what the route words.
+   */
+  inviteMailBy: InviteMailBy;
 }
 
 export interface PartnerReply {
@@ -178,6 +184,7 @@ export function createPartnerAuth(deps: PartnerAuthDeps) {
         connectionId: record.connection.id,
         keyRowId: record.keyRowId,
         connectionProducts: record.connection.products,
+        inviteMailBy: record.connection.inviteMailBy,
       } satisfies PartnerPrincipal;
       touch(record.keyRowId, nowMs);
       next();
