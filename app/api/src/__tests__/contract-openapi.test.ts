@@ -832,7 +832,10 @@ describe('OpenAPI document integrity', () => {
     // "Shorten with Ask Hiku" adds ONE recruiter path: POST /api/roles/jd/shorten, which rewrites a
     //   job description to at most 1,500 characters and writes nothing (inline bodies, no new
     //   schema). 245 + 1 = 246.
-    expect(Object.keys(paths).length).toBe(246);
+    // Slice 1 (Lexy camera truth, dark) adds ONE internal watcher path:
+    //   POST /api/internal/r1/integrity/v1/presence (relayed to the room's agent, never stored; inline
+    //   bodies, no new schema). 246 + 1 = 247.
+    expect(Object.keys(paths).length).toBe(247);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1320,6 +1323,8 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/internal/r1/integrity/v1/health',
     'GET /api/internal/r1/integrity/v1/live',
     'POST /api/internal/r1/integrity/v1/intervention',
+    // Slice 1: same watcher bearer, and 404 while R1_LEXY_CAMERA_TRUTH or R1_MEET_INTEGRITY is off.
+    'POST /api/internal/r1/integrity/v1/presence',
     // P4 internal phone-worker surface. Mounted pre-auth for exactly the same
     // reason as the scoring callback beside it: the trust boundary is the
     // constant-time WORKER_CONTEXT_SECRET comparison, not a recruiter session.

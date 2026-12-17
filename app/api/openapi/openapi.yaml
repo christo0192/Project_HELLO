@@ -1103,6 +1103,19 @@ paths:
         '400': { description: invalid_request. }
         '404': { description: not_found. }
         '409': { description: stale_epoch or erased. }
+  /api/internal/r1/integrity/v1/presence:
+    post:
+      tags: [r1]
+      operationId: relayR1LexyPresence
+      summary: The candidate's camera state for Lexy, relayed to the room's agent and never stored (watcher bearer; slice 1, dark)
+      description: 'Slice 1, "Lexy tells the truth about the camera". 404 not_found having read nothing while R1_LEXY_CAMERA_TRUTH is off (the default; also any unknown value, with the closed alert r1_lexy_camera_truth_invalid) and, as every integrity route, while R1_MEET_INTEGRITY is off. staff covers staff-trial bookings only (404 for others); on covers every booking. Same bearer, strict body and epoch fence as the other watcher writes: booking_id, epoch, seq (1 or more, rising within the epoch), face (present, absent, unknown), faces (0 to 32), video (on, stalled, unknown), why (ok, speaker_view, lag, stalled), absent_ms (0 to 86400000, a duration). 404 also for a booking with no session, no bot or past its call. Nothing is written: the API sends one reliable LiveKit server data packet on topic r1presence to the agent participant of the session room only, the agent identities cached per booking and epoch for 30 s; with no agent known nothing is sent (never a broadcast). The bind answers presence: true only while the switch is effective for the booking. Answers {"relayed": true|false}. Cache-Control: no-store.'
+      responses:
+        '200': { description: '{"relayed":true} or {"relayed":false} (no agent, no room, or the send failed; dropped)' }
+        '400': { description: invalid_request. }
+        '401': { description: A missing or wrong watcher bearer (no body). }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch. }
+        '503': { description: integrity_auth_not_configured or service_unavailable. }
   /api/internal/r1/integrity/v1/live:
     get:
       tags: [r1]

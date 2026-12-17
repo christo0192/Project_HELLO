@@ -8,6 +8,7 @@
  * Failures are closed codes (`R1MeetJobError`): never a message, an id or a URL.
  */
 
+import { DataPacket_Kind } from 'livekit-server-sdk';
 import type { supabase } from '../../supabase.js';
 import {
   browserLiveKitEndpoint,
@@ -150,5 +151,160 @@ export function createR1MeetMediaPorts(client: Db, options: R1MeetMediaPortOptio
         throw new R1MeetJobError(R1_MEET_MEDIA_PUSH_FAILED);
       }
     },
+  });
+}
+
+// ── Slice 1, "Lexy tells the truth about the camera": the presence relay ─────────────────────────
+//
+// It stores NOTHING: one reliable server data packet (no sending participant) on topic `r1presence`,
+// addressed to the agent identity of the session's room only. The room comes from
+// `roomNameForSession(sessionId)` at every relay (never cached from a bind). Agent identities are
+// cached per (booking, epoch) for 30 s on this machine; a miss lists the room again. With no agent
+// known nothing is sent (never a broadcast): the packet is dropped and counted.
+
+export const R1_LEXY_PRESENCE_TOPIC = 'r1presence';
+export const R1_LEXY_PRESENCE_AGENT_TTL_MS = 30_000;
+export const R1_LEXY_PRESENCE_RELAY_TIMEOUT_MS = 2_000;
+/** Bounded cache: a machine never holds more than this many (booking, epoch) entries. */
+export const R1_LEXY_PRESENCE_CACHE_MAX = 512;
+
+/** The presence the watcher posts (validated by `r1IntegrityPresenceSchema`). */
+export interface R1LexyPresence {
+  readonly epoch: number;
+  readonly seq: number;
+  readonly face: 'present' | 'absent' | 'unknown';
+  readonly faces: number;
+  readonly video: 'on' | 'stalled' | 'unknown';
+  readonly why: 'ok' | 'speaker_view' | 'lag' | 'stalled';
+  readonly absent_ms: number;
+}
+
+/** The pinned packet: version 1, the presence fields and nothing else (no ids, no times of day). */
+export function r1LexyPresencePacket(presence: R1LexyPresence): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({
+    v: 1,
+    kind: 'presence',
+    epoch: presence.epoch,
+    seq: presence.seq,
+    face: presence.face,
+    faces: presence.faces,
+    video: presence.video,
+    why: presence.why,
+    absent_ms: presence.absent_ms,
+  }));
+}
+
+/** The room service calls the relay makes (the SDK's `RoomServiceClient` satisfies it). */
+export interface R1LexyPresenceRoomClient {
+  listParticipants(room: string): Promise<unknown[]>;
+  sendData(
+    room: string,
+    data: Uint8Array,
+    kind: DataPacket_Kind,
+    options: { topic?: string; destinationIdentities?: string[] },
+  ): Promise<unknown>;
+}
+
+export type R1LexyPresenceRelayOutcome = 'relayed' | 'no_agent' | 'no_room' | 'unconfigured' | 'failed';
+
+export interface R1LexyPresenceRelayDeps {
+  readonly now?: () => number;
+  readonly endpoint?: () => LiveKitEndpoint;
+  readonly rooms?: (endpoint: LiveKitEndpoint) => R1LexyPresenceRoomClient;
+  readonly timeoutMs?: number;
+}
+
+export interface R1LexyPresenceRelay {
+  relay(bookingId: string, sessionId: string, presence: R1LexyPresence): Promise<R1LexyPresenceRelayOutcome>;
+  /** Counts since start (`no_agent` = dropped, never broadcast). */
+  readonly counts: Readonly<Record<R1LexyPresenceRelayOutcome, number>>;
+}
+
+/** `ParticipantInfo_Kind.AGENT` (number) or its JSON spelling, as the ready relay reads it. */
+export function r1LexyAgentIdentities(participants: unknown): string[] {
+  if (!Array.isArray(participants)) return [];
+  const identities: string[] = [];
+  for (const participant of participants) {
+    const { kind, identity } = (participant ?? {}) as { kind?: unknown; identity?: unknown };
+    if ((kind === 4 || kind === 'AGENT') && typeof identity === 'string' && identity !== '') {
+      identities.push(identity);
+    }
+  }
+  return identities;
+}
+
+function boundedPresence<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('r1_presence_relay_timeout')), ms);
+    timer.unref();
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+export function createR1LexyPresenceRelay(deps: R1LexyPresenceRelayDeps = {}): R1LexyPresenceRelay {
+  const now = deps.now ?? ((): number => Date.now());
+  const endpointOf = deps.endpoint ?? browserLiveKitEndpoint;
+  const roomsFor = deps.rooms ?? ((endpoint: LiveKitEndpoint) => roomServiceClientFor(endpoint) as unknown as R1LexyPresenceRoomClient);
+  const timeoutMs = deps.timeoutMs ?? R1_LEXY_PRESENCE_RELAY_TIMEOUT_MS;
+  const agents = new Map<string, { readonly identities: string[]; readonly at: number }>();
+  const counts: Record<R1LexyPresenceRelayOutcome, number> = { relayed: 0, no_agent: 0, no_room: 0, unconfigured: 0, failed: 0 };
+
+  function remember(key: string, identities: string[]): void {
+    if (agents.size >= R1_LEXY_PRESENCE_CACHE_MAX && !agents.has(key)) {
+      const t = now();
+      for (const [k, v] of agents) if (t - v.at >= R1_LEXY_PRESENCE_AGENT_TTL_MS) agents.delete(k);
+      if (agents.size >= R1_LEXY_PRESENCE_CACHE_MAX) {
+        const oldest = agents.keys().next();
+        if (!oldest.done) agents.delete(oldest.value);
+      }
+    }
+    agents.set(key, { identities, at: now() });
+  }
+
+  async function relayOnce(bookingId: string, sessionId: string, presence: R1LexyPresence): Promise<R1LexyPresenceRelayOutcome> {
+    const endpoint = endpointOf();
+    if (!endpoint.url || !endpoint.apiKey || !endpoint.apiSecret) return 'unconfigured';
+    const rooms = roomsFor(endpoint);
+    const roomName = roomNameForSession(sessionId.toLowerCase());
+    const key = `${bookingId}:${presence.epoch}`;
+    const cached = agents.get(key);
+    let identities: string[];
+    if (cached !== undefined && now() - cached.at < R1_LEXY_PRESENCE_AGENT_TTL_MS) {
+      identities = cached.identities;
+    } else {
+      try {
+        identities = r1LexyAgentIdentities(await boundedPresence(rooms.listParticipants(roomName), timeoutMs));
+      } catch (error) {
+        return isNotFound(error) ? 'no_room' : 'failed';
+      }
+      // Only a found agent is cached: a room without one is listed again at the next post.
+      if (identities.length > 0) remember(key, identities);
+      else agents.delete(key);
+    }
+    if (identities.length === 0) return 'no_agent';
+    try {
+      await boundedPresence(
+        rooms.sendData(roomName, r1LexyPresencePacket(presence), DataPacket_Kind.RELIABLE, {
+          topic: R1_LEXY_PRESENCE_TOPIC,
+          destinationIdentities: identities,
+        }),
+        timeoutMs,
+      );
+      return 'relayed';
+    } catch (error) {
+      // The agent may have left (a new worker): list the room again next time.
+      agents.delete(key);
+      return isNotFound(error) ? 'no_room' : 'failed';
+    }
+  }
+
+  return Object.freeze({
+    async relay(bookingId: string, sessionId: string, presence: R1LexyPresence): Promise<R1LexyPresenceRelayOutcome> {
+      const outcome = await relayOnce(bookingId, sessionId, presence);
+      counts[outcome] += 1;
+      return outcome;
+    },
+    counts,
   });
 }

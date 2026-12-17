@@ -170,6 +170,10 @@ class ApiClient:
     async def health(self, body: Mapping[str, Any]) -> ApiResponse:
         return await self.call("POST", "/health", body)
 
+    async def presence(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Slice 1 (Lexy camera truth): one try only; a failed post is dropped by the caller."""
+        return await self.call("POST", "/presence", body, attempts=1)
+
     async def live(self) -> ApiResponse:
         return await self.call("GET", "/live", None)
 

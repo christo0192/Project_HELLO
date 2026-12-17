@@ -261,3 +261,22 @@ export function r1IntegrityFieldOf(error: z.ZodError): string {
 function safeField(name: string): string {
   return /^[a-z_][a-z0-9_]{0,39}$/.test(name) ? name : 'body';
 }
+
+/**
+ * Slice 1 (Lexy camera truth): `POST /presence`. Durations and counters only: `seq` rises within
+ * one epoch, `absent_ms` is how long the absence has lasted. No time of day crosses machines.
+ */
+export function r1IntegrityPresenceSchema() {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      seq: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= MAX_INT),
+      face: z.enum(['present', 'absent', 'unknown']),
+      faces: count(32),
+      video: z.enum(['on', 'stalled', 'unknown']),
+      why: z.enum(['ok', 'speaker_view', 'lag', 'stalled']),
+      absent_ms: count(86_400_000),
+    })
+    .strict();
+}

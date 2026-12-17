@@ -63,7 +63,7 @@ import { Queue } from '../lib/queue/index.js';
 import { PgAdapter } from '../lib/queue/pg-adapter.js';
 import { supabase } from '../lib/supabase.js';
 import { createLogger } from '../lib/logger.js';
-import { createR1MeetMediaPorts } from '../lib/r1/meet/media-ports.js';
+import { createR1LexyPresenceRelay, createR1MeetMediaPorts, type R1LexyPresenceRelay } from '../lib/r1/meet/media-ports.js';
 import { createR1MeetStore } from '../lib/r1/meet/runtime-store.js';
 import { r1MeetBotParticipantId } from '../lib/r1/meet/event-handler.js';
 import { getR1MeetProfile, R1_MEET_DEFAULT_PROFILE_ID } from '../lib/r1/meet/profiles.js';
@@ -92,12 +92,16 @@ import {
 } from '../lib/r1/meet/integrity/store.js';
 import {
   R1_MEET_INTEGRITY_POSTCALL_INVALID,
+  R1_LEXY_CAMERA_TRUTH_INVALID,
   R1_MEET_INTEGRITY_SWITCH_INVALID,
   r1IntegrityCaptureAllowed,
   r1IntegrityEffectiveMode,
   r1IntegrityPostcallSwitch,
   r1IntegritySwitch,
+  r1LexyCameraTruthEffective,
+  r1LexyCameraTruthSwitch,
   type R1IntegrityMode,
+  type R1LexyCameraTruthSetting,
 } from '../lib/r1/meet/integrity/switch.js';
 import {
   R1_INTEGRITY_MAX_STILL_BYTES,
@@ -109,6 +113,7 @@ import {
   r1IntegrityFlagSchema,
   r1IntegrityHealthSchema,
   r1IntegrityInterventionSchema,
+  r1IntegrityPresenceSchema,
   r1IntegrityStillDoneSchema,
   r1IntegrityStillUrlSchema,
 } from '../lib/r1/meet/integrity/wire.js';
@@ -168,7 +173,13 @@ export interface R1IntegrityRouteDeps {
   readonly jobs?: R1IntegrityJobsStore;
   /** M044 A4: pin a participant at Recall (production: pin.ts over the Meet Recall client). Never throws. */
   readonly pin?: (botId: string, participantId: number) => Promise<unknown>;
+  /** Slice 1 test seam: the presence relay (production: LiveKit server data, media-ports.ts). */
+  readonly presenceRelay?: R1LexyPresenceRelay;
 }
+
+/** Slice 1: closed log categories of the presence route. */
+export const R1_LEXY_PRESENCE_RELAYED = 'r1_lexy_presence_relayed';
+export const R1_LEXY_PRESENCE_DROPPED = 'r1_lexy_presence_dropped';
 
 class Answered extends Error {}
 
@@ -243,6 +254,15 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   const pinRecall = deps.pin === undefined ? createR1PinRecallPort() : null;
   const pin = deps.pin
     ?? ((botId: string, participantId: number) => pinR1IntegrityCandidate({ recall: pinRecall!, log }, botId, participantId));
+
+  const presenceRelay = deps.presenceRelay ?? createR1LexyPresenceRelay({ now });
+
+  /** Slice 1: `R1_LEXY_CAMERA_TRUTH` now, with its alert. */
+  function cameraTruth(): R1LexyCameraTruthSetting {
+    const value = r1LexyCameraTruthSwitch(env());
+    if (value.invalid) log.error({ error_category: R1_LEXY_CAMERA_TRUTH_INVALID });
+    return value.setting;
+  }
 
   /** The master switch's setting, with its alert. */
   function setting() {
@@ -376,6 +396,8 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
         spoken_at: new Date(Date.parse(row.spokenAt)).toISOString(),
       })),
       ...(ruleCounts === null ? {} : { rule_counts: ruleCounts }),
+      // Slice 1: the field exists only when R1_LEXY_CAMERA_TRUTH is effective for this booking.
+      ...(r1LexyCameraTruthEffective(cameraTruth(), booking.staffTrial) ? { presence: true } : {}),
     });
   }));
 
@@ -630,6 +652,32 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   // M044 A5: only a booking whose attached bot streams to the watcher (0175 `watch_stream`, written when
   // Recall made the bot) keeps the watcher awake; a due bot was made at booking time, so the same row
   // says it will stream. A bot made with integrity off, or whose stream Recall refused, is never listed.
+  // ── slice 1: presence (Lexy camera truth) ────────────────────────────────
+  // Nothing is stored: one reliable server data packet to the session room's agent, or nothing.
+  router.post('/presence', (_req: Request, res: Response, next: NextFunction) => {
+    if (cameraTruth() === 'off') return notFound(res);
+    next();
+  }, watcher, handle(async (req, res) => {
+    const body = parse(r1IntegrityPresenceSchema(), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    if (!r1LexyCameraTruthEffective(cameraTruth(), booking.staffTrial)
+      || booking.sessionId === null
+      || booking.recallBotId === null
+      || !(R1_INTEGRITY_LIVE_STATUSES as readonly string[]).includes(booking.status)) {
+      return notFound(res);
+    }
+    await fence(booking, body.epoch, res);
+    const outcome = await presenceRelay.relay(booking.id, booking.sessionId, body);
+    if (outcome === 'relayed') {
+      // The first packet of each socket epoch is the proof it reached the room (no per-beat line).
+      if (body.seq === 1) log.info({ error_category: R1_LEXY_PRESENCE_RELAYED, error_type: body.face });
+    } else if (body.seq <= 2 || body.seq % 12 === 0) {
+      // Never a broadcast: no agent known (or no room) drops the packet; about once a minute at most.
+      log.warn({ error_category: R1_LEXY_PRESENCE_DROPPED, error_type: outcome });
+    }
+    send(res, 200, { relayed: outcome === 'relayed' });
+  }));
+
   router.get('/live', watcher, handle(async (_req, res) => {
     const nowMs = now();
     const current = setting();

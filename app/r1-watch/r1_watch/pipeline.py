@@ -35,6 +35,7 @@ from .media import (
     lag_ms,
 )
 from .observations import PRESENCE_CONF, FaceSample, is_present
+from .presence import PresenceOut, PresenceTracker
 from .rules import (
     CAMERA_GAP_MS,
     FULL_SAMPLE_INTERVAL_MS,
@@ -99,7 +100,8 @@ class AfterCheckOut:
     result: AfterCheckResult
 
 
-Output = MapOut | FlagOut | StillOut | AfterCheckOut
+#: PresenceOut (slice 1) is made only when the bind says ``presence: true``.
+Output = MapOut | FlagOut | StillOut | AfterCheckOut | PresenceOut
 
 
 @dataclass
@@ -197,6 +199,8 @@ class CallPipeline:
         self._episodes: dict[str, int] = dict(bind.rule_counts)
         self._capped: set[str] = set()
         self._unclear: Episode | None = None
+        #: slice 1 (Lexy camera truth): fed from the existing samples, read only when bind.presence
+        self.presence = PresenceTracker()
         # health counters
         self.frames_decoded = 0
         self.frames_analysed = 0
@@ -404,6 +408,8 @@ class CallPipeline:
             self.resolution.add(f"{person.pid}:{kind}", kind, frame.height, frame.t_ms)
             if kind == "webcam":
                 person.cam_last_t = frame.t_ms
+                if self.bind.presence and person.pid == self.tracker.candidate_id:
+                    self.presence.frame_arrived(person.pid, wall_ms)
                 if self.first_live_frame_ms is None:
                     self.first_live_frame_ms = frame.t_ms
                 if self.deps.still_encoder is not None and person.ring.due(frame.t_ms):
@@ -432,6 +438,8 @@ class CallPipeline:
                 stream.slot.take()
                 self.frames_skipped += 1
                 self.stale_frames += 1
+                if not probing and self.bind.presence and person.pid == self.tracker.candidate_id:
+                    self._emit_presence(self.presence.stale(wall_ms))
                 return
         speaking = person.feeder is not None and person.feeder.segmenter.in_answer
         full_due = person.last_full_t is None or frame.t_ms - person.last_full_t >= FULL_SAMPLE_INTERVAL_MS
@@ -473,6 +481,8 @@ class CallPipeline:
         if full_due:
             person.last_full_t = frame.t_ms
         self._on_face_sample(person, frame, sample)
+        if sample.full_frame and self.bind.presence and person.pid == self.tracker.candidate_id:
+            self._emit_presence(self.presence.sample(person.last_full_count, wall_ms))
         if full_due and self.deps.frame_tap is not None:
             self.deps.frame_tap(person.pid, frame, self._excluded(person))
 
@@ -634,6 +644,9 @@ class CallPipeline:
     # ── ticks and the end ───────────────────────────────────────────────
 
     def tick(self, wall_ms: int) -> None:
+        if self.bind.presence:
+            # wall clock: frames that stop while the socket lives must show even without media time
+            self._emit_presence(self.presence.tick(wall_ms, video_bound=self.bind.video, candidate_id=self.tracker.candidate_id))
         now = self.media_now
         if now is None:
             return
@@ -745,6 +758,10 @@ class CallPipeline:
         )
 
     # ── identity (task B2) ──────────────────────────────────────────────
+
+    def _emit_presence(self, out: PresenceOut | None) -> None:
+        if out is not None:
+            self._sink(out)
 
     def _emit_identity(self, outputs: list[object]) -> None:
         for out in outputs:

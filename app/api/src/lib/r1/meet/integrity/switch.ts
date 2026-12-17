@@ -87,3 +87,37 @@ export function r1IntegrityEffectiveMode(setting: R1IntegritySetting, staffTrial
 export function r1IntegrityCaptureAllowed(mode: R1IntegrityMode, staffTrial: boolean): boolean {
   return mode !== 'off' && staffTrial === true;
 }
+
+/**
+ * Slice 1, "Lexy tells the truth about the camera": `R1_LEXY_CAMERA_TRUTH`, read per request.
+ *   unset, blank, `off`   OFF (the default): the bind sends no `presence` field, the watcher publishes
+ *                         nothing and `POST /presence` answers 404
+ *   `staff`               on for bookings an admin marked as a staff trial only
+ *   `on`                  on for every booking the integrity watcher binds
+ *   anything else         OFF, fail safe, with one closed alert `r1_lexy_camera_truth_invalid`
+ * Trimmed, any case. It adds to the master switch: a booking whose integrity mode is off is never
+ * bound, so it never publishes presence either.
+ */
+export const R1_LEXY_CAMERA_TRUTH_INVALID = 'r1_lexy_camera_truth_invalid';
+
+export type R1LexyCameraTruthSetting = 'off' | 'staff' | 'on';
+
+const CAMERA_TRUTH_SETTINGS: ReadonlySet<string> = new Set(['off', 'staff', 'on']);
+
+/** `R1_LEXY_CAMERA_TRUTH` as read now (see above). Never throws. */
+export function r1LexyCameraTruthSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyCameraTruthSetting; readonly invalid: boolean } {
+  const word = readWord(source, 'R1_LEXY_CAMERA_TRUTH');
+  if (word.invalid) return Object.freeze({ setting: 'off', invalid: true });
+  if (word.value === null) return Object.freeze({ setting: 'off', invalid: false });
+  if (CAMERA_TRUTH_SETTINGS.has(word.value)) return Object.freeze({ setting: word.value as R1LexyCameraTruthSetting, invalid: false });
+  return Object.freeze({ setting: 'off', invalid: true });
+}
+
+/** Whether `R1_LEXY_CAMERA_TRUTH` is effective for one booking. Pure. */
+export function r1LexyCameraTruthEffective(setting: R1LexyCameraTruthSetting, staffTrial: boolean): boolean {
+  if (setting === 'on') return true;
+  if (setting === 'staff') return staffTrial === true;
+  return false;
+}
