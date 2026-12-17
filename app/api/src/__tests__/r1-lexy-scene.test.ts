@@ -89,6 +89,9 @@ function fakeSceneStore() {
       notes.push(row);
       return 'inserted' as const;
     },
+    async noteStored(sessionId: string, noteId: string) {
+      return notes.some((n) => n.sessionId === sessionId && n.noteId === noteId);
+    },
   };
   return s;
 }
@@ -517,5 +520,128 @@ describe('S7 utterances and the M2 column rule', () => {
     }
     expect((await request(server).post('/u/utterances').send({ session_id: S, rows: [{ episode_id: 'e', speaker: 'candidate', kind: 'candidate_held', transcript_turn_index: 8, note_id: '1-1' }] })).body)
       .toEqual({ error: 'invalid_request', field: 'note_id' });
+  });
+});
+
+describe('the tester\'s D1, D2, D3, D3b fixes (the status words)', () => {
+  const KEY = `${PREFIX}integrity/scene-1-1.jpg`;
+  const S = '41000000-0000-4000-8000-000000000002';
+  const R = '51000000-0000-4000-8000-000000000002';
+  const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+  const urlPost = (o: Record<string, unknown> = {}) => request(app()).post('/v1/scene/still-url').set(WATCHER)
+    .send({ booking_id: BOOKING.id, epoch: 1, note_id: '1-1', bytes: 5, sha256: 'a'.repeat(64), ...o });
+
+  it('D3: a note id of another epoch is 400 note_id on both still routes, after the fence and before the recording is read', async () => {
+    await bind();
+    fake.calls.length = 0;
+    expect((await urlPost({ note_id: '2-1' })).body).toEqual({ error: 'invalid_request', field: 'note_id' });
+    objects[`${PREFIX}integrity/scene-2-1.jpg`] = { bytes: 4, body: JPEG };
+    expect((await request(app()).post('/v1/scene/still-done').set(WATCHER).send(done({ note_id: '2-1' }))).body)
+      .toEqual({ error: 'invalid_request', field: 'note_id' });
+    expect(fake.calls).not.toContain('recording');
+    expect(notes).toEqual([]);
+    // A stale epoch is still 409 stale_epoch (the fence first).
+    expect((await urlPost({ epoch: 2 })).body).toEqual({ error: 'stale_epoch' });
+  });
+
+  it('D3b: once stored, still-url is 409 stored and signs nothing; a failed stored read is "not stored"', async () => {
+    await bind();
+    objects[KEY] = { bytes: 4, body: JPEG };
+    expect((await request(app()).post('/v1/scene/still-done').set(WATCHER).send(done())).body).toEqual({ ok: true });
+    // A fresh router (another machine, or after a deploy) asks the database.
+    expect((await urlPost()).body).toEqual({ error: 'stored' });
+    sceneStore.noteStored = async () => false;
+    expect((await urlPost({ note_id: '1-2' })).status).toBe(200);
+    // The real store: a failed or refused read is false, never a throw.
+    const real = createR1IntegritySceneStore({
+      from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ limit: async () => ({ data: null, error: { code: 'PGRST205', message: 'x' } }) }) }) }) }),
+    } as never);
+    expect(await real.noteStored(BOOKING.sessionId!, '1-1')).toBe(false);
+    const thrown = createR1IntegritySceneStore({ from: () => { throw new Error('down'); } } as never);
+    expect(await thrown.noteStored(BOOKING.sessionId!, '1-1')).toBe(false);
+  });
+
+  it('D2: 503 (table missing) and 409 no_session both remove the uploaded frame', async () => {
+    await bind();
+    objects[KEY] = { bytes: 4, body: JPEG };
+    sceneStore.fail = new R1IntegrityStoreError('r1_integrity_db_error');
+    expect((await request(app()).post('/v1/scene/still-done').set(WATCHER).send(done())).status).toBe(503);
+    expect(objects[KEY]).toBeUndefined();
+    sceneStore.fail = null;
+    objects[KEY] = { bytes: 4, body: JPEG };
+    sceneStore.insertNote = async () => 'not_found';
+    expect((await request(app()).post('/v1/scene/still-done').set(WATCHER).send(done())).body).toEqual({ error: 'no_session' });
+    expect(objects[KEY]).toBeUndefined();
+  });
+
+  function preDb() {
+    const upserts: Record<string, unknown>[][] = [];
+    const stored: Record<string, unknown>[] = [];
+    return {
+      upserts,
+      stored,
+      from: (table: string) => (table === 'call_sessions'
+        ? { select: () => ({ eq: () => ({ limit: async () => ({ data: [{ id: S, interview_round_id: R }], error: null }) }) }) }
+        : {
+          upsert: (rows: Record<string, unknown>[]) => ({
+            select: async () => {
+              upserts.push(rows);
+              if (rows.some((row) => 'note_id' in row)) return { data: null, error: { code: 'PGRST204', message: 'no note_id column' } };
+              if (rows.some((row) => row.kind === 'scene_answer' || row.kind === 'compliment')) return { data: null, error: { code: '23514', message: 'check' } };
+              stored.push(...rows);
+              return { data: rows.map((_, i) => ({ id: `u${i}` })), error: null };
+            },
+          }),
+        }),
+    };
+  }
+  const row = (o: Record<string, unknown>) => ({ episode_id: 'scene-1', speaker: 'bot', text: 'Nice glasses.', source: 'generated', ...o });
+  const held = (turn: number) => ({ episode_id: 'scene-1', speaker: 'candidate', kind: 'candidate_held', transcript_turn_index: turn });
+  function utterApp(db: ReturnType<typeof preDb>, errors: unknown[]) {
+    const server = express();
+    server.use('/u', express.json(), createR1IntegrityUtterancesRouter({
+      store: createR1IntegrityUtterancesStore(db as never),
+      env: { R1_MEET_INTEGRITY: 'on' },
+      now: () => NOW,
+      log: { error: (meta) => { errors.push(meta); } },
+      workerAuth: (_req, _res, next) => next(),
+    }));
+    return server;
+  }
+
+  it('D1: before 0221, the 0219 rows are retried ONCE with 12 columns; one alert with the dropped count only', async () => {
+    const db = preDb();
+    const errors: unknown[] = [];
+    const answer = await request(utterApp(db, errors)).post('/u/utterances').send({ session_id: S, rows: [
+      held(41), held(43), row({ kind: 'step_out', note_id: '1-3', transcript_turn_index: 44 }),
+      row({ kind: 'compliment', note_id: '1-3', subject: 'glasses', transcript_turn_index: 46 }),
+    ] });
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({ ok: true, inserted: 3 });
+    expect(db.upserts).toHaveLength(2);
+    expect(db.upserts[1]!.map((r) => Object.keys(r).length)).toEqual([12, 12, 12]);
+    expect(db.stored.map((r) => r.kind)).toEqual(['candidate_held', 'candidate_held', 'step_out']);
+    expect(errors).toEqual([{ error_category: 'r1_integrity_scene_rows_dropped', count: 1 }]);
+  });
+
+  it('D1: a post of scene rows only stores nothing, answers 200, and is never retried', async () => {
+    const db = preDb();
+    const errors: unknown[] = [];
+    const answer = await request(utterApp(db, errors)).post('/u/utterances').send({ session_id: S, rows: [
+      row({ kind: 'scene_answer', transcript_turn_index: 50 }),
+      row({ kind: 'compliment', note_id: '1-3', subject: 'glasses', transcript_turn_index: 52 }),
+    ] });
+    expect(answer.body).toEqual({ ok: true, inserted: 0 });
+    expect(db.upserts).toHaveLength(1);
+    expect(errors).toEqual([{ error_category: 'r1_integrity_scene_rows_dropped', count: 2 }]);
+  });
+
+  it('D1: an unrelated database error is still a 503 (no fallback without a scene row)', async () => {
+    const db = preDb();
+    const errors: unknown[] = [];
+    db.from = ((orig) => (table: string) => (table === 'call_sessions' ? orig(table)
+      : { upsert: () => ({ select: async () => ({ data: null, error: { code: '23514', message: 'check' } }) }) }))(db.from) as never;
+    const answer = await request(utterApp(db, errors)).post('/u/utterances').send({ session_id: S, rows: [held(41)] });
+    expect(answer.status).toBe(503);
   });
 });
