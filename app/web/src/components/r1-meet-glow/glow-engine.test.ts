@@ -99,6 +99,7 @@ import { createR1MeetFeed, type R1MeetFeed } from '../../lib/r1/r1-meet-feed';
 import { R1_MEET_STATE_WORDS } from '../candidate-r1/r1-meet-copy';
 import { startR1MeetGlowEngine, type R1GlowEngineView } from './glow-engine';
 import type { R1GlowFailure } from './glow-fallback';
+import type { R1GlowTuning } from './glow-governor';
 
 /* ------------------------------------------------------------------------------- fakes */
 
@@ -187,12 +188,16 @@ function elements() {
   };
 }
 
-function start(view: R1GlowEngineView = { live: true, look: 'live' }, feed: R1MeetFeed = createR1MeetFeed()) {
+function start(
+  view: R1GlowEngineView = { live: true, look: 'live' },
+  feed: R1MeetFeed = createR1MeetFeed(),
+  tuning?: R1GlowTuning,
+) {
   const els = elements();
   const onReady = vi.fn();
   const onFail = vi.fn<(reason: R1GlowFailure) => void>();
   const current = { view };
-  const engine = startR1MeetGlowEngine({ ...els, feed, view: () => current.view, onReady, onFail });
+  const engine = startR1MeetGlowEngine({ ...els, feed, view: () => current.view, onReady, onFail, ...(tuning ? { tuning } : {}) });
   return { ...els, feed, onReady, onFail, engine, current };
 }
 
@@ -551,6 +556,64 @@ describe('the governor', () => {
     frameCost = 1;
     run(60);
     expect(root.dataset.quality).toBe('0');
+  });
+});
+
+describe('the governor tuning from the page URL (glow-governor.ts D, 2026-12-18)', () => {
+  function speakingFeed() {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.meetingTrack = track('meeting');
+    return feed;
+  }
+
+  it('without a tuning the tile starts at full quality and carries no mode attribute (today)', async () => {
+    const { root } = start();
+    await settle();
+    expect(root.dataset.quality).toBe('0');
+    run(1);
+    expect(root.dataset.quality).toBe('0');
+    expect(root.dataset.govMode).toBeUndefined();
+    expect(root.dataset.govCeiling).toBeUndefined();
+  });
+
+  it('gentle: level 3 from the first frame and through the settling window, then no climb while she speaks', async () => {
+    const feed = speakingFeed();
+    const { root } = start({ live: true, look: 'live' }, feed, { mode: 'gentle', maxQuality: null });
+    await settle();
+    expect(root.dataset.quality).toBe('3');
+    expect(root.dataset.govMode).toBe('gentle');
+    // She speaks her opening, cheap frames: the whole settling window stays at level 3.
+    levels.set('agent', amp(0.7));
+    run(1);
+    expect(root.dataset.mode).toBe('speaking');
+    for (let second = 0; second < 21; second += 1) {
+      run(15);
+      expect(root.dataset.quality).toBe('3');
+    }
+    expect(root.dataset.govSettled).toBe('1');
+    // 40 s of headroom while she keeps speaking: still no climb.
+    run(15 * 40);
+    expect(root.dataset.quality).toBe('3');
+    expect(root.dataset.govClimbs).toBe('0');
+    // She stops: within about half a second she is no longer speaking and the tile climbs ONE level.
+    levels.set('agent', 0);
+    run(15);
+    expect(root.dataset.mode).not.toBe('speaking');
+    expect(root.dataset.quality).toBe('2');
+    expect(root.dataset.govClimbs).toBe('1');
+    expect(Number(root.dataset.govL0S)).toBe(0);
+  });
+
+  it('a quality limit: the static orb from the start and for good, and the ceiling is published for the report', async () => {
+    const { root } = start({ live: true, look: 'live' }, createR1MeetFeed(), { mode: 'hold', maxQuality: 4 });
+    await settle();
+    expect(root.dataset.quality).toBe('4');
+    run(15 * 90);
+    expect(root.dataset.quality).toBe('4');
+    expect(root.dataset.govCeiling).toBe('4');
+    expect(root.dataset.govMode).toBeUndefined();
+    expect(root.dataset.govClimbs).toBe('0');
   });
 });
 

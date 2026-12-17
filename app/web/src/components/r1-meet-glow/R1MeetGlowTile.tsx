@@ -10,6 +10,7 @@ import { R1_MEET_INTERVIEWER_NAME, R1_MEET_TILE_COPY } from '../candidate-r1/r1-
 import type { MeetStage } from '../candidate-r1/R1MeetTile';
 import type { R1GlowEngine, R1GlowEngineView } from './glow-engine';
 import type { R1GlowFailure } from './glow-fallback';
+import type { R1GlowTuning } from './glow-governor';
 import { lookOf, R1_GLOW_LOAD_TIMEOUT_MS } from './glow-look';
 
 /** The 1280x720 stage the Recall bot renders and sends; any other window scales it to fit. */
@@ -27,6 +28,11 @@ export interface R1MeetGlowTileProps {
   feed: R1MeetFeed;
   /** The glow tile cannot run: the page puts the classic tile back. Called at most once. */
   onFallback: (reason: R1GlowFailure) => void;
+  /**
+   * The governor's tuning from the page URL (glow-governor.ts D), read once when the engine starts;
+   * absent = today's governor.
+   */
+  tuning?: Readonly<R1GlowTuning>;
   /** Test seam: how the engine chunk is loaded. */
   loadEngine?: () => Promise<typeof import('./glow-engine')>;
 }
@@ -90,6 +96,7 @@ export function R1MeetGlowTile(props: R1MeetGlowTileProps) {
   const fallbackRef = useRef(props.onFallback);
   fallbackRef.current = props.onFallback;
   const loadRef = useRef(props.loadEngine);
+  const tuningRef = useRef(props.tuning);
 
   // Scale the 1280x720 stage to the window (Recall's window is exactly that: scale 1).
   useLayoutEffect(() => {
@@ -138,6 +145,8 @@ export function R1MeetGlowTile(props: R1MeetGlowTileProps) {
           view: () => viewRef.current,
           onReady: () => window.clearTimeout(timeout),
           onFail: fail,
+          // Only when the page has one: the default engine call is exactly as before.
+          ...(tuningRef.current ? { tuning: tuningRef.current } : {}),
         });
         // An engine that failed while starting is stopped all the same.
         if (failed) engine.stop();

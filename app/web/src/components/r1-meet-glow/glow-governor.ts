@@ -54,6 +54,22 @@
  *
  * No level ever draws anything at reduced resolution (owner 2026-12-04: the tile "only ever drops
  * effects, never sharpness"): a starved box loses points, bloom, blur and frames, never pixels.
+ *
+ * D. Tuning (2026-12-18, owner: "please also fix the bot voice that is breaking and not clear in gmeet
+ *    as well"; audio RCA: the Recall `web_4_core` bot is short of CPU in every call and A holds full
+ *    quality exactly while she speaks her opening). Two switches on the API (`R1_MEET_TILE_GOVERNOR`,
+ *    `R1_MEET_TILE_MAX_QUALITY`) reach the page in its URL fragment as `R1GlowTuning`; both default
+ *    to the behaviour above, unchanged:
+ *    - mode `hold` (the default): exactly A to C.
+ *    - mode `gentle`: the tile STARTS at level 3 (`R1_GLOW_GENTLE_START_LEVEL`) instead of 0, so the
+ *      settling window of A holds level 3, not full quality. After settling the rules of A to C apply
+ *      unchanged (a climb still needs 30 s of headroom, one level at a time), with one more: it never
+ *      climbs on a frame where she is speaking (`R1GlowFrame.speaking`, the engine's own word
+ *      "Speaking": her measured audio, or the 1.5 s bridge between her sentences); the climb waits
+ *      for the first frame she is not.
+ *    - `maxQuality` 1 to 4 (null = none): the best level the tile may reach, in either mode. It is
+ *      the starting `ceiling` (C), so the tile starts there (or lower in quality, gentle) and never
+ *      climbs above it; the health report's existing `ceiling` shows it.
  */
 
 export const R1_GLOW_FRAME_BUDGET_MS = 25;
@@ -163,6 +179,42 @@ export interface R1GlowFrame {
   interval: number | null;
   /** Whether the interview is live (the tile's look is `live`). */
   live: boolean;
+  /** Whether she is speaking in this frame (read only in `gentle` mode; absent = not speaking). */
+  speaking?: boolean;
+}
+
+/** How the governor runs (D). */
+export type R1GlowGovernorMode = 'hold' | 'gentle';
+
+export interface R1GlowTuning {
+  readonly mode: R1GlowGovernorMode;
+  /** The best level the tile may reach, 1 to 4; null = no limit. */
+  readonly maxQuality: number | null;
+}
+
+/** Today's governor: hold full quality while settling, no limit. */
+export const R1_GLOW_TUNING_DEFAULT: Readonly<R1GlowTuning> = Object.freeze({ mode: 'hold', maxQuality: null });
+
+/** Where `gentle` starts: the orb on every second frame, no bloom, half the points, no caption blur. */
+export const R1_GLOW_GENTLE_START_LEVEL = 3;
+
+/** The tuning's limit as a governor ceiling: 1 to 4, else 0 (none). */
+function tuningCeiling(tuning: Readonly<R1GlowTuning> | null | undefined): number {
+  const max = tuning?.maxQuality;
+  return typeof max === 'number' && Number.isInteger(max) && max >= 1 && max <= R1_GLOW_MAX_LEVEL ? max : 0;
+}
+
+/**
+ * The governor's first state for `tuning`. The default tuning (and anything malformed) answers
+ * `R1_GLOW_GOVERNOR_START` itself; otherwise the start level is the gentle start or 0, lowered in
+ * quality to the limit, and the limit is the ceiling.
+ */
+export function r1GlowGovernorStart(tuning: Readonly<R1GlowTuning> | null | undefined = R1_GLOW_TUNING_DEFAULT): Readonly<R1GlowGovernor> {
+  const ceiling = tuningCeiling(tuning);
+  const start = tuning?.mode === 'gentle' ? R1_GLOW_GENTLE_START_LEVEL : 0;
+  const level = Math.max(start, ceiling);
+  if (level === 0 && ceiling === 0) return R1_GLOW_GOVERNOR_START;
+  return Object.freeze({ ...R1_GLOW_GOVERNOR_START, level, ceiling });
 }
 
 const fold = (average: number | null, sample: number): number =>
@@ -174,8 +226,16 @@ const withAt = <T>(values: readonly T[], index: number, value: T): readonly T[] 
 /** The averages and timers, fresh (after settling or any change of level). */
 const FRESH = { average: null, interval: null, overSince: null, intervalOverSince: null, healthySince: null } as const;
 
-/** Fold one completed frame. Pure and deterministic: the same frames give the same state. */
-export function stepR1GlowGovernor(previous: Readonly<R1GlowGovernor>, frame: R1GlowFrame): R1GlowGovernor {
+/**
+ * Fold one completed frame. Pure and deterministic: the same frames give the same state. `tuning`
+ * changes only the climb (D: `gentle` never climbs while she speaks); where the tile starts is
+ * `r1GlowGovernorStart`.
+ */
+export function stepR1GlowGovernor(
+  previous: Readonly<R1GlowGovernor>,
+  frame: R1GlowFrame,
+  tuning: Readonly<R1GlowTuning> = R1_GLOW_TUNING_DEFAULT,
+): R1GlowGovernor {
   const { cost, now, interval, live } = frame;
   if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(now)) return { ...previous };
   const level = previous.level;
@@ -236,8 +296,11 @@ export function stepR1GlowGovernor(previous: Readonly<R1GlowGovernor>, frame: R1
   const healthySince = healthy ? (previous.healthySince ?? now) : null;
   const target = level - 1;
   const lastFailure = target >= 0 ? previous.failedAt[target] : null;
+  // D. Gentle never climbs on a frame where she is speaking (hold ignores the word).
+  const quiet = tuning?.mode !== 'gentle' || frame.speaking !== true;
   const climb =
-    level > previous.ceiling
+    quiet
+    && level > previous.ceiling
     && previous.climbs < R1_GLOW_MAX_CLIMBS
     && healthySince !== null
     && now - healthySince >= R1_GLOW_CLIMB_HEALTHY_FOR_MS

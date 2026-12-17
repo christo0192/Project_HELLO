@@ -7,7 +7,7 @@ import { logR1GlowFallback, type R1GlowFailure } from '../components/r1-meet-glo
 import { checkCapabilitySupport } from '../lib/capability-check';
 import { r1Api } from '../lib/r1/r1-api';
 import { anchorClock, retimeClock, type R1Clock } from '../lib/r1/r1-clock';
-import { captureMeetTicket, readMeetTileChoice } from '../lib/r1/r1-link';
+import { captureMeetTicket, readMeetTileChoice, readMeetTileTuning } from '../lib/r1/r1-link';
 import { runMeetExchange } from '../lib/r1/r1-meet';
 import { createR1MeetAudioSampler, observeR1MeetLongTasks } from '../lib/r1/r1-meet-audio-health';
 import { clearR1MeetFeed, createR1MeetFeed, pushR1MeetSegments } from '../lib/r1/r1-meet-feed';
@@ -80,6 +80,9 @@ import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1
  *     <audio> element sits OUTSIDE both tiles, so switching tiles never re-creates it: the voice
  *     the meeting hears is never interrupted by the picture. The glow tile only READS levels
  *     (r1-meet-levels.ts) from the tracks the feed points at.
+ *   - The glow tile's governor (2026-12-18): `gov=gentle` and `tmax=<1..4>` in the same fragment
+ *     (the API's `R1_MEET_TILE_GOVERNOR` and `R1_MEET_TILE_MAX_QUALITY`, read before the strip) tune
+ *     it (glow-governor.ts D); without them the tile gets no tuning at all, as before.
  */
 
 export function R1MeetBridgePage() {
@@ -92,6 +95,8 @@ export function R1MeetBridgePage() {
   const [lastActive, setLastActive] = useState<R1Phase | null>(null);
   // Read during the first render, before the capture effect strips the fragment.
   const [tileChoice] = useState(() => readMeetTileChoice());
+  // The glow tile governor's tuning (`gov`, `tmax`; null = today's governor), read the same way.
+  const [tileTuning] = useState(() => readMeetTileTuning());
   const [glowFailure, setGlowFailure] = useState<R1GlowFailure | null>(null);
   /** The glow tile's live inputs: written by the room, read by the tile's frame loop. */
   const feedRef = useRef(createR1MeetFeed());
@@ -347,7 +352,12 @@ export function R1MeetBridgePage() {
       <meta name="referrer" content="no-referrer" />
       {glow ? (
         <R1MeetGlowBoundary onFallback={onGlowFallback}>
-          <R1MeetGlowTile {...tile} feed={feedRef.current} onFallback={onGlowFallback} />
+          <R1MeetGlowTile
+            {...tile}
+            feed={feedRef.current}
+            onFallback={onGlowFallback}
+            {...(tileTuning ? { tuning: tileTuning } : {})}
+          />
         </R1MeetGlowBoundary>
       ) : (
         <R1Shell>
