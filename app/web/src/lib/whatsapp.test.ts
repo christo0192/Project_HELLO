@@ -187,3 +187,10 @@ describe('M052 fix round: words for the new state and every refusal code (F6, mi
     expect(line).not.toMatch(/[\u2013\u2014]/);
   });
 });
+
+describe('M052 final round: an invite never sent because Christy stayed busy', () => {
+  it('has its own words, never "Did not book in time"', () => {
+    expect(lexyRefusalLabel('not_sent_christy_busy')).toBe('Not sent: Christy was still working with this person');
+    expect(lexyRefusalLabel('not_sent_christy_busy')).not.toBe(lexyStateLabel('expired').label);
+  });
+});

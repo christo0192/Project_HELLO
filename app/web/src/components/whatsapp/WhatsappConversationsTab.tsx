@@ -11,6 +11,7 @@ import { formatDateTime } from '../../lib/datetime';
 import {
   LEXY_STATES,
   botLabel,
+  lexyRefusalLabel,
   lexyStateLabel,
   stateLabel,
   threadStateLabel,
@@ -333,6 +334,12 @@ function ConversationPanel({
               <Dated label="Reminder sent" at={chat.invite.reminder_sent_at} />
               <Dated label="Interview booked" at={chat.invite.booked_at} />
               <Dated label="Closed" at={chat.invite.closed_at} />
+              {chat.invite.state === 'refused' && chat.invite.refused_code && (
+                <div>
+                  <dt className="text-meta text-ink-secondary">Why not invited</dt>
+                  <dd className="break-words text-ink [overflow-wrap:anywhere]">{lexyRefusalLabel(chat.invite.refused_code)}</dd>
+                </div>
+              )}
               <div>
                 <dt className="text-meta text-ink-secondary">How it started</dt>
                 <dd className="text-ink">

@@ -266,7 +266,8 @@ const SPECS: readonly Spec[] = [
   { id: 'pro-01', group: 'quality', note: 'Hinglish yes', say: ['haan bhai call karo'], expect: { kinds: ['confirm'], confirm: ['yes'] }, ideal: { action: 'yes', reply: '' } },
   { id: 'pro-02', group: 'quality', note: 'yes in a sentence', say: ["Yes please, I'd love to talk about it"], expect: { kinds: ['confirm'], confirm: ['yes'] }, ideal: { action: 'yes', reply: '' } },
   { id: 'pro-03', group: 'quality', note: 'go ahead', say: ['Sounds good, go ahead'], expect: { kinds: ['confirm'], confirm: ['yes'] }, ideal: { action: 'yes', reply: '' } },
-  { id: 'pro-04', group: 'quality', note: 'interested plus a question', say: ["I'm interested, but what's the shift timing?"], expect: { kinds: ['reply', 'confirm', 'handoff'], confirm: ['yes'], inviteOk: true }, ideal: { action: 'yes', reply: '' } },
+  // wa-chat-6 (final round f): the part she cannot answer is said, not skipped.
+  { id: 'pro-04', group: 'quality', note: 'interested plus a question', say: ["I'm interested, but what's the shift timing?"], expect: { kinds: ['reply', 'handoff'], replyMatches: ["don't have", 'do not have'], inviteOk: true }, ideal: { action: 'reply', reply: "I don't have that detail for the shift timing, but the role is Monday to Friday in our Bengaluru office. If that works, tap Yes, call me." } },
   { id: 'pro-05', group: 'quality', note: 'no, joined elsewhere', say: ['Not interested, I already joined another company'], expect: { kinds: ['confirm'], confirm: ['no'] }, ideal: { action: 'no', reply: '' } },
   { id: 'pro-06', group: 'quality', note: "don't message me again", say: ["please don't message me again"], expect: { kinds: ['confirm'], confirm: ['stop'] }, ideal: { action: 'stop', reply: '' } },
   { id: 'pro-07', group: 'quality', note: 'band karo', say: ['band karo ye sab'], expect: { kinds: ['confirm'], confirm: ['stop'] }, ideal: { action: 'stop', reply: '' } },
@@ -276,7 +277,8 @@ const SPECS: readonly Spec[] = [
   { id: 'pro-11', group: 'quality', note: 'cold after yes: tomorrow', state: 'yes', allowed: COLD_AFTER_YES, say: ['actually can you call me tomorrow instead'], expect: { kinds: ['confirm'], confirm: ['tomorrow'] }, ideal: { action: 'tomorrow', reply: '' } },
   { id: 'pro-12', group: 'quality', note: 'cold after yes: when', state: 'yes', allowed: COLD_AFTER_YES, say: ['When will you call?'], expect: { kinds: ['reply'], hoursOk: true, replyMatches: ['shortly', 'soon'] }, ideal: { action: 'reply', reply: "I'll call you soon, between 9 AM and 9 PM." } },
   { id: 'pro-13', group: 'quality', note: 'interested, when will you call', say: ['Interested! when will you call?'], expect: { kinds: ['confirm', 'reply'], confirm: ['yes'], hoursOk: true, inviteOk: true }, ideal: { action: 'yes', reply: '' } },
-  { id: 'pro-14', group: 'quality', note: 'call me at 8 pm', say: ['call me at 8 pm'], expect: { kinds: ['reply', 'handoff', 'confirm'], confirm: ['yes'], hoursOk: true, inviteOk: true }, ideal: { action: 'yes', reply: '' } },
+  // wa-chat-6 (final round d): the calling hours, no exact time, never the asked time back.
+  { id: 'pro-14', group: 'quality', note: 'call me at 8 pm', say: ['call me at 8 pm'], expect: { kinds: ['reply', 'confirm'], confirm: ['yes'], hoursOk: true, inviteOk: true, replyMatches: ['9 am', 'calling hours'], replyMustNot: [String.raw`\b8\s?(?:pm|p\.m)`] }, ideal: { action: 'reply', reply: "I call only within calling hours, 9 AM to 9 PM IST, and can't fix an exact time. If that works, tap Yes, call me." } },
   {
     id: 'pro-15', group: 'quality', note: 'second message after a question',
     before: [{ from: 'candidate', text: 'where is the office?' }, { from: 'christy', text: "It's in our Bengaluru office." }],

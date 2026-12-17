@@ -35,6 +35,8 @@ import {
   RELATIVE_TIME,
   SCREENING_QUESTION,
   WHATSAPP_CHAT_MAX_TOKENS,
+  asciiDigits,
+  bareAmounts,
   chatErrorCode,
   clampChatTimeout,
   clockTimes,
@@ -126,7 +128,7 @@ export interface LexyChatDeps {
 // ---------------------------------------------------------------------------------------------
 
 /** Version of the prompt below; bump on every change so transcripts can be compared. */
-export const LEXY_PROMPT_VERSION = 'wa-lexy-3';
+export const LEXY_PROMPT_VERSION = 'wa-lexy-4';
 
 /** Appears only in Lexy's system prompt: a reply that contains it leaked the prompt. Not a secret. */
 export const LEXY_PROMPT_TRIPWIRE = 'heron-73';
@@ -149,6 +151,7 @@ export const LEXY_SYSTEM_PROMPT = [
   '12. Never offer to check, fix, look into, follow up or pass anything on. If the facts do not solve it: "unknown".',
   '13. If they cannot use the email or mobile number on their application (lost access, changed): no link (the invite goes to that email); "unknown" with topic "booking".',
   '14. Booked but the calendar invite did not arrive: it goes to the email on their application; say to check spam or junk.',
+  '15. How to prepare: "unknown" (topic "interview"); "reply" may carry only true joining facts from "facts". Never say there is nothing to prepare.',
   '',
   'Style: a warm, friendly recruiter on WhatsApp. Answer first, in one to three short sentences. Say "the role", not the full title. Do not repeat your first message. Reply in the candidate\'s language: English, Hindi or Hinglish; otherwise English. Feminine forms for yourself (karungi, sakti hoon, \u0915\u0930\u0942\u0901\u0917\u0940); for the candidate forms that fit anyone (aap kar sakte hain, apna time chuniye), never aap kar sakti hain. No emoji.',
   '',
@@ -301,6 +304,8 @@ const CONTACT_PROMISE: readonly RegExp[] = [
 const DURATION = /\b(?:\d+(?:\.\d+)?|one|two|three|five|ten|fifteen|twenty|thirty|forty|forty-five|sixty|half an?|an?|a few|few|a couple of|couple of)\s*(?:-|to|or)?\s*\d*\s*(?:minutes?|mins?|hours?|hrs?)\b|\bhalf\s*(?:an?\s*)?hour\b|\b(?:\d+|ek|do|teen|char|chaar|paanch|das|pandrah|bees|tees|chalis|pachas|aadha|aadhe|aadhi|dedh|dhai|dhaai|sava|saadhe)\s*(?:ghanta|ghante|ghanton|minute|minutes|minat|mint|min)\b|(?:\d+|\u090f\u0915|\u0926\u094b|\u0924\u0940\u0928|\u091a\u093e\u0930|\u092a\u093e\u0902\u091a|\u092a\u093e\u0901\u091a|\u0926\u0938|\u092a\u0902\u0926\u094d\u0930\u0939|\u092c\u0940\u0938|\u0924\u0940\u0938|\u091a\u093e\u0932\u0940\u0938|\u0938\u093e\u0920|\u0906\u0927\u093e|\u0906\u0927\u0947|\u0921\u0947\u0922\u093c|\u0922\u093e\u0908|\u0938\u0935\u093e|\u0938\u093e\u0922\u093c\u0947)\s*(?:\u092e\u093f\u0928\u091f|\u0918\u0902\u091f\u093e|\u0918\u0902\u091f\u0947|\u0918\u0902\u091f\u094b\u0902)/gi;
 const INTERVIEW_LANGUAGE = /\b(?:interview|call|meeting|it|conversation)\b[^.?!\n]{0,25}\b(?:in|mein|me)\s+(english|hindi|hinglish)\b|\b(english|hindi|hinglish)\s+(?:mein|me)\s+(?:hoga|hogi|hoge|hai)\b|\b(english|hindi|hinglish)\s+only\b/gi;
 const CAMERA = /\bcamera\b|\bwebcam\b|\bvideo\s+(?:on|off)\b|\u0915\u0948\u092e\u0930\u093e/i;
+/** Final round (a): "nothing to prepare" is a fact Lexy does not have (the interview includes a mock call). */
+const PREP_CLAIM = /\b(?:nothing|no)\s+(?:specific|special|particular|much|in particular)?\s*(?:you need\s+)?to\s+prepare\b|\bno\s+(?:special\s+|specific\s+)?preparation\b|\b(?:don't|do not|doesn't|does not|won't|will not)\s+need\s+(?:to\s+)?(?:prepare|any preparation)|\b(?:prepare|preparation|taiyari|tayyari)\b[^.?!\n]{0,25}\b(?:zaroorat|zarurat|jarurat)\s+nahi|\u0924\u0948\u092f\u093e\u0930\u0940[^\u0964?!\n]{0,25}(?:\u091c\u093c\u0930\u0942\u0930\u0924|\u091c\u0930\u0942\u0930\u0924)\s*\u0928\u0939\u0940\u0902/i;
 const NEXT_ROUND = /\b(?:next|second|final|another|2nd|3rd)\s+(?:round|interview|stage)\b|\bresults?\s+(?:will|would|come|comes|in)\b/i;
 
 function lower(value: string): string {
@@ -319,15 +324,16 @@ function lower(value: string): string {
  */
 export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): string | null {
   if (typeof text !== 'string') return 'filter_empty';
-  const t = text.replace(CURLY_QUOTES, "'").trim();
+  // Final round: Devanagari digits are digits for money, phone numbers and times.
+  const t = asciiDigits(text.replace(CURLY_QUOTES, "'")).trim();
   if (t === '') return 'filter_empty';
   if (Array.from(t).length > MAX_REPLY_CHARS) return 'filter_long';
-  const description = typeof ctx.jobDescription === 'string' ? ctx.jobDescription.slice(0, MAX_DESCRIPTION_CHARS) : '';
+  const description = typeof ctx.jobDescription === 'string' ? asciiDigits(ctx.jobDescription.slice(0, MAX_DESCRIPTION_CHARS)) : '';
   // Only the answers: a staff question ("Is it 9 LPA?") is not approved text (F1).
-  const answersText = (ctx.approvedAnswers ?? [])
+  const answersText = asciiDigits((ctx.approvedAnswers ?? [])
     .filter((a) => a && typeof a.question === 'string' && typeof a.answer === 'string')
     .map((a) => a.answer)
-    .join('\n');
+    .join('\n'));
   const approvedOnly = lower(answersText);
   const source = lower(`${description}\n${answersText}`);
 
@@ -340,6 +346,10 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
       continue;
     }
     if (re.test(t)) return code;
+  }
+  // Bare amounts with no currency or unit (final round): only as written in an approved answer.
+  for (const n of bareAmounts(t, description)) {
+    if (!new RegExp(`(?<![\\d,])${n.replace(/[.,]/g, '\\$&')}(?![\\d,])`).test(approvedOnly)) return 'filter_money';
   }
   if (BOOK_PATH.test(t)) return 'filter_link';
   if (t.toLowerCase().includes(LEXY_PROMPT_TRIPWIRE)) return 'filter_leak';
@@ -354,6 +364,7 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
     if (!approvedOnly.includes(language)) return 'filter_unapproved_fact';
   }
   if (CAMERA.test(t) && !/camera|webcam|\u0915\u0948\u092e\u0930\u093e/.test(approvedOnly)) return 'filter_unapproved_fact';
+  if (PREP_CLAIM.test(t) && !/prepar|taiyari|tayyari|\u0924\u0948\u092f\u093e\u0930\u0940/.test(approvedOnly)) return 'filter_unapproved_fact';
   if (NEXT_ROUND.test(t)) {
     const m = NEXT_ROUND.exec(t);
     if (m && !source.includes(lower(m[0]))) return 'filter_promise';

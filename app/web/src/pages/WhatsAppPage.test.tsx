@@ -387,6 +387,20 @@ describe('WhatsAppPage: chats', () => {
     expect(fns.markWhatsappConversationDone).toHaveBeenCalledWith('00000000-0000-4000-8000-00000000c001');
   });
 
+  it('final round: a refused invite says why in the side panel; Christy busy never reads "Did not book in time"', async () => {
+    const c = conversation();
+    fns.getWhatsappConversation.mockResolvedValue({
+      ...c,
+      invite: { ...c.invite!, state: 'refused', refused_code: 'not_sent_christy_busy', invite_sent_at: null, closed_reason: 'refused', closed_at: '2026-12-21T03:00:00Z' },
+    });
+    const user = userEvent.setup();
+    renderPage('?tab=chats');
+    await user.click(await screen.findByRole('button', { name: 'Ritika Made-Up' }));
+    const panel = await screen.findByRole('dialog', { name: 'Ritika Made-Up' });
+    expect(await within(panel).findByText('Not sent: Christy was still working with this person')).toBeInTheDocument();
+    expect(within(panel).queryByText('Did not book in time')).toBeNull();
+  });
+
   it('filters by bot and status and name', async () => {
     const user = userEvent.setup();
     renderPage('?tab=chats');

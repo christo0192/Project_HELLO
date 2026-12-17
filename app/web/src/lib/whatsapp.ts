@@ -295,6 +295,9 @@ export function lexyRefusalLabel(code: string | null | undefined): string {
       return 'The application is no longer in Ashby';
     case 'before_baseline':
       return 'Reached R1 before invites on R1 were switched on';
+    // Final round (re-check N1): never sent in its 3 days because Christy kept the person; not "did not book".
+    case 'not_sent_christy_busy':
+      return 'Not sent: Christy was still working with this person';
     default:
       return 'Cannot be invited right now';
   }

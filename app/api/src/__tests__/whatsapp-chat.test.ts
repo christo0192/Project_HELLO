@@ -167,7 +167,7 @@ describe('proposeChatReply: request shape', () => {
     expect(CHAT_SYSTEM_PROMPT).toContain("Write \"I'll call you\"");
     expect(CHAT_SYSTEM_PROMPT).toMatch(/how many minutes, which language, who else is on it, what you will ask/);
     expect(CHAT_SYSTEM_PROMPT.toLowerCase()).toContain('json');
-    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-5');
+    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-6');
   });
 });
 
