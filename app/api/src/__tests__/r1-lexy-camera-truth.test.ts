@@ -166,15 +166,17 @@ describe('POST /presence', () => {
     expect(ok.status).toBe(200);
   });
 
-  it('answers 404 for a booking without a session or not live', async () => {
+  it('answers 404 for a booking not live, and 409 no_session (not yet) for one whose attempt has no session', async () => {
     const noSession = liveBooking({ id: '7d000000-0000-4000-8000-0000000000b1', sessionId: null });
     const ended = liveBooking({ id: '7d000000-0000-4000-8000-0000000000b2', status: 'completed' });
     fake.bookings.set(noSession.id, noSession);
     fake.bookings.set(ended.id, ended);
-    for (const booking of [noSession, ended]) {
-      const res = await request(app()).post('/v1/presence').set(WATCHER).send(presence({ booking_id: booking.id }));
-      expect(res.status).toBe(404);
-    }
+    const gone = await request(app()).post('/v1/presence').set(WATCHER).send(presence({ booking_id: ended.id }));
+    expect(gone.status).toBe(404);
+    await bindNew(noSession.id);
+    const held = await request(app()).post('/v1/presence').set(WATCHER).send(presence({ booking_id: noSession.id }));
+    expect(held.status).toBe(409);
+    expect(held.body).toEqual({ error: 'no_session' });
     expect(relay.relay).not.toHaveBeenCalled();
   });
 
@@ -263,7 +265,7 @@ describe('the relay', () => {
     });
   });
 
-  it('caches the agent per booking and epoch for 30 s, then lists again; a new epoch lists again', async () => {
+  it('caches the agent per booking, epoch and room for 5 s, then lists again; a new epoch lists again', async () => {
     const r = make();
     await r.relay(BOOKING.id, SESSION, P);
     clock += R1_LEXY_PRESENCE_AGENT_TTL_MS - 1;

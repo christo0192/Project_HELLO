@@ -660,13 +660,15 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   }, watcher, handle(async (req, res) => {
     const body = parse(r1IntegrityPresenceSchema(), req.body, res);
     const { booking } = await bookingOf(body.booking_id, res);
+    // Every 404 here is final for the socket (the bind refuses the same bookings); a booking whose
+    // attempt has no session yet is "not yet": 409 no_session, as for flags, and the watcher holds.
     if (!r1LexyCameraTruthEffective(cameraTruth(), booking.staffTrial)
-      || booking.sessionId === null
       || booking.recallBotId === null
       || !(R1_INTEGRITY_LIVE_STATUSES as readonly string[]).includes(booking.status)) {
       return notFound(res);
     }
     await fence(booking, body.epoch, res);
+    if (booking.sessionId === null) return send(res, 409, { error: 'no_session' });
     const outcome = await presenceRelay.relay(booking.id, booking.sessionId, body);
     if (outcome === 'relayed') {
       // The first packet of each socket epoch is the proof it reached the room (no per-beat line).

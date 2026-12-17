@@ -159,11 +159,13 @@ export function createR1MeetMediaPorts(client: Db, options: R1MeetMediaPortOptio
 // It stores NOTHING: one reliable server data packet (no sending participant) on topic `r1presence`,
 // addressed to the agent identity of the session's room only. The room comes from
 // `roomNameForSession(sessionId)` at every relay (never cached from a bind). Agent identities are
-// cached per (booking, epoch) for 30 s on this machine; a miss lists the room again. With no agent
-// known nothing is sent (never a broadcast): the packet is dropped and counted.
+// cached per (booking, epoch, room) for 5 s on this machine; a miss lists the room again. SendData
+// resolves even when a destination identity has left (it cannot tell us), so the window is short: an
+// agent that rejoins under a new identity misses at most 5 s of packets. With no agent known nothing
+// is sent (never a broadcast): the packet is dropped and counted.
 
 export const R1_LEXY_PRESENCE_TOPIC = 'r1presence';
-export const R1_LEXY_PRESENCE_AGENT_TTL_MS = 30_000;
+export const R1_LEXY_PRESENCE_AGENT_TTL_MS = 5_000;
 export const R1_LEXY_PRESENCE_RELAY_TIMEOUT_MS = 2_000;
 /** Bounded cache: a machine never holds more than this many (booking, epoch) entries. */
 export const R1_LEXY_PRESENCE_CACHE_MAX = 512;
@@ -267,7 +269,8 @@ export function createR1LexyPresenceRelay(deps: R1LexyPresenceRelayDeps = {}): R
     if (!endpoint.url || !endpoint.apiKey || !endpoint.apiSecret) return 'unconfigured';
     const rooms = roomsFor(endpoint);
     const roomName = roomNameForSession(sessionId.toLowerCase());
-    const key = `${bookingId}:${presence.epoch}`;
+    // The room is in the key: a replaced session never gets packets addressed to the old agent.
+    const key = `${bookingId}:${presence.epoch}:${roomName}`;
     const cached = agents.get(key);
     let identities: string[];
     if (cached !== undefined && now() - cached.at < R1_LEXY_PRESENCE_AGENT_TTL_MS) {
@@ -301,7 +304,12 @@ export function createR1LexyPresenceRelay(deps: R1LexyPresenceRelayDeps = {}): R
 
   return Object.freeze({
     async relay(bookingId: string, sessionId: string, presence: R1LexyPresence): Promise<R1LexyPresenceRelayOutcome> {
-      const outcome = await relayOnce(bookingId, sessionId, presence);
+      let outcome: R1LexyPresenceRelayOutcome;
+      try {
+        outcome = await relayOnce(bookingId, sessionId, presence);
+      } catch {
+        outcome = 'failed'; // e.g. the room client cannot be built: dropped and counted, never a 5xx
+      }
       counts[outcome] += 1;
       return outcome;
     },

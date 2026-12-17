@@ -432,18 +432,22 @@ describe('POST /presence: the epoch fence', () => {
     expect((await request(machineA).post('/v1/presence').set(BEARER).send(body({ epoch: 3, seq: 1 }))).status).toBe(200);
   });
 
-  it('bookings with no session, no bot or past the call are 404 (the watcher stops for them)', async () => {
+  it('bookings with no bot or past the call are 404 (the watcher stops for them); no session yet is 409 no_session (it holds)', async () => {
+    const noSession = liveBooking({ id: '7d000000-0000-4000-8000-00000000e001', sessionId: null });
     const cases = [
-      liveBooking({ id: '7d000000-0000-4000-8000-00000000e001', sessionId: null }),
       liveBooking({ id: '7d000000-0000-4000-8000-00000000e002', recallBotId: null }),
       liveBooking({ id: '7d000000-0000-4000-8000-00000000e003', status: 'completed' }),
     ];
     const app = router();
-    for (const b of cases) fake.bookings.set(b.id, b);
+    for (const b of [noSession, ...cases]) fake.bookings.set(b.id, b);
     for (const b of cases) {
       expect((await request(app).post('/v1/presence').set(BEARER).send(body({ booking_id: b.id }))).status).toBe(404);
     }
     expect((await request(app).post('/v1/presence').set(BEARER).send(body({ booking_id: '7d000000-0000-4000-8000-00000000ffff' }))).status).toBe(404);
+    expect((await bindNew(app, noSession.id)).status).toBe(200);
+    const held = await request(app).post('/v1/presence').set(BEARER).send(body({ booking_id: noSession.id }));
+    expect(held.status).toBe(409);
+    expect(held.body).toEqual({ error: 'no_session' });
     expect(relay.relay).not.toHaveBeenCalled();
   });
 });
@@ -724,11 +728,11 @@ describe('the presence relay', () => {
   });
 
   describe('the agent-identity cache', () => {
-    it('is a hit within 30 s and is listed again from 30 s', async () => {
+    it('is a hit within 5 s and is listed again from 5 s', async () => {
       const r = make();
       await r.relay(PLAIN.id, PLAIN.sessionId!, P);
       for (let k = 1; k <= 10; k += 1) {
-        clock += k === 10 ? R1_LEXY_PRESENCE_AGENT_TTL_MS - 1 - 9 * 1_000 : 1_000;
+        clock += k === 10 ? R1_LEXY_PRESENCE_AGENT_TTL_MS - 1 - 9 * 500 : 500;
         await r.relay(PLAIN.id, PLAIN.sessionId!, { ...P, seq: k + 1 });
       }
       expect(rooms.listParticipants).toHaveBeenCalledTimes(1);
@@ -736,7 +740,7 @@ describe('the presence relay', () => {
       await r.relay(PLAIN.id, PLAIN.sessionId!, { ...P, seq: 20 });
       expect(rooms.listParticipants).toHaveBeenCalledTimes(2);
       expect(rooms.sendData).toHaveBeenCalledTimes(12);
-      expect(R1_LEXY_PRESENCE_AGENT_TTL_MS).toBe(30_000);
+      expect(R1_LEXY_PRESENCE_AGENT_TTL_MS).toBe(5_000);
     });
 
     it('is not shared across bookings or rooms', async () => {
@@ -859,5 +863,53 @@ describe('phone isolation', () => {
     const reached = CHANGED.filter((f) => seen.has(f)).map((f) => seen.get(f));
     expect(reached).toEqual([]);
     expect(seen.size).toBeGreaterThan(roots.length);
+  });
+});
+
+// ── defects found by the independent tests (fixed after 8fffc853) ─────────────────────────────────
+
+describe('DEFECTS', () => {
+  const ENDPOINT = { url: 'wss://lk.example.test', apiKey: 'k', apiSecret: 's', target: 'r1' } as LiveKitEndpoint;
+  const P: R1LexyPresence = { epoch: 1, seq: 1, face: 'present', faces: 1, video: 'on', why: 'ok', absent_ms: 0 };
+
+  // D3
+  it('a new session for the same booking and epoch is listed in its own room, never sent the old room\'s agent', async () => {
+    const booking = '7d000000-0000-4000-8000-00000000c001';
+    const s1 = '7d000000-0000-4000-8000-0000000000a1';
+    const s2 = '7d000000-0000-4000-8000-0000000000a2';
+    const byRoom = new Map<string, unknown[]>([
+      [roomNameForSession(s1), [{ identity: 'agent-AJ_one', kind: 4 }]],
+      [roomNameForSession(s2), [{ identity: 'agent-AJ_two', kind: 4 }]],
+    ]);
+    const rooms = { listParticipants: vi.fn(async (room: string) => byRoom.get(room) ?? []), sendData: vi.fn(async (..._args: unknown[]) => undefined) };
+    const relay = createR1LexyPresenceRelay({ now: () => 1_000, endpoint: () => ENDPOINT, rooms: () => rooms as unknown as R1LexyPresenceRoomClient });
+    await relay.relay(booking, s1, P);
+    await relay.relay(booking, s2, { ...P, seq: 2 });
+    expect(rooms.listParticipants.mock.calls.map((c) => c[0])).toEqual([roomNameForSession(s1), roomNameForSession(s2)]);
+    expect(rooms.sendData.mock.calls[1]![3]).toEqual({ topic: 'r1presence', destinationIdentities: ['agent-AJ_two'] });
+  });
+
+  // D4
+  it('a relay that throws before any send (room client construction) never surfaces as a 5xx', async () => {
+    const SECRET = 'q'.repeat(48);
+    const fake = createFakeIntegrity();
+    const b = liveBooking();
+    fake.bookings.set(b.id, b);
+    const relay = createR1LexyPresenceRelay({ endpoint: () => ENDPOINT, rooms: () => { throw new Error('bad url'); } });
+    const app = express();
+    app.use('/v1', express.json(), createR1IntegrityInternalRouter({
+      store: fake.store, push: vi.fn(async () => 'ok' as const) as never, participantEvents: async () => [],
+      env: { R1_MEET_INTEGRITY: 'on', R1_INTEGRITY_SERVICE_SECRET: SECRET, R1_LEXY_CAMERA_TRUTH: 'on' },
+      now: () => Date.parse('2026-12-14T10:45:00.000Z'), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
+      workerAuth: (_q, r) => { r.status(403).end(); },
+      recordingConfig: () => ({ enabled: false, status: 'disabled' }) as unknown as R1RecordingConfig,
+      objectStore: () => { throw new Error('unused'); }, jobs: createFakeJobs(fake).store, pin: async () => undefined,
+      presenceRelay: relay,
+    }));
+    await request(app).post('/v1/bind').set({ Authorization: `Bearer ${SECRET}` }).send({ booking_id: b.id, new_socket: true });
+    const res = await request(app).post('/v1/presence').set({ Authorization: `Bearer ${SECRET}` })
+      .send({ booking_id: b.id, epoch: 1, seq: 1, face: 'present', faces: 1, video: 'on', why: 'ok', absent_ms: 0 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ relayed: false });
   });
 });
