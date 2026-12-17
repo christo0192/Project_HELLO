@@ -51,6 +51,9 @@ class TestSwitch(unittest.TestCase):
         self.assertEqual(face_switch({"R1_LEXY_FACE_EVERY_TIME": " ON "}), ("on", False))
         self.assertEqual(face_switch({"R1_LEXY_FACE_EVERY_TIME": "log"}), ("log", False))
         self.assertEqual(face_switch({"R1_LEXY_FACE_EVERY_TIME": "yes"}), ("off", True))
+        # ``staff`` is the API's word: the same as ``on`` here (the API picks the bookings).
+        self.assertEqual(face_switch({"R1_LEXY_FACE_EVERY_TIME": "staff"}), ("on", False))
+        self.assertEqual(face_switch({"R1_LEXY_FACE_EVERY_TIME": " STAFF "}), ("on", False))
         self.assertEqual(face_end_seconds({}), 0.0)
         self.assertEqual(face_end_seconds({"R1_LEXY_FACE_END_SECONDS": "300"}), 300.0)
         self.assertEqual(face_end_seconds({"R1_LEXY_FACE_END_SECONDS": "-1"}), 0.0)
@@ -119,6 +122,32 @@ class TestEngine(unittest.TestCase):
         engine.line_ended("ack", 13.0)
         self.assertEqual(engine.observe("absent", 30.0), "opened")  # later: a new episode
         self.assertEqual(engine.episodes, 2)
+
+    def test_an_episode_closed_by_the_camera_or_a_failure_is_never_continued(self) -> None:
+        for ended_by in ("camera", "departed", "error"):
+            engine = self.engine()
+            engine.observe("absent", 0.0)
+            engine.line_started("first", 0.0)
+            engine.line_ended("first", 2.0)
+            engine.end(3.0, ended_by)
+            engine.observe("present", 3.5)
+            self.assertEqual(engine.observe("absent", 4.0), "opened", ended_by)
+            self.assertEqual(engine.continued, 0)
+
+    def test_no_episode_starts_in_the_camera_pause_and_one_still_due_starts_after_it(self) -> None:
+        engine = self.engine()
+        self.assertIsNone(engine.observe("absent", 0.0, may_open=False))
+        self.assertIsNone(engine.open_episode())
+        self.assertEqual(engine.observe("absent", 5.0), "opened")  # the pause is over, still absent
+
+    def test_a_quiet_end_waits_for_the_face_state_to_change(self) -> None:
+        engine = self.engine()
+        engine.observe("absent", 0.0)
+        engine.end(1.0, "error", quiet=True)
+        self.assertIsNone(engine.observe("absent", 2.0))
+        self.assertIsNone(engine.open_episode())
+        engine.observe("present", 3.0)
+        self.assertEqual(engine.observe("absent", 4.0), "opened")
 
     def test_stalled_once_and_unknown_settles(self) -> None:
         engine = self.engine()

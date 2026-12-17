@@ -698,10 +698,20 @@ class MeetMediaMixin:
                 engine.end_question_lapsed()
                 engine.wrap_question_lapsed(self.machine.roleplay_elapsed)  # type: ignore[attr-defined]
             await self._media_say(START_RESUME_LINE if at_start else RESUME_LINE, "L-MEDIA-RESUME")
-            if not at_start:
+            face_next = (
+                getattr(self, "_face", None) is not None
+                and self._face_absent_now()  # type: ignore[attr-defined]
+            )
+            if not at_start and not face_next:
                 repeat = self._media_repeat(resume_phase)
                 if repeat is not None and self._stop_outcome() is None:  # type: ignore[attr-defined]
                     await self._media_say(repeat[0], "L-MEDIA-REPEAT", voice=repeat[1])
+            elif face_next:
+                # FACE hook (D3): the face is still out of view, so the face line comes next and
+                # asks the question again after it; one voice, not two lines a second apart.
+                self._media_log.info(
+                    "unknown_event", error_type="r1_meet_media_resume", error_category="face_next"
+                )
             self._restart_silence_window()  # type: ignore[attr-defined]
             return None
         finally:

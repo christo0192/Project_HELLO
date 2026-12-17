@@ -30,6 +30,7 @@ from tests.test_r1_core import (  # noqa: E402
     capture_r1_logs,
     error_types,
 )
+from tests.test_r1_face_session_independent import FaceCase  # noqa: E402
 from tests.test_r1_lexy_sight import packet  # noqa: E402
 from tests.test_r1_meet_media import MediaSim  # noqa: E402
 
@@ -235,6 +236,113 @@ class TestTheMockCall(FaceSim):
         self.assertIs(sim.interview.machine.phase, R1Phase.ROLEPLAY)
         self.assertIn(sim.transcript[-2][2], FIXED_LINES["ack"])
         self.assertEqual(sim.transcript[-1][1:], ("Learner", learner))
+
+
+class TestFollowUp20261217(FaceCase):
+    """The coordinator's rulings on the independent tests (D1-D5, pool timeout, the count)."""
+
+    async def test_three_failures_switch_the_face_off_and_the_interview_goes_on(self) -> None:
+        with capture_r1_logs() as logs:
+            sim = await self.boot_face("on")
+            await self.in_icebreaker(sim)
+            with mock.patch.object(type(sim.interview), "_face_line_text", side_effect=RuntimeError("boom")):
+                for number in (1, 2, 3):
+                    self.send(sim, "absent", episode=f"60-{number}")
+                    await self.beat(sim, 3, "absent", episode=f"60-{number}")
+                    self.send(sim, "present", episode=f"60-{number}")
+                    await self.beat(sim, 3, "present", episode=f"60-{number}")
+                self.send(sim, "absent", episode="60-4")
+                await self.beat(sim, 5, "absent", episode="60-4")
+        self.assertEqual(sim.early_ends, [])
+        self.assertFalse(sim.task.done())
+        self.assertEqual(sim.interview._face_failures, 3)
+        self.assertEqual(sim.interview._face.mode, "off")
+        self.assertEqual(sim.interview._face_switch, "off")
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+        self.assertEqual(self.face_said(sim), [])
+        failed = [line for line in logs if line.get("error_type") == "r1_face_failed"]
+        self.assertEqual(len(failed), 3)
+        for line in failed:  # the error's type only, never its message
+            self.assertEqual(line.get("error_category"), "RuntimeError")
+            self.assertNotIn("boom", repr(line))
+        self.assertIn("r1_face_off", error_types(logs))
+
+    async def test_camera_back_while_the_face_is_away_the_face_line_comes_not_a_second_question(self) -> None:
+        sim = await self.boot_face("on", media="on", mic="on", cam="on")
+        await self.in_icebreaker(sim)
+        question = [text for _at, who, text in sim.transcript if who == "Lexy"][-1]
+        self.send(sim, "absent", episode="61-1")
+        await self.beat(sim, 3, "absent", episode="61-1")
+        self.media(sim, cam="off")
+        await self.beat(sim, 12, "absent", episode="61-1")
+        mark = len(sim.transcript)
+        self.media(sim, cam="on")
+        await self.beat(sim, 6, "absent", episode="61-2")
+        self.send(sim, "present", episode="61-2")
+        await self.beat(sim, 4, "present", episode="61-2")
+        await self.played_out(sim)
+        after = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        asks = [i for i, text in enumerate(after) if text.endswith("?") and text in question]
+        self.assertEqual(len(asks), 1, after)
+        faces = [i for i, text in enumerate(after) if text in FIXED_LINES["first"] + FIXED_LINES["repeat"]]
+        self.assertTrue(faces and faces[0] < asks[0], after)  # the face line first, the question once
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+
+    async def test_a_slow_pool_line_is_not_said_and_is_given_back(self) -> None:
+        import r1_face_lines
+
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        pool = r1_face_lines.FaceLinePool(runner=None, first_name="Asha", log=lambda *a, **k: None)
+        late = r1_face_lines.FaceLine("first", "Could you shift back into the camera's frame, please?",
+                                      r1_face_lines.SOURCE_GENERATED, False)
+        given_back: list[str] = []
+
+        async def slow(kind: str, episode_id: str) -> Any:
+            await asyncio.sleep(0.6)
+            return late
+
+        pool.next = slow  # type: ignore[method-assign]
+        pool.give_back = lambda line, episode_id: given_back.append(line.text)  # type: ignore[method-assign]
+        setattr(sim.interview, r1_face_lines.FACE_POOL_ATTR, pool)
+        self.send(sim, "absent", episode="62-1")
+        await self.settle()
+        await asyncio.sleep(0.8)
+        await self.settle()
+        self.assertEqual(self.face_said(sim)[:1], [FIXED_LINES["first"][0]])
+        self.assertNotIn(late.text, [text for _at, _who, text in sim.transcript])
+        self.assertEqual(given_back, [late.text])
+
+    async def test_the_count_is_zero_when_it_could_post_and_left_out_when_it_could_not(self) -> None:
+        sim = await self.boot_face("off")
+        await self.in_icebreaker(sim)
+        self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 0})
+        sim.interview._integrity_utterance_rows = 2  # a later bundle posts with the face mode off
+        self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 2})
+        plain = await self.boot_face("off", sight="off")
+        self.assertEqual(plain.interview._face_facts(), {})
+
+    async def test_rows_posted_before_the_mock_call_get_a_count_only_facts_row(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        posted: list[dict] = []
+
+        async def admin_log(event_type: str, **row: Any) -> None:
+            posted.append({"event_type": event_type, **row})
+
+        sim.interview.writer.admin_log = admin_log
+        self.send(sim, "absent", episode="63-1")
+        await self.beat(sim, 3, "absent", episode="63-1")
+        self.send(sim, "present", episode="63-1")
+        await self.beat(sim, 3, "present", episode="63-1")
+        await self.played_out(sim)
+        rows = len(self.rows(sim))
+        self.assertGreater(rows, 0)
+        self.assertFalse(sim.interview.machine.roleplay_entered)
+        sim.interview._queue_utterance_count()
+        await self.settle()
+        facts = [event for event in posted if event["event_type"] == "session_facts"]
+        self.assertEqual([event["payload"] for event in facts], [{"integrity_utterances": rows}])
 
 
 if __name__ == "__main__":

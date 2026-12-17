@@ -5324,6 +5324,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         self._log_latency_summary()
         engine = self._engine
         has_record = engine is not None and (engine.turn > 0 or bool(self._guard_trips))
+        if not self.machine.roleplay_entered:
+            # FACE hook: no role-play, so no full facts row; if utterance rows were posted, a row
+            # with only their count (the API reads the latest; nothing else is in it).
+            self._queue_utterance_count()
         if not has_record and not self.machine.roleplay_entered:
             return
         try:
@@ -5405,6 +5409,27 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
                 error_category=_error_type_of(exc),
             )
 
+    def _queue_utterance_count(self) -> None:
+        """A ``session_facts`` row with only ``integrity_utterances``, for a session that posted
+        utterance rows but never entered the role-play (it gets no full facts row)."""
+        try:
+            count = self._face_facts().get("integrity_utterances")
+            poster = getattr(self.writer, "admin_log", None)
+            if not count or not callable(poster):
+                return
+            event = {
+                "event_type": "session_facts", "turn_index": None, "family_id": None,
+                "payload": {"integrity_utterances": int(count)},
+            }
+            task = asyncio.ensure_future(self._post_fidelity(poster, [event]))
+            self._turn_writes.add(task)
+            task.add_done_callback(self._turn_writes.discard)
+        except Exception as exc:  # noqa: BLE001 - the count must never block the exit
+            _log.warn(
+                "unknown_event", error_type="r1_face_count_failed",
+                error_category=_error_type_of(exc),
+            )
+
     def _repair_facts(self) -> dict[str, Any]:
         """M032 S6: the labels and counts the repairs add to ``session_facts`` (flags on only)."""
         facts: dict[str, Any] = {}
@@ -5422,8 +5447,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
             facts["ib_holds"] = self._ib_holds
         if ack_hold_enabled() and icebreaker_ack_hold_enabled():
             facts["icebreaker_acks_held"] = self._icebreaker_acks_held
-        if self._face is not None:  # FACE hook: how many utterance rows the API should expect
-            facts.update(self._face_facts())
+        # FACE hook: how many integrity utterance rows the API should expect (r1_face_episode).
+        facts.update(self._face_facts())
         return facts
 
     async def _post_fidelity(
@@ -5651,8 +5676,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
     async def _await_playout(self, handle: Any, marker: str, timeout: float) -> None:
         """``_say_text``'s second half: wait, at most ``timeout``, for the line to finish."""
         if self._face is not None and self._face.mode == "say":  # FACE hook (r1_face_episode)
-            await self._face_await_playout(handle, marker, timeout)
-            return
+            if await self._face_await_playout(handle, marker, timeout):
+                return  # (False after a face failure: the plain wait below)
         wait_for_playout = getattr(handle, "wait_for_playout", None)
         if not callable(wait_for_playout):
             return

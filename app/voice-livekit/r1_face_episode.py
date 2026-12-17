@@ -6,9 +6,9 @@ stays gone", "in its own words"; she asks and never accuses; no limit and no coo
 ending (``R1_LEXY_FACE_END_SECONDS``, default 0 = off); nothing here may block, delay or fail the
 verdict.
 
-Switch ``R1_LEXY_FACE_EVERY_TIME`` = ``off`` (default) | ``log`` | ``on``; it needs ``R1_LEXY_SIGHT=on``
-(step 1).  Nothing is built until a presence packet carries ``face_mode`` (PR 3 sends it only when the
-API's own switch is effective for the booking):
+Switch ``R1_LEXY_FACE_EVERY_TIME`` = ``off`` (default) | ``log`` | ``on`` | ``staff`` (= ``on``); it
+needs ``R1_LEXY_SIGHT=on`` (step 1).  Nothing is built until a presence packet carries ``face_mode``
+(PR 3 sends it only when the API's own switch is effective for the booking):
 
 * ``log``: ``r1_face_presence.FaceLogDriver`` logs when she WOULD speak (and the gate numbers).  It
   never speaks, pauses, cuts or holds anything.
@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import random
@@ -69,7 +70,7 @@ from r1_text import normalize
 from r1_tts import INTERVIEWER
 
 FACE_SWITCH = "R1_LEXY_FACE_EVERY_TIME"
-FACE_OFF, FACE_LOG, FACE_ON = "off", "log", "on"
+FACE_OFF, FACE_LOG, FACE_ON, FACE_STAFF = "off", "log", "on", "staff"
 
 #: the utterance route (pull request #646, migration 0219)
 UTTERANCES_PATH = "/api/internal/r1/integrity-utterances/v1/utterances"
@@ -89,6 +90,9 @@ PROTECTED_WAIT_SECONDS = 60.0
 HANDOVER_START_SECONDS = 15.0
 #: the hold re-reads presence at least this often (12 s without a packet turns it unknown)
 HOLD_POLL_SECONDS = 1.0
+
+#: failures of the face code in one session before the face mode is switched off for it (D1)
+FACE_MAX_FAILURES = 3
 
 #: her own face lines: protected (never cut), kept out of every model's context, recorded
 FACE_MARKER = "L-FACE-LINE-"
@@ -121,14 +125,17 @@ UTTERANCE_KIND = {
 
 
 def face_switch(environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
-    """``(mode, invalid)``: ``R1_LEXY_FACE_EVERY_TIME`` is off (default), log or on; anything else is off
-    (``invalid`` True for a value that is neither empty nor one of the three)."""
+    """``(mode, invalid)``: ``R1_LEXY_FACE_EVERY_TIME`` is off (default), log, on or ``staff`` (the
+    API's word, the same as ``on`` here: the API alone picks the bookings and says so in the
+    packet's ``face_mode``); anything else is off (``invalid`` True unless it is empty)."""
     raw = os.getenv("R1_LEXY_FACE_EVERY_TIME") if environ is None else environ.get(FACE_SWITCH)
     value = (raw or "").strip().lower()
     if value in ("", FACE_OFF):
         return FACE_OFF, False
     if value in (FACE_LOG, FACE_ON):
         return value, False
+    if value == FACE_STAFF:
+        return FACE_ON, False
     return FACE_OFF, True
 
 
@@ -195,6 +202,27 @@ def _iso_ms(seconds: float) -> str:
     return str(iso_ms(seconds))
 
 
+_Hook = Callable[..., Any]
+
+
+def _contained(where: str, default: Any = None) -> Callable[[_Hook], _Hook]:
+    """A face hook that never raises (D1, D2): a failure is counted by ``_face_fail`` and
+    ``default`` is returned (called first when it is a type, so each call gets its own dict)."""
+
+    def wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def hook(self: Any, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(self, *args, **kwargs)
+            except Exception as exc:  # noqa: BLE001 - the face code never ends the interview
+                self._face_fail(where, exc)
+                return default() if isinstance(default, type) else default
+
+        return hook
+
+    return wrap
+
+
 @dataclass
 class _Queued:
     """One line queued through ``_start_text`` while the episode switch is on (B2)."""
@@ -247,6 +275,10 @@ class _FaceRuntime:
     held_turns: int = 0
     requeued: int = 0
     packet_mode_seen: str | None = None
+    #: the normalised text of the last face line said (D5: never the same line twice in a row)
+    last_text: str | None = None
+    #: the phase the open hold resumes (a failed hold replays what it cut into it)
+    resume_phase: Any = None
 
 
 class FaceEpisodeMixin:
@@ -257,12 +289,17 @@ class FaceEpisodeMixin:
     _face_ended: str | None = None
     _face_switch: str = FACE_OFF
     _face_driver: asyncio.Task[Any] | None = None
+    _face_failures: int = 0
+    #: integrity utterance rows this session posted (any poster): ``session_facts``' count
+    _integrity_utterance_rows: int = 0
 
     # ------------------------------------------------------------------------------- setup
 
     def _face_init(self, meet: Any, log: Any) -> None:
         self._face: _FaceRuntime | None = None
         self._face_log = log
+        self._face_failures = 0
+        self._integrity_utterance_rows = 0
         self._face_switch = FACE_OFF
         self._face_driver: asyncio.Task[Any] | None = None
         self._face_ended: str | None = None  # R1_LEXY_FACE_END_SECONDS: read by ``_stop_outcome``
@@ -280,6 +317,51 @@ class FaceEpisodeMixin:
         self._face_wall: Callable[[], float] = time.time
         self._face_rng = random.Random()
         self._face_end_s = face_end_seconds()
+
+    def _face_fail(
+        self, where: str, exc: BaseException, *, error_type: str = "r1_face_failed"
+    ) -> None:
+        """A failure anywhere in the face code (D1, D2): one log line (the error's type only), the
+        open episode ends (no new one until the face state changes), and after
+        ``FACE_MAX_FAILURES`` the face mode is off for the session.  Never raises."""
+        try:
+            self._face_failures = getattr(self, "_face_failures", 0) + 1
+            self._face_log.warn(
+                "unknown_event", error_type=error_type, error_category=type(exc).__name__,
+                schema=where, option_count=self._face_failures,
+            )
+            face = self._face
+            if face is not None and face.engine is not None:
+                face.engine.end(self._clock(), "error", quiet=True)  # type: ignore[attr-defined]
+                face.due.clear()
+            if self._face_failures >= FACE_MAX_FAILURES:
+                self._face_off()
+        except Exception:  # noqa: BLE001 - the failure path itself never raises
+            pass
+
+    def _face_closed_by_camera(self) -> None:
+        self._face_log.info(
+            "unknown_event", error_type="r1_face_episode", error_category="closed_camera"
+        )
+
+    def _face_off(self) -> None:
+        """The face mode is off for the rest of the session (after ``FACE_MAX_FAILURES``).  Lines
+        already said are still recorded; a hold under way is released by its own wrapper."""
+        face = self._face
+        self._face_switch = FACE_OFF
+        if face is None or face.mode == FACE_OFF:
+            return
+        face.mode = FACE_OFF
+        face.engine = None
+        face.log_driver = None
+        task, face.tick_task = face.tick_task, None
+        if task is not None:
+            task.cancel()
+        face.due.clear()
+        face.hold_done.set()
+        self._face_log.warn(
+            "unknown_event", error_type="r1_face_off", option_count=self._face_failures
+        )
 
     def _face_bind_driver(self) -> None:
         """From ``run()``: the one task allowed to hold (B1)."""
@@ -299,9 +381,7 @@ class FaceEpisodeMixin:
         try:
             self._face_packet_inner(receiver)
         except Exception as exc:  # noqa: BLE001 - presence never breaks the interview
-            self._face_log.warn(
-                "unknown_event", error_type="r1_face_packet_failed", error_category=type(exc).__name__
-            )
+            self._face_fail("packet", exc, error_type="r1_face_packet_failed")
 
     def _face_packet_inner(self, receiver: Any) -> None:
         extras = getattr(receiver, "extras", None)
@@ -382,7 +462,14 @@ class FaceEpisodeMixin:
         if face is None or face.engine is None or key is None:
             return
         before = face.engine.key
-        opened = face.engine.observe(key, now, wire=wire, absent_ms=absent_ms)
+        camera_pause = bool(getattr(self, "_media_holding", False))
+        if camera_pause and not face.holding and face.engine.open_episode() is not None:
+            face.engine.end(now, "camera")  # D3: the camera pause has the interview; closed
+            self._face_closed_by_camera()
+        # In the camera pause no episode starts: one that is still due after it starts then (D3).
+        opened = face.engine.observe(
+            key, now, wire=wire, absent_ms=absent_ms, may_open=not camera_pause
+        )
         changed = opened is not None or face.engine.key != before
         if opened is not None:
             ep = face.engine.episode
@@ -426,6 +513,7 @@ class FaceEpisodeMixin:
             and self._stop_outcome() is None  # type: ignore[attr-defined]
         )
 
+    @_contained("due", False)
     def _face_due(self) -> bool:
         """From ``_media_pause_due`` (the driver's attention check): the episode must be held now."""
         if not self._face_say() or not self._face_may_hold():
@@ -438,6 +526,7 @@ class FaceEpisodeMixin:
             return False  # the past-tense line never cuts anything: it waits for a quiet moment
         return True
 
+    @_contained("wake", None)
     def _face_wake_in(self) -> float | None:
         """From ``_media_wake_in``: when the driver must look again."""
         if not self._face_say() or self._face.holding:  # type: ignore[union-attr]
@@ -451,6 +540,7 @@ class FaceEpisodeMixin:
 
     # ------------------------------------------------------------------------ queued lines
 
+    @_contained("queued", None)
     def _face_note_queued(self, handle: Any, text: str, voice: str, marker: str, interruptible: bool) -> None:
         """From ``_start_text`` (switch on): remember the line until its playout ends (B2)."""
         queue = getattr(self, "_face_queue", None)
@@ -537,8 +627,18 @@ class FaceEpisodeMixin:
 
     # ------------------------------------------------------------------------- the playout
 
-    async def _face_await_playout(self, handle: Any, marker: str, timeout: float) -> None:
-        """``_await_playout`` while the episode switch is on: the playout, or a face episode (B1)."""
+    async def _face_await_playout(self, handle: Any, marker: str, timeout: float) -> bool:
+        """``_await_playout`` while the episode switch is on (B1).  True when it waited; False after
+        a failure (counted; ``_await_playout`` then waits the plain way)."""
+        try:
+            await self._face_await_playout_inner(handle, marker, timeout)
+            return True
+        except Exception as exc:  # noqa: BLE001 - the face code never ends the interview
+            self._face_fail("playout", exc)
+            return False
+
+    async def _face_await_playout_inner(self, handle: Any, marker: str, timeout: float) -> None:
+        """The playout, or a face episode while it plays (B1)."""
         face = self._face
         assert face is not None
         loop = asyncio.get_running_loop()
@@ -627,7 +727,37 @@ class FaceEpisodeMixin:
     # ---------------------------------------------------------------------------- the hold
 
     async def _face_hold(self) -> str | None:
-        """Hold the interview for one face episode (the driver only).  Returns a stop outcome."""
+        """Hold the interview for one face episode (the driver only).  Returns a stop outcome.
+        Never raises (D1): a failure ends the episode cleanly and the interview goes on."""
+        try:
+            return await self._face_hold_inner()
+        except Exception as exc:  # noqa: BLE001 - the face code never ends the interview
+            self._face_fail("hold", exc)
+            await self._face_recover()
+            return self._stop_outcome()  # type: ignore[attr-defined]
+
+    async def _face_recover(self) -> None:
+        """After a failed hold: the pause is left, the hold released, and only what it cut is said
+        again (a cut reply, or the cut scripted lines); no face line and no re-asked question."""
+        face = self._face
+        machine = self.machine  # type: ignore[attr-defined]
+        with contextlib.suppress(Exception):
+            if machine.phase is R1Phase.PAUSED_MEDIA and not getattr(self, "_media_holding", False):
+                self._media_leave_pause()  # type: ignore[attr-defined]
+        if face is None:
+            return
+        with contextlib.suppress(Exception):
+            if face.holding:
+                self._face_release()
+        try:
+            await self._face_replay(face.resume_phase or machine.phase, nothing_else=True)
+        except Exception:  # noqa: BLE001 - the cut reply is dropped instead
+            with contextlib.suppress(Exception):
+                self._face_drop_replay()
+        with contextlib.suppress(Exception):
+            self._restart_silence_window()  # type: ignore[attr-defined]
+
+    async def _face_hold_inner(self) -> str | None:
         face = self._face
         assert face is not None and face.engine is not None
         engine = face.engine
@@ -643,6 +773,7 @@ class FaceEpisodeMixin:
         outcome: str | None = None
         departed = takeover = False
         resume_phase = machine.phase
+        face.resume_phase = resume_phase
         try:
             await self._face_cut(face.due_loop)
             if self._stop_outcome() is not None:  # type: ignore[attr-defined]
@@ -660,6 +791,7 @@ class FaceEpisodeMixin:
             in_transition = machine.phase is R1Phase.TRANSITION
             loop_started = loop.time()
             resume_phase = self._media_enter_pause(published="paused_face")  # type: ignore[attr-defined]
+            face.resume_phase = resume_phase
             entered = True
             ep = engine.open_episode()
             self._face_log.info(
@@ -718,13 +850,15 @@ class FaceEpisodeMixin:
                     engine_rp.end_question_lapsed()
                     engine_rp.wrap_question_lapsed(machine.roleplay_elapsed)
             if takeover:
+                # D3: the episode is closed; the camera pause says its lines and asks the question
+                # again, and nothing of the face episode is said or replayed after it.
                 released = True
-                self._face_release(replay_scripted=True)
+                self._face_release(replay_scripted=False)
+                self._face_drop_replay()
+                self._face_closed_by_camera()
                 stop = await self._media_hold()  # type: ignore[attr-defined]
                 if stop is not None:
-                    self._face_drop_replay()
                     return stop
-                await self._face_replay(resume_phase, nothing_else=True)
                 return self._stop_outcome()  # type: ignore[attr-defined]
             released = True
             self._face_release()
@@ -736,7 +870,8 @@ class FaceEpisodeMixin:
                 with contextlib.suppress(Exception):
                     self._media_leave_pause()  # type: ignore[attr-defined]
             if not released:
-                self._face_release()
+                with contextlib.suppress(Exception):
+                    self._face_release()
 
     def _face_release(self, *, replay_scripted: bool = True) -> None:
         """The hold is over: queue the cut scripted lines again in order (B2) and let waiters go."""
@@ -856,6 +991,7 @@ class FaceEpisodeMixin:
         if ep is None:
             return
         text, source = await self._face_line_text(kind, ep)
+        face.last_text = normalize(text)
         now = self._clock()  # type: ignore[attr-defined]
         first = not ep.first_said and kind in (KIND_FIRST, KIND_PAST)
         engine.line_started(kind, now)
@@ -892,27 +1028,55 @@ class FaceEpisodeMixin:
         assert face is not None
         said = face.said.setdefault(ep.number, set())
         pool = face_pool_of(self)
+        last = face.last_text
         if pool is not None and kind in POOL_KINDS:
             wait = POOL_WAIT_FAST_S if kind in (KIND_FIRST, KIND_PAST, KIND_ACK) else POOL_WAIT_SLOW_S
             task = asyncio.ensure_future(pool.next(kind, ep.episode_id))
+            late = functools.partial(self._face_pool_late, pool, ep.episode_id)
             line = None
             try:
                 line = await asyncio.wait_for(asyncio.shield(task), wait)
-            except (asyncio.TimeoutError, Exception):  # noqa: BLE001 - a fixed line is said instead
+            except asyncio.CancelledError:
+                task.add_done_callback(late)
+                raise
+            except asyncio.TimeoutError:
+                task.add_done_callback(late)  # its late line is given back, never said
+            except Exception:  # noqa: BLE001 - a fixed line is said instead
                 line = None
-            if line is not None and normalize(line.text) not in said:
-                said.add(normalize(line.text))
-                return line.text, str(line.source)
+            if line is not None:
+                norm = normalize(line.text)
+                if norm not in said and norm != last:
+                    said.add(norm)
+                    return line.text, str(line.source)
+                with contextlib.suppress(Exception):
+                    pool.give_back(line, ep.episode_id)  # not said: unused again
         fixed = (SETTLE_LINE,) if kind == KIND_SETTLE else tuple(FIXED_LINES.get(kind, ()))
         if not fixed:
             fixed = (SETTLE_LINE,)
-        for text in fixed:
-            if normalize(text) not in said:
-                said.add(normalize(text))
-                return text, "fixed"
-        turn = face.fixed_turns.get(kind, 0)
-        face.fixed_turns[kind] = turn + 1
-        return fixed[turn % len(fixed)], "fixed"
+        # D5: in turn, from where this kind last stopped (across episodes): an unsaid line of this
+        # episode first, and never the line said last.
+        start = face.fixed_turns.get(kind, 0) % len(fixed)
+        order = [fixed[(start + step) % len(fixed)] for step in range(len(fixed))]
+        pick = next((t for t in order if normalize(t) not in said and normalize(t) != last), None)
+        if pick is None:
+            pick = next((t for t in order if normalize(t) != last), order[0])
+        face.fixed_turns[kind] = (fixed.index(pick) + 1) % len(fixed)
+        said.add(normalize(pick))
+        return pick, "fixed"
+
+    def _face_pool_late(self, pool: Any, episode_id: str, task: Any) -> None:
+        """A pool line that came after its wait: given back unused, never said."""
+        if task.cancelled() or task.exception() is not None:
+            return
+        line = task.result()
+        if line is None:
+            return
+        with contextlib.suppress(Exception):
+            pool.give_back(line, episode_id)
+        with contextlib.suppress(Exception):
+            self._face_log.info(
+                "unknown_event", error_type="r1_face_pool_late", error_category=line.kind
+            )
 
     def _face_pool_after(self, kind: str, text: str) -> None:
         from r1_face_lines import face_pool_of
@@ -927,6 +1091,7 @@ class FaceEpisodeMixin:
 
     # --------------------------------------------------------------------- held turns (B3)
 
+    @_contained("held_turn", False)
     def _face_turn_held(self, turn: Any) -> bool:
         """A committed candidate turn during a hold: row written, no reply, recorded as held."""
         face = self._face
@@ -958,6 +1123,7 @@ class FaceEpisodeMixin:
         self._wake()  # type: ignore[attr-defined]
         return True
 
+    @_contained("held_reply", False)
     def _face_llm_held(self, reply: Any) -> bool:
         """``llm_node_stream`` during a hold: produce nothing; the reply is asked again after it."""
         face = self._face
@@ -971,12 +1137,14 @@ class FaceEpisodeMixin:
 
     # --------------------------------------------------------------------- the transcript
 
+    @_contained("is_line", False)
     def _face_is_line(self, slot: Any) -> bool:
         """From ``_remember_bot_turn``: her face lines never reach a model's context."""
         face = self._face
         handle_id = None if slot is None else getattr(getattr(slot, "handle", None), "id", None)
         return face is not None and handle_id is not None and str(handle_id) in face.tagged
 
+    @_contained("bot_turn", None)
     def _face_after_bot_turn(self, index: int | None, slot: Any, interrupted: bool) -> None:
         """After the row of one of her face lines is written: post its utterance row (it has
         finished or been cut, so ``played_ms`` and ``interrupted`` are final)."""
@@ -1016,6 +1184,7 @@ class FaceEpisodeMixin:
             self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", error_category="no_session")
             return
         face.utterances += 1
+        self._integrity_utterance_rows = getattr(self, "_integrity_utterance_rows", 0) + 1
         body = {"session_id": session_id, "rows": [row]}
         try:
             task = asyncio.ensure_future(self._face_deliver(body))
@@ -1045,15 +1214,30 @@ class FaceEpisodeMixin:
             fields["http_status"] = status
         self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", **fields)
 
+    @_contained("facts", dict)
     def _face_facts(self) -> dict[str, Any]:
-        """``session_facts``: how many utterance rows the API should expect."""
+        """``session_facts``: how many integrity utterance rows this session posted (every poster,
+        whatever the face mode): written once any row was posted, and as 0 in a session that could
+        post them (a Meet round with ``R1_LEXY_SIGHT`` on); left out otherwise (switches off: the
+        row is as before)."""
+        rows = int(getattr(self, "_integrity_utterance_rows", 0) or 0)
+        if rows > 0 or getattr(self, "_sight", None) is not None:
+            return {"integrity_utterances": rows}
+        return {}
+
+    @_contained("absent_now", False)
+    def _face_absent_now(self) -> bool:
+        """From the camera pause's resume (D3): a face episode will start at once (the face is
+        still out of view), so the camera resume leaves the question to the face episode."""
         face = self._face
-        if face is None or face.mode != "say":
-            return {}
-        return {"integrity_utterances": face.utterances}
+        return bool(
+            self._face_say() and face is not None and face.engine is not None
+            and self._face_state_key() == "absent"
+        )
 
     # -------------------------------------------------------------------------- the close
 
+    @_contained("close", None)
     def _face_close(self) -> None:
         """From ``_begin_exit``: stop the tick, close the episode, log the summary (posts in flight
         are left to finish on their own; nothing waits for them)."""
@@ -1102,6 +1286,7 @@ async def _await_value(value: Any) -> Any:
 # Unused names kept importable for the tester's reference (timings live in r1_face_presence).
 __all__ = [
     "BACK_HOLD_S", "CARRY_ON_LINE", "END_LINE", "FACE_END_OUTCOME", "FACE_SWITCH", "FaceEpisodeMixin",
-    "SETTLE_LINE", "UTTERANCE_KIND", "face_end_seconds", "face_switch", "is_protected", "post_utterances",
+    "FACE_MAX_FAILURES", "SETTLE_LINE", "UTTERANCE_KIND", "face_end_seconds", "face_switch",
+    "is_protected", "post_utterances",
     "retry_post",
 ]
