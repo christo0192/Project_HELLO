@@ -5863,6 +5863,78 @@ and what the browser looked like.
   - *Mid-call pressure:* a late `gov_first_drop_live_s` (minutes in) with climbs after it = something
     else on Recall's box took the CPU for a while, and the tile came back.
 
+### Lexy's voice in Meet: the CPU switches (R1_MEET_TILE_GOVERNOR, R1_MEET_TILE_MAX_QUALITY, R1_MEET_RECALL_VARIANT)
+
+Owner, 2026-12-18: Lexy's voice in Meet is "breaking and not clear". The audio RCA
+(`C:\tmp\lexy-vision\audio-rca\REPORT.md`, about 65 % confidence) found her voice reaches the bridge
+page clean, and the likeliest cause is CPU starvation on the Recall `web_4_core` bot (2.25 cores, no
+WebGL): a full-quality glow frame costs about 42-82 ms there against a 25 ms budget, and the governor
+HOLDS full quality for the first 20 s live, which is her opening. Three API switches let the owner
+test this by ear without a deploy. All three unset = today's bot, today's page URL and today's
+governor, byte for byte (tests: `app/api/src/__tests__/r1-meet-cpu-switches.test.ts`,
+`app/web/src/components/r1-meet-glow/glow-governor-tuning.test.ts`).
+
+- **`R1_MEET_TILE_GOVERNOR`** (API, read when a bridge page URL is built: at bot create and when a
+  human is present, like `R1_MEET_TILE`). Unset, blank or `hold` = today. `gentle` = the page URL
+  fragment carries `&gov=gentle` and the glow tile: starts at level 3 (half the points, no bloom, the
+  orb redrawn on every second frame at full resolution, the caption without blur); has no
+  full-quality hold (the 20 s settling window keeps level 3, it never draws level 0 during her
+  opening); after settling, climbs one level per 30 s of headroom (cost average under 15 ms AND
+  interval average under 100 ms, the existing rule) and never on a frame where she is speaking (the
+  climb waits for her first quiet frame); steps down by the existing rule. The resolution never
+  changes. Anything else = hold plus one alert `r1_meet_tile_tuning_invalid` per URL built.
+- **`R1_MEET_TILE_MAX_QUALITY`** (same reading). Unset or blank = no limit. `1`-`4` = the fragment
+  carries `&tmax=<n>` and the tile never draws above that level (`4` = the static orb for the whole
+  call); in hold mode it starts at that level. Anything else = no limit plus the same alert.
+- **`R1_MEET_RECALL_VARIANT`** (API, read at bot create only). Unset or blank = `web_4_core` (today).
+  `web_gpu` = Recall's 6-core box with WebGL (costs more per bot hour; the owner's decision, he said
+  2026-12-07 not to change the size without his word). `web` is accepted but is Recall's 0.25-core
+  box: never use it for Lexy. Anything else = `web_4_core` plus one alert
+  `r1_meet_recall_variant_invalid` per bot request. A bad value never fails or delays a bot.
+- **Only new bots change.** The switches are read when a bot is created (variant, and the page URL
+  when the bot is armed at create) or armed (page URL). A bot already scheduled keeps what it was
+  created with. No web redeploy is needed: the web reads `gov` and `tmax` from the fragment before
+  the ticket capture strips it.
+- **What the report shows for the mode.** No report field names the mode (the tile report table is
+  closed; no migration was added). Read it from the governor section:
+  - `gov_ceiling` set (1-4) and equal to the lowest level reached = a `R1_MEET_TILE_MAX_QUALITY` limit.
+  - Hold (with no limit) always draws level 0 until at least 20 s after live: `gov_l0_s` is 20 or more
+    and the first report's `quality` is 0 (`glow_q0_...` in the log line).
+  - Gentle shows `gov_l0_s` 0 (unless it climbed three times, at the earliest about 110 s after live),
+    `gov_l3_s` 20 or more, and the first report's `quality` is 3: the log line is `glow_q3_...` at
+    WARN level (the report logs quality 3 and above as warn; in gentle that is expected, not an
+    incident).
+  - The page also carries `data-gov-mode="gentle"` on the tile (not reported).
+- **A/B by ear (the owner's calls).** One booking per call, a fresh bot each time, the same laptop,
+  headset and room; listen to her opening minute and one long turn later.
+  1. Call 1, today: all three unset. After the call read the tile report (above): `quality_last`,
+     `gov_*`, and the audio section (`audio_conceal_x100`, `audio_worst_at_live_s`,
+     `audio_long_tasks`, `audio_long_task_ms`).
+  2. Call 2, gentle: `fly secrets set R1_MEET_TILE_GOVERNOR=gentle -a <api app>`, then book. Expect
+     `gov_l0_s` 0 or small, `gov_l3_s` 20 or more, fewer `audio_long_tasks` and a lower
+     `audio_long_task_ms` in the first minute than call 1 if the box was starved.
+  3. Call 3, classic: `fly secrets unset R1_MEET_TILE_GOVERNOR -a <api app>`, then
+     `fly secrets set R1_MEET_TILE=classic -a <api app>`. The report has `tile = classic` and no
+     governor section; long tasks should be at their lowest. If the voice is clean only here, the
+     drawing is the cause; if it breaks here too, the drawing is not (look at the bot size next).
+  4. Optional, only with the owner's word on cost: `fly secrets set R1_MEET_RECALL_VARIANT=web_gpu -a
+     <api app>` with the tile back to glow and hold, to see whether more CPU alone fixes it.
+- **Rollback** (each takes effect for the next bot; nothing else to undo):
+
+  ```powershell
+  fly secrets unset R1_MEET_TILE_GOVERNOR -a <api app>
+  fly secrets unset R1_MEET_TILE_MAX_QUALITY -a <api app>
+  fly secrets unset R1_MEET_RECALL_VARIANT -a <api app>
+  fly secrets unset R1_MEET_TILE -a <api app>
+  ```
+
+- **Expected saving (an estimate, not measured on Recall's box).** In hold, the first 20 s live (and
+  the time before live) draw level 0: 42-82 ms of script per frame at 15 fps there, about 0.6-0.85 of
+  a core. Level 3 costs 1-2 ms of script on the laptop (about 3-11 ms on the bot at the RCA's
+  3-5x factor), about 0.05-0.15 of a core, plus less raster (no bloom, the orb every second frame;
+  laptop total CPU at level 3 about 330-450 ms per second against 400-600 at level 2). So gentle
+  should free roughly half a core or more of the 2.25 during her opening, about 20-30 % of the box.
+
 ### Meet: microphone and camera required (R1_MEET_MEDIA_REQUIRED, ON by default)
 
 Owner request (2026-12-04): when the candidate mutes the microphone or turns the camera off, Lexy
