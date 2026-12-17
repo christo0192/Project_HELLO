@@ -4152,17 +4152,23 @@ class StreamGuard:
 
     def _scene_lead(self, out: list[str]) -> list[str]:
         """SCENE: an offer turn says its code-built compliment once, beside the reply's first
-        sentence (before it when that sentence asks)."""
-        self._scene_lead_done = True
+        sentence (before it when that sentence asks); a scene turn whose reply was only interview
+        text gets its camera answer in front."""
         try:
-            lead = self.ctx.scene.take_lead()  # type: ignore[attr-defined]
+            truth = getattr(self.ctx.sight, "truth", None)
+            taken = self.ctx.scene.take_lead(truth)  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 - the reply goes on without it
+            self._scene_lead_done = True
             return out
-        if not lead:
+        if not taken:
             return out
+        self._scene_lead_done = True
+        lead, in_front = taken
         self._emitted.append(lead)
         self._used += word_count(lead)
-        return [lead, *out] if out[0].rstrip().endswith("?") else [out[0], lead, *out[1:]]
+        if in_front or out[0].rstrip().endswith("?"):
+            return [lead, *out]
+        return [out[0], lead, *out[1:]]
 
     def _vet_base(self, sentence: str) -> list[str]:
         if self._done:

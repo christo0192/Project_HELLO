@@ -462,14 +462,26 @@ class TestCompliments(SceneSim):
     async def offered(self, sim: SimpleNamespace) -> str:
         await self.ready(sim, compliments=True)
         self.scene(sim, compliments=True)  # a second agreeing note: the unmeasured subjects too
-        return await self.note_for(sim, "I work in retail sales at the moment.")
+        # CHANGED (review B1): the offer's line is built by code and picked at random; the first
+        # choice (the glasses) keeps these tests deterministic
+        with mock.patch("r1_lexy_scene.secrets.choice", lambda seq: seq[0]):
+            return await self.note_for(sim, "I work in retail sales at the moment.")
 
     async def test_an_opening_turn_gets_one_offer_when_the_packet_allows(self) -> None:
+        # CHANGED (review B1): the model is never invited (no option block in the prompt); the
+        # reply carries one code-built compliment from the note's offered subjects
+        from r1_lexy_compliment import compliment_lines, sight_pure
+
         sim = await self.boot_scene("on", compliments="on")
         text = await self.offered(sim)
-        self.assertIn("[compliment option:", text)
-        self.assertIn("glasses = their glasses", text)
-        self.assertIn("smile = their smile", text)
+        self.assertNotIn("[compliment option:", text)
+        info = sim.interview._latest_reply.scene
+        self.assertTrue(info.unprompted)
+        self.assertIn("glasses", info.offered)
+        self.assertIn("smile", info.offered)
+        self.assertEqual((info.lead, info.lead_subject), ("Nice glasses, by the way.", "glasses"))
+        self.assertIn(info.lead, compliment_lines("glasses", info.note))
+        self.assertTrue(sight_pure(info.lead, info.note))
 
     async def test_no_offer_without_the_packet_flag_or_the_switch(self) -> None:
         sim = await self.boot_scene("on", compliments="on")
@@ -508,12 +520,17 @@ class TestCompliments(SceneSim):
         return " ".join([*guard.feed(text), *guard.flush()]).strip()
 
     async def test_b2_kept_whole_with_an_offer_and_cut_without_one(self) -> None:
+        # CHANGED (review B1): the model's own compliment is judged with nothing offered (it
+        # goes); the code-built line is placed before the reply's question, once
         line = "Nice glasses, by the way. So tell me about your current role?"
         sim = await self.boot_scene("on", compliments="on")
         await self.offered(sim)
         _reply, ctx = await self.guard_for(sim)
         self.assertEqual(self.say(ctx, line), line)
         self.assertEqual([s for s in ctx.scene.kept], [("Nice glasses, by the way.", "glasses")])
+        _reply, ctx = await self.guard_for(sim)
+        self.assertEqual(self.say(ctx, "Insurance, nice. Why insurance?"),
+                         "Insurance, nice. Nice glasses, by the way. Why insurance?")
 
         plain = await self.boot_scene("on", compliments="on")
         await self.ready(plain)
@@ -522,12 +539,14 @@ class TestCompliments(SceneSim):
         self.assertEqual(self.say(ctx, line), "So tell me about your current role?")
 
     async def test_b1_passes_unchanged(self) -> None:
+        # CHANGED (review B1): the offer turn's code-built line goes in front of the question;
+        # the reply itself passes unchanged
         line = ("Walk me through your selling style, and on top of that, how did you light up "
                 "the pipeline?")
         sim = await self.boot_scene("on", compliments="on")
         await self.offered(sim)
         _reply, ctx = await self.guard_for(sim)
-        self.assertEqual(self.say(ctx, line), line)
+        self.assertEqual(self.say(ctx, line), f"Nice glasses, by the way. {line}")
 
     async def test_read_live_per_sentence(self) -> None:
         sim = await self.boot_scene("on", compliments="on")
@@ -555,22 +574,24 @@ class TestCompliments(SceneSim):
         sim = await self.boot_scene("on", compliments="on")
         await self.offered(sim)
         reply, ctx = await self.guard_for(sim)
-        said = self.say(ctx, "Nice glasses, by the way. So what do you sell?")
+        said = self.say(ctx, "So what do you sell?")  # CHANGED (review B1): the line is code's
+        self.assertEqual(said, "Nice glasses, by the way. So what do you sell?")
         slot = SimpleNamespace(handle=SimpleNamespace(id="sp-2"), source="generate_reply",
                                reply=reply, finished_at=None)
         sim.interview._scene_after_bot_turn(41, slot, False, said)
         await self.until(lambda: len(sim.posts) == 1)
         row = self.rows(sim)[0]
         self.assertEqual((row["kind"], row["subject"], row["episode_id"], row["source"]),
-                         ("compliment", "glasses", "cp-1", "generated"))
+                         ("compliment", "glasses", "cp-1", "fixed"))
         self.assertEqual(row["note_id"], "1-2")
         rt = sim.interview._scene
         self.assertEqual(rt.compliments.subjects, {"glasses"})
         await self.until(lambda: any(path == KEEP_PATH for path, _ in sim.looks))
         self.assertIn("integrity_utterances", sim.interview._face_facts())
         # no second unprompted offer
-        later = await self.note_for(sim, "I have been in sales for four years.")
-        self.assertNotIn("[compliment option:", later)
+        await self.note_for(sim, "I have been in sales for four years.")
+        later = sim.interview._latest_reply
+        self.assertFalse(getattr(getattr(later, "scene", None), "unprompted", False))
 
     async def test_a_scene_turn_cuts_a_wrong_value_and_anything_forbidden(self) -> None:
         sim = await self.boot_scene("on")

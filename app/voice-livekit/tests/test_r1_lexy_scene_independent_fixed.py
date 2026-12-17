@@ -285,13 +285,18 @@ class ClosedWorldTables(unittest.TestCase):
             with self.subTest(line=line):
                 text = guard_run(line, the_note=value, previous=value,
                                  offered=comp.note_subjects(value))[0]
-                self.assertEqual(text, line)
+                # CHANGED (review B1): a scene reply that is only interview text gets the camera
+                # answer built from the note in front, once; the line itself is unchanged
+                self.assertIn(text, (line, f"{comp.fallback_line(value, None)} {line}"))
 
     def test_ordinary_interview_lines_pass_on_every_turn(self) -> None:
         for line in ORDINARY:
             for scene_turn in (True, False):
                 with self.subTest(line=line, scene_turn=scene_turn):
-                    self.assertEqual(guard_run(line, scene_turn=scene_turn)[0], line)
+                    # CHANGED (review B1): on a scene turn the camera answer may go in front
+                    front = f"{comp.fallback_line(note(), None)} " if scene_turn else ""
+                    self.assertIn(guard_run(line, scene_turn=scene_turn)[0],
+                                  (line, f"{front}{line}"))
 
     def test_a_sight_claim_on_an_ordinary_turn_needs_a_note_too(self) -> None:
         for line in ("By the way, you're wearing a red shirt.", "I can see a window behind you.",

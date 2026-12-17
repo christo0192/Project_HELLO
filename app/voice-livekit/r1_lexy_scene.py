@@ -408,6 +408,8 @@ class SceneGuard:
     #: a pure sentence (or the fallback) was said on this scene turn
     pure_seen: bool = False
     fallback_said: bool = False
+    #: a scene turn with only interview text: the line the guard puts in front ("" = the truth)
+    front: str | None = None
     _fell_back: bool = False
     #: (the sentence as vetted, the subject) of every compliment the judge kept
     kept: list[tuple[str, str]] = field(default_factory=list)
@@ -443,18 +445,26 @@ class SceneGuard:
             self._cache.setdefault(result[0], result)
         return result
 
-    def take_lead(self) -> str | None:
-        """The code-built compliment for this offer turn (the guard places it once; an early
-        release that is rolled back asks again); it is recorded as kept."""
+    def take_lead(self, truth: str | None = None) -> tuple[str, bool] | None:
+        """``(line, in_front)``: a scene turn's camera answer (the note line, or ``truth``) when
+        the reply had only interview text, else the offer turn's code-built compliment (the
+        guard places it once; a rolled-back early release asks again; recorded as kept)."""
         if self.failed:  # D7: after a failure the reply gets the base rules only
             return None
+        if self.front is not None:
+            line = self.front or truth
+            return (line, True) if line else None
         lead = self.lead
+        if lead and self.block() is not None:  # read live: the kill switch, a face, a hold
+            return None
         if lead and self.lead_subject and (lead, self.lead_subject) not in self.kept:
             self.kept.append((lead, self.lead_subject))
-        return lead or None
+        return (lead, False) if lead else None
 
     def _vet(self, sentence: str) -> tuple[str, bool, bool]:
-        from r1_lexy_compliment import accuses, plain_trigger, reply_forbidden, strip_clauses
+        from r1_lexy_compliment import (
+            accuses, closed_world, find, reply_forbidden, sight_claim, strip_clauses,
+        )
 
         # 1. the never-list (D2, every reply): the clause goes, a sentence still on it goes whole
         sentence, cut = strip_clauses(sentence, lambda c: bool(reply_forbidden(c)))
@@ -468,24 +478,31 @@ class SceneGuard:
             return self._scene_fallback()
         if self.scene_turn:
             return self._vet_scene(sentence)
-        # 3. any other turn (plain, offer, second-person): no appearance statement at all; the
-        # offer's compliment is built by code (``lead``), never written by the model
-        if self.second_person:
-            def bad(clause: str) -> bool:
-                return plain_trigger(clause) not in (None, "cue")
-        else:
-            def bad(clause: str) -> bool:
-                return plain_trigger(clause) is not None
-        sentence, cut = strip_clauses(sentence, bad)
-        if cut:
-            self.reasons.append("appearance")
+        # 3. any other turn (plain, offer, second-person): the rules of before; the model is never
+        # invited to compliment (the offer's line is built by code, ``lead``), so a compliment
+        # it writes is judged with nothing offered, and nothing here sets ``scene_kept``
+        compliment = bool(find(sentence))
+        if compliment:
+            sentence, _subject, why = self.compliments.judge(
+                sentence, offered={}, note=self.note, unprompted=self.unprompted,
+                presence=self.presence(), episode_open=False, taken=bool(self.kept),
+                previous=self.previous,
+            )
+            self.reasons += ["not_offered"] if why else []
+            if not sentence:
+                return "", False, False
+        if compliment or sight_claim(sentence):
+            sentence, wrong, _backed = closed_world(sentence, self.note)
+            if wrong:
+                self.reasons.append("wrong_value")
         return sentence, False, False
 
     def _vet_scene(self, sentence: str) -> tuple[str, bool, bool]:
         """Review B1: on a scene turn an appearance statement is said only when it is sight-pure
         (every word in the note's vocabulary); the consistency checks run on top."""
         from r1_lexy_compliment import (
-            appearance_trigger, closed_world, find, short_unsure, sight_pure, strip_clauses,
+            appearance_trigger, closed_world, fallback_line, find, short_unsure, sight_pure,
+            strip_clauses,
         )
 
         note = self.note
@@ -505,6 +522,11 @@ class SceneGuard:
                 if short_unsure(sentence):
                     self.reasons.append("short")
                     return self._scene_fallback()
+                if not self.pure_seen and not self.fallback_said and len(sentence.split()) > 5:
+                    # the camera question must not go unanswered: the guard puts the note line
+                    # (or the truth line) in front of this reply, once
+                    self.fallback_said = self.pure_seen = True
+                    self.front = fallback_line(note, self.topic) or ""
                 return sentence, False, False  # interview text: the interview goes on
         # a pure sentence: the judge (compliments) and the closed world on top
         kept_subject = None

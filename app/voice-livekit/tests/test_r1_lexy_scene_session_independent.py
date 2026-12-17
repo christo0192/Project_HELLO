@@ -544,15 +544,28 @@ class TestLookNow(SceneSession):
 
 class TestCompliments(SceneSession):
     async def offer_turn(self, sim: SimpleNamespace, text: str = "I sell insurance.") -> str:
-        await self.speak(sim, text)
+        # CHANGED (review B1): the offer's code-built line is picked at random; the first choice
+        # (the glasses) keeps these tests deterministic
+        with mock.patch("r1_lexy_scene.secrets.choice", lambda seq: seq[0]):
+            await self.speak(sim, text)
         return self.note_of(sim)
+
+    @staticmethod
+    def offer_of(sim: SimpleNamespace) -> Any:
+        """CHANGED (review B1): the latest reply's scene info (the offer is no longer in the
+        prompt)."""
+        return getattr(getattr(sim.interview, "_latest_reply", None), "scene", None)
 
     async def test_an_icebreaker_turn_gets_an_offer_from_two_agreeing_notes(self) -> None:
         sim = await self.boot_scene()
         await self.ready(sim)
         text = await self.offer_turn(sim)
-        self.assertIn("[compliment option:", text)
-        self.assertIn("smile = their smile", text)
+        # CHANGED (review B1): no option block in the prompt; the reply carries the offer
+        self.assertNotIn("[compliment option:", text)
+        info = self.offer_of(sim)
+        self.assertTrue(info.unprompted)
+        self.assertIn("smile", info.offered)
+        self.assertEqual(info.lead, "Nice glasses, by the way.")
         self.assertNotIn("camera check note", text)
 
     async def test_no_offer_without_every_gate(self) -> None:
@@ -576,9 +589,11 @@ class TestCompliments(SceneSession):
         sim = await self.boot_scene()
         await self.ready(sim)
         await self.offer_turn(sim)
+        # CHANGED (review B1): the model's own compliment goes; the code-built one is placed
         said = await self.reply(sim, "Insurance, nice. Love the glasses, by the way. "
                                      "What kind of insurance?")
-        self.assertIn("glasses", said)
+        self.assertEqual(said, "Insurance, nice. Nice glasses, by the way. "
+                               "What kind of insurance?")
         rows = self.bot_rows(sim)
         self.assertEqual([(r["kind"], r["episode_id"], r["subject"], r["note_id"])
                           for r in rows], [("compliment", "cp-1", "glasses", "1-2")])
@@ -595,11 +610,16 @@ class TestCompliments(SceneSession):
         sim = await self.boot_scene()
         await self.ready(sim)
         rt = sim.interview._scene
+        # CHANGED (review B1): the line is code's, so an offer goes unused only when its line is
+        # not said (cut off before the subject word); three offers at most
         for n in range(3):
-            self.assertIn("compliment option", await self.offer_turn(sim, f"Answer {n} here."))
-            await self.reply(sim, "Okay. Tell me more?")
+            await self.offer_turn(sim, f"Answer {n} here.")
+            self.assertTrue(self.offer_of(sim).unprompted)
+            await self.reply(sim, "Okay. Tell me more?", said="Okay.", interrupted=True)
         self.assertEqual(rt.compliments.offers, 3)
-        self.assertNotIn("compliment option", await self.offer_turn(sim, "Answer four."))
+        self.assertEqual(rt.compliments.given, [])
+        await self.offer_turn(sim, "Answer four.")
+        self.assertFalse(getattr(self.offer_of(sim), "unprompted", False))
 
     async def test_no_offer_in_the_mock_call(self) -> None:
         sim = await self.boot_scene()
