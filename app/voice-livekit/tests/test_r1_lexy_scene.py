@@ -526,7 +526,8 @@ class TestCompliments(SceneSim):
         sim = await self.boot_scene("on", compliments="on")
         await self.offered(sim)
         _reply, ctx = await self.guard_for(sim)
-        # CHANGED (review B1, round 2): the first sentence (the model's compliment) went, so no line is placed
+        # CHANGED (review B1, round 2): the first sentence (the model's compliment) went, so no line
+        # is placed
         self.assertEqual(self.say(ctx, line), "So tell me about your current role?")
         self.assertEqual(ctx.scene.kept, [])
         _reply, ctx = await self.guard_for(sim)
@@ -547,7 +548,8 @@ class TestCompliments(SceneSim):
         sim = await self.boot_scene("on", compliments="on")
         await self.offered(sim)
         _reply, ctx = await self.guard_for(sim)
-        self.assertEqual(self.say(ctx, line), f"{line} Nice glasses, by the way.")  # CHANGED (review B1, round 2)
+        # CHANGED (review B1, round 2)
+        self.assertEqual(self.say(ctx, line), f"{line} Nice glasses, by the way.")
 
     async def test_read_live_per_sentence(self) -> None:
         sim = await self.boot_scene("on", compliments="on")
@@ -576,7 +578,8 @@ class TestCompliments(SceneSim):
         await self.offered(sim)
         reply, ctx = await self.guard_for(sim)
         said = self.say(ctx, "So what do you sell?")  # CHANGED (review B1): the line is code's
-        self.assertEqual(said, "So what do you sell? Nice glasses, by the way.")  # CHANGED (review B1, round 2)
+        # CHANGED (review B1, round 2)
+        self.assertEqual(said, "So what do you sell? Nice glasses, by the way.")
         slot = SimpleNamespace(handle=SimpleNamespace(id="sp-2"), source="generate_reply",
                                reply=reply, finished_at=None)
         sim.interview._scene_after_bot_turn(41, slot, False, said)
@@ -598,7 +601,8 @@ class TestCompliments(SceneSim):
         sim = await self.boot_scene("on")
         await self.ready(sim)
         await self.note_for(sim, "What am I wearing?")
-        # CHANGED (review B1, round 2): a scene turn says only the code-built answer, whatever the model wrote
+        # CHANGED (review B1, round 2): a scene turn says only the code-built answer, whatever the
+        # model wrote
         from r1_lexy_compliment import SCENE_BRIDGES, SCENE_OPENERS
 
         for model in ("You're in a blue shirt.",

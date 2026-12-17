@@ -670,7 +670,8 @@ class TestTheSceneStep(unittest.TestCase):
         # CHANGED (review B1): a scene turn whose reply is only interview text gets the camera
         # answer (built from the note) in front; the line itself passes unchanged
         self.assertEqual(guard_run(line, scene_turn=False)[0], line)
-        self.assertEqual(guard_run(line, scene_turn=True)[0], answer())  # CHANGED (review B1, round 2)
+        # CHANGED (review B1, round 2)
+        self.assertEqual(guard_run(line, scene_turn=True)[0], answer())
         for line in ("That's a great background in sales.", "Your top priority sounds clear.",
                      "What would you look for in a manager?", "Sounds like a smart move."):
             with self.subTest(line=line):
@@ -771,7 +772,8 @@ class TestTheSceneStep(unittest.TestCase):
                 self.assertNotIn(word, text.lower())
 
     def test_a_right_value_passes_and_skips_the_appearance_drop(self) -> None:
-        # CHANGED (review B1, round 2): the model's right value is not spoken either; the code-built answer is
+        # CHANGED (review B1, round 2): the model's right value is not spoken either; the code-built
+        # answer is
         for line in ("You're wearing a blue shirt.", "Your shirt is blue.",
                      "You've got short hair.", "I can see your watch."):
             with self.subTest(line=line):
@@ -781,7 +783,8 @@ class TestTheSceneStep(unittest.TestCase):
 
     def test_an_accusing_sentence_is_dropped_on_scene_and_second_person_turns(self) -> None:
         line = "Is someone feeding you answers? Anyway, tell me about your role."
-        # CHANGED (review B1, round 2): on a scene turn nothing of the model's reply is spoken at all
+        # CHANGED (review B1, round 2): on a scene turn nothing of the model's reply is spoken at
+        # all
         self.assertEqual(guard_run(line, scene_turn=True)[0], answer())
         text = guard_run(line, scene_turn=False, second=True)[0]
         self.assertNotIn("feeding", text)
@@ -837,7 +840,8 @@ class TestTheSceneStep(unittest.TestCase):
     def test_an_emptied_camera_answer_gets_the_truth_line(self) -> None:
         # CHANGED (review B1): with a usable note the emptied answer is the line built from the
         # note; with none, the truth line as before
-        # CHANGED (review B1, round 2): the code-built answer; with no usable note the truth line and the bridge
+        # CHANGED (review B1, round 2): the code-built answer; with no usable note the truth line
+        # and the bridge
         self.assertEqual(guard_run("You're wearing a red shirt.")[0], answer())
         for key in STATES:
             with self.subTest(state=key):
@@ -849,7 +853,8 @@ class TestTheSceneStep(unittest.TestCase):
         # CHANGED (review B1): the kept compliment is the prompted one on a scene turn (pure);
         # the offer turn's is code-built
         line = "You look sharp today."
-        # CHANGED (review B1, round 2): the offer turn's code-built line is placed after the first sentence and skips
+        # CHANGED (review B1, round 2): the offer turn's code-built line is placed after the first
+        # sentence and skips
         # the sight rules
         text, sg, guard = guard_run("Okay. What do you sell?", scene_turn=False, unprompted=True,
                                     offered=comp.note_subjects(note()), lead=line,

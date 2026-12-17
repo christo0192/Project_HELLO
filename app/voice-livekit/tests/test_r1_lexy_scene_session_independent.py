@@ -332,7 +332,8 @@ class TestSceneAnswers(SceneSession):
         self.assertIn(CAMERA_RULES, first)
         self.assertEqual(sim.looks, [])
         said = await self.reply(sim, "Yeah, I can see you. You have a beautiful specs on.")
-        # CHANGED (review B1, round 2): the answer is built by code; none of the model's words are said
+        # CHANGED (review B1, round 2): the answer is built by code; none of the model's words are
+        # said
         self.assertNotIn("beautiful", said)
         self.assertTrue(said.startswith(("Yes, I can see you", "Yeah, I can see you")), said)
         await self.speak(sim, "Great, so I sell insurance.")

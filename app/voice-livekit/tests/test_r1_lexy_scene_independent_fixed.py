@@ -277,7 +277,8 @@ class ClosedWorldTables(unittest.TestCase):
                           offered=comp.note_subjects(value or note()))
                 text = guard_run(line, **kw)[0]
                 self.assertNotEqual(text, line)
-                # CHANGED (review B1, round 2): no word of the model's line is spoken; the answer is code's
+                # CHANGED (review B1, round 2): no word of the model's line is spoken; the answer is
+                # code's
                 self.assertEqual(text, guard_run("Okay.", **kw)[0])
 
     def test_backed_and_ordinary_sentences_survive_untouched(self) -> None:
@@ -285,7 +286,8 @@ class ClosedWorldTables(unittest.TestCase):
         for line, value in CLOSED_WORLD_SURVIVE:
             with self.subTest(line=line):
                 kw = dict(the_note=value, previous=value, offered=comp.note_subjects(value))
-                # CHANGED (review B1, round 2): on a scene turn the answer is all code, whatever the model wrote; on
+                # CHANGED (review B1, round 2): on a scene turn the answer is all code, whatever the
+                # model wrote; on
                 # a plain turn an ordinary line still passes (a sight claim there is cut)
                 self.assertEqual(guard_run(line, **kw)[0], guard_run("Okay.", **kw)[0])
 
@@ -293,7 +295,8 @@ class ClosedWorldTables(unittest.TestCase):
         for line in ORDINARY:
             for scene_turn in (True, False):
                 with self.subTest(line=line, scene_turn=scene_turn):
-                    # CHANGED (review B1, round 2): a scene turn says the code-built answer, never the line
+                    # CHANGED (review B1, round 2): a scene turn says the code-built answer, never
+                    # the line
                     expected = answer() if scene_turn else line
                     self.assertEqual(guard_run(line, scene_turn=scene_turn)[0], expected)
 
@@ -310,7 +313,8 @@ class ClosedWorldTables(unittest.TestCase):
     def test_the_owner_s_example_stays_whole_with_glasses(self) -> None:
         line = "Yeah, I can see you. You have a beautiful specs on."
         offer = comp.note_subjects(note())
-        # CHANGED (review B1, round 2): the code-built answer carries the glasses compliment; with glasses = no, none
+        # CHANGED (review B1, round 2): the code-built answer carries the glasses compliment; with
+        # glasses = no, none
         self.assertEqual(guard_run(line, offered=offer, topic="glasses")[0],
                          answer(note(), "glasses", "Nice glasses, by the way."))
         self.assertEqual(guard_run(line, the_note=note(glasses="no"), previous=note(glasses="no"),
@@ -430,7 +434,8 @@ class ContainmentUnits(unittest.TestCase):
 
     def test_a_failing_step_passes_the_sentence_and_tells_the_session_once(self) -> None:
         seen: list[str] = []
-        # CHANGED (review B1, round 2): on a plain turn (a scene turn never runs the model-text step at all)
+        # CHANGED (review B1, round 2): on a plain turn (a scene turn never runs the model-text step
+        # at all)
         sg = scene.SceneGuard(compliments=comp.Compliments(), scene_turn=False, note=note(),
                               on_error=lambda exc: seen.append(type(exc).__name__))
         with mock.patch.object(scene.SceneGuard, "_vet", side_effect=KeyError("x")):

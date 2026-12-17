@@ -374,6 +374,39 @@ class TestOfferLinePlacement(unittest.TestCase):
         self.assertEqual(out, "So what do you sell?")
 
 
+class TestStepOut(unittest.TestCase):
+    """CHANGED (review B1, round 2): the mock-call step-out is code-built while the scene is on
+    (no generation): a fact from a fresh confident note, else the sight's fixed line."""
+
+    def fake(self, facts: str | None, the_note: Any) -> Any:
+        from types import SimpleNamespace
+
+        rt = SimpleNamespace(receiver=SimpleNamespace(last_note=SimpleNamespace(note=the_note)))
+        return SimpleNamespace(_scene_active=lambda: rt, _scene_step_out_facts=lambda: facts,
+                               _sight_fixed_turns=0, _scene_fail=lambda *a: None)
+
+    def test_a_fact_from_the_note(self) -> None:
+        from types import SimpleNamespace
+
+        from r1_lexy_scene import SceneMixin
+
+        line = SceneMixin._scene_step_out_line(self.fake("glasses=yes", note()),
+                                               SimpleNamespace(key="present"))
+        self.assertTrue(line.startswith("Stepping out of the call for a second: yes, I can see"))
+        self.assertTrue(line.endswith("Back to the call."))
+        self.assertEqual(comp.reply_forbidden(line), [])
+
+    def test_the_fixed_line_without_a_note(self) -> None:
+        from types import SimpleNamespace
+
+        from r1_lexy_scene import SceneMixin
+        from r1_lexy_sight import STEP_OUT_FIXED
+
+        for key in ("present", "absent"):
+            line = SceneMixin._scene_step_out_line(self.fake(None, None), SimpleNamespace(key=key))
+            self.assertIn(line, STEP_OUT_FIXED[key])
+
+
 class TestRound2(unittest.TestCase):
     """The reviewer's second attack: on a scene turn no word of the model's reply is spoken."""
 
