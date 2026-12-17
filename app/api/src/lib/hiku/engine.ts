@@ -148,6 +148,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MISMATCH_HALT_COUNT = 3;
 /** Calibration slice 1: the longest interim line the status line shows. */
 export const INTERIM_STATUS_MAX = 80;
+
+/** Slice 1 review: what the one last step after a limit is told (fixed text, no model or user words). */
+export const HIKU_LIMIT_NOTE = Object.freeze({
+  steps: 'This question has used all its steps. Answer now with what you have found, in one reply, with no tool calls. If something is still unknown, say what in a few words.',
+  tools: 'This question has used all its lookups. Answer now with what you have found, in one reply, with no tool calls. If something is still unknown, say what in a few words.',
+});
 const FINAL_STATES = new Set(['awaiting_confirmation', 'done', 'failed', 'interrupted', 'cancelled']);
 
 /** R32: failed steps where the model may have run count at the step cap; the others cost nothing. */
@@ -839,9 +845,20 @@ export class HikuEngine {
     let repairHint: string | null = null;
     let repairUsed = false;
     const chatKind = chatKindOverride ?? conversation.kind;
+    // Slice 1 review (limits): once a per-turn limit is reached (steps, tool calls, loopback requests) the
+    // turn gets ONE last step that tells the model to answer with what it has, instead of a dead end.
+    let finalNote: string | null = null;
+    let finalRan = false;
 
     for (let step = 1; ; step += 1) {
-      if (step > this.config.limits.stepsPerTurn) return this.end(run, 'done', 'turn_limit', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+      if (finalRan) return this.end(run, 'done', 'turn_limit', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+      if (step > this.config.limits.stepsPerTurn && finalNote === null) finalNote = HIKU_LIMIT_NOTE.steps;
+      if (finalNote !== null) {
+        finalRan = true;
+        // The last step is never repaired.
+        repairUsed = true;
+        repairHint = null;
+      }
       const stop = await this.stopReason(run);
       if (stop) return stop;
 
@@ -863,7 +880,7 @@ export class HikuEngine {
           enabledTools,
           progress,
           limits: {
-            steps_left_in_turn: this.config.limits.stepsPerTurn - step,
+            steps_left_in_turn: Math.max(0, this.config.limits.stepsPerTurn - step),
             tool_calls_left: Math.max(0, this.config.limits.toolCallsPerTurn - limits.callsThisTurn),
           },
           notes,
@@ -873,6 +890,7 @@ export class HikuEngine {
         olderToolCalls: older,
         currentResults: results,
         repairHint,
+        finalNote,
         boundary: this.boundary(),
         maxMessages: this.config.context.maxMessages,
         maxChars: this.config.context.maxChars,
@@ -916,6 +934,7 @@ export class HikuEngine {
       if (!result.ok) return this.handleFailure(run, result.code);
 
       const envelope = parseEnvelope(result.text);
+      if (!envelope.ok && finalNote !== null) return this.end(run, 'done', 'turn_limit', { kind: 'notice', body: HIKU_TEXT.turnLimit });
       if (!envelope.ok) {
         if (!repairUsed) {
           repairUsed = true;
@@ -926,8 +945,12 @@ export class HikuEngine {
       }
       let say = normalizeModelText(envelope.say, this.config.context.sayMaxChars);
       let asks = envelope.actions.ask.map((a) => normalizeModelText(a, 500)).filter((a) => a !== '');
-      const calls = envelope.actions.tool_calls;
+      // The last step after a limit runs no tool: anything it asks for is ignored.
+      const calls = finalNote === null ? envelope.actions.tool_calls : [];
       let choices = envelope.actions.choices;
+      if (finalNote !== null && say === '' && asks.length === 0 && !choices) {
+        return this.end(run, 'done', 'turn_limit', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+      }
 
       if (calls.length === 0 && say === '' && asks.length === 0 && !choices) {
         if (!repairUsed) {
@@ -977,7 +1000,7 @@ export class HikuEngine {
         }
       }
       if (guardNotice) await this.append(run, 'notice', guardNotice);
-      if (calls.length === 0) return this.end(run, 'done', null, null);
+      if (calls.length === 0) return this.end(run, 'done', finalNote !== null ? 'turn_limit' : null, null);
 
       limits.startStep();
       let liveProposed = false;
@@ -1046,7 +1069,8 @@ export class HikuEngine {
         run.heldLiveText = null;
         if (held !== '' && results.length > firstResult && results[firstResult].interim === undefined) results[firstResult] = { ...results[firstResult], interim: held };
       }
-      if (limitHit) return this.end(run, 'done', 'turn_limit', { kind: 'notice', body: HIKU_TEXT.turnLimit });
+      // A per-turn limit was reached: one last step answers with what was found.
+      if (limitHit) finalNote = HIKU_LIMIT_NOTE.tools;
     }
   }
 

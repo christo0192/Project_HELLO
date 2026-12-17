@@ -193,6 +193,8 @@ export interface HikuRenderInput {
   currentResults: readonly HikuRenderedToolResult[];
   /** One-line reason the previous reply could not be used (the repair step). */
   repairHint?: string | null;
+  /** Slice 1 review: the one last step after a per-turn limit (fixed server text). */
+  finalNote?: string | null;
   boundary: string;
   maxMessages: number;
   maxChars: number;
@@ -311,7 +313,8 @@ export function renderStepInput(input: HikuRenderInput): HikuRendered {
     ? `\n<repair>Your previous reply could not be used: ${escapeText(input.repairHint)}. Write the reply again: the reply text first, then exactly one hiku-actions block at the very end.</repair>`
     : '';
   const personal = input.personal ? `\n${input.personal}` : '';
-  const assemble = (parts: readonly string[]): string => `${context}${personal}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}\n`;
+  const final = input.finalNote ? `\n<limit>${escapeText(input.finalNote)}</limit>` : '';
+  const assemble = (parts: readonly string[]): string => `${context}${personal}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}${final}\n`;
 
   const partsFor = (messages: readonly HikuMessage[], compact: boolean): Part[] => {
     const parts: Part[] = [];
