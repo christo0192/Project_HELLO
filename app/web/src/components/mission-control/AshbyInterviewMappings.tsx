@@ -39,11 +39,12 @@ export function interviewMappingErrorCopy(err: unknown): string {
   }
 }
 
-type MappedAs = 'shared' | 'screening' | 'r1_interview';
+type MappedAs = 'shared' | 'screening' | 'r1_interview' | 'listed';
 /** Why a job cannot be picked. */
 const MAPPED_GROUP: Record<MappedAs, string> = {
   shared: 'Already live for Lexy, through TA Screening',
-  screening: 'In TA Screening, not live (resume it there)',
+  screening: 'In TA Screening, not live there',
+  listed: 'Already in one of the two lists',
   r1_interview: 'Already in AI Screening',
 };
 
@@ -82,7 +83,7 @@ export function AshbyInterviewMappings({
   /** Open jobs; a job live in either list stays listed, disabled, with the reason. */
   const options = useMemo(() => {
     const kindOf = new Map<string, MappedAs>();
-    for (const id of mappedJobIds) kindOf.set(id, 'screening');
+    for (const id of mappedJobIds) kindOf.set(id, 'listed');
     for (const m of mappings) {
       kindOf.set(m.externalJobId, m.kind === 'r1_interview' ? 'r1_interview' : m.status === 'enabled' ? 'shared' : 'screening');
     }

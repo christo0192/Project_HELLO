@@ -445,6 +445,22 @@ describe('the application must still be at this mapping\'s AI stage', () => {
     expect(w.applyCalls[0]).toMatchObject({ name: NAME, phoneE164: NUMBER_E164 });
   });
 
+  it('a number an administrator saved: Ashby is read again, then the person is admitted', async () => {
+    const saved = { applicationLinkId: LINK_ID, numberSaved: true };
+    const result = { status: 'eligible', engagementId: 'eng_1', profileOutcome: 'number_shared',
+      numberApplied: false, identityApplied: false, intakeStamped: false } as World['applyResult'];
+    const tags: string[] = [];
+    const storeOver = { enqueueNewApplicationTag: async (id: string) => { tags.push(id); return { status: 'inserted' }; } };
+    await runProfile(newWorld({ applyResult: result }), { payload: saved, storeOver });
+    expect(tags).toEqual([LINK_ID]);
+    await runProfile(newWorld({ applyResult: result }), { storeOver });
+    expect(tags).toEqual([LINK_ID]); // an ordinary re-run admits nobody
+    const gone = newWorld({ applyResult: result, applicationInfo: appInfo({ status: 'Archived' }) });
+    await runProfile(gone, { payload: saved, storeOver });
+    expect(gone.applyCalls).toEqual([]); // archived in Ashby: never made callable
+    expect(gone.outcomes).toEqual(['application_inactive']);
+  });
+
   it('still refuses Lead for a Hello Christy link, and Archived for a cold one', async () => {
     const warm = newWorld({ applicationInfo: leadInfo(AI_STAGE) });
     await runProfile(warm, { routing: newLeadRuntime({ callLane: null, routingBlock: null }) });

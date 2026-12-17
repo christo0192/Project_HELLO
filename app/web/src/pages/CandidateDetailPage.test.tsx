@@ -1004,18 +1004,27 @@ describe('CandidateDetailPage', () => {
       }],
     };
 
-    it.each([
-      ['98123 45670', 'eligible', /Christy will call in an open calling window/],
-      ['+919812345670', 'duplicate_application', /Release the hold below/],
-      ['09812345670', 'consent_evidence_missing', /still waiting on another check/],
-    ])('saves %s as +91 and says what happened (%s)', async (typed, prerequisite_status, words) => {
+    it.each(['98123 45670', '+919812345670', '09812345670'])('saves %s as +91 and says it is being checked', async (typed) => {
       mockApi.getCandidatePhoneScreenings.mockResolvedValue(waiting);
-      mockApi.verifyCandidatePhone.mockResolvedValueOnce({ ok: true, prerequisite_status });
+      mockApi.verifyCandidatePhone.mockResolvedValueOnce({ ok: true, rechecking: true });
       renderDetailPage('candidate-1', '?tab=overview');
       await userEvent.type(await screen.findByLabelText('Candidate’s Indian mobile'), typed);
       await userEvent.click(screen.getByRole('button', { name: 'Save number' }));
       await waitFor(() => expect(mockApi.verifyCandidatePhone).toHaveBeenCalledWith('candidate-1', { phone_e164: '+919812345670' }));
-      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(await screen.findByText(/checking the application in Ashby again/)).toBeInTheDocument();
+    });
+
+    it('keeps the box while a saved number is being checked, and for no other waiting reason', async () => {
+      const withReason = (state_reason: string | null) => ({ ...waiting, cycles: [{ ...waiting.cycles[0], state_reason }] });
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(withReason(null));
+      const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
+      expect(await screen.findByText(/A saved number is being checked/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save number' })).toBeInTheDocument();
+      unmount();
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(withReason('consent_not_granted'));
+      renderDetailPage('candidate-1', '?tab=overview');
+      await screen.findByRole('list', { name: 'Phone screening cycle history' });
+      expect(screen.queryByRole('button', { name: 'Save number' })).toBeNull();
     });
 
     it('tells an interviewer that an administrator must add it', async () => {

@@ -763,7 +763,7 @@ export function AshbyMissionControlPage() {
         description: line ? line.charAt(0).toUpperCase() + line.slice(1) : undefined,
         disabled: o.mapped,
         tag: o.mapped ? 'Mapped' : undefined,
-        // Lexy keeps working on a job moved here: TA Screening covers her bookings too.
+        // Once the mapping added here is live, it covers Lexy's bookings too.
         group: o.lexyOnly ? 'In AI Screening only: delete it there, then add it here' : o.mapped ? 'Already mapped' : undefined,
       };
     });

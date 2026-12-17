@@ -6743,7 +6743,7 @@ paths:
                   pattern: '^\+91[6-9][0-9]{9}$'
       responses:
         '200':
-          description: Number verified. `prerequisite_status` is what a first call waiting on its checks answered; null when none was waiting.
+          description: Number verified. `rechecking` is true when a first call was waiting for a number; its application is then read again in Ashby before any call.
           content:
             application/json:
               schema:
@@ -6752,7 +6752,7 @@ paths:
                 required: [ok]
                 properties:
                   ok: { type: boolean, enum: [true] }
-                  prerequisite_status: { type: string, nullable: true }
+                  rechecking: { type: boolean }
         '400':
           description: Number shape validation failed.
           content:

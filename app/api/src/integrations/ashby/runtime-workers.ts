@@ -689,6 +689,21 @@ export function profileDedupKey(applicationLinkId: string): string {
 }
 
 /**
+ * An administrator saved a number for a first call still waiting on its checks. Its own key: a
+ * delayed classification job of the same link must not swallow it.
+ */
+export async function enqueueNumberSavedCheck(
+  queue: { enqueue(name: string, payload: unknown, options: { dedupKey: string; maxAttempts: number }): Promise<unknown> },
+  applicationLinkId: string,
+): Promise<void> {
+  await queue.enqueue(ASHBY_PROFILE_QUEUE, { applicationLinkId, numberSaved: true }, {
+    dedupKey: `${profileDedupKey(applicationLinkId)}:number:${Date.now()}`,
+    maxAttempts: PROFILE_MAX_JOB_ATTEMPTS,
+  });
+  wake('queue:ashby.profile');
+}
+
+/**
  * Enqueue one link's profile job. The payload is the link id and NOTHING
  * else: the job re-reads every fact it needs, so no contact value ever sits
  * in the queue table. One definition for the import, both triggers and the
@@ -1832,7 +1847,7 @@ export function buildAshbyHandlers(
     // number live in locals that are handed to the RPC and nowhere else; every
     // log line is a fixed category and a code, and every throw a fixed code.
     [ASHBY_PROFILE_QUEUE]: async (job) => {
-      const payload = job.payload as { applicationLinkId?: string };
+      const payload = job.payload as { applicationLinkId?: string; numberSaved?: boolean };
       const linkId = payload?.applicationLinkId;
       if (typeof linkId !== 'string' || linkId.length === 0) {
         throw new Error('malformed_profile_payload');
@@ -2083,10 +2098,11 @@ export function buildAshbyHandlers(
       }
 
       // ── A number made the candidate callable: admit them like the ready path
-      // Only when a number was applied NOW, so a re-run never pushes an
-      // already-held dial later (critique m2). Phone parsing has no resume to
+      // Only when a number was applied NOW (by Ashby here, or by an administrator
+      // just before this job), so a re-run never pushes an already-held dial
+      // later (critique m2). Phone parsing has no resume to
       // write questions from, so it generates none.
-      if (applied.numberApplied
+      if ((applied.numberApplied || payload.numberSaved === true)
           && (applied.status === 'eligible' || applied.status === 'scheduled_next_window')) {
         await admitCalledCandidate(runtime, logger, linkId, applied, {
           generateQuestions: intake === 'resume_parsing' && candidateQuestionsEnabled(),

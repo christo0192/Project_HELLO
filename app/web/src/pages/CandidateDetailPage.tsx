@@ -1018,19 +1018,6 @@ function indianMobile(typed: string): string {
   return local ? `+91${local[1]}` : typed.trim();
 }
 
-/** What saving a number did to a first call that was waiting for one (null: none was waiting). */
-function savedNumberMessage(prerequisite: string | null): string {
-  switch (prerequisite) {
-    case null: return "Replacement number verified. Request a re-screen when ready.";
-    case "eligible":
-    case "scheduled_next_window":
-    case "already_requested":
-      return "Number saved. Christy will call in an open calling window when every calling rule allows it. No time is promised.";
-    case "duplicate_application": return "Number saved. The call is held because this looks like a duplicate application. Release the hold below to let it be called.";
-    default: return "Number saved. The call is still waiting on another check.";
-  }
-}
-
 function PhoneCycleCard({
   candidateId,
   admin,
@@ -1159,9 +1146,12 @@ function PhoneCycleCard({
   const identityUnconfirmed = current?.state === "cancelled"
     && current.state_reason === "identity_unconfirmed";
   // A first call that cannot start because there is no usable number (none in
-  // Ashby, or another candidate already has it).
-  const numberMissing = current?.state === "pending_prereqs"
-    && current.state_reason === "phone_invalid";
+  // Ashby, or another candidate already has it). No reason at all means a saved
+  // number is still being checked; the box stays, so a check that failed can be
+  // asked for again.
+  const numberMissing = current?.state === "pending_prereqs" && current.terminal_at === null
+    && (current.state_reason === "phone_invalid" || current.state_reason === null);
+  const numberBeingChecked = numberMissing && current?.state_reason === null;
   // C8 (0114): held as a same-role duplicate application; never dialled
   // until a recruiter releases it.
   const duplicateHold = isDuplicateApplicationHold(current);
@@ -1330,10 +1320,14 @@ function PhoneCycleCard({
     try {
       const result = await api.verifyCandidatePhone(candidateId, { phone_e164: indianMobile(phone) });
       setPhone("");
-      setMessage(savedNumberMessage(result.prerequisite_status ?? null));
+      setMessage(result.rechecking
+        ? "Number saved. HIKU is checking the application in Ashby again. Christy calls only if every calling rule allows it. Refresh in a minute to see the result."
+        : "Replacement number verified. Request a re-screen when ready.");
       reloadAfterWrite();
     } catch (e) {
-      setMessage(e instanceof ApiError ? e.message : "The number could not be verified.");
+      setMessage(e instanceof ApiError && e.message === "candidate_name_missing"
+        ? "This candidate has no name yet, and Christy confirms the name first. Add the name in Ashby, then save the number."
+        : e instanceof ApiError ? e.message : "The number could not be verified.");
     } finally {
       setVerifying(false);
     }
@@ -1351,7 +1345,9 @@ function PhoneCycleCard({
       )}
       {numberMissing && (
         <p className="mb-2 text-sm text-ink-secondary">
-          Christy can’t call yet: the Ashby profile has no usable number, or another candidate already has it. Add the number to have the call checked again.
+          {numberBeingChecked
+            ? "A saved number is being checked. If this does not change in a few minutes, see whether the person has moved on in Ashby, or save the number again."
+            : "Christy can’t call yet: the Ashby profile has no usable number, or another candidate already has it. Save a number only if you are sure it is this person’s."}
         </p>
       )}
       <div className="grid gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
@@ -1482,7 +1478,7 @@ function PhoneCycleCard({
             ))}
           </ul>
 
-          {numberMissing && (admin ? verifyNumberCard : (
+          {numberMissing && (admin ? verifyNumberCard : !numberBeingChecked && (
             <p className="mt-3 text-sm text-warning-text">No usable number yet. An administrator must add one before Christy can call.</p>
           ))}
           {duplicateHold && (
