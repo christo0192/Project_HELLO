@@ -712,8 +712,10 @@ each call comes back to the API through the same registry, checks, recorder, ver
 - The guards only log (`hiku_guard_would_replace`, reason ids), except a sentence saying a live action happened
   while its card in this chat was not executed: still replaced (`hiku_claims_replaced`).
 - Each chat keeps its CLI session in `screening_v2.hiku_sessions` (migration 0219): `hiku_session_saved` logs its
-  size. Sessions go with the chat, with a candidate's erasure (`hiku_session_erase_candidate`, in `lib/dsar.ts`)
-  and after 30 idle days (the sweeper).
+  size. Sessions go with the chat, after 30 idle days (the sweeper), and ALL of them on any candidate erasure
+  (`hiku_sessions_erase_all`, in `lib/dsar.ts`): a session may know a person by things that carry no HIKU id.
+  The erasure raises an epoch; a question running during it stores no session (`hiku_session_saved ... stale`).
+  Chats rebuild from their messages.
 - Cost per question is the CLI's cumulative figure minus the stored one. The daily budget counts USD only; a run's
   cap is `HIKU_CONTINUOUS_MAX_USD` (2) or what is left of the day. Backstops: `HIKU_CONTINUOUS_MAX_MS` (10 minutes),
   the USD cap, 2,550 calls (the model is told to answer with what it has). The per-question step, lookup,

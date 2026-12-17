@@ -283,7 +283,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   };
   const sessions: HikuSessionStore = {
     get: (c, o) => realSessions().get(c, o),
-    put: (s, ids) => realSessions().put(s, ids),
+    epoch: () => realSessions().epoch(),
+    put: (s, epoch) => realSessions().put(s, epoch),
     drop: (c, o) => realSessions().drop(c, o),
     dropIdle: (before) => realSessions().dropIdle(before),
   };

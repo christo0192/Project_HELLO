@@ -68,7 +68,6 @@ export const CONTINUOUS_TIME_NOTE_MS = 60_000;
 /** The longest a per-user limiter wait may take inside one call (decision 10). */
 const LIMITER_WAIT_MAX_MS = 60_000;
 const CALLS_PER_STEP_ROW = 51;
-const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 /** Failures of the stream itself (the brain restarted, the connection dropped): `brain_lost`. */
 const BRAIN_LOST = new Set(['brain_connection', 'stream_ended_without_result', 'stream_silent', 'tool_result_not_delivered']);
 
@@ -76,19 +75,6 @@ export interface HikuContinuousDeps {
   driver: HikuTurnDriver;
   sessions: HikuSessionStore;
   systemPrompt: HikuSystemPrompt;
-}
-
-/** The candidate ids a call's args and result name (every UUID under a key that mentions a candidate). */
-export function candidateIdsIn(value: unknown, into: Set<string> = new Set(), under = false, depth = 0): Set<string> {
-  if (depth > 12 || value === null || value === undefined) return into;
-  if (typeof value === 'string') {
-    if (under) for (const m of value.matchAll(UUID_RE)) into.add(m[0].toLowerCase());
-  } else if (Array.isArray(value)) {
-    for (const v of value) candidateIdsIn(v, into, under, depth + 1);
-  } else if (typeof value === 'object') {
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) candidateIdsIn(v, into, under || /candidate/i.test(k), depth + 1);
-  }
-  return into;
 }
 
 /** One line for the status line: markdown marks out, spaces folded, at most 80 characters. */
@@ -106,7 +92,8 @@ interface RunState {
   ended: 'live' | 'ask' | null;
   /** The turn already ended inside a tool call (cancel, wall clock, a card that could not be made). */
   outcome: HikuTurnOutcome | null;
-  candidateIds: Set<string>;
+  /** Review finding 3: the erasure epoch read at the start of the run (null: unknown, so nothing is stored). */
+  epoch: number | null;
 }
 
 export class HikuContinuousEngine extends HikuEngine {
@@ -156,9 +143,12 @@ export class HikuContinuousEngine extends HikuEngine {
     const left = Math.min(this.config.budgets.userDailyUsd - usage.userCostUsd, this.config.budgets.globalDailyUsd - usage.globalCostUsd);
     const maxUsd = Math.floor(Math.max(CONTINUOUS_MIN_RUN_USD, Math.min(this.config.continuous.maxUsd, left)) * 100) / 100;
 
+    // Review finding 3: the erasure epoch first, then the session; a session is stored at the end only if no
+    // candidate erasure happened in between.
+    const epoch = await this.continuous.sessions.epoch().catch(() => null);
     let stored = await this.readSession(run);
     const tools = buildMcpCatalogue(enabled.map((name) => this.deps.registry.get(name)).filter((d) => d !== undefined));
-    const state: RunState = { calls: 0, pendingText: '', statusNote: null, ended: null, outcome: null, candidateIds: new Set() };
+    const state: RunState = { calls: 0, pendingText: '', statusNote: null, ended: null, outcome: null, epoch };
     const limits = new HikuTurnToolLimits({ toolCallsPerStep: Number.MAX_SAFE_INTEGER, toolCallsPerTurn: Number.MAX_SAFE_INTEGER, liveProposalsPerTurn: this.config.limits.liveProposalsPerTurn });
 
     let result: HikuTurnResult;
@@ -337,9 +327,6 @@ export class HikuContinuousEngine extends HikuEngine {
       return { text: HIKU_CONTINUOUS_NOTE.liveShown, isError: false, endRun: true };
     }
     const r = c.results.length > before ? c.results[c.results.length - 1] : null;
-    candidateIdsIn({ candidate: call.args }, state.candidateIds);
-    if (r) candidateIdsIn(r.data, state.candidateIds);
-    for (const u of r?.untrusted ?? []) candidateIdsIn({ candidate: u.text }, state.candidateIds);
     if (!r) return { text: '{"status":"failed"}', isError: true, endRun: false };
     return { text: renderToolResultText(r, newBoundary(), this.config.context.untrustedMaxChars), isError: r.status !== 'ok', endRun: false };
   }
@@ -436,7 +423,11 @@ export class HikuContinuousEngine extends HikuEngine {
         this.log('session_saved', { turn_id: run.turn.id, code: 'dropped', bytes: s?.bytes ?? 0 });
         return;
       }
-      await this.continuous.sessions.put({
+      if (state.epoch === null) {
+        this.log('session_saved', { turn_id: run.turn.id, code: 'no_epoch', bytes: s.bytes });
+        return;
+      }
+      const stored = await this.continuous.sessions.put({
         conversationId: run.turn.conversationId,
         ownerId: run.user.id,
         sessionId: s.id,
@@ -446,9 +437,10 @@ export class HikuContinuousEngine extends HikuEngine {
         sha256: sha256Hex(s.data),
         cumulativeUsd: result.costCumulative ?? 0,
         lastSeq: run.lastSeq,
-      }, [...state.candidateIds]);
-      // Decision 1: the size is logged, so the egress is seen as it grows (never the content).
-      this.log('session_saved', { turn_id: run.turn.id, code: 'saved', bytes: s.bytes });
+      }, state.epoch);
+      // Decision 1: the size is logged, so the egress is seen as it grows (never the content). `stale`: a
+      // candidate erasure happened during the run, so nothing was stored.
+      this.log('session_saved', { turn_id: run.turn.id, code: stored === 'stored' ? 'saved' : stored, bytes: s.bytes });
     } catch (err) {
       if (err instanceof LeaseLost) throw err;
       this.log('engine_error', { turn_id: run.turn.id, code: 'session_save_failed' });

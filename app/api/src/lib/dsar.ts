@@ -792,10 +792,11 @@ export async function deleteDSAR(
   }
   deletedEntities.push(`hiku_change_log_erased:${changeLogErased}`);
 
-  // 0219 (Ask Hiku continuous runs): every stored CLI session that names the person goes (the chat rebuilds
-  // from its messages). Fails closed like the change log. A missing function means 0219 is not applied yet,
-  // so its tables do not exist and no session can hold the person: that is 0, not a failure.
-  const { data: sessionsErased, error: hikuSessionErr } = await client.rpc('hiku_session_erase_candidate', { p_candidate_id: candidateId });
+  // 0219 (Ask Hiku continuous runs): a stored CLI session may know the person by things that carry no HIKU id
+  // (an Ashby read, a name in a note), so EVERY stored session goes, and a run in progress stores none afterwards
+  // (the erasure epoch). Chats rebuild from their messages. Fails closed like the change log. A missing function
+  // means 0219 is not applied yet, so its tables do not exist and no session can hold the person: 0, not a failure.
+  const { data: sessionsErased, error: hikuSessionErr } = await client.rpc('hiku_sessions_erase_all');
   const hikuSessionErrCode = (hikuSessionErr as { code?: string } | null)?.code;
   if (hikuSessionErr && hikuSessionErrCode !== 'PGRST202' && hikuSessionErrCode !== '42883') return changeLogFailed('hiku_session_erase_error');
   deletedEntities.push(`hiku_sessions_erased:${typeof sessionsErased === 'number' ? sessionsErased : 0}`);

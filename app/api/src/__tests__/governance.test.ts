@@ -122,7 +122,7 @@ let tables: TableStore;
  * filters a write carried and WHEN it ran relative to another table's write.
  */
 let queryLog: Array<{ table: string; method: string; args: unknown[] }> = [];
-/** 0219: when set, hiku_session_erase_candidate answers a database error with this code. */
+/** 0219: when set, hiku_sessions_erase_all answers a database error with this code. */
 let sessionEraseFails: string | null = null;
 
 function makeFrom(tableName: string) {
@@ -258,7 +258,7 @@ async function fakeRpc(fn: string, args: Record<string, unknown>): Promise<{ dat
   queryLog.push({ table: 'rpc', method: fn, args: [args] });
   if (fn === 'hiku_change_log_erase_candidate') return { data: 0, error: null };
   // 0219: the stored Ask Hiku sessions that name the person.
-  if (fn === 'hiku_session_erase_candidate') return { data: sessionEraseFails ? null : 0, error: sessionEraseFails ? { message: 'down', code: sessionEraseFails } : null };
+  if (fn === 'hiku_sessions_erase_all') return { data: sessionEraseFails ? null : 0, error: sessionEraseFails ? { message: 'down', code: sessionEraseFails } : null };
   if (fn !== 'mark_ashby_application_links_erased') return { data: null, error: { message: `no function ${fn}` } };
   const candidateId = args.p_candidate_id;
   if (!candidateId) return { data: { status: 'invalid_request' }, error: null };
@@ -824,8 +824,8 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       { table: 'rpc', method: 'mark_ashby_application_links_erased', args: [{ p_candidate_id: bob }] },
       // 0203: then the Ask Hiku change log loses the person, also before the candidate goes.
       { table: 'rpc', method: 'hiku_change_log_erase_candidate', args: [{ p_candidate_id: bob, p_ashby_candidate_id: null }] },
-      // 0219: then every stored Ask Hiku session naming the person.
-      { table: 'rpc', method: 'hiku_session_erase_candidate', args: [{ p_candidate_id: bob }] },
+      // 0219: then every stored Ask Hiku session (any of them may know the person).
+      { table: 'rpc', method: 'hiku_sessions_erase_all', args: [undefined] },
     ]);
     const linkUpdate = queryLog.findIndex(e => e.table === 'ashby_application_links' && e.method === 'update');
     const listed = queryLog.findIndex(e => e.table === 'rpc');

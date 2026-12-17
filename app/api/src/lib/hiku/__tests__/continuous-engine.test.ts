@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../canonical.js';
-import { HIKU_CONTINUOUS_NOTE, HikuContinuousEngine, candidateIdsIn, statusLine } from '../continuous-engine.js';
+import { HIKU_CONTINUOUS_NOTE, HikuContinuousEngine, statusLine } from '../continuous-engine.js';
 import type { HikuEngineLog, HikuTurnUser } from '../engine.js';
 import { readHikuConfig } from '../config.js';
 import { HikuEventBus, type HikuEvent } from '../events.js';
@@ -188,6 +188,16 @@ describe('continuous engine: one run per question', () => {
     expect(await t.sessions.get(t.conversation.id, USER_ID)).toBeNull();
   });
 
+  it('review 3: a candidate erasure during a run means that run stores no session', async () => {
+    const t = setup([{ reply: 'First.' }, { dynamic: () => { t.sessions.eraseAll(); return { reply: 'Second.' }; } }]);
+    await t.send('one');
+    expect(await t.sessions.get(t.conversation.id, USER_ID)).not.toBeNull();
+    const outcome = await t.send('two');
+    expect(outcome.state).toBe('done');
+    expect(await t.sessions.get(t.conversation.id, USER_ID)).toBeNull();
+    expect(t.logs).toContainEqual({ event: 'session_saved', code: 'stale', bytes: 100 });
+  });
+
   it('a run over its USD cap is billed what the CLI reports, less the stored total', async () => {
     const t = setup([{ reply: 'First.', costCumulative: 0.5 }, { fail: { code: 'step_budget', detail: 'error_max_budget_usd' }, costCumulative: 2.6 }]);
     await t.send('one');
@@ -212,12 +222,6 @@ describe('continuous engine: one run per question', () => {
 });
 
 describe('continuous engine helpers', () => {
-  it('collects the candidate ids under a key that names a candidate, nothing else', () => {
-    const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
-    const other = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
-    expect([...candidateIdsIn({ candidates: [{ id }], job_id: other, candidate_id: id.toUpperCase() })]).toEqual([id]);
-  });
-
   it('HIKU_ENGINE defaults to step; HIKU_EFFORT is one setting; a bad value falls back with a problem', () => {
     expect(readHikuConfig({}).config).toMatchObject({ engine: 'step', effort: 'medium', continuous: { maxMs: 600_000, maxUsd: 2, maxCalls: 2_550 } });
     expect(readHikuConfig({ HIKU_ENGINE: 'continuous', HIKU_EFFORT: 'high' }).config).toMatchObject({ engine: 'continuous', effort: 'high' });

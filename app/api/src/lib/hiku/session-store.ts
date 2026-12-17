@@ -3,19 +3,20 @@
  * (migration 0219). The brain returns the session file (gzip, base64) at the end of each run; it is kept with
  * the chat and sent back for the next question.
  *
- * OWNER IN EVERY QUERY: each read and write carries both the chat and `owner_id = <the signed-in user>`, as the
- * chat store does; a chat of someone else's reads as no session. The candidates a session names are kept
- * beside it so a candidate's erasure deletes every session that may hold them (lib/dsar.ts). Sessions idle 30
- * days are dropped by the sweeper. Nothing here is logged except sizes.
+ * OWNER IN EVERY QUERY: each read and delete carries both the chat and `owner_id = <the signed-in user>`, as the
+ * chat store does; a chat of someone else's reads as no session. Writes go only through hiku_session_put, which
+ * checks the owner too.
+ *
+ * ERASURE (review finding 3): a session is only a cache and may know a person by things that carry no HIKU id,
+ * so ANY candidate erasure deletes every stored session and raises the erasure epoch (lib/dsar.ts). A run reads
+ * the epoch at its start and its session is stored only if no erasure happened since ('stale' otherwise). The
+ * chat rebuilds from its messages. Sessions idle 30 days are dropped by the sweeper. Nothing here is logged.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { HikuStoreError } from './store.js';
 
-/** Stored sessions (gzip, base64) at most this long: a longer one is not stored (the chat rebuilds). */
-export const HIKU_SESSION_MAX_B64 = 6 * 1024 * 1024;
 export const HIKU_SESSION_IDLE_DAYS = 30;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface HikuStoredSession {
   conversationId: string;
@@ -30,10 +31,14 @@ export interface HikuStoredSession {
   lastUsedAt: string;
 }
 
+export type HikuSessionPutResult = 'stored' | 'stale' | 'not_owner';
+
 export interface HikuSessionStore {
   get(conversationId: string, ownerId: string): Promise<HikuStoredSession | null>;
-  /** Insert or replace the chat's session, with the candidates it names. */
-  put(session: Omit<HikuStoredSession, 'lastUsedAt'>, candidateIds: readonly string[]): Promise<void>;
+  /** The erasure epoch now (read at the start of a run). */
+  epoch(): Promise<number>;
+  /** Insert or replace the chat's session, unless an erasure happened since `epoch` was read. */
+  put(session: Omit<HikuStoredSession, 'lastUsedAt'>, epoch: number): Promise<HikuSessionPutResult>;
   /** The chat's session goes (a resume that failed, an unreadable file). */
   drop(conversationId: string, ownerId: string): Promise<void>;
   /** Sessions idle since `beforeIso` (0219 hiku_sessions_drop_idle). */
@@ -65,24 +70,30 @@ export function createSupabaseHikuSessionStore(client: SupabaseClient): HikuSess
       const row = ((data ?? []) as Row[])[0];
       return row ? toSession(row) : null;
     },
-    async put(s, candidateIds) {
-      // A chat has one owner for life, and the engine writes only for a chat it read with that owner; the
-      // read here refuses a row of another owner all the same (an upsert carries no filter).
-      const { data: held, error: heldError } = await client.from('hiku_sessions').select('owner_id').eq('conversation_id', s.conversationId).limit(1);
-      if (heldError) throw new HikuStoreError('hiku_session_read');
-      const heldOwner = ((held ?? []) as Row[])[0]?.owner_id;
-      if (heldOwner !== undefined && heldOwner !== s.ownerId) throw new HikuStoreError('hiku_session_write');
-      const { error } = await client.from('hiku_sessions').upsert({
-        conversation_id: s.conversationId, owner_id: s.ownerId, session_id: s.sessionId, cli_version: s.cliVersion, format: 1,
-        data_b64: s.dataB64, bytes: s.bytes, sha256: s.sha256, cumulative_usd: s.cumulativeUsd, last_seq: s.lastSeq, last_used_at: new Date().toISOString(),
-      }, { onConflict: 'conversation_id' });
+    async epoch() {
+      const { data, error } = await client.from('hiku_session_epoch').select('epoch').eq('id', 1).limit(1);
+      if (error) throw new HikuStoreError('hiku_session_read');
+      const row = ((data ?? []) as Row[])[0];
+      const epoch = Number(row?.epoch);
+      if (!Number.isSafeInteger(epoch)) throw new HikuStoreError('hiku_session_read');
+      return epoch;
+    },
+    async put(s, epoch) {
+      const { data, error } = await client.rpc('hiku_session_put', {
+        p_conversation_id: s.conversationId,
+        p_owner_id: s.ownerId,
+        p_session_id: s.sessionId,
+        p_cli_version: s.cliVersion,
+        p_data_b64: s.dataB64,
+        p_bytes: s.bytes,
+        p_sha256: s.sha256,
+        p_cumulative_usd: s.cumulativeUsd,
+        p_last_seq: s.lastSeq,
+        p_epoch: epoch,
+      });
       if (error) throw new HikuStoreError('hiku_session_write');
-      const ids = [...new Set(candidateIds.filter((id) => UUID_RE.test(id)).map((id) => id.toLowerCase()))].slice(0, 2_000);
-      if (ids.length > 0) {
-        const { error: candError } = await client.from('hiku_session_candidates')
-          .upsert(ids.map((candidate_id) => ({ conversation_id: s.conversationId, candidate_id })), { onConflict: 'conversation_id,candidate_id', ignoreDuplicates: true });
-        if (candError) throw new HikuStoreError('hiku_session_write');
-      }
+      if (data === 'stored' || data === 'stale' || data === 'not_owner') return data;
+      throw new HikuStoreError('hiku_session_write');
     },
     async drop(conversationId, ownerId) {
       const { error } = await client.from('hiku_sessions').delete().eq('conversation_id', conversationId).eq('owner_id', ownerId);
@@ -96,10 +107,10 @@ export function createSupabaseHikuSessionStore(client: SupabaseClient): HikuSess
   };
 }
 
-/** In memory, for tests and the offline evaluation: the same owner rule. */
+/** In memory, for tests and the offline evaluation: the same owner and epoch rules. */
 export class MemoryHikuSessionStore implements HikuSessionStore {
   readonly sessions = new Map<string, HikuStoredSession>();
-  readonly candidates = new Map<string, Set<string>>();
+  private currentEpoch = 0;
 
   constructor(private readonly clock: () => number = () => Date.now()) {}
 
@@ -108,20 +119,20 @@ export class MemoryHikuSessionStore implements HikuSessionStore {
     return s && s.ownerId === ownerId ? { ...s } : null;
   }
 
-  async put(s: Omit<HikuStoredSession, 'lastUsedAt'>, candidateIds: readonly string[]) {
+  async epoch() {
+    return this.currentEpoch;
+  }
+
+  async put(s: Omit<HikuStoredSession, 'lastUsedAt'>, epoch: number): Promise<HikuSessionPutResult> {
+    if (epoch !== this.currentEpoch) return 'stale';
     const prev = this.sessions.get(s.conversationId);
-    if (prev && prev.ownerId !== s.ownerId) throw new HikuStoreError('hiku_session_write');
+    if (prev && prev.ownerId !== s.ownerId) return 'not_owner';
     this.sessions.set(s.conversationId, { ...s, lastUsedAt: new Date(this.clock()).toISOString() });
-    const set = this.candidates.get(s.conversationId) ?? new Set<string>();
-    for (const id of candidateIds) if (UUID_RE.test(id)) set.add(id.toLowerCase());
-    this.candidates.set(s.conversationId, set);
+    return 'stored';
   }
 
   async drop(conversationId: string, ownerId: string) {
-    if (this.sessions.get(conversationId)?.ownerId === ownerId) {
-      this.sessions.delete(conversationId);
-      this.candidates.delete(conversationId);
-    }
+    if (this.sessions.get(conversationId)?.ownerId === ownerId) this.sessions.delete(conversationId);
   }
 
   async dropIdle(beforeIso: string) {
@@ -129,23 +140,17 @@ export class MemoryHikuSessionStore implements HikuSessionStore {
     for (const [id, s] of this.sessions) {
       if (s.lastUsedAt < beforeIso) {
         this.sessions.delete(id);
-        this.candidates.delete(id);
         n += 1;
       }
     }
     return n;
   }
 
-  /** The erasure (0219 hiku_session_erase_candidate). */
-  eraseCandidate(candidateId: string): number {
-    let n = 0;
-    for (const [id, set] of this.candidates) {
-      if (set.has(candidateId.toLowerCase())) {
-        this.sessions.delete(id);
-        this.candidates.delete(id);
-        n += 1;
-      }
-    }
+  /** Any candidate erasure (0219 hiku_sessions_erase_all): every session goes, the epoch moves on. */
+  eraseAll(): number {
+    const n = this.sessions.size;
+    this.sessions.clear();
+    this.currentEpoch += 1;
     return n;
   }
 }
