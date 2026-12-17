@@ -37,6 +37,7 @@ from .contracts import (  # noqa: F401
 from .log import StructuredLogger
 from .outbox import FlagOutbox, Op
 from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, StillOut
+from .presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, PresenceOut, absent_ms
 from .watchdog import Supervisor
 
 #: Inbound backlog per call (task B4, M4; README "Memory"). Past the soft bound video frames are
@@ -67,6 +68,9 @@ def peek_video_stream(text: str) -> tuple[int, str] | None:
 
 
 TICK_MS = 200
+_PRESENCE_OUTCOMES = frozenset(
+    {"ok", "no_session", "transient", "not_found", "unauthorized", "invalid", "stale_epoch", "erased", "timeout", "error"}
+)
 CLOSE_ERASED = 4005
 FINISH_BACKLOG_S = 10.0
 
@@ -182,6 +186,16 @@ class LiveSession:
         self.slow_classify = 0
         self.messages = 0
         self._closing = False
+        # Slice 1 (Lexy camera truth): a latest-wins slot and its own task, made on the first
+        # presence change (the pipeline makes none unless the bind says presence: true). It never
+        # goes through the outbox: flags and analysis never wait for it.
+        self._presence_latest: PresenceOut | None = None
+        self._presence_wake: asyncio.Event | None = None
+        self._presence_task: asyncio.Task[Any] | None = None
+        self._presence_stopped = False
+        self.presence_seq = 0
+        self.presence_sent = 0
+        self.presence_dropped = 0
 
     # ── lifecycle ───────────────────────────────────────────────────────
 
@@ -223,6 +237,9 @@ class LiveSession:
         cap = self._pipeline.capture
         if cap is not None and cap.capped:
             self._log.warn("r1_watch_capture_capped", packets=cap.packets)
+        if self._presence_task is not None:
+            self._presence_task.cancel()
+            self._log.info("r1_watch_presence", phase="summary", sent=self.presence_sent, dropped=self.presence_dropped)
         self.outbox.close()
         if not self.stale and not self.outbox.erased:
             await self._send_health(status)
@@ -415,6 +432,79 @@ class LiveSession:
                 self.outbox.put(
                     Op("still", {**base, "detection_id": out.detection_id}, detection_id=out.detection_id, n=out.n, jpeg=out.jpeg)
                 )
+            elif isinstance(out, PresenceOut):
+                self._presence_put(out)
+
+    # ── slice 1: presence publisher (latest wins, never the outbox) ─────
+
+    def _presence_put(self, out: PresenceOut) -> None:
+        if self._presence_stopped or self._closing:
+            return
+        self._presence_latest = out
+        if self._presence_wake is None:
+            self._presence_wake = asyncio.Event()
+            self._presence_task = self._supervisor.spawn(self._presence_loop(), "presence_loop", loop=self._loop)
+            self._tasks.append(self._presence_task)
+        self._presence_wake.set()
+
+    def presence_body(self, out: PresenceOut) -> dict[str, Any]:
+        self.presence_seq += 1
+        return {
+            "booking_id": self.booking_id,
+            "epoch": self.bind.epoch,
+            "seq": self.presence_seq,
+            "face": out.state.face,
+            "faces": out.state.faces,
+            "video": out.state.video,
+            "why": out.state.why,
+            "absent_ms": absent_ms(out, self._wall()),
+        }
+
+    async def _presence_loop(self) -> None:
+        """Send on change, and the latest state again every 5 s. One try, 3 s at most; a failure
+        is dropped. A stale epoch or a 404 (switch off, booking out of scope) stops it for this
+        socket. ``no_session`` (bound before the voice session exists) is "not yet": the latest
+        state stays and goes again at the next beat, logged once until it is accepted."""
+        wake = self._presence_wake
+        assert wake is not None
+        sent: PresenceOut | None = None
+        held = False
+        while not self._presence_stopped:
+            if not wake.is_set():
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=PRESENCE_HEARTBEAT_S)
+                except TimeoutError:
+                    pass
+            wake.clear()
+            out = self._presence_latest
+            if out is None or not self.bind.presence or self.stale:
+                continue
+            changed = out is not sent
+            sent = out
+            try:
+                res = await asyncio.wait_for(self._api.presence(self.presence_body(out)), timeout=PRESENCE_POST_TIMEOUT_S)
+                outcome = res.outcome
+            except TimeoutError:
+                outcome = "timeout"
+            except Exception:  # noqa: BLE001 - a presence post must never reach the call's analysis
+                outcome = "error"
+            if outcome == "ok":
+                self.presence_sent += 1
+            else:
+                self.presence_dropped += 1
+            if (changed or outcome != "ok") and not (held and outcome == "no_session"):
+                self._log.info(
+                    "r1_watch_presence",
+                    phase="change" if changed else "heartbeat",
+                    face=out.state.face,
+                    faces=out.state.faces,
+                    video=out.state.video,
+                    why=out.state.why,
+                    outcome=outcome if outcome in _PRESENCE_OUTCOMES else "other",
+                )
+            held = outcome == "no_session" or (held and outcome != "ok")
+            if outcome in ("stale_epoch", "not_found", "unauthorized", "erased"):
+                self._presence_stopped = True
 
     # ── health and re-bind ──────────────────────────────────────────────
 

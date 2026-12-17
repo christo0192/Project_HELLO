@@ -290,6 +290,14 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/profiles.js',
     'app/api/src/lib/r1/meet/runtime-store.js',
   ],
+  // Lexy vision (0219): the voice worker's utterance report, on its own prefix. It answers 404 having
+  // read nothing while R1_MEET_INTEGRITY is off (r1-integrity-utterances-route.test.ts).
+  'app/api/src/routes/r1-integrity-utterances.ts': [
+    'app/api/src/lib/r1/meet/integrity/store.js',
+    'app/api/src/lib/r1/meet/integrity/switch.js',
+    'app/api/src/lib/r1/meet/integrity/utterances-store.js',
+    'app/api/src/lib/r1/meet/integrity/wire.js',
+  ],
   // M044 S03: the staff routes of the integrity observations (viewer+ read, the evidence still, the
   // interviewer+ decision; never on the shared-viewer allow-list). With R1_MEET_INTEGRITY off nothing of
   // integrity is read (r1-integrity-staff.test.ts).
@@ -416,6 +424,8 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/src/routes/r1-candidate.ts',
       // M044 S02: the integrity routes (404 while R1_MEET_INTEGRITY is off).
       'app/api/src/routes/r1-integrity-staff.ts',
+      // Lexy vision (0219): the worker's utterance report (404 while R1_MEET_INTEGRITY is off).
+      'app/api/src/routes/r1-integrity-utterances.ts',
       'app/api/src/routes/r1-integrity.ts',
       'app/api/src/routes/r1-meet-bookings.ts',
       'app/api/src/routes/r1.ts',

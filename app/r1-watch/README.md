@@ -549,9 +549,9 @@ C:\tmp\lexy-vision\lab.ps1 check
 powershell -ExecutionPolicy Bypass -File C:\tmp\lexy-vision\lab.ps1 check
 ```
 
-**Keys** (only for `see`, `bakeoff` and `ask`). The launcher `C:\tmp\lexy-vision\lab.ps1` loads
+**Keys** (only for `see`, `bakeoff`, `ask` and `talk`). The launcher `C:\tmp\lexy-vision\lab.ps1` loads
 them into its PowerShell window by itself: `DEEPSEEK_API_KEY` from the hosting provider's secret
-store (the API app's secrets), and the speech keys when they are available. A key you set by hand
+store (the API app's secrets), and the speech keys `SARVAM_API_KEY` and `INWORLD_API_KEY` when they are available. A key you set by hand
 in the window takes precedence and is never replaced. Keys are never shown, logged or written to a
 file, and the lab prints only which key NAMES are set. To set one by hand (never in a chat or a
 file; it lasts until the window closes):
@@ -578,6 +578,14 @@ sends nothing (no answer and no scene note, unless `--vision` is given).
 | `lab.ps1 capture` | Asks a short scene card (people, glasses, top colour and type, facial hair, background, lighting, objects, a scene name), then saves 8 frames, one every 0.5 s, with `labels.json` under `C:\tmp\lexy-vision\lab-runs\labelled\<scene>`. Capture one scene per look: with and without glasses, different tops, out of view (people 0), a second person, dim light, backlit. |
 | `lab.ps1 bakeoff` | Every labelled frame through `deepseek-flash` and `gemini-3.1-flash-lite`, 3 repeats each, identical settings (same prompt, 640 px and at most 150 KB JPEG, temperature 0, JSON output, 200 max tokens, 4 s timeout, no retries). Writes `report.md` and `results.csv`. `--px 960`, `--models deepseek,gemini,gemini35`, `--dry-run`. |
 | `lab.ps1 ask` | Type "can you see me?" and similar; she answers from the camera facts. `--vision gemini` or `--vision none`; `--no-model` shows the facts and the true fallback line without any key, and sends no frame. The facts say `present` only while a face is in the newest sample, else `unknown` until the rule decides `absent`. This previews the wording only: it is not the production prompt or guard. |
+| `lab.ps1 talk` | A hands-free spoken chat with Lexy while the camera watches, like a Meet interview (below). Speech to text is Sarvam `saaras:v4` when `SARVAM_API_KEY` is set, else the Windows recogniser; her voice is Inworld `inworld-tts-2` (voice Sarah) when `INWORLD_API_KEY` is set, else the Windows voice. Keys in the window: `f` false trigger, `m` miss, `q` quit. |
+| `lab.ps1 talk --stt windows --tts windows` | Everything spoken stays on the laptop (only text and camera frames go to DeepSeek). |
+| `lab.ps1 talk --headphones` | With headphones you may talk over her; an ordinary reply stops, a face line does not. Without, the microphone is off while she speaks and for 0.25 s after. |
+| `lab.ps1 talk --mute --seconds 30 --no-window` | Synthesises and times her speech but plays nothing aloud (no output device opened). Also `--no-meet-like`, `--meet-kbps`, `--absent-s`, `--fps`, `--repeat-s 10`, `--note-every 10`, `--save-media` (keeps what you said as WAV and the note frames; needs 150 MB free). |
+| `lab.ps1 talk --say "Hi, I'm Lexy."` | One line with the chosen voice; prints the time to first audio. Add `--mute` to keep it silent. |
+| `lab.ps1 talk --check-stt` | One sentence from the microphone (or `--clip file.wav`, or with `--mute` a clip the Windows voice speaks, with the microphone closed) through the chosen recogniser; prints the timing. |
+| `lab.ps1 talk --dry-run` | A scripted 60 s conversation with fakes on a virtual clock: no camera, microphone, speakers, key or network. |
+| `lab.ps1 talk --no-compliments` | She gives no compliment at all (by default: at most one unprompted, see below). |
 | `lab.ps1 voice` | Not built: same-microphone calibration needs the voice model, which is not on the laptop. |
 
 Outputs go to `C:\tmp\lexy-vision\lab-runs\<yyyyMMdd-HHmmss>-<mode>\` (`--out` to change). No frame
@@ -605,6 +613,75 @@ truth); five times a second the picture the rule sees goes to the real `FaceAbse
 - *Flicker*: an episode that ended and restarted within 3 s.
 - An episode with no face since the start of the run is not measured (nobody left).
 
+**How `talk` behaves.** She opens, then answers each thing you say in one or two short sentences
+from `deepseek-flash` (thinking off), streamed and spoken sentence by sentence. Every sentence goes
+through the same reply check as `ask`, against the presence at the moment the sentence is ready, and
+through a conversation-safe forbidden list (skin, age, gender, ethnicity, weight, body, health,
+religion or headwear, a romantic register; only the offending clause is removed, ordinary words such
+as "short", "old" or "calm" are fine). Once the face goes away nothing more of her reply is said: the
+model call stops and sentences not yet playing are dropped. A camera question ("can you see me",
+"what colour is my shirt", "how many people can you see" ...) adds the camera facts: presence and
+the scene note, only a fresh one (a note older than 3 s is refreshed first; if that refresh fails
+there is no note, never the old one). The facts go with that one message and are not kept in the
+history. A camera answer is never silent: if the checks (or an accusation such as "is someone
+helping you with the answers") empty it, she says the true line for the presence. With no face in
+the newest sample she never says `present`. Her eyes are the real `FaceAbsentRule` at 5 samples a second (`--absent-s 1.4`); an
+episode ends when 5 of the last 6 samples have a face, she thanks you once the face has been back
+1 s, and a face lost again within 3 s continues the same episode. While the face is away she speaks
+every time: a first line, then a different line 10 s after the end of her previous one, the past
+tense if the face is back before she could speak, then a short thank-you and either her question
+again or "you were saying, please go on". If you are talking she waits up to 1 s for a pause, then
+speaks over you; if she is talking she waits up to 1 s, then cuts herself off. What you say while
+out of view is written down but not answered, except a question, which gets a short true answer that
+asks again. Two faces for 2 s and a scene note that sees other people: she asks once, as a question.
+If the video stalls long enough for her closing line, the episode ends; when the video comes back
+with the face still away, a new episode starts and she speaks again. Lost again right after her
+thank-you: the next line comes at once, not after 10 s.
+Her face lines are written by her model at start-up (one call, each line checked: at most 16 words,
+a request, no accusation, no appearance words); when fewer lines than asked for came back, the fixed
+lines are added so she never says the same line twice in a row; a fixed line alone is used only for
+a kind that failed, and the log says which. No audio or frame is saved unless `--save-media`.
+
+**Compliments in `talk`** (the owner's rules, 2026-12-17). She may give ONE light, professional
+compliment per conversation unprompted, plus at most one more when answering a camera question, on
+a different subject. Subjects: glasses, the top (colour or type), the background or room, the
+lighting or set-up, the face in a friendly general way (a smile, "you look bright and fresh"), the
+hair style, a beard or moustache, jewellery named generically (earrings, necklace, ring, watch,
+bracelet) and the overall look ("you look sharp", "great posture"). Never skin, age, gender,
+ethnicity, weight, body shape, size, height or a body part below the face, a romantic register,
+disability or a medical device, religious dress or headwear, or anyone else in view. Only from a
+valid scene note under 10 s old with `confidence: high`, the face present, one face and nobody else
+in view, never during a face-missing episode and never with a face line or the second-person
+question in the same turn. The turn's message lists what the note backs (`[compliment option: ...]`)
+and she words it herself; after generation a deterministic check keeps a compliment only when its
+subject was offered and its value matches the note (a "blue shirt" when the note says black, hair
+when the note says covered, not visible or unsure, a smile without `smiling: yes`, jewellery that is
+not listed: removed, the rest of the sentence stands). An unprompted offer is made on at most three
+turns until she gives one. The scene note has the fields for this: `smiling` (yes, no, unsure),
+`hair` (short, medium, long, tied_back, covered, not_visible, unsure), `accessories` (a list of
+earrings, necklace, watch, ring, bracelet, or none or unsure), `overall_look` (formal, smart_casual,
+casual, unsure), plus `facial_hair`; the bake-off reports them but they are not in its bar. Each
+turn's record carries `compliment: {subject, unprompted}`; the summary counts them and the ones the
+check removed. `--no-compliments` switches it off.
+
+**What the `talk` numbers mean** (`transcript.jsonl` per turn, `summary.md` medians).
+
+- *End of his speech*: the end of the last voiced microphone frame (Silero VAD), stamped when it
+  was captured (the input latency the audio driver reports is taken off). Every "end of his speech"
+  number includes the 0.7 s of silence that decides his turn is over.
+- *-> text ready*: that wait plus the speech-to-text call (also shown alone).
+- *-> her first token / first audio*: her model's first word; the first sentence starting to be
+  HEARD (the output latency the driver reports is added; a driver that reports none adds nothing,
+  and the summary prints what it reported). Ordinary turns and camera turns (which may include a
+  fresh note) are separate rows.
+- *Added delay of a fresh note*: the scene note taken first because the newest was older than 3 s.
+- *Face left -> her voice*: the first face-less sample the rule counted to her first face line
+  starting to play. *Face back -> acknowledgement*: the face's return to her thank-you. Both
+  medians leave out the episodes you marked false (`f`); their number is shown.
+- *Face lines*: by kind (first, repeat, past, ack, answer, stalled, close) and generated or fixed;
+  *said over him* and *cut her own reply* count the 1 s cut-ins.
+- *False triggers / misses*: your `f` and `m` presses.
+
 **What the bake-off numbers mean.** Accuracy per field over valid notes where the label is known
 ("unsure" is not counted as right, and not as wrong); *confident-wrong* = a wrong answer in a note
 marked `confidence: high`; valid-JSON rate over answered calls; errors include timeouts; latency
@@ -627,6 +704,9 @@ candidate's. The lab's numbers choose the model and the starting thresholds; one
 call still confirms them before anything is switched on. Gemini 3 models cannot switch thinking off;
 the bake-off runs them at `reasoning_effort: "minimal"` and says so in the report. The
 `detail: low` image field is sent to both models; if one refuses it, run with `--detail none`.
+In `talk`, speech to text runs once his turn has ended (production streams it), and each sentence
+of hers starts playing when its whole audio has arrived (production streams the audio), so both add
+a little time compared with a real call; the Windows recogniser is far less accurate than Sarvam.
 
 ## Models and licences
 
