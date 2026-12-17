@@ -109,7 +109,7 @@ FIXED_LINES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     KIND_FIRST: (
         "Your face has slipped out of the camera's view. Could you move back into frame?",
         "Could you come back into the camera's frame for me, please?",
-        "Your face isn't showing on the camera right now. Could you shift back into view?",
+        "Your face seems to have left the camera's frame. Could you shift back into view?",
     ),
     KIND_REPEAT: (
         "Just checking in. Could you move so your face is in the camera's frame?",
@@ -129,7 +129,7 @@ FIXED_LINES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     KIND_STALLED: (
         "Your video has stopped reaching me. Could you check it's on?",
         "Your camera feed seems to have paused. Could you check it's still running?",
-        "Your video isn't coming through right now. Could you check your camera, please?",
+        "Your video seems to have frozen. Could you check your camera, please?",
     ),
 })
 

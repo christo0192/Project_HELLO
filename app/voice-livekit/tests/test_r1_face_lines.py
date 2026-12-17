@@ -47,7 +47,7 @@ GOOD = {
     "ack": ["Thank you.", "Thanks, that's perfect.", "Thanks so much.", "Thank you, that works."],
     "stalled": [
         "Your video has stopped reaching me. Could you check it's on?",
-        "Your video isn't coming through. Could you check your camera?",
+        "Your video seems to have frozen. Could you check your camera?",
     ],
 }
 

@@ -102,7 +102,8 @@ _PROTECTED_PREFIXES = (
 SETTLE_LINE = "Let's carry on."
 CARRY_ON_LINE = "Please carry on from where you were."
 END_LINE = (
-    "We'll have to stop here, as the camera check can't see your face. Thank you for your time today."
+    "We'll have to stop here, as your face has been out of the camera's view for a while. "
+    "Thank you for your time today."
 )
 # The API and the attempt-outcome check know no face outcome: the optional end reuses ``media_off``
 # (the candidate's video could not be used), so the terminal write and the verdict always go through.

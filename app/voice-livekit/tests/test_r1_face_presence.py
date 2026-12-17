@@ -41,7 +41,8 @@ class TestPackets(unittest.TestCase):
     def test_a_bad_field_is_dropped_and_the_packet_kept(self) -> None:
         _e, _s, _state, extras = parse_presence_packet(packet(face_mode="shout", episode="x", machine="A B"))
         self.assertEqual((extras.face_mode, extras.episode, extras.machine, extras.dropped), (None, None, None, 3))
-        self.assertIsNone(parse_presence(packet(other=1)))  # unknown keys are still refused
+        self.assertIsNotNone(parse_presence(packet(other=1)))  # step 1: unknown keys are ignored
+        self.assertIsNone(parse_presence(packet(v="1")))  # the version must be the integer 1
 
 
 class TestSwitch(unittest.TestCase):
