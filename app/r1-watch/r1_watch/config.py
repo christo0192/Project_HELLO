@@ -7,6 +7,7 @@ settings object, whose ``repr`` is redacted, and are never logged.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -58,11 +59,14 @@ def _scene_number(env: Mapping[str, str], name: str, default: float, lo: float, 
         return default
     try:
         value = int(raw) if whole and raw.isdigit() else float(raw)
-    except ValueError:
+    except (ValueError, OverflowError):
+        return None
+    # nan, inf, -inf and 1e400 (= inf) are never a setting: no int() of them, no comparison trick
+    if not math.isfinite(value) or not lo <= value <= hi:
         return None
     if whole and value != int(value):
         return None
-    return value if lo <= value <= hi else None
+    return value
 
 
 def scene_settings(env: Mapping[str, str]) -> SceneSettings:
