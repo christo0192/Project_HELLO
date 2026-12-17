@@ -117,6 +117,16 @@ describe('two API machines at once (M1, minor 1): what only real connections cou
     expect(step3).toContain("where id = r.id and closed_reason is distinct from 'stopped';");
   });
 
+  it('a request locks all its people first, in one sorted order, so two bulk requests cannot deadlock (N3)', () => {
+    const req = bodyIn(SQL, 'whatsapp_lexy_request');
+    const up = req.slice(req.indexOf('for v_lock in'), req.indexOf('for v_item in select * from jsonb_array_elements(p_items) loop'));
+    expect(up).toContain('select distinct hashtext(screening_v2.whatsapp_lexy_person_key(l.id))');
+    expect(up).toContain('order by 1');
+    expect(up).toContain("perform pg_advisory_xact_lock(hashtext('wa_lexy_person'), v_lock);");
+    // The same key as the per-item lock, so that one only re-enters.
+    expect(bodyIn(SQL, 'whatsapp_lexy_lock_person')).toContain('hashtext(screening_v2.whatsapp_lexy_person_key(p_link_id))');
+  });
+
   it('a request and an auto settle take the person lock before the open-invite check', () => {
     expect(bodyIn(SQL, 'whatsapp_lexy_lock_person')).toContain("pg_advisory_xact_lock(hashtext('wa_lexy_person')");
     const req = bodyIn(SQL, 'whatsapp_lexy_request');

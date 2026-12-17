@@ -379,11 +379,18 @@ as $$
    where l.id = p_link_id;
 $$;
 
--- Christy is busy with this person (fix round, minor 2, F6): any phone engagement not terminal of the
--- candidate or of any candidate with the same mobile (another application of the same person), or any
--- open Christy thread (warm, cold) on the number. Lexy then WAITS: the invite stays requested and is
--- re-checked by every plan until it goes out or expires after 3 IST days. (An Ashby move to R1 does not
--- end a Christy cycle by itself; see fix-notes-a.md, F6.)
+-- Christy is busy with this person (fix round, minor 2, F6; narrowed by the re-check, N1). Lexy then
+-- WAITS: the invite stays requested and is re-checked by every plan until it goes out, or after 3 IST
+-- days it closes refused `not_sent_christy_busy` (reconcile step 7). Busy means:
+--   (a) an engagement of the candidate, or of any candidate with the same mobile (another application of
+--       the same person), that is live (dialing, in_call, reconnecting), or that the dialler will really
+--       dial: eligible, scheduled or awaiting_retry AND the due read's own row conditions hold
+--       (phone_due_row_dialable, the WhatsApp gate aside: Christy's own question is (b)) at its next due
+--       time or the IST day after it (two dials a day); a cycle on a paused job, with its budget spent,
+--       suppressed or never dialable does not hold Lexy;
+--   (b) a Christy question or confirmation on the number that is open and younger than 48 hours: a
+--       pending confirmation, or a cold question queued, sending, or sent and not answered.
+-- (An Ashby move to R1 does not end a Christy cycle by itself; see fix-notes-a.md, F6.)
 create or replace function screening_v2.whatsapp_lexy_christy_busy(p_candidate_id uuid, p_digest text, p_now timestamptz)
 returns boolean
 language plpgsql
@@ -391,19 +398,47 @@ stable
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
+declare
+  r    record;
+  v_at timestamptz;
 begin
-  -- plpgsql (not sql): whatsapp_thread_open is declared further down this file.
-  return exists (
-           select 1 from screening_v2.phone_engagements e
-            where e.terminal_at is null
-              and (e.candidate_id = p_candidate_id
-                   or e.candidate_id in (select k2.id from screening_v2.candidates k1
-                                           join screening_v2.candidates k2 on k2.phone_e164 = k1.phone_e164
-                                          where k1.id = p_candidate_id and k1.phone_e164 is not null)))
-      or (p_digest is not null and exists (
-           select 1 from screening_v2.whatsapp_threads t
-            where t.recipient_sha256 = p_digest and t.lane in ('warm', 'cold')
-              and screening_v2.whatsapp_thread_open(t.id, p_now)));
+  -- plpgsql (not sql): whatsapp_dialable_ungated is 0216's; the order of declaration does not matter here.
+  for r in
+    select e.id, e.state, e.next_eligible_at
+      from screening_v2.phone_engagements e
+     where e.terminal_at is null
+       and (e.candidate_id = p_candidate_id
+            or e.candidate_id in (select k2.id from screening_v2.candidates k1
+                                    join screening_v2.candidates k2 on k2.phone_e164 = k1.phone_e164
+                                   where k1.id = p_candidate_id and k1.phone_e164 is not null))
+     order by e.updated_at desc, e.id
+     limit 20
+  loop
+    if r.state in ('dialing', 'in_call', 'reconnecting') then
+      return true;
+    end if;
+    if r.state in ('eligible', 'scheduled', 'awaiting_retry') then
+      v_at := greatest(p_now, coalesce(r.next_eligible_at, p_now));
+      if r.state = 'scheduled' then
+        v_at := greatest(v_at, coalesce((select min(a.starts_at) from screening_v2.phone_appointments a
+                                          where a.engagement_id = r.id and a.status in ('scheduled', 'confirmed')), v_at));
+      end if;
+      if screening_v2.whatsapp_dialable_ungated(r.id, v_at)
+         or screening_v2.whatsapp_dialable_ungated(r.id, v_at + interval '1 day') then
+        return true;
+      end if;
+    end if;
+  end loop;
+  return p_digest is not null and exists (
+    select 1 from screening_v2.whatsapp_threads t
+     where t.recipient_sha256 = p_digest and t.lane in ('warm', 'cold') and t.opted_out_at is null
+       and ((t.pending_confirm is not null and t.pending_confirm_at > p_now - interval '48 hours')
+            or (t.lane = 'cold' and t.answer is null and t.closed_reason is null
+                and (t.question_sent_at > p_now - interval '48 hours'
+                     or exists (select 1 from screening_v2.whatsapp_messages m
+                                 where m.thread_id = t.id and m.purpose = 'cold_question'
+                                   and m.status in ('queued', 'sending')
+                                   and m.created_at > p_now - interval '48 hours')))));
 end;
 $$;
 
@@ -411,22 +446,28 @@ $$;
 -- number" and the insert after it run under a transaction advisory lock on the person's number digest
 -- (the candidate id when there is no usable number), so two machines handling two applications of one
 -- person cannot both pass the check.
+create or replace function screening_v2.whatsapp_lexy_person_key(p_link_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select coalesce((select coalesce(case when k.phone_e164 ~ '^\+91[6-9][0-9]{9}$' then screening_v2.sha256_hex(k.phone_e164) end,
+                                   k.id::text, p_link_id::text)
+                     from screening_v2.ashby_application_links l
+                     left join screening_v2.candidates k on k.id = l.candidate_id
+                    where l.id = p_link_id), p_link_id::text);
+$$;
+
 create or replace function screening_v2.whatsapp_lexy_lock_person(p_link_id uuid)
 returns void
 language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
-declare
-  v_key text;
 begin
-  select coalesce(case when k.phone_e164 ~ '^\+91[6-9][0-9]{9}$' then screening_v2.sha256_hex(k.phone_e164) end,
-                  k.id::text, p_link_id::text)
-    into v_key
-    from screening_v2.ashby_application_links l
-    left join screening_v2.candidates k on k.id = l.candidate_id
-   where l.id = p_link_id;
-  perform pg_advisory_xact_lock(hashtext('wa_lexy_person'), hashtext(coalesce(v_key, p_link_id::text)));
+  perform pg_advisory_xact_lock(hashtext('wa_lexy_person'), hashtext(screening_v2.whatsapp_lexy_person_key(p_link_id)));
 end;
 $$;
 
@@ -672,12 +713,27 @@ declare
   v_inv   uuid;
   v_out   jsonb := '[]'::jsonb;
   v_n     integer := 0;
+  v_lock  integer;
 begin
   if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) not between 1 and 50
      or p_source is null or p_source not in ('manual', 'bulk')
      or p_now is null or not isfinite(p_now) then
     return jsonb_build_object('status', 'invalid_request');
   end if;
+  -- Every person of the request is locked first, in ONE order (the lock key's hash, then the key), so
+  -- two bulk requests sharing people cannot deadlock (re-check N3). The per-item lock below then only
+  -- re-enters a lock this transaction holds.
+  for v_lock in
+    select distinct hashtext(screening_v2.whatsapp_lexy_person_key(l.id))
+      from jsonb_array_elements(p_items) e
+      join screening_v2.ashby_application_links l
+        on l.provider = 'ashby' and jsonb_typeof(e) = 'object'
+       and (l.id::text = lower(e ->> 'application_link_id')
+            or lower(l.external_application_id) = lower(e ->> 'ashby_application_id'))
+     order by 1
+  loop
+    perform pg_advisory_xact_lock(hashtext('wa_lexy_person'), v_lock);
+  end loop;
   for v_item in select * from jsonb_array_elements(p_items) loop
     v_link := null;
     v_ref := null;
@@ -901,6 +957,11 @@ begin
       v_skipped := v_skipped || jsonb_build_object('christy_in_progress',
                                                    coalesce((v_skipped ->> 'christy_in_progress')::integer, 0) + 1);
       continue;
+    end if;
+    if r.purpose = 'lexy_invite' then
+      -- Not waiting for Christy any more, whatever holds it next.
+      update screening_v2.whatsapp_lexy_invites set christy_wait_at = null
+       where id = r.invite_id and christy_wait_at is not null;
     end if;
     insert into screening_v2.whatsapp_messages
       (thread_id, purpose, status, recipient_sha256, ist_date, created_at, status_at)
@@ -1513,7 +1574,8 @@ $$;
 --      invite whose booking is gone with nothing live left reopens; the booked message once when the
 --      24 h window is open;
 --   6. application closed (the link went terminal);
---   7. expiry: 120 h after the invite without a booking; a request not sent within 3 IST days;
+--   7. expiry: 120 h after the invite without a booking; a request not sent within 3 IST days (refused
+--      `not_sent_christy_busy` instead when Christy is still busy with the person, re-check N1);
 --   8. retention: invites without a thread 90 days after their last change (threads go by 0216 step 6).
 create or replace function screening_v2.whatsapp_lexy_reconcile(p_now timestamptz, p_limit integer)
 returns jsonb
@@ -1535,6 +1597,7 @@ declare
   v_closed   integer := 0;
   v_expired  integer := 0;
   v_deleted  integer := 0;
+  v_busy     integer := 0;
   v_rows     integer;
   v_code     text;
   r          record;
@@ -1667,7 +1730,24 @@ begin
     from x where i.id = x.id;
   get diagnostics v_closed = row_count;
 
-  -- 7.
+  -- 7. (Re-check N1: a request never sent because Christy was still busy closes with its own reason.)
+  with x as (
+    select i.id from screening_v2.whatsapp_lexy_invites i
+      join screening_v2.whatsapp_threads t on t.id = i.thread_id
+     where i.closed_at is null
+       and i.invite_sent_at is null
+       and i.christy_wait_at is not null
+       and screening_v2.phone_ist_date(i.requested_at) <= v_today - screening_v2.whatsapp_lexy_request_days()
+       and not exists (select 1 from screening_v2.whatsapp_messages m
+                        where m.thread_id = i.thread_id and m.purpose in ('lexy_invite', 'lexy_reminder')
+                          and m.status in ('queued', 'sending'))
+       and screening_v2.whatsapp_lexy_christy_busy(i.candidate_id, t.recipient_sha256, p_now)
+     limit v_lim)
+  update screening_v2.whatsapp_lexy_invites i
+     set closed_reason = 'refused', refused_code = 'not_sent_christy_busy', closed_at = p_now,
+         chat_pending_at = null, version = version + 1, updated_at = p_now
+    from x where i.id = x.id;
+  get diagnostics v_busy = row_count;
   with x as (
     select i.id from screening_v2.whatsapp_lexy_invites i
      where i.closed_at is null
@@ -1696,7 +1776,7 @@ begin
   return jsonb_build_object('status', 'ok', 'unknown', v_unknown, 'queued_expired', v_qexp, 'stopped', v_stopped,
                             'undeliverable', v_undel, 'booked', v_booked, 'booked_msgs', v_bmsg,
                             'reopened', v_reopen, 'interviewed', v_done, 'closed_application', v_closed,
-                            'expired', v_expired, 'deleted', v_deleted);
+                            'expired', v_expired, 'not_sent_christy_busy', v_busy, 'deleted', v_deleted);
 end;
 $$;
 

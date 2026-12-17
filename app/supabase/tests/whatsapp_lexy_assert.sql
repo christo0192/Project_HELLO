@@ -1052,7 +1052,9 @@ begin
   perform screening_v2.whatsapp_lexy_reconcile(_wl.at(155, 0), 200);
   perform _wl.ok(s, 'still_waiting_day_2', _wl.state(b, _wl.at(155, 1)) = 'waiting_christy', _wl.state(b, _wl.at(155, 1)));
   perform screening_v2.whatsapp_lexy_reconcile(_wl.at(156, 0), 200);
-  perform _wl.ok(s, 'expired_day_3', _wl.state(b, _wl.at(156, 1)) = 'expired');
+  -- Re-check N1: never sent because Christy was still busy: its own reason, not "expired".
+  perform _wl.ok(s, 'closed_christy_busy_day_3', _wl.state(b, _wl.at(156, 1)) = 'refused'
+                 and (_wl.inv(b)).refused_code = 'not_sent_christy_busy', _wl.state(b, _wl.at(156, 1)));
   -- Auto: a linked auto invite Christy holds waits the same way.
   perform _wl.switch('lexy_auto', true, _wl.at(156, 2));
   f := _wl.person(233);
@@ -1066,6 +1068,64 @@ begin
   perform _wl.ok(s, 'auto_waits', v ->> 'result' = 'waiting' and v ->> 'code' = 'christy_in_progress'
                  and (_wl.inv(f2)).closed_at is null and (_wl.inv(f2)).thread_id is not null
                  and _wl.state(f2, _wl.at(156, 5)) = 'waiting_christy', v::text);
+end;
+$$;
+
+-- L12h (re-check N1): only a live cycle, one the dialler will really dial, or a Christy question or
+-- confirmation younger than 48 hours holds Lexy. Old confirmations and undialable cycles do not.
+do $$
+declare s constant text := 'L12h_christy_busy_scope'; a uuid; a2 uuid; b uuid; c uuid; c2 uuid; d uuid; f uuid; m uuid;
+        th uuid; r text;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(156) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(156));
+  -- a: a Christy confirmation 3 days old, her cycle finished: old, does not hold.
+  a := _wl.person(380);
+  insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, pending_confirm,
+      pending_confirm_at, last_outbound_at, last_activity_at, created_at, updated_at)
+  values (gen_random_uuid(), _wl.cand(a), 'warm', _wl.digest(a), 'yes', _wl.at(153), _wl.at(153), _wl.at(153), _wl.at(153), _wl.at(153));
+  r := _wl.req(a, _wl.at(156));
+  perform _wl.ok(s, 'old_confirmation_does_not_hold', r = 'queued', r);
+  -- b: the same confirmation 10 hours old holds.
+  b := _wl.person(381);
+  insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, pending_confirm,
+      pending_confirm_at, last_outbound_at, last_activity_at, created_at, updated_at)
+  values (gen_random_uuid(), _wl.cand(b), 'warm', _wl.digest(b), 'no', _wl.at(156, -600), _wl.at(156, -600),
+          _wl.at(156, -600), _wl.at(156, -600), _wl.at(156, -600));
+  r := _wl.req(b, _wl.at(156));
+  perform _wl.ok(s, 'young_confirmation_holds', r = 'waiting:christy_in_progress', r);
+  -- c: an old cycle on a job that is paused: the dialler will never dial it, so it does not hold.
+  m := _wl.mapping('wl-h-paused', 'paused');
+  c := _wl.person(382);
+  c2 := _wl.app(382, 2, _wl.cand(c), m);
+  insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number, updated_at)
+  values (c2, _wl.cand(c), _wl.k('role'), 'eligible', 1, _wl.at(140));
+  r := _wl.req(c, _wl.at(156));
+  perform _wl.ok(s, 'undialable_cycle_does_not_hold', r = 'queued', r);
+  -- d: a live call (in_call) holds, whatever the job.
+  d := _wl.person(383);
+  a2 := _wl.app(383, 2, _wl.cand(d), m);
+  insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number, updated_at)
+  values (a2, _wl.cand(d), _wl.k('role'), 'in_call', 1, _wl.at(156));
+  r := _wl.req(d, _wl.at(156));
+  perform _wl.ok(s, 'live_call_holds', r = 'waiting:christy_in_progress', r);
+  -- f: a dialable cycle waiting for its retry tomorrow holds (the dialler will dial it).
+  f := _wl.person(384);
+  a2 := _wl.app(384, 2, _wl.cand(f));
+  insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number,
+      next_eligible_at, updated_at)
+  values (a2, _wl.cand(f), _wl.k('role'), 'eligible', 1, _wl.at(157), _wl.at(156));
+  r := _wl.req(f, _wl.at(156));
+  perform _wl.ok(s, 'dialable_cycle_holds', r = 'waiting:christy_in_progress', r);
+  -- A cold question of hers sent 10 hours ago, not answered: holds; 3 days old: does not.
+  a2 := _wl.person(385);
+  insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, question_sent_at,
+      last_outbound_at, last_activity_at, created_at, updated_at)
+  values (gen_random_uuid(), _wl.cand(a2), 'cold', _wl.digest(a2), _wl.at(156, -600), _wl.at(156, -600),
+          _wl.at(156, -600), _wl.at(156, -600), _wl.at(156, -600)) returning id into th;
+  perform _wl.ok(s, 'young_question_holds', screening_v2.whatsapp_lexy_christy_busy(_wl.cand(a2), _wl.digest(a2), _wl.at(156)));
+  perform _wl.ok(s, 'old_question_does_not_hold', not screening_v2.whatsapp_lexy_christy_busy(_wl.cand(a2), _wl.digest(a2), _wl.at(159)));
 end;
 $$;
 
@@ -1185,6 +1245,10 @@ begin
   l2 := _wl.person(251); l3 := _wl.person(252);
   v := screening_v2.whatsapp_lexy_request(jsonb_build_array(jsonb_build_object('application_link_id', l2),
          jsonb_build_object('application_link_id', l3)), 'bulk', _wl.actor(), true, _wl.at(160));
+  -- Re-check N3: a bulk request holds one lock per person (taken in one sorted order up front; the
+  -- per-item lock re-enters it), so the two people add two advisory locks.
+  perform _wl.ok(s, 'bulk_locks_per_person', (select count(*) from pg_locks where locktype = 'advisory') = n + 3,
+                 (select count(*) from pg_locks where locktype = 'advisory')::text || ' vs ' || n::text);
   perform _wl.ok(s, 'bulk_audit_objects', (select count(*) from screening_v2.whatsapp_staff_events
                    where action = 'invite_bulk' and invite_id in ((_wl.inv(l2)).id, (_wl.inv(l3)).id) and count = 1) = 2, v::text);
   perform _wl.plan(_wl.at(160, 1)); perform _wl.send(_wl.at(160, 2));
