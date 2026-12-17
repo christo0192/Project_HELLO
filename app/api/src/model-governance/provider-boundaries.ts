@@ -585,6 +585,27 @@ export const PROVIDER_BOUNDARIES: readonly ProviderBoundaryEntry[] = [
       'confirmation the candidate must tap; replies pass a code filter. No text is logged. Legal agreed to ' +
       'DeepSeek processing these replies (owner, 2026-12-16). Env names only; no values recorded here.',
   },
+  {
+    id: 'api-whatsapp-lexy-chat-deepseek',
+    workloads: ['screening'],
+    provider: 'deepseek',
+    runtime: 'api',
+    boundaryKind: 'http_call',
+    constructorPath: 'app/api/src/integrations/whatsapp/lexy-chat.ts',
+    envVars: ['DEEPSEEK_API_KEY', 'DEEPSEEK_MODEL', 'DEEPSEEK_BASE_URL', 'WHATSAPP_CHAT_ENABLED'],
+    allowlists: ['deepseek'],
+    policyStatus: 'PROPOSED',
+    notes:
+      "M052 WhatsApp chat for Lexy's Google Meet interview invite, off unless WHATSAPP_CHAT_ENABLED and a Lexy " +
+      'switch is on. proposeLexyReply uses the same WhatsApp runner and circuit breaker as Christy (8 s timeout, ' +
+      'JSON object, at most 300 tokens, no reasoning). Sends the job title and description, the invite status ' +
+      'code, the fixed interview facts, staff-approved answers (at most 40, 8,000 characters) and the last 10 ' +
+      'messages (candidate words verbatim, each cut to 1,000 characters). Never sends the first name, number, ' +
+      'email, ids, booking time, resume or scores. The model only proposes: not interested and stop come back ' +
+      'as a confirmation the candidate must tap, the booking link is written by code, replies pass a code ' +
+      "filter. No text is logged. Legal's approval of DeepSeek for these replies covers Lexy (owner, " +
+      '2026-12-17). Env names only; no values recorded here.',
+  },
 ];
 
 // ── Inventory verification ──────────────────────────────────────────────
