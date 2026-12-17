@@ -599,13 +599,31 @@ begin
                                                           where h ->> 'kind' = 'template' and h ->> 'code' = 'lexy_invite'));
   -- The model did not know: the approved line and an open question with the candidate's words.
   v := screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'unknown', null, null, 'salary', _wl.at(13, 11));
-  perform _wl.ok(s, 'unknown_settled', v ->> 'sent' = 'unknown' and 'lexy_unknown' = any (_wl.replies(l)), v::text);
+  perform _wl.ok(s, 'unknown_settled', v ->> 'sent' = 'unknown' and (_wl.replies(l))[array_length(_wl.replies(l), 1)] = 'lexy_unknown'
+                 and (_wl.replies(l))[array_length(_wl.replies(l), 1) - 1] <> 'chat', v::text);
   perform _wl.ok(s, 'open_question', exists (select 1 from screening_v2.whatsapp_open_questions q
                                               join screening_v2.whatsapp_chat_messages cm on cm.id = q.chat_message_id
                                              where q.thread_id = t and q.topic = 'salary' and q.bot = 'lexy'
                                                and cm.body = 'what is the salary?'));
   v := screening_v2.whatsapp_open_question_list(null, null, 10);
   perform _wl.ok(s, 'open_question_list', v -> 'items' -> 0 ->> 'text' = 'what is the salary?' and v -> 'items' -> 0 ->> 'bot' = 'lexy', v::text);
+  -- unknown with words: the model's filtered words first, then the approved line (1 ms later).
+  perform _wl.inbound(l, 'text', 'other', 'where does the invite go?', (_wl.at(13, 11) + interval '30 seconds'));
+  x := screening_v2.whatsapp_lexy_chat_claim((_wl.at(13, 11) + interval '30 seconds'), 5, 300) -> 'items' -> 0;
+  v := screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'unknown',
+         'The calendar invite goes to the email address on your application.', null, 'booking', (_wl.at(13, 11) + interval '30 seconds'));
+  perform _wl.ok(s, 'unknown_words_first', v ->> 'sent' = 'unknown'
+                 and (_wl.replies(l))[array_length(_wl.replies(l), 1) - 1:] = array['chat', 'lexy_unknown'], (_wl.replies(l))::text);
+  perform _wl.ok(s, 'unknown_words_stored', exists (select 1 from screening_v2.whatsapp_chat_messages
+                  where thread_id = t and direction = 'out' and body = 'The calendar invite goes to the email address on your application.'));
+  perform _wl.ok(s, 'unknown_words_ordered', (select bool_and(w.created_at < u.created_at)
+                  from screening_v2.whatsapp_messages w, screening_v2.whatsapp_messages u
+                 where w.thread_id = t and u.thread_id = t and w.reply_code = 'chat' and u.reply_code = 'lexy_unknown'
+                   and w.chat_message_id = (select id from screening_v2.whatsapp_chat_messages where thread_id = t and direction = 'out'
+                                              and body like 'The calendar invite%')
+                   and u.created_at = (_wl.at(13, 11) + interval '30 seconds') + interval '1 millisecond'));
+  perform _wl.ok(s, 'unknown_words_too_long', screening_v2.whatsapp_lexy_chat_settle(t, (_wl.at(13, 11) + interval '30 seconds'), 'unknown', repeat('x', 1001),
+                 null, 'other', (_wl.at(13, 11) + interval '30 seconds')) ->> 'status' = 'invalid_request');
   -- send_link: the model's words first, then the code-written link.
   perform _wl.inbound(l, 'text', 'other', 'send me the link', _wl.at(13, 12));
   x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(13, 13), 5, 300) -> 'items' -> 0;
@@ -618,8 +636,8 @@ begin
   perform _wl.ok(s, 'model_stop_buttons_only', v ->> 'sent' = 'confirm_stop'
                  and (select pending_confirm is null from screening_v2.whatsapp_threads where id = t), v::text);
   perform _wl.ok(s, 'bad_kind', screening_v2.whatsapp_lexy_chat_settle(t, _wl.at(13), 'handoff', null, null, null, _wl.at(13, 18)) ->> 'status' = 'invalid_request');
-  -- Limits: 6 model turns a day (3 used), then the fixed reply once, then quiet.
-  for i in 1..3 loop
+  -- Limits: 6 model turns a day (4 used), then the fixed reply once, then quiet.
+  for i in 1..2 loop
     perform _wl.inbound(l, 'text', 'other', 'question ' || i, _wl.at(13, 20 + i));
     x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(13, 20 + i), 5, 300) -> 'items' -> 0;
     perform screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'reply', 'Answer ' || i, null, null, _wl.at(13, 20 + i));
@@ -922,6 +940,10 @@ begin
   l := _wl.person(99);
   v := screening_v2.whatsapp_candidate_view_v2(_wl.cand(l), true);
   perform _wl.ok(s, 'candidate_view_can_invite', (v -> 'lexy' ->> 'can_invite')::boolean and v -> 'lexy' ->> 'application_link_id' = l::text, v::text);
+  perform _wl.ok(s, 'candidate_view_job_title', v -> 'lexy' ->> 'job_title' = 'Inside Sales Associate'
+                 and v -> 'lexy' ->> 'job_title' = screening_v2.whatsapp_lexy_link_title(l), v::text);
+  v := screening_v2.whatsapp_candidate_view_v2(gen_random_uuid(), true);
+  perform _wl.ok(s, 'candidate_view_no_link', v -> 'lexy' ->> 'code' = 'no_application' and v -> 'lexy' -> 'job_title' = 'null'::jsonb, v::text);
   v := screening_v2.whatsapp_lexy_eligible(_wl.k('map'), null, null, true);
   perform _wl.ok(s, 'eligible', jsonb_array_length(v -> 'items') >= 1 and v -> 'items' -> 0 ? 'can_invite', v::text);
 end;

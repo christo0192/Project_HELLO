@@ -82,6 +82,20 @@ describe('proposeLexyReply: what the model may propose, and what code decides', 
     expect(LEXY_TOPICS).toContain('salary');
   });
 
+  it('unknown may carry checked words, said before the approved line; refused words are dropped with the code', async () => {
+    const fact = 'The calendar invite goes to the email address on your application.';
+    expect(await proposeLexyReply(input('my email changed'), { runner: stub({ action: 'unknown', reply: fact, topic: 'booking' }) }))
+      .toEqual({ kind: 'unknown', topic: 'booking', text: fact });
+    expect(await proposeLexyReply(input('salary?'), { runner: stub({ action: 'unknown', reply: 'It pays 9 LPA.', topic: 'salary' }) }))
+      .toEqual({ kind: 'unknown', topic: 'salary', code: 'filter_money' });
+    expect(await proposeLexyReply(input('call me?'), { runner: stub({ action: 'unknown', reply: 'Mail hr@example.test', topic: 'other' }) }))
+      .toMatchObject({ kind: 'unknown', topic: 'other', code: expect.stringMatching(/^filter_/) });
+    const { settleArgs } = await import('../integrations/whatsapp/lexy-chat-worker.js');
+    expect(settleArgs({ kind: 'unknown', topic: 'booking', text: fact }))
+      .toEqual({ kind: 'unknown', text: fact, action: null, topic: 'booking' });
+    expect(settleArgs({ kind: 'unknown', topic: 'other' })).toEqual({ kind: 'unknown', text: null, action: null, topic: 'other' });
+  });
+
   it('no and stop come back as confirmations (only a tap acts)', async () => {
     expect(await proposeLexyReply(input('not interested anymore'), { runner: stub({ action: 'no', reply: '' }) }))
       .toEqual({ kind: 'confirm', action: 'no' });

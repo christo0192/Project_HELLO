@@ -1317,7 +1317,7 @@ begin
   if p_thread_id is null or p_claimed_at is null or p_now is null or not isfinite(p_now)
      or p_kind is null or p_kind not in ('reply', 'send_link', 'unknown', 'confirm', 'fallback')
      or (p_kind = 'reply' and (p_text is null or btrim(p_text) = '' or length(p_text) > 1000))
-     or (p_kind = 'send_link' and p_text is not null and length(p_text) > 1000)
+     or (p_kind in ('send_link', 'unknown') and p_text is not null and length(p_text) > 1000)
      or (p_kind = 'confirm' and (p_action is null or p_action not in ('no', 'stop'))) then
     return jsonb_build_object('status', 'invalid_request');
   end if;
@@ -1335,7 +1335,8 @@ begin
   if v_thr.opted_out_at is not null then
     return jsonb_build_object('status', 'ok', 'sent', 'none');
   end if;
-  if p_kind in ('reply', 'send_link') and p_text is not null and btrim(p_text) <> '' then
+  -- The model's filtered words go first (reply, or before the code-written link or the approved line).
+  if p_kind in ('reply', 'send_link', 'unknown') and p_text is not null and btrim(p_text) <> '' then
     insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at)
     values (v_thr.id, 'out', 'text', p_text, p_now)
     returning id into v_msg;
@@ -1351,7 +1352,7 @@ begin
     return jsonb_build_object('status', 'ok', 'sent', 'link');
   end if;
   if p_kind = 'unknown' then
-    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_unknown', p_now);
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_unknown', p_now + interval '1 millisecond');
     perform screening_v2.whatsapp_open_question_add(v_thr.id, p_topic, p_now);
     return jsonb_build_object('status', 'ok', 'sent', 'unknown');
   end if;
@@ -2364,7 +2365,9 @@ begin
                        order by t.created_at, t.id)
         from screening_v2.whatsapp_threads t
        where t.candidate_id = p_candidate_id), '[]'::jsonb),
-    'lexy', jsonb_build_object('can_invite', v_code is null, 'code', v_code, 'application_link_id', v_link));
+    'lexy', jsonb_build_object('can_invite', v_code is null, 'code', v_code, 'application_link_id', v_link,
+                               -- the title the invite would snapshot for this link
+                               'job_title', case when v_link is not null then screening_v2.whatsapp_lexy_link_title(v_link) end));
 end;
 $$;
 

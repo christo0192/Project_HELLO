@@ -7,7 +7,8 @@
  * (whatsapp_lexy_chat_settle), which queues what is sent:
  *   reply      the model's checked words
  *   send_link  the checked words (if any), then the code-written link message `lexy_link`
- *   unknown    the owner's approved "no detail" line, and the question is listed for staff (topic)
+ *   unknown    the checked words (if any), then the owner's approved "no detail" line, and the
+ *              question is listed for staff (topic)
  *   confirm    buttons (Not interested / Stop all messages, each with Keep the invite): only a tap acts
  *   fallback   the fixed fallback
  * The model never writes a link and never changes a state (W9). It never sees a name, number, email or
@@ -74,7 +75,7 @@ export function settleArgs(p: LexyChatResult): { kind: string; text: string | nu
     case 'send_link':
       return { kind: 'send_link', text: p.text === null ? null : p.text.slice(0, 1000), action: null, topic: null };
     case 'unknown':
-      return { kind: 'unknown', text: null, action: null, topic: p.topic };
+      return { kind: 'unknown', text: p.text ? p.text.slice(0, 1000) : null, action: null, topic: p.topic };
     case 'confirm':
       return { kind: 'confirm', text: null, action: p.action, topic: null };
     default:

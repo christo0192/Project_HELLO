@@ -102,10 +102,11 @@ export type LexyChatResult =
    */
   | { kind: 'send_link'; text: string | null; code?: string }
   /**
-   * Send REPLY_NO_DETAIL (`lexy_unknown`) and record an open question with `topic`. `code` is set
-   * when the reply filter refused the model's words (`filter_*`).
+   * Send `text` when present (checked, e.g. a related fact), then REPLY_NO_DETAIL (`lexy_unknown`), and
+   * record an open question with `topic`. `code` is set when the reply filter refused the model's words
+   * (`filter_*`): they are dropped and the approved line still goes.
    */
-  | { kind: 'unknown'; topic: LexyTopic; code?: string }
+  | { kind: 'unknown'; topic: LexyTopic; text?: string | null; code?: string }
   /** Send the confirmation buttons (`lexy_confirm_no` / `lexy_confirm_stop`); only a tap acts (W9, F2). */
   | { kind: 'confirm'; action: 'no' | 'stop' }
   /** Any failure, code `^[a-z0-9_]{1,48}$`. Send LEXY_REPLY_FALLBACK (`lexy_fallback`). */
@@ -153,7 +154,7 @@ export const LEXY_SYSTEM_PROMPT = [
   'Actions (one, from "actions"):',
   '- "reply": your answer in "reply".',
   '- "send_link": the link follows your "reply" (short, or empty).',
-  '- "unknown": not in facts, job or approved answers, or sensitive. Set "topic" from "topics"; "reply" empty (a fixed line is sent).',
+  '- "unknown": not in facts, job or approved answers, or sensitive. Set "topic" from "topics". A fixed line is sent; "reply" is empty, or one short related fact from "facts" said before it.',
   '- "no": not interested in this interview. "stop": wants no more messages or calls. Both are confirmed with a button; "reply" may be empty.',
   'When unsure, "reply" and ask. "Maybe later" is not "no": say they can pick a time whenever they like.',
   '',
@@ -450,7 +451,16 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
       if (!allowed.includes('no')) return honest({ kind: 'reply', text: LEXY_REPLY_CANCEL_HOW }, aiQuestion);
       return { kind: 'confirm', action: 'no' };
     }
-    if (action === 'unknown') return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)) }, aiQuestion);
+    if (action === 'unknown') {
+      // Words before the approved line pass the same filter as any reply; refused words are dropped.
+      const topic = topicOf(readTopic(raw));
+      const refusedWords = text === '' ? null : filterLexyReply(text, filterCtx);
+      return honest(
+        text === '' ? { kind: 'unknown', topic }
+          : refusedWords === null ? { kind: 'unknown', topic, text } : { kind: 'unknown', topic, code: refusedWords },
+        aiQuestion,
+      );
+    }
     if (action === 'send_link') {
       if (!allowed.includes('send_link')) return honest(linkWhenBooked(p), aiQuestion);
       // Words the filter refuses are dropped; the link still goes. The code says why, for the logs and the evaluation.

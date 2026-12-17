@@ -66,7 +66,6 @@ const ADMIN = '00000000-0000-4000-8000-0000000000ab';
 const BOOK = 'https://hiku.example.test/book';
 // _wl.person(1): '+9198765' || '00001'; its Ashby person id is _wl.uid(30, 1).
 const DIGITS = '919876500001';
-const ASHBY_PERSON = '00000000-0000-4000-8030-000000000001';
 const NAME_PART = 'Rohan Test';
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; exec: (sql: string) => Promise<unknown>; close: () => Promise<void> };
@@ -348,7 +347,8 @@ describe.skipIf(!PGLITE_DIR)('Lexy on WhatsApp, end to end (PGlite + fake Meta)'
 
   it('7. a booking appears: booked, and the booked message while the window is open', async () => {
     now = T(16);
-    await db.query(`insert into _wl.person_codes values ($1, 'already_booked')`, [ASHBY_PERSON]);
+    // A real live Meet booking (and its round) for the person: the real 0154 gate reads it.
+    await db.query(`select _wl.booking(_wl.cand($1::uuid), 901)`, [link]);
     const r = await lexy.reconcile(now.toISOString(), 200);
     expect(r).toMatchObject({ status: 'ok', booked: 1 });
     await tick();
