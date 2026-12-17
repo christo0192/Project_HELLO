@@ -604,6 +604,8 @@ def fidelity_events(
 # "button" or "spoken"; ``pressed_during`` is "brief", "replay", "recap", "answer" or "wait".
 EXTRA_FACT_KEYS = (
     "start_by",
+    # FACE (r1_face_episode): how many integrity utterance rows the voice posted (the API's count).
+    "integrity_utterances",
     # Owner 2026-12-03 (R1_NATURAL_START): which rule started the role-play (a closed label:
     # "button", "consent", "short_yes", "hand_back", "yes", "no_questions", "in_role", "model").
     "start_reason",

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import re
 import threading
@@ -36,8 +37,8 @@ from .contracts import (  # noqa: F401
 )
 from .log import StructuredLogger
 from .outbox import FlagOutbox, Op
-from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, StillOut
-from .presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, PresenceOut, absent_ms
+from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, PresenceStillOut, StillOut
+from .presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, PresenceOut, absent_ms, fast_absent_ms
 from .watchdog import Supervisor
 
 #: Inbound backlog per call (task B4, M4; README "Memory"). Past the soft bound video frames are
@@ -71,6 +72,16 @@ TICK_MS = 200
 _PRESENCE_OUTCOMES = frozenset(
     {"ok", "no_session", "transient", "not_found", "unauthorized", "invalid", "stale_epoch", "erased", "timeout", "error"}
 )
+#: PR 4: presence stills waiting behind the one in flight (past it the oldest is dropped)
+PRESENCE_STILL_QUEUE = 4
+#: PR 4: one presence still (url, upload, done) may take this long; slower is dropped
+PRESENCE_STILL_TIMEOUT_S = 40.0
+#: PR 4: an answer to a presence still that stops presence stills for this socket
+_PRESENCE_STILL_STOP = frozenset({"stale_epoch", "erased", "not_found", "unauthorized"})
+#: PR 4: the API's bound on a presence still (``bytes`` 1..307200); a bigger one is dropped here
+PRESENCE_STILL_MAX_BYTES = 307_200
+#: PR 4: this machine's monotonic clock (seconds), the other half of ``fast_absent_ms``
+presence_mono_s = time.monotonic
 CLOSE_ERASED = 4005
 FINISH_BACKLOG_S = 10.0
 
@@ -133,6 +144,20 @@ def flag_end_body(booking_id: str, epoch: int, out: FlagOut) -> dict[str, Any]:
 
 
 class LiveSession:
+    # PR 4: class defaults, so the presence publisher also works on a session built field by field
+    _machine_id: str | None = None
+    _allowed_hosts: frozenset[str] = frozenset()
+    _presence_stills: deque[PresenceStillOut] | None = None
+    _presence_still_wake: asyncio.Event | None = None
+    _presence_still_task: asyncio.Task[Any] | None = None
+    _presence_stills_stopped = False
+    presence_stills_sent = 0
+    presence_stills_failed = 0
+    #: PR 4: episodes whose still was answered ``no_session`` once (retried once, then dropped)
+    _presence_still_retried: frozenset[str] = frozenset()
+    _presence_still_held_logged = False
+    _presence_still_cap_logged = False
+
     def __init__(
         self,
         bind: BindInfo,
@@ -150,8 +175,13 @@ class LiveSession:
         on_erased: Callable[[], None] | None = None,
         supervisor: Supervisor | None = None,
         health_extras: bool = True,
+        machine_id: str | None = None,
     ) -> None:
         self.booking_id = bind.booking_id
+        #: PR 4: this machine's id (FLY_MACHINE_ID, already checked against ^[0-9a-z]{1,32}$), sent
+        #: in every presence post of presence-sample mode so a later "look now" reaches this machine
+        self._machine_id = machine_id
+        self._allowed_hosts = allowed_hosts
         self._supervisor = supervisor or Supervisor(log)
         self._health_extras = health_extras
         self.bind = bind
@@ -207,6 +237,11 @@ class LiveSession:
         # and afterwards to learn which lines Lexy has spoken (B2 proposal, ``interventions``).
         self._tasks.append(self._supervisor.spawn(self._rebind_loop(), "rebind_loop", loop=self._loop))
         self.add_interventions(self._feed.extract(self.bind))
+        if self.bind.face_every_time_bad:
+            self._log.warn("r1_watch_presence", phase="bind_bad_face_every_time")
+        fast = self._pipeline.presence_fast_ms
+        if fast is not None and self.bind.face_every_time is not None:
+            self._log.info("r1_watch_presence", phase="samples_on", sample_ms=fast, mode=self.bind.face_every_time.mode)
 
     async def finish(self, status: str, ended_by: str = "call_end") -> None:
         """The socket closed: drain the backlog, end open episodes with ``measured.ended_by`` =
@@ -237,9 +272,13 @@ class LiveSession:
         cap = self._pipeline.capture
         if cap is not None and cap.capped:
             self._log.warn("r1_watch_capture_capped", packets=cap.packets)
-        if self._presence_task is not None:
-            self._presence_task.cancel()
-            self._log.info("r1_watch_presence", phase="summary", sent=self.presence_sent, dropped=self.presence_dropped)
+        fast_summary = self._presence_fast_summary()
+        if self._presence_task is not None or fast_summary:
+            if self._presence_task is not None:
+                self._presence_task.cancel()
+            self._log.info("r1_watch_presence", phase="summary", sent=self.presence_sent, dropped=self.presence_dropped, **fast_summary)
+        if self._presence_still_task is not None:
+            self._presence_still_task.cancel()
         self.outbox.close()
         if not self.stale and not self.outbox.erased:
             await self._send_health(status)
@@ -434,6 +473,8 @@ class LiveSession:
                 )
             elif isinstance(out, PresenceOut):
                 self._presence_put(out)
+            elif isinstance(out, PresenceStillOut):
+                self._presence_still_put(out)
 
     # ── slice 1: presence publisher (latest wins, never the outbox) ─────
 
@@ -445,11 +486,15 @@ class LiveSession:
             self._presence_wake = asyncio.Event()
             self._presence_task = self._supervisor.spawn(self._presence_loop(), "presence_loop", loop=self._loop)
             self._tasks.append(self._presence_task)
-        self._presence_wake.set()
+        if not out.quiet:
+            self._presence_wake.set()
 
-    def presence_body(self, out: PresenceOut) -> dict[str, Any]:
+    def presence_body(self, out: PresenceOut, first: bool = True) -> dict[str, Any]:
+        """Step 1's body. PR 4 (only for outs of presence-sample mode, ``out.fast``): ``absent_ms``
+        from the watcher's own clocks, ``episode`` while it is open and on the first post of the
+        ``present`` that ended it, and ``machine`` on every post."""
         self.presence_seq += 1
-        return {
+        body: dict[str, Any] = {
             "booking_id": self.booking_id,
             "epoch": self.bind.epoch,
             "seq": self.presence_seq,
@@ -459,6 +504,15 @@ class LiveSession:
             "why": out.state.why,
             "absent_ms": absent_ms(out, self._wall()),
         }
+        if out.fast:
+            fast_ms = fast_absent_ms(out, presence_mono_s())
+            if fast_ms is not None:
+                body["absent_ms"] = fast_ms
+            if out.episode is not None and (first or not out.episode_ended):
+                body["episode"] = out.episode
+            if self._machine_id:
+                body["machine"] = self._machine_id
+        return body
 
     async def _presence_loop(self) -> None:
         """Send on change, and the latest state again every 5 s. One try, 3 s at most; a failure
@@ -469,6 +523,9 @@ class LiveSession:
         assert wake is not None
         sent: PresenceOut | None = None
         held = False
+        #: PR 4: the out's first-post fields (the ending ``present``'s episode id) stay on its
+        #: heartbeat re-posts while the API answers ``no_session`` ("not yet")
+        first_pending = False
         while not self._presence_stopped:
             if not wake.is_set():
                 try:
@@ -481,8 +538,9 @@ class LiveSession:
                 continue
             changed = out is not sent
             sent = out
+            first = changed or first_pending
             try:
-                res = await asyncio.wait_for(self._api.presence(self.presence_body(out)), timeout=PRESENCE_POST_TIMEOUT_S)
+                res = await asyncio.wait_for(self._api.presence(self.presence_body(out, first)), timeout=PRESENCE_POST_TIMEOUT_S)
                 outcome = res.outcome
             except TimeoutError:
                 outcome = "timeout"
@@ -503,8 +561,102 @@ class LiveSession:
                     outcome=outcome if outcome in _PRESENCE_OUTCOMES else "other",
                 )
             held = outcome == "no_session" or (held and outcome != "ok")
+            first_pending = first and outcome == "no_session"
             if outcome in ("stale_epoch", "not_found", "unauthorized", "erased"):
                 self._presence_stopped = True
+
+    # ── PR 4: one presence still per episode (its own task, never the outbox) ──
+
+    def _presence_still_put(self, out: PresenceStillOut) -> None:
+        if self._presence_stills_stopped or self._closing or self.stale or not self.bind.capture:
+            return
+        if self._presence_stills is None or self._presence_still_wake is None:
+            self._presence_stills = deque()
+            self._presence_still_wake = asyncio.Event()
+            self._presence_still_task = self._supervisor.spawn(self._presence_still_loop(), "presence_stills", loop=self._loop)
+            self._tasks.append(self._presence_still_task)
+        if len(self._presence_stills) >= PRESENCE_STILL_QUEUE:
+            self._presence_stills.popleft()
+            self.presence_stills_failed += 1
+        self._presence_stills.append(out)
+        self._presence_still_wake.set()
+
+    async def _presence_still_loop(self) -> None:
+        """One still in flight at a time; a failed one is dropped (never retried)."""
+        queue, wake = self._presence_stills, self._presence_still_wake
+        assert queue is not None and wake is not None
+        while not self._presence_stills_stopped:
+            if not queue:
+                wake.clear()
+                await wake.wait()
+                continue
+            out = queue.popleft()
+            try:
+                outcome = await asyncio.wait_for(self._presence_still_upload(out), timeout=PRESENCE_STILL_TIMEOUT_S)
+            except TimeoutError:
+                outcome = "timeout"
+            except Exception:  # noqa: BLE001 - a still must never reach the call's analysis
+                outcome = "error"
+            if outcome == "no_session" and out.episode not in self._presence_still_retried:
+                # "not yet" (bound before the voice session exists): once more at the next beat
+                self._presence_still_retried = self._presence_still_retried | {out.episode}
+                self._presence_still_later(out)
+                if not self._presence_still_held_logged:
+                    self._presence_still_held_logged = True
+                    self._log.info("r1_watch_presence", phase="still", outcome="no_session")
+                continue
+            if outcome == "ok":
+                self.presence_stills_sent += 1
+            else:
+                self.presence_stills_failed += 1
+                if outcome != "cap_reached" or not self._presence_still_cap_logged:
+                    self._log.warn("r1_watch_presence", phase="still", outcome=outcome)
+                self._presence_still_cap_logged = self._presence_still_cap_logged or outcome == "cap_reached"
+            if outcome in _PRESENCE_STILL_STOP:
+                self._presence_stills_stopped = True
+                queue.clear()
+
+    def _presence_still_later(self, out: PresenceStillOut) -> None:
+        """Put a still back at the front of the queue after one heartbeat (``no_session``)."""
+
+        def again() -> None:
+            queue, wake = self._presence_stills, self._presence_still_wake
+            if self._presence_stills_stopped or self._closing or queue is None or wake is None:
+                return
+            queue.appendleft(out)
+            wake.set()
+
+        asyncio.get_running_loop().call_later(PRESENCE_HEARTBEAT_S, again)
+
+    async def _presence_still_upload(self, out: PresenceStillOut) -> str:
+        """PR 3's routes: ``/presence/still-url`` (presign), the upload, ``/presence/still-done``.
+        A still over the API's size bound is dropped here, before any request."""
+        if not 1 <= len(out.jpeg) <= PRESENCE_STILL_MAX_BYTES:
+            return "too_big"
+        base = {"booking_id": self.booking_id, "epoch": self.bind.epoch, "episode": out.episode}
+        res = await self._api.presence_still_url({**base, "bytes": len(out.jpeg), "sha256": hashlib.sha256(out.jpeg).hexdigest()})
+        if not res.ok:
+            return res.outcome
+        answer = res.body if isinstance(res.body, dict) else {}
+        upload = await self._api.put_object(answer.get("put_url"), answer.get("headers") or {}, out.jpeg, self._allowed_hosts)
+        if upload != "ok":
+            return "put_" + upload
+        return (await self._api.presence_still_done(base)).outcome
+
+    def _presence_fast_summary(self) -> dict[str, int]:
+        """PR 4's counters for the socket's presence summary line; empty when samples were off."""
+        pipe = getattr(self, "_pipeline", None)
+        if pipe is None or pipe.deps.presence_sample_ms is None or not (self.bind.face_every_time is not None or pipe.presence_fast_seen):
+            return {}
+        return {
+            "presence_samples": int(pipe.presence_samples),
+            "presence_skipped": int(pipe.presence_skipped),
+            "presence_busy_ms": int(pipe.presence_busy_ms),
+            "episodes": int(pipe.presence_episodes),
+            "stills": int(pipe.presence_stills),
+            "stills_sent": int(self.presence_stills_sent),
+            "stills_failed": int(self.presence_stills_failed),
+        }
 
     # ── health and re-bind ──────────────────────────────────────────────
 
@@ -575,6 +727,15 @@ class LiveSession:
                 self._stale()
                 return
             # Keep the rules of the first bind for the whole socket (one ruleset per call).
+            # ``presence`` follows each bind (step 1), and so does PR 4's presence block: a re-bind
+            # without it (the API's switch turned off) stops presence samples live, a changed one
+            # changes them, and its return resumes them (the pipeline closes open episodes).
+            if bind.face_every_time != self.bind.face_every_time and self._pipeline.deps.presence_sample_ms is not None:
+                self._log.info(
+                    "r1_watch_presence",
+                    phase="samples_changed" if bind.face_every_time is not None else "samples_off",
+                    mode=bind.face_every_time.mode if bind.face_every_time is not None else "off",
+                )
             bind = dataclasses.replace(bind, rules=self.bind.rules)
             had_session = self.bind.session_id is not None
             self.bind = bind

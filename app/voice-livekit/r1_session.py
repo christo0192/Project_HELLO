@@ -290,10 +290,13 @@ from r1_linecache import (
     RateLimitCounter,
     build_line_cache,
 )
+from r1_face_lines import start_face_pool, stop_face_pool  # face-line pool (R1_LEXY_FACE_POOL)
 from r1_meet import MeetChannel, cap_recording_context, meet_voice_enabled, resolve_channel
 from r1_meet_integrity import MeetIntegrityMixin  # M-INTEGRITY hook (r1_meet_integrity)
 from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
 from r1_lexy_sight import SIGHT_TOPIC, SightMixin  # SIGHT hook (r1_lexy_sight, slice 1)
+# FACE hook (r1_face_episode): None unless switched on
+from r1_face_episode import FACE_PAUSE_PHASE, FaceEpisodeMixin
 from r1_persistence import R1TurnWriter
 from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
 from r1_replies import (
@@ -4054,6 +4057,8 @@ class _SpeechSlot:
     # R1 cut this speech itself (``_interrupt_session``: a generation hung past its deadline), so
     # an ``interrupted`` item of it was not cut by the candidate (voice barge-in, reviewed fix).
     cut_by_r1: bool = False
+    # FACE hook (r1_face_episode): a face hold cut this reply; it is asked for again after the hold.
+    cut_by_face: bool = False
     # What the audio output reported for this speech (``_on_playback_finished``): when the audio of
     # its latest playback stopped (wall-clock seconds, None until one has), and the audio played so
     # far.
@@ -4177,7 +4182,7 @@ def _epoch_ms(seconds: Any) -> int | None:
     return millis if 0 < millis < _EPOCH_MS_LIMIT else None
 
 
-class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M-INTEGRITY, SIGHT hooks
+class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMixin):  # M-MEDIA, M-INTEGRITY, SIGHT, FACE hooks
     """Drive one interview with prompt stop handling and one ordered exit invariant.
 
     Candidate identity is the Meet bridge identity (a Google Meet round, ``meet``: the one
@@ -4237,6 +4242,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         self._media_init(meet, _log)  # M-MEDIA hook (r1_meet_media)
         self._integrity_init(meet, _log)  # M-INTEGRITY hook (r1_meet_integrity)
         self._sight_init(meet, _log)  # SIGHT hook (r1_lexy_sight): None unless R1_LEXY_SIGHT=on
+        self._face_init(meet, _log)  # FACE hook (r1_face_episode): None unless R1_LEXY_FACE_EVERY_TIME
         self._candidate_identity = (
             meet.candidate_identity if meet is not None else self._context_candidate_identity()
         )
@@ -4877,7 +4883,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
             self._awaiting_published = False
         resume = self.machine.resume_phase
         in_roleplay = value in (R1Phase.ROLEPLAY.value, R1Phase.ASIDE.value) or (
-            value in (R1Phase.PAUSED_DISCONNECTED.value, R1Phase.PAUSED_MEDIA.value)  # M-MEDIA hook (r1_meet_media)
+            # M-MEDIA, FACE hooks
+            value in (
+                R1Phase.PAUSED_DISCONNECTED.value, R1Phase.PAUSED_MEDIA.value, FACE_PAUSE_PHASE
+            )
             and resume in (R1Phase.ROLEPLAY, R1Phase.ASIDE)
         )
         if in_roleplay:
@@ -5228,6 +5237,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         self._exiting = True
         if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
             self._integrity_close()
+        if self._face is not None:  # FACE hook (r1_face_episode)
+            self._face_close()
         self._cancel_deadlines()
         self._sync_rpleft_heartbeat()
         self._stop_recorder(outcome)
@@ -5286,6 +5297,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         leftovers = [*self._turn_writes, *self._background]
         if leftovers:
             await asyncio.gather(*leftovers, return_exceptions=True)
+        stop_face_pool(self)  # nothing to do unless the pool was started
         await self._close_line_cache()
 
     async def _close_line_cache(self) -> None:
@@ -5316,6 +5328,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         self._log_latency_summary()
         engine = self._engine
         has_record = engine is not None and (engine.turn > 0 or bool(self._guard_trips))
+        if not self.machine.roleplay_entered:
+            # FACE hook: no role-play, so no full facts row; if utterance rows were posted, a row
+            # with only their count (the API reads the latest; nothing else is in it).
+            self._queue_utterance_count()
         if not has_record and not self.machine.roleplay_entered:
             return
         try:
@@ -5352,9 +5368,26 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         poster = getattr(self.writer, "admin_log", None)
         if not callable(poster) or not events:
             return
-        task = asyncio.ensure_future(self._post_fidelity(poster, events))
+        task = asyncio.ensure_future(self._post_fidelity_counted(poster, events))
         self._turn_writes.add(task)
         task.add_done_callback(self._turn_writes.discard)
+
+    async def _post_fidelity_counted(
+        self, poster: Callable[..., Awaitable[Any]], events: list[dict[str, Any]]
+    ) -> None:
+        """FACE hook (S1): utterance posts still in flight are waited for (bounded), and the
+        ``integrity_utterances`` count is read again, before the facts row is posted."""
+        if self._face is not None and self._face.posts:
+            await self._face_posts_settled()
+            count = self._face_facts().get("integrity_utterances")
+            for event in events:
+                payload = event.get("payload")
+                if (
+                    event.get("event_type") == "session_facts" and isinstance(payload, dict)
+                    and "integrity_utterances" in payload and count is not None
+                ):
+                    payload["integrity_utterances"] = count
+        await self._post_fidelity(poster, events)
 
     def _log_latency_summary(self) -> None:
         """Log one line per statistic using numbers and labels only.
@@ -5397,6 +5430,38 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
                 error_category=_error_type_of(exc),
             )
 
+    def _queue_utterance_count(self) -> None:
+        """A ``session_facts`` row with only ``integrity_utterances``, for a session that posted
+        utterance rows but never entered the role-play (it gets no full facts row).  The count
+        is read after the posts still in flight settle (S1, bounded)."""
+        try:
+            poster = getattr(self.writer, "admin_log", None)
+            if not callable(poster):
+                return
+            if not self._face_facts().get("integrity_utterances") and not (
+                self._face is not None and self._face.posts
+            ):
+                return
+            task = asyncio.ensure_future(self._post_utterance_count(poster))
+            self._turn_writes.add(task)
+            task.add_done_callback(self._turn_writes.discard)
+        except Exception as exc:  # noqa: BLE001 - the count must never block the exit
+            _log.warn(
+                "unknown_event", error_type="r1_face_count_failed",
+                error_category=_error_type_of(exc),
+            )
+
+    async def _post_utterance_count(self, poster: Callable[..., Awaitable[Any]]) -> None:
+        await self._face_posts_settled()
+        count = self._face_facts().get("integrity_utterances")
+        if not count:
+            return
+        event = {
+            "event_type": "session_facts", "turn_index": None, "family_id": None,
+            "payload": {"integrity_utterances": int(count)},
+        }
+        await self._post_fidelity(poster, [event])
+
     def _repair_facts(self) -> dict[str, Any]:
         """M032 S6: the labels and counts the repairs add to ``session_facts`` (flags on only)."""
         facts: dict[str, Any] = {}
@@ -5414,6 +5479,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
             facts["ib_holds"] = self._ib_holds
         if ack_hold_enabled() and icebreaker_ack_hold_enabled():
             facts["icebreaker_acks_held"] = self._icebreaker_acks_held
+        # FACE hook: how many integrity utterance rows the API should expect (r1_face_episode).
+        facts.update(self._face_facts())
         return facts
 
     async def _post_fidelity(
@@ -5634,10 +5701,15 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         if handle_id is not None:
             self._voices[str(handle_id)] = voice
             self._latency.say_created(str(handle_id), marker, self.machine.transcript_phase())
+        if self._face_switch != "off":  # FACE hook (r1_face_episode): queued lines are re-queued after a hold
+            self._face_note_queued(handle, text, voice, marker, interruptible)
         return handle
 
     async def _await_playout(self, handle: Any, marker: str, timeout: float) -> None:
         """``_say_text``'s second half: wait, at most ``timeout``, for the line to finish."""
+        if self._face is not None and self._face.mode == "say":  # FACE hook (r1_face_episode)
+            if await self._face_await_playout(handle, marker, timeout):
+                return  # (False after a face failure: the plain wait below)
         wait_for_playout = getattr(handle, "wait_for_playout", None)
         if not callable(wait_for_playout):
             return
@@ -6986,6 +7058,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         turn = self._open_turn(text)
         if self._media_turn_held(turn):  # M-MEDIA hook (r1_meet_media)
             raise StopResponse()
+        if self._face is not None and self._face_turn_held(turn):  # FACE hook (r1_face_episode)
+            raise StopResponse()
         if self._integrity is not None and self._integrity_turn_held(turn):  # M-INTEGRITY hook
             raise StopResponse()
         self._finish_turn(turn, message_id)
@@ -7003,6 +7077,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         """
         turn = self._open_turn(text)
         if self._media_turn_held(turn):  # M-MEDIA hook (r1_meet_media)
+            raise StopResponse()
+        if self._face is not None and self._face_turn_held(turn):  # FACE hook (r1_face_episode)
             raise StopResponse()
         if self._integrity is not None and self._integrity_turn_held(turn):  # M-INTEGRITY hook
             raise StopResponse()
@@ -7022,6 +7098,9 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
             self._cancel_spec("discarded_mode", live=False)
             self._write_candidate_row(turn.row)
             raise
+        if self._face is not None and self._face_turn_held(turn):  # FACE hook (B3): a hold began in the waits
+            self._cancel_spec("discarded_mode", live=False)
+            raise StopResponse()
         self._finish_turn(turn, message_id, end_intent=verdict, confirmed_yes=confirmed)
 
     def _open_turn(self, text: str) -> _OpenTurn:
@@ -8140,8 +8219,18 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         )
         if not self._sight_stepping:
             self._sight_stepping = True  # until the learner's line is said again (r1_lexy_sight)
-            self._spawn(self._sight_play_step_out(state, index))  # r1_lexy_sight speaks it
+            try:
+                task = self._spawn(self._sight_play_step_out(state, index))  # r1_lexy_sight
+            except BaseException:
+                self._sight_stepping = False
+                raise
+            # Cleared by the task's own ``finally`` and, if it is cancelled before it ran, here.
+            task.add_done_callback(self._sight_step_out_done)
         raise StopResponse()
+
+    def _sight_step_out_done(self, _task: Any = None) -> None:
+        """The step-out task ended, in any way at all: the step-out is over."""
+        self._sight_stepping = False
 
     def _speak_continuation(self, aside_turn: int | None = None) -> None:
         """M032 S3.3 and SWEEP-24: the learner carries on right after the aside (one reply).
@@ -9103,6 +9192,12 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
     async def _single(text: str) -> AsyncIterator[str]:
         yield text
 
+    @staticmethod
+    async def _nothing() -> AsyncIterator[str]:
+        """An empty reply (FACE hook: a generation that starts during a face hold says nothing)."""
+        return
+        yield ""  # pragma: no cover - makes this an async generator
+
     def llm_node_stream(
         self,
         chat_ctx: Any,
@@ -9123,6 +9218,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         if spec is not None and not self._spec_reply_eligible(reply, spec.row):
             self._discard_spec(spec, "discarded_mode")
             spec = None
+        if self._face is not None and self._face_llm_held(reply):  # FACE hook (B3): nothing in a hold
+            if spec is not None:
+                self._discard_spec(spec, "discarded_mode")
+            return self._nothing()
         if reply is None:
             _log.warn(
                 "unknown_event",
@@ -10564,6 +10663,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
                 and slot is not None
                 and slot.source == "generate_reply"
                 and not slot.cut_by_r1
+                and not slot.cut_by_face  # FACE hook: a face hold's cut is not the candidate's
             )
             if slot is not None and slot.source == "generate_reply" and phase == "icebreaker":
                 self._note_last_ib_answer(None)  # D3-ICE1-THANKS-CONTEXT: she replied to it
@@ -10623,6 +10723,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
             voice=voice,
             played_ms=round(slot.played_seconds * 1000) if played else None,
         )
+        if self._face is not None:  # FACE hook: a face line's utterance row, once it has ended
+            self._face_after_bot_turn(index, slot, interrupted)
         self._record_learner_speech(slot, text, interrupted, index=index)
 
     def _note_wrapup_answer(
@@ -10667,6 +10769,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         }
         if slot is not None and slot.source == "say":
             entry["scripted"] = True  # a reviewed line (``select_context`` may leave it out)
+        if self._face is not None and self._face_is_line(slot):
+            return bound  # FACE hook: her face lines never reach a model's context
         if self._integrity is not None and self._integrity_note_bot_turn(index, entry, slot):
             return bound  # M-INTEGRITY hook: her integrity lines never reach a model's context
         self._history.append(entry)
@@ -11251,6 +11355,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
             return self._after_roleplay("residency_timeout")
         if self._provider_abort or self._failures >= 3:
             return "provider_error"
+        if self._face_ended is not None:  # FACE hook: R1_LEXY_FACE_END_SECONDS (default 0, never)
+            return self._face_ended
         return None
 
     def _cancel_outcome(self) -> str:
@@ -12844,6 +12950,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
     async def run(self) -> str:
         """Run forward-only phases and funnel cancellation/errors through one exit."""
         outcome = "provider_error"
+        self._face_bind_driver()  # FACE hook: only this task holds a face episode
         self.wire_events()
         self._schedule_residency_deadline()
         self._start_line_warmup(candidate_free=True)
@@ -12867,6 +12974,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
                 return await self._finish(outcome)
             self._record_pins()
             self._start_line_warmup(candidate_free=False)
+            start_face_pool(self, _log)  # returns at once while R1_LEXY_FACE_POOL is off
             self._enter(R1Phase.OPENING)
             self._schedule_forced_close()
             await self._start()

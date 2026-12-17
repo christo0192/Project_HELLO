@@ -264,7 +264,11 @@ class MediaPipeFaceAnalyser:
         self._detector.detect(img)
         self._landmarker.detect(img)
 
-    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None) -> FaceSample:
+    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None, detector_only: bool = False) -> FaceSample:
+        """``detector_only`` (PR 4 presence samples): the detector on the whole frame, no landmarker;
+        faces carry a box and a confidence only, and the sample is whole-frame."""
+        if detector_only:
+            return self._detect_only(frame)
         if crop_box is not None:
             rgb, scale = frame.image.crop_rgb(crop_box, CROP_MAX_SIDE)
             off_x, off_y = crop_box[0], crop_box[1]
@@ -327,3 +331,27 @@ class MediaPipeFaceAnalyser:
         if crop_box is not None:
             faces = [f for f in faces if f.yaw is not None][:1]
         return FaceSample(frame.t_ms, sort_faces(faces), crop_box is None, frame.width, frame.height)
+
+    def _detect_only(self, frame: DecodedFrame) -> FaceSample:
+        rgb, scale = frame.image.to_rgb(ANALYSE_MAX_SIDE)
+        ah, aw = int(rgb.shape[0]), int(rgb.shape[1])
+        if aw < 16 or ah < 16 or scale <= 0:
+            return FaceSample(frame.t_ms, (), True, frame.width, frame.height)
+        to_src = 1.0 / scale
+        faces: list[Face] = []
+        for det in self._detector.detect(self._image(rgb)).detections:
+            bb = det.bounding_box
+            score = float(det.categories[0].score) if det.categories else 0.0
+            sx0, sy0 = bb.origin_x * to_src, bb.origin_y * to_src
+            sx1, sy1 = (bb.origin_x + bb.width) * to_src, (bb.origin_y + bb.height) * to_src
+            faces.append(
+                Face(
+                    cx=((sx0 + sx1) / 2) / frame.width,
+                    cy=((sy0 + sy1) / 2) / frame.height,
+                    w=max(0.0, sx1 - sx0) / frame.width,
+                    h=max(0.0, sy1 - sy0) / frame.height,
+                    conf=score,
+                    height_px=float(sy1 - sy0),
+                )
+            )
+        return FaceSample(frame.t_ms, sort_faces(faces), True, frame.width, frame.height)
