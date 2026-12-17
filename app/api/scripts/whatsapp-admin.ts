@@ -1,6 +1,7 @@
 /**
- * Operator CLI for the WhatsApp message before Christy's calls (M050, migration 0216).
- * An operator with the service-role environment runs this; there is no admin page.
+ * Operator CLI for WhatsApp: Christy's message before her calls (M050, migration 0216) and Lexy's
+ * interview invites (M052, migration 0222). An operator with the service-role environment runs this;
+ * the HIKU WhatsApp page (/whatsapp) offers the same switches to admins.
  *
  *   npx tsx scripts/whatsapp-admin.ts status
  *       The switches, the pause, whether the sender is running, whether the cold rule is in force
@@ -19,16 +20,26 @@
  *       that were asked keep their answers. Allowed only while cold and tests are off; `--on yes` is
  *       refused (switching cold or tests on starts the rule again).
  *       Every change is recorded in whatsapp_control_events with the actor.
+ *   npx tsx scripts/whatsapp-admin.ts switch --switch lexy_manual|lexy_auto --on yes|no --actor <uuid>
+ *       lexy_manual  staff may invite a candidate to Lexy's interview from HIKU (candidate page,
+ *                    WhatsApp page)
+ *       lexy_auto    an application that ENTERS an R1 stage after this moment gets Lexy's invite by
+ *                    itself; people already in R1 are never invited by it. Turning it on again resumes
+ *                    after a burst hold and moves that baseline to now.
+ *       Both are off at release. Invites still need WHATSAPP_ENABLED, the token and the number id, and
+ *       the public booking page (/book) on.
+ *   `status` also prints Lexy's switches and today's counts (whatsapp_overview_v2) once 0222 is applied.
  *
  * Nothing here sends a message or prints a number, a name or a message.
  */
 import { pathToFileURL } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { WhatsappStore } from '../src/integrations/whatsapp/store.js';
+import type { WhatsappStaffStore, WhatsappStore } from '../src/integrations/whatsapp/store.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SWITCHES = ['warm', 'cold', 'tests', 'pause', 'cold_rule'] as const;
-const USAGE = 'usage: switch --switch warm|cold|tests|pause --on yes|no --actor <uuid> | switch --switch cold_rule --on no --actor <uuid>';
+const SWITCHES = ['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto'] as const;
+const LEXY_SWITCHES: readonly string[] = ['lexy_manual', 'lexy_auto'];
+const USAGE = 'usage: switch --switch warm|cold|tests|pause|lexy_manual|lexy_auto --on yes|no --actor <uuid> | switch --switch cold_rule --on no --actor <uuid>';
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -37,7 +48,14 @@ function flag(args: string[], name: string): string | undefined {
 
 export async function runWhatsappAdmin(
   args: string[],
-  deps: { store: WhatsappStore; out: (line: string) => void; err: (line: string) => void; clock?: () => Date },
+  deps: {
+    store: WhatsappStore;
+    /** M052: Lexy's switches and the both-bots overview. Absent: Christy's commands only. */
+    staff?: WhatsappStaffStore;
+    out: (line: string) => void;
+    err: (line: string) => void;
+    clock?: () => Date;
+  },
 ): Promise<number> {
   const clock = deps.clock ?? (() => new Date());
   const [command, ...rest] = args;
@@ -48,6 +66,11 @@ export async function runWhatsappAdmin(
       return 1;
     }
     deps.out(JSON.stringify(o, null, 2));
+    if (deps.staff) {
+      const v2 = await deps.staff.overview(clock().toISOString());
+      // Before 0222 is applied this read does not exist yet: say so as a code.
+      deps.out(v2.status === 'ok' ? JSON.stringify(v2, null, 2) : `lexy status: ${String(v2.status)}`);
+    }
     return 0;
   }
   if (command === 'switch') {
@@ -67,7 +90,15 @@ export async function runWhatsappAdmin(
       deps.err(`switch failed: ${String(o.status)}`);
       return 1;
     }
-    const r = await deps.store.setSwitch(sw!, on === 'yes', o.version, actor.toLowerCase(), clock().toISOString());
+    const lexy = LEXY_SWITCHES.includes(sw!);
+    if (lexy && !deps.staff) {
+      deps.err('lexy switches need the staff store');
+      return 1;
+    }
+    // Both switch families compare-and-set on the same whatsapp_control.version.
+    const r = lexy
+      ? await deps.staff!.setLexySwitch(sw!, on === 'yes', o.version, actor.toLowerCase(), clock().toISOString())
+      : await deps.store.setSwitch(sw!, on === 'yes', o.version, actor.toLowerCase(), clock().toISOString());
     if (r.status !== 'ok') {
       deps.err(`switch refused: ${String(r.status)}`);
       return 1;
@@ -85,9 +116,10 @@ export async function runWhatsappAdmin(
 
 async function main(): Promise<void> {
   const { supabase } = await import('../src/lib/supabase.js');
-  const { createSupabaseWhatsappStore } = await import('../src/integrations/whatsapp/store.js');
+  const { createSupabaseWhatsappStaffStore, createSupabaseWhatsappStore } = await import('../src/integrations/whatsapp/store.js');
   const code = await runWhatsappAdmin(process.argv.slice(2), {
     store: createSupabaseWhatsappStore(supabase as unknown as SupabaseClient),
+    staff: createSupabaseWhatsappStaffStore(supabase as unknown as SupabaseClient),
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
   });

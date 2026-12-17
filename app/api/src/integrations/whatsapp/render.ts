@@ -5,6 +5,10 @@
  *
  * Buttons carry a payload `wa1:<choice>:<thread id>`, so a tap names its thread and its meaning
  * without any text. No number, name or message text is ever in a payload.
+ *
+ * M052: Lexy's reply codes (`lexy_*`, texts.ts `lexyReply`) render here too. `lexy_link` carries the
+ * booking page URL, inserted by code from the public booking config (the model never writes a link);
+ * without a usable URL it renders nothing and the sender fails the row `no_book_link`.
  */
 import {
   BUTTON_NOT_INTERESTED,
@@ -21,12 +25,18 @@ import {
   REPLY_YES_OUT_OF_HOURS,
   REPLY_YES_SOON,
   confirmationFor,
+  LEXY_BOOK_PATH,
+  LEXY_LINK_LINE_1,
+  LEXY_LINK_LINE_2,
+  lexyReply,
   renderTemplateBody,
+  renderTemplateBodyFor,
   templateBodyForModel,
   withHandoff,
   type WhatsappButton,
   type WhatsappChoice,
   type WhatsappLane,
+  type WhatsappTemplateKey,
 } from './texts.js';
 
 export type OutgoingReply =
@@ -55,11 +65,27 @@ const COLD_BUTTONS: readonly WhatsappButton[] = Object.freeze([
   Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' as const }),
 ]);
 
+/** Lexy's "no detail" code: texts.ts names it `lexy_no_detail`; `lexy_unknown` is the same reply. */
+const LEXY_ALIASES: Readonly<Record<string, string>> = Object.freeze({ lexy_unknown: 'lexy_no_detail' });
+
+export interface RenderContext {
+  /** The public booking page (`<first WEB_ORIGIN>/book`) while it is open; null otherwise. */
+  bookUrl?: string | null;
+}
+
 /**
  * A fixed reply by its code. `chat` is the model's checked words (text from the claim). Null for an
  * unknown code: the sender then fails the row (`unknown_code`) rather than send anything else.
  */
-export function renderReply(code: string | null, handoffContact: string | null, chatText?: string | null): OutgoingReply | null {
+export function renderReply(
+  code: string | null,
+  handoffContact: string | null,
+  chatText?: string | null,
+  ctx: RenderContext = {},
+): OutgoingReply | null {
+  if (typeof code === 'string' && code.startsWith('lexy_')) {
+    return lexyReply(LEXY_ALIASES[code] ?? code, { bookUrl: ctx.bookUrl ?? null });
+  }
   switch (code) {
     case 'stop':
       return { kind: 'text', body: REPLY_STOP };
@@ -100,6 +126,14 @@ export function renderReply(code: string | null, handoffContact: string | null, 
   }
 }
 
+const TEMPLATE_KEYS: readonly string[] = ['warm', 'cold', 'lexy_invite', 'lexy_reminder'];
+
+/** A stored template code as a template key (`lexy` alone, the lane, means the invite). */
+export function templateKeyOf(code: string | null): WhatsappTemplateKey | null {
+  if (code === 'lexy') return 'lexy_invite';
+  return code !== null && TEMPLATE_KEYS.includes(code) ? (code as WhatsappTemplateKey) : null;
+}
+
 /** What the team reads on the panel for one of our messages. */
 export function panelText(
   kind: string,
@@ -108,12 +142,15 @@ export function panelText(
   firstName: string | null,
   jobTitle: string | null,
   handoffContact: string | null,
+  ctx: RenderContext = {},
 ): string {
-  if (kind === 'template' && (code === 'warm' || code === 'cold')) {
-    return renderTemplateBody(code as WhatsappLane, firstName ?? '', jobTitle ?? '');
-  }
+  const key = kind === 'template' ? templateKeyOf(code) : null;
+  if (key === 'warm' || key === 'cold') return renderTemplateBody(key as WhatsappLane, firstName ?? '', jobTitle ?? '');
+  if (key !== null) return renderTemplateBodyFor(key, firstName ?? '', jobTitle ?? '');
   if (code === 'chat') return text ?? '';
-  const r = renderReply(code, handoffContact, text);
+  const r = renderReply(code, handoffContact, text, ctx);
+  // The team still sees what the link message said while the booking page is closed.
+  if (r === null && code === 'lexy_link') return `${LEXY_LINK_LINE_1} ${LEXY_BOOK_PATH}\n${LEXY_LINK_LINE_2}`;
   return r === null ? '' : r.body;
 }
 
@@ -122,53 +159,94 @@ export function modelTemplateText(lane: WhatsappLane, jobTitle: string | null): 
   return templateBodyForModel(lane, jobTitle ?? '');
 }
 
+export type PanelLane = 'warm' | 'cold' | 'lexy';
+export type PanelFrom = 'christy' | 'lexy' | 'candidate' | 'staff';
+
+export interface PanelMessage {
+  id: string;
+  at: string;
+  from: PanelFrom;
+  kind: 'template' | 'text' | 'button' | 'media';
+  text: string;
+  status: string | null;
+}
+
 export interface PanelThread {
   id: string;
   job_title: string;
-  lane: WhatsappLane;
+  lane: PanelLane;
   state: string;
   needs_team: boolean;
-  messages: { id: string; at: string; from: 'christy' | 'candidate'; kind: string; text: string; status: string | null }[];
+  messages: PanelMessage[];
 }
 
-/** The panel body (W15) from whatsapp_candidate_view: codes rendered, unknown shapes dropped. */
-export function whatsappPanelThreads(view: Record<string, unknown>, handoffContact: string | null): PanelThread[] {
+const FROMS: readonly string[] = ['christy', 'lexy', 'candidate', 'staff'];
+
+/**
+ * Messages of one thread as the team reads them: our codes rendered from texts.ts, the chat words and
+ * the candidate's words as stored. Unknown shapes are dropped. A message from 'christy' on a Lexy
+ * thread (the 0216 view names every message of ours 'christy') is shown as Lexy's.
+ */
+export function panelMessages(
+  raw: unknown,
+  lane: PanelLane,
+  firstName: string | null,
+  jobTitle: string,
+  handoffContact: string | null,
+  ctx: RenderContext = {},
+): PanelMessage[] {
+  const out: PanelMessage[] = [];
+  for (const m of Array.isArray(raw) ? raw : []) {
+    if (m === null || typeof m !== 'object') continue;
+    const r = m as Record<string, unknown>;
+    if (typeof r.id !== 'string' || typeof r.at !== 'string' || typeof r.from !== 'string' || !FROMS.includes(r.from)) continue;
+    const kind = typeof r.kind === 'string' ? r.kind : 'text';
+    const code = typeof r.code === 'string' ? r.code : null;
+    const text = typeof r.text === 'string' ? r.text : null;
+    const ours = r.from !== 'candidate';
+    const shown = ours ? panelText(kind, code, text, firstName, jobTitle, handoffContact, ctx) : (text ?? '');
+    const from: PanelFrom = r.from === 'christy' && lane === 'lexy' ? 'lexy' : (r.from as PanelFrom);
+    out.push({
+      id: r.id,
+      at: r.at,
+      from,
+      kind: kind === 'template' || kind === 'button' || kind === 'media' ? kind : 'text',
+      text: shown,
+      status: typeof r.status === 'string' ? r.status : null,
+    });
+  }
+  return out;
+}
+
+/** The panel body (W15; M052 every lane) from whatsapp_candidate_view(_v2): codes rendered, unknown shapes dropped. */
+export function whatsappPanelThreads(view: Record<string, unknown>, handoffContact: string | null, ctx: RenderContext = {}): PanelThread[] {
   const firstName = typeof view.first_name === 'string' ? view.first_name : null;
   const threads = Array.isArray(view.threads) ? view.threads : [];
   const out: PanelThread[] = [];
   for (const raw of threads) {
     if (raw === null || typeof raw !== 'object') continue;
     const t = raw as Record<string, unknown>;
-    if (typeof t.id !== 'string' || (t.lane !== 'warm' && t.lane !== 'cold')) continue;
+    if (typeof t.id !== 'string' || (t.lane !== 'warm' && t.lane !== 'cold' && t.lane !== 'lexy')) continue;
+    const lane = t.lane as PanelLane;
     const jobTitle = typeof t.job_title === 'string' ? t.job_title : '';
-    const messages: PanelThread['messages'] = [];
-    for (const m of Array.isArray(t.messages) ? t.messages : []) {
-      if (m === null || typeof m !== 'object') continue;
-      const r = m as Record<string, unknown>;
-      if (typeof r.id !== 'string' || typeof r.at !== 'string' || (r.from !== 'christy' && r.from !== 'candidate')) continue;
-      const kind = typeof r.kind === 'string' ? r.kind : 'text';
-      const code = typeof r.code === 'string' ? r.code : null;
-      const text = typeof r.text === 'string' ? r.text : null;
-      const shown = r.from === 'candidate'
-        ? (text ?? '')
-        : panelText(kind, code, text, firstName, jobTitle, handoffContact);
-      messages.push({
-        id: r.id,
-        at: r.at,
-        from: r.from,
-        kind: kind === 'template' || kind === 'button' || kind === 'media' ? kind : 'text',
-        text: shown,
-        status: typeof r.status === 'string' ? r.status : null,
-      });
-    }
     out.push({
       id: t.id,
       job_title: jobTitle,
-      lane: t.lane,
+      lane,
       state: typeof t.state === 'string' ? t.state : 'unknown',
       needs_team: t.needs_team === true,
-      messages,
+      messages: panelMessages(t.messages, lane, firstName, jobTitle, handoffContact, ctx),
     });
   }
   return out;
+}
+
+/** The candidate page's Lexy invite button from whatsapp_candidate_view_v2; null when absent. */
+export function whatsappPanelLexy(view: Record<string, unknown>): { can_invite: boolean; code: string | null; application_link_id: string | null } | null {
+  const l = view.lexy;
+  if (l === null || typeof l !== 'object') return null;
+  const r = l as Record<string, unknown>;
+  const code = typeof r.code === 'string' && /^[a-z0-9_]{1,48}$/.test(r.code) ? r.code : null;
+  const link = typeof r.application_link_id === 'string' && UUID.test(r.application_link_id) ? r.application_link_id : null;
+  return { can_invite: r.can_invite === true && link !== null, code, application_link_id: link };
 }

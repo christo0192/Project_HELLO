@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
-import { whatsappPanelThreads } from '../integrations/whatsapp/render.js';
-import { createSupabaseWhatsappStore } from '../integrations/whatsapp/store.js';
+import { lexyBookingState } from '../integrations/whatsapp/lexy-sender.js';
+import { whatsappPanelLexy, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
+import { createSupabaseWhatsappStaffStore } from '../integrations/whatsapp/store.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { validateQuery, validateParams, validateBody } from '../lib/validation.js';
 import {
@@ -1320,6 +1321,8 @@ candidatesRouter.delete(
 // M050 (ruling W15): the read-only WhatsApp panel. Same staff access as the page's phone attempts.
 // Our first messages and fixed replies are stored as codes and rendered here from texts.ts; the chat
 // words and the candidate's words are shown as text. An empty list when nothing exists.
+// M052: every lane (Christy's warm and cold, Lexy's), and `lexy`, the invite button's state for the
+// candidate's newest open application (null until 0222 is applied: the 0216 read answers then, F9).
 candidatesRouter.get(
   '/:id/whatsapp',
   requireRole('viewer'),
@@ -1330,9 +1333,13 @@ candidatesRouter.get(
     if (!user || !(await candidateVisibleToRecruiter(candidateId, user))) {
       return res.status(404).json({ error: 'Candidate not found' });
     }
-    const view = await createSupabaseWhatsappStore(supabase as unknown as SupabaseClient).candidateView(candidateId);
+    const booking = lexyBookingState();
+    const view = await createSupabaseWhatsappStaffStore(supabase as unknown as SupabaseClient).candidateView(candidateId, booking.publicOn);
     if (view === null) return res.status(503).json({ error: 'whatsapp_read_error' });
-    return res.json({ threads: whatsappPanelThreads(view, loadWhatsappConfig(process.env).handoffContact) });
+    return res.json({
+      threads: whatsappPanelThreads(view, loadWhatsappConfig(process.env).handoffContact, { bookUrl: booking.bookUrl }),
+      lexy: whatsappPanelLexy(view),
+    });
   },
 );
 

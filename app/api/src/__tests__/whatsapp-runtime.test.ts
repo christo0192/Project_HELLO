@@ -427,7 +427,7 @@ describe('the sender', () => {
       clock: () => new Date('2026-11-02T03:40:00Z'),
       log: (e, f) => lines.push(JSON.stringify([e, f])),
     });
-    expect(r).toEqual({ planned: true, claimed: 2, sent: 1, failed: 1, heartbeat: true });
+    expect(r).toEqual({ planned: true, claimed: 2, sent: 1, failed: 1, heartbeat: true, lexyPlanned: false });
     expect(sent[0]).toEqual([PHONE, 'warm', THREAD, 'Asha', 'Sales Lead']);
     expect(sent[1]).toEqual([PHONE, THREAD, { kind: 'text', body: REPLY_YES_IN_HOURS }]);
     const settles = store.calls.filter((c) => c[0] === 'settle').map((c) => c[1].slice(0, 5));

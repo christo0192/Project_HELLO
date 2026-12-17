@@ -14,31 +14,54 @@
  *   whatsapp-chat       every 10 s while WHATSAPP_CHAT_ENABLED and a sender: the model's turns
  *                       (chat-worker.ts).
  *
+ * M052 Lexy, inside the same runtime (nothing new is built while WhatsApp is not configured):
+ *   - the sender also plans and sends Lexy's invites and reminders (lexy-sender.ts), with the Ashby
+ *     pre-flight before each one (lexy-preflight.ts; one attempt, 5 s, the existing ASHBY_API_KEY);
+ *   - the reconcile loop also runs whatsapp_lexy_reconcile (booked, reminders due, expiry);
+ *   - the chat loop also runs Lexy's chat (lexy-chat-worker.ts);
+ *   - whatsapp-lexy-auto (15 s) and whatsapp-lexy-sweep (30 min): the automatic R1 trigger
+ *     (lexy-auto.ts), which does nothing while the lexy_auto switch is off.
+ *
  * Every switch is read per tick. Logs: codes and counts only.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../../lib/scheduler.js';
 import { createLogger } from '../../lib/logger.js';
 import { supabase } from '../../lib/supabase.js';
+import { createAshbyClient } from '../ashby/client.js';
+import { loadAshbyRuntimeConfig } from '../ashby/config.js';
+import { createR1PublicMatchFactsStore } from '../../lib/r1/meet/public/match-facts-store.js';
 import { runChatTick } from './chat-worker.js';
 import { createWhatsappClient, type WhatsappClient } from './client.js';
 import {
   loadWhatsappConfig,
   whatsappCanSend,
   whatsappFirstMessagesActive,
+  whatsappLexyFirstMessagesActive,
   whatsappPlanScope,
   whatsappRuntimeWanted,
   type WhatsappConfig,
 } from './config.js';
+import { runLexyChatTick } from './lexy-chat-worker.js';
+import { runLexyPreflight, type LexyPreflightResult } from './lexy-preflight.js';
+import { lexyBookingState, type LexyBooking } from './lexy-sender.js';
 import { runSenderTick } from './sender.js';
-import { createSupabaseWhatsappStore, type WhatsappStore } from './store.js';
+import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from './store.js';
 
 export const WHATSAPP_RUNTIME_BOUNDS = Object.freeze({
   senderPollMs: 15_000,
   reconcilePollMs: 60_000,
   chatPollMs: 10_000,
   reconcileBatch: 200,
+  lexyAutoPollMs: 15_000,
+  lexySweepPollMs: 30 * 60_000,
 });
+
+/** The automatic R1 trigger's two loops (lexy-auto.ts, Builder 1). Each answers true when it did work. */
+export interface LexyAutoLoops {
+  workerTick(): Promise<boolean>;
+  sweepTick(): Promise<boolean>;
+}
 
 export interface WhatsappRuntimeHandle {
   scheduler: LoopSchedulerHandle;
@@ -52,6 +75,11 @@ export interface WhatsappRuntimeOptions {
   client?: WhatsappClient;
   clock?: () => Date;
   scheduler?: Partial<LoopSchedulerOptions>;
+  /** M052 test seams. */
+  lexyStore?: LexyStore;
+  lexyBooking?: () => LexyBooking;
+  lexyPreflight?: ((ashbyApplicationId: string | null | undefined) => Promise<LexyPreflightResult>) | null;
+  lexyAuto?: LexyAutoLoops | null;
 }
 
 export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): WhatsappRuntimeHandle | null {
@@ -60,6 +88,19 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
   if (!whatsappRuntimeWanted(config())) return null;
   const clock = options.clock ?? (() => new Date());
   const store = options.store ?? createSupabaseWhatsappStore(supabase as unknown as SupabaseClient);
+  const lexyStore = options.lexyStore ?? createSupabaseLexyStore(supabase as unknown as SupabaseClient);
+  const lexyBooking = options.lexyBooking ?? lexyBookingState;
+  // The Ashby pre-flight: built per call from the existing key (none configured = Lexy waits).
+  const lexyPreflight = (): ((id: string | null | undefined) => Promise<LexyPreflightResult>) | null => {
+    if (options.lexyPreflight !== undefined) return options.lexyPreflight;
+    const ashby = loadAshbyRuntimeConfig(env);
+    if (!ashby.apiKeyConfigured) return null;
+    const client = createAshbyClient({ apiKey: ashby.apiKey, maxAttempts: 1, timeoutMs: 5000 });
+    const facts = createR1PublicMatchFactsStore(supabase);
+    const requireR1Stage = lexyBooking().requireR1Stage;
+    return (id) => runLexyPreflight({ ashby: client, facts: (views, req) => facts.facts(views, req), requireR1Stage }, id);
+  };
+  const lexyAuto: LexyAutoLoops | null = options.lexyAuto === undefined ? null : options.lexyAuto;
   const logger = createLogger('whatsapp');
   const log = (event: string, fields: Record<string, string | number | boolean>): void => {
     const code = typeof fields.code === 'string' ? fields.code : typeof fields.kind === 'string' ? fields.kind : undefined;
@@ -82,6 +123,12 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         planScope: () => whatsappPlanScope(env),
         clock,
         log,
+        lexy: {
+          store: lexyStore,
+          active: () => whatsappLexyFirstMessagesActive(c),
+          booking: lexyBooking,
+          preflight: lexyPreflight(),
+        },
       });
       return r.claimed > 0;
     } catch {
@@ -98,7 +145,13 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         return false;
       }
       const worked = ['unknown', 'expired', 'closed', 'confirm_expired', 'not_asked'].some((k) => Number(r[k]) > 0);
-      return worked;
+      // Lexy's own pass (0222): booked, reminders due, expiry. Not deployed yet: nothing to do.
+      const lr = await lexyStore.reconcile(clock().toISOString(), WHATSAPP_RUNTIME_BOUNDS.reconcileBatch);
+      if (lr.status !== 'ok' && lr.status !== 'not_deployed') log('whatsapp_lexy_reconcile_error', { code: String(lr.status) });
+      const lexyWorked = lr.status === 'ok'
+        && ['booked', 'reopened', 'interviewed', 'booked_msgs', 'expired', 'stopped', 'closed_application', 'undeliverable', 'held']
+          .some((k) => Number(lr[k]) > 0);
+      return worked || lexyWorked;
     } catch {
       log('whatsapp_reconcile_throw', {});
       return false;
@@ -110,9 +163,35 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     if (!c.chatEnabled || !whatsappCanSend(c)) return false;
     try {
       const r = await runChatTick({ store, dailyTurns: c.chatDailyTurns, clock, log });
-      return r.claimed > 0;
+      let lexyClaimed = 0;
+      try {
+        lexyClaimed = (await runLexyChatTick({ store: lexyStore, dailyTurns: c.chatDailyTurns, clock, log })).claimed;
+      } catch {
+        log('whatsapp_lexy_chat_throw', {});
+      }
+      return r.claimed > 0 || lexyClaimed > 0;
     } catch {
       log('whatsapp_chat_throw', {});
+      return false;
+    }
+  };
+
+  const lexyAutoTick = async (): Promise<boolean> => {
+    if (lexyAuto === null) return false;
+    try {
+      return await lexyAuto.workerTick();
+    } catch {
+      log('whatsapp_lexy_auto_throw', {});
+      return false;
+    }
+  };
+
+  const lexySweepTick = async (): Promise<boolean> => {
+    if (lexyAuto === null) return false;
+    try {
+      return await lexyAuto.sweepTick();
+    } catch {
+      log('whatsapp_lexy_sweep_throw', {});
       return false;
     }
   };
@@ -124,6 +203,8 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       { name: 'whatsapp-sender', intervalMs: WHATSAPP_RUNTIME_BOUNDS.senderPollMs, idleCeilingMs: 60_000, tick: senderTick },
       { name: 'whatsapp-reconcile', intervalMs: WHATSAPP_RUNTIME_BOUNDS.reconcilePollMs, idleCeilingMs: 60_000, tick: reconcileTick },
       { name: 'whatsapp-chat', intervalMs: WHATSAPP_RUNTIME_BOUNDS.chatPollMs, idleCeilingMs: 60_000, tick: chatTick },
+      { name: 'whatsapp-lexy-auto', intervalMs: WHATSAPP_RUNTIME_BOUNDS.lexyAutoPollMs, idleCeilingMs: 60_000, tick: lexyAutoTick },
+      { name: 'whatsapp-lexy-sweep', intervalMs: WHATSAPP_RUNTIME_BOUNDS.lexySweepPollMs, idleCeilingMs: WHATSAPP_RUNTIME_BOUNDS.lexySweepPollMs, tick: lexySweepTick },
     ],
   });
 
@@ -133,6 +214,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       await senderTick();
       await chatTick();
       await reconcileTick();
+      await lexyAutoTick();
     },
     async stop() {
       await scheduler.stop();
