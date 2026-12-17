@@ -239,6 +239,21 @@ class TestTheMockCall(FaceSim):
 
 
 class TestFollowUp20261217(FaceCase):
+    async def test_only_rows_the_route_stored_are_counted(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        answers = iter([(503, "status"), (200, "ok"), (400, "status")])
+
+        async def poster(body: Any) -> tuple[int, str]:
+            return next(answers, (200, "ok"))
+
+        sim.interview._face_poster = poster
+        sim.interview._face_retry_delays = (0.0,)
+        row = {"speaker": "bot", "transcript_turn_index": 3}
+        await sim.interview._face_deliver({"session_id": "s", "rows": [row]})  # 503, then 200
+        await sim.interview._face_deliver({"session_id": "s", "rows": [dict(row, transcript_turn_index=4)]})
+        self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 1})  # 400: not stored
+
     """The coordinator's rulings on the independent tests (D1-D5, pool timeout, the count)."""
 
     async def test_three_failures_switch_the_face_off_and_the_interview_goes_on(self) -> None:
@@ -317,7 +332,11 @@ class TestFollowUp20261217(FaceCase):
         sim = await self.boot_face("off")
         await self.in_icebreaker(sim)
         self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 0})
-        sim.interview._integrity_utterance_rows = 2  # a later bundle posts with the face mode off
+        # a later bundle posts with the face mode off; a retry of the same row counts once
+        rows = [{"speaker": "bot", "transcript_turn_index": 7}, {"speaker": "candidate",
+                                                                "transcript_turn_index": 8}]
+        sim.interview._note_integrity_stored(rows)
+        sim.interview._note_integrity_stored(rows[:1])
         self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 2})
         plain = await self.boot_face("off", sight="off")
         self.assertEqual(plain.interview._face_facts(), {})

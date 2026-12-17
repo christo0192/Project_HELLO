@@ -292,8 +292,9 @@ class FaceEpisodeMixin:
     _face_switch: str = FACE_OFF
     _face_driver: asyncio.Task[Any] | None = None
     _face_failures: int = 0
-    #: integrity utterance rows this session posted (any poster): ``session_facts``' count
-    _integrity_utterance_rows: int = 0
+    #: (speaker, transcript index) of every integrity utterance row the route stored (answered
+    #: 200) in this session, from any poster: ``session_facts``' count is how many there are
+    _integrity_stored: frozenset[tuple[str, int]] = frozenset()
 
     # ------------------------------------------------------------------------------- setup
 
@@ -301,7 +302,7 @@ class FaceEpisodeMixin:
         self._face: _FaceRuntime | None = None
         self._face_log = log
         self._face_failures = 0
-        self._integrity_utterance_rows = 0
+        self._integrity_stored = frozenset()
         self._face_switch = FACE_OFF
         self._face_driver: asyncio.Task[Any] | None = None
         self._face_ended: str | None = None  # R1_LEXY_FACE_END_SECONDS: read by ``_stop_outcome``
@@ -1188,7 +1189,6 @@ class FaceEpisodeMixin:
             self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", error_category="no_session")
             return
         face.utterances += 1
-        self._integrity_utterance_rows = getattr(self, "_integrity_utterance_rows", 0) + 1
         body = {"session_id": session_id, "rows": [row]}
         try:
             task = asyncio.ensure_future(self._face_deliver(body))
@@ -1206,6 +1206,7 @@ class FaceEpisodeMixin:
             except Exception:  # noqa: BLE001 - a record never reaches the interview
                 status, word = None, "network"
             if status == 200:
+                self._note_integrity_stored(body.get("rows") or ())
                 self._face_log.info(
                     "unknown_event", error_type="r1_face_utterance_posted", option_count=attempt + 1
                 )
@@ -1218,13 +1219,24 @@ class FaceEpisodeMixin:
             fields["http_status"] = status
         self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", **fields)
 
+    def _note_integrity_stored(self, rows: Any) -> None:
+        """Rows the utterances route answered 200 for (any poster, any face mode).  Counted once per
+        speaker and transcript index: a retry or a duplicate is the same row."""
+        stored = set(getattr(self, "_integrity_stored", frozenset()))
+        for row in rows:
+            with contextlib.suppress(Exception):
+                stored.add((str(row["speaker"]), int(row["transcript_turn_index"])))
+        self._integrity_stored = frozenset(stored)
+
     @_contained("facts", dict)
     def _face_facts(self) -> dict[str, Any]:
-        """``session_facts``: how many integrity utterance rows this session posted (every poster,
-        whatever the face mode): written once any row was posted, and as 0 in a session that could
-        post them (a Meet round with ``R1_LEXY_SIGHT`` on); left out otherwise (switches off: the
-        row is as before)."""
-        rows = int(getattr(self, "_integrity_utterance_rows", 0) or 0)
+        """``session_facts.integrity_utterances``: the API's definition (PR #648), the number of
+        distinct rows the route STORED for the session (distinct speaker + transcript index answered
+        200), never attempts, retries or refused rows; a post still in flight is not counted, so
+        the count never asks the scorer to wait for a row that may not come.  Written whenever a
+        row was stored (any poster, whatever the face mode), and as 0 in a session that could post
+        rows (a Meet round with ``R1_LEXY_SIGHT`` on); left out otherwise (the row is as before)."""
+        rows = len(getattr(self, "_integrity_stored", frozenset()))
         if rows > 0 or getattr(self, "_sight", None) is not None:
             return {"integrity_utterances": rows}
         return {}
