@@ -115,10 +115,14 @@ def parse_presence_packet(data: Any) -> tuple[int, int, SightState, PresenceExtr
             return None
     else:
         return None
-    if not isinstance(body, dict) or body.get("v") != 1 or body.get("kind") != "presence":
+    if not isinstance(body, dict) or body.get("kind") != "presence":
         return None
-    keys = set(body)
-    if not _BASE_KEYS <= keys or not keys <= _BASE_KEYS | _OPTIONAL_KEYS:
+    version = body.get("v")
+    if type(version) is not int or version != 1:  # the integer 1 only (not True, not 1.0)
+        return None
+    # Every known key is checked strictly; a key this worker does not know is ignored, so the
+    # API may add fields before every voice worker is updated.
+    if not _BASE_KEYS <= set(body):
         return None
 
     def whole(value: Any, low: int, high: int) -> int | None:

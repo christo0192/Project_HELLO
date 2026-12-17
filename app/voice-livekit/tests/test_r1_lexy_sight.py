@@ -111,13 +111,19 @@ class TestTheReceiver(unittest.TestCase):
     def test_the_payload_is_pinned(self) -> None:
         bad = [
             packet(face="maybe"), packet(video="off"), packet(why="camera"), packet(faces=33),
-            packet(seq=0), packet(epoch=0), packet(absent_ms=-1), packet(extra=1),
+            packet(seq=0), packet(epoch=0), packet(absent_ms=-1), packet(v=True), packet(v=1.0),
             json.dumps({"v": 2, "kind": "presence"}).encode(), json.dumps([1]).encode(),
             b"x" * 600, "a string, not bytes",
         ]
         for data in bad:
             self.assertEqual(self.rx.accept(data)[0], "payload", data)
         self.assertFalse(self.rx.active)
+
+    def test_an_unknown_extra_key_is_ignored(self) -> None:
+        # The API may add fields before every voice worker is updated: the known keys still count.
+        self.assertEqual(self.rx.accept(packet(extra=1, scene="desk"))[0], "first")
+        self.assertEqual(self.rx.current().face, "present")
+        self.assertEqual(self.rx.accept(packet(seq=2, extra=1, face="maybe"))[0], "payload")
 
 
 class TestTheQuestion(unittest.TestCase):
