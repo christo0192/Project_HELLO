@@ -343,6 +343,8 @@ export function classify(state, run, config) {
 // ── the runner ──
 
 const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
+/** Calibration slice 2: a continuous run (one question, many lookups) may print more (design 5). */
+export const TURN_MAX_STDOUT_BYTES = 64 * 1024 * 1024;
 
 /** U+0040 COMMERCIAL AT and its stand-in, U+FF20 FULLWIDTH COMMERCIAL AT. */
 export const AT = '\u0040';
@@ -386,7 +388,7 @@ export function createRunner({
   const childEnv = () => buildChildEnv(config, parentEnv);
 
   // onStderr exists for the image self-check only (src/selfcheck.mjs); steps never pass it.
-  function runOnce(args, { stdinText = '', timeoutMs, signal, onLine, onStderr }) {
+  function runOnce(args, { stdinText = '', timeoutMs, signal, onLine, onStderr, maxStdoutBytes = MAX_STDOUT_BYTES }) {
     return new Promise((resolve) => {
       const run = { spawnError: null, cancelled: false, timedOut: false, outputLimit: false, hardStopped: false, exitCode: null, signal: null, durationMs: 0, signalsSent: [] };
       const started = now();
@@ -467,7 +469,7 @@ export function createRunner({
       child.stderr.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
         stdoutBytes += Buffer.byteLength(chunk, 'utf8');
-        if (stdoutBytes > MAX_STDOUT_BYTES) {
+        if (stdoutBytes > maxStdoutBytes) {
           if (!run.outputLimit) { run.outputLimit = true; terminate(); }
           return;
         }

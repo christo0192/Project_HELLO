@@ -23,7 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { CODES, codeForErrorName, codeForStatus, failure, refusal } from './errors.mjs';
-import { BUILTIN_PLUGINS, neutralizeAt, toRateLimit, AT } from './runner.mjs';
+import { BUILTIN_PLUGINS, neutralizeAt, toRateLimit, AT, TURN_MAX_STDOUT_BYTES } from './runner.mjs';
 
 const FORWARDER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-forward.mjs');
 export const TURN_LIMITS = Object.freeze({ tools: 120, promptChars: 400000, systemChars: 200000, sessionB64Chars: 6 * 1024 * 1024, toolResultChars: 300000 });
@@ -191,6 +191,7 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {} }
       const argv = buildTurnArgv(config, { systemPromptPath: path.join(dir, 'system.txt'), mcpConfigPath: path.join(dir, 'mcp.json'), maxUsd: input.maxUsd, sessionId, resume, effort: input.effort });
       const outcome = await runner.runOnce(argv, {
         stdinText: prompt,
+        maxStdoutBytes: TURN_MAX_STDOUT_BYTES,
         timeoutMs: Math.min(input.timeoutMs, config.turn.maxMs),
         signal: controller.signal,
         onLine: (line) => {
