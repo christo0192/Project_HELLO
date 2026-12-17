@@ -7194,9 +7194,13 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
             raise StopResponse()
         if phase is R1Phase.ICEBREAKER and deferral == _DEFER_BARGE_IN:
             _log.info("unknown_event", error_type="r1_icebreaker_barge_in_answered")
-        if self.machine.phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE):
-            if self._sight is not None:  # SIGHT hook: a camera question steps out of the mock call
-                self._sight_step_out(text, entry, index)
+        sight_reply = None
+        if self._sight is not None and self.machine.phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE):
+            # SIGHT hook: a camera question in the mock call or an aside is said to Lexy
+            sight_reply = self._sight_step_out(text, entry, index)
+        if sight_reply is not None:
+            reply = sight_reply
+        elif self.machine.phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE):
             reply = self._plan_learner_reply(
                 text, entry, index, seconds, end_intent=end_intent, confirmed_yes=confirmed_yes
             )
@@ -8102,26 +8106,41 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         if getattr(plan, "continuation", False):
             self._speak_continuation(getattr(plan, "turn", None))
 
-    def _sight_step_out(self, text: str, entry: dict[str, Any] | None, index: int | None) -> None:
+    def _sight_step_out(
+        self, text: str, entry: dict[str, Any] | None, index: int | None
+    ) -> Reply | None:
         """SIGHT (slice 1): "can you see me?" in the mock call is said to Lexy, not to the learner.
 
-        Like an aside: the candidate row and the history entry are aside (out of the learner's
-        context), R stops while she answers, then the learner says her last line again.  Raises
-        StopResponse when it steps out; returns (nothing changed) for any other turn.
+        In role-play she steps out: like an aside, the candidate row and the history entry are
+        aside (out of the learner's context), R stops while she answers, then the learner says her
+        last line again.  A camera question while a step-out is under way ("Hello? Can you see
+        me?") is part of it: aside, no reply, and the learner's line is still said once.  In any
+        other aside Lexy answers from the check (an interviewer reply, returned).  Raises
+        StopResponse when the step-out has the turn; returns None for any other turn.
         """
-        if self.machine.phase is not R1Phase.ROLEPLAY:
-            return
         state = self._sight_camera_turn(text)
         if state is None:
-            return
+            return None
+        if self.machine.phase is R1Phase.ASIDE and not self._sight_stepping:
+            reply = Reply(
+                phase=self.machine.transcript_phase(),
+                candidate_text=text,
+                entry=entry,
+                candidate_index=index,
+            )
+            reply.sight_aside = True  # written as aside even if it plays after the aside closed
+            return reply
         if entry is not None:
             entry["phase"] = "aside"
         self._candidate_row_phase = "aside"
         _log.info(
-            "unknown_event", error_type="r1_lexy_camera_turn", error_category="step_out",
+            "unknown_event", error_type="r1_lexy_camera_turn",
+            error_category="absorbed" if self._sight_stepping else "step_out",
             schema=state.key, phase=self.machine.transcript_phase(), turn_index=index,
         )
-        self._spawn(self._sight_play_step_out(state, index))  # r1_lexy_sight speaks it
+        if not self._sight_stepping:
+            self._sight_stepping = True  # until the learner's line is said again (r1_lexy_sight)
+            self._spawn(self._sight_play_step_out(state, index))  # r1_lexy_sight speaks it
         raise StopResponse()
 
     def _speak_continuation(self, aside_turn: int | None = None) -> None:
@@ -10332,6 +10351,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         if slot.index is None:
             slot.index = self._reserve_bot_index(started_at)
             slot.phase = self.machine.transcript_phase()
+            if self._sight is not None:  # SIGHT hook: the step-out's replay is an aside row
+                slot.phase = self._sight_slot_phase(slot, slot.phase)
             slot.started_at = started_at
             self._unvoiced_since = None  # the candidate hears something: the wait is over
 

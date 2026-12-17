@@ -533,6 +533,10 @@ class SightMixin:
         self._sight_runner = runner
         self._sight_llm: Any = None
         self._sight_fixed_turns = 0
+        #: True from a step-out's start until the learner's line has been said again
+        self._sight_stepping = False
+        #: speech ids written as aside whatever the phase when they start (the step-out's replay)
+        self._sight_aside_speeches: set[str] = set()
         if meet is None or not sight_enabled():
             return
         self._sight = PresenceReceiver(self._clock)  # type: ignore[attr-defined]
@@ -601,6 +605,18 @@ class SightMixin:
             "unknown_event", error_type="r1_lexy_camera_turn", error_category="facts",
             schema=state.key, phase=reply.phase, turn_index=reply.candidate_index,
         )
+
+    def _sight_slot_phase(self, slot: Any, phase: str) -> str:
+        """The row phase of a speech that starts now: aside for the step-out's replay and for
+        Lexy's answer to a camera question asked in an aside, whatever the phase has become.
+        The scorer and the gate count role-play rows only, so neither counts twice."""
+        key = str(getattr(getattr(slot, "handle", None), "id", ""))
+        if key in self._sight_aside_speeches:
+            self._sight_aside_speeches.discard(key)
+            return "aside"
+        if getattr(getattr(slot, "reply", None), "sight_aside", False):
+            return "aside"
+        return phase
 
     def _sight_guard_for(self, reply: Any) -> SightGuard | None:
         """The guard's sight rules for one interviewer reply (None until the feature is active)."""
@@ -680,27 +696,38 @@ class SightMixin:
         from r1_tts import INTERVIEWER, LEARNER
 
         machine = self.machine  # type: ignore[attr-defined]
-        resume = machine.phase is R1Phase.ROLEPLAY
-        if resume:
-            self._enter(R1Phase.ASIDE)  # type: ignore[attr-defined]
         try:
-            try:
-                guard_ctx = self.engine.guard_context("transition", mode="reply", turn=index)  # type: ignore[attr-defined]
-            except Exception:  # noqa: BLE001 - the sight rules still run on the sentence
-                guard_ctx = None
-            started = self._clock()  # type: ignore[attr-defined]
-            text, source = await self._sight_line(state, guard_ctx)
-            self._sight_log.info(
-                "unknown_event", error_type="r1_lexy_step_out", error_category=source,
-                schema=state.key, turn_index=index,
-                duration_sec=round(max(0.0, self._clock() - started), 3),  # type: ignore[attr-defined]
-            )
-            await self._say_text(text, interruptible=False, marker="L-SIGHT-STEP-OUT", voice=INTERVIEWER)  # type: ignore[attr-defined]
-        finally:
+            resume = machine.phase is R1Phase.ROLEPLAY
             if resume:
-                self._close_coach_aside()  # type: ignore[attr-defined]
-        if not resume or self._stop_outcome() is not None or machine.phase is not R1Phase.ROLEPLAY:  # type: ignore[attr-defined]
-            return
-        last = self._learner_last()  # type: ignore[attr-defined]
-        if last:
-            await self._say_text(last, interruptible=False, marker="L-SIGHT-REPLAY", voice=LEARNER)  # type: ignore[attr-defined]
+                self._enter(R1Phase.ASIDE)  # type: ignore[attr-defined]
+            try:
+                try:
+                    guard_ctx = self.engine.guard_context("transition", mode="reply", turn=index)  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001 - the sight rules still run on the sentence
+                    guard_ctx = None
+                started = self._clock()  # type: ignore[attr-defined]
+                text, source = await self._sight_line(state, guard_ctx)
+                self._sight_log.info(
+                    "unknown_event", error_type="r1_lexy_step_out", error_category=source,
+                    schema=state.key, turn_index=index,
+                    duration_sec=round(max(0.0, self._clock() - started), 3),  # type: ignore[attr-defined]
+                )
+                await self._say_text(text, interruptible=False, marker="L-SIGHT-STEP-OUT", voice=INTERVIEWER)  # type: ignore[attr-defined]
+            finally:
+                if resume:
+                    self._close_coach_aside()  # type: ignore[attr-defined]
+            if not resume or self._stop_outcome() is not None or machine.phase is not R1Phase.ROLEPLAY:  # type: ignore[attr-defined]
+                return
+            last = self._learner_last()  # type: ignore[attr-defined]
+            if last:
+                # Said again, not said anew: its row is aside, so the scorer's role-play words and
+                # the learner's word share count it once (``_sight_slot_phase``).
+                from r1_session import SAY_PLAYOUT_SECONDS  # lazy: r1_session imports this module
+
+                handle = self._start_text(last, interruptible=False, marker="L-SIGHT-REPLAY", voice=LEARNER)  # type: ignore[attr-defined]
+                handle_id = getattr(handle, "id", None)
+                if handle_id is not None:
+                    self._sight_aside_speeches.add(str(handle_id))
+                await self._await_playout(handle, "L-SIGHT-REPLAY", SAY_PLAYOUT_SECONDS)  # type: ignore[attr-defined]
+        finally:
+            self._sight_stepping = False

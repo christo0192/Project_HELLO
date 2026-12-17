@@ -375,6 +375,34 @@ class TestTheMockCall(SightSim):
         turns = [line for line in logs if line.get("error_type") == "r1_lexy_camera_turn"]
         self.assertEqual([line.get("error_category") for line in turns], ["step_out"])
 
+    async def test_a_camera_question_while_the_learner_line_is_said_again_is_absorbed(self) -> None:
+        sim = await self.boot_sight("on")
+        await self.into_roleplay(sim)
+        self.send(sim, packet("present"))
+        sim.interview._sight_stepping = True  # the replay is under way (role-play again)
+        turn = sim.interview.engine.turn
+        with capture_r1_logs() as logs:
+            await self.speak(sim, "Hello? Can you see me?")
+            await self.tick(sim, 1)
+        self.assertEqual(sim.interview.engine.turn, turn)  # never a learner turn
+        turns = [line.get("error_category") for line in logs if line.get("error_type") == "r1_lexy_camera_turn"]
+        self.assertEqual(turns, ["absorbed"])
+        self.assertNotIn("r1_lexy_step_out", [line.get("error_type") for line in logs])  # no second step-out
+        asked = [item for item in sim.interview._history if item.get("role") == "candidate"][-1]
+        self.assertEqual(asked.get("phase"), "aside")
+
+    async def test_the_replay_and_an_aside_answer_are_aside_rows_in_any_phase(self) -> None:
+        sim = await self.boot_sight("on")
+        interview = sim.interview
+        interview._sight_aside_speeches.add("speech-9")
+        replay = SimpleNamespace(handle=SimpleNamespace(id="speech-9"), reply=None)
+        self.assertEqual(interview._sight_slot_phase(replay, "roleplay"), "aside")
+        self.assertEqual(interview._sight_slot_phase(replay, "roleplay"), "roleplay")  # used once
+        answer = SimpleNamespace(handle=SimpleNamespace(id="speech-10"), reply=SimpleNamespace(sight_aside=True))
+        self.assertEqual(interview._sight_slot_phase(answer, "roleplay"), "aside")
+        other = SimpleNamespace(handle=SimpleNamespace(id="speech-11"), reply=SimpleNamespace(plan=None))
+        self.assertEqual(interview._sight_slot_phase(other, "roleplay"), "roleplay")
+
     async def test_a_late_or_failed_generation_speaks_a_fixed_line(self) -> None:
         sim = await self.boot_sight("on")
         await self.into_roleplay(sim)
