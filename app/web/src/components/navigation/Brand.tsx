@@ -24,12 +24,12 @@ interface BrandProps {
 export function Brand({ compact = false, sidebar = false }: BrandProps) {
   return (
     // The colour sits on the wrapper: an SVG takes its parent's forced colour, not its own class.
-    <div className="min-w-0 text-left text-ink">
+    <div className="min-w-0 text-ink">
       <svg
         role="img"
         aria-label="HIKU"
         viewBox="90 96 1164 326"
-        className={cx('block w-auto', compact ? 'h-[22px]' : sidebar ? 'h-7' : 'h-8')}
+        className={cx('inline-block w-auto align-top', compact ? 'h-[22px]' : sidebar ? 'h-7' : 'h-8')}
       >
         <path fill="currentColor" d={LOGO_H} />
         <path className="fill-voice-mark" d={LOGO_BOLT} />
