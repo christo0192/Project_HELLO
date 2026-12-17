@@ -275,9 +275,11 @@ describe('engine: driver failures (design 3.3)', () => {
     ['unsafe_input', HIKU_TEXT.wentWrong, null, 0],
   ];
   it.each(table)('%s', async (code, text, loginState, cost) => {
-    const t = setup({ outcomes: [scriptedFailure(code)] });
+    // A timed-out step is tried once more, so only two in a row end the turn.
+    const tries = code === 'timeout' ? 2 : 1;
+    const t = setup({ outcomes: Array.from({ length: tries }, () => scriptedFailure(code)) });
     const outcome = await t.send('hi');
-    expect(outcome).toMatchObject({ state: 'failed', errorCode: code, steps: 1 });
+    expect(outcome).toMatchObject({ state: 'failed', errorCode: code, steps: tries });
     expect(t.lastMessage()).toMatchObject({ author: 'hiku', kind: 'error', body: text });
     expect(t.store.steps[0]).toMatchObject({ isError: true, errorCode: code, costEstimateUsd: cost });
     if (loginState) expect(t.store.runtime.loginState).toBe(loginState);
@@ -321,9 +323,19 @@ describe('engine: driver failures (design 3.3)', () => {
   });
 
   it('a failure after a draft was saved does not claim nothing changed', async () => {
-    const t = setup({ outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: 'X' } }] }), scriptedFailure('timeout')] });
+    const t = setup({ outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: 'X' } }] }), scriptedFailure('timeout'), scriptedFailure('timeout')] });
     await t.send('save then fail');
     expect(t.lastMessage().body).toBe(HIKU_TEXT.wentWrongAfterChanges);
+  });
+
+  it('a step that times out is run once more, and the answer follows; nothing is run twice', async () => {
+    const t = setup({ outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: 'X' } }] }), scriptedFailure('timeout'), reply('Saved it.')] });
+    const outcome = await t.send('save it');
+    expect(outcome).toMatchObject({ state: 'done', errorCode: null, steps: 3 });
+    expect(t.lastMessage()).toMatchObject({ kind: 'text', body: 'Saved it.' });
+    expect(t.driver.calls).toHaveLength(3);
+    expect(t.driver.calls[2].transcript).toContain('test.save_draft');
+    expect(t.store.toolCalls.filter((c) => c.tool === 'test.save_draft')).toHaveLength(1);
   });
 
   it('a store failure mid-turn still ends with a final state and a message', async () => {

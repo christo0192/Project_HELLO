@@ -194,7 +194,7 @@ export class BrainDriver implements HikuModelDriver {
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, this.stepTimeoutMs);
+    }, Math.min(this.stepTimeoutMs, input.maxMs ?? this.stepTimeoutMs));
     const onAbort = () => controller.abort();
     input.signal.addEventListener('abort', onAbort, { once: true });
     try {

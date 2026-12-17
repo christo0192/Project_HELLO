@@ -146,6 +146,12 @@ const GROUNDING_ALERT_COUNT = 3;
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MISMATCH_HALT_COUNT = 3;
+/**
+ * The first try of a model step is given up after this long and the step is run once more (a step has no side
+ * effect: its tools run only after it answers). Real steps take 4 s at the median and 11 s at p95; in two
+ * evaluation runs about one call in a hundred hung until the full timeout.
+ */
+export const STEP_FIRST_TRY_MS = 60_000;
 /** Calibration slice 1: the longest interim line the status line shows. */
 export const INTERIM_STATUS_MAX = 80;
 /** Slice 1 review: time kept for the request itself after a wait for the per-user limiter. */
@@ -851,6 +857,8 @@ export class HikuEngine {
     // turn gets ONE last step that tells the model to answer with what it has, instead of a dead end.
     let finalNote: string | null = null;
     let finalRan = false;
+    // One more try per turn after a step that timed out.
+    let stallRetried = false;
 
     for (let step = 1; ; step += 1) {
       if (finalRan) return this.end(run, 'done', 'turn_limit', { kind: 'notice', body: HIKU_TEXT.turnLimit });
@@ -917,6 +925,7 @@ export class HikuEngine {
           transcript: rendered.text,
           signal: run.stepSignal,
           requestId: `h${run.turn.id.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)}s${step}`,
+          ...(stallRetried ? {} : { maxMs: STEP_FIRST_TRY_MS }),
         });
       } catch {
         result = { ok: false, code: 'spawn_failed', detail: 'driver_threw' };
@@ -933,6 +942,12 @@ export class HikuEngine {
       await this.recordStep(run, step, kind, result, mismatch, this.clock() - started);
       this.log('step_end', { turn_id: run.turn.id, step, code: result.ok ? 'ok' : result.code, duration_ms: this.clock() - started });
 
+      if (!result.ok && result.code === 'timeout' && !stallRetried) {
+        stallRetried = true;
+        // The same step again: a last step after a limit is still the last one, a repair is still a repair.
+        finalRan = false;
+        continue;
+      }
       if (!result.ok) return this.handleFailure(run, result.code);
 
       const envelope = parseEnvelope(result.text);

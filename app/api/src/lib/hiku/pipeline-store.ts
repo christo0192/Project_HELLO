@@ -23,7 +23,7 @@ import { HikuStoreError } from './store.js';
 
 /** At most this many "In process" people are examined (a larger job says so: `truncated`). */
 export const PIPELINE_IN_PROCESS_MAX = 1_000;
-const BATCH = 150;
+const BATCH = 100;
 
 export interface HikuPipelinePerson {
   candidateId: string;
@@ -221,16 +221,16 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
     if (wanted.length === 0) return { mapping, inProcess: [], truncated };
 
     // The live candidates row: the interviewer's scope checked once more, the name, the number's digest.
-    const cands = (await byChunks(wanted, (c) => client.from('candidates').select('id, name, owner_id, phone_e164').in('id', c)))
+    const cands = (await byChunks(wanted, (chunk) => client.from('candidates').select('id, name, owner_id, phone_e164').in('id', chunk)))
       .filter((c) => ownerId === null || c.owner_id === ownerId);
     const ids = cands.map((c) => str(c.id)).filter((id): id is string => id !== null);
 
-    const engagements = await byChunks(ids, (c) => client
+    const engagements = await byChunks(ids, (chunk) => client
       .from('phone_engagements')
       .select('id, candidate_id, application_link_id, state, state_reason, next_eligible_at, no_answer_attempts, cycle_number, created_at')
-      .in('candidate_id', c));
+      .in('candidate_id', chunk));
     const linkIds = [...new Set(engagements.map((e) => str(e.application_link_id)).filter((id): id is string => id !== null))];
-    const links = await byChunks(linkIds, (c) => client.from('ashby_application_links').select('id, job_mapping_id, terminal_state').in('id', c));
+    const links = await byChunks(linkIds, (chunk) => client.from('ashby_application_links').select('id, job_mapping_id, terminal_state').in('id', chunk));
     const linkById = new Map(links.map((l) => [str(l.id), l]));
 
     // The latest row per candidate, this job's first.
@@ -252,13 +252,13 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
     const chosenLinks = [...chosen.values()].map((e) => str(e.application_link_id)).filter((id): id is string => id !== null);
 
     const [attempts, appointments, progress, byCandidate, byPhone] = await Promise.all([
-      byChunks(engIds, (c) => client.from('phone_call_attempts').select('engagement_id, attempt_seq, outcome_class, answered_at').in('engagement_id', c).order('attempt_seq', { ascending: false }).limit(5_000)),
-      byChunks(engIds, (c) => client.from('phone_appointments').select('engagement_id, starts_at').in('engagement_id', c).in('status', ['scheduled', 'confirmed'])),
-      byChunks(chosenLinks, (c) => client.from('ashby_application_progress').select('application_link_id, status').in('application_link_id', c)),
-      byChunks(ids, (c) => client.from('phone_suppressions').select('candidate_id').in('candidate_id', c)),
+      byChunks(engIds, (chunk) => client.from('phone_call_attempts').select('engagement_id, attempt_seq, outcome_class, answered_at').in('engagement_id', chunk).order('attempt_seq', { ascending: false }).limit(5_000)),
+      byChunks(engIds, (chunk) => client.from('phone_appointments').select('engagement_id, starts_at').in('engagement_id', chunk).in('status', ['scheduled', 'confirmed'])),
+      byChunks(chosenLinks, (chunk) => client.from('ashby_application_progress').select('application_link_id, status').in('application_link_id', chunk)),
+      byChunks(ids, (chunk) => client.from('phone_suppressions').select('candidate_id').in('candidate_id', chunk)),
       byChunks(
         cands.map((c) => (typeof c.phone_e164 === 'string' && c.phone_e164 !== '' ? phoneDigest(c.phone_e164) : null)).filter((d): d is string => d !== null),
-        (c) => client.from('phone_suppressions').select('phone_sha256').in('phone_sha256', c),
+        (chunk) => client.from('phone_suppressions').select('phone_sha256').in('phone_sha256', chunk),
       ),
     ]);
     const lastAttempt = new Map<string, Row>();
