@@ -139,6 +139,7 @@ create table if not exists screening_v2.whatsapp_lexy_invites (
   job_title            text null,
   job_mapping_id       uuid null,
   stage_entered_at     timestamptz null,
+  auto_baseline_at     timestamptz null,
   auto_attempts        integer not null default 0,
   auto_next_at         timestamptz null,
   auto_lease_until     timestamptz null,
@@ -1756,9 +1757,11 @@ begin
      where control_key = 'default';
     return jsonb_build_object('status', 'ok', 'result', 'held_now');
   end if;
+  -- The baseline in force now goes with the request: the worker fences Ashby's real R1 entry time with
+  -- it (F15: the signal's time is when HIKU received it, which a late or re-driven webhook moves).
   insert into screening_v2.whatsapp_lexy_invites
-    (ashby_application_id, source, requested_at, stage_entered_at, created_at, updated_at)
-  values (v_app, 'auto_r1', p_received_at, p_received_at, p_received_at, p_received_at)
+    (ashby_application_id, source, requested_at, stage_entered_at, auto_baseline_at, created_at, updated_at)
+  values (v_app, 'auto_r1', p_received_at, p_received_at, v_ctl.lexy_auto_on_at, p_received_at, p_received_at)
   on conflict (ashby_application_id) do nothing
   returning id into v_id;
   return jsonb_build_object('status', 'ok', 'result', case when v_id is null then 'exists' else 'queued' end);
@@ -1793,7 +1796,8 @@ as $$
 $$;
 
 -- The auto worker takes unresolved auto invites (no link yet), each leased for 2 minutes. Nothing while
--- auto is off. Answers {status, items:[{invite_id, ashby_application_id, stage_entered_at, attempts}]}.
+-- auto is off. Answers {status, items:[{invite_id, ashby_application_id, stage_entered_at, attempts,
+-- baseline_at}]} (baseline_at: the auto baseline when the request was recorded, F15).
 create or replace function screening_v2.whatsapp_lexy_auto_claim(p_now timestamptz, p_limit integer)
 returns jsonb
 language plpgsql
@@ -1825,7 +1829,7 @@ begin
      where id = r.id;
     v_items := v_items || jsonb_build_array(jsonb_build_object(
       'invite_id', r.id, 'ashby_application_id', r.ashby_application_id,
-      'stage_entered_at', r.stage_entered_at, 'attempts', r.auto_attempts + 1));
+      'stage_entered_at', r.stage_entered_at, 'attempts', r.auto_attempts + 1, 'baseline_at', r.auto_baseline_at));
   end loop;
   return jsonb_build_object('status', 'ok', 'items', v_items);
 end;

@@ -612,4 +612,42 @@ describe('createStageCatalogStore', () => {
       ['Hello Christy', true], ['Panel', true], ['Reference Check', true], ['R5', false],
     ]);
   });
+
+  it('M052 (F11): also lists the plans of enabled AI Interview jobs, after the screening ones, so an admin can label their R1', async () => {
+    const AI_PLAN = 'plan-ai-1';
+    const row = (id: string, plan: string, title: string, order: number) => ({
+      stage_id: id, interview_plan_id: plan, title, stage_type: 'Active', order_in_plan: order, stage_group_id: null,
+      milestone: null, milestone_source: null, source: 'plan', not_in_plan_since: null,
+    });
+    const db = fakeDb((table, ops) => {
+      if (table === 'ashby_job_mappings') {
+        return { data: [{ external_job_id: 'job-a', ai_screening_stage_id: CHRISTY },
+          { external_job_id: 'job-ai', ai_screening_stage_id: null, mapping_kind: 'r1_interview' }], error: null };
+      }
+      if (table === 'whatsapp_lexy_job_plans') {
+        expect(has(ops, 'in', 'external_job_id', ['job-ai'])).toBe(true);
+        return { data: [{ external_job_id: 'job-ai', interview_plan_id: AI_PLAN }], error: null };
+      }
+      if (has(ops, 'in', 'stage_id', [CHRISTY])) return { data: [{ stage_id: CHRISTY, interview_plan_id: PLAN }], error: null };
+      expect(has(ops, 'in', 'interview_plan_id', [PLAN, AI_PLAN])).toBe(true);
+      return { data: [row('ai-r1', AI_PLAN, 'R1 - AI Interview', 2), row(CHRISTY, PLAN, 'Hello Christy', 4)], error: null };
+    });
+    const listing = await createStageCatalogStore(db.client as never).listForEnabledPlans();
+    expect(listing.stages.map((st) => st.title)).toEqual(['Hello Christy', 'R1 - AI Interview']);
+    // The counts stay the screening ones (the business-impact catalogue is unchanged).
+    expect(listing).toMatchObject({ enabledMappings: 1, unreadMappings: 0 });
+
+    // Before 0222 (or any error reading the noted plans): the listing is exactly as before.
+    const before = fakeDb((table, ops) => {
+      if (table === 'ashby_job_mappings') {
+        return { data: [{ external_job_id: 'job-a', ai_screening_stage_id: CHRISTY },
+          { external_job_id: 'job-ai', ai_screening_stage_id: null, mapping_kind: 'r1_interview' }], error: null };
+      }
+      if (table === 'whatsapp_lexy_job_plans') return { data: null, error: { message: 'relation does not exist' } };
+      if (has(ops, 'in', 'stage_id', [CHRISTY])) return { data: [{ stage_id: CHRISTY, interview_plan_id: PLAN }], error: null };
+      return { data: [row(CHRISTY, PLAN, 'Hello Christy', 4)], error: null };
+    });
+    expect((await createStageCatalogStore(before.client as never).listForEnabledPlans()).stages.map((st) => st.title))
+      .toEqual(['Hello Christy']);
+  });
 });

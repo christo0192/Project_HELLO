@@ -1202,6 +1202,14 @@ begin
   a := _wl.person(360);
   perform _wl.ok(s, 'nudged', screening_v2.whatsapp_lexy_stage_nudge(_wl.app_id(a), 'wl-r1', _wl.at(170, 1)) ->> 'result' = 'queued');
   inv := (select id from screening_v2.whatsapp_lexy_invites where ashby_application_id = _wl.app_id(a));
+  -- F15: the invite keeps the baseline in force when it was recorded; the worker fences the real
+  -- R1 entry (Ashby's stage history) with it, so a late or re-driven webhook of an older entry
+  -- cannot invite anyone, and a later resume (a new baseline) does not refuse it either.
+  v := screening_v2.whatsapp_lexy_auto_claim(_wl.at(170, 1), 10);
+  perform _wl.ok(s, 'claim_has_baseline', (v -> 'items' -> 0 ->> 'baseline_at')::timestamptz = _wl.at(170)
+                 and (select auto_baseline_at = _wl.at(170) from screening_v2.whatsapp_lexy_invites where id = inv), v::text);
+  perform screening_v2.whatsapp_lexy_auto_settle(inv, 'retry', null, null, _wl.at(170, 1));
+  update screening_v2.whatsapp_lexy_invites set auto_attempts = 0, auto_next_at = null where id = inv;
   t := _wl.at(170, 2);
   for i in 1..15 loop
     v := screening_v2.whatsapp_lexy_auto_claim(t, 10);

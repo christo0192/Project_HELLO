@@ -11,14 +11,18 @@
  *      the stage catalogue and a signal received after the auto baseline (`lexy_auto_on_at`). The
  *      webhook's stage is only a hint; the worker reads Ashby before anything is sent.
  *   2. The worker (`runLexyAutoPass`): takes unresolved auto requests (0222 `whatsapp_lexy_auto_claim`)
- *      and, for each, reads `application.info` (the truth): Active, current stage labelled R1. An
- *      application HIKU does not hold yet is imported with the SAME function the public booking page
- *      uses (`importR1PublicApplication`, 0151 RPC), which also refuses a person Ashby flags. Then
- *      `whatsapp_lexy_auto_settle` runs the local checks of a manual invite and opens the thread.
- *      Ashby down: retry with backoff, never a guess.
+ *      and, for each, reads `application.info` (the truth): Active, current stage labelled R1, and the
+ *      stage history proves that R1 interval opened after the auto baseline the request was recorded
+ *      under (the signal's time is when HIKU received it, which a late or re-driven webhook moves;
+ *      fix round F15). An application HIKU does not hold yet is imported with the SAME function the
+ *      public booking page uses (`importR1PublicApplication`, 0151 RPC), which also refuses a person
+ *      Ashby flags. Then `whatsapp_lexy_auto_settle` runs the local checks of a manual invite and
+ *      opens the thread. Ashby down: retry (at most hourly, until the 3-day request limit), never a
+ *      guess; an application Ashby no longer has (404) is refused at once (F10).
  *   3. The sweep (`runLexySweep`, a backstop for lost webhooks, every 30 minutes while auto is on and
  *      not held): for each enabled job (at most 20), Active applications (at most 5 pages) whose current
- *      stage is labelled R1 and whose stage history proves they entered it after the baseline
+ *      stage is labelled R1, that have no invite row yet (one database read per page, before any
+ *      history read; minor 11) and whose stage history proves they entered it after the baseline
  *      (`admitStageAfterActivation`, the activation-fence reader) are nudged the same way.
  *
  * LOGS: codes and counts only (`whatsapp_lexy_auto`), never an id, a name, an email, a number or a
@@ -33,6 +37,7 @@
 import type { supabase } from '../../lib/supabase.js';
 import { admitStageAfterActivation, type ApplicationHistoryLister } from '../ashby/activation-admission.js';
 import { extractAshbyApplicationStatus } from '../ashby/candidate-profile.js';
+import { isAshbyError } from '../ashby/errors.js';
 import { extractApplicationInfo } from '../ashby/extractors.js';
 import type { AshbyCallOptions, AshbyResult, OpaqueRecord } from '../ashby/types.js';
 
@@ -71,6 +76,8 @@ export interface LexyAshbyReader extends ApplicationHistoryLister {
 export interface LexyAutoItem {
   inviteId: string;
   applicationId: string;
+  /** The auto baseline in force when the request was recorded (0222 fix round), or null (older rows). */
+  baselineAt: string | null;
 }
 
 /** What the sweep needs to know. */
@@ -94,6 +101,8 @@ export interface LexyAutoStore {
   findLink(applicationId: string): Promise<string | null>;
   sweepTargets(nowIso: string): Promise<LexySweepTargets | null>;
   noteJobPlans(items: Array<{ jobId: string; planId: string | null }>, nowIso: string): Promise<void>;
+  /** Of these Ashby application ids (at most 100), the lower-cased ones that already have an invite row. */
+  knownInvites(applicationIds: string[]): Promise<Set<string>>;
 }
 
 const dbError = () => new Error('lexy_auto_db_error');
@@ -132,9 +141,11 @@ export function createLexyAutoStore(db: Db): LexyAutoStore {
       if (r.status !== 'ok' || !Array.isArray(r.items)) throw dbError();
       return r.items.flatMap((raw) => {
         const it = (raw ?? {}) as Record<string, unknown>;
+        const baselineAt = typeof it.baseline_at === 'string' && Number.isFinite(Date.parse(it.baseline_at))
+          ? it.baseline_at : null;
         return typeof it.invite_id === 'string' && UUID.test(it.invite_id)
           && typeof it.ashby_application_id === 'string' && UUID.test(it.ashby_application_id)
-          ? [{ inviteId: it.invite_id, applicationId: it.ashby_application_id }] : [];
+          ? [{ inviteId: it.invite_id, applicationId: it.ashby_application_id, baselineAt }] : [];
       });
     },
     async settle(inviteId, outcome, linkId, code, nowIso) {
@@ -173,6 +184,12 @@ export function createLexyAutoStore(db: Db): LexyAutoStore {
     async noteJobPlans(items, nowIso) {
       await rpc('whatsapp_lexy_note_job_plans', {
         p_items: items.map((i) => ({ job_id: i.jobId, plan_id: i.planId })), p_now: nowIso });
+    },
+    async knownInvites(applicationIds) {
+      if (applicationIds.length === 0) return new Set();
+      const r = await rpc('whatsapp_lexy_invites_known', { p_ids: applicationIds.slice(0, 100) });
+      if (r.status !== 'ok' || !Array.isArray(r.known)) throw dbError();
+      return new Set(r.known.filter((k): k is string => typeof k === 'string').map((k) => k.toLowerCase()));
     },
   };
 }
@@ -273,7 +290,7 @@ export interface LexyAutoPassResult {
  */
 export async function runLexyAutoPass(deps: {
   store: LexyAutoStore;
-  ashby: Pick<LexyAshbyReader, 'applicationInfo'>;
+  ashby: Pick<LexyAshbyReader, 'applicationInfo' | 'applicationListHistory'>;
   importer: LexyImporter;
   nowMs?: () => number;
   limit?: number;
@@ -284,10 +301,12 @@ export async function runLexyAutoPass(deps: {
   const out: LexyAutoPassResult = { claimed: 0, queued: 0, refused: 0, retried: 0, errors: 0 };
   let items: LexyAutoItem[];
   let r1: Set<string>;
+  let onAt: string | null;
   try {
     const targets = await deps.store.sweepTargets(iso());
     if (!targets || !targets.on) return out;
     r1 = targets.r1StageIds;
+    onAt = targets.onAt;
     items = await deps.store.claim(iso(), Math.max(1, Math.min(deps.limit ?? LEXY_AUTO_LIMIT, 50)));
   } catch {
     out.errors += 1;
@@ -297,7 +316,7 @@ export async function runLexyAutoPass(deps: {
   out.claimed = items.length;
   for (const item of items) {
     try {
-      const verdict = await decideOne(item, r1, deps);
+      const verdict = await decideOne(item, r1, item.baselineAt ?? onAt, { ...deps, nowMs });
       const result = await deps.store.settle(item.inviteId, verdict.outcome, verdict.linkId ?? null,
         verdict.code ?? null, iso());
       if (verdict.outcome === 'retry') out.retried += 1;
@@ -320,13 +339,26 @@ type Verdict = { outcome: 'linked'; linkId: string; code?: undefined }
   | { outcome: 'refused'; code: string; linkId?: undefined }
   | { outcome: 'retry'; linkId?: undefined; code?: undefined };
 
-async function decideOne(item: LexyAutoItem, r1: Set<string>, deps: {
-  store: LexyAutoStore; ashby: Pick<LexyAshbyReader, 'applicationInfo'>; importer: LexyImporter;
+/** Codes a 200 `success: false` may name for an application Ashby no longer has (progress-worker.ts). */
+const GONE_ENDPOINT_CODES = new Set(['application_not_found', 'not_found']);
+
+/** Ashby says the application is gone (merged away, deleted): a 404, or a gone code on a 200. */
+function applicationGone(err: unknown): boolean {
+  if (!isAshbyError(err)) return false;
+  if (err.category === 'http_client_error' && err.httpStatus === 404) return true;
+  return err.category === 'logical_failure' && err.endpointCodes.some((c) => GONE_ENDPOINT_CODES.has(c.toLowerCase()));
+}
+
+async function decideOne(item: LexyAutoItem, r1: Set<string>, baselineAt: string | null, deps: {
+  store: LexyAutoStore; ashby: Pick<LexyAshbyReader, 'applicationInfo' | 'applicationListHistory'>;
+  importer: LexyImporter; nowMs: () => number;
 }): Promise<Verdict> {
   let results: unknown;
   try {
     results = (await deps.ashby.applicationInfo(item.applicationId)).results;
-  } catch {
+  } catch (err) {
+    // Gone for good: refused now, not retried until the request expires (F10).
+    if (applicationGone(err)) return { outcome: 'refused', code: 'application_not_found' };
     return { outcome: 'retry' };
   }
   const view = extractApplicationInfo(results);
@@ -336,6 +368,16 @@ async function decideOne(item: LexyAutoItem, r1: Set<string>, deps: {
   const status = extractAshbyApplicationStatus(results);
   if (status !== null && status !== 'Active') return { outcome: 'refused', code: 'not_active' };
   if (!view.currentStageId || !r1.has(view.currentStageId)) return { outcome: 'refused', code: 'stage_not_r1' };
+  // Only an R1 entry after the baseline (F15), proved from Ashby's stage history before anything is
+  // imported. Unreadable history: retry.
+  if (!baselineAt) return { outcome: 'refused', code: 'before_baseline' };
+  try {
+    const admitted = await admitStageAfterActivation(deps.ashby, {
+      applicationId: item.applicationId, stageId: view.currentStageId, activationAt: baselineAt, nowMs: deps.nowMs });
+    if (admitted !== 'admit') return { outcome: 'refused', code: 'before_baseline' };
+  } catch {
+    return { outcome: 'retry' };
+  }
   let linkId = await deps.store.findLink(item.applicationId);
   if (linkId === null) {
     if (!view.candidateId || !UUID.test(view.candidateId)) return { outcome: 'refused', code: 'ashby_unreadable' };
@@ -397,18 +439,31 @@ export async function runLexySweep(deps: {
         break;
       }
       const rows = Array.isArray(res.results) ? res.results : [];
+      const candidates: Array<{ applicationId: string; stageId: string }> = [];
       for (const row of rows) {
         const view = extractApplicationInfo(row);
         out.seen += 1;
         const status = extractAshbyApplicationStatus(row);
         if (!view.applicationId || !UUID.test(view.applicationId) || !view.currentStageId
           || !targets.r1StageIds.has(view.currentStageId) || (status !== null && status !== 'Active')) continue;
+        candidates.push({ applicationId: view.applicationId, stageId: view.currentStageId });
+      }
+      // People already invited (or refused) are not re-read every pass (minor 11): one database read
+      // per page. It failing skips nothing (as before).
+      let known = new Set<string>();
+      try {
+        if (candidates.length > 0) known = await deps.store.knownInvites(candidates.map((c) => c.applicationId.toLowerCase()));
+      } catch {
+        known = new Set();
+      }
+      for (const view of candidates) {
+        if (known.has(view.applicationId.toLowerCase())) continue;
         try {
           // Only an R1 entry after the baseline: people already in R1 when auto went on are never asked.
           const admitted = await admitStageAfterActivation(deps.ashby, {
-            applicationId: view.applicationId, stageId: view.currentStageId, activationAt: onAt, nowMs });
+            applicationId: view.applicationId, stageId: view.stageId, activationAt: onAt, nowMs });
           if (admitted !== 'admit') continue;
-          const result = await deps.store.nudge(view.applicationId.toLowerCase(), view.currentStageId,
+          const result = await deps.store.nudge(view.applicationId.toLowerCase(), view.stageId,
             new Date(nowMs()).toISOString());
           if (result === 'queued') out.nudged += 1;
           if (result === 'held_now' || result === 'held' || result === 'off') {

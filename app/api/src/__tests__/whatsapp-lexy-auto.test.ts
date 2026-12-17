@@ -8,6 +8,7 @@ import { processAshbySignal, type SignalWorkerDeps } from '../integrations/ashby
 import { stageDedupId, CANDIDATE_STAGE_CHANGE_ACTION } from '../integrations/ashby/extractors.js';
 import type { AshbySignalPayload } from '../integrations/ashby/ports.js';
 import type { AshbyResult, OpaqueRecord } from '../integrations/ashby/types.js';
+import { AshbyError } from '../integrations/ashby/errors.js';
 import {
   createLexyAutoTick,
   createLexyStageNudge,
@@ -37,11 +38,12 @@ function fakeStore(over: Partial<LexyAutoStore> & { on?: boolean; held?: boolean
   const store: LexyAutoStore = {
     async readSwitch() { calls.push(['readSwitch']); return { on: over.on ?? true, held: over.held ?? false }; },
     async nudge(a, st, at) { calls.push(['nudge', a, st, at]); return 'queued'; },
-    async claim() { calls.push(['claim']); return [{ inviteId: INVITE, applicationId: APP }]; },
+    async claim() { calls.push(['claim']); return [{ inviteId: INVITE, applicationId: APP, baselineAt: ON_AT }]; },
     async settle(id, outcome, l, code) { calls.push(['settle', id, outcome, l, code]); return outcome === 'linked' ? 'queued' : outcome === 'retry' ? 'retry' : 'refused'; },
     async findLink(a) { calls.push(['findLink', a]); return link; },
     async sweepTargets() { calls.push(['sweepTargets']); return { on: over.on ?? true, held: over.held ?? false, onAt: ON_AT, jobIds: ['job_1'], r1StageIds: new Set([R1]) }; },
     async noteJobPlans() { calls.push(['noteJobPlans']); },
+    async knownInvites(ids) { calls.push(['knownInvites', ids.length]); return new Set<string>(); },
     ...over,
   };
   return { store, calls, setLink: (l: string | null) => { link = l; } };
@@ -153,10 +155,20 @@ describe('the signal worker calls the Lexy nudge like the progress nudge', () =>
   });
 });
 
+/** Ashby's stage history of one application: the current R1 interval opened at `entered`. */
+function historyOf(entered: string | Error) {
+  return async <T,>(): Promise<AshbyResult<T>> => {
+    if (entered instanceof Error) throw entered;
+    return { results: [{ stageId: R1, enteredStageAt: entered }] as unknown as T, moreDataAvailable: false,
+      moreDataAvailablePresent: true };
+  };
+}
+
 describe('the worker pass', () => {
-  const ashby = (r: AshbyResult<OpaqueRecord> | Error) => ({
+  const ashby = (r: AshbyResult<OpaqueRecord> | Error, entered: string | Error = '2026-12-18T05:30:00.000Z') => ({
     calls: 0,
     async applicationInfo<T>() { this.calls += 1; if (r instanceof Error) throw r; return r as unknown as AshbyResult<T>; },
+    applicationListHistory: historyOf(entered),
   });
 
   it('off: no claim', async () => {
@@ -180,6 +192,37 @@ describe('the worker pass', () => {
       await runLexyAutoPass({ store, ashby: ashby(res), importer: noImport, nowMs: () => NOW });
       expect(calls.at(-1)).toEqual(['settle', INVITE, 'refused', null, code]);
     }
+  });
+
+  it('an application Ashby no longer has (404 or application_not_found) is refused at once (F10)', async () => {
+    for (const err of [new AshbyError('http_client_error', { httpStatus: 404 }),
+      new AshbyError('logical_failure', { httpStatus: 200, endpointCodes: ['application_not_found'] })]) {
+      const { store, calls } = fakeStore();
+      const r = await runLexyAutoPass({ store, ashby: ashby(err), importer: noImport, nowMs: () => NOW });
+      expect(r.refused).toBe(1);
+      expect(calls.at(-1)).toEqual(['settle', INVITE, 'refused', null, 'application_not_found']);
+    }
+    // Any other Ashby failure (a 403, a 5xx) still retries.
+    const { store, calls } = fakeStore();
+    await runLexyAutoPass({ store, ashby: ashby(new AshbyError('http_client_error', { httpStatus: 403 })), importer: noImport, nowMs: () => NOW });
+    expect(calls.at(-1)).toEqual(['settle', INVITE, 'retry', null, null]);
+  });
+
+  it('the real R1 entry is fenced by the baseline of the request, not by when the webhook came (F15)', async () => {
+    // Entered R1 before the baseline (a late or re-driven webhook): refused, nothing imported.
+    const early = fakeStore({ link: null });
+    await runLexyAutoPass({ store: early.store, ashby: ashby(info(R1), '2026-12-18T04:59:00.000Z'), importer: noImport, nowMs: () => NOW });
+    expect(early.calls.at(-1)).toEqual(['settle', INVITE, 'refused', null, 'before_baseline']);
+    expect(early.calls.some((c) => c[0] === 'findLink')).toBe(false);
+    // The request's own baseline wins over a later one (auto switched on again after a hold).
+    const later = fakeStore({ sweepTargets: async () => ({ on: true, held: false, onAt: '2026-12-18T05:45:00.000Z', jobIds: [],
+      r1StageIds: new Set([R1]) }) });
+    await runLexyAutoPass({ store: later.store, ashby: ashby(info(R1), '2026-12-18T05:30:00.000Z'), importer: noImport, nowMs: () => NOW });
+    expect(later.calls.at(-1)).toEqual(['settle', INVITE, 'linked', LINK, null]);
+    // The history cannot be read: retry.
+    const down = fakeStore();
+    await runLexyAutoPass({ store: down.store, ashby: ashby(info(R1), new Error('timeout')), importer: noImport, nowMs: () => NOW });
+    expect(down.calls.at(-1)).toEqual(['settle', INVITE, 'retry', null, null]);
   });
 
   it('Ashby down: retry, never a guess', async () => {
@@ -244,6 +287,21 @@ describe('the sweep', () => {
       schema: 'jobs_1_seen_4_nudged_1_errors_0' }]);
   });
 
+  it('skips applications that already have an invite before reading their history (minor 11)', async () => {
+    const { store, calls } = fakeStore({ knownInvites: async (ids) => { calls.push(['knownInvites', ids.length]); return new Set([APP2]); } });
+    const ashby = lister([row(APP, R1), row(APP2.toUpperCase(), R1), row('66666666-6666-4666-8666-666666666666', OTHER)],
+      { [APP]: { enteredStageAt: '2026-12-18T05:30:00.000Z' } });
+    const r = await runLexySweep({ store, ashby, nowMs: () => NOW });
+    expect(r).toEqual({ jobs: 1, seen: 3, nudged: 1, errors: 0 });
+    // One read per page, for the R1 rows only; APP2 has an invite, so no history read for it.
+    expect(calls.filter((c) => c[0] === 'knownInvites')).toEqual([['knownInvites', 2]]);
+    expect(ashby.asked).toEqual(['list:job_1:Active', `history:${APP}`]);
+    // The read failing (before 0222, a database error) skips nothing: as before.
+    const broken = fakeStore({ knownInvites: async () => { throw new Error('lexy_auto_db_error'); } });
+    const ashby2 = lister([row(APP, R1)], { [APP]: { enteredStageAt: '2026-12-18T05:30:00.000Z' } });
+    expect((await runLexySweep({ store: broken.store, ashby: ashby2, nowMs: () => NOW })).nudged).toBe(1);
+  });
+
   it('off or held: no Ashby call', async () => {
     for (const over of [{ on: false }, { held: true }]) {
       const { store } = fakeStore(over);
@@ -284,7 +342,8 @@ describe('logs carry codes and counts only', () => {
   it('no id, number, name, email or Meta id in any line', async () => {
     const { log, lines } = recLog();
     const { store } = fakeStore({ link: null, nudge: async () => 'held_now' });
-    await runLexyAutoPass({ store, ashby: { async applicationInfo() { return info(R1) as never; } }, log,
+    await runLexyAutoPass({ store, ashby: { async applicationInfo() { return info(R1) as never; },
+      applicationListHistory: historyOf('2026-12-18T05:30:00.000Z') }, log,
       importer: async () => ({ status: 'refused', reason: 'candidate_flagged' }), nowMs: () => NOW });
     const nudge = createLexyStageNudge({ store, readSwitch: createLexySwitchReader({ store }), log });
     await nudge({ applicationId: APP, hintedStageId: R1 });
