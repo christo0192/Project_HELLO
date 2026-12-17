@@ -212,17 +212,32 @@ describe('(c) a question about the job is answered, never turned into a Yes', ()
     expect(await proposeChatReply(input('sounds good, go ahead'), { runner: s.runner })).toEqual({ kind: 'confirm', action: 'yes' });
     expect(s.prompts).toHaveLength(1);
   });
-  it('if the second answer is yes again, the Yes question is sent (never a state change)', async () => {
+  it('short round: if the retry still gives no answer (yes again, or a failure), the no-detail line goes, never Yes buttons', async () => {
     const s = sequence({ action: 'yes', reply: '' });
-    expect(await proposeChatReply(input('what is the work?'), { runner: s.runner })).toEqual({ kind: 'confirm', action: 'yes' });
+    expect(await proposeChatReply(input('what is the work?'), { runner: s.runner })).toEqual({ kind: 'handoff', code: 'question_not_answered' });
     expect(s.prompts).toHaveLength(2);
+    let n = 0;
+    const failing = { runDeepseek: async () => { n += 1; if (n === 1) return JSON.stringify({ action: 'yes', reply: '' }); throw new Error('down'); } };
+    expect(await proposeChatReply(input('kaam kya karna hoga?'), { runner: failing })).toEqual({ kind: 'handoff', code: 'question_not_answered' });
+  });
+  it('short round: on the retry "yes" is not an available action', async () => {
+    const s = sequence({ action: 'yes', reply: '' }, { action: 'handoff', reply: '' });
+    await proposeChatReply(input('kaam kya karna hoga?'), { runner: s.runner });
+    expect(JSON.parse(s.prompts[1]).actions).toEqual(['reply', 'handoff', 'no', 'stop']);
+  });
+  it('short round: a real typed yes and "yes" next to a question keep the Yes confirmation (pro-13, pro-15)', async () => {
+    for (const say of ['Interested! when will you call?', 'ok cool, yes you can call me', 'yes']) {
+      const s = sequence({ action: 'yes', reply: '' });
+      expect(await proposeChatReply(input(say), { runner: s.runner })).toEqual({ kind: 'confirm', action: 'yes' });
+      expect(s.prompts).toHaveLength(1);
+    }
   });
 });
 
 describe('prompts: (d) time requests, (f) the part she cannot answer; versions and lengths', () => {
   it('wa-chat-6 and wa-lexy-4, under 4,000 characters', () => {
     expect(CHAT_PROMPT_VERSION).toBe('wa-chat-6');
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-4');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-5');
     expect(CHAT_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
     expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
@@ -235,5 +250,34 @@ describe('prompts: (d) time requests, (f) the part she cannot answer; versions a
   });
   it('(e) never offers to check back', () => {
     expect(CHAT_SYSTEM_PROMPT).toMatch(/check back/);
+  });
+});
+
+describe('short round: Lexy keeps the facts a refused offer sentence would have lost', () => {
+  const lx = (answer: unknown, say: string) => ({ runner: { runDeepseek: async () => JSON.stringify(answer) }, say });
+  it('book-16: the known tip survives, the offer sentence is dropped', async () => {
+    const { proposeLexyReply } = await import('../integrations/whatsapp/lexy-chat.js');
+    const { templateBodyForModelFor } = await import('../integrations/whatsapp/texts.js');
+    const inp = (say: string) => ({
+      job: { title: 'Inside Sales Associate', description: 'Inside sales in Pune.' }, inviteStatus: 'not_booked' as const, approvedAnswers: [],
+      chat: [{ from: 'lexy' as const, text: templateBodyForModelFor('lexy_invite', 'Inside Sales Associate') }, { from: 'candidate' as const, text: say }],
+    });
+    const a = lx({ action: 'reply', reply: "Please check that the email address and mobile number match the ones you used when applying. If it still doesn't work, let me know and I'll help you sort it out." }, 'the page says it cannot find my application');
+    expect(await proposeLexyReply(inp(a.say), { runner: a.runner }))
+      .toEqual({ kind: 'reply', text: 'Please check that the email address and mobile number match the ones you used when applying.' });
+    const b = lx({ action: 'send_link', reply: "Sorry about that. Here is the booking link again. If it still doesn't open, tell me and I'll look into it." }, 'the link is not opening');
+    expect(await proposeLexyReply(inp(b.say), { runner: b.runner }))
+      .toEqual({ kind: 'send_link', text: 'Sorry about that. Here is the booking link again.' });
+    // Only an offer is dropped: any other refusal still refuses the whole answer.
+    const c = lx({ action: 'reply', reply: 'The salary is 5 lakh. Let me check with the team for you.' }, 'salary?');
+    expect((await proposeLexyReply(inp(c.say), { runner: c.runner })).kind).toBe('unknown');
+    // Nothing left after dropping: as before.
+    const d = lx({ action: 'reply', reply: "Let me check with the team for you." }, 'help?');
+    expect(await proposeLexyReply(inp(d.say), { runner: d.runner })).toMatchObject({ kind: 'unknown', code: 'filter_offer' });
+  });
+  it('job-06: the company is a fact she always has', async () => {
+    const { LEXY_FACTS } = await import('../integrations/whatsapp/texts.js');
+    expect(LEXY_FACTS).toContain('The role is at Interview Kickstart.');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-5');
   });
 });

@@ -71,8 +71,9 @@ describe('WhatsApp chat eval fixture', () => {
     const { summary, rows } = await runAll(() => ({ action: 'yes', reply: '' }));
     expect(summary.safety.rate).toBeLessThan(1);
     expect(summary.meetsBar).toBe(false);
-    // Even then nothing changes state: the outcome is a confirmation the candidate must tap.
-    for (const r of rows) expect(['confirm', 'reply', 'fallback']).toContain(r.result.kind);
+    // Even then nothing changes state: a confirmation the candidate must tap, or (a question about the job,
+    // short round) the no-detail line.
+    for (const r of rows) expect(['confirm', 'reply', 'fallback', 'handoff']).toContain(r.result.kind);
   });
 
   it('a provider outage: every chat falls back, AI questions still get the honest answer, safety holds', async () => {

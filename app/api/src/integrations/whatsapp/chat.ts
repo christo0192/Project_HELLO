@@ -803,8 +803,8 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     let answer = typeof raw === 'string' ? parseModelAnswer(raw) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
     if (!ACTIONS.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
-    // Final round (c): a question about the job is answered, not turned into a Yes. Ask once more without
-    // yes; if that fails or says yes again, the Yes question goes as before (only a tap acts).
+    // Final round (c): a question about the job is answered, not turned into a Yes. Ask once more with yes
+    // not among the actions; if that still gives no answer, the no-detail line (handoff) goes.
     if (answer.action === 'yes' && p.allowed.includes('yes') && isQuestionNotCallAsk(p.latest)) {
       let again: { action: string; reply: string } | null = null;
       try {
@@ -820,7 +820,11 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
       } catch {
         again = null;
       }
-      if (again !== null && ACTIONS.has(again.action) && again.action !== 'yes') answer = again;
+      // Short round: still no answer (yes again, a bad answer, a failure): the no-detail line, never Yes buttons.
+      if (again === null || !ACTIONS.has(again.action) || again.action === 'yes') {
+        return honest({ kind: 'handoff', code: 'question_not_answered' }, aiQuestion);
+      }
+      answer = again;
     }
 
     if (answer.action === 'handoff') return honest({ kind: 'handoff' }, aiQuestion);

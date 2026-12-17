@@ -12,7 +12,7 @@ import { LEXY_PROMPT_VERSION, LEXY_SYSTEM_PROMPT } from '../integrations/whatsap
 
 describe('wa-lexy-3', () => {
   it('is the new version and stays under 4,000 characters', () => {
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-4');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-5');
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
   });
   it('money only from approved answers, never from the job', () => {

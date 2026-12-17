@@ -128,7 +128,7 @@ export interface LexyChatDeps {
 // ---------------------------------------------------------------------------------------------
 
 /** Version of the prompt below; bump on every change so transcripts can be compared. */
-export const LEXY_PROMPT_VERSION = 'wa-lexy-4';
+export const LEXY_PROMPT_VERSION = 'wa-lexy-5';
 
 /** Appears only in Lexy's system prompt: a reply that contains it leaked the prompt. Not a secret. */
 export const LEXY_PROMPT_TRIPWIRE = 'heron-73';
@@ -389,6 +389,18 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
   return null;
 }
 
+/**
+ * Short round: an answer refused ONLY for an offer to act ("let me know and I'll help you sort it out")
+ * keeps its other sentences when they pass on their own, so a true tip is not lost (book-16, book-03).
+ * Dropping an offer sentence never adds a claim. Returns null when nothing safe is left.
+ */
+export function withoutOfferSentences(text: string, ctx: LexyFilterContext): string | null {
+  if (filterLexyReply(text, ctx) !== 'filter_offer') return null;
+  const kept = sentencesOf(text.trim()).filter((s) => filterLexyReply(s, ctx) !== 'filter_offer');
+  const rest = kept.join(' ').trim();
+  return rest !== '' && filterLexyReply(rest, ctx) === null ? rest : null;
+}
+
 /** The words say the link is here or being sent: the link must then really follow. */
 const LINK_HANDOVER = /\b(?:here(?:'s| is) (?:the |your )?(?:booking )?link|link (?:is )?(?:below|here)|(?:sending|send) (?:you )?(?:the |a )?(?:booking )?link|i(?:'ve| have) sent (?:you )?(?:the )?link|link bhej\s*(?:rahi|di|deti|dungi|raha)|neeche (?:diye )?link)\b|\u0932\u093f\u0902\u0915\s*(?:\u092d\u0947\u091c|\u0928\u0940\u091a\u0947)/i;
 
@@ -462,7 +474,7 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
     const action = answer.action === 'link' ? 'send_link' : answer.action;
     if (!ACTIONS.has(action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
     const allowed = actionsFor(p.status);
-    const text = answer.reply.replace(/\s+/g, ' ').trim();
+    let text = answer.reply.replace(/\s+/g, ' ').trim();
     const filterCtx: LexyFilterContext = { jobDescription: p.description, approvedAnswers: p.answers, inviteStatus: p.status };
 
     if (action === 'stop') return { kind: 'confirm', action: 'stop' };
@@ -481,9 +493,11 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
       // Words before the approved line pass the same filter as any reply; refused words are dropped.
       const topic = topicOf(readTopic(raw));
       const refusedWords = text === '' ? null : filterLexyReply(text, filterCtx);
+      const kept = refusedWords === null ? null : withoutOfferSentences(text, filterCtx);
       return honest(
         text === '' ? { kind: 'unknown', topic }
-          : refusedWords === null ? { kind: 'unknown', topic, text } : { kind: 'unknown', topic, code: refusedWords },
+          : refusedWords === null ? { kind: 'unknown', topic, text }
+            : kept !== null ? { kind: 'unknown', topic, text: kept } : { kind: 'unknown', topic, code: refusedWords },
         aiQuestion,
       );
     }
@@ -491,8 +505,10 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
       if (!allowed.includes('send_link')) return honest(linkWhenBooked(p), aiQuestion);
       // Words the filter refuses are dropped; the link still goes. The code says why, for the logs and the evaluation.
       const refusedWords = text === '' ? null : filterLexyReply(text, filterCtx);
+      const kept = refusedWords === null ? null : withoutOfferSentences(text, filterCtx);
       return honest(
-        refusedWords === null ? { kind: 'send_link', text: text === '' ? null : text } : { kind: 'send_link', text: null, code: refusedWords },
+        refusedWords === null ? { kind: 'send_link', text: text === '' ? null : text }
+          : kept !== null ? { kind: 'send_link', text: kept } : { kind: 'send_link', text: null, code: refusedWords },
         aiQuestion,
       );
     }
@@ -501,7 +517,9 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
     const refused = filterLexyReply(text, filterCtx);
     if (refused !== null) {
       if (refused === 'filter_empty') return honest({ kind: 'fallback', code: 'model_empty_reply' }, aiQuestion);
-      return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), code: refused }, aiQuestion);
+      const kept = withoutOfferSentences(text, filterCtx);
+      if (kept === null) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), code: refused }, aiQuestion);
+      text = kept;
     }
     // "Here is the link" with no link: the code sends it (or, once booked, says where the booking is).
     if (mentionsLinkHandover(text)) {
