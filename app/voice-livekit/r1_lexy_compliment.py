@@ -191,11 +191,23 @@ _ACCUSE_ANY_TURN = re.compile(
     r"something\b|it\b|the\s+answers))|looking\s+away|googling|searching(?=\s*(?:[?,]|$|for\s+"
     r"the\s+answers)))|"
     r"(?:at|from|off|read)\s+your\s+notes|googl\w*|chat\s*gpt|memori[sz]ed|rehearsed\s+answers|"
-    r"whoever\s+is\s+(?:with|there|next|behind|beside)|alone\s+in\s+(?:the|your)\s+room|"
+    r"whoever\s+(?:is|was)\s+(?:with|there|next|behind|beside)|alone\s+in\s+(?:the|your)\s+room|"
     r"are\s+you\s+alone|wait\s+outside|leave\s+the\s+room|anyone\s+else\s+(?:there|with)|"
     r"who(?:'s|\s+is)\s+(?:that|this)\s+(?:talking|speaking|whispering|in\s+the\s+background)|"
     r"listening\s+in)\b",
     re.IGNORECASE,
+)
+
+
+#: review B1 r3: on a turn that answers no camera question a relation word counts only with a
+#: real person-in-view word ("here" alone is none: "Your family's support matters here")
+_IN_VIEW_REAL = re.compile(
+    r"\b(?:there|with\s+you|behind\s+you|beside\s+you|next\s+to\s+you|in\s+the\s+room|"
+    r"(?:is\s+)?that(?:'s|\s+is)?\s+your|i\s+saw|walked\s+(?:past|by|in))\b",
+    re.IGNORECASE,
+)
+_PERSON_IN_VIEW_ANY = re.compile(
+    _PERSON_IN_VIEW.pattern.replace("|there|here|", "|there|"), re.IGNORECASE
 )
 
 
@@ -205,8 +217,8 @@ def accuses_any_turn(text: str) -> bool:
     t = (text or "").replace("’", "'")
     return (
         bool(_ACCUSE_ANY_TURN.search(t))
-        or bool(_RELATION.search(t) and _PRESENT.search(t) and re.search(r"\byou", t, re.I))
-        or bool(_PERSON_IN_VIEW.search(t))
+        or bool(_RELATION.search(t) and _IN_VIEW_REAL.search(t) and re.search(r"\byou", t, re.I))
+        or bool(_PERSON_IN_VIEW_ANY.search(t))
     )
 
 
@@ -227,10 +239,24 @@ _WEARING = re.compile(
 )
 
 
+#: review B1 r3: her own clothes in the role-play ("I'm wearing my office clothes", "I've got
+#: headphones on") are no claim about the candidate; the clause stops before any "you"
+_FIRST_PERSON_WEAR = re.compile(
+    r"\b(?:i(?:'m|\s+am|\s+was)\s+(?:wearing|in|dressed)|i(?:'ve|\s+have)\s+got)\b"
+    r"(?:(?!\byou)[^.?!,;])*",
+    re.IGNORECASE,
+)
+
+
+def without_first_person(text: str) -> str:
+    """``text`` with her first-person wearing clauses taken out (review B1 r3)."""
+    return _FIRST_PERSON_WEAR.sub(" ", (text or "").replace("’", "'"))
+
+
 def wearing_claim(text: str) -> bool:
     """A clothing or glasses claim about the candidate (cut on every turn while the scene is
-    on; review B1 r2)."""
-    return bool(_WEARING.search((text or "").replace("’", "'")))
+    on; review B1 r2); her own clothes are none (review B1 r3)."""
+    return bool(_WEARING.search(without_first_person(text)))
 
 
 #: Her replies: the never-list, by category, on every reply while the scene is on.  The owner
@@ -741,14 +767,12 @@ def note_subjects(note: Mapping[str, Any]) -> dict[str, str]:
     if note.get("glasses") == "yes":
         out["glasses"] = "their glasses"
     colour, kind = note.get("top_colour"), note.get("top_type")
-    if kind != "not_visible" and not (
-        kind in (None, "unsure", "other") and colour in (None, "unsure")
+    # review B1 r3 (F1): the top is a subject only for a shirt, t-shirt or jacket in a certain
+    # colour, and never when the head is covered (no religious or cultural dress is named)
+    if kind in _TOP_NAME and colour not in (None, "unsure", "multicoloured") and (
+        note.get("hair") != "covered"
     ):
-        if colour in (None, "unsure"):
-            c = ""
-        else:
-            c = "colourful " if colour == "multicoloured" else f"{colour} "
-        out["top"] = f"their {c}{_TYPE_PHRASE.get(str(kind), 'top')}"
+        out["top"] = f"their {colour} {_TYPE_PHRASE[str(kind)]}"
     bg = note.get("background_kind")
     if bg not in (None, "unsure"):
         place = {
@@ -2072,10 +2096,9 @@ def short_unsure(sentence: str) -> bool:
 
 # the fallback and the compliment, built by code from the note (every one sight-pure)
 
-_TOP_NAME = {"collared_shirt": "shirt", "t_shirt": "t-shirt", "jacket_or_blazer": "jacket",
-             # review B1 r2: every other top type is just "top" (never "kurta" or "dress")
-             "kurta_or_tunic": "top", "dress_or_top": "top", "sweater_or_hoodie": "top",
-             "other": "top"}
+#: review B1 r3 (F1): only these tops are ever named (fact or compliment); every other type
+#: (kurta, saree, dress, sweater, other) is never named, nor any top when the head is covered
+_TOP_NAME = {"collared_shirt": "shirt", "t_shirt": "t-shirt", "jacket_or_blazer": "jacket"}
 _BG_LINES = {
     "plain_wall": ("Behind you there's a plain wall.", "There's a plain wall behind you."),
     "room": ("I can see the room behind you.", "There's a room behind you."),
@@ -2102,20 +2125,31 @@ def article(word: str) -> str:
 
 
 def _top_phrase(n: Mapping[str, Any]) -> str | None:
+    """"blue shirt", or None: a type outside ``_TOP_NAME``, a colour not certain, or a covered
+    head (review B1 r3, F1)."""
     name = _TOP_NAME.get(str(n.get("top_type")))
     colour = n.get("top_colour")
-    if name is None:
+    if name is None or colour in (None, "unsure", "multicoloured") or n.get("hair") == "covered":
         return None
-    if colour in (None, "unsure", "multicoloured"):
-        return name
     return f"{colour} {name}"
+
+
+#: review B1 r3 (F2): the facts and compliments that describe the person
+_PERSON_KINDS = frozenset(("top", "glasses", "item", "facial_hair", "people"))
+
+
+def person_visible(n: Mapping[str, Any] | None) -> bool:
+    """F2: one face, the main face visible: only then is anything said about the person."""
+    if not n:
+        return False
+    return n.get("faces") == "1" and n.get("main_face_visible") == "yes"
 
 
 def fact_lines(note: Mapping[str, Any] | None, kind: str) -> tuple[str, ...]:
     """The phrasings of one true fact from a usable note (kind: top, glasses, item, facial_hair,
     background, lighting, people), or () when the note does not say it for certain."""
     n = usable_note(note)
-    if n is None:
+    if n is None or (kind in _PERSON_KINDS and not person_visible(n)):
         return ()
     if kind == "top":
         top = _top_phrase(n)
@@ -2206,7 +2240,7 @@ def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str,
     """The code-built compliments for ``subject`` from the note (review B1: the model is never
     invited to compliment)."""
     n = usable_note(note)
-    if n is None:
+    if n is None or (subject not in ("background", "lighting") and not person_visible(n)):
         return ()
     if subject == "glasses" and n.get("glasses") == "yes":
         return ("Nice glasses, by the way.", "Love the glasses, by the way.",
@@ -2247,7 +2281,10 @@ def scene_answer(note: Mapping[str, Any] | None, topic: str | None,
     two = not (compliment and topic == "describe")
     if two and topic not in _TOPIC_FACTS:  # "can you see me?": one or two facts
         two = pick(("one", "two")) == "two"
-    lines = [pick(SCENE_OPENERS), *answer_facts(note, topic, pick, two=two)]
+    n = usable_note(note) or {}
+    # review B1 r3: in dim or backlit light, never "clearly" or "fine"
+    opener = SCENE_OPENERS[0] if n.get("lighting") in ("dim", "backlit") else pick(SCENE_OPENERS)
+    lines = [opener, *answer_facts(note, topic, pick, two=two)]
     if compliment:
         lines.append(compliment)
     return lines
@@ -2279,7 +2316,14 @@ SECOND_PERSON_FIXED = (
     "It looks like someone else may be in the picture. Is anyone with you right now?",
     "I might be seeing someone else in view. Is anybody there with you?",
 )
-#: Her reply after the ask (M8): a one-turn note.
+#: Review B1 r3 (M2): her whole reply after the ask, built by code (no pronoun for anyone, no
+#: relation word, nothing about the room); none of the model's text is spoken on that turn
+SECOND_PERSON_REPLIES = (
+    "Thanks for letting me know. Let's carry on.",
+    "No problem, thanks. Let's continue.",
+    "Okay, thank you. Where were we?",
+)
+#: Her reply after the ask (M8): a one-turn note (unused since review B1 r3, M2).
 SECOND_PERSON_NOTE = (
     "[second person check: you just asked whether someone is with them. React kindly in one short "
     "sentence, never accuse or ask for proof; if someone is there, ask kindly that they continue "
