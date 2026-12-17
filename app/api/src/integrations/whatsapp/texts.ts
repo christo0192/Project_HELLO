@@ -422,9 +422,12 @@ export const LEXY_REPLY_CANCEL_HOW =
   'To move, cancel or withdraw, please use the personal link in your calendar invite. It works until the interview ends.';
 /** not yet confirmed: after "Not interested" was tapped. */
 export const LEXY_REPLY_NOT_INTERESTED = "Thanks for letting me know. I won't message you about this interview again.";
-/** not yet confirmed (design 4.7 PROPOSED): any chat failure on a Lexy thread. */
+/**
+ * not yet confirmed (design 4.7 PROPOSED; wording F9 of the M052 fix round): any chat failure on a Lexy
+ * thread. Her first message has a "Pick a time" button, not a link (review minor 5).
+ */
 export const LEXY_REPLY_FALLBACK =
-  "Sorry, I couldn't answer that just now. You can pick a time whenever you like with the link in my first message.";
+  "Sorry, I couldn't answer that just now. You can pick a time whenever you like with the Pick a time button in my first message.";
 /**
  * not yet confirmed: asked whether she is a bot, an AI or a person, and the model's words did not say so.
  * Legal approved that the bots say yes when asked (owner 2026-12-16 ~23:55 IST); fact 1 of LEXY_FACTS.
@@ -463,6 +466,8 @@ export const LEXY_REPLY_CODES = Object.freeze([
   'lexy_unknown',
   'lexy_confirm_stop',
   'lexy_confirm_no',
+  /** M052 fix F7: booked, then "Not interested" tapped: how to move or cancel (LEXY_REPLY_CANCEL_HOW). */
+  'lexy_cancel_how',
 ] as const);
 export type LexyReplyCode = (typeof LEXY_REPLY_CODES)[number];
 
@@ -509,6 +514,8 @@ export function lexyReply(code: unknown, ctx: { bookUrl?: string | null } = {}):
       return { kind: 'text', body: LEXY_REPLY_BOOKED_INFO };
     case 'lexy_not_interested':
       return { kind: 'text', body: LEXY_REPLY_NOT_INTERESTED };
+    case 'lexy_cancel_how':
+      return { kind: 'text', body: LEXY_REPLY_CANCEL_HOW };
     case 'lexy_fallback':
       return { kind: 'text', body: LEXY_REPLY_FALLBACK };
     case 'lexy_unknown':

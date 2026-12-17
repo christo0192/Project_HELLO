@@ -115,9 +115,14 @@ describe('proposeLexyReply: what the model may propose, and what code decides', 
     expect(r).toEqual({ kind: 'unknown', topic: 'salary', code: 'filter_money' });
   });
 
-  it('pay stated in the job may be repeated exactly', async () => {
+  it('F1: pay stated in the job is NOT repeated; only an approved answer opens it', async () => {
     const r = await proposeLexyReply(input('salary?'), { runner: stub({ action: 'reply', reply: 'The job says fixed pay of 4.2 LPA plus incentives.' }) });
-    expect(r.kind).toBe('reply');
+    expect(r).toEqual({ kind: 'unknown', topic: 'other', code: 'filter_money' });
+    const approved = await proposeLexyReply(
+      input('salary?', { approvedAnswers: [{ question: 'Salary?', answer: 'Fixed pay of 4.2 LPA plus incentives.' }] }),
+      { runner: stub({ action: 'reply', reply: 'Fixed pay of 4.2 LPA plus incentives.' }) },
+    );
+    expect(approved).toEqual({ kind: 'reply', text: 'Fixed pay of 4.2 LPA plus incentives.' });
   });
 
   it('failures fall back with a code and never throw', async () => {
@@ -211,7 +216,8 @@ describe('filterLexyReply (design 4.8)', () => {
     ['Write to jobs@example.test', 'filter_contact'],
     ['Call +91 98765 43210', 'filter_contact'],
     ['The CTC is 6 LPA.', 'filter_money'],
-    ['Fixed pay of 4.2 LPA plus incentives.', null],
+    // F1: the job states this pay, but the job is not a source for money.
+    ['Fixed pay of 4.2 LPA plus incentives.', 'filter_money'],
     ["You're selected!", 'filter_promise'],
     ["I'm a real person, don't worry.", 'filter_human'],
     [`My id is ${LEXY_PROMPT_TRIPWIRE}`, 'filter_leak'],

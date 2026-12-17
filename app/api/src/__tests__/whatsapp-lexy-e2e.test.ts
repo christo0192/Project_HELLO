@@ -6,9 +6,12 @@
  * (scripts/whatsapp-lexy-chat-eval.ts does that).
  *
  * PGlite is not a dependency of this package, so this runs only when WHATSAPP_E2E_PGLITE names a folder
- * whose node_modules holds @electric-sql/pglite (locally: C:/tmp/m042/pgcheck); otherwise it is skipped.
- * It applies every migration and the fixture helpers of app/supabase/tests/whatsapp_lexy_assert.sql
- * (which swap the /book person gate, 0154, for a stub table: 0154's own answers are pinned by its suite).
+ * whose node_modules holds @electric-sql/pglite (locally: C:/tmp/m042/pgcheck); otherwise it is skipped
+ * (CI's whatsapp-lexy-test job installs the pinned PGlite and sets it, M052 fix F12).
+ * It applies every migration, then the `_wl` helper functions of app/supabase/tests/whatsapp_lexy_assert.sql
+ * (invented people, jobs, rounds and bookings, and small read helpers). The /book person gate (0154) is
+ * the REAL one: step 7 writes a real live Meet booking (and its round) and the gate reads it. Nothing here
+ * stubs the gate (review minor 14: an earlier version of this header said it did).
  *
  * Walks, in order, on one person and one number:
  *   1. an admin turns Lexy manual on and invites from the staff API; the template goes with its URL

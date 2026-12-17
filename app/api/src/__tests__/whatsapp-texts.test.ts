@@ -392,3 +392,22 @@ describe('WhatsApp texts: Lexy (M052)', () => {
     }
   });
 });
+
+describe('M052 fix round: F7 cancel-how code, F9 fallback words', () => {
+  it('F9: the Lexy fallback points to the button her first message really has, not a link', async () => {
+    const t = await import('../integrations/whatsapp/texts.js');
+    expect(t.LEXY_REPLY_FALLBACK).toBe(
+      "Sorry, I couldn't answer that just now. You can pick a time whenever you like with the Pick a time button in my first message.",
+    );
+    expect(t.lexyReply('lexy_fallback')).toEqual({ kind: 'text', body: t.LEXY_REPLY_FALLBACK });
+  });
+
+  it('F7: booked + a "Not interested" tap gets the cancel-how words under their own code', async () => {
+    const t = await import('../integrations/whatsapp/texts.js');
+    expect(t.LEXY_REPLY_CODES).toContain('lexy_cancel_how');
+    expect(t.isLexyReplyCode('lexy_cancel_how')).toBe(true);
+    expect(t.lexyReply('lexy_cancel_how')).toEqual({ kind: 'text', body: t.LEXY_REPLY_CANCEL_HOW });
+    // The 0216 reply_code column allows at most 40 characters.
+    for (const code of t.LEXY_REPLY_CODES) expect(code.length).toBeLessThanOrEqual(40);
+  });
+});

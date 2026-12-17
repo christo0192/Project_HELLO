@@ -53,6 +53,8 @@ export interface InboundItem {
   kind: 'button' | 'text' | 'media' | 'reaction' | 'other';
   choice?: string;
   class?: string;
+  /** M052 F8: a whole-message yes that asks for a call ("call me"). Lexy's routing sends it to the chat. */
+  call_ask?: boolean;
   text?: string;
   label?: string;
   at: string;

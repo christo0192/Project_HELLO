@@ -190,3 +190,20 @@ export function classifyInbound(text: string): InboundClass {
   }
   return 'other';
 }
+
+/** Words that make a whole-message yes a request for a phone call ("call me", "call karo"). */
+const CALL_WORDS: ReadonlySet<string> = new Set(['call', 'phone', 'ring', 'fone', 'कॉल', 'फोन']);
+
+/**
+ * M052 fix F8: a typed whole-message yes that asks for a CALL. For Christy it is a yes like any other
+ * (she calls). On a Lexy thread there is no call to make, so the database sends it to the chat instead
+ * of the link (inbound.ts marks the item `call_ask`). Never throws.
+ */
+export function asksForCall(text: string): boolean {
+  try {
+    if (classifyInbound(text) !== 'yes') return false;
+    return normaliseInbound(text).some((t) => CALL_WORDS.has(t));
+  } catch {
+    return false;
+  }
+}

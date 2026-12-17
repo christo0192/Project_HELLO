@@ -93,14 +93,19 @@ export function readAnswerRows(answer: Json | null | undefined): AnswerRow[] | n
   return out;
 }
 
-/** Christy's answers for one thread: bot christy or both, for every job or this job (by title), in list order. */
+/**
+ * Christy's answers for one thread: bot christy or both, for every job or this job (by title), in list
+ * order. Undefined when the read failed OR nothing matches (F2, review M3): with zero answers her input,
+ * prompt and filter are exactly as before 0222, never the "answers were read" branch.
+ */
 export function answersForChristy(rows: readonly AnswerRow[] | null, jobTitle: string | null): ApprovedAnswer[] | undefined {
   if (rows === null) return undefined;
   const title = typeof jobTitle === 'string' ? jobTitle.trim() : '';
-  return rows
+  const mine = rows
     .filter((r) => (r.bot === 'christy' || r.bot === 'both')
       && (r.job_mapping_id === null || (title !== '' && (r.job_title ?? '').trim() === title)))
     .map((r) => ({ question: r.question, answer: r.answer }));
+  return mine.length === 0 ? undefined : mine;
 }
 
 export interface ChatTickResult {

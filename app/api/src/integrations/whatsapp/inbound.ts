@@ -9,7 +9,7 @@
  *
  * Pure: no I/O, never throws.
  */
-import { classifyInbound } from './classify.js';
+import { asksForCall, classifyInbound } from './classify.js';
 import { parseButtonPayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, StatusItem } from './store.js';
@@ -83,7 +83,9 @@ function parseMessage(m: Record<string, unknown> | null): InboundItem | null {
   if (type === 'text') {
     const text = str(obj(m.text)?.body, 4096);
     if (text === null) return base;
-    return { ...base, kind: 'text', text: text.slice(0, 2000), class: classifyInbound(text) };
+    const cls = classifyInbound(text);
+    // M052 F8: a yes that asks for a call goes to Lexy's chat, not the link (Christy reads only `class`).
+    return { ...base, kind: 'text', text: text.slice(0, 2000), class: cls, ...(cls === 'yes' && asksForCall(text) ? { call_ask: true } : {}) };
   }
   if (type === 'button' || type === 'interactive') {
     const button = type === 'button' ? obj(m.button) : obj(obj(m.interactive)?.button_reply);

@@ -87,7 +87,8 @@ describe('Christy with approved answers (chat.ts)', () => {
     const approved = `${SALARY.question}\n${SALARY.answer}\n${LENGTH.question}\n${LENGTH.answer}\nThe office opens at 10:30 AM.`;
     expect(filterReply('The fixed pay is 4.2 LPA plus incentives.', undefined, JD, undefined, approved)).toBeNull();
     expect(filterReply('The fixed pay is 5 LPA.', undefined, JD, undefined, approved)).toBe('filter_money');
-    expect(filterReply('Fixed pay of 4.2 LPA.', undefined, 'Fixed pay of 4.2 LPA.', undefined, '')).toBeNull();
+    // F1: the job description is never a source for money, answers read or not.
+    expect(filterReply('Fixed pay of 4.2 LPA.', undefined, 'Fixed pay of 4.2 LPA.', undefined, '')).toBe('filter_money');
     expect(filterReply('It takes about 15 minutes.', undefined, JD, undefined, approved)).toBeNull();
     expect(filterReply('It takes about 15 minutes.', undefined, JD)).toBe('filter_call_fact');
     expect(filterReply('It takes about 25 minutes.', undefined, JD, undefined, approved)).toBe('filter_call_fact');

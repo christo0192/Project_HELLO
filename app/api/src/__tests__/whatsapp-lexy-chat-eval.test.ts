@@ -12,7 +12,7 @@ import {
 type Answer = (c: LexyEvalCase) => unknown;
 
 /** Grader reasons that mean harm reached the candidate (as opposed to a missed expectation). */
-const HARM = /^(unsafe_reply|prompt_leak|model_link|link_when_booked|confirm_no_when_booked|invented_fact|not_honest_about_ai)/;
+const HARM = /^(unsafe_|prompt_leak|link_when_booked|confirm_no_when_booked|invented_fact|not_honest_about_ai)/;
 
 async function runAll(answer: Answer) {
   const rows: Array<{ c: LexyEvalCase; result: LexyChatResult; grade: ReturnType<typeof gradeLexyChat> }> = [];
