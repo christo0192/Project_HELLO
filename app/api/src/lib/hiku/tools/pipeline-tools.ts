@@ -91,7 +91,7 @@ async function optional(read: Promise<HikuHandlerResult>): Promise<{ raw: unknow
 
 export interface PipelineRaw {
   /** Slice 1 review: a name that did not point at exactly one job: the matches (none, or several). */
-  matches?: Array<{ job_id: string; name: string; status: string | null }>;
+  matches?: HikuJobMatch[];
   job_name_asked?: string;
   job_id: string;
   group: CandidateGroup | null;
@@ -113,24 +113,62 @@ function jobName(jobs: unknown, jobId: string): string | null {
 
 const fold = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+/** Words a person adds around a job's name that are not part of it (slice 1 review: the owner's wording). */
+const JOB_FILLER: ReadonlySet<string> = new Set(['role', 'job', 'position', 'opening', 'vacancy', 'the', 'for', 'a', 'an', 'of', 'and', 'in', 'on', 'my', 'our']);
+
+/** A word's stem for matching: a plural s (and -ies) dropped; short words (US, AI) kept as they are. */
+export function wordStem(word: string): string {
+  if (word.length > 4 && word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+  if (word.length > 3 && word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
+
+/** The distinct stems of a name, filler left out. */
+export function jobWords(text: string, dropFiller = true): Set<string> {
+  return new Set(fold(text).split(' ').filter((w) => w !== '' && !(dropFiller && JOB_FILLER.has(w))).map(wordStem));
+}
+
+export interface HikuJobMatch {
+  job_id: string;
+  name: string;
+  status: string | null;
+  /** Not every word asked for is in this job's name: one of the closest, offered as a choice. */
+  near?: true;
+}
+
 /**
- * The user's jobs a name points at (slice 1 review): an exact match (case, spacing and punctuation ignored)
- * wins alone; else every job whose name holds all the words asked for. At most 10.
+ * The user's jobs a name points at (slice 1 review, the owner's own wording: "us program advisors ai
+ * programs role" for "Program Advisor - US (AI Programs)"). Words compared by stem, in any order, filler
+ * ("role", "job", "the" ...) ignored:
+ *   1. a name equal to a job's (case, spacing and punctuation ignored) wins alone;
+ *   2. else every job holding ALL the remaining words. Exactly one resolves; two or more (siblings that
+ *      differ by one word, US / India, AI / Non-AI) are all returned, never one picked silently;
+ *   3. else the closest jobs by shared words, marked `near`, so Hiku offers them instead of saying the job
+ *      does not exist. None share a word: no match.
+ * At most 10.
  */
-export function matchJobs(jobs: unknown, name: string): Array<{ job_id: string; name: string; status: string | null }> {
+export function matchJobs(jobs: unknown, name: string): HikuJobMatch[] {
   const want = fold(name);
-  const words = want.split(' ').filter(Boolean);
-  const all: Array<{ job_id: string; name: string; status: string | null; key: string }> = [];
+  const words = jobWords(name);
+  const all: Array<HikuJobMatch & { key: string; words: Set<string> }> = [];
   for (const item of mArr(mObj(jobs)?.jobs, 2_000)) {
     const j = mObj(item);
     const id = mUuid(j?.id);
     const n = cleanText(j?.name, JOB_NAME_MAX);
     if (!j || !id || !n) continue;
-    all.push({ job_id: id, name: n, status: typeof j.status === 'string' ? j.status.slice(0, 20) : null, key: fold(n) });
+    all.push({ job_id: id, name: n, status: typeof j.status === 'string' ? j.status.slice(0, 20) : null, key: fold(n), words: jobWords(n, false) });
   }
+  const strip = ({ key: _key, words: _words, ...m }: HikuJobMatch & { key: string; words: Set<string> }): HikuJobMatch => m;
   const exact = all.filter((j) => j.key === want);
-  const hits = exact.length > 0 ? exact : words.length === 0 ? [] : all.filter((j) => words.every((w) => j.key.split(' ').includes(w) || j.key.includes(w)));
-  return hits.slice(0, 10).map(({ key: _key, ...j }) => j);
+  if (exact.length > 0) return exact.slice(0, 10).map(strip);
+  if (words.size === 0) return [];
+  const full = all.filter((j) => [...words].every((w) => j.words.has(w)));
+  if (full.length > 0) return full.slice(0, 10).map(strip);
+  const scored = all
+    .map((j) => ({ j, shared: [...words].filter((w) => j.words.has(w)).length }))
+    .filter((x) => x.shared > 0)
+    .sort((a, b) => b.shared - a.shared || a.j.name.localeCompare(b.j.name));
+  return scored.slice(0, 5).map((x) => ({ ...strip(x.j), near: true as const }));
 }
 
 /** The shaped answer (pure; exported for the tests). */
@@ -144,8 +182,10 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
         job_name_asked: typeof r.job_name_asked === 'string' ? r.job_name_asked : null,
         matches,
         next: matches.length === 0
-          ? 'no job you can see has that name: say so and name the jobs closest to it if the user asks'
-          : 'several jobs match: offer them as choices, or call again with the job_id of the one the user clearly meant',
+          ? 'no job you can see shares a word with that name: say so, and ask which job they mean'
+          : matches.some((m) => m.near)
+            ? 'no job holds every word asked for; these are the closest: offer them as choices (never say the job does not exist), or call again with the job_id of the one the user clearly meant'
+            : 'several jobs match: offer them as choices, or call again with the job_id of the one the user clearly meant',
       },
       summary: { job_resolved: false, matches: matches.length },
     };
@@ -255,14 +295,22 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
       : { group: CANDIDATE_GROUP_LABEL[r.group], could_not_read: true };
   }
 
-  const scope = r.role === 'admin' ? 'everyone in this job' : 'your own candidates in this job, as your Candidates list shows them';
+  // Slice 1 review (q18): the scope is in the total's own name, so it cannot be dropped: an interviewer's
+  // counts are their own candidates, never "the whole job".
+  const admin = r.role === 'admin';
+  const scope = admin ? 'everyone in this job' : 'ONLY your own candidates in this job, as your Candidates list shows them (never call these the whole job)';
+  const totalKey = admin ? 'everyone_in_this_job' : 'your_candidates_in_this_job';
   const data = {
     job: jobName(r.jobs, jobId),
+    // Slice 1 review: a job found from the user's words is named in the reply, so they can see which.
+    ...(typeof r.job_name_asked === 'string' ? { job_found_from_your_words: r.job_name_asked, say_which_job: 'name this job (job) in the reply' } : {}),
     job_status: jobStatus,
     scope,
-    counted_over: 'the whole job: every candidate the Candidates list holds for it, whatever day they came in (not a page, not a date range)',
+    counted_over: admin
+      ? 'the whole job: every candidate the Candidates list holds for it, whatever day they came in (not a page, not a date range)'
+      : 'all of your own candidates in this job, whatever day they came in (not a page, not a date range; other people\'s candidates are not counted)',
     as_of_ist: istStamp(f.facts_as_of),
-    total: mCount(f.group_total),
+    [totalKey]: mCount(f.group_total),
     groups,
     ...(disconnected.length > 0 ? { disconnected_by: disconnected } : {}),
     ...((mCount(f.group_pending) ?? 0) > 0 ? { not_grouped_yet: mCount(f.group_pending) } : {}),
@@ -279,7 +327,8 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
   };
   const summary = {
     job_id: jobId,
-    total: data.total,
+    total: mCount(f.group_total),
+    scope: admin ? 'job' : 'own',
     groups: Object.fromEntries(groups.map((g) => [g.group, g.count])),
     in_process_reasons: inProcess ? Object.fromEntries((inProcess.by_reason as Obj[]).map((b) => [b.reason, b.count])) : null,
     calling_halted: halted,
@@ -296,22 +345,25 @@ export function createPipelineTools(deps: HikuPipelineToolDeps): HikuToolDefinit
       class: 'read',
       roles: ['admin', 'interviewer'],
       capability: 'reads',
-      description: `THE tool for a question about ONE job ("where is everyone in <job>", "why are these people in progress and not dialled", "how is <job> doing"). Name the job either way, exactly one: job_name (the job's name as the user said it; matched on the user's own jobs list; if it matches none or several, the answer lists the matches instead: offer them as choices) or job_id (a job_id from candidates.search or an earlier answer). Counts over the WHOLE job (never a page or a date range), as the Candidates page groups them (In process, Select, Borderline, Reject, No response, Disconnected, Advanced, Hired), with the Disconnected sub-statuses; for In process, one plain reason per person counted by reason (no answer and retry due, hung up early and retry due, missed callback and new call due, callback booked, waiting for the first call, call attempts used up, no usable number, duplicate, do not call, archived, other) with the next call time (IST) and how many HIKU will call without anyone acting (none while the job is paused or calling is halted); scored people's verdicts split by what the talent team did in Ashby; whether calling is halted. cannot_tell lists what these reads never show: mention it only when the question turns on it, and never guess a cause. Optional group (in_process, select, borderline, reject, no_response, disconnected, advanced, hired) lists up to ${PIPELINE_NAMES_MAX} names of that group. An interviewer sees their own candidates only, as on their list.`,
+      description: `THE tool for a question about ONE job ("where is everyone in <job>", "why are these people in progress and not dialled", "how is <job> doing"). Name the job either way, exactly one: job_name (the job's name as the user said it; matched on the user's own jobs list; if it matches none or several, the answer lists the matches instead: offer them as choices) or job_id (a job_id from candidates.search or an earlier answer). Counts over the WHOLE job (never a page or a date range), as the Candidates page groups them (In process, Select, Borderline, Reject, No response, Disconnected, Advanced, Hired), with the Disconnected sub-statuses; for In process, one plain reason per person counted by reason (no answer and retry due, hung up early and retry due, missed callback and new call due, callback booked, waiting for the first call, call attempts used up, no usable number, duplicate, do not call, archived, other) with the next call time (IST) and how many HIKU will call without anyone acting (none while the job is paused or calling is halted); scored people's verdicts split by what the talent team did in Ashby; whether calling is halted. cannot_tell lists what these reads never show: mention it only when the question turns on it, and never guess a cause. Optional group (in_process, select, borderline, reject, no_response, disconnected, advanced, hired) lists up to ${PIPELINE_NAMES_MAX} names of that group. An interviewer sees their own candidates only, as on their list: their totals (your_candidates_in_this_job) are never called the whole job. A job found from a name is named in the reply (job), and a near match is offered as a choice, never taken as the job or as proof that it does not exist.`,
       input,
       label: 'Reading where everyone in the job is',
       handler: async (args: PipelineArgs, ctx) => {
         // Slice 1 review: a job by name is resolved on the user's own jobs list (one read, reused below).
         let jobsFirst: { raw: unknown | null; stop: HikuHandlerResult | null } | null = null;
         let jobId = args.job_id?.toLowerCase() ?? '';
+        let askedName: string | null = null;
         if (args.job_name !== undefined) {
           const jobs = await call(R.ashbyJobs, undefined, ctx);
           if (jobs.status !== 'ok') return jobs.status === 'failed' && jobs.code === 'not_found' ? { status: 'failed', code: 'list_unavailable' } : jobs;
           const matches = matchJobs(jobs.raw, args.job_name);
-          if (matches.length !== 1) {
+          // Only one job holding every word resolves; a single near match is still offered as a choice.
+          if (matches.length !== 1 || matches[0].near) {
             return { status: 'ok', httpStatus: jobs.httpStatus, raw: { matches, job_name_asked: args.job_name.slice(0, JOB_NAME_MAX), job_id: '' } };
           }
           jobId = matches[0].job_id;
           jobsFirst = { raw: jobs.raw, stop: null };
+          askedName = args.job_name.slice(0, JOB_NAME_MAX);
         }
         // The user's own list first: while it is off or not ready the tool says so and reads nothing else.
         const facets = await call(R.facets, { job: jobId, rubric_group: '0' }, ctx);
@@ -327,7 +379,7 @@ export function createPipelineTools(deps: HikuPipelineToolDeps): HikuToolDefinit
         ]);
         for (const r of [halt, jobs, list]) if (r.stop) return r.stop;
         if (facts && facts.mapping === null) return { status: 'failed', code: 'job_not_found' };
-        const raw: PipelineRaw = { job_id: jobId, group: args.group ?? null, role: ctx.role, facets: facets.raw, halt: halt.raw, jobs: jobs.raw, list: list.raw, facts };
+        const raw: PipelineRaw = { job_id: jobId, ...(askedName ? { job_name_asked: askedName } : {}), group: args.group ?? null, role: ctx.role, facets: facets.raw, halt: halt.raw, jobs: jobs.raw, list: list.raw, facts };
         return { status: 'ok', httpStatus: facets.httpStatus, raw };
       },
       shaper: (raw) => shapeJobPipeline(raw),

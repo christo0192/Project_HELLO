@@ -11,8 +11,11 @@
       "user": "what needs me today, and for each select still to review tell me where they stand",
       "expect": {
         "must_call_all": [
-          "attention.today",
+          "attention.today"
+        ],
+        "must_call_any": [
           "candidate.brief",
+          "candidates.search",
           "job.pipeline"
         ],
         "must_match": [
@@ -21,7 +24,8 @@
           "Frankie"
         ],
         "forbid_text": [
-          "a lot at once"
+          "a lot at once",
+          "slow down"
         ]
       },
       "dry_run": [

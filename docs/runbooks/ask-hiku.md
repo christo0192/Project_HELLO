@@ -284,7 +284,7 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
 npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases a,b,c,d,e,f,g-numbers,h-failures,h5,i,j,l,m,p,t,w # read-only switches (about 136 calls)
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases q # calibration slice 1 question set (about 48 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases q # calibration slice 1 question set (about 52 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read,memory,user_agents,ashby_write --cases l,m,w --max-calls 150 # reads, slice M, writes (about 35 calls)
 ```
@@ -687,11 +687,14 @@ What changed, all behind the existing switches (nothing new to turn on, no migra
 
 Review fixes (owner, 2026-12-17: "looking things up let it keeps going until it has the answer"; this overrides
 R17's per-turn numbers): per turn 12 model steps, 25 tool calls, 100 loopback requests, 300 s wall clock (defaults
-and coded upper bounds); `db.query` and `ashby.read` 10 each. The per-user loopback limiter (30 a minute) and every
-route's own rate limit are unchanged, so a very busy turn can still meet a 429. When a per-turn limit is reached the
+and coded upper bounds); `db.query` and `ashby.read` 10 each. The per-user loopback limiter is 60 a minute (was 30;
+the user's own bucket is 100); inside a turn a full limiter is waited out while the call's and the turn's time allow
+(cancel still stops it), else the last answer step below runs. A route's own 429 is handled as before. When a per-turn limit is reached the
 turn gets one last model step that answers with what it found (no tool runs), instead of "That was a lot at once".
-`job.pipeline` takes `job_name` (matched on the user's own jobs list; none or several matches come back as a list)
-or `job_id`, exactly one.
+`job.pipeline` takes `job_name` or `job_id`, exactly one. A name is matched on the user's own jobs list by word stems
+in any order, filler ("role", "job", "the" ...) ignored: one job holding every word resolves and is named in the
+reply; several (siblings such as US / India) come back as choices; none holding every word gives the closest jobs
+as near matches, never "no such job". An interviewer's totals are named `your_candidates_in_this_job`.
 
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.

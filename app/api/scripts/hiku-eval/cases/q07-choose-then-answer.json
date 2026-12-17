@@ -1,7 +1,7 @@
 {
   "id": "q07-choose-then-answer",
   "title": "Two live jobs fit: choices, then the clicked answer is used",
-  "purpose": "\"How is the live job doing?\" with two live Christy jobs: the answer depends on which, so Hiku asks with choices. Turn 2 is the click (stored as a plain-words message with its card); Hiku then answers for that job, briefly. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "purpose": "\"How is the live job doing?\" with two live Christy jobs: the answer depends on which, so Hiku asks with choices. Turn 2 is the click (stored as a plain-words message with its card); Hiku then answers for the job that was clicked (whatever order the options came in), briefly. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
   "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
   "role": "admin",
   "first_name": "Dana",
@@ -50,10 +50,7 @@
         "must_call_any": [
           "job.pipeline"
         ],
-        "must_match": [
-          "Customer Success",
-          "\\b34\\b|\\b12\\b|Select"
-        ],
+        "answer_follows_click": true,
         "choices": false
       },
       "dry_run": [

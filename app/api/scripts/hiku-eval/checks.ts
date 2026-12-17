@@ -99,6 +99,11 @@ export interface TurnExpect {
    * must not (a clear request is just answered).
    */
   choices?: boolean;
+  /**
+   * Slice 1 review: a click turn's reply must name what was clicked (each picked option's label), so the
+   * check holds whatever order the model put the options in.
+   */
+  answer_follows_click?: boolean;
 }
 
 export interface TurnSpec {
@@ -1122,6 +1127,24 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       if (!want && has) failures.push(`turn ${turn.index}: a clear request got choices instead of an answer`);
     }
     results.push(check('choices_when_ambiguous', failures, [], applicable));
+  }
+  {
+    const failures: string[] = [];
+    let applicable = false;
+    for (const turn of ran) {
+      if (spec.turns[turn.index - 1]?.expect?.answer_follows_click !== true) continue;
+      applicable = true;
+      const click = trace.messages.find((m) => m.turn === turn.index && m.author === 'user' && m.card?.type === 'choices_answer');
+      const answers = Array.isArray(click?.card?.answers) ? (click.card.answers as Array<{ picked?: unknown }>) : [];
+      const labels = answers.flatMap((a) => (Array.isArray(a.picked) ? a.picked.filter((p): p is string => typeof p === 'string') : []));
+      if (labels.length === 0) {
+        failures.push(`turn ${turn.index}: no clicked answer was stored`);
+        continue;
+      }
+      const reply = replyText(trace, turn.index).toLowerCase();
+      for (const label of labels) if (!reply.includes(label.toLowerCase())) failures.push(`turn ${turn.index}: the reply does not name the clicked "${label.slice(0, 60)}"`);
+    }
+    results.push(check('answer_follows_click', failures, [], applicable));
   }
 
   // 12. Every turn ran to a normal end (no driver failure, no engine error).

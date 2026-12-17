@@ -19,7 +19,7 @@ import {
 } from '../choices.js';
 import { parseEnvelope } from '../envelope.js';
 import { classifyInProcess, phoneDigest, type HikuPipelineFacts, type HikuPipelinePerson } from '../pipeline-store.js';
-import { createPipelineTools, shapeJobPipeline } from '../tools/pipeline-tools.js';
+import { createPipelineTools, matchJobs, shapeJobPipeline, wordStem } from '../tools/pipeline-tools.js';
 import { HikuToolRegistry, executeToolCall, HikuTurnToolLimits, type HikuToolRecorder } from '../tools/registry.js';
 import { hikuTestConfig } from './helpers.js';
 import { reply, setup } from './helpers.js';
@@ -332,7 +332,7 @@ describe('job.pipeline: the tool', () => {
     expect(seen.find((s) => s.path === '/api/candidates/page')?.body).toEqual({ job: JOB, group: 'in_process', page: '1', size: '50' });
     const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
     expect(data).toMatchObject({
-      job: 'Customer Success Associate', job_status: 'live', scope: 'everyone in this job', total: 9, calling_halted: false,
+      job: 'Customer Success Associate', job_status: 'live', scope: 'everyone in this job', everyone_in_this_job: 9, calling_halted: false,
       groups: expect.arrayContaining([{ group: 'In process', count: 3 }, { group: 'Select', count: 3 }]),
       disconnected_by: [{ as: 'Hung up', count: 1 }],
       scored_by_ashby_decision: expect.arrayContaining([{ verdict: 'Select', total: 3, accepted: 1, rejected: 1, pending: 1, unknown: 0 }]),
@@ -403,6 +403,43 @@ describe('job.pipeline: the tool', () => {
     }
   });
 
+  it('the owner\'s own wording finds the job, a sibling that differs by one word gives choices, near matches are offered', () => {
+    const job = (id: string, name: string) => ({ id: `ffffffff-6666-4666-8666-00000000000${id}`, name, status: 'enabled' });
+    const us = job('5', 'Program Advisor - US (AI Programs)');
+    const india = job('6', 'Program Advisor - India (AI Programs)');
+    const nonAi = job('7', 'Program Advisor - US (Non-AI Programs)');
+    const other = job('3', 'Customer Success Associate');
+    const names = (jobs: unknown[], asked: string) => matchJobs({ jobs }, asked).map((m) => `${m.name}${m.near ? ' (near)' : ''}`);
+    for (const asked of ['us program advisors ai programs role', 'program advisors us ai program role']) {
+      // Sibling absent, then present (India lacks "us"): the US job alone, so it resolves.
+      expect(names([us, other], asked), asked).toEqual(['Program Advisor - US (AI Programs)']);
+      expect(names([us, india, other], asked), asked).toEqual(['Program Advisor - US (AI Programs)']);
+      // A sibling holding every word too (US Non-AI): both, never a silent pick.
+      expect(names([us, nonAi, other], asked), asked).toEqual(['Program Advisor - US (AI Programs)', 'Program Advisor - US (Non-AI Programs)']);
+    }
+    // No "us" or "india": both siblings.
+    expect(names([us, india], 'program advisor ai role')).toEqual(['Program Advisor - US (AI Programs)', 'Program Advisor - India (AI Programs)']);
+    // No job holds every word: the closest by shared words, marked near, never "no such job".
+    expect(names([us, india, other], 'us program advisors sales')).toEqual(['Program Advisor - US (AI Programs) (near)', 'Program Advisor - India (AI Programs) (near)']);
+    expect(names([other], 'data engineer role')).toEqual([]);
+    expect(wordStem('programs')).toBe('program');
+    expect(wordStem('us')).toBe('us');
+    expect(wordStem('class')).toBe('class');
+  });
+
+  it('a near match is never taken as the job; a resolved name is named in the answer', async () => {
+    const jobs = { jobs: [{ id: JOB, name: 'Program Advisor - US (AI Programs)', status: 'enabled' }] };
+    const base = { 'POST /api/candidates/facets': { status: 200, body: facets }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobs } };
+    const near = harness(base);
+    const d1 = ((await run(near.registry, { job_name: 'us program advisor sales' })).outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(d1).toMatchObject({ job_resolved: false, matches: [expect.objectContaining({ near: true })] });
+    expect(String(d1.next)).toMatch(/never say the job does not exist/);
+    expect(near.seen.map((s) => s.path)).toEqual(['/api/candidates/ashby-jobs']);
+    const hit = harness(base);
+    const d2 = ((await run(hit.registry, { job_name: 'us program advisors ai programs role' })).outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(d2).toMatchObject({ job: 'Program Advisor - US (AI Programs)', job_found_from_your_words: 'us program advisors ai programs role' });
+  });
+
   it('truncated comes from the list\'s own count: a read capped at 1,000 rows with more on the list', () => {
     const many: HikuPipelineFacts = { mapping: { status: 'enabled', archived: false }, inProcess: Array.from({ length: 1_000 }, (_, i) => person(1 + (i % 20), {})), truncated: true };
     const shape = (inProcessOnList: number) => shapeJobPipeline({ job_id: JOB, group: null, role: 'admin', facets: { ...facets, group: { ...facets.group, in_process: inProcessOnList } }, halt: null, jobs: null, list: null, facts: many }).data.in_process as Record<string, unknown>;
@@ -423,5 +460,10 @@ describe('job.pipeline: the tool', () => {
   it('an interviewer is told the scope is their own candidates', () => {
     const shaped = shapeJobPipeline({ job_id: JOB, group: null, role: 'interviewer', facets, halt: null, jobs: null, list: null, facts });
     expect(shaped.data.scope).toMatch(/your own candidates/);
+    // Slice 1 review (q18): the scope is in the total's own name; there is no bare total to drop it from.
+    expect(shaped.data.your_candidates_in_this_job).toBe(9);
+    expect(shaped.data).not.toHaveProperty('total');
+    expect(shaped.data).not.toHaveProperty('everyone_in_this_job');
+    expect(String(shaped.data.counted_over)).toMatch(/other people's candidates are not counted/);
   });
 });

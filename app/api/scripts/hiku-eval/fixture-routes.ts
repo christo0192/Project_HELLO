@@ -214,7 +214,9 @@ function pipelineRows(dir: URL): Array<Record<string, unknown>> {
 export function fixturePipelineReader(dir: URL = FIXTURES_DIR): HikuPipelineReader {
   return async ({ jobId }) => {
     const ashby = readJson(dir, 'ashby.json') as { mappings: { mappings: Array<{ id: string; status: string }> } };
-    const m = ashby.mappings.mappings.find((x) => x.id === jobId);
+    // Slice 1 review: the jobs only the jobs list holds (the owner's-wording cases) are live mappings too.
+    const listed = (readJson(dir, 'reports.json') as { ashby_jobs: { jobs: Array<{ id: string; status: string }> } }).ashby_jobs.jobs;
+    const m = ashby.mappings.mappings.find((x) => x.id === jobId) ?? listed.find((x) => x.id === jobId);
     if (!m) return { mapping: null, inProcess: [], truncated: false };
     const file = pipelineFile(dir);
     const people = file.people.filter((p) => (p.job_id ?? file.job_id) === jobId && p.group === 'in_process');
