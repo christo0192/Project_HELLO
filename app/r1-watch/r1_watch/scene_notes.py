@@ -159,6 +159,25 @@ def request_body(model: str, jpeg: bytes) -> dict[str, Any]:
     }
 
 
+def list_shaped(text: str) -> str:
+    """The answer with a list field's bare string wrapped in a list (``"accessories": "none"``, which the
+    model gives for a single value, becomes ``["none"]``). Nothing else changes: ``scene.validate_note``
+    still checks every item against its closed list, and anything that is not a JSON object is returned
+    as it came."""
+    try:
+        obj = json.loads(text.strip())
+    except (ValueError, AttributeError):
+        return text
+    if not isinstance(obj, dict):
+        return text
+    bare = [k for k in scene.LIST_FIELDS if isinstance(obj.get(k), str)]
+    if not bare:
+        return text
+    for k in bare:
+        obj[k] = [obj[k]]
+    return json.dumps(obj)
+
+
 def reasoning_tokens(usage: Mapping[str, Any]) -> int:
     """Reasoning tokens wherever the provider reports them (top level or the OpenAI details)."""
     details = usage.get("completion_tokens_details")
@@ -427,7 +446,7 @@ def run_note(client: SceneCaller, rgb: Any, timeout_s: float) -> NoteOutcome:
     elif scene.forbidden_mentions(answer.text):
         out.word = "forbidden"
     else:
-        note, _why = scene.validate_note(answer.text)
+        note, _why = scene.validate_note(list_shaped(answer.text))
         if note is None:
             out.word = "bad_note"
         else:
