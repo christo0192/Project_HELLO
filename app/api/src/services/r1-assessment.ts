@@ -194,6 +194,12 @@ export const R1_INTEGRITY_READ_TIMEOUT_MS = 5000;
  * with the 0.5, 1 and 2 s waits between them (4 x 5 + 3.5 = 23.5 s); then the poll, whose budget of
  * 20 s counts its 2 s waits and its re-reads' time, so its last round can start just under 20 s and
  * add one more wait and one timed-out re-read (20 + 2 + 5 = 27 s). 50.5 s in all.
+ *
+ * It fits one lease: an `r1.assessment` claim holds a 600 s lease (`R1_RUNTIME_BOUNDS.jobLeaseSeconds`,
+ * lib/r1/runtime.ts) that the runner renews every 200 s while the handler runs, and every attempt
+ * (the last included) claims a fresh one. The wait comes before the first model call, so 50.5 s plus
+ * a normal scoring time of about 240 s (run 0, then the parallel runs, each within the plan's 120 s
+ * per-run target) ends inside a single lease even if no renewal lands (about 310 s to spare).
  */
 export const R1_INTEGRITY_WORST_CASE_MS =
   (R1_INTEGRITY_READ_RETRY_MS.length + 1) * R1_INTEGRITY_READ_TIMEOUT_MS

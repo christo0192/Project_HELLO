@@ -34,6 +34,7 @@ import { DeepseekError } from '../lib/deepseek.js';
 import { BusinessError, ProviderError } from '../lib/provider-resilience.js';
 import { ScorecardValidationError } from '../lib/scorecards/domain.js';
 import { validateProvenance } from '../lib/model-provenance.js';
+import { R1_RUNTIME_BOUNDS } from '../lib/r1/runtime.js';
 
 const NOW = new Date('2026-10-06T10:30:00Z');
 const rows = interviewRows();
@@ -1577,6 +1578,13 @@ describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded r
     it('the bound is a named constant: 5 s per read, 50.5 s worst case in all', () => {
       expect(R1_INTEGRITY_READ_TIMEOUT_MS).toBe(5000);
       expect(R1_INTEGRITY_WORST_CASE_MS).toBe(50_500);
+    });
+
+    it('the worst case plus a normal scoring time (about 240 s) fits one un-renewed job lease, with margin', () => {
+      const NORMAL_SCORING_MS = 240_000; // run 0, then the parallel runs, each within the plan's 120 s target
+      const leaseMs = R1_RUNTIME_BOUNDS.jobLeaseSeconds * 1000;
+      expect(leaseMs).toBe(600_000);
+      expect(R1_INTEGRITY_WORST_CASE_MS + NORMAL_SCORING_MS).toBeLessThan(leaseMs / 2);
     });
 
     it('production timers: an interventions read that always hangs ends after 4 x 5 s + 3.5 s, read_failed, verdict stands', async () => {
