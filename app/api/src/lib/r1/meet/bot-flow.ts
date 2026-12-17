@@ -69,6 +69,13 @@
  * the cached bot's stream (M044 A5). A streaming bot then gets its pre-wake job
  * (integrity/prewake.ts) about four minutes before it joins; a failure to queue it is one alert and
  * never fails the create (the booking going live queues it again).
+ *
+ * The bot size (`R1_MEET_RECALL_VARIANT`, 2026-12-18): unset = web_4_core and every request exactly as
+ * before. Another size that Recall refuses for its body is sent once more at web_4_core under
+ * `<key>-v4` (`<key>-base-v4`, `<key>-nv-v4` for the fallback bodies) with one closed alert
+ * `r1_meet_recall_variant_refused`, and every later body of the run is web_4_core: at once when the
+ * refusal names `variant`, otherwise only for the last body the fallbacks above would send. At most
+ * one extra create per run; never on a 5xx, 429, timeout or a refusal of the key, credit or WAF.
  */
 
 import type { RecallCreateBotRequest } from '../../../integrations/recall/types.js';
@@ -92,7 +99,13 @@ import {
   r1MeetRecallRejected,
   type R1MeetFlowDeps,
 } from './recall-actions.js';
-import { buildR1MeetCreateBotRequest, r1MeetBookingIdempotencyKey } from './recall-bot.js';
+import {
+  buildR1MeetCreateBotRequest,
+  r1MeetBookingIdempotencyKey,
+  R1_MEET_RECALL_VARIANT,
+  R1_MEET_RECALL_VARIANT_INVALID,
+  r1MeetRecallVariantSwitch,
+} from './recall-bot.js';
 import {
   R1_MEET_SCREENSHARE_LAYOUT_INVALID,
   R1_MEET_VIDEO_SOURCE_INVALID,
@@ -111,7 +124,12 @@ import {
 } from './runtime-store.js';
 import { r1MeetBridgePageUrl, type MintedR1MeetTicket } from './ticket.js';
 import { R1_MEET_MEDIA_SWITCH_INVALID, r1MeetMediaSwitch } from './media-config.js';
-import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
+import {
+  R1_MEET_TILE_SWITCH_INVALID,
+  R1_MEET_TILE_TUNING_INVALID,
+  r1MeetTileSwitch,
+  r1MeetTileTuning,
+} from './tile-config.js';
 import { R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegritySwitch } from './integrity/switch.js';
 import { R1_WATCH_URL_INVALID, parseR1WatchUrl } from './integrity/watch-client.js';
 import { queueR1IntegrityPrewake } from './integrity/prewake.js';
@@ -258,9 +276,12 @@ export async function ensureBot(
     // The camera tile switch (tile-config.ts), read only when a page goes into the body.
     const tileSwitch = r1MeetTileSwitch(deps.env ?? process.env);
     if (tileSwitch.invalid) deps.log.error({ error_category: R1_MEET_TILE_SWITCH_INVALID });
+    // The glow tile governor's tuning (tile-config.ts), read with it; the defaults add nothing.
+    const tileTuning = r1MeetTileTuning(deps.env ?? process.env);
+    if (tileTuning.invalid) deps.log.error({ error_category: R1_MEET_TILE_TUNING_INVALID });
     outputMediaUrl = createTicket === null
       ? null
-      : r1MeetBridgePageUrl(deps.config.bridgePageUrl, createTicket.ticket, tileSwitch.tile);
+      : r1MeetBridgePageUrl(deps.config.bridgePageUrl, createTicket.ticket, tileSwitch.tile, tileTuning);
     if (outputMediaUrl === null) createTicket = null;
   }
 
@@ -287,7 +308,13 @@ export async function ensureBot(
   if (mediaSwitch.invalid) deps.log.error({ error_category: R1_MEET_MEDIA_SWITCH_INVALID });
   // The integrity watcher (M044 S03, see the header), read now: a bot streams to it or not for good.
   const watch = integrityPlan(deps, booking);
-  const build = (meetVideo: boolean, source: R1MeetVideoSource, integrity: IntegrityPlan | null = null) => buildR1MeetCreateBotRequest(
+  // The bot machine size (recall-bot.ts), read now: unset or malformed = web_4_core, as before.
+  const variantSwitch = r1MeetRecallVariantSwitch(deps.env ?? process.env);
+  if (variantSwitch.invalid) deps.log.error({ error_category: R1_MEET_RECALL_VARIANT_INVALID });
+  // The size every body of this run is built with: the switch's, until Recall refuses a body of another
+  // size (sendSized below); from then on web_4_core, today's size, for the rest of this run's creates.
+  let sizeVariant = variantSwitch.variant;
+  const build =(meetVideo: boolean, source: R1MeetVideoSource, integrity: IntegrityPlan | null = null) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
     {
@@ -299,6 +326,7 @@ export async function ensureBot(
       ...(mediaSwitch.mode === 'off' ? {} : { mediaEvents: true }),
       ...(meetVideo && source === 'candidate' ? { videoSource: 'candidate' as const, screenshareLayout } : {}),
       ...(integrity === null ? {} : { integrity: { wssBase: integrity.wssBase } }),
+      variant: sizeVariant,
     },
   );
   /** The body to send: built, then without `join_at` when the bot must join now. */
@@ -315,11 +343,42 @@ export async function ensureBot(
   }
   const body = Date.parse(built.joinAt) - nowMs >= R1_MEET_MIN_JOIN_AT_LEAD_MS ? built.body : joinNow(built.body);
   const idempotencyKey = r1MeetBookingIdempotencyKey(booking);
+  /**
+   * Send one create body; when Recall refuses it for its body while its size is not web_4_core
+   * (`R1_MEET_RECALL_VARIANT`, for example web_gpu not enabled on the account), send the same body
+   * ONCE more at web_4_core under `<key>-v4`, with one alert, and keep web_4_core for every later body
+   * of this run. Immediately when the refusal names the `variant` field; otherwise only for the LAST
+   * body the existing fallbacks would send (`last`), so a refusal about something else first takes
+   * today's fallbacks at the chosen size. With the size unset (web_4_core) this is exactly
+   * `createBot(first, key)`: no extra create, today's order. A 5xx, 429, timeout or any other answer
+   * that is not a body refusal is never retried here.
+   */
+  const sendSized = async (
+    first: RecallCreateBotRequest,
+    again: () => RecallCreateBotRequest,
+    key: string,
+    last: boolean,
+  ): Promise<RecallBot> => {
+    try {
+      return await deps.recall.createBot(first, { idempotencyKey: key });
+    } catch (error) {
+      if (sizeVariant === R1_MEET_RECALL_VARIANT || !r1MeetVideoBodyRejected(error)) throw error;
+      if (!last && !r1MeetRefusalNamesVariant(error)) throw error;
+      sizeVariant = R1_MEET_RECALL_VARIANT;
+      deps.log.error({ error_category: R1_MEET_RECALL_VARIANT_REFUSED, ...refusalMeta(error) });
+      return deps.recall.createBot(again(), { idempotencyKey: r1MeetSizeFallbackIdempotencyKey(key) });
+    }
+  };
+  const primaryBody = (): RecallCreateBotRequest => {
+    const result = build(videoSwitch.enabled, videoSource, watch);
+    if (!result.ok) throw new R1MeetJobError('r1_meet_bot_body_invalid');
+    return Date.parse(result.joinAt) - nowMs >= R1_MEET_MIN_JOIN_AT_LEAD_MS ? result.body : joinNow(result.body);
+  };
 
   let created: Created;
   try {
     created = {
-      bot: await deps.recall.createBot(body, { idempotencyKey }),
+      bot: await sendSized(body, primaryBody, idempotencyKey, !(videoSwitch.enabled || watch !== null)),
       videoSource,
       // What this bot streams to the watcher: everything asked for, since Recall took this body.
       watch: watch === null ? null : { stream: true, video: videoSwitch.enabled && videoSource === 'candidate' },
@@ -342,6 +401,7 @@ export async function ensureBot(
       { enriched: videoSource === 'candidate' || watch !== null, videoEnabled: videoSwitch.enabled, integrity: watch !== null },
       bodyOf,
       idempotencyKey,
+      sendSized,
     );
     if (!('bot' in fallback)) return createFailed(deps, booking, fallback.failure, meta);
     created = fallback;
@@ -433,6 +493,7 @@ async function createAfterBodyRefusal(
   sent: { readonly enriched: boolean; readonly videoEnabled: boolean; readonly integrity: boolean },
   bodyOf: (meetVideo: boolean, source: R1MeetVideoSource) => RecallCreateBotRequest,
   idempotencyKey: string,
+  send: (first: RecallCreateBotRequest, again: () => RecallCreateBotRequest, key: string, last: boolean) => Promise<RecallBot>,
 ): Promise<Created | { readonly failure: unknown }> {
   let refused = refusal;
   const watch = sent.integrity ? { stream: false, video: false } : null;
@@ -440,7 +501,13 @@ async function createAfterBodyRefusal(
     deps.log.error({ error_category: R1_MEET_INTEGRITY_CREATE_REJECTED, ...refusalMeta(refused) });
     const baseBody = bodyOf(sent.videoEnabled, 'speaker');
     try {
-      const bot = await deps.recall.createBot(baseBody, { idempotencyKey: r1MeetBaseIdempotencyKey(idempotencyKey) });
+      // Without video nothing follows this body: it is the last one (the size fallback, sendSized).
+      const bot = await send(
+        baseBody,
+        () => bodyOf(sent.videoEnabled, 'speaker'),
+        r1MeetBaseIdempotencyKey(idempotencyKey),
+        !sent.videoEnabled,
+      );
       return { bot, videoSource: 'speaker', watch };
     } catch (baseError) {
       // A transient answer (429, 5xx, timeout, a key conflict) keeps today's handling: the next run
@@ -454,7 +521,7 @@ async function createAfterBodyRefusal(
   deps.log.error({ error_category: R1_MEET_VIDEO_CREATE_REJECTED, ...refusalMeta(refused) });
   const plainBody = bodyOf(false, 'speaker');
   try {
-    const bot = await deps.recall.createBot(plainBody, { idempotencyKey: r1MeetNoVideoIdempotencyKey(idempotencyKey) });
+    const bot = await send(plainBody, () => bodyOf(false, 'speaker'), r1MeetNoVideoIdempotencyKey(idempotencyKey), true);
     return { bot, videoSource: 'speaker', watch };
   } catch (plainError) {
     return { failure: plainError };
@@ -478,6 +545,23 @@ export const R1_MEET_INTEGRITY_CREATE_REJECTED = 'r1_meet_integrity_create_rejec
 /** The Idempotency-Key of today's exact body after a refused candidate body: its own space, `<key>-base`. */
 export function r1MeetBaseIdempotencyKey(key: string): string {
   return `${key}-base`;
+}
+
+/**
+ * The one alert of a create Recall refused for its body while its size (`R1_MEET_RECALL_VARIANT`) was
+ * not web_4_core: the same body is sent once more at web_4_core, and web_4_core stays for the run.
+ * Closed metadata only (Recall's category and HTTP status), never the size or any value.
+ */
+export const R1_MEET_RECALL_VARIANT_REFUSED = 'r1_meet_recall_variant_refused';
+
+/** The Idempotency-Key of the web_4_core retry of one refused create: its own space, `<key>-v4`. */
+export function r1MeetSizeFallbackIdempotencyKey(key: string): string {
+  return `${key}-v4`;
+}
+
+/** A refusal whose 400 body names the `variant` field: Recall refused the size itself. */
+export function r1MeetRefusalNamesVariant(error: unknown): boolean {
+  return isRecallError(error) && error.fieldCodes.includes('variant');
 }
 
 /** The one alert of a video create Recall refused for its body (then retried without video). */

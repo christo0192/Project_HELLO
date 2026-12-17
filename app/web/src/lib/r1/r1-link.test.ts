@@ -11,6 +11,7 @@ import {
   R1_MEET_PATH,
   R1_NONCE_STORAGE_KEY,
   readMeetTileChoice,
+  readMeetTileTuning,
   readNonce,
   saveNonce,
 } from './r1-link';
@@ -313,5 +314,48 @@ describe('readMeetTileChoice (the R1_MEET_TILE switch, 2026-12-03)', () => {
     expect(captureMeetTicket()).toBe(TICKET);
     expect(window.location.hash).toBe('');
     expect(readMeetTileChoice()).toBe('glow');
+  });
+});
+
+describe('readMeetTileTuning (R1_MEET_TILE_GOVERNOR and R1_MEET_TILE_MAX_QUALITY, 2026-12-18)', () => {
+  it('is null (today\'s governor) unless the exact keys are there; gentle and 1..4 otherwise', () => {
+    const cases: Array<[string, ReturnType<typeof readMeetTileTuning>]> = [
+      [`#t=${TICKET}`, null],
+      ['', null],
+      ['#', null],
+      [`#t=${TICKET}&tile=classic`, null],
+      [`#t=${TICKET}&gov=gentle`, { mode: 'gentle', maxQuality: null }],
+      [`#t=${TICKET}&tmax=3`, { mode: 'hold', maxQuality: 3 }],
+      [`#t=${TICKET}&tile=classic&gov=gentle&tmax=1`, { mode: 'gentle', maxQuality: 1 }],
+      [`#tmax=4&t=${TICKET}&gov=gentle`, { mode: 'gentle', maxQuality: 4 }],
+      [`#t=${TICKET}&gov=hold`, null],
+      [`#t=${TICKET}&gov=Gentle`, null],
+      [`#t=${TICKET}&gov=gentle2`, null],
+      [`#t=${TICKET}&tmax=0`, null],
+      [`#t=${TICKET}&tmax=5`, null],
+      [`#t=${TICKET}&tmax=2.5`, null],
+      [`#t=${TICKET}&tmax=%33`, { mode: 'hold', maxQuality: 3 }],
+      [`#t=${TICKET}&tmax=x&gov=gentle`, { mode: 'gentle', maxQuality: null }],
+      ['#gov=%E0%A4%A', null],
+    ];
+    for (const [hash, tuning] of cases) {
+      window.history.replaceState(null, '', `/candidate/r1/meet${hash}`);
+      expect(readMeetTileTuning(), hash).toEqual(tuning);
+    }
+  });
+
+  it('reads without stripping, beside the tile choice; the ticket capture still strips everything', () => {
+    window.history.replaceState(null, '', `/candidate/r1/meet#t=${TICKET}&tile=classic&gov=gentle&tmax=2`);
+    expect(readMeetTileTuning()).toEqual({ mode: 'gentle', maxQuality: 2 });
+    expect(readMeetTileChoice()).toBe('classic');
+    expect(window.location.hash).toContain('gov=gentle');
+    expect(captureMeetTicket()).toBe(TICKET);
+    expect(window.location.hash).toBe('');
+    expect(readMeetTileTuning()).toBeNull();
+  });
+
+  it('never throws on a window whose location cannot be read', () => {
+    const broken = { get location(): Location { throw new Error('no'); } } as unknown as Window;
+    expect(readMeetTileTuning(broken)).toBeNull();
   });
 });

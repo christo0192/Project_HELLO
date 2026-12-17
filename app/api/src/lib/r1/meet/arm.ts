@@ -65,7 +65,12 @@ import {
   type MintedR1MeetTicket,
 } from './ticket.js';
 import { queueR1MeetMediaSync } from './media.js';
-import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
+import {
+  R1_MEET_TILE_SWITCH_INVALID,
+  R1_MEET_TILE_TUNING_INVALID,
+  r1MeetTileSwitch,
+  r1MeetTileTuning,
+} from './tile-config.js';
 import { RECALL_DEFAULT_RETRY_AFTER_MS } from '../../../integrations/recall/client.js';
 import { isRecallError, type RecallError } from '../../../integrations/recall/errors.js';
 import type { RecallBot } from '../../../integrations/recall/types.js';
@@ -197,6 +202,9 @@ export async function armBridge(
   // The camera tile switch (tile-config.ts): one read, and at most one alert, per arm.
   const tileSwitch = r1MeetTileSwitch(deps.env ?? process.env);
   if (tileSwitch.invalid) deps.log.error({ error_category: R1_MEET_TILE_SWITCH_INVALID });
+  // The glow tile governor's tuning (tile-config.ts), read with it; the defaults add nothing.
+  const tileTuning = r1MeetTileTuning(deps.env ?? process.env);
+  if (tileTuning.invalid) deps.log.error({ error_category: R1_MEET_TILE_TUNING_INVALID });
 
   // 2. A fresh ticket, armed; minted again only when the RPC says this digest cannot be used.
   let armed: Armed | null = null;
@@ -211,7 +219,7 @@ export async function armBridge(
       deps.log.error({ error_category: R1_MEET_ALERTS.armRefused, error_type: 'no_ticket' });
       return r1MeetIgnored('arm_no_ticket');
     }
-    const pageUrl = r1MeetBridgePageUrl(deps.config.bridgePageUrl, minted.ticket, tileSwitch.tile);
+    const pageUrl = r1MeetBridgePageUrl(deps.config.bridgePageUrl, minted.ticket, tileSwitch.tile, tileTuning);
     if (pageUrl === null) {
       deps.log.error({ error_category: R1_MEET_ALERTS.armRefused, error_type: 'page_url' });
       return r1MeetIgnored('arm_page_url');

@@ -625,6 +625,25 @@ describe('the camera tile (glow by default, classic by the switch or on any fail
     expect(window.location.hash).toBe('');
   });
 
+  it('the governor tuning in the fragment reaches the engine; without it the engine gets no tuning (today)', async () => {
+    openPage(`#t=${TICKET}&gov=gentle&tmax=2`);
+    await findH1(R1_MEET_TILE_COPY.live.title);
+    await settle();
+    expect(glow.starts.length).toBeGreaterThan(0);
+    for (const start of glow.starts) {
+      expect((start as unknown as { tuning?: unknown }).tuning).toEqual({ mode: 'gentle', maxQuality: 2 });
+    }
+    expect(h.meetExchange.mock.calls[0][0]).toBe(TICKET);
+    expect(window.location.hash).toBe('');
+  });
+
+  it('a plain ticket starts the engine with no tuning key at all', async () => {
+    openPage(`#t=${TICKET}`);
+    await findH1(R1_MEET_TILE_COPY.live.title);
+    expect(glow.starts.length).toBeGreaterThan(0);
+    for (const start of glow.starts) expect('tuning' in (start as object)).toBe(false);
+  });
+
   it('the classic marker survives StrictMode (read before the strip)', async () => {
     openPage(`#t=${TICKET}&tile=classic`, true);
     await findH1(R1_MEET_TILE_COPY.live.title);
