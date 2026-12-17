@@ -89,6 +89,9 @@ MAX_EPISODE_EPOCH = 999_999
 #: PR 4: a presence check is shed (counted skipped) when the frame in hand is this much later than
 #: the call's smallest lag so far (Recall's clock against ours, skew cancelled): the call is behind
 PRESENCE_SHED_LAG_MS = 500
+#: vision bundle: a scene frame is not taken while the call is this much behind its smallest lag
+#: (notes are shed before presence checks, whose threshold is PRESENCE_SHED_LAG_MS)
+SCENE_SHED_LAG_MS = 250
 
 
 @dataclass(frozen=True)
@@ -247,6 +250,11 @@ class CallPipeline:
         self.presence_fast_seen = False
         #: PR 4: the smallest frame lag seen (the load-shedding baseline)
         self._lag_floor: int | None = None
+        #: vision bundle: the scene-note worker's tap (``scene_notes.SceneTap``), set by the session
+        #: only when the worker runs for this socket. None = nothing here changes.
+        self.scene_tap: Any = None
+        self.scene_errors = 0
+        self._scene_error_ms: int | None = None
         # health counters
         self.frames_decoded = 0
         self.frames_analysed = 0
@@ -463,6 +471,8 @@ class CallPipeline:
                 self.max_gap_ms = max(self.max_gap_ms, frame.t_ms - stream.last_t)
             stream.last_t = frame.t_ms
             stream.slot.put(frame)
+            if self.scene_tap is not None and kind == "webcam":
+                self._scene_guard(wall_ms, self._scene_frame, person, frame, wall_ms)
             self.resolution.add(f"{person.pid}:{kind}", kind, frame.height, frame.t_ms)
             if kind == "webcam":
                 person.cam_last_t = frame.t_ms
@@ -550,6 +560,16 @@ class CallPipeline:
         if full_due:
             person.last_full_t = frame.t_ms
         self._on_face_sample(person, frame, sample)
+        if self.scene_tap is not None and sample.full_frame:
+            self._scene_guard(
+                wall_ms,
+                self.scene_tap.on_faces,
+                person.pid,
+                self.tracker.candidate_id,
+                frame.t_ms,
+                person.last_full_count,
+                self._scene_spacing(),
+            )
         if sample.full_frame and self.bind.presence and person.pid == self.tracker.candidate_id:
             fast = self._presence_mode(wall_ms)
             if fast is None:
@@ -719,6 +739,8 @@ class CallPipeline:
     # ── ticks and the end ───────────────────────────────────────────────
 
     def tick(self, wall_ms: int) -> None:
+        if self.scene_tap is not None:
+            self._scene_guard(wall_ms, self.scene_tap.candidate_is, self.tracker.candidate_id)
         if self.bind.presence:
             self._presence_mode(wall_ms)
             # wall clock: frames that stop while the socket lives must show even without media time
@@ -928,6 +950,11 @@ class CallPipeline:
             return
         self.presence_samples += 1
         self.presence_busy_ms += busy
+        if self.scene_tap is not None:
+            faces = sum(1 for f in sample.faces if is_present(f))
+            self._scene_guard(
+                wall_ms, self.scene_tap.on_faces, person.pid, self.tracker.candidate_id, frame.t_ms, faces, self._scene_spacing()
+            )
         self._presence_feed(person, frame, sample, wall_ms, fast, False)
 
     def _presence_feed(self, person: _Participant, frame: DecodedFrame, sample: FaceSample, wall_ms: int, fast: int, full: bool) -> None:
@@ -991,6 +1018,38 @@ class CallPipeline:
             return
         for ev in rule.on_tick(now, camera_on):
             self._presence_event(person, ev, wall_ms, 0)
+
+    # ── vision bundle: the scene-note tap (reads only; never the rules, pool, outbox or ring) ──
+
+    def _scene_guard(self, wall_ms: int, fn: Callable[..., object], *args: object) -> None:
+        """Every scene call site: an error is counted and logged at most once a minute, and the
+        frame, sample or tick goes on exactly as without the worker."""
+        try:
+            fn(*args)
+        except Exception:  # noqa: BLE001 - see the docstring
+            self.scene_errors += 1
+            if self._scene_error_ms is None or wall_ms - self._scene_error_ms >= 60_000:
+                self._scene_error_ms = wall_ms
+                _presence_log.warn("r1_watch_scene", phase="tap_error", count=self.scene_errors)
+
+    def _scene_spacing(self) -> int:
+        """The candidate's face-count sampling spacing (coverage for the second-person signal)."""
+        return self.presence_fast_ms or FULL_SAMPLE_INTERVAL_MS
+
+    def _scene_frame(self, person: _Participant, frame: DecodedFrame, wall_ms: int) -> None:
+        """The candidate's non-probe webcam frame, at the slot put. The tap converts it to RGB on
+        THIS thread, and only when the worker wants a frame. Shed first under load: while the call
+        is behind (``SCENE_SHED_LAG_MS``) or no face analyser is free, no frame is taken."""
+        tap = self.scene_tap
+        if person.pid != self.tracker.candidate_id or not tap.wanted:
+            tap.candidate_is(self.tracker.candidate_id)
+            return
+        lag = lag_ms(wall_ms, frame.t_ms)
+        pool = self.deps.face_pool
+        has_free = getattr(pool, "has_free", None)
+        behind = lag is not None and self._lag_floor is not None and lag - self._lag_floor > SCENE_SHED_LAG_MS
+        shed = behind or (callable(has_free) and not has_free())
+        tap.on_frame(person.pid, self.tracker.candidate_id, frame, wall_ms, shed)
 
     def _emit_identity(self, outputs: list[object]) -> None:
         for out in outputs:

@@ -119,6 +119,25 @@ def job_deps_factory(settings: Settings, engines: EngineSet):  # type: ignore[no
     return make
 
 
+def scene_dispatcher(settings: Settings):  # type: ignore[no-untyped-def]
+    """Vision bundle: the machine's scene-note dispatcher, or None. With the switch off nothing is
+    logged or made. Switch on: each bad setting is logged once (it runs at its default), and without
+    a usable key one ``off`` line says so and no worker is ever made."""
+    scene = settings.scene
+    if not scene.on:
+        return None
+    for word in scene.invalid:
+        log.warn("r1_watch_scene", phase="setting_invalid", setting=word)
+    if not scene.active:
+        log.info("r1_watch_scene", phase="off", why="no_key")
+        return None
+    from .scene_notes import SceneClient, SceneDispatcher
+
+    client = SceneClient(scene.base_url, scene.api_key, scene.model)
+    log.info("r1_watch_scene", phase="ready", period_s=int(scene.period_s), max_notes=scene.max_notes, max_per_min=scene.max_per_min)
+    return SceneDispatcher(scene, client)
+
+
 def real_deps_factory(engines: EngineSet, presence_sample_ms: int | None = None):  # type: ignore[no-untyped-def]
     """``presence_sample_ms``: PR 4's presence-sample spacing when R1_WATCH_PRESENCE_SAMPLES is on,
     else None (no presence samples on any call)."""
@@ -175,6 +194,7 @@ async def serve(settings: Settings) -> str:
         capture=capture,
         job_deps=job_deps_factory(settings, engines),
         evals=evals,
+        scene=scene_dispatcher(settings),
     )
     app = watcher.build_app()
     runner = app_runner(app)
