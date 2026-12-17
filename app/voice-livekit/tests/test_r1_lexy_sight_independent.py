@@ -1406,5 +1406,112 @@ class TestPackaging(unittest.TestCase):
             self.assertIn("tests.test_r1_lexy_sight_independent", line)
 
 
+# ====================================================== left out of 2ebc8253 (the defects, now fixed)
+
+
+class TestDefectPacketForwardCompat(unittest.TestCase):
+    def test_a_valid_packet_with_unknown_extra_fields_is_accepted(self) -> None:
+        # A later API or watcher adds a field (slice 2's scene note, a reason code): the voice
+        # must still read the presence it knows, or the feature goes dark with no error.
+        for extra in ({"scene": "desk"}, {"reason": "ok", "lux": 3}, {"v2_hint": None}):
+            with self.subTest(extra=extra):
+                self.assertIsNotNone(parse_presence(json.dumps(body(**extra)).encode()))
+
+    def test_the_version_must_be_the_integer_one(self) -> None:
+        for value in (True, 1.0):
+            with self.subTest(v=value):
+                self.assertIsNone(parse_presence(raw(v=value)))
+
+
+class TestDefectGuardMissesNaturalClaims(unittest.TestCase):
+    def test_a_claim_to_see_them_while_the_face_is_absent_is_replaced(self) -> None:
+        for sentence in ("Yes, I'm able to see you.", "I am able to see you.", "I can clearly see you.",
+                         "Yes, you're on my screen.", "Your video is coming through fine."):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(sight_check(sentence, SightGuard("absent", True))[0], "replace")
+
+    def test_a_claim_not_to_see_them_while_present_is_replaced(self) -> None:
+        for sentence in ("I'm not able to see you.", "I'm unable to see you.", "I'm not seeing you.",
+                         "Sorry, I'm not able to see your face.", "I can't really see you.",
+                         "Nope, can't see you.", "Your camera isn't on.", "Your face isn't visible.",
+                         "I don't have your video.", "Your camera seems to be off."):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(sight_check(sentence, SightGuard("present", True))[0], "replace")
+
+
+class TestDefectDetector(unittest.TestCase):
+    def test_in_role_sentences_are_not_camera_questions(self) -> None:
+        for text in ("Can you see me in that role?", "Can you see me at the office tomorrow?",
+                     "Can you see me on Monday for the demo?", "Do you see my video on the course page?"):
+            with self.subTest(text=text):
+                self.assertFalse(is_camera_question(text))
+
+    def test_common_indian_english_camera_questions_are_caught(self) -> None:
+        for text in ("Is my video coming?", "Are you getting my video?", "You are able to see me, right?",
+                     "My video is visible?"):
+            with self.subTest(text=text):
+                self.assertTrue(is_camera_question(text))
+
+
+class TestDefectStepOutSession(SightSession):
+    async def test_a_second_camera_question_while_she_generates_never_reaches_the_learner(self) -> None:
+        sim = await self.boot_with("on")
+        await self.into_roleplay(sim, LINE)
+        self.packet(sim, raw(face="present"))
+        gate = asyncio.Event()
+        calls: list[int] = []
+
+        async def runner(_messages: Any) -> str:
+            calls.append(1)
+            await gate.wait()
+            return "Yes, I can see you on camera, so back to the call."
+
+        sim.interview._sight_runner = runner
+        engine_turn = sim.interview.engine.turn
+        with capture_r1_logs() as logs:
+            await self.speak(sim, "Can you see me?")
+            await self.until(lambda: bool(calls))
+            self.assertIs(sim.interview.machine.phase, R1Phase.ASIDE)
+            await self.speak(sim, "Hello? Can you see me?")  # nothing is playing yet: they ask again
+            gate.set()
+            await self.finished(sim)
+        # The repeat is said to Lexy too: the learner engine must not plan it as a role-play turn
+        # (that is a learner LLM reply in role, a judged turn and a role-play transcript row).
+        self.assertEqual(sim.interview.engine.turn, engine_turn)
+        self.assertNotIn("r1_turn_plan", [line.get("error_type") for line in logs])
+        latest = sim.interview._latest_reply
+        self.assertFalse(latest is not None and latest.plan is not None
+                         and latest.candidate_text == "Hello? Can you see me?")
+
+    async def test_a_camera_question_in_a_coach_aside_is_answered_by_lexy_from_the_check(self) -> None:
+        sim = await self.boot_with("on")
+        await self.into_roleplay(sim, LINE)
+        self.packet(sim, raw(face="absent", faces=0))
+        sim.interview._enter(R1Phase.ASIDE)  # an aside is an interviewer phase (brief, voice section)
+        await self.speak(sim, "Can you see me?")
+        reply = sim.interview._latest_reply
+        self.assertIsNone(reply.plan)  # not a learner reply
+        self.assertIn("[camera check: face=absent", reply.note or "")
+
+    async def test_every_row_the_step_out_writes_stays_out_of_scoring(self) -> None:
+        # The scorer and the gate read role-play rows (app/api/src/lib/r1/transcript.ts
+        # computeTranscriptStats: phase === 'roleplay'); aside rows are left out.
+        sim = await self.boot_with("on")
+        await self.into_roleplay(sim, LINE)
+        self.packet(sim, raw(face="present"))
+
+        async def runner(_messages: Any) -> str:
+            return "Yes, I can see you on camera, so back to the call."
+
+        sim.interview._sight_runner = runner
+        saved = len(self.writer.saved)
+        await self.speak(sim, "Can you see me?")
+        await self.finished(sim)
+        await self.until(lambda: any(row["text"] == LINE for row in self.writer.saved[saved:]))
+        rows = self.writer.saved[saved:]
+        self.assertEqual([row["phase"] for row in rows if row["phase"] == "roleplay"], [],
+                         [(row["speaker"], row["phase"], row["text"]) for row in rows])
+
+
 if __name__ == "__main__":
     unittest.main()
