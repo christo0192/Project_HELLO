@@ -19,6 +19,22 @@
  *   POST /presence/still-url   watcher bearer   a presigned PUT for ONE presence still per absence
  *                                               episode (Lexy vision PR 3)
  *   POST /presence/still-done  watcher bearer   that still is uploaded: verified (no database row)
+ *   POST /scene/note           watcher bearer   a scene note (or its failure), relayed to Lexy on topic
+ *                                               r1scene, never stored (vision bundle S2/S3)
+ *   POST /scene/look           WORKER bearer    Lexy asks the watcher machine for a fresh note (S4)
+ *   POST /scene/keep           WORKER bearer    Lexy used a note: the watcher uploads its frame (S5)
+ *   POST /scene/still-url      watcher bearer   a presigned PUT for a kept note's frame (S6)
+ *   POST /scene/still-done     watcher bearer   that frame is uploaded: verified, and the kept note is
+ *                                               stored once in r1_integrity_scene_notes (S6, 0221)
+ *
+ * THE VISION BUNDLE ("she sees"; `R1_LEXY_VISION` off|staff|on, `R1_LEXY_SECOND_PERSON` and
+ * `R1_LEXY_COMPLIMENTS` off|on, all read per request, all off by default). Every `/scene/*` route
+ * answers 404 BEFORE authentication, having read nothing, while `R1_LEXY_VISION` or
+ * `R1_LEXY_CAMERA_TRUTH` is off (or `R1_MEET_INTEGRITY`, as every route). A booking has vision when its
+ * integrity mode is not off, the camera truth is effective for it, and `R1_LEXY_VISION` is `on` (or
+ * `staff` and the booking is a staff trial); only then does the bind carry
+ * `scene: {second_person: <R1_LEXY_SECOND_PERSON is on>}`. Nothing here is scored or shown on a staff
+ * page, and no route reads the stored notes (owner ruling M11).
  *
  * RULES THAT HOLD FOR EVERY ROUTE
  *  - `R1_MEET_INTEGRITY` off (unset, `off` or malformed): 404 `{"error":"not_found"}` BEFORE anything
@@ -98,7 +114,10 @@ import {
 import {
   R1_MEET_INTEGRITY_POSTCALL_INVALID,
   R1_LEXY_CAMERA_TRUTH_INVALID,
+  R1_LEXY_COMPLIMENTS_INVALID,
   R1_LEXY_FACE_EVERY_TIME_INVALID,
+  R1_LEXY_SECOND_PERSON_INVALID,
+  R1_LEXY_VISION_INVALID,
   R1_MEET_INTEGRITY_SWITCH_INVALID,
   r1IntegrityCaptureAllowed,
   r1IntegrityEffectiveMode,
@@ -107,7 +126,11 @@ import {
   r1LexyCameraTruthEffective,
   r1LexyCameraTruthSwitch,
   r1LexyFaceEveryTimeSwitch,
+  r1LexyComplimentsSwitch,
   r1LexyFaceMode,
+  r1LexySecondPersonSwitch,
+  r1LexyVisionEffective,
+  r1LexyVisionSwitch,
   type R1IntegrityMode,
   type R1LexyCameraTruthSetting,
   type R1LexyFaceEveryTimeSetting,
@@ -138,6 +161,18 @@ import {
   pinR1IntegrityCandidate,
   r1MeetPinCandidateSwitch,
 } from '../lib/r1/meet/integrity/pin.js';
+import {
+  r1LexySceneKeepSchema,
+  r1LexySceneLookSchema,
+  r1LexySceneNotePostSchema,
+  r1LexyScenePacket,
+  r1LexySceneStillDoneSchema,
+  r1LexySceneStillUrlSchema,
+  r1LexySceneWatcherAnswer,
+  type R1LexySceneAsked,
+} from '../lib/r1/meet/integrity/scene.js';
+import { createR1IntegritySceneStore, type R1IntegritySceneStore } from '../lib/r1/meet/integrity/scene-store.js';
+import { createR1WatchSceneClient, type R1WatchSceneClient } from '../lib/r1/meet/integrity/watch-client.js';
 import { getR1RecordingConfig, type R1RecordingConfig } from '../lib/r1/recording/config.js';
 import { isUnderPrefix, recordingPrefix } from '../lib/r1/recording/keys.js';
 import { getR1RecordingStore } from '../lib/r1/recording/store-factory.js';
@@ -188,6 +223,10 @@ export interface R1IntegrityRouteDeps {
   readonly pin?: (botId: string, participantId: number) => Promise<unknown>;
   /** Slice 1 test seam: the presence relay (production: LiveKit server data, media-ports.ts). */
   readonly presenceRelay?: R1LexyPresenceRelay;
+  /** Vision bundle test seam: the kept-note writer and the session's booking (0221). */
+  readonly sceneStore?: R1IntegritySceneStore;
+  /** Vision bundle test seam: the watcher's look and keep routes (production: watch-client.ts). */
+  readonly watchScene?: R1WatchSceneClient;
 }
 
 /** Slice 1: closed log categories of the presence route. */
@@ -199,6 +238,20 @@ export const R1_LEXY_PRESENCE_DROPPED = 'r1_lexy_presence_dropped';
  */
 export const R1_LEXY_PRESENCE_STILL_CAP = 200;
 export const R1_LEXY_PRESENCE_STILL_CACHE_MAX = 512;
+
+/** Vision bundle: closed log categories of the scene routes. */
+export const R1_LEXY_SCENE_RELAYED = 'r1_lexy_scene_relayed';
+export const R1_LEXY_SCENE_DROPPED = 'r1_lexy_scene_dropped';
+export const R1_LEXY_SCENE_ASK = 'r1_lexy_scene_ask';
+/** At most this many looks per session in any 60 s, counted on this machine (`capped` past it). */
+export const R1_LEXY_SCENE_LOOK_CAP = 20;
+export const R1_LEXY_SCENE_LOOK_WINDOW_MS = 60_000;
+/** At most this many keeps per session, counted on this machine (`capped` past it). */
+export const R1_LEXY_SCENE_KEEP_CAP = 60;
+/** At most this many distinct kept frames per booking and socket epoch, on this machine (409 cap_reached). */
+export const R1_LEXY_SCENE_STILL_CAP = 60;
+/** Every scene cap map holds at most this many keys (the oldest goes first). */
+export const R1_LEXY_SCENE_CACHE_MAX = 512;
 
 class Answered extends Error {}
 
@@ -275,6 +328,36 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     ?? ((botId: string, participantId: number) => pinR1IntegrityCandidate({ recall: pinRecall!, log }, botId, participantId));
 
   const presenceRelay = deps.presenceRelay ?? createR1LexyPresenceRelay({ now });
+  const sceneStore = deps.sceneStore ?? createR1IntegritySceneStore(supabase);
+  const watchScene = deps.watchScene ?? createR1WatchSceneClient({ env });
+
+  /** Vision bundle: `R1_LEXY_VISION` now, with its alert. */
+  function visionSetting() {
+    const value = r1LexyVisionSwitch(env());
+    if (value.invalid) log.error({ error_category: R1_LEXY_VISION_INVALID });
+    return value.setting;
+  }
+
+  /** Vision bundle: `R1_LEXY_SECOND_PERSON` now, with its alert. */
+  function secondPersonOn(): boolean {
+    const value = r1LexySecondPersonSwitch(env());
+    if (value.invalid) log.error({ error_category: R1_LEXY_SECOND_PERSON_INVALID });
+    return value.setting === 'on';
+  }
+
+  /** Vision bundle: `R1_LEXY_COMPLIMENTS` now, with its alert. */
+  function complimentsOn(): boolean {
+    const value = r1LexyComplimentsSwitch(env());
+    if (value.invalid) log.error({ error_category: R1_LEXY_COMPLIMENTS_INVALID });
+    return value.setting === 'on';
+  }
+
+  /** Whether one booking has vision now (its integrity mode, its camera truth and R1_LEXY_VISION). */
+  function visionFor(booking: R1IntegrityBooking): boolean {
+    if (r1IntegrityEffectiveMode(setting(), booking.staffTrial) === 'off') return false;
+    const cameraTruthOn = r1LexyCameraTruthEffective(cameraTruth(), booking.staffTrial);
+    return cameraTruthOn && r1LexyVisionEffective(visionSetting(), booking.staffTrial, true);
+  }
 
   /** Slice 1: `R1_LEXY_CAMERA_TRUTH` now, with its alert. */
   function cameraTruth(): R1LexyCameraTruthSetting {
@@ -455,6 +538,8 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
           presence_rule: { ...R1_LEXY_PRESENCE_RULE },
         },
       }),
+      // Vision bundle S1: only while vision is effective for the booking (else byte-identical).
+      ...(sight.cameraTruth && visionFor(booking) ? { scene: { second_person: secondPersonOn() } } : {}),
     });
   }));
 
@@ -668,7 +753,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       if (error instanceof Answered && res.statusCode === 409) await removeStillQuietly(flag, body.n);
       throw error;
     }
-    const verdict = await verifyStill(target.objects, target.key);
+    const verdict = (await verifyStill(target.objects, target.key)).state;
     if (verdict !== 'ok') {
       if (verdict === 'bad') await target.objects.remove([target.key]).catch(() => undefined);
       return invalid(res, 'n');
@@ -873,11 +958,247 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       }
       throw error;
     }
-    const verdict = await verifyStill(target.objects, target.key);
+    const verdict = (await verifyStill(target.objects, target.key)).state;
     if (verdict !== 'ok') {
       if (verdict === 'bad') await target.objects.remove([target.key]).catch(() => undefined);
       return invalid(res, 'episode');
     }
+    send(res, 200, { ok: true });
+  }));
+
+  // ── Vision bundle ("she sees"): scene notes, looks, keeps and kept frames ─────────────────────
+  /** Before authentication: 404 having read nothing while R1_LEXY_VISION or the camera truth is off. */
+  function sceneGate(_req: Request, res: Response, next: NextFunction): void {
+    if (cameraTruth() === 'off' || visionSetting() === 'off') return notFound(res);
+    next();
+  }
+
+  /** True for a booking that holds a bot and is not over. */
+  function isLive(booking: R1IntegrityBooking): boolean {
+    return booking.recallBotId !== null && (R1_INTEGRITY_LIVE_STATUSES as readonly string[]).includes(booking.status);
+  }
+
+  // S2 -> S3: nothing is stored; one reliable server data packet to the session room's agent, or nothing.
+  router.post('/scene/note', sceneGate, watcher, handle(async (req, res) => {
+    const body = parse(r1LexySceneNotePostSchema(), req.body, res);
+    const { booking } = await bookingOf(body.booking_id, res);
+    // As /presence: every 404 is final for the socket; no session yet is "not yet" (409 no_session).
+    if (!visionFor(booking) || !isLive(booking)) return notFound(res);
+    await fence(booking, body.epoch, res);
+    if (booking.sessionId === null) return send(res, 409, { error: 'no_session' });
+    const packet = r1LexyScenePacket(body, { secondPerson: secondPersonOn(), compliments: complimentsOn() });
+    const outcome = await presenceRelay.relayScene(booking.id, booking.sessionId, packet);
+    if (outcome === 'relayed') {
+      if (body.seq === 1) log.info({ error_category: R1_LEXY_SCENE_RELAYED, error_type: body.reason });
+    } else if (body.seq <= 2 || body.seq % 12 === 0) {
+      log.warn({ error_category: R1_LEXY_SCENE_DROPPED, error_type: outcome });
+    }
+    send(res, 200, { relayed: outcome === 'relayed' });
+  }));
+
+  /** A bounded map: the oldest key goes first once it holds R1_LEXY_SCENE_CACHE_MAX keys. */
+  function boundedEntry<T>(map: Map<string, T>, key: string, fresh: () => T): T {
+    let entry = map.get(key);
+    if (entry === undefined) {
+      if (map.size >= R1_LEXY_SCENE_CACHE_MAX) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+      }
+      entry = fresh();
+      map.set(key, entry);
+    }
+    return entry;
+  }
+
+  const sceneLooks = new Map<string, number[]>();
+  const sceneKeeps = new Map<string, { n: number }>();
+
+  /** Takes one slot of the session's look or keep cap; null when the cap is reached. The undo gives it back. */
+  function sceneSlot(kind: 'look' | 'keep', sessionId: string): (() => void) | null {
+    if (kind === 'look') {
+      const at = now();
+      const times = boundedEntry(sceneLooks, sessionId, () => [] as number[]);
+      while (times.length > 0 && at - times[0]! >= R1_LEXY_SCENE_LOOK_WINDOW_MS) times.shift();
+      if (times.length >= R1_LEXY_SCENE_LOOK_CAP) return null;
+      times.push(at);
+      return () => {
+        const index = times.lastIndexOf(at);
+        if (index >= 0) times.splice(index, 1);
+      };
+    }
+    const count = boundedEntry(sceneKeeps, sessionId, () => ({ n: 0 }));
+    if (count.n >= R1_LEXY_SCENE_KEEP_CAP) return null;
+    count.n += 1;
+    return () => { count.n = Math.max(0, count.n - 1); };
+  }
+
+  /**
+   * S4/S5: the session's booking (one read beside the booking read), then the watcher machine of the
+   * newest packet. Every outcome is 200 {asked, why?}; a session whose booking is not live, not bound or
+   * without vision is `off`, and nothing is sent.
+   */
+  async function sceneAsk(
+    kind: 'look' | 'keep',
+    sessionId: string,
+    machine: string,
+    payload: (bookingId: string) => Record<string, unknown>,
+  ): Promise<R1LexySceneAsked> {
+    const off: R1LexySceneAsked = { asked: false, why: 'off' };
+    const bookingId = await sceneStore.bookingIdOfSession(sessionId);
+    if (bookingId === null) return off;
+    const booking = await store.booking(bookingId);
+    if (booking === null || booking.sessionId !== sessionId || !isLive(booking) || !visionFor(booking)) return off;
+    const lease = await store.binding(booking.id);
+    if (lease === null || lease.recallBotId !== booking.recallBotId) return off;
+    const undo = sceneSlot(kind, sessionId);
+    if (undo === null) return { asked: false, why: 'capped' };
+    const reply = await watchScene.scene(machine, kind === 'look' ? '/v1/scene/look' : '/v1/scene/keep', payload(booking.id));
+    if (!reply.sent) {
+      undo(); // nothing was sent: the slot is not used
+      return { asked: false, why: reply.reason === 'stale_machine' ? 'stale_machine' : 'unreachable' };
+    }
+    return r1LexySceneWatcherAnswer(kind, reply.reply);
+  }
+
+  function askAnswer(res: Response, answer: R1LexySceneAsked): void {
+    if (!answer.asked) log.info({ error_category: R1_LEXY_SCENE_ASK, error_type: answer.why ?? 'none' });
+    send(res, 200, answer.why === undefined ? { asked: answer.asked } : { asked: answer.asked, why: answer.why });
+  }
+
+  router.post('/scene/look', sceneGate, worker, handle(async (req, res) => {
+    const body = parse(r1LexySceneLookSchema(), req.body, res);
+    askAnswer(res, await sceneAsk('look', body.session_id, body.machine, (bookingId) => ({
+      booking_id: bookingId, epoch: body.epoch, look_id: body.look_id,
+    })));
+  }));
+
+  router.post('/scene/keep', sceneGate, worker, handle(async (req, res) => {
+    const body = parse(r1LexySceneKeepSchema(), req.body, res);
+    askAnswer(res, await sceneAsk('keep', body.session_id, body.machine, (bookingId) => ({
+      booking_id: bookingId, epoch: body.epoch, note_id: body.note_id,
+    })));
+  }));
+
+  // S6: a kept note's frame. As the presence stills, but WITHOUT the capture permission (the owner
+  // allows frames of real candidates while vision is on); the key is under the recording prefix the
+  // erase purges; at most R1_LEXY_SCENE_STILL_CAP distinct notes per booking and epoch on this machine.
+  const sceneStills = new Map<string, Set<string>>();
+
+  function sceneStillAllowed(bookingId: string, epochValue: number, noteId: string): boolean {
+    const notes = boundedEntry(sceneStills, `${bookingId}:${epochValue}`, () => new Set<string>());
+    if (notes.has(noteId)) return true;
+    if (notes.size >= R1_LEXY_SCENE_STILL_CAP) return false;
+    notes.add(noteId);
+    return true;
+  }
+
+  /** The booking of a kept frame, checked (vision, fence, session), or an answer. */
+  async function sceneStillBooking(bookingId: string, epochValue: number, res: Response): Promise<R1IntegrityBooking & { sessionId: string; roundId: string }> {
+    const { booking } = await bookingOf(bookingId, res);
+    if (!visionFor(booking)) {
+      notFound(res);
+      throw new Answered();
+    }
+    await fence(booking, epochValue, res);
+    if (booking.sessionId === null || booking.roundId === null) {
+      send(res, 409, { error: 'no_session' });
+      throw new Answered();
+    }
+    return booking as R1IntegrityBooking & { sessionId: string; roundId: string };
+  }
+
+  /** The frame's key: `<recording prefix>integrity/scene-<note_id>.jpg`, built from validated ids only. */
+  function sceneStillKey(roundId: string, sessionId: string, noteId: string): string {
+    return `${recordingPrefix(roundId, sessionId)}integrity/scene-${noteId}.jpg`;
+  }
+
+  async function sceneStillTarget(sessionId: string, roundId: string, noteId: string, res: Response): Promise<{ key: string; objects: R1ObjectStore }> {
+    const recording = await store.recording(sessionId);
+    if (recording === null) {
+      send(res, 409, { error: 'no_recording' });
+      throw new Answered();
+    }
+    if (recording.status === 'deleted' || recording.deleteRequested) {
+      send(res, 409, { error: 'erased' });
+      throw new Answered();
+    }
+    const config = recordingConfig();
+    const prefix = recordingPrefix(roundId, sessionId);
+    if (!config.enabled || recording.bucket !== config.s3.bucket || recording.prefix !== prefix) {
+      send(res, 503, { error: 'storage_unavailable' });
+      throw new Answered();
+    }
+    const key = sceneStillKey(roundId, sessionId, noteId);
+    if (!isUnderPrefix(key, prefix)) {
+      send(res, 503, { error: 'storage_unavailable' });
+      throw new Answered();
+    }
+    return { key, objects: objectStoreFor(config) };
+  }
+
+  /** Best effort: the frame of an erased attempt, if the recording store is configured. */
+  async function removeSceneStillQuietly(roundId: string, sessionId: string, noteId: string): Promise<void> {
+    try {
+      const config = recordingConfig();
+      if (config.enabled) await objectStoreFor(config).remove([sceneStillKey(roundId, sessionId, noteId)]);
+    } catch {
+      log.warn({ error_category: R1_INTEGRITY_ROUTE_ERROR, error_type: 'scene_still_remove' });
+    }
+  }
+
+  router.post('/scene/still-url', sceneGate, watcher, handle(async (req, res) => {
+    const body = parse(r1LexySceneStillUrlSchema(), req.body, res);
+    const booking = await sceneStillBooking(body.booking_id, body.epoch, res);
+    const { key, objects } = await sceneStillTarget(booking.sessionId, booking.roundId, body.note_id, res);
+    if (!sceneStillAllowed(booking.id, body.epoch, body.note_id)) return send(res, 409, { error: 'cap_reached' });
+    let url: string;
+    try {
+      url = await objects.presignPut(key, R1_INTEGRITY_STILL_URL_TTL_SEC, 'image/jpeg');
+    } catch {
+      log.error({ error_category: R1_INTEGRITY_ROUTE_ERROR, error_type: 'scene_still_presign' });
+      return send(res, 503, { error: 'storage_unavailable' });
+    }
+    // Secret-class: the URL is in this answer only, never logged.
+    send(res, 200, { put_url: url, headers: { 'content-type': 'image/jpeg' } });
+  }));
+
+  router.post('/scene/still-done', sceneGate, watcher, handle(async (req, res) => {
+    const body = parse(r1LexySceneStillDoneSchema(), req.body, res);
+    const booking = await sceneStillBooking(body.booking_id, body.epoch, res);
+    let target: { key: string; objects: R1ObjectStore };
+    try {
+      target = await sceneStillTarget(booking.sessionId, booking.roundId, body.note_id, res);
+    } catch (error) {
+      // Erased meanwhile: the frame may have landed after the prefix purge; remove it now.
+      if (error instanceof Answered && res.statusCode === 409) await removeSceneStillQuietly(booking.roundId, booking.sessionId, body.note_id);
+      throw error;
+    }
+    const verdict = await verifyStill(target.objects, target.key);
+    if (verdict.state !== 'ok') {
+      if (verdict.state === 'bad') await target.objects.remove([target.key]).catch(() => undefined);
+      return invalid(res, 'still');
+    }
+    const stored = await sceneStore.insertNote({
+      sessionId: booking.sessionId,
+      roundId: booking.roundId,
+      noteId: body.note_id,
+      epoch: body.epoch,
+      reason: body.reason,
+      note: body.note,
+      frameKey: target.key,
+      frameBytes: verdict.bytes,
+      model: body.model,
+      latencyMs: body.latency_ms,
+      tokensIn: body.tokens_in,
+      tokensOut: body.tokens_out,
+    });
+    if (stored === 'erased') {
+      await removeSceneStillQuietly(booking.roundId, booking.sessionId, body.note_id);
+      return send(res, 409, { error: 'erased' });
+    }
+    // The (session, round) pair is not an attempt: as a booking whose attempt has no session yet.
+    if (stored === 'not_found') return send(res, 409, { error: 'no_session' });
+    // A duplicate (a retried still-done) is success.
     send(res, 200, { ok: true });
   }));
 
@@ -934,20 +1255,22 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
 
 /**
  * A still is accepted when it exists, is 1..300 KB, and starts with the JPEG start-of-image marker.
- * `missing` (not uploaded yet) leaves it; `bad` is removed by the caller.
+ * `missing` (not uploaded yet) leaves it; `bad` is removed by the caller. `bytes` is the stored object's
+ * size from its head (0 when there is no head).
  */
-async function verifyStill(objects: R1ObjectStore, key: string): Promise<'ok' | 'missing' | 'bad'> {
+async function verifyStill(objects: R1ObjectStore, key: string): Promise<{ state: 'ok' | 'missing' | 'bad'; bytes: number }> {
   const head = await objects.head(key).catch(() => null);
-  if (head === null) return 'missing';
-  if (!(head.bytes >= 1 && head.bytes <= R1_INTEGRITY_MAX_STILL_BYTES)) return 'bad';
+  if (head === null) return { state: 'missing', bytes: 0 };
+  const bytes = head.bytes;
+  if (!(bytes >= 1 && bytes <= R1_INTEGRITY_MAX_STILL_BYTES)) return { state: 'bad', bytes };
   try {
     const stream = await objects.read(key);
     for await (const chunk of stream) {
-      return chunk.length >= 3 && chunk[0] === 0xff && chunk[1] === 0xd8 && chunk[2] === 0xff ? 'ok' : 'bad';
+      return { state: chunk.length >= 3 && chunk[0] === 0xff && chunk[1] === 0xd8 && chunk[2] === 0xff ? 'ok' : 'bad', bytes };
     }
-    return 'bad';
+    return { state: 'bad', bytes };
   } catch {
-    return 'missing';
+    return { state: 'missing', bytes };
   }
 }
 

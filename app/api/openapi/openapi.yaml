@@ -1142,6 +1142,69 @@ paths:
         '404': { description: not_found. }
         '409': { description: stale_epoch, no_session, no_recording or erased. }
         '503': { description: 'integrity_auth_not_configured, storage_unavailable or service_unavailable.' }
+  /api/internal/r1/integrity/v1/scene/note:
+    post:
+      tags: [r1]
+      operationId: relayR1LexySceneNote
+      summary: A scene note (or its failure), relayed to Lexy and never stored (watcher bearer; vision bundle S2/S3, dark)
+      description: '404 not_found having read nothing, before authentication, while R1_LEXY_VISION is off (the default; also any unknown value, with the closed alert r1_lexy_vision_invalid) or R1_LEXY_CAMERA_TRUTH is off, and, as every integrity route, while R1_MEET_INTEGRITY is off. A booking has vision when its integrity mode is not off, the camera truth is effective for it, and R1_LEXY_VISION is on (every booking) or staff (staff trials only); 404 for any other booking, one with no bot or one past its call (final for the socket). Strict body: booking_id, epoch (the live socket epoch, else 409 stale_epoch), seq (1 or more), note_id (^[0-9]{1,6}-[0-9]{1,6}$), reason (first, periodic, change, look, second_person), age_ms (0 to 60000), machine (^[a-z0-9]{1,32}$), optional look_id (^[a-z0-9]{1,16}$), exactly one of note (the normalised scene note: exactly 15 keys, 13 closed words and the sorted distinct lists objects and accessories, accessories never empty) or failed (timeout, refused, bad_note, forbidden, no_frame, no_face, budget, error), and optional second_person (the appearance id, ^[0-9]{1,6}-[0-9]{1,6}$) only beside a note with other_people yes, confidence high and faces 2 or 3+. 409 no_session while the attempt has no session yet. Nothing is written: one reliable LiveKit server data packet on topic r1scene to the agent participant of the session room only ({"v":1,"kind":"scene",epoch,seq,note_id,reason,age_ms,machine} plus whichever of look_id, note, failed and second_person were posted; second_person only while R1_LEXY_SECOND_PERSON is on; "compliments": true only while R1_LEXY_COMPLIMENTS is on); with no agent known nothing is sent (never a broadcast). Answers {"relayed": true|false}. Cache-Control: no-store.'
+      responses:
+        '200': { description: '{"relayed":true} or {"relayed":false} (no agent, no room, or the send failed; dropped)' }
+        '400': { description: invalid_request. }
+        '401': { description: A missing or wrong watcher bearer (no body). }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch, or no_session while the attempt has no session yet. }
+        '503': { description: integrity_auth_not_configured or service_unavailable. }
+  /api/internal/r1/integrity/v1/scene/look:
+    post:
+      tags: [r1]
+      operationId: askR1LexySceneLook
+      summary: Lexy asks the watcher machine for a fresh scene note (WORKER bearer; vision bundle S4, dark)
+      description: 'Same switch gates as scene/note (404 before authentication). The voice worker''s existing credential, exactly as /intervention. Strict body: session_id, epoch and machine (^[a-z0-9]{1,32}$) of the newest scene packet, look_id (^[a-z0-9]{1,16}$), reason (question, compliment). Every outcome is 200 {"asked": true} or {"asked": false, "why": not_here|stale_machine|unreachable|capped|no_face|off}: off for a session whose booking is not live, not bound or without vision (nothing is sent); stale_machine when the machine is malformed or not in a set R1_WATCH_MACHINE_IDS (nothing is sent); otherwise POST /v1/scene/look {booking_id, epoch, look_id} to that machine with fly-force-instance-id always set and a 1.5 s cap: watcher 200 queued true is asked, 404 (no socket for that booking and epoch) is not_here, a timeout or network failure (or an unconfigured watcher client) is unreachable, the watcher''s own capped, no_face or off passes through. At most 20 looks per session in any 60 s on one API machine (capped).'
+      responses:
+        '200': { description: '{"asked":true} or {"asked":false,"why":"..."}' }
+        '400': { description: invalid_request. }
+        '401': { description: A missing or wrong worker bearer. }
+        '404': { description: not_found (a switch is off). }
+        '503': { description: service_unavailable. }
+  /api/internal/r1/integrity/v1/scene/keep:
+    post:
+      tags: [r1]
+      operationId: keepR1LexySceneNote
+      summary: Lexy used a scene note; the watcher uploads its frame (WORKER bearer; vision bundle S5, dark)
+      description: 'As scene/look. Strict body: session_id, epoch, machine, note_id (^[0-9]{1,6}-[0-9]{1,6}$). Forwarded as POST /v1/scene/keep {booking_id, epoch, note_id}. Answers as look, plus why gone (the watcher no longer holds that note); the watcher passes through gone, capped or off. At most 60 keeps per session on one API machine (capped).'
+      responses:
+        '200': { description: '{"asked":true} or {"asked":false,"why":"..."}' }
+        '400': { description: invalid_request. }
+        '401': { description: A missing or wrong worker bearer. }
+        '404': { description: not_found (a switch is off). }
+        '503': { description: service_unavailable. }
+  /api/internal/r1/integrity/v1/scene/still-url:
+    post:
+      tags: [r1]
+      operationId: presignR1LexySceneStill
+      summary: A presigned PUT for a kept scene note's frame (watcher bearer; vision bundle S6, dark)
+      description: 'Same switch gates as scene/note; 404 for a booking without vision. No capture permission is needed (the owner allows frames of real candidates while vision is on). Strict body: booking_id, epoch (the live socket epoch, else 409 stale_epoch), note_id, bytes (1 to 307200), sha256 (64 lowercase hex). The key is <recording prefix>integrity/scene-<note_id>.jpg, under the prefix the erase purges. At most 60 distinct notes per booking and epoch on one API machine (409 cap_reached); a known note may ask again. 409 no_session, then no_recording or erased; 503 storage_unavailable. The URL is never logged and no staff route signs these keys.'
+      responses:
+        '200': { description: '{"put_url": "<presigned PUT, 300 s>", "headers": {"content-type": "image/jpeg"}}' }
+        '400': { description: invalid_request. }
+        '401': { description: A missing or wrong watcher bearer (no body). }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch, cap_reached, no_session, no_recording or erased. }
+        '503': { description: 'integrity_auth_not_configured, storage_unavailable or service_unavailable.' }
+  /api/internal/r1/integrity/v1/scene/still-done:
+    post:
+      tags: [r1]
+      operationId: storeR1LexySceneNote
+      summary: The kept frame is uploaded; the kept note is stored once (watcher bearer; vision bundle S6, migration 0221, dark)
+      description: 'Same gates as scene/still-url. Strict body: booking_id, epoch, note_id, reason, note (the strict scene note), model (1 to 64 printable characters), latency_ms (0 to 60000), tokens_in (0 to 100000), tokens_out (0 to 10000). The frame must exist, be 1 to 307200 bytes and start with the JPEG marker; a bad one is removed and the answer is 400 field still (also while it is not uploaded yet). Then one r1_integrity_scene_notes row (frame_bytes from the stored object), idempotent on (session, note id): a duplicate is success. An attempt erased meanwhile: 409 erased and the frame is removed. Before migration 0221 is applied the write is 503 service_unavailable (the watcher drops that post).'
+      responses:
+        '200': { description: '{"ok":true}' }
+        '400': { description: invalid_request. }
+        '401': { description: A missing or wrong watcher bearer (no body). }
+        '404': { description: not_found. }
+        '409': { description: stale_epoch, no_session, no_recording or erased. }
+        '503': { description: 'integrity_auth_not_configured, storage_unavailable or service_unavailable.' }
   /api/internal/r1/integrity/v1/live:
     get:
       tags: [r1]

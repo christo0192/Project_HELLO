@@ -283,8 +283,14 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     // M044 S03: the delayed ask re-check (ruling R17), planned onto the r1-meet queue.
     'app/api/src/lib/r1/meet/integrity/recheck.js',
     'app/api/src/lib/r1/meet/integrity/rules.js',
+    // Lexy vision bundle ("she sees"): the scene schemas and packet, the kept-note writer and the
+    // watcher's scene client; every /scene/* route answers 404 having read nothing while R1_LEXY_VISION
+    // is off (r1-lexy-scene.test.ts).
+    'app/api/src/lib/r1/meet/integrity/scene-store.js',
+    'app/api/src/lib/r1/meet/integrity/scene.js',
     'app/api/src/lib/r1/meet/integrity/store.js',
     'app/api/src/lib/r1/meet/integrity/switch.js',
+    'app/api/src/lib/r1/meet/integrity/watch-client.js',
     'app/api/src/lib/r1/meet/integrity/wire.js',
     'app/api/src/lib/r1/meet/media-ports.js',
     'app/api/src/lib/r1/meet/profiles.js',
@@ -293,6 +299,8 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   // Lexy vision (0219): the voice worker's utterance report, on its own prefix. It answers 404 having
   // read nothing while R1_MEET_INTEGRITY is off (r1-integrity-utterances-route.test.ts).
   'app/api/src/routes/r1-integrity-utterances.ts': [
+    // Vision bundle (0221): the note id pattern and the closed subject list of the two scene kinds.
+    'app/api/src/lib/r1/meet/integrity/scene.js',
     'app/api/src/lib/r1/meet/integrity/store.js',
     'app/api/src/lib/r1/meet/integrity/switch.js',
     'app/api/src/lib/r1/meet/integrity/utterances-store.js',

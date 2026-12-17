@@ -847,7 +847,12 @@ describe('OpenAPI document integrity', () => {
     //   switches, conversations (list, one, done), questions (list, dismiss), answers (list and add,
     //   edit, archive), Lexy invites (invite, eligible, again) and Lexy test numbers (add, clear).
     //   Inline bodies, no new schema. 252 + 15 = 267.
-    expect(Object.keys(paths).length).toBe(267);
+    // Lexy vision bundle "she sees" (0221, dark) adds FIVE internal paths: POST
+    //   /api/internal/r1/integrity/v1/scene/note (watcher; relayed to the room's agent, never stored),
+    //   .../scene/look and .../scene/keep (worker; forwarded to the watcher machine), .../scene/still-url
+    //   and .../scene/still-done (watcher; the kept note's frame and its one row). Inline bodies, no new
+    //   schema. 267 + 5 = 272.
+    expect(Object.keys(paths).length).toBe(272);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1340,6 +1345,13 @@ describe('auth boundary vs spec security model', () => {
     // Lexy vision PR 3: same watcher bearer; 404 while R1_LEXY_CAMERA_TRUTH or R1_LEXY_FACE_EVERY_TIME is off.
     'POST /api/internal/r1/integrity/v1/presence/still-url',
     'POST /api/internal/r1/integrity/v1/presence/still-done',
+    // Lexy vision bundle: the watcher bearer (note, still-url, still-done) or the worker bearer (look,
+    // keep); 404 before authentication while R1_LEXY_VISION or R1_LEXY_CAMERA_TRUTH is off.
+    'POST /api/internal/r1/integrity/v1/scene/note',
+    'POST /api/internal/r1/integrity/v1/scene/look',
+    'POST /api/internal/r1/integrity/v1/scene/keep',
+    'POST /api/internal/r1/integrity/v1/scene/still-url',
+    'POST /api/internal/r1/integrity/v1/scene/still-done',
     // Lexy vision (0219): the worker's utterance report, same worker bearer as /intervention, 404
     // while R1_MEET_INTEGRITY is off; its own prefix, so never the recruiter envelope either.
     'POST /api/internal/r1/integrity-utterances/v1/utterances',
