@@ -21,6 +21,7 @@ on:
       - 'scripts/test-phone-hangup-close.sh'
       - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-phone-routing.sh'
+      - 'scripts/test-whatsapp.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -85,6 +86,7 @@ on:
       - 'scripts/test-phone-hangup-close.sh'
       - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-phone-routing.sh'
+      - 'scripts/test-whatsapp.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -303,6 +305,18 @@ jobs:
       # due-queue head. 0209 leaves New Lead leads out of the Business impact read model.
       - name: Cold / warm call routing 0208 and 0209 (isolated real Postgres)
         run: bash scripts/test-phone-routing.sh
+
+  whatsapp-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # 0216 puts the WhatsApp gate into admission, the dialable due read and the sibling block.
+      # Only a real Postgres running the production RPCs proves that while nothing was ever switched
+      # on every answer is today's, that a New Lead is never dialled without a Yes, that a Hello
+      # Christy call is never lost to a message that could not go, and that a STOP always acts.
+      - name: WhatsApp before the call 0216 and 0217 (isolated real Postgres)
+        run: bash scripts/test-whatsapp.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

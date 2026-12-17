@@ -109,6 +109,21 @@ function loadAxeSource(): string {
 }
 
 /**
+ * Wait for entrance animations to finish, so axe measures the colours a person reads and not a frame
+ * of a fade-in (the booked card's date rises over 680 ms; measured half way it read #bcbcbc on paper).
+ * Endless animations are ignored. After 3 s the audit runs anyway: nothing is skipped or relaxed.
+ */
+async function entrancesFinished(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const finite = document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(Number(a.effect?.getComputedTiming().endTime)));
+    await Promise.race([
+      Promise.allSettled(finite.map((a) => a.finished)),
+      new Promise((resolve) => setTimeout(resolve, 3_000)),
+    ]);
+  });
+}
+
+/**
  * Run axe on the current page state and persist the result for the summary.
  * With `strict` (or under `E2E_AXE_STRICT=1`), a serious or critical
  * violation also fails the test — as a soft assertion, so the rest of the
@@ -116,6 +131,7 @@ function loadAxeSource(): string {
  */
 export async function auditA11y(page: Page, testInfo: TestInfo, name: string, { strict = false } = {}): Promise<AxeRecord> {
   await page.addScriptTag({ content: loadAxeSource() });
+  await entrancesFinished(page);
   const { violations, exempt } = await page.evaluate(async ({ tags, minRatio }) => {
     const axe = (window as unknown as { axe: { run: (ctx: Document, opts: unknown) => Promise<{ violations: Array<Record<string, unknown>> }> } }).axe;
     const result = await axe.run(document, { runOnly: { type: 'tag', values: tags }, resultTypes: ['violations'] });

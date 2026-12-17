@@ -173,6 +173,7 @@ import {
   readR1MeetStaffTrialAnswer,
 } from './lib/r1-meet-bookings';
 import type { R1MeetBookingsQuery } from './lib/r1-meet-bookings';
+import { parseWhatsappThreads, type WhatsappThread } from './lib/whatsapp';
 
 export { ApiError };
 
@@ -936,6 +937,11 @@ export const api = {
   getCandidateAshbyWorkflow: (candidateId: string) =>
     request<AshbyCandidateWorkflowResponse>(
       `/api/candidates/${encodeURIComponent(candidateId)}/ashby-workflow`,
+    ),
+  // M050 (W15): Christy's WhatsApp threads for the candidate page's read-only panel, parsed closed.
+  getCandidateWhatsapp: (candidateId: string, signal?: AbortSignal): Promise<WhatsappThread[]> =>
+    request<unknown>(`/api/candidates/${encodeURIComponent(candidateId)}/whatsapp`, { signal }).then(
+      parseWhatsappThreads,
     ),
   getAshbyScopedReviewWorkflow: (applicationLinkId: string) =>
     request<AshbyCandidateWorkflowResponse>(

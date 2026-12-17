@@ -75,7 +75,8 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_model_governance*.py' -v
       - name: Current-state byte-identity vs baseline
         run: |
-          git diff --exit-code b3f1f301ecc2480f04e903e25248aa24c5472833 -- config/current-state.json
+          # Baseline is #384, the last change to this file (evidenceDate only).
+          git diff --exit-code 7de1d9a303128c1be488060eb0bc69ae0fdd0161 -- config/current-state.json
           echo "config/current-state.json unchanged from baseline"
       - name: Offline deterministic SAST
         run: bash scripts/sast.sh

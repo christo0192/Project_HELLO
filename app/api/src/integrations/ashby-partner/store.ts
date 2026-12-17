@@ -592,6 +592,40 @@ export interface PhoneFacts {
   callAt: string | null;
   result: { assessmentId: string; recommendation: PhoneRecommendation | null; overallScore: number | null; thin: boolean } | null;
   decisionBlocked: boolean;
+  /** 0217 (M050): the WhatsApp message before the call, when a thread exists for this application. */
+  whatsapp?: PhoneWhatsappFacts;
+}
+
+/** `whatsapp_phone_facts` (0216) states, per lane. Closed: anything else makes the answer unreadable. */
+export const PHONE_WHATSAPP_STATES = {
+  cold: ['opted_out', 'late_yes', 'deferred', 'yes', 'no', 'undeliverable', 'no_reply', 'asked', 'not_asked'],
+  warm: ['opted_out', 'no', 'deferred', 'notice_sent', 'notice_failed', 'notice_skipped'],
+} as const;
+export type PhoneWhatsappState =
+  | (typeof PHONE_WHATSAPP_STATES.cold)[number]
+  | (typeof PHONE_WHATSAPP_STATES.warm)[number];
+
+export interface PhoneWhatsappFacts {
+  lane: 'warm' | 'cold';
+  state: PhoneWhatsappState;
+  at: string | null;
+  until: string | null;
+  needsTeam: boolean;
+}
+
+/** The optional `whatsapp` key (0217), parsed closed; undefined when it does not fit. */
+function parseWhatsappFacts(value: unknown): PhoneWhatsappFacts | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const w = value as Row;
+  const keys = Object.keys(w);
+  if (keys.length !== 5 || !['lane', 'state', 'at', 'until', 'needs_team'].every((k) => keys.includes(k))) return undefined;
+  if (w.lane !== 'warm' && w.lane !== 'cold') return undefined;
+  const states: readonly string[] = PHONE_WHATSAPP_STATES[w.lane];
+  if (typeof w.state !== 'string' || !states.includes(w.state)) return undefined;
+  const at = instantOrNull(w.at);
+  const until = instantOrNull(w.until);
+  if (at === undefined || until === undefined || typeof w.needs_team !== 'boolean') return undefined;
+  return { lane: w.lane, state: w.state as PhoneWhatsappState, at, until, needsTeam: w.needs_team };
 }
 
 export type PhoneFactsRead = { ok: true; facts: PhoneFacts } | { ok: false };
@@ -626,7 +660,15 @@ export function parsePhoneFacts(value: unknown): PhoneFactsRead {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return bad;
   const f = value as Row;
   const keys = Object.keys(f);
-  if (keys.length !== PHONE_FACT_KEYS.length || !PHONE_FACT_KEYS.every((k) => keys.includes(k))) return bad;
+  // 0217: an eleventh key, `whatsapp`, only when a WhatsApp thread exists (absent otherwise, so the
+  // answer is byte for byte the 0213 one while WhatsApp is dark).
+  const hasWhatsapp = keys.includes('whatsapp');
+  if (keys.length !== PHONE_FACT_KEYS.length + (hasWhatsapp ? 1 : 0) || !PHONE_FACT_KEYS.every((k) => keys.includes(k))) return bad;
+  let whatsapp: PhoneWhatsappFacts | undefined;
+  if (hasWhatsapp) {
+    whatsapp = parseWhatsappFacts(f.whatsapp);
+    if (whatsapp === undefined) return bad;
+  }
   if (typeof f.linked !== 'boolean' || typeof f.late !== 'boolean' || typeof f.decision_blocked !== 'boolean') return bad;
   const candidateId = uuidOrNull(f.candidate_id);
   const callAt = instantOrNull(f.call_at);
@@ -678,6 +720,7 @@ export function parsePhoneFacts(value: unknown): PhoneFactsRead {
       callAt,
       result,
       decisionBlocked: f.decision_blocked,
+      ...(whatsapp !== undefined ? { whatsapp } : {}),
     },
   };
 }

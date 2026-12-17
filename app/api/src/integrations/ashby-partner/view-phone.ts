@@ -58,7 +58,7 @@
  */
 
 import { firstWebOrigin } from './invite-token.js';
-import type { CallNowFacts, CallNowOutcome, PartnerAssessmentView, PhoneBlock, PhoneFacts } from './store.js';
+import type { CallNowFacts, CallNowOutcome, PartnerAssessmentView, PhoneBlock, PhoneFacts, PhoneWhatsappState } from './store.js';
 import type { AshbyDataValue, AshbyUpdateBody, AshbyView } from './view.js';
 
 /** The recruiter-visible words. Plain, no em dash. */
@@ -94,6 +94,28 @@ export const PHONE_VIEW_WORDS = Object.freeze({
   expired: 'No screening took place in 30 days',
   unscored: 'The call was not scored in 7 days. Ask for a re-screen in HIKU.',
   cancelledHere: 'Cancelled in HIKU',
+  // 0216 / 0217 (M050): the WhatsApp message before the call.
+  whatsappLabel: 'WhatsApp',
+  whatsappNo: 'Said no on WhatsApp.',
+  whatsappNoReply: 'No reply on WhatsApp in 48 hours, so Christy did not call.',
+  whatsappUndeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
+  whatsappOptOut: 'Candidate stopped the calls on WhatsApp',
+});
+
+/** 0217 (M050): one plain sentence per WhatsApp state, shown on an open row as a "WhatsApp" line. */
+export const PHONE_WHATSAPP_SENTENCES: Readonly<Record<PhoneWhatsappState, string>> = Object.freeze({
+  not_asked: 'Not asked on WhatsApp yet. Christy calls New Lead candidates only after a yes.',
+  asked: 'Asked on WhatsApp. Christy calls after the candidate says yes.',
+  yes: 'Said yes on WhatsApp.',
+  deferred: 'Asked on WhatsApp to be called later.',
+  late_yes: 'Said yes on WhatsApp after the question closed. The hiring team follows up.',
+  no: PHONE_VIEW_WORDS.whatsappNo,
+  no_reply: PHONE_VIEW_WORDS.whatsappNoReply,
+  undeliverable: PHONE_VIEW_WORDS.whatsappUndeliverable,
+  opted_out: 'Stopped the calls on WhatsApp.',
+  notice_sent: 'Told on WhatsApp before the call.',
+  notice_failed: 'The WhatsApp message could not be sent. Christy calls anyway.',
+  notice_skipped: 'No WhatsApp message was sent. Christy calls anyway.',
 });
 
 /** One plain sentence per reason Christy is not calling (`partner_phone_facts.block`). */
@@ -171,8 +193,24 @@ interface PhoneParts {
   ended: boolean;
 }
 
-/** The open rows of the table, from the facts alone (the assessment is starting or active). */
+/**
+ * The open rows of the table, from the facts alone (the assessment is starting or active). 0217: an
+ * open row (not complete) with WhatsApp facts carries one more line, "WhatsApp", in a plain sentence.
+ * Without the `whatsapp` key the answer is exactly the 0213 one.
+ */
 function phoneParts(f: PhoneFacts): PhoneParts {
+  const parts = phonePartsBefore0217(f);
+  if (f.whatsapp === undefined || parts.complete) return parts;
+  const line: AshbyDataValue = {
+    identifier: 'whatsapp',
+    label: PHONE_VIEW_WORDS.whatsappLabel,
+    type: 'string',
+    value: PHONE_WHATSAPP_SENTENCES[f.whatsapp.state],
+  };
+  return { ...parts, meta: [...parts.meta, line] };
+}
+
+function phonePartsBefore0217(f: PhoneFacts): PhoneParts {
   const part = (code: PhoneParts['code'], s: AshbyDataValue, o: Partial<Omit<PhoneParts, 'code' | 'status'>> = {}): PhoneParts =>
     ({ code, status: s, meta: o.meta ?? [], complete: o.complete ?? false, ended: o.ended ?? false, ...(o.result ? { result: o.result } : {}) });
   const ended = (code: PhoneParts['code'], s: AshbyDataValue, meta: AshbyDataValue[] = []): PhoneParts =>
@@ -214,6 +252,17 @@ function phoneParts(f: PhoneFacts): PhoneParts {
   if (state === 'cancelled' && reason === 'stage_conflict') {
     return ended('phone_not_called', status(PHONE_VIEW_WORDS.notCalled, PHONE_VIEW_WORDS.notCalledStageHelp));
   }
+  // 0216: the WhatsApp message before the call closed the cycle; Christy never called.
+  if (state === 'cancelled' && reason === 'whatsapp_not_interested') {
+    return ended('phone_not_interested', status(PHONE_VIEW_WORDS.notInterested, PHONE_VIEW_WORDS.whatsappNo));
+  }
+  if (state === 'cancelled' && reason === 'whatsapp_no_reply') {
+    return ended('phone_not_called', status(PHONE_VIEW_WORDS.notCalled, PHONE_VIEW_WORDS.whatsappNoReply));
+  }
+  if (state === 'cancelled' && reason === 'whatsapp_undeliverable') {
+    return ended('phone_not_called', status(PHONE_VIEW_WORDS.notCalled, PHONE_VIEW_WORDS.whatsappUndeliverable));
+  }
+  if (state === 'cancelled' && reason === 'whatsapp_opt_out') return ended('phone_declined', status(PHONE_VIEW_WORDS.whatsappOptOut));
   if (state === 'cancelled' && reason === 'cancelled_in_ashby') {
     return ended('phone_stopped', status(PHONE_VIEW_WORDS.stoppedFromAshby, PHONE_VIEW_WORDS.stoppedFromAshbyHelp));
   }
