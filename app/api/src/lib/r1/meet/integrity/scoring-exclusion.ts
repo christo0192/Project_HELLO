@@ -9,7 +9,8 @@
  *  - the CANDIDATE rows at its `reply_turn_indexes` (the held replies, never answered by the model);
  *  - the row at each utterance's `transcript_turn_index` (Lexy vision, migration 0219): a bot
  *    utterance leaves out only a BOT row (her face or camera line), a candidate utterance only a
- *    CANDIDATE row (a turn held during the episode);
+ *    CANDIDATE row (a turn held during the episode), and held turns only within a plausible share
+ *    (see `R1IntegrityUtteranceAudit`);
  *  - as a backstop, a BOT row whose text is exactly one of Lexy's integrity rule lines or the neutral
  *    answer (lines.ts `R1_INTEGRITY_BACKSTOP_TEXTS`): the worker's report may not have arrived, or
  *    its line index may be null (ruling R4).
@@ -77,7 +78,26 @@ export function r1IntegrityExcludedTurns(
 }
 
 /**
- * How many utterance rows the voice says it posted for the session: the non-negative integer
+ * The number of DISTINCT utterance rows among `rows`: distinct (`speaker`, `transcript_turn_index`)
+ * keys, the unit `session_facts.integrity_utterances` counts (review S2). A row it cannot read is not
+ * counted. Pure.
+ */
+export function r1IntegrityDistinctUtterances(rows: readonly unknown[] | null | undefined): number {
+  const keys = new Set<string>();
+  for (const row of rows ?? []) {
+    if (typeof row !== 'object' || row === null) continue;
+    const { speaker, transcript_turn_index: value } = row as Record<string, unknown>;
+    const index = turnIndex(value);
+    if (index === null || (speaker !== 'bot' && speaker !== 'candidate')) continue;
+    keys.add(`${speaker}:${index}`);
+  }
+  return keys.size;
+}
+
+/**
+ * `session_facts.integrity_utterances` (review S2) is "the number of distinct rows the route stored
+ * for this session (distinct speaker + transcript turn index), never attempts, retries or refused
+ * rows": the voice counts a row once, when the route first answers 200 for its key. This reads it:
  * `integrity_utterances` of the LATEST `session_facts` row (latest by `created_at`, as the
  * administration log parser reads it, lib/r1/admin-log.ts), or null when there is no such row or the
  * value is missing or malformed. Pure.
@@ -108,6 +128,98 @@ export interface R1IntegrityTurnRowLike {
   readonly turn_index: unknown;
   readonly speaker: unknown;
   readonly text: unknown;
+  /** Read for the held-turn cap only (`roleplay`, `icebreaker`, `wrapup` are scored). */
+  readonly phase?: unknown;
+}
+
+/** The candidate phases the scorer takes evidence from (transcript.ts `computeTranscriptStats`). */
+const SCORED_PHASES: ReadonlySet<unknown> = new Set(['roleplay', 'icebreaker', 'wrapup']);
+
+/**
+ * What the utterance rows did to one transcript (review M3; the owner's rule: nothing here may block
+ * or fail a verdict).
+ *  - A row whose `transcript_turn_index` names no transcript row (`unknownIndex`), or a row of the
+ *    other speaker (`speakerMismatch`), is ignored and counted, never an error.
+ *  - Bot rows (her face and camera lines) are always left out.
+ *  - `candidate_held` rows are left out only while they are plausible: at most HALF of the
+ *    candidate's role-play turns (the scored phase), and never every candidate turn the scorer could
+ *    use (role-play, icebreaker, wrap-up). Beyond that the whole held exclusion is ignored for the
+ *    session (`heldApplied: false`; those turns are scored as normal) and the assessment records
+ *    `implausible` with `heldTurns` and `candidateTurns` (the role-play counts).
+ */
+export interface R1IntegrityUtteranceAudit {
+  readonly heldApplied: boolean;
+  /** Held rows on the candidate's role-play turns, and those turns. */
+  readonly heldTurns: number;
+  readonly candidateTurns: number;
+  readonly unknownIndex: number;
+  readonly speakerMismatch: number;
+}
+
+/**
+ * The transcript rows to score (see `withoutR1IntegrityTurns`) and what the utterance rows did
+ * (`R1IntegrityUtteranceAudit`). Pure; the input is not modified and the kept rows are the same
+ * objects, in the same order.
+ */
+export function r1IntegrityTurnsToScore<T extends R1IntegrityTurnRowLike>(
+  rows: readonly T[],
+  interventionRows: readonly unknown[] | null | undefined,
+  utteranceRows?: readonly unknown[] | null,
+): { rows: T[]; audit: R1IntegrityUtteranceAudit } {
+  const fromInterventions = r1IntegrityExcludedTurns(interventionRows);
+  const bot = new Set(fromInterventions.bot);
+  const candidate = new Set(fromInterventions.candidate);
+  const speakersAt = new Map<number, Set<unknown>>();
+  for (const row of rows) {
+    const index = turnIndex(row.turn_index);
+    if (index === null) continue;
+    const speakers = speakersAt.get(index) ?? new Set<unknown>();
+    speakers.add(row.speaker);
+    speakersAt.set(index, speakers);
+  }
+  const held = new Set<number>();
+  let unknownIndex = 0;
+  let speakerMismatch = 0;
+  for (const row of utteranceRows ?? []) {
+    if (typeof row !== 'object' || row === null) continue;
+    const { speaker, transcript_turn_index: value } = row as Record<string, unknown>;
+    const index = turnIndex(value);
+    if (index === null || (speaker !== 'bot' && speaker !== 'candidate')) continue;
+    const speakers = speakersAt.get(index);
+    if (speakers === undefined) {
+      unknownIndex += 1;
+    } else if (!speakers.has(speaker)) {
+      speakerMismatch += 1;
+    } else if (speaker === 'bot') {
+      bot.add(index);
+    } else {
+      held.add(index);
+    }
+  }
+  let candidateTurns = 0;
+  let heldTurns = 0;
+  let scoredTurns = 0;
+  let scoredLeft = 0;
+  for (const row of rows) {
+    if (row.speaker !== 'candidate') continue;
+    const index = turnIndex(row.turn_index);
+    const isHeld = index !== null && held.has(index);
+    if (row.phase === 'roleplay') {
+      candidateTurns += 1;
+      if (isHeld) heldTurns += 1;
+    }
+    if (SCORED_PHASES.has(row.phase)) {
+      scoredTurns += 1;
+      if (!isHeld && !(index !== null && candidate.has(index))) scoredLeft += 1;
+    }
+  }
+  const heldApplied = heldTurns * 2 <= candidateTurns && !(scoredTurns > 0 && scoredLeft === 0 && held.size > 0);
+  if (heldApplied) for (const index of held) candidate.add(index);
+  const turns: R1IntegrityExcludedTurns = { bot, candidate };
+  return {
+    rows: rows.filter((row) => !excluded(row, turns)),
+    audit: { heldApplied, heldTurns, candidateTurns, unknownIndex, speakerMismatch },
+  };
 }
 
 /** Whether one row is left out (see the header). */
@@ -130,6 +242,5 @@ export function withoutR1IntegrityTurns<T extends R1IntegrityTurnRowLike>(
   interventionRows: readonly unknown[] | null | undefined,
   utteranceRows?: readonly unknown[] | null,
 ): T[] {
-  const turns = r1IntegrityExcludedTurns(interventionRows, utteranceRows);
-  return rows.filter((row) => !excluded(row, turns));
+  return r1IntegrityTurnsToScore(rows, interventionRows, utteranceRows).rows;
 }

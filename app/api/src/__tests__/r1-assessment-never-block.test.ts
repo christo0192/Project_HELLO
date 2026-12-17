@@ -439,7 +439,7 @@ describe('the queue: an integrity read never fails the job, so it is never dead-
   });
 
   for (const attempts of [1, 5]) {
-    it(`attempt ${attempts} of 5: both reads fail forever, the handler completes the job (no throw, no deferral)`, async () => {
+    it(`attempt ${attempts} of 5: both reads fail forever, ${attempts < 5 ? 'the attempt fails for a retry (main\'s code, review S1)' : 'the handler completes the job (no throw, no deferral)'}`, async () => {
       const db = createFakeDb(tables({ count: 4, utterances: 1 }), happyRpc());
       script(db, INTERVENTIONS, always('error'));
       script(db, UTTERANCES, always('throw'));
@@ -453,6 +453,15 @@ describe('the queue: an integrity read never fails the job, so it is never dead-
           ...options, now: () => NOW, sleep: async (ms: number) => { sleeps.push(ms); },
         }),
       });
+      // Review S1 (2026-12-17): as on main, a NON-final attempt fails with r1_integrity_read_error so the
+      // queue retries it later; only the final attempt scores with read_failed.
+      if (attempts < 5) {
+        await expect(handler(job(attempts))).rejects.toThrow('r1_integrity_read_error');
+        expect(onFinalDeferral).not.toHaveBeenCalled();
+        expect(sleeps).toEqual([500, 1000, 2000]);
+        expect(db.tables.assessments ?? []).toEqual([]);
+        return;
+      }
       await expect(handler(job(attempts))).resolves.toBeUndefined();
       expect(onFinalDeferral).not.toHaveBeenCalled();
       expect(sleeps).toEqual([500, 1000, 2000]);

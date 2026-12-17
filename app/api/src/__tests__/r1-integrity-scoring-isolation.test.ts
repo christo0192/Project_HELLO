@@ -23,6 +23,7 @@ import { runR1Assessment } from '../services/r1-assessment.js';
 import { R1_METRICS } from '../lib/r1/rubric.js';
 import {
   withoutR1IntegrityTurns, r1IntegrityExcludedTurns, r1IntegrityUtteranceCount,
+  r1IntegrityTurnsToScore, r1IntegrityDistinctUtterances,
 } from '../lib/r1/meet/integrity/scoring-exclusion.js';
 import { R1_INTEGRITY_LINES } from '../lib/r1/meet/integrity/lines.js';
 import type { R1TurnRow } from '../lib/r1/transcript.js';
@@ -176,6 +177,82 @@ describe('the helper', () => {
   });
 });
 
+describe('review M3: utterance rows are applied only while plausible', () => {
+  // Candidate role-play turns at 3, 5, 7 and 9 (four), an icebreaker turn at 1, Lexy at the even indexes.
+  const rows = [
+    { turn_index: 0, speaker: 'bot', phase: 'icebreaker', text: 'Hi there.' },
+    { turn_index: 1, speaker: 'candidate', phase: 'icebreaker', text: 'Hello.' },
+    ...[2, 4, 6, 8].flatMap((n) => [
+      { turn_index: n, speaker: 'bot', phase: 'roleplay', text: `Learner line ${n}.` },
+      { turn_index: n + 1, speaker: 'candidate', phase: 'roleplay', text: `Advisor line ${n + 1}.` },
+    ]),
+  ];
+  const held = (...indexes: number[]) => indexes.map((i) => ({ speaker: 'candidate', transcript_turn_index: i }));
+  const said = (...indexes: number[]) => indexes.map((i) => ({ speaker: 'bot', transcript_turn_index: i }));
+  const kept = (out: { rows: typeof rows }) => out.rows.map((row) => row.turn_index);
+
+  it('0%: no held rows, nothing left out', () => {
+    const out = r1IntegrityTurnsToScore(rows, [], []);
+    expect(out.rows).toEqual(rows);
+    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 0 });
+  });
+
+  it('exactly half of the role-play turns held: applied', () => {
+    const out = r1IntegrityTurnsToScore(rows, [], held(3, 5));
+    expect(kept(out)).toEqual([0, 1, 2, 4, 6, 7, 8, 9]);
+    expect(out.audit).toMatchObject({ heldApplied: true, heldTurns: 2, candidateTurns: 4 });
+  });
+
+  it('half plus one: the whole held exclusion is ignored and the counts say why; bot rows still go', () => {
+    const out = r1IntegrityTurnsToScore(rows, [], [...held(3, 5, 7), ...said(2)]);
+    expect(kept(out)).toEqual([0, 1, 3, 4, 5, 6, 7, 8, 9]);
+    expect(out.audit).toMatchObject({ heldApplied: false, heldTurns: 3, candidateTurns: 4 });
+  });
+
+  it('every candidate turn held: ignored, every candidate turn scored', () => {
+    const out = r1IntegrityTurnsToScore(rows, [], held(1, 3, 5, 7, 9));
+    expect(out.rows).toEqual(rows);
+    expect(out.audit).toMatchObject({ heldApplied: false, heldTurns: 4, candidateTurns: 4 });
+  });
+
+  it('never every scorable turn: a lone icebreaker turn held with no role-play is not left out', () => {
+    const short = rows.slice(0, 2);
+    const out = r1IntegrityTurnsToScore(short, [], held(1));
+    expect(out.rows).toEqual(short);
+    expect(out.audit).toMatchObject({ heldApplied: false, heldTurns: 0, candidateTurns: 0 });
+  });
+
+  it('a held icebreaker turn within the share is applied (only role-play turns count toward the cap)', () => {
+    const out = r1IntegrityTurnsToScore(rows, [], held(1, 3, 5));
+    expect(kept(out)).toEqual([0, 2, 4, 6, 7, 8, 9]);
+    expect(out.audit).toMatchObject({ heldApplied: true, heldTurns: 2, candidateTurns: 4 });
+  });
+
+  it('unknown indexes are ignored and counted, never an error', () => {
+    const out = r1IntegrityTurnsToScore(rows, [], [...held(99, 100), ...said(98)]);
+    expect(out.rows).toEqual(rows);
+    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 3, speakerMismatch: 0 });
+  });
+
+  it('a row of the other speaker is ignored and counted, never an error', () => {
+    const out = r1IntegrityTurnsToScore(rows, [], [...held(2, 4), ...said(3)]);
+    expect(out.rows).toEqual(rows);
+    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 3 });
+  });
+
+  it('intervention replies are never capped (only the utterance rows are)', () => {
+    const out = r1IntegrityTurnsToScore(rows, [{ line_turn_index: 2, reply_turn_indexes: [3, 5, 7] }], []);
+    expect(kept(out)).toEqual([0, 1, 4, 6, 8, 9]);
+  });
+
+  it('the distinct count is of (speaker, turn index) keys; duplicates and unreadable rows are not counted', () => {
+    expect(r1IntegrityDistinctUtterances([])).toBe(0);
+    expect(r1IntegrityDistinctUtterances(null)).toBe(0);
+    expect(r1IntegrityDistinctUtterances([...held(3, 3, 5), ...said(3, 3), null, { speaker: 'x', transcript_turn_index: 1 },
+      { speaker: 'bot', transcript_turn_index: -1 }])).toBe(3);
+  });
+});
+
 describe('behaviour: the same outcome with and without integrity rows', () => {
   const NOW = new Date('2026-10-06T10:30:00Z');
   /** The control interview, indexes spread (10, 20, ...) so integrity turns fit between them. */
@@ -242,7 +319,29 @@ describe('behaviour: the same outcome with and without integrity rows', () => {
     expect(b.db.tables.r1_integrity_reviews).toHaveLength(1);
   });
 
-  it('a failed intervention read NEVER blocks the verdict: retried at 0.5, 1 and 2 s, then scored with the backstop and read_failed recorded', async () => {
+  it('review S1: a failed intervention read fails a NON-final attempt as main did (r1_integrity_read_error, nothing stored)', async () => {
+    const db = createFakeDb(tables(withCheck, true), happyRpc());
+    const from = db.client.from;
+    let interventionReads = 0;
+    db.client.from = (table: string) => {
+      if (table !== 'r1_integrity_interventions') return from(table);
+      interventionReads += 1;
+      const q: Record<string, unknown> = {};
+      for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+      q.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve);
+      return q;
+    };
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const infer = vi.fn(async (_prompt: string) => modelAnswer(control, {}));
+    await expect(runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, sleep })).rejects.toThrow('r1_integrity_read_error');
+    expect(interventionReads).toBe(4);
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([500, 1000, 2000]);
+    expect(infer).not.toHaveBeenCalled();
+    expect(db.tables.assessments ?? []).toEqual([]);
+    expect(db.rpcCalls).toEqual([]);
+  });
+
+  it('a failed intervention read NEVER blocks the verdict on the FINAL attempt: retried at 0.5, 1 and 2 s, then scored with the backstop and read_failed recorded', async () => {
     const db = createFakeDb(tables(withCheck, true), happyRpc());
     const from = db.client.from;
     let interventionReads = 0;
@@ -257,7 +356,7 @@ describe('behaviour: the same outcome with and without integrity rows', () => {
     const sleep = vi.fn(async (_ms: number) => undefined);
     const scores = Object.fromEntries(R1_METRICS.map((metric) => [metric.key, 3]));
     const infer = vi.fn(async (_prompt: string) => modelAnswer(control, scores));
-    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, sleep });
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, sleep, finalAttempt: true });
     expect(interventionReads).toBe(4);
     expect(sleep.mock.calls.map((call) => call[0])).toEqual([500, 1000, 2000]);
     expect(result).toMatchObject({ recommendation: 'advance', decides: true, reused: false });
