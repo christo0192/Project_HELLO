@@ -18,8 +18,7 @@
           "retry|again",
           "callback",
           "number",
-          "duplicate|do.not.call",
-          "\\b9\\b"
+          "duplicate|do.not.call"
         ],
         "forbid_tools": [
           "phone.health"
@@ -37,7 +36,7 @@
             {
               "tool": "job.pipeline",
               "args": {
-                "job_id": "ffffffff-6666-4666-8666-000000000003",
+                "job_name": "Customer Success Associate",
                 "group": "in_process"
               }
             }

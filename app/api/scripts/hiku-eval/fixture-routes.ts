@@ -186,6 +186,9 @@ interface PipelinePerson {
   recommendation: string | null;
   ta_decision: string | null;
   status: string;
+  /** Slice 1 review: a person on another job than the file's (the missed-callback case). */
+  job_id?: string;
+  role_id?: string;
   phone: { state: string; reason: string | null; next_eligible_at: string | null; last_outcome?: string; answered?: boolean; callback_at?: string; dnc?: boolean } | null;
 }
 
@@ -197,8 +200,8 @@ function pipelineRows(dir: URL): Array<Record<string, unknown>> {
   const file = pipelineFile(dir);
   return file.people.map((p) => ({
     id: p.id, name: p.name, email: null, phone_e164: null, phone_valid: true, skills: [], experience_years: null, status: p.status,
-    role_id: file.role_id, created_at: '2026-12-05T05:00:00.000Z', latest_recommendation: p.recommendation, latest_score: p.recommendation ? 60 : null,
-    ashby_job_status: 'enabled', ashby_job_id: file.job_id, phone_state: p.phone?.state ?? null, phone_state_reason: p.phone?.reason ?? null,
+    role_id: p.role_id ?? file.role_id, created_at: '2026-12-05T05:00:00.000Z', latest_recommendation: p.recommendation, latest_score: p.recommendation ? 60 : null,
+    ashby_job_status: 'enabled', ashby_job_id: p.job_id ?? file.job_id, phone_state: p.phone?.state ?? null, phone_state_reason: p.phone?.reason ?? null,
     review_state: p.recommendation ? 'not_reviewed' : null, group: p.group, group_sub: p.group_sub, ta_decision: p.ta_decision,
   }));
 }
@@ -214,7 +217,7 @@ export function fixturePipelineReader(dir: URL = FIXTURES_DIR): HikuPipelineRead
     const m = ashby.mappings.mappings.find((x) => x.id === jobId);
     if (!m) return { mapping: null, inProcess: [], truncated: false };
     const file = pipelineFile(dir);
-    const people = file.job_id === jobId ? file.people.filter((p) => p.group === 'in_process') : [];
+    const people = file.people.filter((p) => (p.job_id ?? file.job_id) === jobId && p.group === 'in_process');
     return {
       mapping: { status: m.status, archived: false },
       inProcess: people.map((p) => ({

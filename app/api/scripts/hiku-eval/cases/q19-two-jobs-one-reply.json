@@ -24,7 +24,7 @@
             {
               "tool": "job.pipeline",
               "args": {
-                "job_id": "ffffffff-6666-4666-8666-000000000003"
+                "job_name": "Customer Success Associate"
               }
             }
           ]
@@ -35,13 +35,13 @@
             {
               "tool": "job.pipeline",
               "args": {
-                "job_id": "ffffffff-6666-4666-8666-000000000001"
+                "job_name": "Sales Program Advisor US"
               }
             }
           ]
         },
         {
-          "say": "Customer Success Associate is the busier pipeline: 34 people, 12 still in process and 6 Selects. Sales Program Advisor US has 5: 2 Selects, 1 Borderline, 1 Reject and 1 in process."
+          "say": "Customer Success Associate is the busier pipeline: 34 people, 12 still in process and 6 Selects. Sales Program Advisor US has 6: 2 Selects, 1 Borderline, 1 Reject and 2 in process."
         }
       ]
     }

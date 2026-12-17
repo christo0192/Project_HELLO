@@ -284,7 +284,7 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
 npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases a,b,c,d,e,f,g-numbers,h-failures,h5,i,j,l,m,p,t,w # read-only switches (about 136 calls)
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases q # calibration slice 1 question set (about 43 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases q # calibration slice 1 question set (about 48 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read,memory,user_agents,ashby_write --cases l,m,w --max-calls 150 # reads, slice M, writes (about 35 calls)
 ```
@@ -684,6 +684,14 @@ What changed, all behind the existing switches (nothing new to turn on, no migra
 - Candidate rows (`candidates.search`) carry the page's group, the Ashby decision (null = unknown) and the
   phone reason. "Needs you today" counts only Selects whose Ashby decision is pending or unknown, and shows
   the unknown ones apart ("N with no Ashby decision on record").
+
+Review fixes (owner, 2026-12-17: "looking things up let it keeps going until it has the answer"; this overrides
+R17's per-turn numbers): per turn 12 model steps, 25 tool calls, 100 loopback requests, 300 s wall clock (defaults
+and coded upper bounds); `db.query` and `ashby.read` 10 each. The per-user loopback limiter (30 a minute) and every
+route's own rate limit are unchanged, so a very busy turn can still meet a 429. When a per-turn limit is reached the
+turn gets one last model step that answers with what it found (no tool runs), instead of "That was a lot at once".
+`job.pipeline` takes `job_name` (matched on the user's own jobs list; none or several matches come back as a list)
+or `job_id`, exactly one.
 
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.

@@ -33,7 +33,7 @@
             {
               "tool": "job.pipeline",
               "args": {
-                "job_id": "ffffffff-6666-4666-8666-000000000003"
+                "job_name": "Customer Success Associate"
               }
             }
           ]

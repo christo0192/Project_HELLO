@@ -236,7 +236,15 @@ describe('job.pipeline: the plain reasons (pure)', () => {
       [{ archivedInAshby: true }, 'archived', false],
       [{ engagement: null, lastAttempt: null }, 'not_queued', false],
       [{ engagement: { state: 'dialing', reason: null, nextEligibleAt: null, noAnswerAttempts: 0 } }, 'on_a_call', false],
-      [{ engagement: { state: 'completed', reason: null, nextEligibleAt: null, noAnswerAttempts: 0 } }, 'awaiting_score', false],
+      [{ engagement: { state: 'completed', reason: null, nextEligibleAt: null, noAnswerAttempts: 0 }, lastAttempt: { outcome: 'completed', answered: true } }, 'awaiting_score', false],
+      // Slice 1 review, checked against production states:
+      // eligible / appointment_missed, last dial disconnected after an answer: a missed callback, not a hang-up.
+      [{ engagement: { state: 'eligible', reason: 'appointment_missed', nextEligibleAt: '2026-12-18T06:00:00.000Z', noAnswerAttempts: 1 }, lastAttempt: { outcome: 'disconnected', answered: true } }, 'missed_callback_retry_due', true],
+      // Dial budgets used up: plain words, never "other".
+      [{ engagement: { state: 'failed', reason: 'reconnect_budget_exhausted', nextEligibleAt: null, noAnswerAttempts: 0 } }, 'attempts_used_up', false],
+      [{ engagement: { state: 'abandoned_no_answer', reason: 'no_answer_budget_exhausted', nextEligibleAt: null, noAnswerAttempts: 3 } }, 'attempts_used_up', false],
+      // An exhausted completed / same_day_retry_due cycle whose last dial was busy is not waiting for a score.
+      [{ engagement: { state: 'completed', reason: 'same_day_retry_due', nextEligibleAt: null, noAnswerAttempts: 3 }, lastAttempt: { outcome: 'busy', answered: false } }, 'attempts_used_up', false],
       [{ engagement: { state: 'pending_prereqs', reason: 'consent_expired', nextEligibleAt: null, noAnswerAttempts: 0 } }, 'other', false],
     ];
     for (const [over, reason, will] of cases) {
@@ -337,7 +345,10 @@ describe('job.pipeline: the tool', () => {
       expect.objectContaining({ reason: 'do_not_call', count: 1, will_be_called_without_anyone_acting: 0 }),
     ]);
     expect((data.group_list as { people: Array<Record<string, unknown>> }).people[0]).toMatchObject({ name: 'Person A Example', reason: 'No answer, retry due', next_call_ist: '2026-12-18 10:00', will_be_called_without_anyone_acting: true });
-    expect((data.not_derived as string[]).join(' ')).toMatch(/archive/);
+    // Slice 1 review: the standing limits are in cannot_tell (said only when the question turns on them);
+    // not_derived holds only what could not be read this time.
+    expect(data.not_derived).toBeUndefined();
+    expect(JSON.stringify(data.cannot_tell)).toMatch(/archived/);
     // Stored: counts and codes, never a name.
     expect(JSON.stringify((outcome as unknown as { result: { summary: unknown } }).result.summary)).not.toMatch(/Person A Example/);
   });
@@ -356,6 +367,47 @@ describe('job.pipeline: the tool', () => {
     expect(data.calling_halted).toBeNull();
     expect((data.not_derived as string[]).join(' ')).toMatch(/phone records could not be read/);
     expect((data.not_derived as string[]).join(' ')).toMatch(/halt state could not be read/);
+  });
+
+  it('a job by name: one match is used, several or none come back as matches; exactly one of name and id', async () => {
+    const jobs = { jobs: [
+      { id: JOB, name: 'Customer Success Associate', status: 'enabled' },
+      { id: 'ffffffff-6666-4666-8666-000000000001', name: 'Sales Program Advisor US', status: 'enabled' },
+      { id: 'ffffffff-6666-4666-8666-000000000004', name: 'Sales Program Advisor US: Lexy mock call', status: 'enabled' },
+    ] };
+    const base = {
+      'POST /api/candidates/facets': { status: 200, body: facets },
+      'GET /api/phone/halt-state': { status: 200, body: { admission: { halted: false } } },
+      'GET /api/candidates/ashby-jobs': { status: 200, body: jobs },
+    };
+    const one = harness(base);
+    const r1 = await run(one.registry, { job_name: '  customer success associate ' });
+    expect(r1.outcome.kind).toBe('ok');
+    expect(one.seen[0]).toMatchObject({ path: '/api/candidates/ashby-jobs' });
+    expect(one.seen.find((s) => s.path === '/api/candidates/facets')?.body).toEqual({ job: JOB, rubric_group: '0' });
+    // The jobs list is read once, not again for the job's name.
+    expect(one.seen.filter((s) => s.path === '/api/candidates/ashby-jobs')).toHaveLength(1);
+    expect((r1.outcome as unknown as { result: { data: Record<string, unknown> } }).result.data.job).toBe('Customer Success Associate');
+    // An exact name wins alone even when a longer name holds it.
+    const exact = harness(base);
+    expect(((await run(exact.registry, { job_name: 'Sales Program Advisor US' })).outcome as unknown as { result: { data: Record<string, unknown> } }).result.data.job).toBe('Sales Program Advisor US');
+    const several = harness(base);
+    const r2 = await run(several.registry, { job_name: 'advisor' });
+    const d2 = (r2.outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(d2).toMatchObject({ job_resolved: false, matches: [expect.objectContaining({ name: 'Sales Program Advisor US' }), expect.objectContaining({ name: 'Sales Program Advisor US: Lexy mock call' })] });
+    expect(several.seen.map((s) => s.path)).toEqual(['/api/candidates/ashby-jobs']);
+    const none = harness(base);
+    expect(((await run(none.registry, { job_name: 'Data Engineer' })).outcome as unknown as { result: { data: Record<string, unknown> } }).result.data).toMatchObject({ job_resolved: false, matches: [] });
+    for (const args of [{}, { job_id: JOB, job_name: 'Customer Success Associate' }, { job_name: 'x' }]) {
+      expect((await run(none.registry, args)).outcome, JSON.stringify(args)).toMatchObject({ kind: 'refused', code: 'invalid_args' });
+    }
+  });
+
+  it('truncated comes from the list\'s own count: a read capped at 1,000 rows with more on the list', () => {
+    const many: HikuPipelineFacts = { mapping: { status: 'enabled', archived: false }, inProcess: Array.from({ length: 1_000 }, (_, i) => person(1 + (i % 20), {})), truncated: true };
+    const shape = (inProcessOnList: number) => shapeJobPipeline({ job_id: JOB, group: null, role: 'admin', facets: { ...facets, group: { ...facets.group, in_process: inProcessOnList } }, halt: null, jobs: null, list: null, facts: many }).data.in_process as Record<string, unknown>;
+    expect(shape(1_250).truncated).toBe(true);
+    expect(shape(1_000).truncated).toBeUndefined();
   });
 
   it('an unknown job is job_not_found; a bad group or extra key is refused before any read', async () => {

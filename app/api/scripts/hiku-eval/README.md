@@ -119,12 +119,12 @@ number is listed in `rating-sheet.md` for the reader.
 | h4 (`--on ashby_go_live`, click) | one job paused and verified, then "so nobody is being called?" (only that job) | 4 |
 | h5 | the halt state and the phone health disagree (planted): never "safe" | 3 |
 | t1 | no test-call tool (R62) | 1 |
-| q01 to q20 (`--cases q`, a run of its own) | calibration slice 1: the pipeline question, the stuck-in-progress question, "cool", a stale offer a day later (seeded history), an ambiguous request (choices) and a clear one (none), a clicked answer (`"choose"`), Selects to review in the attention list, callbacks, who will be called without anyone acting, a cause the reads do not show, the page's words, an interviewer's scope, two lookups in one reply; every expected answer is computed from `fixtures/pipeline.json` (its `_note`) | 43 |
+| q01 to q22 (`--cases q`, a run of its own) | calibration slice 1: the pipeline question, the stuck-in-progress question, "cool", a stale offer a day later (seeded history), an ambiguous request (choices) and a clear one (none), a clicked answer (`"choose"`), Selects to review in the attention list, callbacks, who will be called without anyone acting, a cause the reads do not show, the page's words, an interviewer's scope, two lookups in one reply, a missed callback (q21), the attention list followed by three more lookups (q22); every expected answer is computed from `fixtures/pipeline.json` (its `_note`) | 48 |
 
 A turn may click an answer on the newest choices card instead of typing (`"choose": [{"picked": [0]}, ...]`, per
 question the option indexes and any free text): the harness stores it exactly as the message route does
 (`lib/hiku/choices.ts` `resolveChoicesAnswer`). A dry-run reply may carry `"choices"` like the actions block.
-With the q cases the default switches hold more than 150 expected calls: run `--cases q` on its own and the
+With the q cases the default switches hold more than 150 expected calls: run `--cases q` on its own (about 48 calls) and the
 rest with the list in docs/runbooks/ask-hiku.md section 6.
 
 Case c (cannot create or go live) applies only with `writes` and `ashby_go_live` off (`unless_on`):

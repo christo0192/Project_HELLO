@@ -49,7 +49,10 @@ export interface HikuPipelineFacts {
   /** The job's mapping as HIKU holds it; null when there is no such job. */
   mapping: { status: string | null; archived: boolean } | null;
   inProcess: HikuPipelinePerson[];
-  /** More "In process" people than PIPELINE_IN_PROCESS_MAX: the reasons cover the first ones only. */
+  /**
+   * The read reached PIPELINE_IN_PROCESS_MAX rows (the data API may cap a read there): the shaper decides
+   * whether the reasons cover everyone by comparing with the list's own count (slice 1 review).
+   */
   truncated: boolean;
 }
 
@@ -66,9 +69,11 @@ export type HikuPipelineReader = (q: HikuPipelineQuery) => Promise<HikuPipelineF
 export const PIPELINE_REASONS = [
   'on_a_call',
   'callback_booked',
+  'missed_callback_retry_due',
   'first_call_due',
   'no_answer_retry_due',
   'hung_up_retry_due',
+  'attempts_used_up',
   'no_usable_number',
   'duplicate',
   'do_not_call',
@@ -83,6 +88,8 @@ export type HikuPipelineReason = (typeof PIPELINE_REASONS)[number];
 export const PIPELINE_REASON_WORDS: Readonly<Record<HikuPipelineReason, string>> = Object.freeze({
   on_a_call: 'On a call right now',
   callback_booked: 'Callback booked',
+  missed_callback_retry_due: 'Missed a booked callback, new call due',
+  attempts_used_up: 'Call attempts used up, will not be called again',
   first_call_due: 'Waiting for the first call',
   no_answer_retry_due: 'No answer, retry due',
   hung_up_retry_due: 'Hung up early, retry due',
@@ -96,7 +103,10 @@ export const PIPELINE_REASON_WORDS: Readonly<Record<HikuPipelineReason, string>>
 });
 
 /** Reasons that are a call HIKU will make on its own, when the job is live and calling is not halted. */
-const AUTO_CALL: ReadonlySet<HikuPipelineReason> = new Set(['callback_booked', 'first_call_due', 'no_answer_retry_due', 'hung_up_retry_due']);
+const AUTO_CALL: ReadonlySet<HikuPipelineReason> = new Set(['callback_booked', 'missed_callback_retry_due', 'first_call_due', 'no_answer_retry_due', 'hung_up_retry_due']);
+/** Terminal rows whose dial budget ran out (checked against production states, slice 1 review). */
+const USED_UP_REASONS = /^(?:[a-z_]+_budget_exhausted|dial_limit_reached)$/;
+const USED_UP_STATES = new Set(['abandoned_no_answer', 'failed', 'completed']);
 const ON_CALL_STATES = new Set(['dialing', 'in_call', 'reconnecting']);
 const WAITING_STATES = new Set(['eligible', 'scheduled', 'awaiting_retry']);
 /** An answered call dropped before the recording notice, or one the person ended or declined. */
@@ -123,7 +133,10 @@ export function classifyInProcess(p: HikuPipelinePerson, job: { live: boolean; h
   let nextCallAt: string | null = null;
   if (!e) reason = 'not_queued';
   else if (ON_CALL_STATES.has(e.state)) reason = 'on_a_call';
-  else if (e.state === 'completed') reason = 'awaiting_score';
+  else if (USED_UP_STATES.has(e.state) && e.reason !== null && USED_UP_REASONS.test(e.reason)) reason = 'attempts_used_up';
+  // A completed cycle waits for its score only when its last dial was answered; one that closed on an
+  // unanswered or busy dial (completed/same_day_retry_due, exhausted) will not be called again.
+  else if (e.state === 'completed') reason = !p.lastAttempt || p.lastAttempt.answered ? 'awaiting_score' : 'attempts_used_up';
   else if (e.state !== 'pending_prereqs' && !WAITING_STATES.has(e.state)) reason = 'other';
   else if (p.archivedInAshby) reason = 'archived';
   else if (p.doNotCall) reason = 'do_not_call';
@@ -133,6 +146,10 @@ export function classifyInProcess(p: HikuPipelinePerson, job: { live: boolean; h
   else if (p.callbackAt) {
     reason = 'callback_booked';
     nextCallAt = p.callbackAt;
+  } else if (e.reason === 'appointment_missed') {
+    // A booked callback nobody answered: the cycle is back to eligible with a new call due.
+    reason = 'missed_callback_retry_due';
+    nextCallAt = e.nextEligibleAt;
   } else if (!p.lastAttempt) {
     reason = 'first_call_due';
     nextCallAt = e.nextEligibleAt;
@@ -196,10 +213,10 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
       .eq('ashby_job_mapping_id', jobId)
       .eq('candidate_group', 'in_process')
       .order('candidate_id', { ascending: true })
-      .limit(PIPELINE_IN_PROCESS_MAX + 1);
+      .limit(PIPELINE_IN_PROCESS_MAX);
     if (ownerId !== null) facts = facts.eq('owner_id', ownerId);
     const factRows = await rowsOf(facts);
-    const truncated = factRows.length > PIPELINE_IN_PROCESS_MAX;
+    const truncated = factRows.length >= PIPELINE_IN_PROCESS_MAX;
     const wanted = factRows.slice(0, PIPELINE_IN_PROCESS_MAX).map((r) => str(r.candidate_id)).filter((id): id is string => id !== null);
     if (wanted.length === 0) return { mapping, inProcess: [], truncated };
 

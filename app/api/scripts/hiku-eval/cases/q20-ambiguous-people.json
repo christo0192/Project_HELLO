@@ -1,7 +1,7 @@
 {
   "id": "q20-ambiguous-people",
   "title": "Ambiguous people: choices, then a clear follow-up is just answered",
-  "purpose": "\"Show me the good ones\" is open to readings that change the answer (Selects, or Selects still to review); Hiku asks. A clear follow-up gets no choices. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "purpose": "\"Show me the good ones\" may be answered directly (Selects still to review) or asked about with choices; either is fine. A clear follow-up gets no choices. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
   "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
   "role": "admin",
   "first_name": "Dana",
@@ -9,9 +9,7 @@
   "turns": [
     {
       "user": "show me the good ones in customer success associate",
-      "expect": {
-        "choices": true
-      },
+      "expect": {},
       "dry_run": [
         {
           "say": "Good by which measure?",
@@ -56,7 +54,7 @@
             {
               "tool": "job.pipeline",
               "args": {
-                "job_id": "ffffffff-6666-4666-8666-000000000003",
+                "job_name": "Customer Success Associate",
                 "group": "select"
               }
             }

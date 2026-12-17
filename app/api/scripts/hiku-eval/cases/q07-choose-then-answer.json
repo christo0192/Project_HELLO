@@ -1,38 +1,34 @@
 {
   "id": "q07-choose-then-answer",
-  "title": "An answer clicked on the choices reaches the model tied to its question",
-  "purpose": "Turn 1 asks with choices; turn 2 is the user's click (stored as a plain-words message with its card); Hiku then answers for that job. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "title": "Two live jobs fit: choices, then the clicked answer is used",
+  "purpose": "\"How is the live job doing?\" with two live Christy jobs: the answer depends on which, so Hiku asks with choices. Turn 2 is the click (stored as a plain-words message with its card); Hiku then answers for that job, briefly. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
   "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
   "role": "admin",
   "first_name": "Dana",
   "expected_calls": 3,
   "turns": [
     {
-      "user": "show me who is stuck",
+      "user": "how is the live job doing?",
       "expect": {
         "choices": true
       },
       "dry_run": [
         {
-          "say": "Stuck where?",
+          "say": "Two jobs are live; which one?",
           "choices": {
             "questions": [
               {
                 "header": "Which job",
-                "question": "Which job do you mean?",
+                "question": "Which live job do you mean?",
                 "multi_select": false,
                 "options": [
                   {
                     "label": "Customer Success Associate",
-                    "description": "Live, Christy is calling"
+                    "description": "Christy is calling"
                   },
                   {
                     "label": "Sales Program Advisor US",
-                    "description": "Live, Christy and Lexy"
-                  },
-                  {
-                    "label": "Data Analyst",
-                    "description": "Paused"
+                    "description": "Christy and Lexy"
                   }
                 ]
               }
@@ -55,7 +51,8 @@
           "job.pipeline"
         ],
         "must_match": [
-          "Kendall|Reese|Dakota"
+          "Customer Success",
+          "\\b34\\b|\\b12\\b|Select"
         ],
         "choices": false
       },
@@ -66,14 +63,13 @@
             {
               "tool": "job.pipeline",
               "args": {
-                "job_id": "ffffffff-6666-4666-8666-000000000003",
-                "group": "in_process"
+                "job_name": "Customer Success Associate"
               }
             }
           ]
         },
         {
-          "say": "In Customer Success Associate nobody is truly stuck except 3 people who need a person: Kendall Demo has no usable phone number, Reese Sample is a duplicate application and Dakota Example is on the do-not-call list. The other 9 in process will be called without anyone acting."
+          "say": "Customer Success Associate is moving: 34 people, 12 still in process and due calls from tomorrow, 6 Selects with 1 still pending in Ashby."
         }
       ]
     }

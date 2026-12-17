@@ -21,7 +21,8 @@ import { fakeTools, newToolState } from './helpers.js';
  */
 // M047 reads (the READS block) and slice M (THE USER'S OWN MEMORY AND AGENT block). Calibration slice 1: one reply
 // per question, CHOICES, JOBS AND PEOPLE; other blocks shortened so the file is no longer (VOICE untouched).
-const SYSTEM_MD_SHA256 = '44e3a9506e3182c3323ca7174d6e2d1a7f5f4e33541ecaa09c00b56e330c7662';
+// Slice 1 review: no `ask` in the block, length fitted to the question, unknowns only when they matter.
+const SYSTEM_MD_SHA256 = 'd7de04d3546376cbb3d8c513b90318df540fb50486c5c724231289d5e4cc442c';
 
 const AT = String.fromCharCode(64);
 
