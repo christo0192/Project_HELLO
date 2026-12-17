@@ -6,7 +6,8 @@
  *   word for word. Do not edit them without the owner: Meta approves templates by exact body.
  * - The fixed replies marked "owner draft 1" are the owner's draft 1 replies (brief.md line 15),
  *   word for word. The fallback reply is ruling W16.
- * - Everything marked `not yet confirmed` is new wording the owner has not seen yet.
+ * - Everything marked `owner confirmed 2026-12-17` is wording the owner read and accepted that day.
+ * - Anything still marked `not yet confirmed` (three button labels) he has not seen yet.
  *
  * Plain English, no em dashes. Interactive reply button titles are at most 20 characters
  * (Meta's limit for reply buttons); template quick-reply labels are at most 25.
@@ -151,7 +152,7 @@ export const REPLY_YES_IN_HOURS = "Thank you. I'll call you shortly.";
 /** Owner draft 1: cold Yes outside calling hours. */
 export const REPLY_YES_OUT_OF_HOURS = "Thank you. I'll call you when our calling hours open at 9 AM.";
 /**
- * not yet confirmed: cold Yes inside calling hours when the call cannot be "shortly" (another call
+ * owner confirmed 2026-12-17: cold Yes inside calling hours when the call cannot be "shortly" (another call
  * on this line today, the window closes soon; challenge m13, m17).
  */
 export const REPLY_YES_SOON = "Thank you. I'll call you soon.";
@@ -165,29 +166,29 @@ export const REPLY_STOP = "Understood. You won't get any more calls or messages 
 export const REPLY_FALLBACK =
   'Sorry, I can only read the buttons here. Please tap one of them, and our hiring team will see your message.';
 
-/** not yet confirmed: a voice note, picture, video, document, sticker, location or contact. */
+/** owner confirmed 2026-12-17: a voice note, picture, video, document, sticker, location or contact. */
 export const REPLY_MEDIA = 'I can only read typed messages here. Please type your answer or tap a button.';
-/** not yet confirmed: a Yes after the cold question closed (late Yes). The team follows up. */
+/** owner confirmed 2026-12-17: a Yes after the cold question closed (late Yes). The team follows up. */
 export const REPLY_LATE_YES = 'Thank you. Our hiring team will see your message and get back to you about this role.';
-/** not yet confirmed: the model handed the question to the hiring team (chat). */
+/** owner confirmed 2026-12-17: the model handed the question to the hiring team (chat). */
 export const REPLY_HANDOFF = "I'll pass this to our hiring team, and they will get back to you.";
 /**
- * not yet confirmed: asked whether she is a bot or an AI, and the model's own words did not say so.
+ * owner confirmed 2026-12-17: asked whether she is a bot or an AI, and the model's own words did not say so.
  * Legal approved that Christy says yes when asked (owner 2026-12-16 ~23:55 IST).
  */
 export const REPLY_AI_DISCLOSURE =
   "Yes, I'm an AI assistant at Interview Kickstart. Our hiring team can see this chat.";
-/** not yet confirmed: a second "Call me tomorrow" in a cycle that already used two deferrals (W12). */
+/** owner confirmed 2026-12-17: a second "Call me tomorrow" in a cycle that already used two deferrals (W12). */
 export const REPLY_NO_MORE_DEFERRALS =
   "I can't move the call again. Our hiring team will see your message.";
 
 // ---------------------------------------------------------------------------------------------
-// Confirmations: interactive messages with two reply buttons (W9, W11). All not yet confirmed.
+// Confirmations: interactive messages with two reply buttons (W9, W11).
 // ---------------------------------------------------------------------------------------------
 
 /** not yet confirmed: label of the STOP confirmation's first button (ruling W11 names it). */
 export const BUTTON_STOP_ALL_CALLS = 'Stop all calls';
-/** not yet confirmed: label of the STOP confirmation's second button (ruling W11 names it). */
+/** owner confirmed 2026-12-17: label of the STOP confirmation's second button (ruling W11 names it). */
 export const BUTTON_CALL_ME_LATER = 'Call me later';
 /** not yet confirmed: "No, call me" on a "not interested?" confirmation. */
 export const BUTTON_CALL_ME = 'Call me';
@@ -200,7 +201,7 @@ export interface WhatsappConfirmation {
 }
 
 /**
- * not yet confirmed: a STOP phrase inside a longer message (W11), or the model proposed `stop`.
+ * owner confirmed 2026-12-17: a STOP phrase inside a longer message (W11), or the model proposed `stop`.
  * "Stop all calls" = number-wide do-not-call; "Call me later" = keep this application.
  */
 export const CONFIRM_STOP: WhatsappConfirmation = Object.freeze({
@@ -211,7 +212,7 @@ export const CONFIRM_STOP: WhatsappConfirmation = Object.freeze({
   ]) as readonly [WhatsappButton, WhatsappButton],
 }) as WhatsappConfirmation;
 
-/** not yet confirmed: the model proposed `yes` on a cold question (W9). Same buttons as the template. */
+/** owner confirmed 2026-12-17: the model proposed `yes` on a cold question (W9). Same buttons as the template. */
 export const CONFIRM_YES: WhatsappConfirmation = Object.freeze({
   body: 'Just to check: shall I call you about this role? Please tap a button.',
   buttons: Object.freeze([
@@ -220,7 +221,7 @@ export const CONFIRM_YES: WhatsappConfirmation = Object.freeze({
   ]) as readonly [WhatsappButton, WhatsappButton],
 }) as WhatsappConfirmation;
 
-/** not yet confirmed: the model proposed `no` (W9). */
+/** owner confirmed 2026-12-17: the model proposed `no` (W9). */
 export const CONFIRM_NO: WhatsappConfirmation = Object.freeze({
   body: 'Just to check: are you not interested in this role? Please tap a button.',
   buttons: Object.freeze([
@@ -229,7 +230,7 @@ export const CONFIRM_NO: WhatsappConfirmation = Object.freeze({
   ]) as readonly [WhatsappButton, WhatsappButton],
 }) as WhatsappConfirmation;
 
-/** not yet confirmed: the model proposed `tomorrow` (W9). */
+/** owner confirmed 2026-12-17: the model proposed `tomorrow` (W9). */
 export const CONFIRM_TOMORROW: WhatsappConfirmation = Object.freeze({
   body: 'Shall I call you tomorrow instead? Please tap a button.',
   buttons: Object.freeze([

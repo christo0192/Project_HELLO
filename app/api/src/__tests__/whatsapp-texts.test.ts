@@ -8,12 +8,18 @@ import {
   CONFIRM_STOP,
   CONFIRM_TOMORROW,
   CONFIRM_YES,
+  REPLY_AI_DISCLOSURE,
   REPLY_FALLBACK,
+  REPLY_HANDOFF,
+  REPLY_LATE_YES,
+  REPLY_MEDIA,
+  REPLY_NO_MORE_DEFERRALS,
   REPLY_NOT_INTERESTED,
   REPLY_STOP,
   REPLY_TOMORROW,
   REPLY_YES_IN_HOURS,
   REPLY_YES_OUT_OF_HOURS,
+  REPLY_YES_SOON,
   WARM_TEMPLATE_BODY,
   coldTemplate,
   confirmationFor,
@@ -181,13 +187,32 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
     expect(confirmationFor('tomorrow')).toBe(CONFIRM_TOMORROW);
   });
 
-  it('every new text is marked "not yet confirmed" in the source (W21)', () => {
+  it('keeps the replies the owner confirmed on 2026-12-17 word for word', () => {
+    expect([
+      REPLY_YES_SOON, REPLY_MEDIA, REPLY_LATE_YES, REPLY_HANDOFF, REPLY_AI_DISCLOSURE, REPLY_NO_MORE_DEFERRALS,
+      CONFIRM_STOP.body, CONFIRM_YES.body, CONFIRM_NO.body, CONFIRM_TOMORROW.body,
+    ]).toEqual([
+      "Thank you. I'll call you soon.",
+      'I can only read typed messages here. Please type your answer or tap a button.',
+      'Thank you. Our hiring team will see your message and get back to you about this role.',
+      "I'll pass this to our hiring team, and they will get back to you.",
+      "Yes, I'm an AI assistant at Interview Kickstart. Our hiring team can see this chat.",
+      "I can't move the call again. Our hiring team will see your message.",
+      'Do you want us to stop all calls and messages to this number? If you only want a different time, tap Call me later.',
+      'Just to check: shall I call you about this role? Please tap a button.',
+      'Just to check: are you not interested in this role? Please tap a button.',
+      'Shall I call you tomorrow instead? Please tap a button.',
+    ]);
+  });
+
+  it('every text after draft 1 says in the source whether the owner confirmed it (W21)', () => {
     const src = readFileSync(resolve(__dirname, '../integrations/whatsapp/texts.ts'), 'utf8');
     const ownerConstants = new Set([
       'WARM_TEMPLATE_BODY', 'COLD_TEMPLATE_BODY', 'BUTTON_CALL_ME_TOMORROW', 'BUTTON_DONT_CALL_ME',
       'BUTTON_YES_CALL_ME', 'BUTTON_NOT_INTERESTED', 'REPLY_YES_IN_HOURS', 'REPLY_YES_OUT_OF_HOURS',
       'REPLY_TOMORROW', 'REPLY_NOT_INTERESTED', 'REPLY_STOP', 'REPLY_FALLBACK',
     ]);
+    const unconfirmed = new Set(['BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY']);
     const lines = src.split('\n');
     const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);
     expect(declared.length).toBeGreaterThan(15);
@@ -195,7 +220,7 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       if (ownerConstants.has(name)) continue;
       const at = lines.findIndex((l) => l.startsWith(`export const ${name} =`) || l.startsWith(`export const ${name}:`));
       const before = lines.slice(Math.max(0, at - 4), at).join('\n');
-      expect(before, name).toContain('not yet confirmed');
+      expect(before, name).toContain(unconfirmed.has(name) ? 'not yet confirmed' : 'owner confirmed 2026-12-17');
     }
   });
 });
