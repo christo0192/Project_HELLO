@@ -3552,6 +3552,7 @@ class StreamGuard:
         self.sight_hits: list[Hit] = []
         self._sight_truth_said = False
         self._scene_drops = 0  # SCENE: sentences the scene step emptied
+        self._scene_lead_done = False  # SCENE: the offer's compliment was placed
         self._used = 0
         self._truncated = False
         self._replaced = False
@@ -4144,6 +4145,26 @@ class StreamGuard:
         return ""
 
     def _vet(self, sentence: str) -> list[str]:
+        out = self._vet_base(sentence)
+        if out and self.ctx.scene is not None and not self._scene_lead_done:
+            out = self._scene_lead(out)  # SCENE (review B1): the code-built compliment
+        return out
+
+    def _scene_lead(self, out: list[str]) -> list[str]:
+        """SCENE: an offer turn says its code-built compliment once, beside the reply's first
+        sentence (before it when that sentence asks)."""
+        self._scene_lead_done = True
+        try:
+            lead = self.ctx.scene.take_lead()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - the reply goes on without it
+            return out
+        if not lead:
+            return out
+        self._emitted.append(lead)
+        self._used += word_count(lead)
+        return [lead, *out] if out[0].rstrip().endswith("?") else [out[0], lead, *out[1:]]
+
+    def _vet_base(self, sentence: str) -> list[str]:
         if self._done:
             return []
         self._vetted += 1

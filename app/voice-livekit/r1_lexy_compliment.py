@@ -60,7 +60,8 @@ _EMPTY_WORDS = re.compile(
 #: a remainder opening on one of these leans on the clause that was cut ("Which suits you.")
 _LEANS = re.compile(
     r"^\W*(?:which|who|whom|whose|that|that's|where|it|it's|its|they|they're|them|those|these|"
-    r"this|such|as|because|since|though|although|while|whereas|and\s+(?:it|that|which|they))\b",
+    r"this|such|as|because|since|though|although|while|whereas|unlike|like|just|especially|"
+    r"with|without|so|and\s+(?:it|that|which|they))\b",
     re.IGNORECASE,
 )
 _COURTESY = re.compile(r"^\W*(?:thank\s+you|thanks|no\s+worries|no\s+problem|got\s+it)\W*$", re.I)
@@ -148,11 +149,27 @@ _PRESENT = re.compile(
 )
 
 
+#: review M1: someone in view named or pointed at ("Who is that person next to you?")
+_PERSON_IN_VIEW = re.compile(
+    r"\b(?:who(?:'s|\s+is|\s+was)|is\s+that|is\s+this|was\s+that)\s+(?:that\s+|this\s+|the\s+)?"
+    r"(?:person|man|woman|lady|guy|boy|girl|kid|child|baby|someone|somebody|one|little\s+one)\b|"
+    r"\byour\s+(?:little\s+one|kid|kids|son|daughter|baby|child|children|wife|husband|mother|"
+    r"mom|mum|father|dad|parents?|brother|sister|family|friend|partner|roommate|flatmate)\b"
+    r"[^.?!]*\b(?:behind|beside|next\s+to|there|here|waving|sitting|standing|in\s+(?:the\s+)?"
+    r"(?:background|frame|room|picture|view|shot)|with\s+you|joining|visible)\b",
+    re.IGNORECASE,
+)
+
+
 def accuses(text: str) -> bool:
-    """An accusation, a hint of help or cheating, or a relation named for someone in view (scene
-    and second-person turns, the ask line)."""
+    """An accusation, a hint of help or cheating, a relation named for someone in view, or someone
+    in view pointed at (every reply while the scene is on, the ask line)."""
     t = (text or "").replace("’", "'")
-    return bool(_ACCUSE.search(t)) or bool(_RELATION.search(t) and _PRESENT.search(t))
+    return (
+        bool(_ACCUSE.search(t))
+        or bool(_RELATION.search(t) and _PRESENT.search(t) and re.search(r"\byou", t, re.I))
+        or bool(_PERSON_IN_VIEW.search(t))
+    )
 
 
 #: Her replies: the never-list, by category, on every reply while the scene is on.  The owner
@@ -211,20 +228,41 @@ _REPLY_FORBIDDEN = re.compile(
     r"\b(?:lost|lose|losing|gained|gaining|put\s+on)\s+(?:some\s+|a\s+lot\s+of\s+|a\s+bit\s+of\s+)?"
     r"weight\b|\bweight\s+loss\b|\byour\s+(?:weight|height|build|body|figure|physique|shape|"
     r"arms?|legs?|chest|waist|hips|shoulders|neck|curves|biceps|muscles|tummy|belly)\b|"
-    r"(?<!in\s)\byour\s+hands?\b(?!-)|"
+    r"\byour\s+hands?\s+(?:look|looks|are|is|seem|seems)\b|"
+    r"\b(?:nice|lovely|soft|smooth|small|big|beautiful|pretty|delicate|strong)\s+hands\b|"
     r"\b(?:slim|thin|lean|athletic|stocky|heavy|broad|petite|sporty|muscular)\s+"
     r"(?:build|figure|frame|physique|body|shoulders|arms)\b|"
     rf"\byou(?:\s+look|\s+looked|\s+seem|\s+appear|'re\s+looking)\s+{_INTENS}"
     r"(?:a\s+bit\s+|a\s+little\s+)?(?:fat|thin|slim|tall|short|big|small|fit|heavy|lean|"
     r"athletic|in\s+(?:good\s+)?shape)\b(?!\s+(?:on|for|to|of|with|in|at))|"
     rf"\byou(?:'re|\s+are)\s+{_INTENS}(?:a\s+bit\s+|a\s+little\s+)?(?:fat|thin|slim|skinny|tall|"
-    r"heavy|athletic)\b(?!\s+(?:on|for|to|of|with|in|at))|\bhow\s+tall\b|"
+    r"heavy|athletic|short|big|small|tiny|huge)\b(?!\s+(?:on|for|to|of|with|in|at))|\bhow\s+tall\b|"
     # eyes, lips, skin, complexion
     r"\b(?<!thick\s)(?<!thick-)skin(?:\s+tone|\s+colou?r)?\b(?!\s+in\s+the\s+game)|"
     r"\bcomplexion\w*|\btanned\b|\b(?:fair|dark|light|wheatish)[- ]skinned\b|\bwheatish\b|"
     r"\b(?:lips|eyelashes|lashes|freckles|pimples?|acne)\b|"
     r"(?<!in\s)(?<!through\s)\b(?:your|those|such)\s+(?:\w+\s+)?eyes\b"
     r"(?!\s+(?:on|open|peeled|and\s+ears))|"
+    # B2: anything about the head or its covering (religious or cultural dress), never
+    r"\b(?:headwear|headscarf|headscarves|headgear|headdress|headcover\w*)\b|"
+    r"\bhead\s*(?:scarf|scarves|covering|coverings|cover|wrap|piece|band|dress)\b|"
+    r"\b(?:your|the|my)\s+head\b(?!\s+(?:of|start|office|count|coach|first|on\s+in))|"
+    r"\bhead\s+(?:is|was|looks?)\s+covered\b|\bon\s+your\s+head\b|"
+    r"\b(?:hair|head)\s+(?:is\s+|are\s+)?(?:covered|wrapped|tied\s+up\s+in)\b|"
+    r"\bcover(?:ed|ing|s)?\s+(?:your|the|their|her|his)\s+(?:head|hair)\b|"
+    r"\b(?:kada|kara|kirpan|patka|dastar|ghoonghat|pallu|sikh|muslim|hindu|christian|jain|"
+    r"parsi|buddhist)\b|"
+    # health habits, years out of college (age)
+    r"\b(?:been\s+)?(?:eating|sleeping)\s+(?:well|properly|enough|right)\b|\byour\s+diet\b|"
+    r"\b(?:just|fresh|straight)\s+out\s+of\s+(?:college|school|university|uni)\b|"
+    # likeness to someone, a regional or community "type"
+    r"\byou\s+(?:remind\s+me\s+of|resemble|look\s+like\s+(?:a|an)\s+\w+\s+(?:star|actor|"
+    r"actress|hero|heroine|model|celebrity))\b|\btypical\s+(?:\w+\s+)?(?:boy|girl|guy|man|"
+    r"woman|lady|aunty|uncle)\b|"
+    r"\b(?:punjabi|bengali|gujarati|marathi|tamil|telugu|malayali|kannadiga|bihari|"
+    r"rajasthani|kashmiri|assamese|odia|sindhi|marwari|haryanvi|nepali|north\s+indian|"
+    r"south\s+indian|northeastern)\s+(?:boy|girl|guy|man|woman|lady|person|family|look|"
+    r"looks|face|features)\b|\bphotogenic\b|\bblushing\b|"
     # gender
     r"\b(?:feminine|masculine|manly|girly|womanly|gender\w*|male|female)\b|"
     r"\blad(?:y|ies)\b(?!\s+and\s+gentlemen)|"
@@ -1496,6 +1534,8 @@ def _colour_terms(ws: _Words, nouns: list[tuple[int, str]]) -> list[AppearanceTe
             continue
         if colour in ("red", "black") and ws.at(i - 1) == "the" and ws.at(i - 2) == "in":
             continue
+        if w == "white" and ws.at(i - 1) == "and" and ws.at(i - 2) == "black":
+            continue  # M2: "a black and white answer"
         if w in _SHADE_MOD and nxt in _COLOUR_FAMILY:
             continue  # "navy blue": the next word carries the family
         after = [k for idx, k in nouns if i < idx <= i + 3]
@@ -1659,6 +1699,378 @@ def closed_world(sentence: str, note: Mapping[str, Any] | None) -> tuple[str, li
     return "", bad, False
 
 
+# ---------------------------------------------------------------------- the allow-list (review B1)
+# A word list of what is wrong never converges.  On a scene turn an appearance statement is said
+# only when EVERY word of it is in a closed vocabulary: function words, a few sight-frame words, a
+# few approving words, and the words for the values the usable note actually holds.  The checks
+# above (never-list, judge, closed world) still run on top; this is the outer wall.
+
+_PURE_FUNCTION = frozenset((
+    "i i'm i've i'd you you're you've your yours it it's its that that's this there there's "
+    "here a an the and but so or with in on at of to for by from just only really very quite "
+    "too also all is are am be been was have has had got do does don't can can't could would "
+    "will yes yeah yep sure okay ok oh well now right today clearly not no nobody else one way "
+    "bit some what how as if any both much more"
+).split())
+_PURE_FRAME = frozenset((
+    "see seeing camera video screen frame picture view wearing wear on behind background "
+    "backdrop setup look looks looking visible side touch by way person me make out tell "
+    "totally colour color about sure think hard quite fully properly"
+).split())
+_PURE_APPROVING = frozenset((
+    "nice lovely great good beautiful sharp smart neat cool tidy bright clear suits suit like "
+    "love"
+).split())
+#: generic category nouns (they name a field, never a value)
+_PURE_GENERIC = frozenset("colour color top outfit clothes background lighting".split())
+_PURE_TOP_WORDS: dict[str, tuple[str, ...]] = {
+    "collared_shirt": ("shirt", "collared"), "t_shirt": ("t-shirt", "tshirt", "tee", "shirt"),
+    "sweater_or_hoodie": ("sweater", "hoodie", "sweatshirt", "jumper", "pullover"),
+    "jacket_or_blazer": ("jacket", "blazer"), "kurta_or_tunic": ("kurta", "kurti", "tunic"),
+    "dress_or_top": ("dress", "blouse"), "other": (),
+}
+_PURE_BACKGROUND: dict[str, tuple[str, ...]] = {
+    "plain_wall": ("plain", "wall"), "room": ("room",),
+    "shelves": ("shelves", "shelf", "bookshelf", "bookshelves"), "window": ("window",),
+    "outdoors": ("outdoors", "outside"), "virtual_or_blurred": ("blurred", "blur", "virtual"),
+}
+_PURE_LIGHT: dict[str, tuple[str, ...]] = {
+    "good": ("light", "lit", "well"), "dim": ("dim", "light", "little"),
+    "backlit": ("backlit", "light", "little"),
+}
+_PURE_OBJECTS: dict[str, tuple[str, ...]] = {
+    "phone": ("phone",), "headphones_or_earbuds": ("headphones", "earbuds", "headset"),
+    "papers_or_book": ("papers", "book", "books"), "second_screen": ("second", "monitor"),
+    "cup_or_bottle": ("cup", "mug", "bottle"), "microphone": ("microphone", "mic"),
+    "plant": ("plant",), "picture_or_poster": ("picture", "poster"), "lamp": ("lamp",),
+}
+_PURE_ITEMS: dict[str, tuple[str, ...]] = {
+    "watch": ("watch",), "earrings": ("earrings",), "necklace": ("necklace",),
+    "bracelet": ("bracelet",),
+}
+_PURE_FACIAL: dict[str, tuple[str, ...]] = {
+    "beard": ("beard",), "moustache": ("moustache", "mustache"), "stubble": ("stubble",),
+}
+_PURE_HAIR = {"short": ("short",), "medium": (), "long": ("long",), "tied_back": ("tied",)}
+_PURE_LOOK = {"formal": ("formal", "professional"), "smart_casual": (), "casual": ("casual",)}
+_PURE_WORD = re.compile(r"[a-z]+(?:[-'][a-z]+)*")
+_PURE_CHARS = re.compile(r"^[A-Za-z ,.!?'’\-]*$")
+
+
+def usable_note(note: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """The note when it is confident; otherwise nothing of it may be said."""
+    return note if isinstance(note, Mapping) and note.get("confidence") == "high" else None
+
+
+def hair_visible(note: Mapping[str, Any] | None) -> bool:
+    """B2: covered hair is treated everywhere as not visible."""
+    return bool(note) and note.get("hair") in _PURE_HAIR  # type: ignore[union-attr]
+
+
+def sight_vocabulary(note: Mapping[str, Any] | None) -> frozenset[str]:
+    """The words a sight-pure sentence may use for this note."""
+    words = set(_PURE_FUNCTION | _PURE_FRAME | _PURE_APPROVING | _PURE_GENERIC)
+    n = usable_note(note)
+    if n is None:
+        return frozenset(words)
+    if n.get("glasses") in ("yes", "no"):
+        words |= {"glasses", "specs", "spectacles", "frames"}
+    colour = n.get("top_colour")
+    if colour not in (None, "unsure"):
+        words |= {w for w, fam in _COLOUR_FAMILY.items() if fam == colour}
+    words |= set(_PURE_TOP_WORDS.get(str(n.get("top_type")), ()))
+    if n.get("top_type") in ("not_visible", "unsure"):
+        words -= {"top", "outfit", "clothes"}
+    facial = n.get("facial_hair")
+    if facial in _PURE_FACIAL:
+        words |= set(_PURE_FACIAL[facial])
+    elif facial == "none":
+        words |= {"beard", "moustache"}
+    if hair_visible(n):
+        words |= {"hair", "haircut", "hairstyle", *_PURE_HAIR[n.get("hair")]}
+    if n.get("smiling") == "yes":
+        words |= {"smile", "smiling"}
+    for item in n.get("accessories") or ():
+        words |= set(_PURE_ITEMS.get(item, ()))
+    for item in n.get("objects") or ():
+        words |= set(_PURE_OBJECTS.get(item, ()))
+    words |= set(_PURE_BACKGROUND.get(str(n.get("background_kind")), ()))
+    words |= set(_PURE_LIGHT.get(str(n.get("lighting")), ()))
+    words |= set(_PURE_LOOK.get(str(n.get("overall_look")), ()))
+    if n.get("faces") == "1" and n.get("other_people") == "no":
+        words |= {"alone", "only", "nobody", "else", "anyone", "just"}
+    elif n.get("faces") == "2" and n.get("other_people") == "yes":
+        words |= {"two", "people"}
+    return frozenset(words)
+
+
+def sight_pure(sentence: str, note: Mapping[str, Any] | None) -> bool:
+    """Every word of ``sentence`` is in the vocabulary for ``note`` (no number, no name, no
+    emoji, no word the note does not back)."""
+    text = (sentence or "").replace("’", "'").strip()
+    if not text or not _PURE_CHARS.match(text):
+        return False
+    words = _PURE_WORD.findall(text.lower())
+    if not words or re.search(r"\b(?:love|like)\s+(?:you|me)\b(?!')", text, re.IGNORECASE):
+        return False
+    vocab = sight_vocabulary(note)
+    return all(w in vocab for w in words)
+
+
+#: what makes a sentence about the person or the room (a sentence that is not pure and has one
+#: is never said on a scene turn)
+_CUE_STRONG = re.compile(
+    r"\b(?:on\s+camera|on\s+screen|on\s+(?:the\s+)?video|in\s+(?:the\s+)?(?:frame|shot|"
+    r"picture|background|backdrop)|behind\s+you|next\s+to\s+you|beside\s+you|around\s+you|"
+    r"in\s+front\s+of\s+you|with\s+you\s+(?:there|right\s+now)|on\s+your\s+(?:head|face|wrist|"
+    r"neck|ears?|fingers?|hands?|arms?|desk|table|shelf|wall|lap|shoulders?|nose|forehead)|"
+    r"(?:you(?:'re|\s+are)|you)\s+(?:wearing|dressed|sitting|holding|carrying)|"
+    r"(?:you(?:'re|\s+are))\s+in\s+(?:a|an|the|your|some|that|this)\b|"
+    r"you(?:'re|\s+are)?\s+look(?:s|ing)?\b(?!\s+(?:for|at|to|into|forward|back|ahead|"
+    r"around\s+for|over|through|up)))",
+    re.IGNORECASE,
+)
+#: "I can see ..." / "I notice ...": what follows says whether it is about the person
+_SEE_CUE = re.compile(
+    r"\bi\s+(?:can\s+|could\s+)?(?:see|spot|notice|make\s+out)(?:\s+that)?\s+(.*)$",
+    re.IGNORECASE,
+)
+_SEE_DET = re.compile(
+    r"^(?:a|an|some|the|that|this|something|someone|somebody|two|three)\s+"
+    r"(?:(?:little|small|big|nice|lovely|real|clear)\s+)?([a-z][a-z'-]*)",
+    re.IGNORECASE,
+)
+_VOCATIVE = re.compile(
+    r"\b(?:aunty|auntie|aunty-ji|uncle|uncle-ji|beta|bhaiya|bhai|didi|darling|madam|sweetie|"
+    r"sweetheart|babe|baby|bro|dude|sis|mate)\b|(?:^|,\s*)(?:my\s+)?dear\b|\bdear(?=\s*[,.!?])",
+    re.IGNORECASE,
+)
+_SECOND_FRAME = re.compile(
+    r"\b(?:your|you're|you\s+are|you\s+have(?:\s+got)?|you've(?:\s+got)?|you\s+look|"
+    r"you're\s+looking)\s+(?:(?:a|an|the|such|some|so|very|really|quite|bit|little|real|"
+    r"truly|last|first|current|previous|next|own|recent|whole|main|biggest|best|at|in|on|"
+    r"from|into|with|of)\s+)*"
+    r"([a-z][a-z'-]*)",
+    re.IGNORECASE,
+)
+_INTERVIEW_WORDS = frozenset((
+    "experience experiences background role roles job jobs career work working worked number "
+    "numbers team teams target targets pipeline answer answers question questions approach "
+    "pitch pitches deal deals customer customers client clients manager managers company "
+    "companies time times day days week month year years quarter right welcome ready saying "
+    "doing going thinking talking asking telling selling trying asking point points example "
+    "examples story stories point idea ideas plan plans goal goals strengths strength skills "
+    "skill homework process sales manager's done been had made sold said mentioned shared "
+    "handled closed built led managed learned learnt taken tried given seen heard covered "
+    "clearly absolutely definitely not also still already just able likely probably new "
+    "sure correct spot interested keen good great clear fair honest happy comfortable "
+    "confident aware familiar describing explaining describing call calls calling lead leads "
+    "prospect prospects product products course courses training batch students student "
+    "parent parents learners learner audience market markets industry field domain "
+    "previous current last first next own recent main biggest best cv resume profile "
+    "notice joining location city mic microphone connection internet audio network voice "
+    "turn mind thoughts view views opinion feedback response responses reply concern "
+    "concerns question's mock role-play roleplay part bit way move moves objection objections "
+    "price pricing offer offers fee fees revenue quota quotas results result performance "
+    "approach's journey move switch reason reasons motivation goals plan's area areas "
+    "strategy strategies style hands-on understanding knowledge thinking well hearing "
+    "background's at on in with from for to of a an the about strong solid lot lots plenty "
+    "deep wide relevant proven impressive value appeal logic difference benefit benefits "
+    "problem issue challenge connection link potential progress pattern reasoning why mean "
+    "meant meaning passion energy effort enthusiasm interest top us here there quick natural "
+    "fast confident calm persuasive organised organized driven motivated hardworking "
+    "hard-working experienced senior junior fresher fresh people excellent true born "
+    "convincing fit learner closer seller performer player communicator listener "
+    "salesperson candidate leader achiever go-getter mute muted breaking audible loud low "
+    "quiet back done finished set all saying through up making getting taking giving "
+    "asking wondering curious keen eager open flexible available free busy based working "
+    "currently still now later today tomorrow welcome glad happy lucky hands plate skin eyes "
+    "short big"
+).split())
+_COURTESY_SHORT = re.compile(
+    r"^\W*(?:thank\s+you|thanks|got\s+it|okay|ok|sure|alright|all\s+right|of\s+course|"
+    r"no\s+problem|great|good|right|yes|yeah|perfect|lovely|nice|understood|fair\s+enough|"
+    r"let's\s+continue|let's\s+move\s+on|let's\s+carry\s+on|let's\s+get\s+back\s+to\s+it|"
+    r"moving\s+on)(?:\W+(?:thank\s+you|thanks|then|now|so))?\W*$",
+    re.IGNORECASE,
+)
+
+
+def _see_trigger(t: str, strict: bool) -> bool:
+    """``I can see ...`` about the person or the room.  ``strict`` (a scene turn): any see-cue
+    with an object counts; otherwise only one whose object is no interview word."""
+    m = _SEE_CUE.search(t)
+    if not m:
+        return False
+    rest = m.group(1).strip()
+    if strict and re.match(r"(?:you|your|a|an|some|the|that|this|something|someone|somebody|"
+                           r"two|three)\b", rest, re.IGNORECASE):
+        return True
+    if re.match(r"you(?:r|'re|'ve|\s+are|\s+have)\b", rest, re.IGNORECASE):
+        return any(f.group(1).lower() not in _INTERVIEW_WORDS
+                   for f in _SECOND_FRAME.finditer(rest))
+    d = _SEE_DET.match(rest)
+    return bool(d and d.group(1).lower() not in _INTERVIEW_WORDS)
+
+
+def appearance_trigger(sentence: str) -> str | None:
+    """The first reason ``sentence`` is about the person or the room, else None."""
+    t = (sentence or "").replace("’", "'")
+    if unbacked(t, None):
+        return "term"
+    if _CUE_STRONG.search(t) or _see_trigger(t, True):
+        return "cue"
+    if _VOCATIVE.search(t):
+        return "vocative"
+    if find(t):
+        return "compliment"
+    for m in _SECOND_FRAME.finditer(t):
+        if m.group(1).lower() not in _INTERVIEW_WORDS:
+            return "frame"
+    return None
+
+
+def plain_trigger(sentence: str) -> str | None:
+    """On a turn with no facts: a sight claim, a remark about the person, a compliment, a
+    vocative.  An idiom alone is never one (M2)."""
+    t = (sentence or "").replace("’", "'")
+    if _CUE_STRONG.search(t) or _see_trigger(t, False):
+        return "cue"
+    if _VOCATIVE.search(t):
+        return "vocative"
+    if find(t):
+        return "compliment"
+    claims = unbacked(t, None)
+    if re.search(r"\bnot\s+alone\s+in\b", t, re.IGNORECASE):
+        claims = [w for w in claims if w != "alone"]  # "You're not alone in that."
+    if claims:
+        return "term"
+    for m in _SECOND_FRAME.finditer(t):
+        if m.group(1).lower() not in _INTERVIEW_WORDS:
+            return "frame"
+    return None
+
+
+_NOT_CONTENT = frozenset((
+    "at on in with from for to of a an the about good great clear fair honest happy "
+    "comfortable confident sure right welcome ready new also still already just able likely "
+    "probably clearly absolutely definitely not strong solid real true natural quick fast calm "
+    "keen eager open free busy glad lucky excellent fresh low loud quiet us here there top "
+    "back all up through now today tomorrow later currently set done finished"
+).split())
+
+
+_VERBISH = re.compile(
+    r"\b(?:is|are|was|were|be|been|am|have|has|had|do|does|did|can|could|will|would|should|"
+    r"may|might|must|sounds?|looks?|seems?|feels?|get|got|make|made|take|took|go|went|know|"
+    r"think|wear|tell|said|says|need|want|keep|thanks|thank|let's|let|walk|share|"
+    r"\w+'(?:s|re|ve|m|d|ll))\b|\?",
+    re.IGNORECASE,
+)
+
+
+def short_unsure(sentence: str) -> bool:
+    """A verbless fragment of five words or fewer that is no courtesy and names nothing of the
+    interview ("So silky!", "Very photogenic!", "Beta, very smart.")."""
+    text = (sentence or "").replace("’", "'")
+    words = _PURE_WORD.findall(text.lower())
+    if len(words) > 5 or _COURTESY_SHORT.match(text) or _VERBISH.search(text):
+        return False
+    return not any(w in _INTERVIEW_WORDS and w not in _NOT_CONTENT for w in words)
+
+
+# the fallback and the compliment, built by code from the note (every one sight-pure)
+
+_TOP_NAME = {"collared_shirt": "shirt", "t_shirt": "t-shirt", "sweater_or_hoodie": "sweater",
+             "jacket_or_blazer": "jacket", "kurta_or_tunic": "kurta", "dress_or_top": "dress"}
+_BG_LINE = {"plain_wall": "Behind you there's a plain wall.",
+            "room": "I can see the room behind you.",
+            "shelves": "I can see some shelves behind you.",
+            "window": "There's a window behind you.",
+            "outdoors": "It looks like you're outside.",
+            "virtual_or_blurred": "Your background looks blurred."}
+_LIGHT_LINE = {"good": "Your lighting looks good.", "dim": "The light is a little dim.",
+               "backlit": "You're a little backlit."}
+
+
+def _top_phrase(n: Mapping[str, Any]) -> str | None:
+    name = _TOP_NAME.get(str(n.get("top_type")))
+    colour = n.get("top_colour")
+    if name is None:
+        return None
+    if colour in (None, "unsure", "multicoloured"):
+        return name
+    return f"{colour} {name}"
+
+
+def note_fact(note: Mapping[str, Any] | None, topic: str | None) -> str | None:
+    """One true sentence from the note about ``topic`` (a scene-question category)."""
+    n = usable_note(note)
+    if n is None:
+        return None
+    top = _top_phrase(n)
+    if topic == "glasses" and n.get("glasses") in ("yes", "no"):
+        return ("You've got your glasses on." if n.get("glasses") == "yes"
+                else "You're not wearing glasses.")
+    if topic == "facial_hair" and n.get("facial_hair") in ("beard", "moustache", "stubble",
+                                                           "none"):
+        value = n.get("facial_hair")
+        return "You don't have a beard." if value == "none" else f"You have a {value}."
+    if topic == "background" and n.get("background_kind") in _BG_LINE:
+        return _BG_LINE[n["background_kind"]]
+    if topic == "lighting" and n.get("lighting") in _LIGHT_LINE:
+        return _LIGHT_LINE[n["lighting"]]
+    if topic == "people" and n.get("faces") == "1" and n.get("other_people") == "no":
+        return "It's just you on camera."
+    if topic in ("clothing", "describe", "see_me", "see_me_tag", None) and top:
+        return f"You're in a {top}."
+    return None
+
+
+def fallback_line(note: Mapping[str, Any] | None, topic: str | None) -> str | None:
+    """A scene turn whose model answer went: "Yes, I can see you." and one fact, or None (then
+    the sight truth line)."""
+    if usable_note(note) is None:
+        return None
+    fact = note_fact(note, topic)
+    return "Yes, I can see you." + (f" {fact}" if fact else "")
+
+
+def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """The code-built compliments for ``subject`` from the note (review B1: the model is never
+    invited to compliment)."""
+    n = usable_note(note)
+    if n is None:
+        return ()
+    if subject == "glasses" and n.get("glasses") == "yes":
+        return ("Nice glasses, by the way.", "Love the glasses, by the way.",
+                "Your glasses look great.")
+    if subject == "top":
+        top = _top_phrase(n)
+        return (f"Nice {top}, by the way.", f"I like the {top}.") if top else ()
+    if subject == "background" and n.get("background_kind") in _PURE_BACKGROUND:
+        return ("Your background looks nice and tidy.", "Nice background, by the way.")
+    if subject == "lighting" and n.get("lighting") == "good":
+        return ("Your lighting looks great, by the way.", "Nice lighting, by the way.")
+    if subject == "smile" and n.get("smiling") == "yes":
+        return ("Nice smile, by the way.",)
+    if subject == "hair" and hair_visible(n):
+        return ("Your hair looks great.", "Nice haircut, by the way.")
+    if subject == "facial_hair" and n.get("facial_hair") in ("beard", "moustache"):
+        return (f"Nice {n['facial_hair']}, by the way.",)
+    if subject == "accessories":
+        for item, line in (("watch", "Nice watch, by the way."),
+                           ("earrings", "Lovely earrings, by the way."),
+                           ("necklace", "Lovely necklace, by the way."),
+                           ("bracelet", "Nice bracelet, by the way.")):
+            if item in (n.get("accessories") or ()):
+                return (line,)
+        return ()
+    if subject == "overall_look":
+        return ("You look sharp today.", "You look smart today.")
+    return ()
+
+
 #: The lab's PERSONA camera rules (both the allowed list and the never list), for a scene turn.
 CAMERA_RULES = (
     "Rules about the camera: you only know what the camera shows from the [camera check ...] "
@@ -1760,7 +2172,9 @@ def subject_said(sentence: str, subject: str, said: str) -> bool:
 __all__ = [
     "AGREE_WINDOW_MS", "CAMERA_RULES", "Compliments", "FRESH_MS", "MAX_OFFERS", "MEASURED",
     "SECOND_PERSON_FIXED", "SECOND_PERSON_NOTE", "SECOND_PERSON_PROMPT", "SUBJECTS", "UNMEASURED",
-    "AppearanceTerm", "accuses", "appearance_terms", "certain", "certain_subjects",
+    "AppearanceTerm", "accuses", "appearance_trigger", "compliment_lines", "fallback_line",
+    "hair_visible", "note_fact", "plain_trigger", "short_unsure", "sight_pure",
+    "sight_vocabulary", "usable_note", "appearance_terms", "certain", "certain_subjects",
     "closed_world", "eligible", "find", "note_subjects", "noun_subjects", "option_block",
     "reply_forbidden", "scene_question", "second_person_line_ok", "sight_claim", "strip_clauses",
     "subject_said", "term_backed", "unbacked", "value_ok",
