@@ -225,31 +225,51 @@ def _norm(text: str) -> str:
 
 _OBJ = r"(?:me|my face|my camera|my video|my webcam|my cam)"
 _SEE = r"(?:see|seem|seeing|sea|c)"
-# "can / could / do / are you (able to) see(ing) me | my face | my camera | my video"
+# "can / could / do / are you (able to) see(ing) | get(ting) me | my face | my camera | my video"
 _ASK_SEE = re.compile(
-    r"\b(?:can|could|do|are|can't|cant|cannot)\s+you\s+(?:actually\s+|still\s+|now\s+|even\s+|really\s+)?"
+    r"\b(?:can|could|do|are|cannot)\s+you\s+(?:actually\s+|still\s+|now\s+|even\s+|really\s+|properly\s+)?"
     r"(?:(?:be\s+)?able\s+to\s+)?" + _SEE + r"\s+" + _OBJ + r"\b(?P<rest>.*)$"
 )
-# "you can see me, right?" (a tag or a question mark makes it a question)
-_TAG_SEE = re.compile(r"\byou\s+(?:can|could)\s+(?:still\s+)?" + _SEE + r"\s+" + _OBJ + r"\b(?P<rest>.*)$")
+_ASK_GET = re.compile(
+    r"\b(?:can|could|are|do)\s+you\s+(?:(?:be\s+)?able\s+to\s+)?(?:get|getting|receive|receiving)\s+"
+    r"(?:my\s+(?:video|camera|face|webcam|cam|feed)|me\s+on\s+(?:video|camera))\b(?P<rest>.*)$"
+)
+# "you can see me, right?" / "you are able to see me?" (a tag or a question mark makes it a question)
+_TAG_SEE = re.compile(
+    r"\byou\s+(?:can|could|are\s+able\s+to|are\s+seeing|are\s+getting)\s+(?:still\s+)?(?:" + _SEE + r"\s+)?"
+    + _OBJ + r"\b(?P<rest>.*)$"
+)
 _AS_YOU_CAN_SEE = re.compile(r"\bas\s+you\s+can\s+see\b")
-# "is my camera | video | face on | working | showing | visible"
+_CAMERA_STATE = (
+    r"(?:on|working|showing|visible|coming\s+through|coming|reaching\s+you|going\s+through|clear|okay|ok|fine|"
+    r"turned\s+on|showing\s+up)"
+)
+# "is my camera | video | face on | working | showing | visible | coming"
 _IS_MY = re.compile(
-    r"\bis\s+my\s+(?:camera|video|face|webcam|cam)\s+(?:on|working|showing|visible|coming\s+through|"
-    r"clear|okay|ok|fine|turned\s+on|showing\s+up)\b"
+    r"\bis\s+my\s+(?:camera|video|face|webcam|cam)\s+" + _CAMERA_STATE + r"\b(?P<rest>.*)$"
+)
+# "my video is visible?" (a question by its question mark or a tag)
+_MY_IS = re.compile(
+    r"^(?:\W*(?:hello|hi|lexy|ma'?am|sir|sorry|okay|ok)\b)*\W*my\s+(?:camera|video|face|webcam|cam)\s+is\s+"
+    + _CAMERA_STATE + r"\b(?P<rest>.*)$"
 )
 # "am I visible | on camera | in frame | in view"
-_AM_I = re.compile(r"\bam\s+i\s+(?:visible|on\s+camera|on\s+video|on\s+screen|in\s+(?:the\s+)?frame|in\s+view|showing)\b")
+_AM_I = re.compile(
+    r"\bam\s+i\s+(?:visible|on\s+camera|on\s+video|on\s+screen|in\s+(?:the\s+)?frame|in\s+view|showing|"
+    r"coming\s+on\s+(?:video|camera|screen))\b(?P<rest>.*)$"
+)
 _LEXY_CAMERA = re.compile(r"\blexy\b")
-_CAMERA_WORDS = re.compile(r"\b(?:camera|webcam|video|" + _SEE + r"\s+" + _OBJ + r")\b")
-_TAGS = re.compile(r"(?:,\s*|\s+)(?:right|yeah|yes|correct|okay|ok|no|yeah\?)\s*\??\s*$")
-#: words that may follow "see me" and keep it a camera question ("can you see me now?")
-_FOLLOWERS = frozenset(
-    {
-        "lexy", "right", "now", "okay", "ok", "clearly", "properly", "well", "fine", "alright",
-        "yeah", "yes", "there", "at", "on", "in", "through", "ma'am", "sir", "please", "too",
-        "still", "or", "and", "is", "because", "i", "my",
-    }
+_CAMERA_WORDS = re.compile(r"\b(?:camera|webcam|video)\b")
+_TAGS = re.compile(r"(?:,\s*|\s+)(?:right|yeah|yes|correct|okay|ok|no|na|yeah\?)\s*\??\s*$")
+# What may follow the question and keep it about the camera NOW: fillers only ("can you see me
+# now, Lexy?"), or where the camera shows them ("on your screen").  "Can you see me in that role?",
+# "... at the office tomorrow?" and "do you see my video on the course page?" are not camera
+# questions: in the mock call a missed one falls back to today's path, a false one cuts a selling turn.
+_FILLER = re.compile(
+    r"(?:[\s,.!?;:\-]+|(?:right\s+now|now|properly|clearly|okay|ok|alright|all\s+right|right|lexy|please|"
+    r"at\s+all|yet|well|fine|ma'?am|sir|or\s+not|or\s+no|or\s+off|or\s+on|still|too|to\s+you|yeah|yes|correct|"
+    r"na|hello|even|actually|really|on\s+(?:your|the|my)\s+(?:screen|side|end)|on\s+(?:screen|camera|video)|"
+    r"in\s+(?:the\s+)?(?:frame|view))\b)"
 )
 
 
@@ -262,33 +282,38 @@ def _words(clause: str) -> int:
 
 
 def _follower_ok(rest: str) -> bool:
-    """The words after "see me": nothing, punctuation, or a word that keeps it about the camera.
-    "can you see me, Meera?" (in role, to the learner) and "can you see me helping you" are not."""
-    words = re.findall(r"[a-z0-9']+", rest)
-    return not words or words[0] in _FOLLOWERS
+    """The words after the question: nothing but fillers.  "can you see me, Meera?" (in role, to
+    the learner), "can you see me helping you" and "can you see me on Monday" are not."""
+    position = 0
+    while position < len(rest):
+        match = _FILLER.match(rest, position)
+        if match is None or match.end() == position:
+            return False
+        position = match.end()
+    return True
 
 
 def is_camera_question(text: str) -> bool:
-    """A committed candidate turn that asks whether Lexy can see them (unit-tested both ways)."""
+    """A committed candidate turn that asks whether Lexy can see them NOW (unit-tested both ways)."""
     if not text or not text.strip():
         return False
-    for clause in _clauses(_norm(text)):
+    for clause in _clauses(_claim_text(text)):
         if _words(clause) > SIGHT_CLAUSE_MAX_WORDS:
             continue
         asked = clause.endswith("?")
-        match = _ASK_SEE.search(clause)
-        if match is not None and _follower_ok(match.group("rest")):
-            return True
-        match = _TAG_SEE.search(clause)
-        if (
-            match is not None
-            and not _AS_YOU_CAN_SEE.search(clause)
-            and (asked or _TAGS.search(clause))
-            and _follower_ok(re.sub(r"^[\s,]*(?:right|yeah|yes|correct|okay|ok|no)\b", "", match.group("rest")))
-        ):
-            return True
-        if _IS_MY.search(clause) or _AM_I.search(clause):
-            return True
+        for pattern in (_ASK_SEE, _ASK_GET, _IS_MY, _AM_I):
+            match = pattern.search(clause)
+            if match is not None and _follower_ok(match.group("rest")):
+                return True
+        for pattern in (_TAG_SEE, _MY_IS):
+            match = pattern.search(clause)
+            if (
+                match is not None
+                and not _AS_YOU_CAN_SEE.search(clause)
+                and (asked or _TAGS.search(clause))
+                and _follower_ok(match.group("rest"))
+            ):
+                return True
         if _LEXY_CAMERA.search(clause) and _CAMERA_WORDS.search(clause) and (asked or clause.startswith(("lexy", "can", "is", "do", "are", "am"))):
             return True
     return False
@@ -387,20 +412,77 @@ _AUDIO_ONLY = re.compile(
     r"\bjust\s+(?:have\s+)?(?:the\s+|your\s+)?audio\b|\bvoice[\s-]*only\b|\baudio\s+call\b|"
     r"\b(?:this|it)(?:'s|\s+is)\s+(?:just\s+)?(?:an?\s+)?audio\b"
 )
-_AFTER = r"(?=\s*(?:$|[.!?,;:]|\s*(?:now|clearly|fine|well|perfectly|just\s+fine|on\s+camera|on\s+video|on\s+screen|there|okay|ok|right\s+now)\b))"
-_SEES = re.compile(r"\bi\s+(?:can\s+)?see\s+(?:you|your\s+(?:face|camera|video))" + _AFTER)
+#: contractions spelt out before the claim families are matched ("i'm" -> "i am", "can't" -> "cannot")
+_CONTRACTIONS = (
+    (r"\bcan'?t\b", "cannot"), (r"\bcan not\b", "cannot"), (r"\bwon'?t\b", "will not"),
+    (r"\bi'?m\b", "i am"), (r"\byou'?re\b", "you are"), (r"\bdon'?t\b", "do not"),
+    (r"\bdoesn'?t\b", "does not"), (r"\bisn'?t\b", "is not"), (r"\baren'?t\b", "are not"),
+    (r"\bcouldn'?t\b", "could not"), (r"\bwasn'?t\b", "was not"), (r"\bhaven'?t\b", "have not"),
+    (r"\b(\w+)n't\b", r"\1 not"), (r"\b(camera|video|webcam|cam|face|feed|it|that)'s\b", r"\1 is"),
+    (r"\b(i|you|we)'ve\b", r"\1 have"), (r"\b(i|you|we)'ll\b", r"\1 will"), (r"\b(i|you|we)'d\b", r"\1 would"),
+)
+
+
+def _claim_text(sentence: str) -> str:
+    """The sentence as the claim families read it: lowercase, plain apostrophes, contractions
+    spelt out, one space between words."""
+    text = _norm(sentence)
+    for pattern, spelt in _CONTRACTIONS:
+        text = re.sub(pattern, spelt, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_ADV = r"(?:(?:really|clearly|still|now|definitely|actually|also|just|totally|fully|even|quite|so|easily|properly)\s+)*"
+_THEM = r"(?:you|your\s+(?:face|camera|video|webcam|cam|feed|picture|image))"
+_LOOK_AT = r"(?:see|seeing|view|viewing|make\s+out|spot)"
+# What may follow the claim and keep it a claim about the camera ("i can see you now"), so that
+# "i can see you are keen" or "i can see you in a data role" are never claims.
+_AFTER = (
+    r"(?=\s*(?:$|[.!?,;:]|(?:now|right\s+now|clearly|fine|well|very\s+well|perfectly|properly|just\s+fine|"
+    r"on\s+(?:camera|video|screen|my\s+screen|my\s+side|my\s+end)|there|okay|ok|at\s+all|anymore|any\s+more|"
+    r"at\s+the\s+moment|yet|either|too|though|but|and|so|in\s+(?:the\s+)?frame|in\s+view)\b))"
+)
+# Positive claims: "i (can | am able to | do | could) (clearly) see / view / make out you | your face",
+# and without the "i" only after a modal ("yes, can see you"; never "see you!", a goodbye)
+_SEES = re.compile(
+    r"(?:\bi\s+" + _ADV + r"(?:(?:can|could|do|am\s+able\s+to|am)\s+)?"
+    r"|(?:^|[,;:!.]\s*)(?:(?:yes|yeah|yep|sure)\s*,?\s*)?(?:can|am\s+able\s+to|able\s+to)\s+)"
+    + _ADV + _LOOK_AT + r"\s+" + _ADV + _THEM + _AFTER
+)
+_HAVE = re.compile(
+    r"\bi\s+" + _ADV + r"(?:have|have\s+got|got|am\s+getting|am\s+receiving|can\s+get|get)\s+"
+    r"(?:your|the)\s+(?:video|camera|feed|picture)" + _AFTER
+)
+# Negative claims: "i cannot / am not able to / am unable to / do not / am not see(ing) you"
 _SEES_NOT = re.compile(
-    r"\bi\s+(?:can't|cant|cannot|can\s+not|don't|dont|do\s+not|couldn't|am\s+not\s+able\s+to|'m\s+not\s+able\s+to|"
-    r"am\s+unable\s+to|'m\s+unable\s+to)\s+(?:see|seeing)\s+(?:you|your\s+(?:face|camera|video)|anything|any\s+video)\b"
+    r"\b(?:cannot|could\s+not|do\s+not|does\s+not|not\s+able\s+to|unable\s+to|not|never)\s+" + _ADV
+    + r"(?:be\s+able\s+to\s+)?" + _ADV + _LOOK_AT + r"\s+" + _ADV + r"(?:" + _THEM + r"|anything|any\s+video)" + _AFTER
+)
+_HAVE_NOT = re.compile(
+    r"\bi\s+(?:do\s+not|cannot|am\s+not|have\s+not)\s+" + _ADV + r"(?:have|got|get|getting|receive|receiving)\s+"
+    r"(?:your|the|any)\s+(?:video|camera|feed|picture)\b|\bi\s+have\s+no\s+(?:video|picture|feed)\b"
 )
 _VISIBLE = re.compile(
-    r"\byou(?:'re|\s+are)\s+(?:visible|on\s+camera|on\s+video|in\s+(?:the\s+)?frame|on\s+screen|coming\s+through)\b"
+    r"\byou\s+are\s+" + _ADV + r"(?:visible|on\s+(?:camera|video|screen|my\s+screen)|in\s+(?:the\s+)?frame|in\s+view|"
+    r"coming\s+through)\b"
 )
 _NOT_VISIBLE = re.compile(
-    r"\byou(?:'re|\s+are)\s+(?:not\s+(?:visible|on\s+camera|on\s+video|in\s+(?:the\s+)?frame|on\s+screen)|off\s+camera|out\s+of\s+(?:the\s+)?frame)\b"
+    r"\byou\s+are\s+(?:not\s+" + _ADV + r"(?:visible|on\s+(?:camera|video|screen|my\s+screen)|in\s+(?:the\s+)?frame|"
+    r"in\s+view|coming\s+through)|off\s+camera|out\s+of\s+(?:the\s+)?frame|out\s+of\s+view)\b"
 )
-_CAMERA_IS = re.compile(r"\byour\s+(?:camera|video|webcam|cam|face)(?:'s|\s+is|\s+seems|\s+looks)\s+(?P<what>not\s+\w+|\w+)")
-_CAMERA_GOOD = frozenset({"on", "working", "showing", "visible", "clear", "fine", "great", "good", "perfect", "okay", "ok"})
+# "your camera / video / face is | seems (to be) | looks | appears (to be) <state>"
+_CAMERA_IS = re.compile(
+    r"\byour\s+(?:camera|video|webcam|cam|face|feed)\s+(?:is|seems|looks|appears)\s+(?:to\s+be\s+)?" + _ADV
+    + r"(?P<what>not\s+(?:\w+\s+)?\w+|coming\s+through|turned\s+(?:on|off)|switched\s+(?:on|off)|\w+)"
+)
+_CAMERA_GOOD = frozenset({
+    "on", "working", "showing", "visible", "clear", "fine", "great", "good", "perfect", "okay", "ok",
+    "coming", "coming through", "turned on", "switched on", "enabled",
+})
+_CAMERA_BAD = frozenset({
+    "off", "frozen", "blank", "black", "down", "stuck", "broken", "dark", "missing", "disabled", "paused",
+    "gone", "empty", "lagging", "turned off", "switched off", "hidden", "blocked", "covered",
+})
 _APPEARANCE = re.compile(
     r"\byou\s+look\s+(?:great|good|nice|sharp|smart|tired|happy|lovely|well|professional|fresh|busy|young|"
     r"beautiful|handsome|different|confident|nervous|amazing|fantastic|stressed)\b|"
@@ -418,12 +500,12 @@ def sight_check(sentence: str, guard: SightGuard) -> tuple[str, str]:
         return "drop", "appearance"
     if _AUDIO_ONLY.search(text):
         return "replace", "audio_only"
-    positive = bool(_SEES.search(text) or _VISIBLE.search(text))
-    negative = bool(_SEES_NOT.search(text) or _NOT_VISIBLE.search(text))
-    camera = _CAMERA_IS.search(text)
-    if camera is not None:
+    claim = _claim_text(sentence)
+    positive = bool(_SEES.search(claim) or _HAVE.search(claim) or _VISIBLE.search(claim))
+    negative = bool(_SEES_NOT.search(claim) or _HAVE_NOT.search(claim) or _NOT_VISIBLE.search(claim))
+    for camera in _CAMERA_IS.finditer(claim):
         what = camera.group("what")
-        if what.startswith("not ") or what in ("off", "frozen", "blank", "black", "down", "stuck", "broken", "dark"):
+        if what.startswith("not ") or what in _CAMERA_BAD:
             negative = True
         elif what in _CAMERA_GOOD:
             positive = True
