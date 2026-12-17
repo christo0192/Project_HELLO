@@ -61,11 +61,13 @@ import {
 } from '../../lib/r1/r1-meet-voice';
 import type { R1GlowFailure } from './glow-fallback';
 import {
+  r1GlowGovernorStart,
   r1GlowQuality,
-  R1_GLOW_GOVERNOR_START,
   R1_GLOW_MAX_LEVEL,
+  R1_GLOW_TUNING_DEFAULT,
   stepR1GlowGovernor,
   type R1GlowGovernor,
+  type R1GlowTuning,
 } from './glow-governor';
 
 /** How the tile looks around the orb; decided by the React side from the bridge stage. */
@@ -89,6 +91,8 @@ export interface R1GlowEngineDeps extends R1GlowEngineElements {
   view: () => R1GlowEngineView;
   onReady: () => void;
   onFail: (reason: R1GlowFailure) => void;
+  /** The governor's tuning from the page URL (glow-governor.ts D); absent = today's governor. */
+  tuning?: Readonly<R1GlowTuning>;
 }
 
 export interface R1GlowEngine {
@@ -569,7 +573,10 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   let meetingGuard: R1MeetMeterGuard = R1_MEET_METER_GUARD_START;
   const shownSources: [string, string] = ['', ''];
   let captionState: R1MeetCaptionState = R1_MEET_CAPTION_START;
-  let governor: R1GlowGovernor = R1_GLOW_GOVERNOR_START;
+  const tuning: Readonly<R1GlowTuning> = deps.tuning ?? R1_GLOW_TUNING_DEFAULT;
+  let governor: R1GlowGovernor = r1GlowGovernorStart(tuning);
+  /** Whether she was speaking in the frame just drawn (the governor's gentle climb rule). */
+  let speakingNow = false;
   /** Frames drawn since the level last changed, for the orb's every-n-th-frame redraw. */
   let orbFrame = 0;
   /** Time the orb has not been advanced by yet (s): a skipped frame's dt goes to the next orb draw. */
@@ -663,6 +670,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       });
       voiceTracker = step.tracker;
       const voice = step.frame;
+      speakingNow = voice.speaking;
       captionState = applyR1MeetCaptionSegments(captionState, drainR1MeetSegments(feed));
       captionState = tickR1MeetCaption(captionState, {
         now,
@@ -758,7 +766,8 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       now,
       interval: lastDoneAt === null ? null : end - lastDoneAt,
       live: drawnLook === 'live',
-    });
+      speaking: speakingNow,
+    }, tuning);
     // After a step (down or up) the interval starts again from the next frame.
     lastDoneAt = governor.level === levelBefore ? end : null;
     frameDoneAt = end;
@@ -828,7 +837,10 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       // Best effort: Recall's Chrome needs no gesture. If it stays suspended, LiveKit's levels stand in.
       void meters.context.resume?.()?.catch(() => undefined);
     }
-    root.dataset.quality = '0';
+    root.dataset.quality = String(governor.level);
+    // Which governor runs, for a person looking at the tile (gentle only; the health report has no
+    // field for it). Absent in the default mode, so the default tile is unchanged.
+    if (tuning.mode === 'gentle') root.dataset.govMode = 'gentle';
     started = performance.now();
     deps.onReady();
     frameDoneAt = performance.now();
