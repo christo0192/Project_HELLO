@@ -92,7 +92,12 @@ import {
   r1MeetRecallRejected,
   type R1MeetFlowDeps,
 } from './recall-actions.js';
-import { buildR1MeetCreateBotRequest, r1MeetBookingIdempotencyKey } from './recall-bot.js';
+import {
+  buildR1MeetCreateBotRequest,
+  r1MeetBookingIdempotencyKey,
+  R1_MEET_RECALL_VARIANT_INVALID,
+  r1MeetRecallVariantSwitch,
+} from './recall-bot.js';
 import {
   R1_MEET_SCREENSHARE_LAYOUT_INVALID,
   R1_MEET_VIDEO_SOURCE_INVALID,
@@ -111,7 +116,12 @@ import {
 } from './runtime-store.js';
 import { r1MeetBridgePageUrl, type MintedR1MeetTicket } from './ticket.js';
 import { R1_MEET_MEDIA_SWITCH_INVALID, r1MeetMediaSwitch } from './media-config.js';
-import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
+import {
+  R1_MEET_TILE_SWITCH_INVALID,
+  R1_MEET_TILE_TUNING_INVALID,
+  r1MeetTileSwitch,
+  r1MeetTileTuning,
+} from './tile-config.js';
 import { R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegrityEffectiveMode, r1IntegritySwitch } from './integrity/switch.js';
 import { R1_WATCH_URL_INVALID, parseR1WatchUrl } from './integrity/watch-client.js';
 import { queueR1IntegrityPrewake } from './integrity/prewake.js';
@@ -258,9 +268,12 @@ export async function ensureBot(
     // The camera tile switch (tile-config.ts), read only when a page goes into the body.
     const tileSwitch = r1MeetTileSwitch(deps.env ?? process.env);
     if (tileSwitch.invalid) deps.log.error({ error_category: R1_MEET_TILE_SWITCH_INVALID });
+    // The glow tile governor's tuning (tile-config.ts), read with it; the defaults add nothing.
+    const tileTuning = r1MeetTileTuning(deps.env ?? process.env);
+    if (tileTuning.invalid) deps.log.error({ error_category: R1_MEET_TILE_TUNING_INVALID });
     outputMediaUrl = createTicket === null
       ? null
-      : r1MeetBridgePageUrl(deps.config.bridgePageUrl, createTicket.ticket, tileSwitch.tile);
+      : r1MeetBridgePageUrl(deps.config.bridgePageUrl, createTicket.ticket, tileSwitch.tile, tileTuning);
     if (outputMediaUrl === null) createTicket = null;
   }
 
@@ -287,6 +300,9 @@ export async function ensureBot(
   if (mediaSwitch.invalid) deps.log.error({ error_category: R1_MEET_MEDIA_SWITCH_INVALID });
   // The integrity watcher (M044 S03, see the header), read now: a bot streams to it or not for good.
   const watch = integrityPlan(deps, booking);
+  // The bot machine size (recall-bot.ts), read now: unset or malformed = web_4_core, as before.
+  const variantSwitch = r1MeetRecallVariantSwitch(deps.env ?? process.env);
+  if (variantSwitch.invalid) deps.log.error({ error_category: R1_MEET_RECALL_VARIANT_INVALID });
   const build = (meetVideo: boolean, source: R1MeetVideoSource, integrity: IntegrityPlan | null = null) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
@@ -299,6 +315,7 @@ export async function ensureBot(
       ...(mediaSwitch.mode === 'off' ? {} : { mediaEvents: true }),
       ...(meetVideo && source === 'candidate' ? { videoSource: 'candidate' as const, screenshareLayout } : {}),
       ...(integrity === null ? {} : { integrity: { wssBase: integrity.wssBase } }),
+      variant: variantSwitch.variant,
     },
   );
   /** The body to send: built, then without `join_at` when the bot must join now. */

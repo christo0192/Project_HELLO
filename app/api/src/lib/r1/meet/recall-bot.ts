@@ -13,7 +13,8 @@
  * `r1-meet-pb-<booking id>-v<version>-k<keyAttempt>` (`r1MeetPublicCreateBotIdempotencyKey`), next to
  * the Ashby `r1-meet-<event id>-v<version>-k<keyAttempt>`. `r1MeetBookingIdempotencyKey` picks by source.
  *
- * Pure: no environment, no I/O, no clock and no logging.
+ * Pure: no environment, no I/O, no clock and no logging (`r1MeetRecallVariantSwitch` reads only the
+ * map its caller hands it).
  *
  * The body (S01 plan section 4) asks Recall for as little as possible:
  *  - the canonical Meet link, the bot's display name and `join_at` = slot start minus the join lead
@@ -21,7 +22,8 @@
  *    `joinLeadSec` override of 0..900 s). The builder has no clock: the caller decides whether
  *    `join_at` is at least `RECALL_SCHEDULED_BOT_MIN_LEAD_MS` away (a scheduled bot, which never gets
  *    507) or not (an ad-hoc bot, which may get 507 and is retried by the durable queue);
- *  - the `web_4_core` Google Meet variant and the profile's automatic-leave timers;
+ *  - the `web_4_core` Google Meet variant (or the caller's `variant`, `R1_MEET_RECALL_VARIANT`) and
+ *    the profile's automatic-leave timers;
  *  - explicit bot detection from the profile (M035 S09): the participant-name heuristic activates
  *    only after the longest stay the other timers allow, so a candidate whose Meet name contains
  *    "assistant", "recorder" or "notetaker" never makes the bot leave; the no-speech heuristic keeps
@@ -48,12 +50,13 @@
 
 import { normalizeGoogleMeetUrl } from '../../../integrations/google-meet/url.js';
 import { isRecallIsoDateTime } from '../../../integrations/recall/client.js';
-import type {
-  RecallCreateBotRequest,
-  RecallGoogleMeetVariant,
-  RecallRealtimeEndpoint,
-  RecallRealtimeEvent,
-  RecallWatchRealtimeEvent,
+import {
+  RECALL_GOOGLE_MEET_VARIANTS,
+  type RecallCreateBotRequest,
+  type RecallGoogleMeetVariant,
+  type RecallRealtimeEndpoint,
+  type RecallRealtimeEvent,
+  type RecallWatchRealtimeEvent,
 } from '../../../integrations/recall/types.js';
 import {
   R1_MEET_VIDEO_RECALL_RETENTION_HOURS,
@@ -62,8 +65,37 @@ import {
 } from './video-config.js';
 import { getR1MeetProfile } from './profiles.js';
 
-/** The Google Meet bot machine size R1 uses. */
+/** The Google Meet bot machine size R1 uses by default. */
 export const R1_MEET_RECALL_VARIANT: RecallGoogleMeetVariant = 'web_4_core';
+
+/** The alert of a malformed `R1_MEET_RECALL_VARIANT` value. */
+export const R1_MEET_RECALL_VARIANT_INVALID = 'r1_meet_recall_variant_invalid';
+
+/**
+ * The bot machine size switch (2026-12-18, audio RCA: the `web_4_core` bot, 2.25 cores and no WebGL,
+ * is short of CPU in every call). `R1_MEET_RECALL_VARIANT` on the API, read by the caller when a bot
+ * is created (bot-flow.ts) and handed here as a map: this function reads nothing else.
+ *
+ *   unset or blank                     `web_4_core` (today), the create body byte for byte as before
+ *   `web`, `web_4_core`, `web_gpu`     that size (Recall's documented Google Meet variants; trimmed,
+ *                                      any case). `web_gpu` costs more: the owner's decision.
+ *   anything else                      `web_4_core` and `invalid` (one closed alert by the caller;
+ *                                      the value is never logged)
+ *
+ * Never throws. Only bots created after a change pick it up.
+ */
+export function r1MeetRecallVariantSwitch(source: NodeJS.ProcessEnv | undefined): {
+  readonly variant: RecallGoogleMeetVariant;
+  readonly invalid: boolean;
+} {
+  const raw: unknown = source?.R1_MEET_RECALL_VARIANT;
+  if (raw === undefined || raw === null) return Object.freeze({ variant: R1_MEET_RECALL_VARIANT, invalid: false });
+  if (typeof raw !== 'string') return Object.freeze({ variant: R1_MEET_RECALL_VARIANT, invalid: true });
+  const value = raw.trim().toLowerCase();
+  if (value === '') return Object.freeze({ variant: R1_MEET_RECALL_VARIANT, invalid: false });
+  const known = (RECALL_GOOGLE_MEET_VARIANTS as readonly string[]).includes(value);
+  return Object.freeze({ variant: known ? (value as RecallGoogleMeetVariant) : R1_MEET_RECALL_VARIANT, invalid: !known });
+}
 
 /** The only real-time events R1 asks Recall for. */
 export const R1_MEET_REALTIME_EVENTS: readonly RecallRealtimeEvent[] = Object.freeze([
@@ -154,6 +186,12 @@ export interface R1MeetBotSettings {
    * any of it, byte for byte.
    */
   readonly integrity?: { readonly wssBase: string } | null;
+  /**
+   * The bot machine size (`R1_MEET_RECALL_VARIANT`, read by the caller with
+   * `r1MeetRecallVariantSwitch`). Absent, or anything that is not one of Recall's Google Meet
+   * variants = `web_4_core`, the body that shipped before the switch, byte for byte. Never a failure.
+   */
+  readonly variant?: RecallGoogleMeetVariant;
 }
 
 /** The longest join lead the builder accepts, in seconds. */
@@ -326,11 +364,15 @@ export function buildR1MeetCreateBotRequest(
   ];
   /** The watcher's separate raw audio (M044 S03): only with integrity. */
   const separateAudio = integrity === null ? {} : { audio_separate_raw: {} };
+  // The machine size: a known Recall variant, else today's (never a failure: the interview comes first).
+  const variant: RecallGoogleMeetVariant = (RECALL_GOOGLE_MEET_VARIANTS as readonly unknown[]).includes(settings.variant)
+    ? (settings.variant as RecallGoogleMeetVariant)
+    : R1_MEET_RECALL_VARIANT;
   const body: RecallCreateBotRequest = {
     meeting_url: meetingUrl,
     bot_name: botName,
     join_at: joinAt,
-    variant: { google_meet: R1_MEET_RECALL_VARIANT },
+    variant: { google_meet: variant },
     ...(outputMediaUrl !== null
       ? { output_media: { camera: { kind: 'webpage' as const, config: { url: outputMediaUrl } } } }
       : {}),

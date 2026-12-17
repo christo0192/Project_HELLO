@@ -177,6 +177,12 @@ export function mintR1MeetTicket(
   return Object.freeze({ ticket, digest, not_before: window.not_before, expires_at: window.expires_at });
 }
 
+/** The glow tile governor's tuning as the page URL carries it (tile-config.ts `r1MeetTileTuning`). */
+export type R1MeetBridgeTileTuning = {
+  readonly governor: 'hold' | 'gentle';
+  readonly maxQuality: number | null;
+};
+
 /**
  * The URL the bot shows as its camera: `${bridgePageUrl}#t=${ticket}`, and with `tile` `classic`
  * (the `R1_MEET_TILE` switch, tile-config.ts) `${bridgePageUrl}#t=${ticket}&tile=classic`: the marker
@@ -185,11 +191,16 @@ export function mintR1MeetTicket(
  * passed in by the caller; this helper reads no environment. Null unless it is exactly an https
  * origin followed by that path (no userinfo, port spelling, query or fragment) and the ticket is
  * ticket-shaped.
+ *
+ * `tuning` (2026-12-18, `R1_MEET_TILE_GOVERNOR` and `R1_MEET_TILE_MAX_QUALITY`, tile-config.ts) adds
+ * `&gov=gentle` and `&tmax=<1..4>` after the ticket (and the tile marker), also inside the fragment;
+ * null, `hold` and no limit add nothing, so the default URL is unchanged.
  */
 export function r1MeetBridgePageUrl(
   bridgePageUrl: string,
   ticket: string,
   tile: 'glow' | 'classic' = 'glow',
+  tuning: R1MeetBridgeTileTuning | null = null,
 ): string | null {
   if (typeof bridgePageUrl !== 'string' || typeof ticket !== 'string') return null;
   if (!R1_MEET_TICKET_PATTERN.test(ticket)) return null;
@@ -209,5 +220,11 @@ export function r1MeetBridgePageUrl(
     // Exactly origin + path: refuses a bare '?' or '#', ':443' and other spellings the parser repairs.
     && bridgePageUrl === `${url.origin}${R1_MEET_BRIDGE_PAGE_PATH}`;
   if (!canonical) return null;
-  return tile === 'classic' ? `${bridgePageUrl}#t=${ticket}&tile=classic` : `${bridgePageUrl}#t=${ticket}`;
+  // The tuning keys follow the tile marker, each only when it is not the default (tile-config.ts).
+  const gov = tuning?.governor === 'gentle' ? '&gov=gentle' : '';
+  const max = tuning?.maxQuality;
+  const tmax = typeof max === 'number' && Number.isInteger(max) && max >= 1 && max <= 4 ? `&tmax=${max}` : '';
+  return tile === 'classic'
+    ? `${bridgePageUrl}#t=${ticket}&tile=classic${gov}${tmax}`
+    : `${bridgePageUrl}#t=${ticket}${gov}${tmax}`;
 }
