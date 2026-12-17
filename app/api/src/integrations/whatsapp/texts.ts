@@ -170,8 +170,14 @@ export const REPLY_FALLBACK =
 export const REPLY_MEDIA = 'I can only read typed messages here. Please type your answer or tap a button.';
 /** owner confirmed 2026-12-17: a Yes after the cold question closed (late Yes). The team follows up. */
 export const REPLY_LATE_YES = 'Thank you. Our hiring team will see your message and get back to you about this role.';
-/** owner confirmed 2026-12-17: the model handed the question to the hiring team (chat). */
-export const REPLY_HANDOFF = "I'll pass this to our hiring team, and they will get back to you.";
+/**
+ * owner confirmed 2026-12-17 (~22:15 IST, "2. yes"): what BOTH bots say when they cannot answer from the
+ * approved facts. Word for word as he wrote it, with no final full stop. It replaced "I'll pass this to
+ * our hiring team, and they will get back to you." (M052: there is no team inbox, so no promise of a reply).
+ */
+export const REPLY_HANDOFF = "I don't have that detail right now, but I can help with questions about the role or the next step";
+/** owner confirmed 2026-12-17: the same approved line under the name Lexy's code uses (M052 design 4.7). */
+export const REPLY_NO_DETAIL = REPLY_HANDOFF;
 /**
  * owner confirmed 2026-12-17: asked whether she is a bot or an AI, and the model's own words did not say so.
  * Legal approved that Christy says yes when asked (owner 2026-12-16 ~23:55 IST).
@@ -267,6 +273,299 @@ export function withHandoff(text: string, contact: string | null | undefined): s
   const tail = flat.endsWith('.') ? flat.slice(0, -1) : flat;
   return `${text} For anything else, write to ${tail}.`;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Lexy (M052): the WhatsApp invite to the AI interview on Google Meet, and her fixed replies.
+// Interface for the sender and the inbound code: C:/tmp/m051-whatsapp-both/if-words.md.
+// ---------------------------------------------------------------------------------------------
+
+/** Every Meta template this number sends. `warm` and `cold` are Christy's, the `lexy_*` ones Lexy's. */
+export type WhatsappTemplateKey = WhatsappLane | 'lexy_invite' | 'lexy_reminder';
+
+/** One template button in Meta order. A URL button sends nothing back; it opens the page. */
+export type WhatsappTemplateButtonSpec =
+  | { readonly type: 'quick_reply'; readonly index: number; readonly label: string; readonly choice: WhatsappChoice }
+  | { readonly type: 'url'; readonly index: number; readonly label: string; readonly path: '/book' };
+
+/** A template in the shape every key shares (Christy's two quick replies, or Lexy's URL button + quick reply). */
+export interface WhatsappTemplateSpec {
+  key: WhatsappTemplateKey;
+  /**
+   * Default Meta template name. Empty means "no default": the template is used only when its
+   * environment override is set (the Lexy reminder, ruling R5).
+   */
+  name: string;
+  language: string;
+  category: 'UTILITY' | 'MARKETING';
+  /** The body exactly as submitted to Meta: {{1}} first name, {{2}} job title. */
+  body: string;
+  buttons: readonly WhatsappTemplateButtonSpec[];
+  /** Invented sample values Meta requires when the template is submitted. */
+  samples: readonly [string, string];
+  /** The setting that overrides `name`. */
+  envName: 'WHATSAPP_TEMPLATE_WARM' | 'WHATSAPP_TEMPLATE_COLD' | 'WHATSAPP_TEMPLATE_LEXY_INVITE' | 'WHATSAPP_TEMPLATE_LEXY_REMINDER';
+  /** False while the owner and Legal have not approved the body: never sent by default. */
+  approved: boolean;
+}
+
+/**
+ * owner FINAL wording, Legal approved (brief.md, owner 2026-12-17 ~22:15 IST "1. yes"), word for word:
+ * Lexy's first message. Meta approves templates by exact body: do not edit without the owner.
+ */
+export const LEXY_INVITE_TEMPLATE_BODY =
+  "Hi {{1}}, this is Lexy, from Interview Kickstart. You're invited to the next step for the {{2}} role: an online interview on Google Meet. It is recorded so the hiring team can review it. Tap below to pick a time, or reply here with any questions.";
+
+/**
+ * not yet confirmed (design 5.1, PROPOSED; needs the owner and Legal): the reminder 48 hours after the
+ * invite. Ruling R5: planned only when WHATSAPP_TEMPLATE_LEXY_REMINDER is set; no default name.
+ */
+export const LEXY_REMINDER_TEMPLATE_BODY =
+  'Hi {{1}}, this is Lexy, from Interview Kickstart. Your online interview on Google Meet for the {{2}} role is not booked yet. Tap below to pick a time, or reply here with any questions.';
+
+/** not yet confirmed (design 5.1 recommendation, new words for Legal): the invite's URL button, opens /book. */
+export const BUTTON_PICK_A_TIME = 'Pick a time';
+/** not yet confirmed: first button of Lexy's STOP confirmation (number-wide stop, as Christy's). */
+export const BUTTON_STOP_ALL_MESSAGES = 'Stop all messages';
+/** not yet confirmed: second button of Lexy's confirmations (keep this invite, no state change). */
+export const BUTTON_KEEP_THE_INVITE = 'Keep the invite';
+
+/** The path the URL button and the link message open: the public booking page (r1/meet/config.ts). */
+export const LEXY_BOOK_PATH = '/book' as const;
+
+const LEXY_INVITE: WhatsappTemplateSpec = Object.freeze({
+  key: 'lexy_invite',
+  name: 'lexy_r1_invite_v1',
+  language: 'en',
+  category: 'UTILITY',
+  body: LEXY_INVITE_TEMPLATE_BODY,
+  buttons: Object.freeze([
+    Object.freeze({ type: 'url', index: 0, label: BUTTON_PICK_A_TIME, path: LEXY_BOOK_PATH }),
+    Object.freeze({ type: 'quick_reply', index: 1, label: BUTTON_NOT_INTERESTED, choice: 'no' }),
+  ]) as readonly WhatsappTemplateButtonSpec[],
+  samples: Object.freeze(['Rohan', 'Inside Sales Associate']) as readonly [string, string],
+  envName: 'WHATSAPP_TEMPLATE_LEXY_INVITE',
+  approved: true,
+}) as WhatsappTemplateSpec;
+
+const LEXY_REMINDER: WhatsappTemplateSpec = Object.freeze({
+  key: 'lexy_reminder',
+  name: '',
+  language: 'en',
+  category: 'UTILITY',
+  body: LEXY_REMINDER_TEMPLATE_BODY,
+  buttons: LEXY_INVITE.buttons,
+  samples: Object.freeze(['Rohan', 'Inside Sales Associate']) as readonly [string, string],
+  envName: 'WHATSAPP_TEMPLATE_LEXY_REMINDER',
+  approved: false,
+}) as WhatsappTemplateSpec;
+
+function christySpec(lane: WhatsappLane): WhatsappTemplateSpec {
+  const t = templateFor(lane);
+  return {
+    key: lane,
+    name: t.name,
+    language: t.language,
+    category: t.category,
+    body: t.body,
+    buttons: t.buttons.map((b, index) => ({ type: 'quick_reply' as const, index, label: b.label, choice: b.choice })),
+    samples: t.samples,
+    envName: lane === 'warm' ? 'WHATSAPP_TEMPLATE_WARM' : 'WHATSAPP_TEMPLATE_COLD',
+    approved: true,
+  };
+}
+
+const CHRISTY_SPECS: Readonly<Record<WhatsappLane, WhatsappTemplateSpec>> = Object.freeze({
+  warm: Object.freeze(christySpec('warm')),
+  cold: Object.freeze(christySpec('cold')),
+});
+
+/** Any template by key, in the shared shape. */
+export function templateSpec(key: WhatsappTemplateKey): WhatsappTemplateSpec {
+  switch (key) {
+    case 'warm':
+    case 'cold':
+      return CHRISTY_SPECS[key];
+    case 'lexy_invite':
+      return LEXY_INVITE;
+    case 'lexy_reminder':
+      return LEXY_REMINDER;
+  }
+}
+
+/** Any template's body with its parameters filled, as the candidate reads it. */
+export function renderTemplateBodyFor(key: WhatsappTemplateKey, firstName: unknown, jobTitle: unknown): string {
+  const [name, title] = templateParameters(firstName, jobTitle);
+  return templateSpec(key).body.replace('{{1}}', () => name).replace('{{2}}', () => title);
+}
+
+/** Any template's body with the title filled and the name left as `{name}`: what the model may see (m9). */
+export function templateBodyForModelFor(key: WhatsappTemplateKey, jobTitle: unknown): string {
+  const [, title] = templateParameters('', jobTitle);
+  return templateSpec(key).body.replace('{{1}}', NAME_PLACEHOLDER).replace('{{2}}', () => title);
+}
+
+// Lexy's fixed replies. Inside the 24-hour window only (free text).
+
+/** not yet confirmed: the link message, written by code (the model never writes a link; design 4.5). */
+export const LEXY_LINK_LINE_1 = 'You can pick a time for your interview here:';
+/** not yet confirmed: second line of the link message (fact from r1-book-copy.ts). */
+export const LEXY_LINK_LINE_2 = 'Please use the email address and mobile number from your application.';
+/** not yet confirmed: sent once when a booking is found and the window is open. */
+export const LEXY_REPLY_BOOKED =
+  'Thank you, your interview is booked. The calendar invite with the Google Meet link goes to the email address on your application. To move or cancel it, use the link in that invite.';
+/** not yet confirmed: a typed "yes" (or a link request) from someone already booked. */
+export const LEXY_REPLY_BOOKED_INFO =
+  "You're all set, your interview is already booked. The Google Meet link is in the calendar invite sent to the email address on your application. If you can't find it, please check spam or junk.";
+/** not yet confirmed: after "Not interested" was tapped. */
+export const LEXY_REPLY_NOT_INTERESTED = "Thanks for letting me know. I won't message you about this interview again.";
+/** not yet confirmed (design 4.7 PROPOSED): any chat failure on a Lexy thread. */
+export const LEXY_REPLY_FALLBACK =
+  "Sorry, I couldn't answer that just now. You can pick a time whenever you like with the link in my first message.";
+/**
+ * not yet confirmed: asked whether she is a bot, an AI or a person, and the model's words did not say so.
+ * Legal approved that the bots say yes when asked (owner 2026-12-16 ~23:55 IST); fact 1 of LEXY_FACTS.
+ */
+export const LEXY_REPLY_AI_DISCLOSURE = "Yes, I'm Lexy, Interview Kickstart's AI interviewer. Our hiring team can see this chat.";
+
+/** not yet confirmed: a STOP phrase inside a longer message on a Lexy thread, or the model proposed `stop`. */
+export const LEXY_CONFIRM_STOP: WhatsappConfirmation = Object.freeze({
+  body: 'Do you want us to stop all calls and messages to this number? To keep your interview invite, tap Keep the invite.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_STOP_ALL_MESSAGES, choice: 'stop' }),
+    Object.freeze({ label: BUTTON_KEEP_THE_INVITE, choice: 'keep' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+/** not yet confirmed: a typed whole-message "no", or the model proposed `no` (the F6 rule: only a tap acts). */
+export const LEXY_CONFIRM_NO: WhatsappConfirmation = Object.freeze({
+  body: 'Just to check: are you not interested in this interview? Please tap a button.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' }),
+    Object.freeze({ label: BUTTON_KEEP_THE_INVITE, choice: 'keep' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+/**
+ * Lexy's reply codes as stored in `whatsapp_messages.reply_code`. Christy's codes `stop` and `media`
+ * are shared (REPLY_STOP, REPLY_MEDIA); `chat` carries the model's checked words as for Christy.
+ */
+export const LEXY_REPLY_CODES = Object.freeze([
+  'lexy_link',
+  'lexy_booked',
+  'lexy_booked_info',
+  'lexy_not_interested',
+  'lexy_fallback',
+  'lexy_no_detail',
+  'lexy_confirm_stop',
+  'lexy_confirm_no',
+] as const);
+export type LexyReplyCode = (typeof LEXY_REPLY_CODES)[number];
+
+export function isLexyReplyCode(code: unknown): code is LexyReplyCode {
+  return typeof code === 'string' && (LEXY_REPLY_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * The booking page URL is usable only as `https://<host>/book`, with no user, query or fragment.
+ * Returns the canonical URL, or null (the sender then fails the row `no_book_link`).
+ */
+export function lexyBookUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 300) return null;
+  let u: URL;
+  try {
+    u = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.search !== '' || u.hash !== '') return null;
+  if (u.pathname.replace(/\/+$/, '') !== LEXY_BOOK_PATH) return null;
+  return `${u.origin}${LEXY_BOOK_PATH}`;
+}
+
+/** What a Lexy reply code sends. Same shape as render.ts `OutgoingReply`. */
+export type LexyOutgoing =
+  | { kind: 'text'; body: string }
+  | { kind: 'buttons'; body: string; buttons: readonly WhatsappButton[] };
+
+/**
+ * The words of a Lexy reply code. `bookUrl` is needed only for `lexy_link` (null there when the URL is
+ * not usable). Null for a code that is not Lexy's: the caller fails the row rather than send anything else.
+ */
+export function lexyReply(code: unknown, ctx: { bookUrl?: string | null } = {}): LexyOutgoing | null {
+  if (!isLexyReplyCode(code)) return null;
+  switch (code) {
+    case 'lexy_link': {
+      const url = lexyBookUrl(ctx.bookUrl);
+      return url === null ? null : { kind: 'text', body: `${LEXY_LINK_LINE_1} ${url}\n${LEXY_LINK_LINE_2}` };
+    }
+    case 'lexy_booked':
+      return { kind: 'text', body: LEXY_REPLY_BOOKED };
+    case 'lexy_booked_info':
+      return { kind: 'text', body: LEXY_REPLY_BOOKED_INFO };
+    case 'lexy_not_interested':
+      return { kind: 'text', body: LEXY_REPLY_NOT_INTERESTED };
+    case 'lexy_fallback':
+      return { kind: 'text', body: LEXY_REPLY_FALLBACK };
+    case 'lexy_no_detail':
+      // Never with a handoff contact: there is none (owner, 2026-12-17 "No one").
+      return { kind: 'text', body: REPLY_NO_DETAIL };
+    case 'lexy_confirm_stop':
+      return { kind: 'buttons', body: LEXY_CONFIRM_STOP.body, buttons: LEXY_CONFIRM_STOP.buttons };
+    case 'lexy_confirm_no':
+      return { kind: 'buttons', body: LEXY_CONFIRM_NO.body, buttons: LEXY_CONFIRM_NO.buttons };
+  }
+}
+
+/**
+ * Everything Lexy may say about the interview and booking, each from candidate-facing copy already in
+ * the repo (design 4.5; sources in the comments). Anything else is answered only from the job
+ * description or an approved answer staff added in HIKU; otherwise the approved "no detail" line.
+ */
+export const LEXY_FACTS: readonly string[] = Object.freeze([
+  // r1-book-copy.ts:55; invite-copy.ts:48, 56
+  "You are Lexy, Interview Kickstart's AI interviewer, not a person. You run the interview yourself over Google Meet.",
+  // r1-book-copy.ts:55-56; the owner's invite text
+  'The next step is a first-round online interview on Google Meet.',
+  // r1-book-copy.ts:65
+  'The candidate picks a time on the booking page. The times shown are in India Standard Time (IST).',
+  // r1-book-copy.ts:58-64; match.ts:5-22
+  'The booking page finds the application by the email address and the mobile number on the application.',
+  // r1-book-copy.ts:56-57, 128-130
+  'After booking, a calendar invite with the Google Meet link goes to the email address on the application. If it does not arrive, check spam or junk.',
+  // invite-copy.ts:51-53
+  'To join: open the Meet link in the calendar invite at the booked time, on a laptop, or on a phone with Chrome. No Google account is needed. Allow the microphone and join from a quiet place.',
+  // invite-copy.ts:57; the owner's invite text
+  'The interview is recorded so the hiring team can review it.',
+  // invite-copy.ts:59-61; r1-book-copy.ts:131, 136
+  'To move, cancel or withdraw, use the personal link in the calendar invite. It works until the interview ends.',
+  // r1-book-copy.ts:121
+  'If no times are free, check the booking page again later.',
+  // r1-book-copy.ts:73
+  'Booking is for people located in India.',
+  // r1-book-copy.ts:133-136
+  'One interview can be booked at a time.',
+  // r1-book-copy.ts:152-154
+  'If the booking page cannot find the application, check the email address and mobile number used when applying. For privacy, never show or guess an email address here.',
+]);
+
+/** Every Lexy text a candidate can read, for tests and for the owner's review. */
+export const LEXY_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
+  LEXY_INVITE_TEMPLATE_BODY,
+  LEXY_REMINDER_TEMPLATE_BODY,
+  BUTTON_PICK_A_TIME,
+  BUTTON_STOP_ALL_MESSAGES,
+  BUTTON_KEEP_THE_INVITE,
+  LEXY_LINK_LINE_1,
+  LEXY_LINK_LINE_2,
+  LEXY_REPLY_BOOKED,
+  LEXY_REPLY_BOOKED_INFO,
+  LEXY_REPLY_NOT_INTERESTED,
+  LEXY_REPLY_FALLBACK,
+  LEXY_REPLY_AI_DISCLOSURE,
+  LEXY_CONFIRM_STOP.body,
+  LEXY_CONFIRM_NO.body,
+  REPLY_NO_DETAIL,
+]);
 
 /** Every fixed text a candidate can read, for tests and for the owner's review. */
 export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
