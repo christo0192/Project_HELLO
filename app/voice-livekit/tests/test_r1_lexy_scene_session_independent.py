@@ -37,9 +37,13 @@ from tests.test_r1_core import (  # noqa: E402
 from tests.test_r1_meet_media import MediaSim  # noqa: E402
 
 SWITCHES = ("R1_LEXY_SIGHT", "R1_LEXY_SCENE", "R1_LEXY_COMPLIMENTS")
+# CHANGED (fix D5): the closed words that rode on ``method`` were dropped by the logger (it keeps
+# ``method`` for HTTP verbs only); they now ride on ``rejection_reason`` (a reason, or the failed
+# step's error type) and ``phase`` (a kind or a source), both on the logger's allowlist and checked
+# against its safe-identifier pattern.
 LOG_KEYS = {"timestamp", "level", "component", "event", "correlationId", "error_type",
             "error_category", "schema", "method", "option_count", "duration_sec", "turn_index",
-            "http_status"}
+            "http_status", "rejection_reason", "phase"}
 
 
 def note(**changes: Any) -> dict[str, Any]:

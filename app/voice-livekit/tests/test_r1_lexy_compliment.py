@@ -257,10 +257,29 @@ class TestSceneText(unittest.TestCase):
         self.assertEqual(noun_subjects("Looks like a red shirt to me."), ["top"])
         self.assertEqual(noun_subjects("The sky is blue."), [])
 
-    def test_a_sentence_no_single_clause_is_wrong_in_stays(self) -> None:
+    def test_a_sentence_wrong_as_a_whole_goes_whole(self) -> None:
+        # the defect fix: the whole remainder is checked again, so a sentence that is wrong only
+        # as a whole (no single clause at fault) is not said
         text = "I can't make out earrings, but I can see your watch."
         self.assertEqual(strip_clauses(text, lambda c: "earrings" in c and "your" in c),
-                         (text, False))
+                         ("", True))
+
+    def test_a_cut_never_leaves_a_dangling_fragment(self) -> None:
+        for text, gone in (("You're wearing a red shirt, I think.", "red"),
+                           ("You have a beard, which suits you.", "beard"),
+                           ("Yes, you're wearing a red shirt.", "red"),
+                           ("Lovely turban, it really suits you.", "turban")):
+            with self.subTest(text=text):
+                self.assertEqual(strip_clauses(text, lambda c, g=gone: g in c), ("", True))
+        self.assertEqual(
+            strip_clauses("Thank you, and nice turban.", lambda c: "turban" in c),
+            ("Thank you.", True),
+        )
+        self.assertEqual(
+            strip_clauses("Your skin looks great, and tell me about your role.",
+                          lambda c: "skin" in c),
+            ("Tell me about your role.", True),
+        )
 
     def test_asking_for_help_from_someone_accuses(self) -> None:
         self.assertTrue(accuses("Are you getting help from someone off camera?"))
