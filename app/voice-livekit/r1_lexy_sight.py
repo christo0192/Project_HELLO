@@ -74,8 +74,37 @@ class SightState:
 UNKNOWN_STATE = SightState("unknown", 0, "unknown", "ok")
 
 
+#: Optional fields PR 3 adds when ``R1_LEXY_FACE_EVERY_TIME`` is effective for the booking; a packet
+#: carries them or not (both are accepted), and a malformed one is dropped while the packet is kept.
+FACE_MODES = ("log", "say")
+_EPISODE_RE = re.compile(r"^[0-9]{1,6}-[0-9]{1,6}$")
+_MACHINE_RE = re.compile(r"^[a-z0-9]{1,32}$")
+_BASE_KEYS = frozenset({"v", "kind", "epoch", "seq", "face", "faces", "video", "why", "absent_ms"})
+_OPTIONAL_KEYS = frozenset({"face_mode", "episode", "machine"})
+
+
+@dataclass(frozen=True)
+class PresenceExtras:
+    """What a packet carries besides the state (``face_mode``/``episode``/``machine`` None when
+    absent or malformed; ``dropped`` counts the malformed ones)."""
+
+    epoch: int
+    seq: int
+    absent_ms: int
+    face_mode: str | None = None
+    episode: str | None = None
+    machine: str | None = None
+    dropped: int = 0
+
+
 def parse_presence(data: Any) -> tuple[int, int, SightState] | None:
     """``(epoch, seq, state)`` of a pinned ``{"v": 1, "kind": "presence", ...}`` payload, or None."""
+    parsed = parse_presence_packet(data)
+    return None if parsed is None else (parsed[0], parsed[1], parsed[2])
+
+
+def parse_presence_packet(data: Any) -> tuple[int, int, SightState, PresenceExtras] | None:
+    """``parse_presence`` plus the optional fields (``PresenceExtras``), or None."""
     if isinstance(data, (bytes, bytearray, memoryview)):
         raw = bytes(data)
         if len(raw) > SIGHT_MAX_PACKET_BYTES:
@@ -88,7 +117,8 @@ def parse_presence(data: Any) -> tuple[int, int, SightState] | None:
         return None
     if not isinstance(body, dict) or body.get("v") != 1 or body.get("kind") != "presence":
         return None
-    if set(body) != {"v", "kind", "epoch", "seq", "face", "faces", "video", "why", "absent_ms"}:
+    keys = set(body)
+    if not _BASE_KEYS <= keys or not keys <= _BASE_KEYS | _OPTIONAL_KEYS:
         return None
 
     def whole(value: Any, low: int, high: int) -> int | None:
@@ -105,7 +135,18 @@ def parse_presence(data: Any) -> tuple[int, int, SightState] | None:
         return None
     if face not in FACES or video not in VIDEOS or why not in WHYS:
         return None
-    return epoch, seq, SightState(face, faces, video, why)
+    dropped = 0
+    mode = body.get("face_mode")
+    if mode is not None and mode not in FACE_MODES:
+        mode, dropped = None, dropped + 1
+    episode = body.get("episode")
+    if episode is not None and not (isinstance(episode, str) and _EPISODE_RE.match(episode)):
+        episode, dropped = None, dropped + 1
+    machine = body.get("machine")
+    if machine is not None and not (isinstance(machine, str) and _MACHINE_RE.match(machine)):
+        machine, dropped = None, dropped + 1
+    extras = PresenceExtras(epoch, seq, absent, mode, episode, machine, dropped)
+    return epoch, seq, SightState(face, faces, video, why), extras
 
 
 class PresenceReceiver:
@@ -119,6 +160,8 @@ class PresenceReceiver:
         self.accepted = 0
         self.rejected = 0
         self._stale_noted = False
+        #: the optional fields of the last accepted packet (``PresenceExtras``), None before one
+        self.extras: PresenceExtras | None = None
 
     @property
     def active(self) -> bool:
@@ -128,11 +171,11 @@ class PresenceReceiver:
     def accept(self, data: Any) -> tuple[str, SightState | None, float | None]:
         """``(outcome, previous state, receive gap in seconds)``; outcome ``first``, ``change``,
         ``same``, ``payload`` or ``order``."""
-        parsed = parse_presence(data)
+        parsed = parse_presence_packet(data)
         if parsed is None:
             self.rejected += 1
             return "payload", None, None
-        epoch, seq, state = parsed
+        epoch, seq, state, extras = parsed
         if self._last is not None and (epoch, seq) <= self._last:
             self.rejected += 1
             return "order", None, None
@@ -141,6 +184,7 @@ class PresenceReceiver:
         previous = self.current()
         self._last = (epoch, seq)
         self._received_at = now
+        self.extras = extras
         first = self._state is None
         self._state = state
         self._stale_noted = False
