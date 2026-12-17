@@ -508,6 +508,8 @@ const TEMPLATE = `-- 0191 (M045 S10): the server-side Candidates list reads, run
 --       timings.
 --   (0207) the candidate groups: every row carries the facts' \`group\`, \`group_sub\` and \`scorecard_at\` (R3, the
 --       legacy list's for that role); the filters and counts themselves: candidate_list_groups_assert.sql.
+--   (0218) the lead type: every row carries \`lead_lane\`, which the legacy fixture leaves off (its lanes read is
+--       not stubbed: a database before 0218), so R3 compares the other fields; the rest: candidate_lead_lane_assert.sql.
 --   (0198) the TA decision: every row carries the facts' \`ta_decision\` (R3); the base cases include the TA
 --       filter alone, with the recommendation filter and with others, and every case's facets carry the TA
 --       group (per recommendation: accepted, rejected, pending, untracked), as the page computes them (R2).
@@ -571,7 +573,10 @@ begin
       return k;
     end if;
   end loop;
-  if (select count(*) from jsonb_object_keys(got)) <> (select count(*) from jsonb_object_keys(exp)) then
+  if not (got ? 'lead_lane') then
+    return 'lead_lane';
+  end if;
+  if (select count(*) from jsonb_object_keys(got - 'lead_lane')) <> (select count(*) from jsonb_object_keys(exp)) then
     return 'the set of fields';
   end if;
   return null;
@@ -1085,7 +1090,7 @@ declare
   v_plan jsonb;
   v_types constant text := '(uuid, boolean, text[], text[], text[], text[], boolean, boolean, uuid, uuid, text, text, '
     || 'text[], text[], text, boolean, integer, integer, boolean, numeric, timestamptz, timestamptz, uuid, uuid, integer, jsonb, text, '
-    || 'jsonb, text[], text[], timestamptz, timestamptz, timestamptz, timestamptz)'; -- 0207: $30..$34
+    || 'jsonb, text[], text[], timestamptz, timestamptz, timestamptz, timestamptz, text)'; -- 0207: $30..$34; 0218: $35
   v_seq constant jsonpath := '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "candidates")';
   v_big_sort constant jsonpath := '$.** ? ((@."Node Type" == "Sort" || @."Node Type" == "Incremental Sort") && @."Actual Rows" > 2011)';
   v_topn constant jsonpath := '$.** ? (@."Sort Method" == "top-N heapsort")';
@@ -1131,7 +1136,7 @@ begin
       foreach v_off in array array[0, 1990] loop
         v_args := case w when 'staff' then 'null, true' else quote_literal(@@OWNER@@) || ', true' end
           || ', ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, ''{}'', ''{}'', null, '
-          || case w when 'staff' then 'true' else 'false' end || ', 11, ' || v_off || ', null, null, null, null, null, null, 10, ''[]'', null, null, ''{}'', ''{}'', null, null, null, null';
+          || case w when 'staff' then 'true' else 'false' end || ', 11, ' || v_off || ', null, null, null, null, null, null, 10, ''[]'', null, null, ''{}'', ''{}'', null, null, null, null, null';
         execute 'explain (analyze, format json) execute clr_page(' || v_args || ')' into v_plan;
         v_label := format('R10 %s, %s, offset %s', o, w, v_off);
         perform _clr_tests.assert(v_label || ': no sequential read of candidates', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
@@ -1152,7 +1157,7 @@ begin
   execute 'prepare clr_search ' || v_types || ' as '
     || screening_v2.candidate_list_rows_sql('arrivals_in_place', 1, true, 'offset');
   execute 'explain (analyze, format json) execute clr_search(null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, '
-    || '''{%cand-01999%}'', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10, ''[]'', null, null, ''{}'', ''{}'', null, null, null, null)'
+    || '''{%cand-01999%}'', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10, ''[]'', null, null, ''{}'', ''{}'', null, null, null, null, null)'
     into v_plan;
   perform _clr_tests.assert('R10 a rare search reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
   -- The planner picks the stored text's trigram index or a read of that narrow table by cost; either
@@ -1163,7 +1168,7 @@ begin
   raise notice 'CANDIDATE LIST PLAN rare search page: % ms', v_plan->0->'Execution Time';
   foreach v_term in array array['e', 'ga', 'gmail', 'cand-01999'] loop
     execute 'explain (analyze, format json) execute clr_search(null, true, ''{}'', ''{}'', ''{}'', ''{}'', false, false, null, null, null, null, '
-      || quote_literal('{%' || v_term || '%}') || ', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10, ''[]'', null, null, ''{}'', ''{}'', null, null, null, null)'
+      || quote_literal('{%' || v_term || '%}') || ', ''{NULL}'', null, true, 11, 0, null, null, null, null, null, null, 10, ''[]'', null, null, ''{}'', ''{}'', null, null, null, null, null)'
       into v_plan;
     perform _clr_tests.assert('R10 search ' || v_term || ' reads no candidates sequentially', not jsonb_path_exists(v_plan, v_seq), v_plan::text);
     perform _clr_tests.assert('R10 search ' || v_term || ' folds no row', not jsonb_path_exists(v_plan, v_fold_per_row), v_plan::text);
@@ -1202,7 +1207,7 @@ declare
   v_plan jsonb;
   v_types constant text := '(uuid, boolean, text[], text[], text[], text[], boolean, boolean, uuid, uuid, text, text, '
     || 'text[], text[], text, boolean, integer, integer, boolean, numeric, timestamptz, timestamptz, uuid, uuid, integer, jsonb, text, jsonb, '
-    || 'text[], text[], timestamptz, timestamptz, timestamptz, timestamptz)'; -- 0207: $30..$34
+    || 'text[], text[], timestamptz, timestamptz, timestamptz, timestamptz, text)'; -- 0207: $30..$34; 0218: $35
   v_seq_cand constant jsonpath := '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "candidates")';
   v_seq_facts constant jsonpath := '$.** ? (@."Node Type" == "Seq Scan" && @."Relation Name" == "candidate_list_facts")';
   v_job_index constant jsonpath := '$.** ? (@."Index Name" == "idx_candidate_list_facts_job_mapping")';
@@ -1254,7 +1259,7 @@ begin
     -- Bounded memory: under a work_mem of 2 MB the pass writes no temporary file.
     perform set_config('work_mem', '2MB', true);
     execute 'explain (analyze, buffers, format json) execute clr_group(' || v_args || 'null, null, null, null, null, null, null, null, null, '
-      || quote_literal('[]') || ', ' || quote_literal(@@ROLE@@) || ', ' || quote_literal(v_scope.metrics::text) || ', ''{}'', ''{}'', null, null, null, null)' into v_plan;
+      || quote_literal('[]') || ', ' || quote_literal(@@ROLE@@) || ', ' || quote_literal(v_scope.metrics::text) || ', ''{}'', ''{}'', null, null, null, null, null)' into v_plan;
     perform set_config('work_mem', v_work_mem, true);
     perform _clr_tests.assert(format('R15 the Rubric group of a job of %s reads no candidates', v_size), not jsonb_path_exists(v_plan, v_seq_cand), v_plan::text);
     perform _clr_tests.assert(format('R15 the Rubric group of a job of %s writes no temporary file under 2 MB of work_mem', v_size),
@@ -1263,7 +1268,7 @@ begin
       v_plan->0->'Execution Time', jsonb_path_exists(v_plan, v_job_index), jsonb_path_exists(v_plan, v_seq_facts),
       coalesce((select sum((x #>> '{}')::bigint) from jsonb_path_query(v_plan, '$.**."Temp Written Blocks"') x), 0);
     execute 'explain (analyze, format json) execute clr_rpage(' || v_args || '11, 0, null, null, null, null, null, null, 10, '
-      || quote_literal(v_ticks::text) || ', ' || quote_literal(@@ROLE@@) || ', null, ''{}'', ''{}'', null, null, null, null)' into v_plan;
+      || quote_literal(v_ticks::text) || ', ' || quote_literal(@@ROLE@@) || ', null, ''{}'', ''{}'', null, null, null, null, null)' into v_plan;
     perform _clr_tests.assert(format('R15 a ticked page of a job of %s reads no candidates sequentially', v_size), not jsonb_path_exists(v_plan, v_seq_cand), v_plan::text);
     perform _clr_tests.assert(format('R15 a ticked page of a job of %s reads at most the page''s candidates', v_size),
       not jsonb_path_exists(v_plan, '$.** ? (@."Relation Name" == "candidates" && @."Actual Rows" > 11)'), v_plan::text);

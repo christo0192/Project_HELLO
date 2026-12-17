@@ -338,7 +338,7 @@ export const BOT_TYPES: ReadonlyArray<{ value: BotType; label: string; forWhom: 
     value: 'warm',
     label: 'Warm calling',
     forWhom:
-      "For candidates who applied to Interview Kickstart. Christy thanks them for applying and asks if they're still interested in taking it further.",
+      "For candidates who applied to Interview Kickstart. Christy thanks them for their interest, says she is calling to take their application forward, and asks if they'd still like to explore it.",
   },
   {
     value: 'reactivation',
@@ -433,6 +433,9 @@ export interface CandidateResumeFacts {
 /** TA decision on the Ashby application (0198): see `Candidate.ta_decision`. */
 export type TaDecision = 'accepted' | 'rejected' | 'pending';
 
+/** Lead lane (0218): see `Candidate.lead_lane`. */
+export type LeadLane = 'warm' | 'cold';
+
 export interface Candidate {
   id: string;
   /**
@@ -524,6 +527,11 @@ export interface Candidate {
    * ABSENT on an API that predates it: the Scorecard date filter is then not applied.
    */
   scorecard_at?: string | null;
+  /**
+   * The lead lane (0218, list and detail): warm (Hello Christy) or cold (New Lead), from the Ashby link the
+   * row takes its job from; null for none. ABSENT when the API could not read it: the lane is then hidden.
+   */
+  lead_lane?: LeadLane | null;
   /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.

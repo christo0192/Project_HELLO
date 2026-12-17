@@ -905,3 +905,71 @@ describe('the candidate groups and the date filters (0207)', () => {
     }
   });
 });
+
+describe('the lead type (0218)', () => {
+  const LANES = { all: 9, warm: 5, cold: 3 };
+  /** A database with 0218: lead_ready on page, facets and the walk; the lane counts; each row's lane. */
+  const with0218 = () => {
+    const base = engine.rpc!;
+    engine.rpc = (name, args) => {
+      const out = base(name, args) as { data: Record<string, unknown> | null; error: unknown };
+      if (name === 'candidate_list_page') {
+        return { data: { ...out.data, lead_ready: true, rows: [{ ...sqlRow(C1), lead_lane: 'cold' }, { ...sqlRow(C2), lead_lane: 'hot' }] }, error: null };
+      }
+      if (name === 'candidate_list_facets') return { data: { ...out.data, lead: LANES, lead_ready: true }, error: null };
+      if (name === 'candidate_list_review_next') return { data: { ...out.data, lead_ready: true }, error: null };
+      return out;
+    };
+  };
+
+  it('is read as the page sends it, by GET and POST, on page, facets and review-next; any other value is dropped', async () => {
+    with0218();
+    for (const [call, lead] of [
+      [() => get(ADMIN, '/api/candidates/page?lead=cold'), 'cold'],
+      [() => post(ADMIN, '/api/candidates/page', { lead: 'warm', q: 'made' }), 'warm'],
+      [() => get(VIEWER, '/api/candidates/facets?lead=warm'), 'warm'],
+      [() => get(ADMIN, `/api/candidates/review-next?current=${C1}&lead=cold`), 'cold'],
+      [() => get(ADMIN, '/api/candidates/page?lead=Cold'), null],
+      [() => get(ADMIN, '/api/candidates/page'), null],
+    ] as const) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(200);
+      expect(listCalls()[0]!.args.p_query).toMatchObject({ lead });
+    }
+  });
+
+  it('rows carry lead_lane (anything else is null) and the facets carry the lane counts', async () => {
+    with0218();
+    const rows = (await get(ADMIN, '/api/candidates/page?lead=cold')).body.rows as Record<string, unknown>[];
+    expect(rows.map((r) => r.lead_lane)).toEqual(['cold', null]);
+    expect(LIST_ROW_KEYS.at(-1)).toBe('lead_lane');
+    const facets = (await get(ADMIN, '/api/candidates/facets')).body;
+    expect(facets.lead).toEqual(LANES);
+  });
+
+  it('a database before 0218: no lead filter answers as before (lead_lane null, no counts); a lead filter is a 422, never a wider list', async () => {
+    const page = (await get(ADMIN, '/api/candidates/page')).body;
+    expect(page.rows[0].lead_lane).toBeNull();
+    expect((await get(ADMIN, '/api/candidates/facets')).body).not.toHaveProperty('lead');
+    for (const call of [
+      () => get(ADMIN, '/api/candidates/page?lead=cold'),
+      () => post(ADMIN, '/api/candidates/facets', { lead: 'warm' }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&lead=warm`),
+    ]) {
+      const res = await call();
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['lead'] });
+    }
+  });
+
+  it('the key, the row field and the counts are documented', async () => {
+    with0218();
+    const text = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../openapi/openapi.yaml'), 'utf8');
+    for (const k of ['name: lead', 'lead_lane:']) expect(text, k).toContain(k);
+    const spec = parseYamlDocument(text);
+    const facets = ((((((spec.paths as YMap)['/api/candidates/facets'] as YMap).get as YMap).responses as YMap)['200'] as YMap)
+      .content as YMap)['application/json'] as YMap;
+    expect(validateSchema((await get(ADMIN, '/api/candidates/facets')).body, facets.schema, spec)).toEqual([]);
+  });
+});

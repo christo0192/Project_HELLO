@@ -4709,6 +4709,13 @@ paths:
           schema:
             type: string
             pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: lead
+          in: query
+          required: false
+          description: "0218. The lead type: warm (Hello Christy) or cold (New Lead), from the Ashby application link the row takes its job from. Any other value is dropped, as the page drops it. A database before 0218 cannot apply it: answered 422 unsupported_filter naming lead, never a wider list."
+          schema:
+            type: string
+            enum: [warm, cold]
         - name: page
           in: query
           required: false
@@ -4891,6 +4898,9 @@ paths:
                   type: string
                   pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
                   description: As in the GET query string (0207): an India day, inclusive.
+                lead:
+                  type: string
+                  description: As in the GET query string (0218): warm or cold.
                 sort:
                   type: string
                 dir:
@@ -5111,6 +5121,13 @@ paths:
           schema:
             type: string
             pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: lead
+          in: query
+          required: false
+          description: "0218. The lead type: warm (Hello Christy) or cold (New Lead), from the Ashby application link the row takes its job from. Any other value is dropped, as the page drops it. A database before 0218 cannot apply it: answered 422 unsupported_filter naming lead, never a wider list."
+          schema:
+            type: string
+            enum: [warm, cold]
         - name: page
           in: query
           required: false
@@ -5232,6 +5249,21 @@ paths:
                     type: integer
                     minimum: 0
                     description: 0207. Rows of that view not yet given a group by the read model (0 once every row is rebuilt; the list is served only then).
+                  lead:
+                    type: object
+                    additionalProperties: false
+                    required: [all, warm, cold]
+                    description: "0218. The lead types: all is the current view with every filter but the lead type; warm and cold leave out the rows with no lane. ABSENT before migration 0218, so a client shows no Lead type control."
+                    properties:
+                      all:
+                        type: integer
+                        minimum: 0
+                      warm:
+                        type: integer
+                        minimum: 0
+                      cold:
+                        type: integer
+                        minimum: 0
                   ta_decision:
                     type: object
                     additionalProperties: false
@@ -5392,6 +5424,9 @@ paths:
                   type: string
                   pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
                   description: As in the GET query string (0207): an India day, inclusive.
+                lead:
+                  type: string
+                  description: As in the GET query string (0218): warm or cold.
                 rubric_group:
                   description: "0194. '0' or 0 skips the Rubric group; '1', 1 or absent computes it (as in the GET query string)."
 
@@ -5497,6 +5532,21 @@ paths:
                     type: integer
                     minimum: 0
                     description: 0207. Rows of that view not yet given a group by the read model (0 once every row is rebuilt; the list is served only then).
+                  lead:
+                    type: object
+                    additionalProperties: false
+                    required: [all, warm, cold]
+                    description: "0218. The lead types: all is the current view with every filter but the lead type; warm and cold leave out the rows with no lane. ABSENT before migration 0218, so a client shows no Lead type control."
+                    properties:
+                      all:
+                        type: integer
+                        minimum: 0
+                      warm:
+                        type: integer
+                        minimum: 0
+                      cold:
+                        type: integer
+                        minimum: 0
                   ta_decision:
                     type: object
                     additionalProperties: false
@@ -5713,6 +5763,13 @@ paths:
           schema:
             type: string
             pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        - name: lead
+          in: query
+          required: false
+          description: "0218. The lead type: warm (Hello Christy) or cold (New Lead), from the Ashby application link the row takes its job from. Any other value is dropped, as the page drops it. A database before 0218 cannot apply it: answered 422 unsupported_filter naming lead, never a wider list."
+          schema:
+            type: string
+            enum: [warm, cold]
         - name: page
           in: query
           required: false
@@ -5872,6 +5929,9 @@ paths:
                   type: string
                   pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
                   description: As in the GET query string (0207): an India day, inclusive.
+                lead:
+                  type: string
+                  description: As in the GET query string (0218): warm or cold.
                 sort:
                   type: string
                 dir:
@@ -17694,6 +17754,11 @@ components:
           format: date-time
           nullable: true
           description: "0207. When Christy scored the assessment latest_recommendation comes from (thin calls count); null when no recommendation is shown. On every row."
+        lead_lane:
+          type: string
+          enum: [warm, cold]
+          nullable: true
+          description: "0218. warm (Hello Christy) or cold (New Lead, imported from that stage), from the Ashby application link the row takes its job from; null with no lane (no Ashby link, a public R1 booking or an AI Interview job). Never from the agent. On the server-side list every row carries it (null before migration 0218); on the legacy list on every row or on none (OMITTED when the lanes could not be read). The candidate page (GET /api/candidates/{id}) carries it on the candidate, null when unknown."
       additionalProperties: true
 
     CandidateDialCount:

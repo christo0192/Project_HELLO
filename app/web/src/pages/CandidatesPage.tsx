@@ -41,6 +41,11 @@
  * Both list modes show the same groups, counts and filters: the server list reads
  * them from the API, the legacy list works them out from its rows.
  *
+ * LEAD TYPE (owner, 2026-12-17, `?lead=warm|cold`). Warm leads (Hello Christy) and cold leads (New Lead),
+ * one at a time: a control above the colour bar with every count, the Filters panel's "Lead type", a chip,
+ * and a "Warm" / "Cold" label on every row that has a lane. Scope, like the job: the bar and every count
+ * re-base on it.
+ *
  * SEARCH (`?q=`) is the fifth URL dimension. It matches name, email and —
  * only when the row carries one, i.e. only for a role the API lets see it —
  * phone digits (`matchesCandidateSearch`). It runs client-side over the rows
@@ -129,6 +134,7 @@ import {
 } from "../components/talent/ResumeReviewBadge";
 import type { PipelineTone } from "../components/talent";
 import { CandidateGroupBar } from "../components/talent/CandidateGroupBar";
+import { LeadLaneBadge } from "../components/talent/LeadLaneBadge";
 import {
   CANDIDATE_GROUP_LABEL,
   CANDIDATE_GROUP_MARK,
@@ -169,7 +175,12 @@ import {
   type RubricSelection,
 } from "../components/talent/rubricFilter";
 import {
+  LEAD_LANE_LABEL,
+  LEAD_LANE_ORDER,
+  LEAD_UNAVAILABLE_NOTE,
+  leadLaneCounts,
   panelFilterCount,
+  rowsCarryLeadLane,
   rowsCarryTaDecision,
   STATUS_FILTER_ORDER,
   TA_ORDER,
@@ -830,7 +841,7 @@ export function CandidatesPage() {
   // the panel holds. The "Active filters" line's Clear all still clears every filter, as before.
   const filterRowRef = useRef<HTMLDivElement>(null);
   const clearPanelFilters = useCallback(
-    () => applyFilters({ groups: [], statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [], taDecisions: [] }),
+    () => applyFilters({ groups: [], statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [], taDecisions: [], lead: null }),
     [applyFilters],
   );
 
@@ -987,8 +998,18 @@ export function CandidatesPage() {
    * the counts answer, an unfiltered empty page says the same.
    */
   const serverRawEmpty = sf
-    ? sf.job_state.all === 0 && jobId === null
+    ? sf.job_state.all === 0 && jobId === null && !filters.lead
     : sp !== null && sp.total === 0 && !hasActiveFilters({ ...filters, roleId: null });
+
+  /**
+   * 0218, THE LEAD TYPE (owner, 2026-12-17): warm (Hello Christy) or cold (New Lead) leads. Scope, like the
+   * job: every count below re-bases on it. Shown and applied only while the lanes can be read (server mode:
+   * the counts answer carries `lead`; legacy: every loaded row carries `lead_lane`). Without them a `lead` in
+   * the address keeps its chip, a line says it does not apply, and the list is not narrowed by it.
+   */
+  const leadAvailable = serverMode ? sf !== null && sf.lead !== undefined : rawCandidates !== null && rowsCarryLeadLane(rawCandidates);
+  const leadWaiting = (serverMode ? sf !== null : (rawCandidates?.length ?? 0) > 0) && !leadAvailable && Boolean(filters.lead);
+  const lead = leadAvailable ? (filters.lead ?? null) : null;
 
   /** The loaded rows inside the chosen job (all of them with none). Client-side only. */
   const jobScoped = useMemo(() => {
@@ -997,12 +1018,12 @@ export function CandidatesPage() {
   }, [rawCandidates, jobId]);
 
 
-  /** Candidates inside the chosen job; the rest of the page reads this. */
+  /** Candidates inside the chosen job and lead type; the rest of the page reads this. */
   const candidates = useMemo(() => {
     // Server mode loads no list: everything below that reads it reads the server's answers instead.
     if (serverMode || !jobScoped || awaitingJobs) return null;
-    return jobScoped;
-  }, [serverMode, jobScoped, awaitingJobs]);
+    return lead ? jobScoped.filter((c) => c.lead_lane === lead) : jobScoped;
+  }, [serverMode, jobScoped, awaitingJobs, lead]);
 
   /**
    * THE RUBRIC FILTER (0183, owner-approved picture "Variant A, pick a job first"). Needs both halves
@@ -1423,6 +1444,21 @@ export function CandidatesPage() {
   }, [candidates, filterKey, review, rubric, rubricScope, taAvailable, scoredAvailable, serverMode, sf]);
   const selectedGroups: readonly CandidateGroup[] = filters.groups ?? [];
 
+  /** 0218: the lane counts, over the view with every filter but the lane (null: none to show). */
+  const leadCounts = useMemo(() => {
+    if (!leadAvailable) return null;
+    if (serverMode) return sf?.lead ?? null;
+    if (!jobScoped || awaitingJobs) return null;
+    return leadLaneCounts(jobScoped.filter(
+      (c) => matchesCandidateFilters(c, { ...appliedFilters, review }, rubricContext) && matchesCandidateSearch(c, filters.query),
+    ));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leadAvailable, serverMode, sf, jobScoped, awaitingJobs, filterKey, review, rubric, rubricScope, taAvailable, scoredAvailable]);
+  const setLead = useCallback(
+    (next: string) => applyFilters({ lead: next === "warm" || next === "cold" ? next : null }),
+    [applyFilters],
+  );
+
   // Live count per recommendation from the currently loaded set.
   const recommendationCounts = useMemo(() => {
     if (serverMode) return countMap(sf?.recommendation);
@@ -1802,6 +1838,19 @@ export function CandidatesPage() {
                 onToggle: toggleRecommendation,
               }}
               assessedTotal={assessedTotal}
+              // 0218: the same choice as the control above the colour bar, one at a time.
+              lead={leadAvailable ? {
+                id: "lead",
+                label: "Lead type",
+                exclusive: true,
+                options: (["all", ...LEAD_LANE_ORDER] as const).map((key) => ({
+                  key,
+                  label: key === "all" ? "All leads" : LEAD_LANE_LABEL[key],
+                  count: leadCounts ? leadCounts[key] : null,
+                })),
+                selected: [lead ?? "all"],
+                onToggle: setLead,
+              } : null}
               ta={taTotals ? {
                 group: {
                   id: "ta",
@@ -1880,6 +1929,13 @@ export function CandidatesPage() {
                 keepFocus={keepFocus}
                 label={`Job: ${selectedJob.label}`}
                 onRemove={() => applyFilters({ jobId: null })}
+              />
+            )}
+            {filters.lead && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={`Lead type: ${LEAD_LANE_LABEL[filters.lead]}`}
+                onRemove={() => applyFilters({ lead: null })}
               />
             )}
             {roleTitle && (
@@ -1990,6 +2046,28 @@ export function CandidatesPage() {
           <p data-scored-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
             Scorecard dates are not available right now, so the Scorecard date filter is not applied.
           </p>
+        )}
+        {leadWaiting && (
+          <p data-lead-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
+            {LEAD_UNAVAILABLE_NOTE}
+          </p>
+        )}
+        {/* 0218: warm and cold leads, one at a time, each with its count; the same choice as the Filters
+            panel's Lead type. Wraps rather than scroll sideways on a narrow window. */}
+        {leadAvailable && (serverMode ? serverKnown : candidates !== null) && (
+          <div data-lead-filter="" className="mt-4 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+            <span className="text-label font-medium text-[var(--c-ink-secondary)]">Lead type:</span>
+            <SegmentedControl<string>
+              ariaLabel="Lead type: filter by warm or cold lead"
+              className="flex-wrap"
+              value={lead ?? "all"}
+              onChange={setLead}
+              options={[
+                { value: "all", label: "All leads", count: leadCounts?.all },
+                ...LEAD_LANE_ORDER.map((key) => ({ value: key, label: LEAD_LANE_LABEL[key], count: leadCounts?.[key] })),
+              ]}
+            />
+          </div>
         )}
         {/* THE COLOUR BAR (owner, 2026-12-16): the eight groups, their counts and shares always printed
             under it, and its entries ARE the group filter. Drawn once the list or its counts have answered. */}
@@ -2247,6 +2325,9 @@ export function CandidatesPage() {
                             >
                               {displayName}
                             </CandidateLink>
+                            {/* 0218: the lead type in words (no lane, no label). It wraps under the name
+                                rather than widen the column. */}
+                            <LeadLaneBadge lane={c.lead_lane} className="ml-1.5 inline-block align-middle" />
                             {c.email && (
                               <p
                                 className="w-[9.5rem] truncate text-label text-[var(--c-ink-secondary)]"
