@@ -1,0 +1,547 @@
+/**
+ * The WhatsApp page (M052 design 6.2). Pins: roles (admin flips switches, interviewer invites and
+ * reads, viewer reads), every switch asks first and says in one line what it does, version
+ * conflicts reload, loading / empty / error / not-there-yet / no-permission states, chats open in a
+ * side panel, questions become answers, answers refuse links and contact details before the API
+ * does, the Invite tab offers screening jobs only (ruling R4) and sends after a confirmation, long
+ * names wrap, keyboard tabs, axe. Every person, job and message here is invented.
+ */
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../lib/api-client';
+import type {
+  WhatsappConversation,
+  WhatsappConversationListItem,
+  WhatsappOverview,
+} from '../lib/whatsapp';
+import { ADMIN, INTERVIEWER, VIEWER, signedIn } from '../test/signed-in';
+
+const fns = vi.hoisted(() => ({
+  getWhatsappOverview: vi.fn(),
+  setWhatsappSwitch: vi.fn(),
+  listWhatsappConversations: vi.fn(),
+  getWhatsappConversation: vi.fn(),
+  markWhatsappConversationDone: vi.fn(),
+  listWhatsappQuestions: vi.fn(),
+  dismissWhatsappQuestion: vi.fn(),
+  listWhatsappAnswers: vi.fn(),
+  createWhatsappAnswer: vi.fn(),
+  updateWhatsappAnswer: vi.fn(),
+  archiveWhatsappAnswer: vi.fn(),
+  inviteToLexy: vi.fn(),
+  listLexyEligible: vi.fn(),
+  inviteLexyAgain: vi.fn(),
+  addLexyTestNumber: vi.fn(),
+  clearLexyTestNumbers: vi.fn(),
+  listCandidateAshbyJobs: vi.fn(),
+}));
+
+vi.mock('../api', async () => ({ api: fns, ApiError: (await import('../lib/api-client')).ApiError }));
+vi.mock('../lib/auth', async (importOriginal) =>
+  (await import('../test/signed-in')).authModuleWith(await importOriginal()),
+);
+
+import { WhatsAppPage } from './WhatsAppPage';
+
+const SALES_JOB = '00000000-0000-4000-8000-00000000a001';
+const AI_JOB = '00000000-0000-4000-8000-00000000a002';
+const LINK_1 = '00000000-0000-4000-8000-00000000b001';
+const LINK_2 = '00000000-0000-4000-8000-00000000b002';
+const LINK_3 = '00000000-0000-4000-8000-00000000b003';
+const LONG_NAME = 'Venkatanarasimharajuvaripeta Subrahmanyam Lakshminarayanaswamy Chakravarthy';
+
+function overview(over: Partial<WhatsappOverview> = {}): WhatsappOverview {
+  return {
+    switches: {
+      christy: { warm: false, cold: false, tests: false, paused: false, pause_reason: null, cold_rule_in_force: false },
+      lexy: { manual: false, auto: false, auto_held: false, auto_held_reason: null, auto_held_at: null, test_numbers_count: 0 },
+      version: 7,
+    },
+    sender: { healthy: true, last_beat_at: '2026-12-18T05:00:00Z' },
+    config: { can_send: true, webhook: true, chat_enabled: true, public_booking_on: true, lexy_reminder_on: true },
+    today: { total_cap: 200, used: 12, christy: { warm: 5, cold: 3 }, lexy: { invites: 4, reminders: 0 }, lexy_cap: 100, reserve: 100 },
+    needs_team: 2,
+    open_questions: 3,
+    jobs_without_r1: [],
+    caller: { role: 'admin', can_switch: true, can_invite: true, can_edit_answers: true },
+    ...over,
+  };
+}
+
+const INTERVIEWER_CALLER = { role: 'interviewer' as const, can_switch: false, can_invite: true, can_edit_answers: false };
+const VIEWER_CALLER = { role: 'viewer' as const, can_switch: false, can_invite: false, can_edit_answers: false };
+
+function chatItem(over: Partial<WhatsappConversationListItem> = {}): WhatsappConversationListItem {
+  return {
+    thread_id: '00000000-0000-4000-8000-00000000c001',
+    candidate_id: '00000000-0000-4000-8000-00000000d001',
+    name: 'Ritika Made-Up',
+    job_title: 'Inside Sales Associate',
+    bot: 'lexy',
+    lane: 'lexy',
+    state: 'talking',
+    needs_team: true,
+    last_activity_at: '2026-12-18T04:30:00Z',
+    last_from: 'candidate',
+    ...over,
+  };
+}
+
+function conversation(): WhatsappConversation {
+  return {
+    thread: {
+      id: '00000000-0000-4000-8000-00000000c001',
+      bot: 'lexy',
+      lane: 'lexy',
+      candidate_id: '00000000-0000-4000-8000-00000000d001',
+      name: 'Ritika Made-Up',
+      job_title: 'Inside Sales Associate',
+      state: 'talking',
+      needs_team: true,
+      opted_out: false,
+    },
+    invite: {
+      id: '00000000-0000-4000-8000-00000000e001',
+      state: 'talking',
+      source: 'auto_r1',
+      refused_code: null,
+      requested_at: '2026-12-18T03:00:00Z',
+      invite_sent_at: '2026-12-18T03:01:00Z',
+      reminder_sent_at: null,
+      link_sent_at: null,
+      booked_at: null,
+      closed_reason: null,
+      closed_at: null,
+      can_invite_again: false,
+    },
+    messages: [
+      { id: 'm1', at: '2026-12-18T03:01:00Z', from: 'lexy', kind: 'template', text: 'Hi Ritika, this is Lexy, from Interview Kickstart.', status: 'read' },
+      { id: 'm2', at: '2026-12-18T04:30:00Z', from: 'candidate', kind: 'text', text: 'what is the salary? <b>now</b>', status: null },
+    ],
+    window_open_until: '2026-12-19T04:30:00Z',
+  };
+}
+
+function renderPage(search = '') {
+  return render(
+    <MemoryRouter initialEntries={[`/whatsapp${search}`]}>
+      <WhatsAppPage />
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  signedIn.me = ADMIN;
+  fns.getWhatsappOverview.mockResolvedValue(overview());
+  fns.listCandidateAshbyJobs.mockResolvedValue({
+    jobs: [
+      { id: SALES_JOB, name: 'Inside Sales Associate', status: 'enabled', role_id: 'r-1' },
+      { id: AI_JOB, name: 'Program Advisor (AI Interview)', status: 'enabled', role_id: null },
+    ],
+  });
+  fns.setWhatsappSwitch.mockResolvedValue({ status: 'ok', version: 8 });
+  fns.listWhatsappConversations.mockResolvedValue({ items: [chatItem()], next_cursor: null });
+  fns.getWhatsappConversation.mockResolvedValue(conversation());
+  fns.markWhatsappConversationDone.mockResolvedValue({ status: 'ok' });
+  fns.listWhatsappQuestions.mockResolvedValue({
+    items: [
+      {
+        id: 'q-1',
+        thread_id: 't-1',
+        candidate_id: null,
+        bot: 'lexy',
+        job_mapping_id: SALES_JOB,
+        job_title: 'Inside Sales Associate',
+        topic: 'salary',
+        text: 'Is there a joining bonus?',
+        created_at: '2026-12-18T04:00:00Z',
+      },
+    ],
+    next_cursor: null,
+  });
+  fns.dismissWhatsappQuestion.mockResolvedValue({ status: 'ok' });
+  fns.listWhatsappAnswers.mockResolvedValue({
+    items: [
+      {
+        id: 'a-1',
+        bot: 'lexy',
+        job_mapping_id: null,
+        job_title: null,
+        question: 'Is there a bond?',
+        answer: 'No, there is no bond and no deposit.',
+        status: 'active',
+        version: 3,
+        updated_at: '2026-12-17T10:00:00Z',
+      },
+    ],
+    max_active: 200,
+  });
+  fns.createWhatsappAnswer.mockResolvedValue({ status: 'ok', id: 'a-2', version: 1 });
+  fns.updateWhatsappAnswer.mockResolvedValue({ status: 'ok', id: 'a-1', version: 4 });
+  fns.archiveWhatsappAnswer.mockResolvedValue({ status: 'ok', id: 'a-1', version: 4 });
+  fns.listLexyEligible.mockResolvedValue({
+    items: [
+      { application_link_id: LINK_1, candidate_id: 'c-1', name: 'Arjun Made-Up', can_invite: true, code: null },
+      { application_link_id: LINK_2, candidate_id: 'c-2', name: LONG_NAME, can_invite: true, code: null },
+      { application_link_id: LINK_3, candidate_id: 'c-3', name: 'Meera Made-Up', can_invite: false, code: 'christy_in_progress' },
+    ],
+    next_cursor: null,
+  });
+  fns.inviteToLexy.mockResolvedValue({
+    results: [
+      { application_link_id: LINK_1, outcome: 'queued', code: null, invite_id: 'i-1' },
+      { application_link_id: LINK_2, outcome: 'refused', code: 'no_mobile', invite_id: null },
+    ],
+  });
+});
+
+describe('WhatsAppPage: access and loading', () => {
+  it('loading first, then the overview', async () => {
+    let answer: (o: WhatsappOverview) => void = () => undefined;
+    fns.getWhatsappOverview.mockReturnValue(new Promise<WhatsappOverview>((r) => { answer = r; }));
+    renderPage();
+    expect(screen.getByRole('heading', { name: 'WhatsApp', level: 1 })).toBeInTheDocument();
+    expect(screen.getByText('Loading WhatsApp…')).toBeInTheDocument();
+    answer(overview());
+    expect(await screen.findByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: 'Christy' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Lexy' })).toBeInTheDocument();
+  });
+
+  it('no permission: says so and shows nothing else', async () => {
+    fns.getWhatsappOverview.mockRejectedValue(new ApiError('forbidden', 403));
+    renderPage();
+    expect(await screen.findByText('Not available to your role')).toBeInTheDocument();
+    expect(screen.queryByRole('tab')).toBeNull();
+  });
+
+  it('an API without WhatsApp yet (404) says so plainly', async () => {
+    fns.getWhatsappOverview.mockRejectedValue(new ApiError('not found', 404));
+    renderPage();
+    expect(await screen.findByText('WhatsApp is not set up here yet')).toBeInTheDocument();
+  });
+
+  it('a failure says so in words and can try again', async () => {
+    fns.getWhatsappOverview.mockRejectedValueOnce(new ApiError('boom', 500));
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText("WhatsApp information couldn't load. Try again in a moment.")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /try again/i }));
+    expect(await screen.findByRole('tab', { name: 'Overview' })).toBeInTheDocument();
+  });
+
+  it('never shows internal codes: refusal and state codes come out in words', async () => {
+    renderPage('?tab=invite');
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText(/^Job/), SALES_JOB);
+    expect(await screen.findByText("Christy's phone screening is still running")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/christy_in_progress|lexy_manual|auto_r1|_/);
+  });
+});
+
+describe('WhatsAppPage: switches', () => {
+  it('admin: each switch asks first, says in one line what it does, then sends the version read', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const manual = await screen.findByRole('switch', { name: 'Lexy invites by hand' });
+    expect(manual).toHaveAttribute('aria-checked', 'false');
+    await user.click(manual);
+    const dialog = screen.getByRole('dialog', { name: 'Switch on: Lexy invites by hand?' });
+    expect(within(dialog).getByText('Staff can invite candidates to the AI interview on WhatsApp from HIKU.')).toBeInTheDocument();
+    expect(fns.setWhatsappSwitch).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Switch on' }));
+    expect(fns.setWhatsappSwitch).toHaveBeenCalledWith('lexy_manual', true, 7);
+    expect(await screen.findByText('Lexy invites by hand is now on.')).toBeInTheDocument();
+    await waitFor(() => expect(fns.getWhatsappOverview).toHaveBeenCalledTimes(2));
+  });
+
+  it('cancel changes nothing', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('switch', { name: 'Lexy invites on R1' }));
+    expect(screen.getByText(/People already in R1 are not invited\./)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(fns.setWhatsappSwitch).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('someone else changed it first (409): says so and reads the overview again', async () => {
+    fns.setWhatsappSwitch.mockRejectedValue(new ApiError('version_conflict', 409, 'version_conflict'));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('switch', { name: 'Hello Christy message' }));
+    await user.click(screen.getByRole('button', { name: 'Switch on' }));
+    expect(await screen.findByText(/Someone else changed this a moment ago/)).toBeInTheDocument();
+    await waitFor(() => expect(fns.getWhatsappOverview).toHaveBeenCalledTimes(2));
+  });
+
+  it('a refused switch explains why in words', async () => {
+    fns.setWhatsappSwitch.mockRejectedValue(new ApiError('refused', 422, 'refused'));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('switch', { name: 'New Lead question' }));
+    await user.click(screen.getByRole('button', { name: 'Switch on' }));
+    expect(await screen.findByText(/This switch cannot change right now/)).toBeInTheDocument();
+  });
+
+  it('interviewer and viewer: states as words, no switch to flip', async () => {
+    for (const [me, caller] of [[INTERVIEWER, INTERVIEWER_CALLER], [VIEWER, VIEWER_CALLER]] as const) {
+      signedIn.me = me;
+      fns.getWhatsappOverview.mockResolvedValue(overview({ caller }));
+      const { unmount } = renderPage();
+      await screen.findByRole('heading', { name: 'Lexy' });
+      expect(screen.queryAllByRole('switch')).toHaveLength(0);
+      expect(screen.getAllByText('Off').length).toBeGreaterThan(3);
+      unmount();
+    }
+  });
+
+  it('the burst hold, missing setup and jobs without R1 are said plainly', async () => {
+    fns.getWhatsappOverview.mockResolvedValue(
+      overview({
+        switches: {
+          ...overview().switches,
+          lexy: { manual: true, auto: true, auto_held: true, auto_held_reason: 'burst', auto_held_at: '2026-12-18T05:00:00Z', test_numbers_count: 2 },
+        },
+        config: { can_send: false, webhook: false, chat_enabled: false, public_booking_on: false, lexy_reminder_on: false },
+        jobs_without_r1: [{ job_mapping_id: SALES_JOB, job_title: LONG_NAME }],
+      }),
+    );
+    renderPage();
+    expect(await screen.findByText(/paused by themselves: many candidates entered R1 at once/)).toBeInTheDocument();
+    expect(screen.getByText(/WhatsApp is not connected yet/)).toBeInTheDocument();
+    expect(screen.getByText(/booking page is not open/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Jobs where Lexy cannot see R1' })).toBeInTheDocument();
+    expect(screen.getByText(LONG_NAME).className).toMatch(/overflow-wrap:anywhere/);
+    expect(screen.getByRole('switch', { name: 'Lexy invites on R1' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText(/2 of 10/)).toBeInTheDocument();
+  });
+
+  it('test numbers: a wrong number is refused before the API; a right one is sent with the version', async () => {
+    const user = userEvent.setup();
+    fns.addLexyTestNumber.mockResolvedValue({ status: 'ok', count: 1, version: 8 });
+    renderPage();
+    const field = await screen.findByLabelText('Add a test number');
+    await user.type(field, '12345');
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByText('Type an Indian mobile number as +91 and ten digits.')).toBeInTheDocument();
+    expect(fns.addLexyTestNumber).not.toHaveBeenCalled();
+    await user.clear(field);
+    await user.type(field, '+91 98765 43210');
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    expect(fns.addLexyTestNumber).toHaveBeenCalledWith('+919876543210', 7);
+  });
+
+  it('has no axe violations', async () => {
+    const { container } = renderPage();
+    await screen.findByRole('heading', { name: 'Lexy' });
+    await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('WhatsAppPage: chats', () => {
+  it('lists chats without message text and opens one in a side panel', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=chats');
+    const row = await screen.findByRole('button', { name: 'Ritika Made-Up' });
+    expect(screen.getByText('Chatting now')).toBeInTheDocument();
+    expect(screen.queryByText(/joining bonus|salary/)).toBeNull();
+    await user.click(row);
+    const panel = await screen.findByRole('dialog', { name: 'Ritika Made-Up' });
+    expect(await within(panel).findByText('what is the salary? <b>now</b>')).toBeInTheDocument();
+    expect(panel.querySelector('b')).toBeNull();
+    expect(within(panel).getByText('Entered R1 in Ashby')).toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: 'Open the candidate page' })).toHaveAttribute('href', '/candidates/00000000-0000-4000-8000-00000000d001');
+    await user.click(within(panel).getByRole('button', { name: 'Mark done' }));
+    expect(fns.markWhatsappConversationDone).toHaveBeenCalledWith('00000000-0000-4000-8000-00000000c001');
+  });
+
+  it('filters by bot and status and name', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=chats');
+    await screen.findByRole('button', { name: 'Ritika Made-Up' });
+    await user.click(screen.getByRole('button', { name: 'Lexy' }));
+    await user.selectOptions(await screen.findByLabelText('Status'), 'booked');
+    await user.type(screen.getByLabelText('Candidate name'), 'Rit');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await waitFor(() =>
+      expect(fns.listWhatsappConversations).toHaveBeenLastCalledWith(
+        { bot: 'lexy', state: 'booked', needsTeam: false, q: 'Rit' },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it('empty and failed lists read plainly', async () => {
+    fns.listWhatsappConversations.mockResolvedValueOnce({ items: [], next_cursor: null });
+    const { unmount } = renderPage('?tab=chats');
+    expect(await screen.findByText('No WhatsApp chats yet')).toBeInTheDocument();
+    unmount();
+    fns.listWhatsappConversations.mockRejectedValueOnce(new ApiError('boom', 500));
+    renderPage('?tab=chats');
+    expect(await screen.findByText("WhatsApp information couldn't load. Try again in a moment.")).toBeInTheDocument();
+  });
+
+  it('a viewer reads chats but cannot mark them done', async () => {
+    signedIn.me = VIEWER;
+    fns.getWhatsappOverview.mockResolvedValue(overview({ caller: VIEWER_CALLER }));
+    const user = userEvent.setup();
+    renderPage('?tab=chats');
+    await user.click(await screen.findByRole('button', { name: 'Ritika Made-Up' }));
+    const panel = await screen.findByRole('dialog', { name: 'Ritika Made-Up' });
+    await within(panel).findByText('what is the salary? <b>now</b>');
+    expect(within(panel).queryByRole('button', { name: 'Mark done' })).toBeNull();
+  });
+
+  it('has no axe violations with the side panel open', async () => {
+    const user = userEvent.setup();
+    const { container } = renderPage('?tab=chats');
+    await user.click(await screen.findByRole('button', { name: 'Ritika Made-Up' }));
+    await screen.findByText('what is the salary? <b>now</b>');
+    await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('WhatsAppPage: questions and approved answers', () => {
+  it('a question becomes an answer, linked to the question', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=questions');
+    expect(await screen.findByText('Is there a joining bonus?')).toBeInTheDocument();
+    expect(screen.getByText('Pay')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add an answer' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add an approved answer' });
+    expect(within(dialog).getByLabelText(/^Question/)).toHaveValue('Is there a joining bonus?');
+    await user.type(within(dialog).getByLabelText(/^Approved answer/), 'There is no joining bonus for this role.');
+    await user.click(within(dialog).getByRole('button', { name: 'Add answer' }));
+    expect(fns.createWhatsappAnswer).toHaveBeenCalledWith({
+      bot: 'lexy',
+      job_mapping_id: SALES_JOB,
+      question: 'Is there a joining bonus?',
+      answer: 'There is no joining bonus for this role.',
+      question_id: 'q-1',
+    });
+  });
+
+  it('dismiss', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=questions');
+    await user.click(await screen.findByRole('button', { name: 'Dismiss' }));
+    expect(fns.dismissWhatsappQuestion).toHaveBeenCalledWith('q-1');
+  });
+
+  it('answers: a link, an email or a phone number is refused before the API', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=answers');
+    expect(await screen.findByText('No, there is no bond and no deposit.')).toBeInTheDocument();
+    expect(screen.getByText('1 of 200 answers in use.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add an answer' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add an approved answer' });
+    await user.type(within(dialog).getByLabelText(/^Question/), 'Where do I apply?');
+    const answer = within(dialog).getByLabelText(/^Approved answer/);
+    await user.type(answer, 'No');
+    expect(within(dialog).getByText(/2 of 600 characters/)).toBeInTheDocument();
+    for (const [text, line] of [
+      ['Go to https://example.test/jobs', 'Remove the link. Lexy sends the booking link herself.'],
+      ['Write to hr@example.test', 'Remove the email address.'],
+      ['Call 98765 43210', 'Remove the phone number.'],
+    ] as const) {
+      await user.clear(answer);
+      await user.type(answer, text);
+      await user.click(within(dialog).getByRole('button', { name: 'Add answer' }));
+      expect(within(dialog).getByText(line)).toBeInTheDocument();
+    }
+    expect(fns.createWhatsappAnswer).not.toHaveBeenCalled();
+  });
+
+  it('edit sends the version read; archive asks first', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=answers');
+    await user.click(await screen.findByRole('button', { name: /^Edit the answer to: Is there a bond\?/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit approved answer' });
+    const answer = within(dialog).getByLabelText(/^Approved answer/);
+    await user.clear(answer);
+    await user.type(answer, 'No bond.');
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    expect(fns.updateWhatsappAnswer).toHaveBeenCalledWith('a-1', { bot: 'lexy', job_mapping_id: null, question: 'Is there a bond?', answer: 'No bond.' }, 3);
+    await user.click(await screen.findByRole('button', { name: /^Archive the answer to/ }));
+    expect(fns.archiveWhatsappAnswer).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole('dialog', { name: 'Archive this answer?' })).getByRole('button', { name: 'Archive' }));
+    expect(fns.archiveWhatsappAnswer).toHaveBeenCalledWith('a-1');
+  });
+
+  it('interviewer: reads answers, cannot add or edit', async () => {
+    signedIn.me = INTERVIEWER;
+    fns.getWhatsappOverview.mockResolvedValue(overview({ caller: INTERVIEWER_CALLER }));
+    renderPage('?tab=answers');
+    await screen.findByText('No, there is no bond and no deposit.');
+    expect(screen.queryByRole('button', { name: 'Add an answer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Edit/ })).toBeNull();
+  });
+});
+
+describe('WhatsAppPage: invite', () => {
+  it('screening jobs only (R4); who can be invited; confirmation with the message; results per person', async () => {
+    fns.getWhatsappOverview.mockResolvedValue(overview({ switches: { ...overview().switches, lexy: { ...overview().switches.lexy, manual: true } } }));
+    const user = userEvent.setup();
+    renderPage('?tab=invite');
+    const picker = await screen.findByLabelText(/^Job/);
+    expect(within(picker).queryByText('Program Advisor (AI Interview)')).toBeNull();
+    await user.selectOptions(picker, SALES_JOB);
+    expect(await screen.findByText('Arjun Made-Up')).toBeInTheDocument();
+    expect(screen.getByText(LONG_NAME).className).toMatch(/overflow-wrap:anywhere/);
+    expect(screen.getByRole('checkbox', { name: 'Select Meera Made-Up' })).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'Select everyone who can be invited, up to 50' }));
+    await user.click(screen.getByRole('button', { name: 'Send invites (2)' }));
+    const dialog = screen.getByRole('dialog', { name: 'Invite 2 candidates to the AI interview' });
+    expect(within(dialog).getByText(/for the Inside Sales Associate role: an online interview on Google Meet/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Send 2 invites' }));
+    expect(fns.inviteToLexy).toHaveBeenCalledWith([LINK_1, LINK_2]);
+    expect(await within(dialog).findByText('1 of 2 invites are on their way.')).toBeInTheDocument();
+    const results = within(dialog).getByRole('list', { name: 'Result for each candidate' });
+    expect(within(results).getByText('Arjun Made-Up')).toBeInTheDocument();
+    expect(within(results).getByText('No Indian mobile number on the application')).toBeInTheDocument();
+  });
+
+  it('while invites by hand are off, sending is not offered', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=invite');
+    expect(await screen.findByText(/Lexy invites by hand are switched off/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText(/^Job/), SALES_JOB);
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Arjun Made-Up' }));
+    expect(screen.getByRole('button', { name: 'Send invites (1)' })).toBeDisabled();
+  });
+
+  it('a viewer cannot invite', async () => {
+    signedIn.me = VIEWER;
+    fns.getWhatsappOverview.mockResolvedValue(overview({ caller: VIEWER_CALLER }));
+    renderPage('?tab=invite');
+    expect(await screen.findByText('Not available to your role')).toBeInTheDocument();
+    expect(fns.listLexyEligible).not.toHaveBeenCalled();
+  });
+
+  it('has no axe violations with candidates listed', async () => {
+    const user = userEvent.setup();
+    const { container } = renderPage('?tab=invite');
+    await user.selectOptions(await screen.findByLabelText(/^Job/), SALES_JOB);
+    await screen.findByText('Arjun Made-Up');
+    await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('WhatsAppPage: keyboard', () => {
+  it('arrow keys move between tabs and the URL keeps the tab', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const overviewTab = await screen.findByRole('tab', { name: 'Overview' });
+    overviewTab.focus();
+    await user.keyboard('{ArrowRight}');
+    const chats = screen.getByRole('tab', { name: 'Chats (2 need the team)' });
+    expect(chats).toHaveAttribute('aria-selected', 'true');
+    expect(chats).toHaveFocus();
+    expect(await screen.findByRole('button', { name: 'Ritika Made-Up' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Questions to answer (3)' })).toBeInTheDocument();
+  });
+});

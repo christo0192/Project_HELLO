@@ -248,7 +248,14 @@ describe('Layout shell', () => {
     const names = within(operations)
       .getAllByRole('link')
       .map((link) => link.textContent);
-    expect(names).toEqual(['Ashby Live Jobs', 'Mission Control', 'Phone calendar']);
+    expect(names).toEqual(['Ashby Live Jobs', 'Mission Control', 'Phone calendar', 'WhatsApp']);
+  });
+
+  it('M052: WhatsApp sits next to the phone calendar for admins and interviewers, never for a viewer', () => {
+    renderLayout();
+    expect(screen.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', '/whatsapp');
+    expect(pageTitleFor('/whatsapp')).toBe('WhatsApp');
+    expect(pageTitleFor('/whatsapp?tab=chats')).toBe('WhatsApp');
   });
 
   it('marks Ashby Live Jobs active on its own route, and not Mission Control', () => {
@@ -287,6 +294,7 @@ describe('Layout shell', () => {
       'href',
       '/phone-calendar',
     );
+    expect(screen.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', '/whatsapp');
     expect(screen.queryByRole('link', MISSION_CONTROL)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', ASHBY_MISSION_CONTROL)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Mission Control/i })).not.toBeInTheDocument();
@@ -307,6 +315,7 @@ describe('Layout shell', () => {
     expect(screen.queryByText('Operations')).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Phone calendar/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Mission Control/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'WhatsApp' })).not.toBeInTheDocument();
   });
 
   /** The dot printed in front of a service-state word, inside the same span. */

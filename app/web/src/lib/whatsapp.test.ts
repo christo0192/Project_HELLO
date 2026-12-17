@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { deliveryLabel, laneLabel, parseWhatsappThreads, stateLabel } from './whatsapp';
+import {
+  LEXY_INVITE_TEXT,
+  LEXY_STATES,
+  QUESTION_TOPICS,
+  SWITCH_COPY,
+  answerTextProblem,
+  deliveryLabel,
+  fromLabel,
+  laneLabel,
+  lexyInvitePreview,
+  lexyRefusalLabel,
+  lexyStateLabel,
+  parseCandidateWhatsapp,
+  parseWhatsappThreads,
+  stateLabel,
+  threadStateLabel,
+  topicLabel,
+} from './whatsapp';
 
 const AT = '2026-12-16T10:00:00.000Z';
 
@@ -79,5 +96,74 @@ describe('labels', () => {
     expect(deliveryLabel('failed')).toBe('Not delivered');
     expect(deliveryLabel(null)).toBeNull();
     expect(deliveryLabel('unknown')).toBeNull();
+  });
+});
+
+
+// ── M052 ──────────────────────────────────────────────────────────────────────────────────────
+describe('M052: Lexy on the staff screens', () => {
+  it('the invite preview is the owner\'s final wording, word for word', () => {
+    // Copied by hand from the owner's approval (2026-12-17 ~22:15 IST); the API pins the same text.
+    expect(LEXY_INVITE_TEXT).toBe(
+      "Hi {first name}, this is Lexy, from Interview Kickstart. You're invited to the next step for the {job title} role: an online interview on Google Meet. It is recorded so the hiring team can review it. Tap below to pick a time, or reply here with any questions.",
+    );
+    expect(lexyInvitePreview('Inside Sales Associate')).toContain('Hi [first name], this is Lexy');
+    expect(lexyInvitePreview('Inside Sales Associate')).toContain('for the Inside Sales Associate role');
+    expect(lexyInvitePreview(null)).toContain('for the [job title] role');
+    expect(lexyInvitePreview('$&')).toContain('for the $& role');
+  });
+
+  it('parses Lexy threads and messages; keeps unknown shapes out', () => {
+    const out = parseWhatsappThreads({
+      threads: [{
+        id: 'l', lane: 'lexy', state: 'booked', job_title: 'Advisor',
+        messages: [
+          { id: 'a', at: AT, from: 'lexy', kind: 'template', text: 'Hi', status: 'read' },
+          { id: 'b', at: AT, from: 'staff', kind: 'text', text: 'x', status: 'sent' },
+          { id: 'c', at: AT, from: 'robot', kind: 'text', text: 'x', status: null },
+        ],
+      }],
+    });
+    expect(out[0].lane).toBe('lexy');
+    expect(out[0].messages.map((m) => m.from)).toEqual(['lexy', 'staff']);
+  });
+
+  it('parseCandidateWhatsapp: the invite button only with a real application id', () => {
+    const LINK = '00000000-0000-4000-8000-0000000000aa';
+    expect(parseCandidateWhatsapp({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK } }).lexy)
+      .toEqual({ can_invite: true, code: null, application_link_id: LINK });
+    expect(parseCandidateWhatsapp({ threads: [], lexy: { can_invite: true, code: null, application_link_id: 'nope' } }).lexy?.can_invite).toBe(false);
+    expect(parseCandidateWhatsapp({ threads: [], lexy: { can_invite: false, code: 'DROP TABLE', application_link_id: null } }).lexy?.code).toBeNull();
+    expect(parseCandidateWhatsapp({ threads: [] }).lexy).toBeNull();
+    expect(parseCandidateWhatsapp(null)).toEqual({ threads: [], lexy: null });
+  });
+
+  it('every state, refusal, topic and switch reads in words, never as a code', () => {
+    const lines = [
+      ...LEXY_STATES.map((s) => lexyStateLabel(s).label),
+      ...['lexy_off', 'paused', 'public_booking_off', 'no_mobile', 'opted_out', 'do_not_call', 'dsar_hold', 'candidate_ineligible',
+        'already_booked', 'r1_completed', 'application_closed', 'job_not_mapped', 'christy_in_progress', 'invite_exists',
+        'do_not_contact', 'fraud_flag', 'no_on_file_email', 'not_active', 'stage_not_r1', 'daily_cap', 'window', 'something_new'].map(lexyRefusalLabel),
+      ...QUESTION_TOPICS.map(topicLabel),
+      ...Object.values(SWITCH_COPY).flatMap((c) => [c.title, c.on, c.off]),
+      laneLabel('lexy'), fromLabel('lexy'), fromLabel('staff'),
+    ];
+    for (const line of lines) {
+      expect(line).not.toMatch(/_/);
+      expect(line.trim()).not.toBe('');
+      expect(line).not.toMatch(/[–—]/);
+    }
+    expect(lexyStateLabel('nonsense').label).toBe('Status not known');
+    expect(threadStateLabel('lexy', 'booked').label).toBe('Interview booked');
+    expect(threadStateLabel('cold', 'yes').label).toBe(stateLabel('yes').label);
+  });
+
+  it('answers may not carry a link, an email address or a phone number', () => {
+    expect(answerTextProblem('No, there is no bond.')).toBeNull();
+    expect(answerTextProblem('see www.example.test')).toMatch(/link/);
+    expect(answerTextProblem('see example.com')).toMatch(/link/);
+    expect(answerTextProblem('mail a@b.co')).toMatch(/email/);
+    expect(answerTextProblem('call +91 98765 43210')).toMatch(/phone/);
+    expect(answerTextProblem('Shift is 9 AM to 6 PM, 5 days')).toBeNull();
   });
 });

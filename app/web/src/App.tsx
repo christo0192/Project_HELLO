@@ -94,6 +94,7 @@ const PhoneCalendarPage = lazyPage(
   () => import('./pages/PhoneCalendarPage'),
   'PhoneCalendarPage',
 );
+const WhatsAppPage = lazyPage(() => import('./pages/WhatsAppPage'), 'WhatsAppPage');
 const AshbyMissionControlPage = lazyPage(
   () => import('./pages/AshbyMissionControlPage'),
   'AshbyMissionControlPage',
@@ -262,6 +263,12 @@ export default function App() {
               request regardless.
             */}
             <Route path="/phone-calendar" element={<PhoneCalendarPage />} />
+            {/*
+              WhatsApp (M052): Christy's and Lexy's WhatsApp. NOT behind `requireRole`, for the phone
+              calendar's reason: every staff role may read, interviewers may invite, admins may change.
+              The page tells the roles apart; the API checks every call.
+            */}
+            <Route path="/whatsapp" element={<WhatsAppPage />} />
             {/*
               Business impact (M031) — authenticated, and NOT behind
               `requireRole`, for the phone calendar's reason: interviewers and
