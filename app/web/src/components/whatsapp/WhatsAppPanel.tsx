@@ -53,7 +53,7 @@ export function WhatsAppPanel({ candidateId, enabled = true }: { candidateId: st
   const [state, setState] = useState<State>({ status: 'loading' });
   /** The application the open invite dialog is for; null while closed. Kept apart from the read so a
    *  re-read after the send (the button goes away) does not close the dialog with its result. */
-  const [inviteLink, setInviteLink] = useState<string | null>(null);
+  const [inviteLink, setInviteLink] = useState<{ id: string; title: string | null } | null>(null);
   const sentRef = useRef(false);
   const [reload, setReload] = useState(0);
   const headingId = useId();
@@ -106,7 +106,7 @@ export function WhatsAppPanel({ candidateId, enabled = true }: { candidateId: st
         description="The candidate's WhatsApp chats with Christy before her calls and with Lexy about the AI interview. Read only."
         actions={
           showButton ? (
-            <Button ref={inviteButtonRef} variant="secondary" size="sm" onClick={() => setInviteLink(lexy?.application_link_id ?? null)}>
+            <Button ref={inviteButtonRef} variant="secondary" size="sm" onClick={() => setInviteLink(lexy?.application_link_id ? { id: lexy.application_link_id, title: lexy.job_title ?? null } : null)}>
               Invite to the AI interview
             </Button>
           ) : undefined
@@ -133,8 +133,8 @@ export function WhatsAppPanel({ candidateId, enabled = true }: { candidateId: st
         <LexyInviteDialog
           open
           onClose={closeInvite}
-          people={[{ application_link_id: inviteLink, name: null }]}
-          jobTitle={null}
+          people={[{ application_link_id: inviteLink.id, name: null }]}
+          jobTitle={inviteLink.title}
           returnFocusRef={inviteButtonRef}
           onDone={() => {
             sentRef.current = true;

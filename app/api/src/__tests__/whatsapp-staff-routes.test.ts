@@ -376,12 +376,12 @@ describe('what the routes answer', () => {
 
   it('the candidate panel: every lane rendered, the Lexy button state, and the 0216 read before 0222 (F9)', async () => {
     db.rpc = (name) => name === 'whatsapp_candidate_view_v2'
-      ? { data: { first_name: 'Rohan', threads: [{ id: THREAD, job_title: 'Inside Sales Associate', lane: 'lexy', state: 'invited', needs_team: false, messages: [{ id: 'm1', at: '2026-12-18T05:00:00Z', from: 'lexy', kind: 'template', code: 'lexy_invite', text: null, status: 'sent' }] }], lexy: { can_invite: false, code: 'invite_exists', application_link_id: LINK_MINE } }, error: null }
+      ? { data: { first_name: 'Rohan', threads: [{ id: THREAD, job_title: 'Inside Sales Associate', lane: 'lexy', state: 'invited', needs_team: false, messages: [{ id: 'm1', at: '2026-12-18T05:00:00Z', from: 'lexy', kind: 'template', code: 'lexy_invite', text: null, status: 'sent' }] }], lexy: { can_invite: false, code: 'invite_exists', application_link_id: LINK_MINE, job_title: 'Inside Sales Associate' } }, error: null }
       : { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
     const { store } = fakeStore();
     const r = await request(appAs(AS.interviewer, store)).get(`/api/candidates/${CAND_MINE}/whatsapp`);
     expect(r.status).toBe(200);
-    expect(r.body.lexy).toEqual({ can_invite: false, code: 'invite_exists', application_link_id: LINK_MINE });
+    expect(r.body.lexy).toEqual({ can_invite: false, code: 'invite_exists', application_link_id: LINK_MINE, job_title: 'Inside Sales Associate' });
     expect(r.body.threads[0].lane).toBe('lexy');
     expect(r.body.threads[0].messages[0].text).toContain('Hi Rohan, this is Lexy');
     let asked: string[] = [];

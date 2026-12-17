@@ -14,6 +14,7 @@
  * Errors: every 4xx/5xx body is `WhatsappStaffError`. It never echoes input.
  *
  * Change log (newest first):
+ *   v3 2026-12-17 CandidateWhatsappPanel.lexy carries job_title (the invite preview).
  *   v2 2026-12-17 aligned with Builder 1's if-data.md: overview has no jobs list (the Invite tab's job
  *      picker uses the existing GET /api/candidates/ashby-jobs); jobs_without_r1 is a list; questions are
  *      open only; answer writes answer {status, id, version}; refusal codes for answers are
@@ -391,5 +392,7 @@ export interface CandidateWhatsappPanel {
     code: string | null;
     /** The application the button invites (POST /api/whatsapp/lexy/invites). */
     application_link_id: string | null;
+    /** v3: that application's job title, for the message preview; null when unknown. */
+    job_title: string | null;
   } | null;
 }

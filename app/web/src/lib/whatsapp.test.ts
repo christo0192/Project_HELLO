@@ -131,7 +131,9 @@ describe('M052: Lexy on the staff screens', () => {
   it('parseCandidateWhatsapp: the invite button only with a real application id', () => {
     const LINK = '00000000-0000-4000-8000-0000000000aa';
     expect(parseCandidateWhatsapp({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK } }).lexy)
-      .toEqual({ can_invite: true, code: null, application_link_id: LINK });
+      .toEqual({ can_invite: true, code: null, application_link_id: LINK, job_title: null });
+    expect(parseCandidateWhatsapp({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK, job_title: ' Inside Sales Associate ' } }).lexy?.job_title)
+      .toBe('Inside Sales Associate');
     expect(parseCandidateWhatsapp({ threads: [], lexy: { can_invite: true, code: null, application_link_id: 'nope' } }).lexy?.can_invite).toBe(false);
     expect(parseCandidateWhatsapp({ threads: [], lexy: { can_invite: false, code: 'DROP TABLE', application_link_id: null } }).lexy?.code).toBeNull();
     expect(parseCandidateWhatsapp({ threads: [] }).lexy).toBeNull();

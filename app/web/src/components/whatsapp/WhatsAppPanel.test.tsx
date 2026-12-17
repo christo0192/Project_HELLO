@@ -260,13 +260,13 @@ describe('WhatsAppPanel: Lexy (M052)', () => {
   });
 
   it('can invite: the button, a confirmation with the exact message, then the result', async () => {
-    readPanel.mockResolvedValue({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK } });
+    readPanel.mockResolvedValue({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK, job_title: 'Made Up Advisor Role' } });
     invite.mockResolvedValue({ results: [{ application_link_id: LINK, outcome: 'queued', code: null, invite_id: 'i-1' }] });
     const user = userEvent.setup();
     render(<WhatsAppPanel candidateId={CAND} />);
     await user.click(await screen.findByRole('button', { name: 'Invite to the AI interview' }));
     const dialog = screen.getByRole('dialog', { name: 'Invite to the AI interview' });
-    expect(within(dialog).getByText(/You're invited to the next step for the \[job title\] role: an online interview on Google Meet\./)).toBeInTheDocument();
+    expect(within(dialog).getByText(/You're invited to the next step for the Made Up Advisor Role role: an online interview on Google Meet\./)).toBeInTheDocument();
     expect(within(dialog).getByText(/Pick a time/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Send invite' }));
     expect(invite).toHaveBeenCalledWith([LINK]);
@@ -277,11 +277,12 @@ describe('WhatsAppPanel: Lexy (M052)', () => {
     expect(await screen.findByText('Invite waiting to send')).toBeInTheDocument();
   });
 
-  it('cancel sends nothing', async () => {
-    readPanel.mockResolvedValue({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK } });
+  it('cancel sends nothing; without a job title the preview keeps a placeholder', async () => {
+    readPanel.mockResolvedValue({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK, job_title: null } });
     const user = userEvent.setup();
     render(<WhatsAppPanel candidateId={CAND} />);
     await user.click(await screen.findByRole('button', { name: 'Invite to the AI interview' }));
+    expect(screen.getByText(/for the \[job title\] role/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(invite).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();

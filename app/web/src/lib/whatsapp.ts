@@ -385,7 +385,11 @@ export function parseCandidateWhatsapp(body: unknown): { threads: WhatsappThread
   const l = raw as Record<string, unknown>;
   const code = typeof l.code === 'string' && CODE.test(l.code) ? l.code : null;
   const link = typeof l.application_link_id === 'string' && UUID.test(l.application_link_id) ? l.application_link_id : null;
-  return { threads, lexy: { can_invite: l.can_invite === true && link !== null, code, application_link_id: link } };
+  const title = typeof l.job_title === 'string' ? l.job_title.trim().slice(0, 200) : '';
+  return {
+    threads,
+    lexy: { can_invite: l.can_invite === true && link !== null, code, application_link_id: link, job_title: title === '' ? null : title },
+  };
 }
 
 /** Approved answers may not carry a link, an email address or a phone number (the API refuses them too). */

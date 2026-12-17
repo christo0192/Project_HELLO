@@ -238,12 +238,17 @@ export function whatsappPanelThreads(view: Record<string, unknown>, handoffConta
   return out;
 }
 
-/** The candidate page's Lexy invite button from whatsapp_candidate_view_v2; null when absent. */
-export function whatsappPanelLexy(view: Record<string, unknown>): { can_invite: boolean; code: string | null; application_link_id: string | null } | null {
+/**
+ * The candidate page's Lexy invite button from whatsapp_candidate_view_v2; null when absent. M052:
+ * `job_title` is the invited application's job (flattened, at most 200 characters), null when the
+ * view does not carry it.
+ */
+export function whatsappPanelLexy(view: Record<string, unknown>): { can_invite: boolean; code: string | null; application_link_id: string | null; job_title: string | null } | null {
   const l = view.lexy;
   if (l === null || typeof l !== 'object') return null;
   const r = l as Record<string, unknown>;
   const code = typeof r.code === 'string' && /^[a-z0-9_]{1,48}$/.test(r.code) ? r.code : null;
   const link = typeof r.application_link_id === 'string' && UUID.test(r.application_link_id) ? r.application_link_id : null;
-  return { can_invite: r.can_invite === true && link !== null, code, application_link_id: link };
+  const title = typeof r.job_title === 'string' ? r.job_title.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  return { can_invite: r.can_invite === true && link !== null, code, application_link_id: link, job_title: title === '' ? null : title };
 }

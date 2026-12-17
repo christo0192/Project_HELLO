@@ -6953,11 +6953,12 @@ paths:
                     type: object
                     nullable: true
                     additionalProperties: false
-                    required: [can_invite, code, application_link_id]
+                    required: [can_invite, code, application_link_id, job_title]
                     properties:
                       can_invite: { type: boolean }
                       code: { type: string, nullable: true }
                       application_link_id: { type: string, format: uuid, nullable: true }
+                      job_title: { type: string, nullable: true, maxLength: 200, description: "M052: the invited application's job, for the confirmation's message preview. Null when unknown." }
                   threads:
                     type: array
                     items:

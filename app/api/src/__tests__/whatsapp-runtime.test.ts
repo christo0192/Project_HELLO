@@ -724,8 +724,12 @@ describe('M052 Lexy: config, template and words', () => {
     }, null);
     expect(threads).toHaveLength(1);
     expect(threads[0]!.messages[0]!.from).toBe('lexy');
-    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD } })).toEqual({ can_invite: true, code: null, application_link_id: THREAD });
-    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: 'Bad Code', application_link_id: 'nope' } })).toEqual({ can_invite: false, code: null, application_link_id: null });
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD } })).toEqual({ can_invite: true, code: null, application_link_id: THREAD, job_title: null });
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: 'Bad Code', application_link_id: 'nope' } })).toEqual({ can_invite: false, code: null, application_link_id: null, job_title: null });
+    // M052: the job title for the invite preview, flattened and cut to 200 characters.
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD, job_title: '  Inside\nSales   Associate ' } })?.job_title).toBe('Inside Sales Associate');
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD, job_title: 'x'.repeat(300) } })?.job_title).toHaveLength(200);
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD, job_title: 42 } })?.job_title).toBeNull();
     expect(whatsappPanelLexy({})).toBeNull();
   });
 });
