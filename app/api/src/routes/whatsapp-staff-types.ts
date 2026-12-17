@@ -14,6 +14,12 @@
  * Errors: every 4xx/5xx body is `WhatsappStaffError`. It never echoes input.
  *
  * Change log (newest first):
+ *   v2 2026-12-17 aligned with Builder 1's if-data.md: overview has no jobs list (the Invite tab's job
+ *      picker uses the existing GET /api/candidates/ashby-jobs); jobs_without_r1 is a list; questions are
+ *      open only; answer writes answer {status, id, version}; refusal codes for answers are
+ *      contact_in_text and too_many; candidate panel lexy has no job_title/manual_on (hide a refusal
+ *      line when code is lexy_off); invite results use 
+ef -> application_link_id kept as named here.
  *   v1 2026-12-17 first version.
  */
 
@@ -100,12 +106,10 @@ export interface WhatsappStaffError {
 
 // ── GET /api/whatsapp/overview (viewer+) ──────────────────────────────────────────────────────────
 
-export interface WhatsappJobSummary {
+/** An enabled job whose interview plan has no stage catalogued R1: Lexy auto ignores it. */
+export interface WhatsappJobWithoutR1 {
   job_mapping_id: string;
-  job_title: string;
-  kind: 'screening' | 'ai_interview';
-  /** The job's interview plan has a stage catalogued R1; auto ignores jobs without one. */
-  r1_stage: boolean;
+  job_title: string | null;
 }
 
 export interface WhatsappOverview {
@@ -155,10 +159,8 @@ export interface WhatsappOverview {
   };
   needs_team: number;
   open_questions: number;
-  /** Enabled jobs (both kinds), for the Invite tab's picker and the "cannot see R1" list. */
-  jobs: WhatsappJobSummary[];
-  /** How many of `jobs` have r1_stage false. */
-  jobs_without_r1: number;
+  /** "Lexy cannot see R1 for this job". The Invite tab's job picker uses GET /api/candidates/ashby-jobs. */
+  jobs_without_r1: WhatsappJobWithoutR1[];
   /** What the caller may do; the server checks again on every write. */
   caller: { role: 'admin' | 'interviewer' | 'viewer'; can_switch: boolean; can_invite: boolean; can_edit_answers: boolean };
 }
@@ -250,7 +252,7 @@ export interface WhatsappConversation {
 // POST /api/whatsapp/conversations/:threadId/done (admin): body {} → { status: 'ok' }.
 
 // ── Questions the bot could not answer ────────────────────────────────────────────────────────────
-// GET /api/whatsapp/questions?status=open|resolved&bot=&cursor= (viewer+)
+// GET /api/whatsapp/questions?cursor= (viewer+): the OPEN questions, newest first, 50 a page.
 
 export interface WhatsappOpenQuestion {
   id: string;
@@ -263,8 +265,6 @@ export interface WhatsappOpenQuestion {
   /** The candidate's own words, from the chat (staff read them to write an answer). */
   text: string;
   created_at: string;
-  resolved_at: string | null;
-  resolved_answer_id: string | null;
 }
 
 export interface WhatsappQuestionList {
@@ -275,13 +275,13 @@ export interface WhatsappQuestionList {
 // POST /api/whatsapp/questions/:id/dismiss (admin): body {} → { status: 'ok' }.
 
 // ── Approved answers ──────────────────────────────────────────────────────────────────────────────
-// GET /api/whatsapp/answers?status=active|archived (viewer+)
-// POST /api/whatsapp/answers (admin)            WhatsappAnswerWrite             → { status:'ok', answer }
-// PUT  /api/whatsapp/answers/:id (admin)        WhatsappAnswerWrite + expected_version → { status:'ok', answer }
-// POST /api/whatsapp/answers/:id/archive (admin) { expected_version }            → { status:'ok', answer }
+// GET /api/whatsapp/answers?archived=true|false (viewer+; default active only)
+// POST /api/whatsapp/answers (admin)             WhatsappAnswerWrite                    → WhatsappAnswerWriteResponse
+// PUT  /api/whatsapp/answers/:id (admin)         WhatsappAnswerWrite + expected_version → WhatsappAnswerWriteResponse
+// POST /api/whatsapp/answers/:id/archive (admin) {}                                     → WhatsappAnswerWriteResponse
 // Text rules (also in SQL): question 1..300, answer 1..600 characters, no URL, email or phone
-// number (422 refused, code answer_has_link | answer_has_contact). At most 200 active (422 code
-// too_many_answers).
+// number (422 refused, code contact_in_text). At most 200 active (422 code too_many).
+// With `question_id` the open question is marked answered after the add.
 
 export interface WhatsappAnswer {
   id: string;
@@ -298,7 +298,6 @@ export interface WhatsappAnswer {
 
 export interface WhatsappAnswerList {
   items: WhatsappAnswer[];
-  active_count: number;
   max_active: number;
 }
 
@@ -313,7 +312,8 @@ export interface WhatsappAnswerWrite {
 
 export interface WhatsappAnswerWriteResponse {
   status: 'ok';
-  answer: WhatsappAnswer;
+  id: string;
+  version: number;
 }
 
 // ── Lexy invites ──────────────────────────────────────────────────────────────────────────────────
@@ -334,8 +334,6 @@ export interface LexyInviteItemResult {
 
 export interface LexyInviteResponse {
   results: LexyInviteItemResult[];
-  /** First messages Lexy may still send today (after the reserve), for the confirm dialog. */
-  remaining_today: number;
 }
 
 // GET /api/whatsapp/lexy/eligible?job_mapping_id=<uuid>&cursor= (interviewer+; screening jobs only
@@ -346,11 +344,9 @@ export interface LexyEligibleItem {
   application_link_id: string;
   candidate_id: string;
   name: string | null;
-  job_title: string | null;
   can_invite: boolean;
-  /** Why not, when can_invite is false (LexyRefusalCode), or the open invite's state. */
+  /** Why not, when can_invite is false (LexyRefusalCode). */
   code: string | null;
-  invite_state: LexyInviteState | null;
 }
 
 export interface LexyEligibleList {
@@ -360,15 +356,17 @@ export interface LexyEligibleList {
 }
 
 // POST /api/whatsapp/lexy/invites/:inviteId/again (admin): body {} → { status: 'ok' }; 422 refused
-// (code not_again_able | again_used).
+// (code not_allowed | already_again).
 
-// POST /api/whatsapp/lexy/test-numbers (admin): body { phone: '+91XXXXXXXXXX' } → { status:'ok', count }.
-// Only the sha256 digest is stored; the number is never returned. At most 10 (422 too_many).
-// DELETE /api/whatsapp/lexy/test-numbers (admin) → { status: 'ok', count: 0 }.
+// POST /api/whatsapp/lexy/test-numbers (admin): body { phone: '+91XXXXXXXXXX', expected_version }
+//   → LexyTestNumbersResponse. Only the sha256 digest is stored; the number is never returned.
+//   At most 10 (422 too_many); 409 version_conflict.
+// POST /api/whatsapp/lexy/test-numbers/clear (admin): body { expected_version } → LexyTestNumbersResponse.
 
 export interface LexyTestNumbersResponse {
   status: 'ok';
   count: number;
+  version: number;
 }
 
 // ── GET /api/candidates/:id/whatsapp (viewer+, the candidate page panel) ─────────────────────────
@@ -385,14 +383,13 @@ export interface CandidateWhatsappThread {
 
 export interface CandidateWhatsappPanel {
   threads: CandidateWhatsappThread[];
-  /** Lexy's invite button. Shown only when can_invite; a refusal is one quiet line, only when
-   *  `manual_on`. Null when the 0222 read is not deployed yet. */
+  /** Lexy's invite button (the candidate's newest open application). Shown only when can_invite; a
+   *  refusal is one quiet line, and none when code is `lexy_off` (manual switch off). Null when the
+   *  0222 read is not deployed yet. */
   lexy: {
     can_invite: boolean;
     code: string | null;
-    /** The application the button invites. */
+    /** The application the button invites (POST /api/whatsapp/lexy/invites). */
     application_link_id: string | null;
-    job_title: string | null;
-    manual_on: boolean;
   } | null;
 }
