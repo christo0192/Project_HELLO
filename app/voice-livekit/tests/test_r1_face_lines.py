@@ -111,5 +111,49 @@ class TestHappyPath(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
 
 
+class TestStep1CameraRulesKeepEveryPoolLine(unittest.TestCase):
+    """Step 1's camera rules (``r1_lexy_sight.sight_check`` in ``r1_guard.StreamGuard``) never
+    rewrite or drop a pool line, fixed or sample, in any presence state or turn kind."""
+
+    LINES = [(kind, text) for kind, texts in FIXED_LINES.items() for text in texts] + [
+        (kind, text) for kind, texts in GOOD.items() for text in texts
+    ]
+
+    def test_the_stream_guard_says_every_line_as_it_would_without_the_rules(self) -> None:
+        from r1_guard import GuardContext, StreamGuard
+        from r1_lexy_sight import TRUTH, SightGuard
+
+        for kind, text in self.LINES:
+            plain = StreamGuard(GuardContext(phase="icebreaker", candidate_first_name="Asha"))
+            expected = [*plain.feed(text), *plain.flush()]
+            for key in TRUTH:
+                for camera_turn in (False, True):
+                    ctx = GuardContext(phase="icebreaker", candidate_first_name="Asha",
+                                       sight=SightGuard(key, camera_turn))
+                    guard = StreamGuard(ctx)
+                    out = [*guard.feed(text), *guard.flush()]
+                    self.assertEqual(out, expected, (kind, text, key, camera_turn))
+                    self.assertEqual(guard.sight_hits, [], (kind, text, key, camera_turn))
+
+    def test_the_seam_turns_the_rules_on_for_generated_lines(self) -> None:
+        with mock.patch.dict(os.environ, {"R1_LEXY_SIGHT": "on"}):
+            link = r1_face_lines.step1_sight(SimpleNamespace(_sight=SimpleNamespace(active=True)))
+        self.assertTrue(link.switch_on)
+        self.assertTrue(link.active())
+        self.assertIn("sight", link.guard_fields)
+        for kind, text in self.LINES:
+            self.assertIsNone(line_problem(kind, text, guard_fields=link.guard_fields), text)
+        # a line the camera rules would rewrite never enters the pool
+        self.assertEqual(
+            line_problem("first", "Your camera is off. Could you check it, please?",
+                         guard_fields=link.guard_fields),
+            r1_face_lines.REASON_SIGHT,
+        )
+        with mock.patch.dict(os.environ, {"R1_LEXY_SIGHT": "off"}):
+            self.assertIs(r1_face_lines.step1_sight(SimpleNamespace()), r1_face_lines.SIGHT_NOT_ACTIVE)
+        with mock.patch.dict(os.environ, {"R1_LEXY_SIGHT": "on"}):
+            self.assertFalse(r1_face_lines.step1_sight(SimpleNamespace(_sight=None)).active())
+
+
 if __name__ == "__main__":
     unittest.main()

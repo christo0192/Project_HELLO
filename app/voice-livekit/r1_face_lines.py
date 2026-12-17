@@ -114,7 +114,7 @@ FIXED_LINES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     KIND_REPEAT: (
         "Just checking in. Could you move so your face is in the camera's frame?",
         "Whenever you're ready, please bring your face back into the camera's view.",
-        "Could you adjust the camera so your face is showing, please?",
+        "Could you adjust the camera so your face is back in frame, please?",
     ),
     KIND_PAST: (
         "Your face slipped out of the camera's view for a moment. Please keep in frame.",
@@ -208,14 +208,39 @@ SIGHT_NOT_ACTIVE = SightLink(switch_on=False, active=_never, guard_fields=Mappin
 
 
 def step1_sight(session: Any) -> SightLink:
-    """The sight feature for ``session``: today always ``SIGHT_NOT_ACTIVE``.
+    """The sight feature for ``session`` (step 1, ``r1_lexy_sight``).
 
-    STEP 1 REBASE fills this in: return ``SightLink(switch_on=<R1_LEXY_SIGHT is on>,
-    active=<the session's presence receiver says the feature is active>,
-    guard_fields=<the GuardContext fields that turn the camera rules on>)``.
+    ``switch_on``: ``R1_LEXY_SIGHT=on``.  ``active()``: the session's presence receiver
+    (``session._sight``, a ``PresenceReceiver`` built only for a Meet session with the switch on)
+    has accepted a valid packet.  ``guard_fields``: ``sight`` = the strictest ``SightGuard``
+    (``camera_turn=False``: every camera claim would be rewritten), so a pool line that step 1's
+    camera rules would rewrite or drop is rejected (``REASON_SIGHT``) instead of ever reaching
+    the candidate.
     """
-    del session
-    return SIGHT_NOT_ACTIVE
+    from r1_lexy_sight import SightGuard, sight_enabled  # lazy: only a pool that is switched on
+
+    if not sight_enabled():
+        return SIGHT_NOT_ACTIVE
+
+    def active() -> bool:
+        receiver = getattr(session, "_sight", None)
+        return bool(receiver is not None and getattr(receiver, "active", False))
+
+    return SightLink(
+        switch_on=True,
+        active=active,
+        guard_fields=MappingProxyType({"sight": SightGuard("absent", camera_turn=False)}),
+    )
+
+
+def sight_rules_keep(text: str, guard: Any) -> bool:
+    """True when step 1's camera rules (``r1_lexy_sight.sight_check``) keep every sentence of
+    ``text`` as it is: no ``replace`` and no ``drop`` (``guard`` None: nothing to check)."""
+    if guard is None:
+        return True
+    from r1_lexy_sight import sight_check
+
+    return all(sight_check(sentence, guard)[0] == "keep" for sentence in split_sentences(text))
 
 
 # ============================================================================ public API
@@ -260,6 +285,8 @@ def guard_clean(
 ) -> bool:
     """True when every sentence of ``text`` passes the R1 guard in every interviewer phase."""
     fields = dict(guard_fields or {})
+    if not sight_rules_keep(text, fields.get("sight")):
+        return False
     sentences = split_sentences(text)
     for phase in INTERVIEWER_PHASES:
         ctx = GuardContext(phase=phase, candidate_first_name=first_name, **fields)
@@ -305,6 +332,8 @@ def line_problem(
         return REASON_ASKS
     if normalize(line) in set(seen):
         return REASON_DUPLICATE
+    if not sight_rules_keep(line, (guard_fields or {}).get("sight")):
+        return REASON_SIGHT
     if not guard_clean(line, first_name, guard_fields):
         return REASON_GUARD
     return None
