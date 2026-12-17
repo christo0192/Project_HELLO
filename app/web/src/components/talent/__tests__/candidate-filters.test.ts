@@ -855,3 +855,26 @@ describe('0198 the TA decision filter', () => {
     expect(rowsCarryTaDecision([])).toBe(false);
   });
 });
+
+describe('the lead type (0218)', () => {
+  it('reads warm or cold from the address, drops anything else, and writes it after the dates, before q', async () => {
+    const { parseCandidateFilters, buildCandidateSearch, hasActiveFilters, panelFilterCount, EMPTY_CANDIDATE_FILTERS } = await import('../candidateFilters');
+    expect(parseCandidateFilters(new URLSearchParams('lead=cold')).lead).toBe('cold');
+    expect(parseCandidateFilters(new URLSearchParams('lead=Cold'))).not.toHaveProperty('lead');
+    expect(parseCandidateFilters(new URLSearchParams(''))).not.toHaveProperty('lead');
+    expect(buildCandidateSearch({ ...EMPTY_CANDIDATE_FILTERS, lead: 'warm', added: { kind: 'preset', preset: '7d' }, query: 'x' }).toString())
+      .toBe('added=7d&lead=warm&q=x');
+    expect(hasActiveFilters({ ...EMPTY_CANDIDATE_FILTERS, lead: 'cold' })).toBe(true);
+    expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, lead: 'cold' })).toBe(1);
+  });
+
+  it('counts, the short word, and whether the rows carry the lane', async () => {
+    const { leadLaneCounts, leadLaneShort, rowsCarryLeadLane } = await import('../candidateFilters');
+    const rows = [{ lead_lane: 'warm' }, { lead_lane: 'cold' }, { lead_lane: null }] as unknown as Candidate[];
+    expect(leadLaneCounts(rows)).toEqual({ all: 3, warm: 1, cold: 1 });
+    expect([leadLaneShort('warm'), leadLaneShort('cold'), leadLaneShort(null), leadLaneShort('legacy')]).toEqual(['Warm', 'Cold', null, null]);
+    expect(rowsCarryLeadLane(rows)).toBe(true);
+    expect(rowsCarryLeadLane([{} as Candidate])).toBe(false);
+    expect(rowsCarryLeadLane([])).toBe(false);
+  });
+});

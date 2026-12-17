@@ -51,6 +51,10 @@
  *   with everything else; a row with no TA decision (none shown, or not tracked in Ashby) never matches
  *   it. Applied only while the rows carry the field (`ta_decision`); without it the filter is kept in
  *   the address, shown as not available, and not applied, so the list never quietly widens or empties.
+ * - `lead` (0218) is `warm` | `cold`: Hello Christy (warm) or New Lead (cold) leads, by the row's `lead_lane`.
+ *   One at a time. Scope, like `job`: the page narrows the loaded rows by it before every other filter and
+ *   count (`matchesCandidateFilters` leaves it out). Applied only while the rows carry the field; without it
+ *   the filter is kept in the address, said as not available, and not applied.
  * - `q` is a free-text search (name / email / phone digits). Applied
  *   client-side over the already-loaded rows by `matchesCandidateSearch`
  *   (candidateSearch.ts) and NEVER sent to the API, so it can only narrow
@@ -61,7 +65,7 @@
  * no fabricated metrics.
  */
 
-import type { Candidate, ReviewState, TaDecision } from '../../types';
+import type { Candidate, LeadLane, ReviewState, TaDecision } from '../../types';
 import { candidateStatusKey, candidateStatusLabel, candidateStatusMark } from './status';
 import { addedAtOf } from './status-key';
 import { INTAKE_TYPE_ORDER, RESUME_REVIEW_ORDER } from './ResumeReviewBadge';
@@ -163,6 +167,34 @@ export function taDecisionLabel(decision: string | null | undefined): string | n
   return decision && TA_SET.has(decision) ? TA_LABELS[decision as TaDecision] : null;
 }
 
+/** Lead lanes (0218), in the control's order. */
+export const LEAD_LANE_ORDER = ['warm', 'cold'] as const satisfies readonly LeadLane[];
+
+/** The control's and the chip's words for a lane. */
+export const LEAD_LANE_LABEL: Readonly<Record<LeadLane, string>> = {
+  warm: 'Warm · Hello Christy',
+  cold: 'Cold · New Lead',
+};
+
+/** The row's and the header's short word for a lane, or null for none. */
+export function leadLaneShort(lane: string | null | undefined): string | null {
+  return lane === 'warm' ? 'Warm' : lane === 'cold' ? 'Cold' : null;
+}
+
+export const LEAD_UNAVAILABLE_NOTE = 'Lead types are not available right now, so the Lead type filter is not applied.';
+
+/** Whether the loaded rows carry the lane (0218): on every row or on none. */
+export function rowsCarryLeadLane(rows: ReadonlyArray<Candidate>): boolean {
+  return rows.length > 0 && rows.every((row) => 'lead_lane' in row);
+}
+
+/** The lane counts the legacy way: `all` the rows given, then each lane. */
+export function leadLaneCounts(rows: ReadonlyArray<Candidate>): { all: number; warm: number; cold: number } {
+  const out = { all: rows.length, warm: 0, cold: 0 };
+  for (const row of rows) if (row.lead_lane === 'warm' || row.lead_lane === 'cold') out[row.lead_lane] += 1;
+  return out;
+}
+
 const RESUME_REVIEW_SET = new Set<string>(RESUME_REVIEW_ORDER);
 const INTAKE_TYPE_SET = new Set<string>(INTAKE_TYPE_ORDER);
 
@@ -216,6 +248,8 @@ export interface CandidateFilters {
   added?: DateFilter | null;
   /** Scorecard date (when Christy scored the shown recommendation), or null / absent for any time. */
   scored?: DateFilter | null;
+  /** The lead lane (0218), or null / absent for every lead. */
+  lead?: LeadLane | null;
   /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
@@ -297,6 +331,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
   const groups = parseGroups(params.get('group'));
   const added = parseDateFilter(params.get('added'));
   const scored = parseDateFilter(params.get('scored'));
+  const lead = params.get('lead');
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -315,6 +350,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     ...(groups.length > 0 ? { groups } : {}),
     ...(added ? { added } : {}),
     ...(scored ? { scored } : {}),
+    ...(lead === 'warm' || lead === 'cold' ? { lead } : {}),
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -364,6 +400,8 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   }
   if (filters.added) params.set('added', formatDateFilter(filters.added));
   if (filters.scored) params.set('scored', formatDateFilter(filters.scored));
+  // 0218, after the older keys for the same reason.
+  if (filters.lead) params.set('lead', filters.lead);
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -589,6 +627,7 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     (filters.groups?.length ?? 0) > 0 ||
     Boolean(filters.added) ||
     Boolean(filters.scored) ||
+    Boolean(filters.lead) ||
     filters.query !== ''
   );
 }
@@ -711,10 +750,10 @@ export function offeredStatuses(counts: ReadonlyMap<string, number>, selected: r
   );
 }
 
-/** How many choices the Filters panel holds: groups, statuses, recommendations, TA decisions, intake, resume, and each ticked rubric metric once. */
+/** How many choices the Filters panel holds: groups, statuses, recommendations, TA decisions, intake, resume, the lead type, and each ticked rubric metric once. */
 export function panelFilterCount(filters: CandidateFilters): number {
   return (filters.groups?.length ?? 0) + filters.statuses.length + filters.recommendations.length + filters.intakeType.length
-    + filters.resumeReview.length + (filters.rubric?.length ?? 0) + (filters.taDecisions?.length ?? 0);
+    + filters.resumeReview.length + (filters.rubric?.length ?? 0) + (filters.taDecisions?.length ?? 0) + (filters.lead ? 1 : 0);
 }
 
 /**

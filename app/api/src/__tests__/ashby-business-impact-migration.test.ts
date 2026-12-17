@@ -262,6 +262,9 @@ describe('0140 shape', () => {
       // alters any of these tables.
       '0216_whatsapp.sql',
       '0217_whatsapp_partner_facts.sql',
+      // 0218_candidate_lead_lane.sql (cold and warm leads on the Candidates page) re-declares the list reads and
+      // adds three lane functions; it touches no table.
+      '0218_candidate_lead_lane.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

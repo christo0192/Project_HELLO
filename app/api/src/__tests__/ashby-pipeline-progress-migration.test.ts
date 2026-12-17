@@ -281,6 +281,9 @@ describe('0138 shape', () => {
       // alters any of these tables.
       '0216_whatsapp.sql',
       '0217_whatsapp_partner_facts.sql',
+      // 0218_candidate_lead_lane.sql (cold and warm leads on the Candidates page) re-declares the list reads and
+      // adds three lane functions; it touches no table.
+      '0218_candidate_lead_lane.sql',
     ]);
   });
 

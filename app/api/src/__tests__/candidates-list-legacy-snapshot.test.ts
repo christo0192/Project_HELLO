@@ -121,8 +121,10 @@ describe('GET /api/candidates is byte-identical to the answer before the move', 
     // Give a sampled shadow comparison, were one wrongly scheduled, time to run.
     await new Promise((r) => setTimeout(r, 20));
     expect(engine.queries.map((q) => q.table).filter((t) => t.startsWith('candidate_list'))).toEqual([]);
-    // The list's own rubric read (0183), TA decision read (0198, on by default) and Ashby positions read (0207)
-    // are the only rpcs it makes.
-    expect(rpc.mock.calls.map(([name]) => name).sort()).toEqual(['assessment_rubrics', 'candidate_ashby_positions', 'candidate_ta_decisions']);
+    // The list's own rubric read (0183), TA decision read (0198, on by default), Ashby positions read (0207)
+    // and lead lane read (0218) are the only rpcs it makes. The fixture does not stub the lanes: that is a
+    // database before 0218, and every snapshot here stays byte for byte (`lead_lane` left off every row).
+    expect(rpc.mock.calls.map(([name]) => name).sort())
+      .toEqual(['assessment_rubrics', 'candidate_ashby_positions', 'candidate_lead_lanes', 'candidate_ta_decisions']);
   });
 });

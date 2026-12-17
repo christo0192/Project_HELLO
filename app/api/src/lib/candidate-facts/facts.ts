@@ -110,9 +110,9 @@ export const PASSTHROUGH_FIELDS: ReadonlySet<string> = new Set([
 /**
  * Derived fields of a legacy list row that the stored facts deliberately do NOT hold, so they are not
  * compared: an explicit list, counted per field in the tally's `not_compared`, never a silent skip.
- * Empty since 0194 stores `rubric` (it is compared).
+ * `lead_lane` (0218) is read from the link at query time, never stored.
  */
-export const NOT_COMPARED_FIELDS: ReadonlySet<string> = new Set<string>();
+export const NOT_COMPARED_FIELDS: ReadonlySet<string> = new Set<string>(['lead_lane']);
 
 const KNOWN_FIELDS: ReadonlySet<string> = new Set([...COMPARED_FIELDS, ...PASSTHROUGH_FIELDS, ...NOT_COMPARED_FIELDS]);
 

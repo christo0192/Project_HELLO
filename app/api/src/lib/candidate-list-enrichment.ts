@@ -35,6 +35,7 @@ import type { AshbyScreeningIntakeType } from '../integrations/ashby/orchestrati
 import { loadAssessmentRubrics, type CandidateRubric, type RubricRpcClient } from './candidate-rubric.js';
 import { loadCandidateTaDecisions, taDecisionFields, type TaDecision, type TaDecisionRpcClient } from './candidate-ta-decision.js';
 import { loadAshbyPositions, type AshbyPositionRpcClient } from './candidate-ashby-position.js';
+import { loadLeadLanes, type LeadLane, type LeadLaneRpcClient } from './candidate-lead-lane.js';
 import { candidateGroupOf, type AshbyPosition, type CandidateGroup } from './candidate-facts/candidate-group.js';
 import { candidateStatusKeyOf } from './candidate-facts/status-key.js';
 
@@ -291,6 +292,11 @@ export async function loadListTaDecisions(
  */
 export async function loadListAshbyPositions(ids: readonly string[]): Promise<Map<string, AshbyPosition> | null> {
   return loadAshbyPositions(supabase as unknown as AshbyPositionRpcClient, ids);
+}
+
+/** The lead lane of each candidate (0218), for the legacy list and the candidate page. Null on failure. */
+export async function loadListLeadLanes(ids: readonly string[]): Promise<Map<string, LeadLane> | null> {
+  return loadLeadLanes(supabase as unknown as LeadLaneRpcClient, ids);
 }
 
 /** A list row's 0207 fields: the group, its Disconnected sub-status and the scorecard date. */
@@ -642,6 +648,11 @@ export interface ListEnrichment extends ListLinkFacts {
    * (`scorecard_at` is on every row whatever this holds).
    */
   positions?: Map<string, AshbyPosition> | null;
+  /**
+   * Lead lanes (0218): warm | cold per candidate with one. Null when the read failed (a database before 0218),
+   * undefined when not read (the refresher): either way `lead_lane` is left off every row.
+   */
+  leadLanes?: Map<string, LeadLane> | null;
 }
 
 /** A candidate row as the list reads it: at least its id and its decision block. */
@@ -697,6 +708,7 @@ export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, 
       id: row.id, status: pub.status, phone_state: phone.phone_state, phone_state_reason: phone.phone_state_reason,
       latest_recommendation: recommendation,
     }, la),
+    ...(e.leadLanes ? { lead_lane: e.leadLanes.get(row.id) ?? null } : {}), // lead lanes (0218)
   };
 }
 

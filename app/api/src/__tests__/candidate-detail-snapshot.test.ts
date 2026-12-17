@@ -194,16 +194,21 @@ const get = (user: Row) => request(app(user)).get(`/api/candidates/${CANDIDATE}`
 
 /**
  * The answer before S13 (origin/main e883589c), captured on this fixture. `role_title` is added at
- * the end by S13 and is cut off before comparing (see `withoutRoleTitle`).
+ * the end by S13, and `candidate.lead_lane` by 0218 (null here: the fixture's database has no 0218); both
+ * are cut off before comparing (see `withoutRoleTitle`).
  */
 const BEFORE_ADMIN = String.raw`{"candidate":{"id":"00000000-0000-4000-8000-000000000c01","name":"Jane Fixture","email":"jane@example.com","phone_raw":"+91 90000 00000","phone_e164":"+919000000000","phone_valid":true,"status":"screened","role_id":"00000000-0000-4000-8000-0000000000d1","resume_id":null,"owner_id":"00000000-0000-4000-8000-0000000000b1","parsed":{"phone":"+919000000000","skills":["sales"]},"decision_use_blocked_at":null,"ashby_phone_applied_at":null,"created_at":"2026-12-01T10:00:00.000Z","dial_count":0,"phone_state":null,"phone_state_reason":null,"last_dialed_at":null,"intake_type":null},"sessions":[{"id":"00000000-0000-4000-8000-00000000e003","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"failed","started_at":"2026-12-04T10:00:00.000Z","ended_at":null,"duration_sec":null,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":null,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e002","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000a1","mode":"live","status":"completed","started_at":"2026-12-03T10:00:00.000Z","ended_at":"2026-12-03T10:01:00.000Z","duration_sec":60,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":0,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e001","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"completed","started_at":"2026-12-02T10:00:00.000Z","ended_at":"2026-12-02T10:09:00.000Z","duration_sec":540,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":8,"recorded_total_sec":null,"recorded_legs":0,"recorded_unknown_legs":1,"connected_complete":true,"connected_total_sec":535,"connected_unobserved_legs":0,"connected_detected_legs":0,"connected_open_legs":0,"review_mark":{"reviewed_at":"2026-12-05T09:00:00.000Z","reviewed_by":"00000000-0000-4000-8000-0000000000a1"}}],"assessments":[{"id":"00000000-0000-4000-8000-00000000f002","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e002","overall_score":null,"recommendation":null,"created_at":"2026-12-03T10:02:00.000Z"},{"id":"00000000-0000-4000-8000-00000000f001","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e001","overall_score":71,"recommendation":"advance","created_at":"2026-12-02T10:10:00.000Z"}]}`;
 const BEFORE_INTERVIEWER = String.raw`{"candidate":{"id":"00000000-0000-4000-8000-000000000c01","name":"Jane Fixture","email":"jane@example.com","phone_e164":null,"phone_valid":true,"status":"screened","role_id":"00000000-0000-4000-8000-0000000000d1","resume_id":null,"owner_id":"00000000-0000-4000-8000-0000000000b1","parsed":{"phone":null,"skills":["sales"]},"decision_use_blocked_at":null,"ashby_phone_applied_at":null,"created_at":"2026-12-01T10:00:00.000Z","dial_count":0,"phone_state":null,"phone_state_reason":null,"last_dialed_at":null,"intake_type":null},"sessions":[{"id":"00000000-0000-4000-8000-00000000e003","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"failed","started_at":"2026-12-04T10:00:00.000Z","ended_at":null,"duration_sec":null,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":null,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e002","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000a1","mode":"live","status":"completed","started_at":"2026-12-03T10:00:00.000Z","ended_at":"2026-12-03T10:01:00.000Z","duration_sec":60,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":0,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e001","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"completed","started_at":"2026-12-02T10:00:00.000Z","ended_at":"2026-12-02T10:09:00.000Z","duration_sec":540,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":8,"recorded_total_sec":null,"recorded_legs":0,"recorded_unknown_legs":1,"connected_complete":true,"connected_total_sec":535,"connected_unobserved_legs":0,"connected_detected_legs":0,"connected_open_legs":0,"review_mark":{"reviewed_at":"2026-12-05T09:00:00.000Z","reviewed_by":"00000000-0000-4000-8000-0000000000a1"}}],"assessments":[{"id":"00000000-0000-4000-8000-00000000f002","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e002","overall_score":null,"recommendation":null,"created_at":"2026-12-03T10:02:00.000Z"},{"id":"00000000-0000-4000-8000-00000000f001","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e001","overall_score":71,"recommendation":"advance","created_at":"2026-12-02T10:10:00.000Z"}]}`;
 
-/** The answer's text with the added `role_title` taken off its end, and the title it carried. */
+/** The answer's text with the added `role_title` and `candidate.lead_lane` taken off, and the title it carried. */
 function withoutRoleTitle(text: string): { text: string; roleTitle: unknown } {
   const body = JSON.parse(text) as Record<string, unknown>;
   const roleTitle = 'role_title' in body ? body.role_title : undefined;
   delete body.role_title;
+  const candidate = body.candidate as Record<string, unknown>;
+  // 0218: always on the candidate, null when its lane cannot be read.
+  if (candidate.lead_lane !== null) throw new Error('lead_lane is not null');
+  delete candidate.lead_lane;
   return { text: JSON.stringify(body), roleTitle };
 }
 
@@ -304,13 +309,16 @@ describe('the words in SQL (CANDIDATE_WORD_COUNT_MODE=sql)', () => {
     db.rpc = wordCountsRpc;
     await get(admin);
     expect(db.reads).not.toContain('transcript_turns');
-    expect(db.rpcs).toEqual([{ name: 'candidate_session_word_counts', args: { p_candidate_id: CANDIDATE } }]);
+    // 0218: the lead lane read, for the same authorized candidate.
+    expect(db.rpcs).toHaveLength(2);
+    expect(db.rpcs).toContainEqual({ name: 'candidate_lead_lanes', args: { p_candidate_ids: [CANDIDATE] } });
+    expect(db.rpcs).toContainEqual({ name: 'candidate_session_word_counts', args: { p_candidate_id: CANDIDATE } });
   });
 
   it('falls back to reading the turns when the function fails, with the same answer', async () => {
     vi.stubEnv('CANDIDATE_WORD_COUNT_MODE', 'sql');
     const res = await get(admin);
-    expect(db.rpcs).toHaveLength(1);
+    expect(db.rpcs).toHaveLength(2); // the words and the lead lane (0218)
     expect(db.reads).toContain('transcript_turns');
     expect(withoutRoleTitle(res.text).text).toBe(BEFORE_ADMIN);
   });
@@ -344,7 +352,7 @@ describe('database reads per request', () => {
     expect([...db.reads].sort()).toEqual([
       'ashby_application_links', 'assessments', 'call_sessions', 'call_sessions', 'candidates',
       'phone_appointments', 'phone_call_attempts', 'phone_call_events',
-      'phone_review_marks', 'roles', 'transcript_turns',
+      'phone_review_marks', 'roles', 'rpc:candidate_lead_lanes', 'transcript_turns', // 0218: + the lead lane
     ].sort());
   });
 
@@ -356,7 +364,7 @@ describe('database reads per request', () => {
     expect([...db.reads].sort()).toEqual([
       'ashby_application_links', 'assessments', 'call_sessions', 'call_sessions', 'candidates',
       'phone_appointments', 'phone_call_attempts', 'phone_call_events',
-      'phone_review_marks', 'roles', 'rpc:candidate_session_word_counts',
+      'phone_review_marks', 'roles', 'rpc:candidate_lead_lanes', 'rpc:candidate_session_word_counts', // 0218: + the lead lane
     ].sort());
   });
 });

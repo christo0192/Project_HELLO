@@ -435,10 +435,14 @@ const ASHBY_POSITION_BY_NAME: Readonly<Record<string, 'hired' | 'advanced' | 'ar
   'Harsh Vora': 'archived',
 };
 
+/** Leads imported from New Lead (0218): cold. Every other candidate with a role is warm (Hello Christy). */
+const COLD_LEADS: ReadonlySet<string> = new Set(['Harsh Vora', 'Aditya Ghosh', 'Wei Zhang']);
+
 /**
  * The group fields every list row carries (2026-12-16): `group`, `group_sub`, and `scorecard_at` (when
- * Christy scored the shown recommendation: four hours after the candidate was added, here). A test can
- * play an API older than them (`db.noGroups`): the fields are then left off every row.
+ * Christy scored the shown recommendation: four hours after the candidate was added, here), and the lead
+ * type (`lead_lane`, 0218). A test can play an API older than them (`db.noGroups`): the fields are then
+ * left off every row.
  */
 export function groupFieldsOf(db: Dataset, c: Dataset['candidates'][number]): Record<string, unknown> {
   if ((db as { noGroups?: boolean }).noGroups) return {};
@@ -454,6 +458,7 @@ export function groupFieldsOf(db: Dataset, c: Dataset['candidates'][number]): Re
     group,
     group_sub: sub,
     scorecard_at: c.latest_recommendation && Number.isFinite(created) ? new Date(created + 4 * 3_600_000).toISOString() : null,
+    lead_lane: c.name && COLD_LEADS.has(c.name) ? 'cold' : c.role_id ? 'warm' : null,
   };
 }
 
