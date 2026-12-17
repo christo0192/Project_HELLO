@@ -272,7 +272,9 @@ class TestOffAndLog(FaceCase):
                 self.assertNotIn(R1Phase.PAUSED_MEDIA, phases)
                 self.assertEqual(sim.session.interrupts, interrupts)
                 self.assertEqual(sim.posts, [])
-                self.assertEqual(sim.interview._face_facts(), {})
+                # Ruling 2026-12-17 (utterance count): a session that could post rows (sight on)
+                # writes 0 when it posted none, whatever the face mode.
+                self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 0})
                 kinds = [line.get("error_category") for line in logs if line.get("error_type") == "r1_face_would_speak"]
                 self.assertEqual(kinds[0], "first")
                 self.assertIn("repeat", kinds)
@@ -1058,6 +1060,71 @@ class TestPoolInTheSession(FaceCase):
         without = await boot(False)
         with_pool = await boot(True)
         self.assertEqual(with_pool, without)
+
+
+# The tests the tester left out of 4379bb2f (they exposed D1, D2, D3 and D5), added unchanged.
+class TestLeftOutDefects(FaceCase):
+    async def test_an_exception_in_the_episode_ends_the_episode_not_the_interview(self) -> None:
+        # Spec: "an exception anywhere in the episode ends the episode and the interview continues";
+        # brief invariant 6: "No face path ends the interview while R1_LEXY_FACE_END_SECONDS is 0".
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        with mock.patch.object(type(sim.interview), "_face_line_text", side_effect=RuntimeError("boom")):
+            self.send(sim, "absent", episode="50-1")
+            await self.beat(sim, 3, "absent", episode="50-1")
+        await self.settle()
+        self.assertEqual(sim.early_ends, [])  # actual: ['provider_error']
+        self.assertFalse(sim.task.done())  # actual: done, terminal ('provider_error', activated)
+        self.send(sim, "present", episode="50-1")
+        await self.beat(sim, 3, "present", episode="50-1")
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+
+    async def test_a_failure_in_the_attention_check_refresh_is_contained_too(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        self.send(sim, "present")
+        await self.settle()
+        with mock.patch.object(type(sim.interview), "_face_observe", side_effect=RuntimeError("boom")):
+            self.send(sim, "absent", episode="51-1")  # the packet path catches it ...
+            await self.tick(sim, 2)  # ... the driver's _face_refresh does not
+        self.assertEqual(sim.early_ends, [])  # actual: ['provider_error']
+        self.assertFalse(sim.task.done())
+
+    async def test_no_fixed_line_is_said_twice_back_to_back_across_episodes(self) -> None:
+        # Pool off: episode 1 uses repeat [0],[1],[2] then the fallback counter (fixed_turns, kept
+        # ACROSS episodes) gives [0],[1]; episode 2 uses [0],[1],[2] then the counter gives [2].
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        self.send(sim, "absent", episode="52-1")
+        await self.beat(sim, 58, "absent", episode="52-1")
+        self.send(sim, "present", episode="52-1")
+        await self.beat(sim, 8, "present", episode="52-1")
+        self.send(sim, "absent", episode="52-2")
+        await self.beat(sim, 48, "absent", episode="52-2")
+        said = self.face_said(sim)
+        self.assertGreaterEqual(len(said), 11)
+        for previous, line in zip(said, said[1:]):
+            self.assertNotEqual(previous, line)  # actual: repeat[2] at 98.5 s and again at 108.5 s
+
+    async def test_after_a_camera_takeover_nothing_else_is_replayed(self) -> None:
+        # Brief 4.6: "the face hold releases and the media hold takes over. After it, nothing else
+        # is replayed".  Actual: the camera pause re-asks the question, then the face episode
+        # (still open) says its thank-you and re-asks the same question a second time.
+        sim = await self.boot_face("on", media="on", mic="on", cam="on")
+        await self.in_icebreaker(sim)
+        question = [text for _at, who, text in sim.transcript if who == "Lexy"][-1]
+        self.send(sim, "absent", episode="53-1")
+        await self.beat(sim, 3, "absent", episode="53-1")
+        self.media(sim, cam="off")
+        await self.beat(sim, 12, "absent", episode="53-1")
+        mark = len(sim.transcript)
+        self.media(sim, cam="on")
+        self.send(sim, "present", episode="53-1")
+        await self.beat(sim, 4, "present", episode="53-1")
+        after = [text for _at, who, text in sim.transcript[mark:] if who == "Lexy"]
+        asked = [text for text in after if text.endswith("?") and text in question]
+        self.assertEqual(len(asked), 1, after)  # actual: 2 (camera resume + face ack resume)
+        self.assertFalse([text for text in after if text in FIXED_LINES["ack"]], after)
 
 
 if __name__ == "__main__":

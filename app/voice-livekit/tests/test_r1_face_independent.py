@@ -597,8 +597,8 @@ class TestSwitches(unittest.TestCase):
             None: ("off", False), "": ("off", False), "off": ("off", False), " OFF ": ("off", False),
             "log": ("log", False), " Log ": ("log", False), "on": ("on", False), "ON": ("on", False),
             "say": ("off", True), "true": ("off", True), "1": ("off", True),
-            # the API's own vocabulary has ``staff``; the voice does not: off, logged as invalid
-            "staff": ("off", True),
+            # Ruling 2026-12-17: ``staff`` (the API's word) is a synonym of ``on`` on the voice too.
+            "staff": ("on", False), " Staff ": ("on", False),
         }
         for raw, expected in table.items():
             env = {} if raw is None else {"R1_LEXY_FACE_EVERY_TIME": raw}
@@ -818,6 +818,32 @@ class TestPhoneIsolation(unittest.TestCase):
             imports = module_level_imports(HERE / f"{name}.py")
             self.assertFalse({i for i in imports if i.startswith("phone") or i == "agent"}, name)
             self.assertNotIn("r1_session", imports, name)
+
+
+# The tests the tester left out of 4379bb2f (they exposed D4), added unchanged.
+class TestLeftOutLineChecks(unittest.TestCase):
+    def test_lines_naming_another_person_identity_or_cheating_are_refused(self) -> None:
+        with mock.patch.dict(os.environ, {"R1_LEXY_SIGHT": "on"}):
+            guard = dict(step1_sight(object()).guard_fields)
+        table = [
+            ("repeat", "Is someone else there with you? Could you move back into frame?"),
+            ("repeat", "Could you ask the other person to step aside and come back into frame?"),
+            ("repeat", "Please confirm your identity by moving back into frame."),
+            ("first", "Please come back into frame so we can verify it is really you."),
+            ("first", "Could you come back into frame? Nobody else should be helping you."),
+            ("repeat", "Please come back into frame, no notes or phones."),
+            ("first", "Please return to the camera; looking away is not okay."),
+        ]
+        for kind, text in table:
+            with self.subTest(text=text):
+                self.assertIsNotNone(line_problem(kind, text, first_name="Asha", guard_fields=guard))
+
+    def test_an_acknowledgement_never_claims_she_can_see_the_candidate(self) -> None:
+        with mock.patch.dict(os.environ, {"R1_LEXY_SIGHT": "on"}):
+            guard = dict(step1_sight(object()).guard_fields)
+        for text in ("Great to see you again.", "Good to see you back, thanks."):
+            with self.subTest(text=text):
+                self.assertIsNotNone(line_problem("ack", text, guard_fields=guard))
 
 
 if __name__ == "__main__":
