@@ -97,7 +97,8 @@ export class LocalCliTurnDriver implements HikuTurnDriver {
       stepTimeoutMs: 115_000,
       oauthToken: '',
       paths: { home: this.workDir, configDir: this.configDir(), workDir: this.workDir, tmpDir },
-      turn: { enabled: true, maxMs: this.options.maxMs ?? 600_000, stallMs: this.options.stallMs ?? 45_000, maxBodyBytes: 8 * 1024 * 1024, machineId: 'local' },
+      // shared: the profile's config folder (the local login lives there); each session's file and folder go after its run.
+      turn: { enabled: true, maxMs: this.options.maxMs ?? 600_000, stallMs: this.options.stallMs ?? 45_000, configDir: 'shared', maxBodyBytes: 8 * 1024 * 1024, machineId: 'local' },
     };
     const childEnv = this.childEnv;
     const runner = runnerModule.createRunner({

@@ -33,6 +33,8 @@ const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const RUN_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HEARTBEAT_MS = 10000;
+/** Review finding 4: what a resumed run is told after a stall that followed a tool call (the question is in the session). */
+export const RESUME_AFTER_STALL_PROMPT = 'Carry on: answer the question already asked, with what you have found.';
 const MAX_TURNS = 100;
 const AUTOCOMPACT_TOKENS = 200000;
 
@@ -84,6 +86,8 @@ export function buildTurnArgv(config, { systemPromptPath, mcpConfigPath, maxUsd,
     '--setting-sources', '',
     '--output-format', 'stream-json',
     '--verbose',
+    // Review finding 2: a long answer or long thinking prints partial events, so it is never taken for a stall.
+    '--include-partial-messages',
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
   ];
 }
@@ -129,10 +133,10 @@ function pickUsage(usage) {
  * @param {string} deps.cliVersion the pinned CLI version found at start
  * @param {Function} [deps.log]
  */
-export function createTurnManager({ config, runner, cliVersion, log = () => {} }) {
+export function createTurnManager({ config, runner, cliVersion, log = () => {}, heartbeatMs = HEARTBEAT_MS }) {
   const runs = new Map();
 
-  async function oneAttempt(run, input, { sessionId, resume }, emit) {
+  async function oneAttempt(run, input, { sessionId, resume, configDir, promptOverride = null }, emit) {
     const state = { inits: [], results: [], hookEvents: 0, unparseable: 0, breach: null, assistantErrors: [], refusal: false, sawTextOrTool: false, lastEventAt: Date.now() };
     const dir = await mkdtemp(path.join(config.paths.tmpDir, 'turn-'));
     const token = randomBytes(24).toString('hex');
@@ -186,12 +190,13 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {} }
     try {
       await writeFile(path.join(dir, 'system.txt'), neutralizeAt(input.systemPrompt), { encoding: 'utf8', mode: 0o600 });
       await writeFile(path.join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { hiku: { command: process.execPath, args: [FORWARDER], env: { HIKU_MCP_PORT: String(port), HIKU_MCP_TOKEN: token } } } }), { encoding: 'utf8', mode: 0o600 });
-      const prompt = neutralizeAt(input.prompt);
+      const prompt = neutralizeAt(promptOverride ?? input.prompt);
       if (prompt.includes(AT)) return { result: failure(CODES.UNSAFE_INPUT, 'at_sign_in_prompt'), stalled: false, state };
       const argv = buildTurnArgv(config, { systemPromptPath: path.join(dir, 'system.txt'), mcpConfigPath: path.join(dir, 'mcp.json'), maxUsd: input.maxUsd, sessionId, resume, effort: input.effort });
       const outcome = await runner.runOnce(argv, {
         stdinText: prompt,
         maxStdoutBytes: TURN_MAX_STDOUT_BYTES,
+        env: { CLAUDE_CONFIG_DIR: configDir },
         timeoutMs: Math.min(input.timeoutMs, config.turn.maxMs),
         signal: controller.signal,
         onLine: (line) => {
@@ -272,9 +277,9 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {} }
     };
   }
 
-  async function readSession(sessionId) {
+  async function readSession(configDir, sessionId) {
     try {
-      const raw = await readFile(sessionFilePath(config.paths.configDir, config.paths.workDir, sessionId));
+      const raw = await readFile(sessionFilePath(configDir, config.paths.workDir, sessionId));
       const gz = gzipSync(raw);
       if (gz.length > SESSION_MAX_GZIP_BYTES) return { id: sessionId, cli_version: cliVersion, too_large: true, bytes: raw.length };
       return { id: sessionId, cli_version: cliVersion, data: gz.toString('base64'), bytes: raw.length };
@@ -288,10 +293,13 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {} }
    * @param {object} input checkTurnBody().value
    */
   async function runTurn(input, emit, signal) {
+    // Review finding 5: heartbeats flow while the run waits for a slot, so no client takes the wait for silence.
+    const heartbeat = setInterval(() => emit({ type: 'heartbeat' }), heartbeatMs);
     let release;
     try {
       release = await runner.semaphore.acquire(signal);
     } catch {
+      clearInterval(heartbeat);
       emit({ type: 'error', ...failure(signal?.aborted ? CODES.CANCELLED : CODES.BUSY, signal?.aborted ? 'caller_went_away' : 'all_slots_taken') });
       return;
     }
@@ -299,34 +307,48 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {} }
     const runToken = randomBytes(24).toString('hex');
     const run = { id: runId, token: runToken, pending: new Map(), calls: 0, endRun: false, rateLimit: null, signal, effort: input.effort ?? config.effort, attempt: null };
     runs.set(runId, run);
-    const heartbeat = setInterval(() => emit({ type: 'heartbeat' }), HEARTBEAT_MS);
+    // Review finding 1: candidate data must not outlive the run on this disk. per_run: the CLI gets its own config
+    // folder, removed with everything in it; shared: every session id used has its file and folder removed.
+    const perRun = config.turn.configDir !== 'shared';
+    const configDir = perRun ? await mkdtemp(path.join(config.paths.tmpDir, 'cfg-')) : config.paths.configDir;
+    const usedIds = new Set();
     try {
       emit({ type: 'started', run_id: runId, machine_id: config.turn.machineId, run_token: runToken });
       let sessionId = input.session?.id ?? randomUUID();
+      usedIds.add(sessionId);
       let resume = false;
       if (input.session) {
         try {
-          const file = sessionFilePath(config.paths.configDir, config.paths.workDir, input.session.id);
+          const file = sessionFilePath(configDir, config.paths.workDir, input.session.id);
           await mkdir(path.dirname(file), { recursive: true });
           await writeFile(file, gunzipSync(Buffer.from(input.session.data, 'base64')), { mode: 0o600 });
           resume = true;
         } catch {
           // An unreadable session: a new one (the API rebuilt the prompt from its messages if it sent none).
           sessionId = randomUUID();
+          usedIds.add(sessionId);
           emit({ type: 'session_dropped' });
         }
       }
-      let attempt = await oneAttempt(run, input, { sessionId, resume }, emit);
+      let attempt = await oneAttempt(run, input, { sessionId, resume, configDir }, emit);
       // Decision 9: one retry after a stall, never after the API ended the run (live proposal, ask_user).
       if (attempt.stalled && !run.endRun && !signal.aborted) {
         const afterTool = attempt.state.sawTextOrTool;
         log('turn_retry', { request_id: input.requestId, reason: afterTool ? 'stall_after_tool' : 'stall_before_output' });
         emit({ type: 'retry', reason: afterTool ? 'stall_after_tool' : 'stall_before_output' });
-        if (afterTool) attempt = await oneAttempt(run, input, { sessionId, resume: true }, emit);
-        else attempt = await oneAttempt(run, input, { sessionId: resume ? sessionId : randomUUID(), resume }, emit);
+        if (afterTool) {
+          // Review finding 4: the question is already in the session; one fixed line, not the prompt again.
+          attempt = await oneAttempt(run, input, { sessionId, resume: true, configDir, promptOverride: RESUME_AFTER_STALL_PROMPT }, emit);
+        } else {
+          if (!resume) {
+            sessionId = randomUUID();
+            usedIds.add(sessionId);
+          }
+          attempt = await oneAttempt(run, input, { sessionId, resume, configDir }, emit);
+        }
       }
       const result = attempt.result ?? (attempt.stalled ? failure(CODES.TIMEOUT, 'stalled_twice') : classifyAttempt(attempt, run));
-      const session = await readSession(sessionId);
+      const session = await readSession(configDir, sessionId);
       // A failed run that reached the model still costs: its cumulative cost goes back for billing.
       const spent = attempt.state?.results?.[0];
       const failedCost = !result.ok && Number.isFinite(spent?.total_cost_usd) ? { cost_cumulative: spent.total_cost_usd, usage: result.usage ?? pickUsage(spent.usage) } : {};
@@ -335,7 +357,20 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {} }
     } finally {
       clearInterval(heartbeat);
       runs.delete(runId);
+      await removeSessionFiles(configDir, perRun, usedIds);
       release();
+    }
+  }
+
+  async function removeSessionFiles(configDir, perRun, ids) {
+    if (perRun) {
+      await rm(configDir, { recursive: true, force: true }).catch(() => log('turn_cleanup_failed', { reason: 'config_dir' }));
+      return;
+    }
+    for (const id of ids) {
+      const file = sessionFilePath(configDir, config.paths.workDir, id);
+      await rm(file, { force: true }).catch(() => log('turn_cleanup_failed', { reason: 'session_file' }));
+      await rm(file.replace(/\.jsonl$/, ''), { recursive: true, force: true }).catch(() => log('turn_cleanup_failed', { reason: 'session_folder' }));
     }
   }
 

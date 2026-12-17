@@ -146,6 +146,21 @@ describe('BrainTurnClient', () => {
     }
   });
 
+  it('review 5: the first line may take longer (cold start, slot wait); after it the shorter silence applies', async () => {
+    const enc = new TextEncoder();
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      async start(c) {
+        await new Promise((r) => setTimeout(r, 120));
+        c.enqueue(enc.encode(`${JSON.stringify(STARTED)}\n`));
+        await new Promise((r) => setTimeout(r, 40));
+        c.enqueue(enc.encode(`${JSON.stringify(DONE)}\n`));
+        c.close();
+      },
+    }), { status: 200 }));
+    const client = new BrainTurnClient({ url: 'http://brain', secret: SECRET, silenceMs: 80, firstLineMs: 200, fetchImpl: fetchImpl as unknown as typeof fetch });
+    expect(await client.turn(input(), handlers().h)).toMatchObject({ ok: true });
+  });
+
   it('a silent stream is a timeout; the caller\'s abort cancels the run on its machine', async () => {
     const silentFetch = vi.fn(async (_url: string, init: RequestInit) => {
       const body = ndjson([STARTED], { hold: true });

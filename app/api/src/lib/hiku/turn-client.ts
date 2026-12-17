@@ -286,6 +286,8 @@ export interface BrainTurnClientOptions {
   secret: string;
   /** No line at all (heartbeats come every 10 s) for this long: the stream is dead. */
   silenceMs?: number;
+  /** Review finding 5: before the first line (a cold start, the brain's slot wait) this long is allowed. */
+  firstLineMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -298,6 +300,7 @@ export class BrainTurnClient implements HikuTurnDriver {
   private readonly url: string;
   private readonly secret: string;
   private readonly silenceMs: number;
+  private readonly firstLineMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: BrainTurnClientOptions) {
@@ -307,6 +310,7 @@ export class BrainTurnClient implements HikuTurnDriver {
     this.url = url.origin;
     this.secret = options.secret;
     this.silenceMs = options.silenceMs ?? 35_000;
+    this.firstLineMs = options.firstLineMs ?? 60_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -323,7 +327,7 @@ export class BrainTurnClient implements HikuTurnDriver {
       void activeReader?.cancel().catch(() => undefined);
     };
     const wall = setTimeout(() => stop('timeout'), input.timeoutMs + 30_000);
-    let silence = setTimeout(() => stop('silence'), this.silenceMs);
+    let silence = setTimeout(() => stop('silence'), Math.max(this.firstLineMs, this.silenceMs));
     let run: { runId: string; machineId: string; runToken: string } | null = null;
     let toolCalls = 0;
     const onAbort = () => {

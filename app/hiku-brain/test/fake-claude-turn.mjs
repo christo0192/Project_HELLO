@@ -5,6 +5,9 @@
 //   stall-once    the first run prints nothing (killed by the stall rule); a marker file makes the retry answer
 //   breach        the init event lists a Bash tool too
 //   other-tool    a tool_use of a tool that is not Hiku's
+//   slow-answer   after the tool call, partial-message events every second for 7 s, then the answer
+//   stall-after-tool  the first run calls the tool then goes silent; the retry (a resume) answers
+// Every run's stdin is appended to argv[3] + '.stdin' (one JSON string per line).
 // argv[3] is a scratch file this fake appends its argv to (one JSON line per run).
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -22,6 +25,7 @@ let stdin = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => { stdin += c; });
 await new Promise((r) => process.stdin.on('end', r));
+appendFileSync(`${record}.stdin`, `${JSON.stringify(stdin)}\n`);
 
 if (scenario === 'stall-once' && !existsSync(`${record}.stalled`)) {
   writeFileSync(`${record}.stalled`, 'x');
@@ -49,6 +53,17 @@ if (scenario === 'other-tool') out({ type: 'assistant', message: { content: [{ t
 out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: tools[0], input: { a: 1 } }] } });
 const res = await rpc('tools/call', { name: listed[0].name, arguments: { a: 1 } });
 const toolText = res.result.content[0].text;
+if (scenario === 'stall-after-tool' && !existsSync(`${record}.stalled`)) {
+  writeFileSync(`${record}.stalled`, 'x');
+  await new Promise((r) => setTimeout(r, 60_000));
+  process.exit(0);
+}
+if (scenario === 'slow-answer') {
+  for (let i = 0; i < 7; i += 1) {
+    await new Promise((r) => setTimeout(r, 1000));
+    out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'word ' } } });
+  }
+}
 // The brain sets CLAUDE_CONFIG_DIR; the local evaluation driver does not (the CLI then uses the profile's .claude).
 const configDir = process.env.CLAUDE_CONFIG_DIR ?? path.join(process.env.USERPROFILE ?? process.env.HOME, '.claude');
 const dir = path.join(configDir, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));

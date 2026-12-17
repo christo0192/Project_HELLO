@@ -46,6 +46,9 @@ const DEFAULTS = Object.freeze({
   HIKU_BRAIN_TURN_ENABLED: 'false',
   HIKU_TURN_MAX_MS: '600000',
   HIKU_TURN_STALL_MS: '45000',
+  // Where a continuous run's CLI keeps its session: per_run (its own config folder, removed after the run)
+  // or shared (the brain's config folder; the session's own file and folder are removed after the run).
+  HIKU_TURN_CONFIG_DIR: 'per_run',
   HIKU_STEP_MAX_USD: '0.50', // R17 (replaces the design's 1.00)
   HIKU_STEP_TIMEOUT_MS: '90000',
   HIKU_BRAIN_QUEUE_WAIT_MS: '30000', // design 3.6: an extra step waits at most 30 s, then `busy`
@@ -115,6 +118,8 @@ export function readConfig(env = process.env) {
   if (turnEnabledRaw !== 'true' && turnEnabledRaw !== 'false') problems.push('HIKU_BRAIN_TURN_ENABLED must be exactly true or false');
   const turnMaxMs = intIn(env, 'HIKU_TURN_MAX_MS', 60000, 900000, problems);
   const turnStallMs = intIn(env, 'HIKU_TURN_STALL_MS', 5000, 120000, problems);
+  const turnConfigDir = value(env, 'HIKU_TURN_CONFIG_DIR').trim();
+  if (turnConfigDir !== 'per_run' && turnConfigDir !== 'shared') problems.push('HIKU_TURN_CONFIG_DIR must be per_run or shared');
 
   const stepMaxUsd = value(env, 'HIKU_STEP_MAX_USD').trim();
   if (!/^[0-9]{1,2}\.[0-9]{2}$/.test(stepMaxUsd) || Number(stepMaxUsd) <= 0 || Number(stepMaxUsd) > 5) {
@@ -168,6 +173,7 @@ export function readConfig(env = process.env) {
       enabled: turnEnabledRaw === 'true',
       maxMs: turnMaxMs,
       stallMs: turnStallMs,
+      configDir: turnConfigDir === 'shared' ? 'shared' : 'per_run',
       maxBodyBytes: TURN_MAX_BODY_BYTES,
       machineId: typeof env.FLY_MACHINE_ID === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(env.FLY_MACHINE_ID) ? env.FLY_MACHINE_ID : 'local',
     }),

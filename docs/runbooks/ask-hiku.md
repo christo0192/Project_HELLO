@@ -731,7 +731,13 @@ each call comes back to the API through the same registry, checks, recorder, ver
 3. API with `HIKU_ENGINE=step`.
 4. Web (headings and tables).
 5. Prove on the brain, with the route still off for users: the `fly-force-instance-id` header over Flycast, a
-   10-minute stream with heartbeats, the session file path and the plugin list on the Linux image.
+   10-minute stream with heartbeats, the session file path and the plugin list on the Linux image, and that a
+   run signs in with its own config folder (`HIKU_TURN_CONFIG_DIR=per_run`, the default: the CLI gets a fresh
+   `CLAUDE_CONFIG_DIR` under the temp root, removed with everything in it after the run). If a run then fails
+   with `login_expired` while `/v1/step` works, set `HIKU_TURN_CONFIG_DIR=shared` on the brain: runs use the
+   brain's config folder and each run's session file and folder are deleted after it. Either way, after a
+   question `ls -R /run/hiku/tmp` (the temp root) and the config folder's `projects` hold no `.jsonl`; both
+   are emptied at boot.
 6. Brain: `HIKU_BRAIN_TURN_ENABLED=true`.
 7. API: `HIKU_ENGINE=continuous`, then restart.
 

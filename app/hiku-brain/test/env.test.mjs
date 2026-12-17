@@ -17,7 +17,7 @@ test('defaults: switched off, Opus 5.5 at medium effort, 0.50 USD per step, conc
   assert.equal(config.effort, 'medium');
   assert.equal(config.stepMaxUsd, '0.50');
   assert.equal(config.concurrency, 3);
-  assert.deepEqual({ ...config.turn }, { enabled: false, maxMs: 600000, stallMs: 45000, maxBodyBytes: 8 * 1024 * 1024, machineId: 'local' });
+  assert.deepEqual({ ...config.turn }, { enabled: false, maxMs: 600000, stallMs: 45000, configDir: 'per_run', maxBodyBytes: 8 * 1024 * 1024, machineId: 'local' });
   assert.equal(config.queueWaitMs, 30000);
   assert.equal(config.port, 8080);
   assert.deepEqual(config.paths, {

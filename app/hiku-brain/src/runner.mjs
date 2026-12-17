@@ -388,7 +388,8 @@ export function createRunner({
   const childEnv = () => buildChildEnv(config, parentEnv);
 
   // onStderr exists for the image self-check only (src/selfcheck.mjs); steps never pass it.
-  function runOnce(args, { stdinText = '', timeoutMs, signal, onLine, onStderr, maxStdoutBytes = MAX_STDOUT_BYTES }) {
+  // `env` (calibration slice 2): only CLAUDE_CONFIG_DIR, for a continuous run's own config folder.
+  function runOnce(args, { stdinText = '', timeoutMs, signal, onLine, onStderr, maxStdoutBytes = MAX_STDOUT_BYTES, env = null }) {
     return new Promise((resolve) => {
       const run = { spawnError: null, cancelled: false, timedOut: false, outputLimit: false, hardStopped: false, exitCode: null, signal: null, durationMs: 0, signalsSent: [] };
       const started = now();
@@ -396,7 +397,7 @@ export function createRunner({
       try {
         child = spawnImpl(command, [...prefixArgs, ...args], {
           cwd: config.paths.workDir,
-          env: childEnv(),
+          env: env && typeof env.CLAUDE_CONFIG_DIR === 'string' ? { ...childEnv(), CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR } : childEnv(),
           stdio: ['pipe', 'pipe', 'pipe'],
           shell: false,
           windowsHide: true,
