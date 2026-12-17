@@ -26,6 +26,8 @@ export interface AttentionItem {
   more: boolean;
   reason: string | null;
   link: string | null;
+  /** selects_unreviewed (calibration slice 1): how many of the count have no Ashby decision on record, and who. */
+  ashby?: { decision_known: boolean; pending: number | null; unknown: number; already_decided: number | null; unknown_names: string[] };
 }
 
 export interface Attention {
@@ -120,11 +122,12 @@ export const MINE_COPY = Object.freeze({
   attentionFailed: 'Could not check what needs you. Try again in a minute.',
   couldNotCheck: 'could not check',
   andMore: (n: number) => `and ${n} more`,
+  ashbyUnknown: (n: number) => `${n} with no Ashby decision on record`,
   open: 'Open',
   attentionLabel: {
     calling_halted: 'Calling is halted',
     hiku_unclear: 'Hiku actions with an unclear outcome',
-    selects_unreviewed: 'Selects nobody has reviewed',
+    selects_unreviewed: 'Selects to review',
     callbacks_overdue: 'Christy callbacks overdue',
     lexy_to_review: 'Lexy rounds waiting for review',
     meet_today: 'Meet bookings today',

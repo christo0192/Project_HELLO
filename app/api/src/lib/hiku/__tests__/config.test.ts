@@ -13,7 +13,8 @@ describe('readHikuConfig', () => {
     expect(config.model).toBe('claude-opus-5-5');
     expect(config.effort).toBe('medium');
     expect(config.brain.ready).toBe(false);
-    expect(config.limits).toMatchObject({ stepsPerTurn: 6, toolCallsPerStep: 3, toolCallsPerTurn: 6, liveProposalsPerTurn: 2, loopbackPerTurn: 12, turnWallClockMs: 120_000 });
+    // Slice 1 review (owner, 2026-12-17): 12 steps, 25 tool calls, 100 loopback requests, 300 s.
+    expect(config.limits).toMatchObject({ stepsPerTurn: 12, toolCallsPerStep: 3, toolCallsPerTurn: 25, liveProposalsPerTurn: 2, loopbackPerTurn: 100, turnWallClockMs: 300_000 });
     expect(config.budgets).toEqual({ userDailySteps: 100, userDailyUsd: 5, globalDailySteps: 300, globalDailyUsd: 15, stepMaxUsd: 0.5 });
     expect(config.toolTimeoutMs).toBe(20_000);
     expect(config.concurrency).toMatchObject({ globalRunning: 2, userRunning: 1, userQueued: 1, queueMax: 10 });
@@ -71,7 +72,7 @@ describe('readHikuConfig', () => {
       HIKU_USER_DAILY_USD: 'NaN',
       HIKU_CLAIM_RETRY_MS: '5000',
     });
-    expect(config.limits.stepsPerTurn).toBe(6);
+    expect(config.limits.stepsPerTurn).toBe(12);
     expect(config.limits.toolCallsPerStep).toBe(3);
     expect(config.concurrency.globalRunning).toBe(2);
     expect(config.allowanceStopAt).toBe(0.95);

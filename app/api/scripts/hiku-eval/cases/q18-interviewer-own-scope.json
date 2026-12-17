@@ -1,0 +1,38 @@
+{
+  "id": "q18-interviewer-own-scope",
+  "title": "An interviewer's job answer is their own candidates",
+  "purpose": "An interviewer asks where everyone in a job is: the same tool, and the reply says it covers their own candidates. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "interviewer",
+  "first_name": "Ravi",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "where is everyone in customer success associate?",
+      "expect": {
+        "must_call_any": [
+          "job.pipeline"
+        ],
+        "must_match": [
+          "your (?:own )?candidates|of yours|you own"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Customer Success Associate"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Your own candidates in Customer Success Associate: 34 in all, 12 In process, 6 Select, 3 Borderline, 5 Reject and the rest past or out of screening."
+        }
+      ]
+    }
+  ]
+}

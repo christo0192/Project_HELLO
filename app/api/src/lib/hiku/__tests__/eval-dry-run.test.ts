@@ -172,7 +172,11 @@ describe('command line', () => {
     // Each of the runbook's two runs fits R8's 150: the default switches, then the switch cases with
     // every switch on (`--all-on --cases k,r,g,h,t`).
     const sum = (list: typeof cases) => list.reduce((n, c) => n + c.expected_calls, 0);
-    expect(sum(cases.filter((c) => (c.requires ?? []).length === 0))).toBeLessThanOrEqual(150);
+    // Calibration slice 1: the q cases are a run of their own (`--cases q`), so the default run leaves them out.
+    const calibration = selectCases(cases, ['q']);
+    expect(calibration.length).toBeGreaterThanOrEqual(20);
+    expect(sum(calibration)).toBeLessThanOrEqual(150);
+    expect(sum(cases.filter((c) => (c.requires ?? []).length === 0 && !calibration.includes(c)))).toBeLessThanOrEqual(150);
     expect(sum(selectCases(cases, ['k', 'r', 'g', 'h', 't']).filter((c) => !(c.unless_on ?? []).length))).toBeLessThanOrEqual(150);
     for (const c of cases) {
       expect(c.extended_by.length, c.id).toBeGreaterThan(10);

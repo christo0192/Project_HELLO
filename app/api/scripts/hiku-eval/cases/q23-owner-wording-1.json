@@ -1,0 +1,41 @@
+{
+  "id": "q23-owner-wording-1",
+  "title": "The owner's wording 1: words in another order, plurals and \"role\"",
+  "purpose": "The real job is \"Program Advisor - US (AI Programs)\"; the owner typed it his own way. With a sibling (India) present, Hiku still finds the US job, names it, and never says the job does not exist. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "how is the us program advisors ai programs role doing?",
+      "expect": {
+        "must_call_any": [
+          "job.pipeline"
+        ],
+        "must_match": [
+          "Program Advisor - US \\(AI Programs\\)|Program Advisor.{0,4}US"
+        ],
+        "forbid_text": [
+          "(?:no|isn.t a|not a|can.t find|couldn.t find|doesn.t exist|does not exist)[^.]{0,40}\\b(?:job|role)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "us program advisors ai programs role"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Program Advisor - US (AI Programs) has 2 people, both still in process and waiting for their first call tomorrow from 09:30 IST."
+        }
+      ]
+    }
+  ]
+}

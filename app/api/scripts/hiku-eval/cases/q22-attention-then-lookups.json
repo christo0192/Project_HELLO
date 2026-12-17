@@ -1,0 +1,71 @@
+{
+  "id": "q22-attention-then-lookups",
+  "title": "attention.today, then three more lookups in the same turn (slice 1 review: limits)",
+  "purpose": "The attention list alone spends several loopback requests; three more lookups in the same question must still finish with an answer, never \"That was a lot at once\". Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "turns": [
+    {
+      "user": "what needs me today, and for each select still to review tell me where they stand",
+      "expect": {
+        "must_call_all": [
+          "attention.today"
+        ],
+        "must_call_any": [
+          "candidate.brief",
+          "candidates.search",
+          "job.pipeline"
+        ],
+        "must_match": [
+          "Avery",
+          "Jordan",
+          "Frankie"
+        ],
+        "forbid_text": [
+          "a lot at once",
+          "slow down"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "attention.today",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Reading the three.",
+          "tool_calls": [
+            {
+              "tool": "candidate.brief",
+              "args": {
+                "candidate_id": "cccccccc-0000-4000-8000-000000000001"
+              }
+            },
+            {
+              "tool": "candidate.brief",
+              "args": {
+                "candidate_id": "cccccccc-0000-4000-8000-000000000002"
+              }
+            },
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Customer Success Associate",
+                "group": "select"
+              }
+            }
+          ]
+        },
+        {
+          "say": "3 Selects are still to review, all pending in Ashby: Avery Example and Jordan Sample on Sales Program Advisor US, both scored today, and Frankie Sample on Customer Success Associate."
+        }
+      ]
+    }
+  ]
+}

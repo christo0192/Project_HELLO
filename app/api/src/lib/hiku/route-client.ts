@@ -17,7 +17,9 @@
  *    per-IP limiter and every IP-keyed bucket count the user's own address, not 127.0.0.1.
  *  - Limits: at most `HIKU_MAX_LOOPBACK_PER_TURN` requests per turn (R37; the request past it is
  *    refused as `loopback_limit` and never sent), and the per-user loopback limiter of design 3.5
- *    (30 per rolling 60 s; refused as `rate_limited`). A 429 from any route answers
+ *    (60 per rolling 60 s since the slice 1 review: inside an engine turn a full limiter is WAITED out while
+ *    the turn's time allows (`ctx.limiterWaitMs`, cancel stops the wait), else refused as `loopback_limit`
+ *    so the engine's last answer step runs; outside a turn refused as `rate_limited`). A 429 from any route answers
  *    `rate_limited` with its Retry-After, is never retried, and blocks every further loopback call
  *    of the turn.
  *  - Transport: `redirect: 'error'`, a per-request timeout, a response size cap; anything that is
@@ -91,6 +93,25 @@ export const HIKU_READ_ROUTES = Object.freeze({
 export const HIKU_LOOPBACK_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 /** Largest request body sent (the biggest route body, an agent with a 100,000-char JD, fits). */
 export const HIKU_LOOPBACK_MAX_BODY_BYTES = 512 * 1024;
+
+/** Sleep `ms`, or until `signal` aborts (false then). */
+function waitFor(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 export const HIKU_LOOPBACK_TIMEOUT_MS = 15_000;
 
 export interface HikuTurnSession {
@@ -258,7 +279,7 @@ export class HikuRouteClient {
     pathTemplate: string,
     params: Readonly<Record<string, string>>,
     body: unknown,
-    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId' | 'deadline'>,
+    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId' | 'deadline'> & Partial<Pick<HikuToolContext, 'signal' | 'limiterWaitMs'>>,
     query?: Readonly<Record<string, string>>,
     /**
      * S10 review (R63): `noBlock` — a 429 from this read does not block the rest of the turn (the halt's
@@ -316,8 +337,16 @@ export class HikuRouteClient {
     session.count += 1;
     if (session.count > this.#maxPerTurn && !options.essential) return failed('loopback_limit');
     if (!options.essential) {
-      const take = this.#limiter.take(session.userId);
-      if (!take.ok) return { status: 'rate_limited', retryAfterS: take.retryAfterS };
+      for (;;) {
+        const take = this.#limiter.take(session.userId);
+        if (take.ok) break;
+        // Slice 1 review: inside an engine turn, wait for a free slot while the turn's time allows.
+        if (!ctx.limiterWaitMs) return { status: 'rate_limited', retryAfterS: take.retryAfterS };
+        const waitMs = Math.max(250, take.retryAfterS * 1000);
+        if (ctx.signal?.aborted) return failed('turn_stopped');
+        if (waitMs > ctx.limiterWaitMs()) return failed('loopback_limit');
+        if (!(await waitFor(waitMs, ctx.signal))) return failed('turn_stopped');
+      }
     }
 
     const headers: Record<string, string> = {

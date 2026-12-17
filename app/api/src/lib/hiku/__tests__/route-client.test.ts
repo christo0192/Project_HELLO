@@ -180,34 +180,55 @@ describe('HikuRouteClient: 429 and caps', () => {
     expect(f.seen).toHaveLength(3);
   });
 
-  it('the per-user limiter refuses the 31st request in a rolling minute across turns, then frees up', async () => {
+  it('the per-user limiter refuses the 61st request in a rolling minute across turns, then frees up (slice 1 review: was 31st)', async () => {
     let now = 1_000_000;
     const limiter = new HikuLoopbackLimiter({ clock: () => now });
     const f = fakeFetch();
     const c = new HikuRouteClient({ port: 1, maxPerTurn: 12, fetchImpl: f.impl, limiter });
     let sent = 0;
-    for (let t = 0; t < 3; t += 1) {
+    for (let t = 0; t < 6; t += 1) {
       c.openTurn(`t${t}`, { token: TOKEN, userId: USER, clientIp: null });
       for (let i = 0; i < 10; i += 1) {
         expect((await c.call('GET', '/api/roles', {}, undefined, ctx(`t${t}`))).status).toBe('ok');
         sent += 1;
       }
     }
-    c.openTurn('t3', { token: TOKEN, userId: USER, clientIp: null });
-    const refused = await c.call('GET', '/api/roles', {}, undefined, ctx('t3'));
+    c.openTurn('t6', { token: TOKEN, userId: USER, clientIp: null });
+    const refused = await c.call('GET', '/api/roles', {}, undefined, ctx('t6'));
     expect(refused).toEqual({ status: 'rate_limited', retryAfterS: 60 });
     expect(f.seen).toHaveLength(sent);
     expect(limiter.remaining(USER)).toBe(0);
     now += 60_001;
-    expect((await c.call('GET', '/api/roles', {}, undefined, ctx('t3'))).status).toBe('ok');
+    expect((await c.call('GET', '/api/roles', {}, undefined, ctx('t6'))).status).toBe('ok');
   });
 
-  it('a maximal Hiku minute leaves at least 70 of the 100 default tokens to the user', () => {
+  it('a maximal Hiku minute leaves at least 40 of the 100 default tokens to the user (slice 1 review: 60 a minute)', () => {
     const limiter = new HikuLoopbackLimiter({ clock: () => 0 });
     let taken = 0;
     while (limiter.take(USER).ok) taken += 1;
-    expect(taken).toBe(30);
-    expect(100 - taken).toBeGreaterThanOrEqual(70);
+    expect(taken).toBe(60);
+    expect(100 - taken).toBeGreaterThanOrEqual(40);
+  });
+
+  it('inside a turn a full limiter is waited out while the turn allows; else loopback_limit; cancel stops the wait', async () => {
+    const f = fakeFetch();
+    const limiter = new HikuLoopbackLimiter({ limit: 1, windowMs: 300 });
+    const c = new HikuRouteClient({ port: 1, maxPerTurn: 12, fetchImpl: f.impl, limiter });
+    c.openTurn('w1', { token: TOKEN, userId: USER, clientIp: null });
+    expect((await c.call('GET', '/api/roles', {}, undefined, { ...ctx('w1'), limiterWaitMs: () => 5_000 })).status).toBe('ok');
+    const started = Date.now();
+    expect((await c.call('GET', '/api/roles', {}, undefined, { ...ctx('w1'), limiterWaitMs: () => 5_000 })).status).toBe('ok');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+    // Not enough time left in the turn: the engine's last answer step, never a dead-end "slow down".
+    expect(await c.call('GET', '/api/roles', {}, undefined, { ...ctx('w1'), limiterWaitMs: () => 100 })).toEqual({ status: 'failed', code: 'loopback_limit' });
+    // Cancel stops the wait at once.
+    const cancel = new AbortController();
+    const waiting = c.call('GET', '/api/roles', {}, undefined, { ...ctx('w1'), limiterWaitMs: () => 5_000, signal: cancel.signal });
+    cancel.abort();
+    expect(await waiting).toEqual({ status: 'failed', code: 'turn_stopped' });
+    // Outside a turn (no wait budget) the answer is rate_limited, as before.
+    expect((await c.call('GET', '/api/roles', {}, undefined, ctx('w1'))).status).toBe('rate_limited');
+    expect(f.seen).toHaveLength(2);
   });
 });
 

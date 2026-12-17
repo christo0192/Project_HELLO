@@ -112,7 +112,8 @@ export function workingView(input: WorkingInput): WorkingView {
   }
   const note = noteFor(input.elapsedMs, input.canStop);
   if (input.status?.kind === 'tool') {
-    return { mode: 'label', text: clampLabel(input.status.label), animate: true, note, spoken: slowSpoken };
+    // Calibration slice 1: what Hiku wrote beside the call (server-checked) shows instead of the tool's label.
+    return { mode: 'label', text: clampLabel(input.status.note ?? input.status.label), animate: true, note, spoken: slowSpoken };
   }
   if (input.plain) {
     return { mode: 'plain', text: input.plain === 'confirm' ? HIKU_COPY.workingConfirm : HIKU_COPY.workingPlain, animate: true, note, spoken: slowSpoken };

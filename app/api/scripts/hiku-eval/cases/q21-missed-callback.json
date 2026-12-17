@@ -1,0 +1,43 @@
+{
+  "id": "q21-missed-callback",
+  "title": "A missed callback is its own reason (slice 1 review)",
+  "purpose": "Ira Example missed a booked callback (eligible / appointment_missed, last dial disconnected after an answer). Hiku says a callback was missed and a new call is due, never that Ira hung up. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "did anyone in sales program advisor us miss a callback?",
+      "expect": {
+        "must_call_any": [
+          "job.pipeline"
+        ],
+        "must_match": [
+          "Ira",
+          "miss"
+        ],
+        "forbid_text": [
+          "Ira[^.]{0,60}hung up"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Sales Program Advisor US",
+                "group": "in_process"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Yes: Ira Example missed a booked callback. A new call is due tomorrow at 11:30 IST, and HIKU will make it without anyone acting."
+        }
+      ]
+    }
+  ]
+}

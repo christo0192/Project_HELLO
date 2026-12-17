@@ -117,6 +117,7 @@ function toolsWith(client: HikuRouteClient): HikuToolDefinition[] {
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: async () => undefined },
     mine: { unresolvedActions: never, agentGaps: never, overdueCallbacks: never, areasOff: () => undefined, latestUserText: never, postCard: never },
+    pipeline: { facts: never },
   });
 }
 

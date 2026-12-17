@@ -35,6 +35,12 @@ function Row({ item }: { item: AttentionItem }) {
               {extra > 0 ? `, ${MINE_COPY.andMore(extra)}` : ''}
             </span>
           )}
+          {item.ashby && item.ashby.unknown > 0 && (
+            <span className="pl-[calc(2ch+0.5rem)] text-label text-ink-secondary [overflow-wrap:anywhere]">
+              {MINE_COPY.ashbyUnknown(item.ashby.unknown)}
+              {item.ashby.unknown_names.length > 0 ? `: ${item.ashby.unknown_names.join(', ')}` : ''}
+            </span>
+          )}
         </>
       )}
     </span>

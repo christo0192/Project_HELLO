@@ -282,7 +282,9 @@ describe('message -> turn -> events -> turn end', () => {
     expect(post.body).toMatchObject({ status: 'queued', duplicate: false, message: { seq: 1 } });
     const events = await pollToEnd(app, id);
     const bodies = events.filter((e) => e.type === 'message').map((e) => (e.message as { body: string }).body);
-    expect(bodies).toEqual(expect.arrayContaining(['What agents do I have?', 'Looking.', 'You have one agent, Sales advisor, and it is live.']));
+    expect(bodies).toEqual(expect.arrayContaining(['What agents do I have?', 'You have one agent, Sales advisor, and it is live.']));
+    // Calibration slice 1: one reply per question: the line beside the tool call was the status line only.
+    expect(bodies).not.toContain('Looking.');
     await waitFor(async () => (await mem.getTurn(post.body.turn_id))?.state === 'done');
     expect(fetch.seen.map((s) => s.url)).toEqual(['/api/roles']);
     expect(fetch.seen[0].headers.authorization).toBe(`Bearer ${T.admin}`);
@@ -299,6 +301,35 @@ describe('message -> turn -> events -> turn end', () => {
     expect(JSON.stringify(driver.calls)).not.toContain(JWT_HEAD);
     const progress = await as(request(app).get(`/api/hiku/conversations/${id}/progress`), T.admin);
     expect(progress.body).toMatchObject({ progress: { role_and_jd: 'not_started' }, actions: [{ tool: 'agents.list', label: 'Reading the agents', state: 'ok', http_status: 200 }] });
+  });
+
+  it('calibration slice 1: an answer to the chat\'s choices is stored in plain words, tied to its card, once', async () => {
+    const choices = { questions: [{ header: 'Which job', question: 'Which job do you mean?', multi_select: false, options: [{ label: 'Sales advisor', description: 'The live one' }, { label: 'Data Analyst', description: 'Paused' }] }] };
+    const { app, mem } = build({
+      outcomes: [
+        `Two could fit.\n\n\`\`\`hiku-actions\n${JSON.stringify({ choices, end_turn: true })}\n\`\`\`\n`,
+        reply('Sales advisor it is.'),
+      ],
+    });
+    const id = await newChat(app);
+    const first = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'how is the job doing?' });
+    expect(first.status).toBe(202);
+    await waitFor(async () => (await mem.getTurn(first.body.turn_id))?.state === 'done');
+    const detail = await as(request(app).get(`/api/hiku/conversations/${id}`), T.admin);
+    const card = detail.body.messages.find((m: { card: { type?: string } | null }) => m.card?.type === 'choices');
+    expect(card).toMatchObject({ author: 'hiku', kind: 'text', body: 'Two could fit.', card: { type: 'choices', v: 1, questions: choices.questions } });
+    // Text and an answer together, a bad index, or no such card: 400.
+    expect((await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'x', choices_answer: { message_id: card.id, answers: [{ picked: [0] }] } })).status).toBe(400);
+    expect((await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), choices_answer: { message_id: card.id, answers: [{ picked: [2] }] } })).body.error.code).toBe('answer_invalid');
+    expect((await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), choices_answer: { message_id: cid(), answers: [{ picked: [0] }] } })).body.error.code).toBe('choices_not_found');
+    const answer = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), choices_answer: { message_id: card.id, answers: [{ picked: [0] }] } });
+    expect(answer.status).toBe(202);
+    expect(answer.body.message).toMatchObject({ body: 'Which job: Sales advisor', card: { type: 'choices_answer', message_id: card.id, seq: card.seq } });
+    await waitFor(async () => (await mem.getTurn(answer.body.turn_id))?.state === 'done');
+    // A second answer is refused with the fixed sentence: the card is locked.
+    const again = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), choices_answer: { message_id: card.id, answers: [{ picked: [1] }] } });
+    expect(again.status).toBe(409);
+    expect(again.body.error).toEqual({ code: 'choices_settled', message: 'Those choices were already answered. Type your answer instead.' });
   });
 
   it('is idempotent on client_message_id: a re-post while running returns the same turn; after the answer, a duplicate', async () => {

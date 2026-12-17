@@ -50,16 +50,20 @@ describe('engine: ordinary turns', () => {
         reply('Let me look.', { tool_calls: [read] }),
         (input: HikuStepInput) => {
           expect(input.transcript).toContain('<tool_result call="c1_0" tool="test.read_agents" status="ok">{"agents":[{"id":"r1","title":"Data Analyst"}]}</tool_result>');
-          expect(input.transcript).toContain('"steps_left_in_turn":4');
-          expect(input.transcript).toContain('"tool_calls_left":5');
+          // Slice 1 review: 12 steps and 25 tool calls a turn.
+          expect(input.transcript).toContain('"steps_left_in_turn":10');
+          expect(input.transcript).toContain('"tool_calls_left":24');
           expect(input.transcript).not.toContain('5550000000');
+          // Calibration slice 1: the model reads its own interim line again, just before the result.
+          expect(input.transcript).toContain('<hiku_interim>Let me look.</hiku_interim>\n<tool_result call="c1_0"');
           return reply('You have one agent: Data Analyst.');
         },
       ],
     });
     const outcome = await t.send('what agents do I have?');
     expect(outcome).toMatchObject({ state: 'done', steps: 2 });
-    expect(t.hikuMessages().map((m) => m.body)).toEqual(['Let me look.', 'You have one agent: Data Analyst.']);
+    // Calibration slice 1 (item 4): one reply per question: the interim line is not a message.
+    expect(t.hikuMessages().map((m) => m.body)).toEqual(['You have one agent: Data Analyst.']);
     expect(t.store.toolCalls).toHaveLength(1);
     expect(t.store.toolCalls[0]).toMatchObject({ tool: 'test.read_agents', class: 'read', state: 'ok', step: 1, idx: 0, turnId: outcome.turnId });
     expect(t.toolState.readCalls).toBe(1);
@@ -203,21 +207,44 @@ describe('engine: refused tool calls', () => {
     expect(t.store.steps.map((s) => s.kind)).toEqual(['model', 'repair']);
   });
 
-  it('more than 6 tool calls in a turn ends it with the limit template', async () => {
+  it('past the tool-call limit, one last step answers with what was found and runs no tool (slice 1 review)', async () => {
     const three = { tool_calls: [read, read, read] };
-    const t = setup({ outcomes: [reply('', three), reply('', three), reply('', three)] });
+    const t = setup({
+      env: { HIKU_MAX_TOOL_CALLS_PER_TURN: '6' },
+      outcomes: [
+        reply('', three),
+        reply('', three),
+        reply('', three),
+        (input: HikuStepInput) => {
+          expect(input.transcript).toContain('<limit>This question has used all its lookups.');
+          // A tool asked for in the last step is ignored.
+          return reply('One agent so far: Data Analyst.', three);
+        },
+      ],
+    });
     const outcome = await t.send('read a lot');
-    expect(outcome).toMatchObject({ state: 'done', errorCode: 'turn_limit' });
+    expect(outcome).toMatchObject({ state: 'done', errorCode: 'turn_limit', steps: 4 });
     expect(t.toolState.readCalls).toBe(6);
     expect(t.store.toolCalls.filter((c) => c.refusalCode === 'turn_tool_limit')).toHaveLength(3);
-    expect(t.lastMessage()).toMatchObject({ kind: 'notice', body: HIKU_TEXT.turnLimit });
+    expect(t.hikuMessages().map((m) => [m.kind, m.body])).toEqual([['text', 'One agent so far: Data Analyst.']]);
   });
 
-  it('the 6-step cap', async () => {
-    const t = setup({ outcomes: Array.from({ length: 10 }, () => reply('', { tool_calls: [read] })) });
+  it('the step cap: one last step; if it says nothing, the limit template (slice 1 review)', async () => {
+    const t = setup({
+      env: { HIKU_MAX_STEPS_PER_TURN: '6' },
+      outcomes: [
+        ...Array.from({ length: 6 }, () => reply('', { tool_calls: [read] })),
+        (input: HikuStepInput) => {
+          expect(input.transcript).toContain('<limit>This question has used all its steps.');
+          return reply('', { tool_calls: [read] });
+        },
+        reply('never asked'),
+      ],
+    });
     const outcome = await t.send('loop forever');
-    expect(outcome).toMatchObject({ state: 'done', errorCode: 'turn_limit', steps: 6 });
-    expect(t.driver.calls).toHaveLength(6);
+    expect(outcome).toMatchObject({ state: 'done', errorCode: 'turn_limit', steps: 7 });
+    expect(t.driver.calls).toHaveLength(7);
+    expect(t.toolState.readCalls).toBe(6);
     expect(t.lastMessage().body).toBe(HIKU_TEXT.turnLimit);
   });
 
@@ -248,9 +275,11 @@ describe('engine: driver failures (design 3.3)', () => {
     ['unsafe_input', HIKU_TEXT.wentWrong, null, 0],
   ];
   it.each(table)('%s', async (code, text, loginState, cost) => {
-    const t = setup({ outcomes: [scriptedFailure(code)] });
+    // A timed-out step is tried once more, so only two in a row end the turn.
+    const tries = code === 'timeout' ? 2 : 1;
+    const t = setup({ outcomes: Array.from({ length: tries }, () => scriptedFailure(code)) });
     const outcome = await t.send('hi');
-    expect(outcome).toMatchObject({ state: 'failed', errorCode: code, steps: 1 });
+    expect(outcome).toMatchObject({ state: 'failed', errorCode: code, steps: tries });
     expect(t.lastMessage()).toMatchObject({ author: 'hiku', kind: 'error', body: text });
     expect(t.store.steps[0]).toMatchObject({ isError: true, errorCode: code, costEstimateUsd: cost });
     if (loginState) expect(t.store.runtime.loginState).toBe(loginState);
@@ -294,9 +323,19 @@ describe('engine: driver failures (design 3.3)', () => {
   });
 
   it('a failure after a draft was saved does not claim nothing changed', async () => {
-    const t = setup({ outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: 'X' } }] }), scriptedFailure('timeout')] });
+    const t = setup({ outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: 'X' } }] }), scriptedFailure('timeout'), scriptedFailure('timeout')] });
     await t.send('save then fail');
     expect(t.lastMessage().body).toBe(HIKU_TEXT.wentWrongAfterChanges);
+  });
+
+  it('a step that times out is run once more, and the answer follows; nothing is run twice', async () => {
+    const t = setup({ outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: 'X' } }] }), scriptedFailure('timeout'), reply('Saved it.')] });
+    const outcome = await t.send('save it');
+    expect(outcome).toMatchObject({ state: 'done', errorCode: null, steps: 3 });
+    expect(t.lastMessage()).toMatchObject({ kind: 'text', body: 'Saved it.' });
+    expect(t.driver.calls).toHaveLength(3);
+    expect(t.driver.calls[2].transcript).toContain('test.save_draft');
+    expect(t.store.toolCalls.filter((c) => c.tool === 'test.save_draft')).toHaveLength(1);
   });
 
   it('a store failure mid-turn still ends with a final state and a message', async () => {
