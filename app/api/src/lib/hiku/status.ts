@@ -18,7 +18,7 @@ export interface HikuStatusView {
   model: string;
   /** R16: what Hiku asks for; the CLI never reports the effort it used. */
   effort: string;
-  allowance: { utilization: number | null; resets_at: string | null; using_overage: boolean | null; stop_at: number };
+  allowance: { utilization: number | null; resets_at: string | null; using_overage: boolean | null; stop_at: number; reading: 'present' | 'missing' };
   today: { steps_used: number; steps_limit: number; usd_used: number; usd_limit: number } | null;
   capabilities_on: string[];
   /** This user's live actions confirmed but with an outcome nobody could tell yet (S4 review S4). */
@@ -62,6 +62,9 @@ export async function buildHikuStatus(input: { config: HikuConfig; store: HikuSt
       resets_at: utilization === null ? null : runtime.allowanceResetsAt,
       using_overage: runtime.allowanceUsingOverage,
       stop_at: config.allowanceStopAt,
+      // Calibration slice 2: a reading the CLI did not give is said, never shown as 0 % (the R18 stop has
+      // nothing to act on while it is missing).
+      reading: utilization === null ? 'missing' : 'present',
     },
     today,
     capabilities_on: HIKU_CAPABILITIES.filter((c) => config.capabilities[c] === true),

@@ -149,13 +149,31 @@ function isHookEvent(event) {
     || (event.type === 'system' && typeof event.subtype === 'string' && event.subtype.startsWith('hook_'));
 }
 
-function toRateLimit(info) {
+/**
+ * The allowance windows a reading carries (calibration slice 2, proven on 2.1.347 and 2.1.351: there is
+ * no top-level `utilization`; it sits in `unifiedWindows.<window>.utilization`, and only `seven_day` was
+ * present). Every window found is read; the fullest one decides.
+ */
+export function fullestWindow(info) {
+  const windows = info && typeof info.unifiedWindows === 'object' && info.unifiedWindows !== null ? info.unifiedWindows : {};
+  let best = null;
+  for (const [name, w] of Object.entries(windows)) {
+    if (!w || typeof w !== 'object' || !Number.isFinite(w.utilization)) continue;
+    if (!best || w.utilization > best.utilization) best = { name, utilization: w.utilization, resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt : null };
+  }
+  return best;
+}
+
+export function toRateLimit(info) {
   if (!info || typeof info !== 'object') return null;
-  const utilization = Number.isFinite(info.utilization) ? info.utilization : null;
-  const resetsAt = Number.isFinite(info.resetsAt) ? new Date(info.resetsAt * 1000).toISOString() : null;
+  const fullest = fullestWindow(info);
+  // The older top-level shape first, then the fullest window; null only when neither exists.
+  const utilization = Number.isFinite(info.utilization) ? info.utilization : fullest ? fullest.utilization : null;
+  const resetsAtS = Number.isFinite(info.resetsAt) ? info.resetsAt : fullest?.resetsAt ?? null;
+  const resetsAt = resetsAtS !== null ? new Date(resetsAtS * 1000).toISOString() : null;
   return {
     utilization,
-    type: typeof info.rateLimitType === 'string' ? info.rateLimitType : null,
+    type: typeof info.rateLimitType === 'string' ? info.rateLimitType : fullest ? fullest.name.slice(0, 64) : null,
     resets_at: resetsAt,
     status: typeof info.status === 'string' ? info.status : null,
     // Passed through as reported; the API decides what to do with them (no policy here).
