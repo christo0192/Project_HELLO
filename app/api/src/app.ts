@@ -39,6 +39,7 @@ import { phoneApiRouter } from './routes/phone.js';
 import { r1Router, r1InternalRouter } from './routes/r1.js';
 import { r1RecordingInternalRouter, r1RecordingStaffRouter } from './routes/r1-recording.js';
 import { r1IntegrityInternalRouter } from './routes/r1-integrity.js';
+import { r1IntegrityUtterancesRouter } from './routes/r1-integrity-utterances.js';
 import { r1IntegrityStaffRouter } from './routes/r1-integrity-staff.js';
 import { r1HrRouter } from './routes/r1-hr.js';
 import { r1CandidateRouter } from './routes/r1-candidate.js';
@@ -337,6 +338,7 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Every path answers 404 having read nothing while R1_MEET_INTEGRITY is off (the default). The
   // largest body is a flag: two flat objects under 4 KB each, so 64kb is generous.
   app.use('/api/internal/r1/integrity/v1', express.json({ limit: '64kb' }), r1IntegrityInternalRouter);
+  app.use('/api/internal/r1/integrity-utterances/v1', express.json({ limit: '64kb' }), r1IntegrityUtterancesRouter);
 
   // Internal phone-worker surface for the named phone voice worker. Mounted
   // beside the scoring callback and for the same reason: it uses the SAME

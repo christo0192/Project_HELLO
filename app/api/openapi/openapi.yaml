@@ -1135,6 +1135,20 @@ paths:
         '400': { description: invalid_request. }
         '404': { description: not_found. }
         '409': { description: erased. }
+  /api/internal/r1/integrity-utterances/v1/utterances:
+    post:
+      tags: [r1]
+      operationId: recordR1IntegrityUtterances
+      summary: Lexy's face and camera lines and the candidate turns held meanwhile (WORKER bearer; idempotent on (session, speaker, transcript_turn_index))
+      description: 'Lexy vision, migration 0219. The voice worker''s existing credential, exactly as /api/internal/r1/recording/*. 404 while R1_MEET_INTEGRITY is off, before authentication. Strict body {session_id, rows}: 1 to 20 rows, no transcript_turn_index twice. Each row: episode_id (^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$), kind (face_first, face_repeat, face_past, face_answer, face_ack, video_stopped, second_person_ask, step_out for speaker bot; candidate_held for speaker candidate), transcript_turn_index 0 to 100000, optional flag_id, spoken_at, played_ms (0 to 3600000) and interrupted. A bot row requires text (1 to 2000 characters, stored cut to 400) and source (generated, fixed or frozen); a candidate row carries neither. The round is the session''s own. A duplicate is skipped, never updated. Rows are left out of R1 scoring by index and speaker; nothing here changes a status, a score or a verdict.'
+      responses:
+        '200': { description: '{"ok":true,"inserted":n} (n counts the new rows only)' }
+        '400': { description: 'invalid_request (field flag_id: a flag of another session or no such flag).' }
+        '401': { description: authentication_required. }
+        '403': { description: access_denied. }
+        '404': { description: not_found (switch off, unknown session, or no R1 attempt). }
+        '409': { description: erased. }
+        '503': { description: worker_auth_not_configured or service_unavailable. }
   /api/r1/status:
     post:
       tags: [r1]

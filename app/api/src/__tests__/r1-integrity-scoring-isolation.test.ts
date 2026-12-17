@@ -21,7 +21,9 @@ import { ROUND_ID, SESSION_ID, baseTables, createFakeDb, happyRpc, type Row } fr
 import { cleanLogRows, interviewRows, modelAnswer } from './support/r1-scorer.js';
 import { runR1Assessment } from '../services/r1-assessment.js';
 import { R1_METRICS } from '../lib/r1/rubric.js';
-import { withoutR1IntegrityTurns, r1IntegrityExcludedTurns } from '../lib/r1/meet/integrity/scoring-exclusion.js';
+import {
+  withoutR1IntegrityTurns, r1IntegrityExcludedTurns, r1IntegrityUtteranceCount,
+} from '../lib/r1/meet/integrity/scoring-exclusion.js';
 import { R1_INTEGRITY_LINES } from '../lib/r1/meet/integrity/lines.js';
 import type { R1TurnRow } from '../lib/r1/transcript.js';
 
@@ -125,6 +127,53 @@ describe('the helper', () => {
     expect(r1IntegrityExcludedTurns([null, 'x', { line_turn_index: -1, reply_turn_indexes: ['3', 1.5] }]))
       .toEqual({ bot: new Set(), candidate: new Set() });
   });
+
+  it('utterance rows (0219) leave out only their OWN speaker\'s row at their index', () => {
+    // A bot utterance at 12 (a candidate row) and a candidate utterance at 13 (a bot row) remove nothing.
+    const utterances = [
+      { speaker: 'bot', transcript_turn_index: 10 },
+      { speaker: 'candidate', transcript_turn_index: 14 },
+      { speaker: 'bot', transcript_turn_index: 12 },
+      { speaker: 'candidate', transcript_turn_index: 13 },
+    ];
+    const kept = withoutR1IntegrityTurns(rows, [], utterances);
+    expect(kept.map((row) => row.turn_index)).toEqual([12, 13]);
+    expect(kept[0]).toBe(rows[2]);
+    expect(r1IntegrityExcludedTurns(null, utterances)).toEqual({ bot: new Set([10, 12]), candidate: new Set([14, 13]) });
+  });
+
+  it('malformed utterance rows are skipped; none at all changes nothing', () => {
+    const bad = [null, 7, { speaker: 'learner', transcript_turn_index: 10 }, { speaker: 'bot', transcript_turn_index: '10' },
+      { speaker: 'bot', transcript_turn_index: -1 }, { speaker: 'candidate', transcript_turn_index: 2.5 }, { speaker: 'bot' }];
+    expect(r1IntegrityExcludedTurns([], bad)).toEqual({ bot: new Set(), candidate: new Set() });
+    const plain = interviewRows();
+    expect(withoutR1IntegrityTurns(plain, [], [])).toEqual(plain);
+    expect(withoutR1IntegrityTurns(plain, [], null)).toEqual(plain);
+    expect(withoutR1IntegrityTurns(plain, [], bad)).toEqual(plain);
+  });
+
+  it('the utterance count is the LATEST session_facts integrity_utterances, else null', () => {
+    const facts = (at: string, payload: unknown) => ({ event_type: 'session_facts', turn_index: null, family_id: null, payload, created_at: at });
+    expect(r1IntegrityUtteranceCount([])).toBeNull();
+    expect(r1IntegrityUtteranceCount(null)).toBeNull();
+    expect(r1IntegrityUtteranceCount(cleanLogRows())).toBeNull();
+    expect(r1IntegrityUtteranceCount([facts('2026-10-06T10:00:00Z', { integrity_utterances: 0 })])).toBe(0);
+    // Latest by created_at, whatever the input order.
+    expect(r1IntegrityUtteranceCount([
+      facts('2026-10-06T10:05:00Z', { integrity_utterances: 7 }),
+      facts('2026-10-06T10:00:00Z', { integrity_utterances: 3 }),
+    ])).toBe(7);
+    // The latest wins even when it carries no count.
+    expect(r1IntegrityUtteranceCount([
+      facts('2026-10-06T10:00:00Z', { integrity_utterances: 3 }),
+      facts('2026-10-06T10:05:00Z', { roleplay_seconds: 700 }),
+    ])).toBeNull();
+    for (const value of [-1, 1.5, '4', null, Number.NaN]) {
+      expect(r1IntegrityUtteranceCount([facts('2026-10-06T10:00:00Z', { integrity_utterances: value })])).toBeNull();
+    }
+    expect(r1IntegrityUtteranceCount([facts('2026-10-06T10:00:00Z', [4])])).toBeNull();
+    expect(r1IntegrityUtteranceCount([{ event_type: 'time_cue', payload: { integrity_utterances: 4 } }])).toBeNull();
+  });
 });
 
 describe('behaviour: the same outcome with and without integrity rows', () => {
@@ -193,18 +242,63 @@ describe('behaviour: the same outcome with and without integrity rows', () => {
     expect(b.db.tables.r1_integrity_reviews).toHaveLength(1);
   });
 
-  it('a failed intervention read fails the run (retried), never scores with held replies left in', async () => {
+  it('a failed intervention read NEVER blocks the verdict: retried at 0.5, 1 and 2 s, then scored with the backstop and read_failed recorded', async () => {
     const db = createFakeDb(tables(withCheck, true), happyRpc());
     const from = db.client.from;
+    let interventionReads = 0;
     db.client.from = (table: string) => {
       if (table !== 'r1_integrity_interventions') return from(table);
+      interventionReads += 1;
       const q: Record<string, unknown> = {};
       for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
       q.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve);
       return q;
     };
-    const infer = vi.fn();
-    await expect(runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW })).rejects.toThrow('r1_integrity_read_error');
-    expect(infer).not.toHaveBeenCalled();
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const scores = Object.fromEntries(R1_METRICS.map((metric) => [metric.key, 3]));
+    const infer = vi.fn(async (_prompt: string) => modelAnswer(control, scores));
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, sleep });
+    expect(interventionReads).toBe(4);
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([500, 1000, 2000]);
+    expect(result).toMatchObject({ recommendation: 'advance', decides: true, reused: false });
+    const row = db.tables.assessments![0]!;
+    expect(row.recommendation).toBe('advance');
+    expect(row.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+    expect(db.rpcCalls.map((call) => call.fn)).toEqual(['r1_attach_assessment', 'r1_apply_status_effect']);
+    // The backstop still held: neither of Lexy's lines reached the scorer (the held reply, reported by
+    // index only, could not be left out: that is what the warning says).
+    for (const prompt of infer.mock.calls.map((call) => String(call[0]))) {
+      expect(prompt).not.toContain(R1_INTEGRITY_LINES.faces_multiple);
+      expect(prompt).not.toContain(R1_INTEGRITY_LINES.neutral_answer);
+    }
+  });
+
+  it('utterance rows leave out her face lines and the held turns: the same outcome as the control', async () => {
+    // Lexy's generated face lines (no backstop text) at 33 and 35, the candidate's held turn at 34.
+    const withFace: R1TurnRow[] = [
+      ...control,
+      { turn_index: 33, speaker: 'bot', phase: 'icebreaker', text: 'Hey, I have lost you on camera for a second there.', interrupted: false },
+      { turn_index: 34, speaker: 'candidate', phase: 'icebreaker', text: 'Sorry, the dog knocked my laptop over.', interrupted: false },
+      { turn_index: 35, speaker: 'bot', phase: 'icebreaker', text: 'There you are, welcome back.', interrupted: false },
+    ].sort((a, b) => a.turn_index - b.turn_index);
+    const t = tables(withFace, false);
+    t.r1_integrity_utterances = [
+      { session_id: SESSION_ID, speaker: 'bot', transcript_turn_index: 33, kind: 'face_first', text: 'x' },
+      { session_id: SESSION_ID, speaker: 'candidate', transcript_turn_index: 34, kind: 'candidate_held' },
+      { session_id: SESSION_ID, speaker: 'bot', transcript_turn_index: 35, kind: 'face_ack', text: 'y' },
+    ];
+    t.r1_admin_log = t.r1_admin_log!.map((row) => (row.event_type === 'session_facts'
+      ? { ...row, payload: { ...(row.payload as object), integrity_utterances: 3 } } : row));
+    const db = createFakeDb(t, happyRpc());
+    const scores = Object.fromEntries(R1_METRICS.map((metric) => [metric.key, 3]));
+    const infer = vi.fn(async (_prompt: string) => modelAnswer(control, scores));
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, sleep });
+    const a = await run(control, false);
+    const prompts = (calls: unknown[][]) => calls.map((call) => String(call[0]).replace(/R1 TRANSCRIPT [0-9a-f]+\]/g, 'R1 TRANSCRIPT <tag>]'));
+    expect(prompts(infer.mock.calls)).toEqual(prompts(a.infer.mock.calls));
+    expect(sleep).not.toHaveBeenCalled();
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toBeUndefined();
+    expect(db.fromCalls).toContain('r1_integrity_utterances');
   });
 });

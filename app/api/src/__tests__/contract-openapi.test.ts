@@ -835,7 +835,9 @@ describe('OpenAPI document integrity', () => {
     // Slice 1 (Lexy camera truth, dark) adds ONE internal watcher path:
     //   POST /api/internal/r1/integrity/v1/presence (relayed to the room's agent, never stored; inline
     //   bodies, no new schema). 246 + 1 = 247.
-    expect(Object.keys(paths).length).toBe(247);
+    // Lexy vision (0219, dark) adds ONE internal worker path: POST
+    //   /api/internal/r1/integrity-utterances/v1/utterances (inline bodies, no new schema). 247 + 1 = 248.
+    expect(Object.keys(paths).length).toBe(248);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1325,6 +1327,9 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/internal/r1/integrity/v1/intervention',
     // Slice 1: same watcher bearer, and 404 while R1_LEXY_CAMERA_TRUTH or R1_MEET_INTEGRITY is off.
     'POST /api/internal/r1/integrity/v1/presence',
+    // Lexy vision (0219): the worker's utterance report, same worker bearer as /intervention, 404
+    // while R1_MEET_INTEGRITY is off; its own prefix, so never the recruiter envelope either.
+    'POST /api/internal/r1/integrity-utterances/v1/utterances',
     // P4 internal phone-worker surface. Mounted pre-auth for exactly the same
     // reason as the scoring callback beside it: the trust boundary is the
     // constant-time WORKER_CONTEXT_SECRET comparison, not a recruiter session.
