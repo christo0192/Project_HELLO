@@ -242,16 +242,25 @@ describe('2. the M2 rollout rule', () => {
     expect(res.body.inserted).toBe(rows.length);
   });
 
-  it('before 0221: a scene row (alone or in a mixed batch) is 503 with one closed log, never 500, and holds no text', async () => {
+  // Updated by the builder for the D1 fix (the pre-0221 fallback): this test first pinned a 503 for the
+  // whole post. Now the rows of 0219's kinds are retried once with 0219's twelve columns, the scene
+  // kinds are dropped, and one closed alert carries the dropped count only; never a 5xx, never text.
+  it('before 0221: a scene row (alone or in a mixed batch) falls back once to 0219\'s rows, 200, one closed alert, and holds no text', async () => {
     db.applied0221 = false;
-    for (const rows of [[bot({ kind: 'scene_answer', note_id: '1-1', subject: 'top' })], [bot({ kind: 'step_out', note_id: '1-3' })], [held(), bot({ kind: 'second_person_ask', note_id: '1-4' })]]) {
+    for (const [rows, inserted, dropped] of [
+      [[bot({ kind: 'scene_answer', note_id: '1-1', subject: 'top' })], 0, 1],
+      [[bot({ kind: 'step_out', note_id: '1-3' })], 1, 0],
+      [[held(), bot({ kind: 'second_person_ask', note_id: '1-4' })], 2, 0],
+    ] as Array<[Row[], number, number]>) {
       log.error.mockClear();
       const res = await post(rows);
-      expect(res.status).toBe(503);
-      expect(res.body).toEqual({ error: 'service_unavailable' });
-      expect(log.error.mock.calls.map((c) => c[0])).toEqual([{ error_category: 'r1_integrity_utterances_route_error', error_type: 'r1_integrity_db_error' }]);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ok: true, inserted });
+      expect(log.error.mock.calls.map((c) => c[0])).toEqual([{ error_category: 'r1_integrity_scene_rows_dropped', count: dropped }]);
     }
-    expect(db.utterances).toEqual([]);
+    expect(db.utterances.map((r) => r.kind)).toEqual(['step_out', 'candidate_held', 'second_person_ask']);
+    for (const stored of db.utterances) expect(Object.keys(stored).filter((k) => k !== 'id').sort()).toEqual([...COLUMNS_0219].sort());
+    expect(JSON.stringify(log.error.mock.calls)).not.toContain(LINE);
   });
 });
 

@@ -28,7 +28,12 @@
  *    `compliment`, `second_person_ask` and `step_out`; `subject` (the closed subject list) only on
  *    `scene_answer` and `compliment`; a `compliment` needs both. A row that breaks a pairing is a 400
  *    field `rows`. Rows without them are stored exactly as before (the store names 0221's columns only
- *    when some row of the post carries them), so the route works before 0221 is applied.
+ *    when some row of the post carries them), so the route works before 0221 is applied. If the table
+ *    does not know a scene kind or column yet (0221 not applied: PGRST204, 42703 or 23514), the post
+ *    is retried ONCE with only the rows of 0219's kinds and 0219's twelve columns (a note kind's
+ *    `note_id` dropped): 200 with the count stored, and one closed alert
+ *    `r1_integrity_scene_rows_dropped` carrying the dropped count only. A post of scene rows only
+ *    stores nothing and still answers 200 (never a 5xx the voice would retry).
  *  - The round is the session's own (`call_sessions.interview_round_id`), never the body's.
  *  - Answers: 200 `{"ok":true,"inserted":n}` (a duplicate is not new and not an error), 400 field
  *    `flag_id` for a flag of another session or no such flag (a retry cannot help), 404 for an
@@ -58,15 +63,17 @@ import {
 } from '../lib/r1/meet/integrity/utterances-store.js';
 
 export interface R1IntegrityUtterancesLog {
-  error(meta: { readonly error_category: string; readonly error_type?: string }): void;
+  error(meta: { readonly error_category: string; readonly error_type?: string; readonly count?: number }): void;
 }
 
 const baseLogger = createLogger('r1-integrity-utterances');
 const logger: R1IntegrityUtterancesLog = Object.freeze({
-  error: (meta: { readonly error_category: string; readonly error_type?: string }) => baseLogger.error('unknown_event', meta),
+  error: (meta: { readonly error_category: string; readonly error_type?: string; readonly count?: number }) => baseLogger.error('unknown_event', meta),
 });
 
 export const R1_INTEGRITY_UTTERANCES_ROUTE_ERROR = 'r1_integrity_utterances_route_error';
+/** D1: migration 0221 is not applied yet, so the post's scene rows were left out (count only). */
+export const R1_INTEGRITY_SCENE_ROWS_DROPPED = 'r1_integrity_scene_rows_dropped';
 /** At most this many rows per post. */
 export const R1_INTEGRITY_UTTERANCES_MAX_ROWS = 20;
 
@@ -233,6 +240,9 @@ export function createR1IntegrityUtterancesRouter(deps: R1IntegrityUtterancesRou
       if (answer.status === 'erased') return send(res, 409, { error: 'erased' });
       // A flag of another session (or no such flag): the post itself is wrong, so a retry cannot help.
       if (answer.status === 'flag_mismatch') return send(res, 400, { error: 'invalid_request', field: 'flag_id' });
+      if (answer.sceneRowsDropped !== undefined) {
+        log.error({ error_category: R1_INTEGRITY_SCENE_ROWS_DROPPED, count: answer.sceneRowsDropped });
+      }
       send(res, 200, { ok: true, inserted: answer.inserted });
     }).catch((error: unknown) => {
       if (isR1IntegrityStoreError(error)) {

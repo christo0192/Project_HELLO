@@ -81,7 +81,16 @@ export type R1IntegrityUtterance =
  * nothing was written, and the same post can never succeed (the caller must not retry it).
  */
 export type R1IntegrityUtteranceAnswer =
-  | { readonly status: 'inserted'; readonly inserted: number }
+  | {
+    readonly status: 'inserted';
+    readonly inserted: number;
+    /**
+     * Set only when the 0221 fallback ran (the table does not know a scene kind or column yet): the
+     * number of scene-kind rows left out. The rows of 0219's kinds were stored with 0219's twelve
+     * columns (a note kind's `note_id` dropped).
+     */
+    readonly sceneRowsDropped?: number;
+  }
   | { readonly status: 'not_found' }
   | { readonly status: 'erased' }
   | { readonly status: 'flag_mismatch' };
@@ -94,6 +103,13 @@ export interface R1IntegrityUtterancesStore {
 export const R1_INTEGRITY_UTTERANCE_KEY = 'session_id,speaker,transcript_turn_index';
 
 const FOREIGN_KEY_VIOLATION = '23503';
+/**
+ * The errors of a table without 0221 (D1): PostgREST's unknown column (PGRST204), Postgres's unknown
+ * column (42703), and 0219's kind CHECK refusing a scene kind (23514).
+ */
+const PRE_0221_ERRORS: readonly unknown[] = Object.freeze(['PGRST204', '42703', '23514']);
+/** 0221's two kinds, unknown to 0219's kind check. */
+const SCENE_KINDS: readonly string[] = Object.freeze(['scene_answer', 'compliment']);
 
 interface DbAnswer {
   readonly data: unknown;
@@ -121,6 +137,11 @@ function rowsOf(answer: DbAnswer): Record<string, unknown>[] {
 /** True for a row that carries one of 0221's columns. */
 function hasSceneColumns(row: R1IntegrityUtterance): boolean {
   return row.speaker === 'bot' && (row.noteId !== undefined || row.subject !== undefined);
+}
+
+/** True for a row only 0221 can store as sent (a scene kind, or one of 0221's columns). */
+function needs0221(row: R1IntegrityUtterance): boolean {
+  return hasSceneColumns(row) || SCENE_KINDS.includes(row.kind);
 }
 
 /**
@@ -165,14 +186,26 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
       // append-only (no UPDATE grant), so a duplicate is skipped, never updated. The answer lists only
       // the rows this call inserted.
       const withScene = rows.some(hasSceneColumns);
-      const answer = await run(
+      const insert = (batch: readonly R1IntegrityUtterance[], scene: boolean): Promise<DbAnswer> => run(
         db.from('r1_integrity_utterances')
-          .upsert(rows.map((row) => toDbRow(sessionId, roundId, row, withScene)), {
+          .upsert(batch.map((row) => toDbRow(sessionId, roundId, row, scene)), {
             onConflict: R1_INTEGRITY_UTTERANCE_KEY,
             ignoreDuplicates: true,
           })
           .select('id'),
       );
+      let answer = await insert(rows, withScene);
+      let sceneRowsDropped: number | undefined;
+      // D1: before 0221 is applied, a post holding a scene row would fail whole, losing the held
+      // candidate turns beside it (which keep those turns out of scoring). Retry ONCE with only the
+      // rows of 0219's kinds and 0219's twelve columns; the scene rows are dropped (counted, never
+      // retried again). A post of scene rows only then stores nothing and still answers 200.
+      if (answer.error && PRE_0221_ERRORS.includes(answer.error.code) && rows.some(needs0221)) {
+        const kept = rows.filter((row) => !SCENE_KINDS.includes(row.kind));
+        sceneRowsDropped = rows.length - kept.length;
+        if (kept.length === 0) return { status: 'inserted', inserted: 0, sceneRowsDropped };
+        answer = await insert(kept, false);
+      }
       if (answer.error) {
         const message = typeof answer.error.message === 'string' ? answer.error.message : '';
         if (message.includes('r1_integrity_erased')) return { status: 'erased' };
@@ -185,7 +218,8 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
         }
         throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
       }
-      return { status: 'inserted', inserted: rowsOf(answer).length };
+      const inserted = rowsOf(answer).length;
+      return sceneRowsDropped === undefined ? { status: 'inserted', inserted } : { status: 'inserted', inserted, sceneRowsDropped };
     },
   };
 }
