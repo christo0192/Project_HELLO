@@ -29,6 +29,10 @@
 --       key (and the API's ON CONFLICT DO NOTHING), append-only, the flag of the same session only,
 --       the erase guard, the erase (no row of the session left in ANY
 --       r1_integrity_* table that has a session_id), the cascades and the privileges.
+--   I13 0221 r1_integrity_scene_notes: catalog posture, the CHECKs, the (session, note id) key,
+--       append-only, the erase guard, the erase (no row of the session left in ANY r1_integrity_* table
+--       with a session_id, found through information_schema), the utterance kind swap and the
+--       note_id / subject pairings, the cascades and the privileges.
 --
 -- Fixture ids live in 7d000000-0000-4000-8000-<kind:4><n:8>; candidate names are "integrity assert
 -- <n>"; no real data.
@@ -1024,6 +1028,229 @@ begin
   end if;
 end
 $x$ $q$, p, (select a.round_id from screening_v2.interview_round_attempts a where a.session_id = p)));
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------------
+-- I13. 0221 r1_integrity_scene_notes
+-- ---------------------------------------------------------------------------------------------
+-- A kept scene note (0221) with sensible defaults; p_cols override any column.
+create function _r1_int_tests.scene_note(p_session uuid, p_cols jsonb default '{}'::jsonb) returns uuid
+language plpgsql as $$
+declare
+  v_id uuid;
+  v_round uuid := (select a.round_id from screening_v2.interview_round_attempts a where a.session_id = p_session);
+  v_row jsonb := jsonb_build_object(
+    'session_id', p_session, 'round_id', v_round, 'note_id', '1-1', 'epoch', 1, 'reason', 'look',
+    'note', '{"faces":"1","glasses":"yes","confidence":"high"}'::jsonb,
+    'frame_key', 'r1/' || v_round::text || '/' || p_session::text || '/integrity/scene-1-1.jpg',
+    'frame_bytes', 41000, 'model', 'deepseek-vl', 'latency_ms', 1800, 'tokens_in', 900, 'tokens_out', 60) || p_cols;
+begin
+  insert into screening_v2.r1_integrity_scene_notes
+    (session_id, round_id, note_id, epoch, reason, note, frame_key, frame_bytes, model, latency_ms, tokens_in, tokens_out)
+  values ((v_row ->> 'session_id')::uuid, (v_row ->> 'round_id')::uuid, v_row ->> 'note_id', (v_row ->> 'epoch')::integer,
+          v_row ->> 'reason', v_row -> 'note', v_row ->> 'frame_key', (v_row ->> 'frame_bytes')::integer, v_row ->> 'model',
+          (v_row ->> 'latency_ms')::integer, (v_row ->> 'tokens_in')::integer, (v_row ->> 'tokens_out')::integer)
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+grant execute on function _r1_int_tests.scene_note(uuid, jsonb) to service_role;
+
+-- An utterance row with 0221's two columns (the 0219 helper names only 0219's).
+create function _r1_int_tests.scene_utterance(p_session uuid, p_kind text, p_turn integer, p_note_id text, p_subject text) returns uuid
+language plpgsql as $$
+declare
+  v_id uuid;
+begin
+  insert into screening_v2.r1_integrity_utterances
+    (session_id, round_id, episode_id, kind, speaker, transcript_turn_index, text, source, note_id, subject)
+  select p_session, a.round_id, 'scene-1', p_kind, 'bot', p_turn, 'Nice glasses, by the way.', 'generated', p_note_id, p_subject
+    from screening_v2.interview_round_attempts a where a.session_id = p_session
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+
+-- Catalog posture.
+do $$
+begin
+  perform _r1_int_tests.assert('I13 r1_integrity_scene_notes exists with RLS on and no policy',
+    (select c.relrowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'screening_v2' and c.relname = 'r1_integrity_scene_notes')
+    and not exists (select 1 from pg_policies p where p.schemaname = 'screening_v2' and p.tablename = 'r1_integrity_scene_notes'));
+  perform _r1_int_tests.assert('I13 r1_integrity_scene_notes: nothing for anon, authenticated, PUBLIC',
+    not has_table_privilege('anon', 'screening_v2.r1_integrity_scene_notes', 'select, insert, update, delete, truncate, references, trigger')
+    and not has_table_privilege('authenticated', 'screening_v2.' || 'r1_integrity_scene_notes', 'select, insert, update, delete, truncate, references, trigger')
+    and not exists (select 1 from information_schema.role_table_grants g
+                     where g.table_schema = 'screening_v2' and g.table_name = 'r1_integrity_scene_notes' and g.grantee = 'PUBLIC'));
+  perform _r1_int_tests.assert('I13 r1_integrity_scene_notes: service_role SELECT and INSERT only',
+    has_table_privilege('service_role', 'screening_v2.r1_integrity_scene_notes', 'select, insert')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_scene_notes', 'update')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_scene_notes', 'delete')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_scene_notes', 'truncate'));
+  perform _r1_int_tests.assert('I13 trigger function r1_integrity_scene_note_guard_insert(): definer, pinned path, no EXECUTE',
+    (select p.prosecdef and p.proconfig = array['search_path=pg_catalog, screening_v2']
+       from pg_proc p where p.oid = 'screening_v2.r1_integrity_scene_note_guard_insert()'::regprocedure)
+    and not has_function_privilege('anon', 'screening_v2.r1_integrity_scene_note_guard_insert()', 'execute')
+    and not has_function_privilege('authenticated', 'screening_v2.r1_integrity_scene_note_guard_insert()', 'execute')
+    and not has_function_privilege('service_role', 'screening_v2.r1_integrity_scene_note_guard_insert()', 'execute'));
+  perform _r1_int_tests.assert('I13 the erase function keeps only its pinned search_path',
+    (select p.prosecdef and p.proconfig = array['search_path=pg_catalog, screening_v2']
+       from pg_proc p where p.oid = 'screening_v2.erase_r1_integrity_rows()'::regprocedure));
+  perform _r1_int_tests.assert('I13 the guard and append-only triggers are in place and enabled',
+    (select count(*) from pg_trigger g join pg_class c on c.oid = g.tgrelid
+      where not g.tgisinternal and g.tgenabled = 'O' and c.relname = 'r1_integrity_scene_notes'
+        and g.tgname in ('trg_r1_integrity_scene_notes_guard', 'trg_r1_integrity_scene_notes_append_only')) = 2);
+  perform _r1_int_tests.assert('I13 0219''s inline kind check is gone and chk_r1_integrity_utterances_kind is in place',
+    not exists (select 1 from pg_constraint k where k.conrelid = 'screening_v2.r1_integrity_utterances'::regclass
+                 and k.conname = 'r1_integrity_utterances_kind_check')
+    and exists (select 1 from pg_constraint k where k.conrelid = 'screening_v2.r1_integrity_utterances'::regclass
+                 and k.conname = 'chk_r1_integrity_utterances_kind'));
+  perform _r1_int_tests.assert('I13 erase_r1_integrity_rows deletes the scene notes (and still every earlier table)',
+    (select position('delete from screening_v2.r1_integrity_scene_notes where session_id = new.session_id' in p.prosrc) > 0
+            and position('delete from screening_v2.r1_integrity_utterances where session_id = new.session_id' in p.prosrc) > 0
+            and position('delete from screening_v2.r1_integrity_flags where session_id = new.session_id' in p.prosrc) > 0
+            and position('delete from screening_v2.r1_integrity_health where session_id = new.session_id' in p.prosrc) > 0
+       from pg_proc p where p.oid = 'screening_v2.erase_r1_integrity_rows()'::regprocedure));
+end;
+$$;
+
+-- The CHECKs, the key, append-only, and the utterance kinds and pairings.
+do $$
+declare
+  s uuid := _r1_int_tests.attempt(30);
+  n uuid;
+begin
+  n := _r1_int_tests.scene_note(s);
+  perform _r1_int_tests.assert('I13 a kept note is stored with created_at',
+    (select x.note_id = '1-1' and x.frame_bytes = 41000 and x.created_at is not null
+       from screening_v2.r1_integrity_scene_notes x where x.id = n));
+  perform _r1_int_tests.assert('I13 every reason and the bounds are accepted',
+    _r1_int_tests.scene_note(s, '{"note_id":"1-2","reason":"first","frame_bytes":307200,"latency_ms":60000,"tokens_in":100000,"tokens_out":10000}') is not null
+    and _r1_int_tests.scene_note(s, '{"note_id":"1-3","reason":"periodic","frame_bytes":1,"latency_ms":0,"tokens_in":0,"tokens_out":0}') is not null
+    and _r1_int_tests.scene_note(s, '{"note_id":"1-4","reason":"change"}') is not null
+    and _r1_int_tests.scene_note(s, '{"note_id":"123456-654321","reason":"second_person"}') is not null);
+  perform _r1_int_tests.raises('I13 the same (session, note id) twice',
+    format('select _r1_int_tests.scene_note(%L)', s), '23505');
+  perform _r1_int_tests.raises('I13 a malformed note id',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1_9"}'), '23514');
+  perform _r1_int_tests.raises('I13 an unknown reason',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1-9","reason":"idle"}'), '23514');
+  perform _r1_int_tests.raises('I13 an epoch below 1',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1-9","epoch":0}'), '23514');
+  perform _r1_int_tests.raises('I13 the note is an object',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1-9","note":["glasses"]}'), '23514');
+  perform _r1_int_tests.raises('I13 the note is at most 2 KB',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, jsonb_build_object('note_id', '1-9', 'note', jsonb_build_object('pad', (select string_agg(md5(i::text), '') from generate_series(1, 80) i)))), '23514');
+  perform _r1_int_tests.raises('I13 a frame is at most 307200 bytes',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1-9","frame_bytes":307201}'), '23514');
+  perform _r1_int_tests.raises('I13 a frame is at least 1 byte',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1-9","frame_bytes":0}'), '23514');
+  perform _r1_int_tests.raises('I13 tokens_out is at most 10000',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1-9","tokens_out":10001}'), '23514');
+  perform _r1_int_tests.raises('I13 a model name is at most 64 characters',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, jsonb_build_object('note_id', '1-9', 'model', repeat('m', 65))), '23514');
+  perform _r1_int_tests.raises('I13 a scene note is never updated',
+    format('update screening_v2.r1_integrity_scene_notes set model = %L where id = %L', 'other', n), 'P0001', 'r1_integrity_append_only');
+
+  -- The two new utterance kinds and their pairings.
+  perform _r1_int_tests.assert('I13 a compliment with its note and subject is stored',
+    _r1_int_tests.scene_utterance(s, 'compliment', 60, '1-1', 'glasses') is not null);
+  perform _r1_int_tests.assert('I13 a scene answer with or without note and subject is stored',
+    _r1_int_tests.scene_utterance(s, 'scene_answer', 61, '1-1', 'top') is not null
+    and _r1_int_tests.scene_utterance(s, 'scene_answer', 62, null, null) is not null);
+  perform _r1_int_tests.assert('I13 a second-person ask and a step-out may carry a note id',
+    _r1_int_tests.scene_utterance(s, 'second_person_ask', 63, '1-2', null) is not null
+    and _r1_int_tests.scene_utterance(s, 'step_out', 64, '1-3', null) is not null);
+  perform _r1_int_tests.raises('I13 a compliment without a subject is refused',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 65, %L, null)', s, 'compliment', '1-1'), '23514');
+  perform _r1_int_tests.raises('I13 a compliment without a note id is refused',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 66, null, %L)', s, 'compliment', 'hair'), '23514');
+  perform _r1_int_tests.raises('I13 a face line carries no note id',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 67, %L, null)', s, 'face_first', '1-1'), '23514');
+  perform _r1_int_tests.raises('I13 a second-person ask carries no subject',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 68, %L, %L)', s, 'second_person_ask', '1-1', 'glasses'), '23514');
+  perform _r1_int_tests.raises('I13 an unknown subject',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 69, %L, %L)', s, 'compliment', '1-1', 'skin'), '23514');
+  perform _r1_int_tests.raises('I13 a malformed utterance note id',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 70, %L, %L)', s, 'compliment', 'x-1', 'glasses'), '23514');
+end;
+$$;
+
+-- The erase: the tombstone removes the scene notes and leaves no row of the session in ANY
+-- screening_v2.r1_integrity_% table that has a session_id column (found through information_schema).
+do $$
+declare
+  s uuid := _r1_int_tests.attempt(31);
+  keep uuid := _r1_int_tests.attempt(32);
+  kn uuid;
+  t text;
+  n bigint;
+  tables integer := 0;
+begin
+  perform _r1_int_tests.recording(s);
+  perform _r1_int_tests.recording(keep);
+  perform _r1_int_tests.scene_note(s);
+  perform _r1_int_tests.scene_note(s, '{"note_id":"1-2"}');
+  perform _r1_int_tests.scene_utterance(s, 'compliment', 10, '1-1', 'glasses');
+  perform _r1_int_tests.utterance(s, '{"transcript_turn_index":11}');
+  perform _r1_int_tests.flag(s);
+  kn := _r1_int_tests.scene_note(keep);
+
+  update screening_v2.interview_round_recordings
+     set status = 'deleted', deleted_at = now(), delete_reason = 'consent_withdrawn', updated_at = now()
+   where session_id = s;
+  perform _r1_int_tests.assert('I13 the erase removes the scene notes',
+    not exists (select 1 from screening_v2.r1_integrity_scene_notes x where x.session_id = s));
+  for t in
+    select distinct c.table_name::text
+      from information_schema.columns c
+      join information_schema.tables tb on tb.table_schema = c.table_schema and tb.table_name = c.table_name
+     where c.table_schema = 'screening_v2' and c.column_name = 'session_id'
+       and c.table_name like 'r1\_integrity\_%' and tb.table_type = 'BASE TABLE'
+     order by 1
+  loop
+    execute format('select count(*) from screening_v2.%I where session_id = $1', t) into n using s;
+    perform _r1_int_tests.assert('I13 the tombstone leaves no row of the session in ' || t, n = 0, n::text);
+    tables := tables + 1;
+  end loop;
+  -- Not vacuous: the five 0173 session tables, 0174's jobs, 0219's utterances and 0221's notes at least.
+  perform _r1_int_tests.assert('I13 the erase check covered every r1_integrity_* table with a session_id', tables >= 8, tables::text);
+  perform _r1_int_tests.assert('I13 and nothing of another session',
+    exists (select 1 from screening_v2.r1_integrity_scene_notes x where x.id = kn));
+  perform _r1_int_tests.raises('I13 an erased attempt refuses a scene note',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', s, '{"note_id":"1-7"}'), 'P0001', 'r1_integrity_erased');
+  update screening_v2.interview_round_recordings set delete_requested_at = now() where session_id = keep;
+  perform _r1_int_tests.raises('I13 an erase-requested attempt refuses a scene note',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', keep, '{"note_id":"1-8"}'), 'P0001', 'r1_integrity_erased');
+end;
+$$;
+
+-- Cascades and privileges.
+do $$
+declare
+  s uuid := _r1_int_tests.attempt(33);
+  p uuid := _r1_int_tests.attempt(34);
+begin
+  perform _r1_int_tests.scene_note(s);
+  delete from screening_v2.call_sessions where id = s;
+  perform _r1_int_tests.assert('I13 the attempt going (its session deleted) removes its scene notes',
+    not exists (select 1 from screening_v2.r1_integrity_scene_notes x where x.session_id = s));
+
+  perform _r1_int_tests.scene_note(p);
+  perform _r1_int_tests.raises_as('anon', 'I13 r1_integrity_scene_notes is closed', 'select * from screening_v2.r1_integrity_scene_notes', '42501');
+  perform _r1_int_tests.raises_as('authenticated', 'I13 r1_integrity_scene_notes is closed', 'select * from screening_v2.r1_integrity_scene_notes', '42501');
+  perform _r1_int_tests.raises_as('service_role', 'I13 r1_integrity_scene_notes is never deleted from by the API',
+    'delete from screening_v2.r1_integrity_scene_notes', '42501');
+  perform _r1_int_tests.raises_as('service_role', 'I13 r1_integrity_scene_notes is never updated by the API',
+    'update screening_v2.r1_integrity_scene_notes set model = ''x''', '42501');
+  perform _r1_int_tests.works_as('service_role', 'I13 the API stores a kept note',
+    format('select _r1_int_tests.scene_note(%L, %L::jsonb)', p, '{"note_id":"2-1"}'));
+  perform _r1_int_tests.works_as('service_role', 'I13 a retried still-done (ON CONFLICT DO NOTHING) succeeds',
+    format($q$insert into screening_v2.r1_integrity_scene_notes (session_id, round_id, note_id, epoch, reason, note, frame_key, frame_bytes, model, latency_ms, tokens_in, tokens_out)
+select %1$L, a.round_id, '1-1', 1, 'look', '{}'::jsonb, 'k', 1, 'm', 0, 0, 0 from screening_v2.interview_round_attempts a where a.session_id = %1$L
+on conflict (session_id, note_id) do nothing$q$, p));
 end;
 $$;
 
