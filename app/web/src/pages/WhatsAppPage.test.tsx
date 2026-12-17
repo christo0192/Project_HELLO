@@ -16,6 +16,7 @@ import type {
   WhatsappConversationListItem,
   WhatsappOverview,
 } from '../lib/whatsapp';
+import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
 import { ADMIN, INTERVIEWER, VIEWER, signedIn } from '../test/signed-in';
 
 const fns = vi.hoisted(() => ({
@@ -236,7 +237,8 @@ describe('WhatsAppPage: access and loading', () => {
   it('never shows internal codes: refusal and state codes come out in words', async () => {
     renderPage('?tab=invite');
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByLabelText(/^Job/), SALES_JOB);
+    await screen.findByLabelText(/^Job/);
+    await pickOption(user, /^Job/, 'Inside Sales Associate');
     expect(await screen.findByText('Waiting for Christy to finish')).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/christy_in_progress|lexy_manual|auto_r1|_/);
   });
@@ -406,7 +408,8 @@ describe('WhatsAppPage: chats', () => {
     renderPage('?tab=chats');
     await screen.findByRole('button', { name: 'Ritika Made-Up' });
     await user.click(screen.getByRole('button', { name: 'Lexy' }));
-    await user.selectOptions(await screen.findByLabelText('Status'), 'booked');
+    await screen.findByLabelText(/^Status/);
+    await pickOption(user, /^Status/, /booked/i);
     await user.type(screen.getByLabelText('Candidate name'), 'Rit');
     await user.click(screen.getByRole('button', { name: 'Search' }));
     await waitFor(() =>
@@ -543,9 +546,9 @@ describe('WhatsAppPage: invite', () => {
     fns.getWhatsappOverview.mockResolvedValue(overview({ switches: { ...overview().switches, lexy: { ...overview().switches.lexy, manual: true } } }));
     const user = userEvent.setup();
     renderPage('?tab=invite');
-    const picker = await screen.findByLabelText(/^Job/);
-    expect(within(picker).queryByText('Program Advisor (AI Interview)')).toBeNull();
-    await user.selectOptions(picker, SALES_JOB);
+    await screen.findByLabelText(/^Job/);
+    expect((await optionsOf(user, /^Job/)).some((o) => o.includes('Program Advisor (AI Interview)'))).toBe(false);
+    await pickOption(user, /^Job/, 'Inside Sales Associate');
     expect(await screen.findByText('Arjun Made-Up')).toBeInTheDocument();
     expect(screen.getByText(LONG_NAME).className).toMatch(/overflow-wrap:anywhere/);
     expect(screen.getByRole('checkbox', { name: 'Select Meera Made-Up' })).toBeDisabled();
@@ -565,7 +568,7 @@ describe('WhatsAppPage: invite', () => {
     const user = userEvent.setup();
     renderPage('?tab=invite');
     expect(await screen.findByText(/Lexy invites by hand are switched off/)).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText(/^Job/), SALES_JOB);
+    await pickOption(user, /^Job/, 'Inside Sales Associate');
     await user.click(await screen.findByRole('checkbox', { name: 'Select Arjun Made-Up' }));
     expect(screen.getByRole('button', { name: 'Send invites (1)' })).toBeDisabled();
   });
@@ -581,7 +584,8 @@ describe('WhatsAppPage: invite', () => {
   it('has no axe violations with candidates listed', async () => {
     const user = userEvent.setup();
     const { container } = renderPage('?tab=invite');
-    await user.selectOptions(await screen.findByLabelText(/^Job/), SALES_JOB);
+    await screen.findByLabelText(/^Job/);
+    await pickOption(user, /^Job/, 'Inside Sales Associate');
     await screen.findByText('Arjun Made-Up');
     await expect(container).toHaveNoViolations();
   });

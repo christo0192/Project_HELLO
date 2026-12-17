@@ -26,7 +26,7 @@ import {
   InlineNotice,
   LoadingPanel,
   SegmentedControl,
-  SelectField,
+  Combobox,
   SlideOver,
   StatusBadge,
   Switch,
@@ -123,15 +123,24 @@ export function WhatsappConversationsTab({ canAdmin, initialNeedsTeam = false }:
         />
         {states.length > 0 && (
           <Field label="Status" className="w-56 max-w-full">
-            {({ id }) => (
-              <SelectField id={id} size="sm" value={stateFilter} onChange={(e) => setStateFilter(e.target.value)}>
-                <option value="">Any status</option>
-                {states.map((code) => (
-                  <option key={code} value={code}>
-                    {(bot === 'lexy' ? lexyStateLabel(code) : stateLabel(code)).label}
-                  </option>
-                ))}
-              </SelectField>
+            {({ id, labelId }) => (
+              <Combobox
+                id={id}
+                labelId={labelId}
+                value={stateFilter}
+                onChange={setStateFilter}
+                options={[
+                  { value: '', label: 'Any status' },
+                  ...states.map((code) => ({ value: code, label: (bot === 'lexy' ? lexyStateLabel(code) : stateLabel(code)).label })),
+                ]}
+                placeholder="Any status"
+                searchLabel="Search statuses"
+                listLabel="Statuses"
+                noun={['status', 'statuses']}
+                size="sm"
+                searchable={false}
+                floating
+              />
             )}
           </Field>
         )}

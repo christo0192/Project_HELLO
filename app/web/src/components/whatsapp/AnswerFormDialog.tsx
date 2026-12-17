@@ -14,7 +14,7 @@ import {
   type WhatsappAnswerBot,
 } from '../../lib/whatsapp';
 import type { CandidateAshbyJob } from '../../types';
-import { Button, Dialog, Field, InlineNotice, SelectField, TextArea } from '../design';
+import { Button, Combobox, Dialog, Field, InlineNotice, TextArea } from '../design';
 import { whatsappErrorLine } from './whatsappErrors';
 
 export interface AnswerDraft {
@@ -111,36 +111,41 @@ export function AnswerFormDialog({
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Bot">
-            {({ id, describedBy }) => (
-              <SelectField
+            {({ id, labelId, describedBy }) => (
+              <Combobox
                 id={id}
+                labelId={labelId}
                 aria-describedby={describedBy}
                 value={form.bot}
-                onChange={(e) => setForm({ ...form, bot: e.target.value as WhatsappAnswerBot })}
-              >
-                {(['lexy', 'both', 'christy'] as const).map((b) => (
-                  <option key={b} value={b}>
-                    {answerBotLabel(b)}
-                  </option>
-                ))}
-              </SelectField>
+                onChange={(next) => setForm({ ...form, bot: next as WhatsappAnswerBot })}
+                options={(['lexy', 'both', 'christy'] as const).map((b) => ({ value: b, label: answerBotLabel(b) }))}
+                placeholder="Choose a bot"
+                searchLabel="Search bots"
+                listLabel="Bots"
+                noun={['bot', 'bots']}
+                size="md"
+                searchable={false}
+              />
             )}
           </Field>
           <Field label="Job">
-            {({ id }) => (
-              <SelectField
+            {({ id, labelId }) => (
+              <Combobox
                 id={id}
+                labelId={labelId}
                 value={form.job_mapping_id ?? ''}
-                onChange={(e) => setForm({ ...form, job_mapping_id: e.target.value === '' ? null : e.target.value })}
-              >
-                <option value="">All jobs</option>
-                {!knownJob && form.job_mapping_id && <option value={form.job_mapping_id}>{editing?.job_title || 'This job'}</option>}
-                {jobs.map((j) => (
-                  <option key={j.id} value={j.id}>
-                    {jobName(j.id)}
-                  </option>
-                ))}
-              </SelectField>
+                onChange={(next) => setForm({ ...form, job_mapping_id: next === '' ? null : next })}
+                options={[
+                  { value: '', label: 'All jobs' },
+                  ...(!knownJob && form.job_mapping_id ? [{ value: form.job_mapping_id, label: editing?.job_title || 'This job' }] : []),
+                  ...jobs.map((j) => ({ value: j.id, label: jobName(j.id) })),
+                ]}
+                placeholder="All jobs"
+                searchLabel="Search jobs"
+                listLabel="Jobs"
+                noun={['job', 'jobs']}
+                size="md"
+              />
             )}
           </Field>
         </div>

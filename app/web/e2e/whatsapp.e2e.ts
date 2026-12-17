@@ -78,7 +78,8 @@ test.describe('the WhatsApp page', () => {
 
   test('invite from a screening job: who can be invited, the message, the result per person', async ({ app, page }, testInfo) => {
     await app.goto('/whatsapp?tab=invite');
-    await page.getByLabel(/^Job/).selectOption({ label: 'Senior Backend Engineer' });
+    await page.getByRole('button', { name: /^Job/ }).click();
+    await page.getByRole('listbox').getByRole('option', { name: /^Senior Backend Engineer/ }).click();
     await expect(page.getByText('Arjun Made-Up')).toBeVisible();
     await expect(page.getByRole('checkbox', { name: 'Select Meera Made-Up' })).toBeDisabled();
     await noSideways(app);
@@ -92,7 +93,8 @@ test.describe('the WhatsApp page', () => {
     await page.getByRole('dialog').getByRole('button', { name: 'Switch on' }).click();
     await expect(page.getByText('Lexy invites by hand is now on.')).toBeVisible();
     await page.getByRole('tab', { name: 'Invite' }).click();
-    await page.getByLabel(/^Job/).selectOption({ label: 'Senior Backend Engineer' });
+    await page.getByRole('button', { name: /^Job/ }).click();
+    await page.getByRole('listbox').getByRole('option', { name: /^Senior Backend Engineer/ }).click();
     await page.getByRole('checkbox', { name: 'Select everyone who can be invited, up to 50' }).check();
     await page.getByRole('button', { name: 'Send invites (2)' }).click();
     const dialog = page.getByRole('dialog', { name: 'Invite 2 candidates to the AI interview' });

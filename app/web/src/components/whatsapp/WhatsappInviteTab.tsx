@@ -17,7 +17,7 @@ import {
   Field,
   InlineNotice,
   LoadingPanel,
-  SelectField,
+  Combobox,
   TBody,
   THead,
   Table,
@@ -120,15 +120,20 @@ export function WhatsappInviteTab({
         <InlineNotice tone="info">Lexy invites by hand are switched off. An admin can switch them on in Overview.</InlineNotice>
       )}
       <Field label="Job" hint="Screening jobs only. Candidates of AI Interview jobs get Lexy's invite when they enter R1, once that switch is on." className="max-w-xl">
-        {({ id, describedBy }) => (
-          <SelectField id={id} aria-describedby={describedBy} value={jobId} onChange={(e) => setJobId(e.target.value)}>
-            <option value="">Choose a job</option>
-            {screeningJobs.map((j) => (
-              <option key={j.id} value={j.id}>
-                {j.name || 'Job not named'}
-              </option>
-            ))}
-          </SelectField>
+        {({ id, labelId, describedBy }) => (
+          <Combobox
+            id={id}
+            labelId={labelId}
+            aria-describedby={describedBy}
+            value={jobId}
+            onChange={setJobId}
+            options={screeningJobs.map((j) => ({ value: j.id, label: j.name || 'Job not named' }))}
+            placeholder="Choose a job"
+            searchLabel="Search screening jobs"
+            listLabel="Screening jobs"
+            noun={['job', 'jobs']}
+            size="md"
+          />
         )}
       </Field>
 
