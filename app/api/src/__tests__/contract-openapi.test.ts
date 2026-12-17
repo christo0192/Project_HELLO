@@ -835,7 +835,11 @@ describe('OpenAPI document integrity', () => {
     // 0216 (M050 WhatsApp, dark) adds TWO: GET /api/candidates/{id}/whatsapp (the candidate page panel)
     //   and /api/integrations/whatsapp/webhook (GET handshake + POST deliveries; inline bodies, no new
     //   schema). 246 + 2 = 248.
-    expect(Object.keys(paths).length).toBe(248);
+    // 0222 (M052 WhatsApp page, Christy and Lexy, dark) adds FIFTEEN under /api/whatsapp: overview,
+    //   switches, conversations (list, one, done), questions (list, dismiss), answers (list and add,
+    //   edit, archive), Lexy invites (invite, eligible, again) and Lexy test numbers (add, clear).
+    //   Inline bodies, no new schema. 248 + 15 = 263.
+    expect(Object.keys(paths).length).toBe(263);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

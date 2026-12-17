@@ -1036,6 +1036,15 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/candidates/:id/whatsapp': ONE_CANDIDATE,
   // M050: Meta's subscription handshake compares a token and echoes a challenge; it reads no data at all.
   '/api/integrations/whatsapp/webhook': 'a handshake: compares one token, echoes one value; no database read',
+  // 0222 (M052 WhatsApp page, dark): each is ONE database function call that pages or bounds in SQL
+  // (conversations and the invitable list at most 100 and 50 a page, questions 50 a page, approved
+  // answers at most 200 active by a CHECK); no id list is read into the API and no `.in()` is sent.
+  '/api/whatsapp/overview': 'one SQL function: switches, counts and the enabled jobs without an R1 stage (configuration); no id-list read',
+  '/api/whatsapp/conversations': 'one SQL function pages in the database (at most 100 rows); no id-list read',
+  '/api/whatsapp/conversations/:threadId': 'one conversation by key: one SQL function, its messages; no id-list read',
+  '/api/whatsapp/questions': 'one SQL function pages in the database (50 a page); no id-list read',
+  '/api/whatsapp/answers': 'one SQL function; at most 200 active answers (CHECK in the writer); no id-list read',
+  '/api/whatsapp/lexy/eligible': 'one SQL function pages one job in the database (50 a page); no id-list read',
   // M045 S10 (404 unless CANDIDATE_LIST_MODE=server): each is ONE database function call (0187) that
   // filters, counts, orders and pages in Postgres over the list read model; no id list is read into the
   // API and no `.in()` is sent. A page answers at most 50 rows, the pick at most 50, the Dashboard's
@@ -1298,6 +1307,9 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   // M044 A5: the same attempts' health rows and post-call jobs (at most 3 tries each).
   { file: 'lib/r1/meet/integrity/staff-store.ts', values: '[...sessionIds]', sites: 2, why: "one round's attempts: a few starts" },
   { file: 'lib/r1/recording/meet-video-store.ts', values: '[...from]', sites: 1, why: 'the compare-and-set source states, a subset of the six video statuses' },
+  // M052: the Lexy invite request's owner check, at most LEXY_INVITE_MAX_ITEMS (50) links and their candidates.
+  { file: 'routes/whatsapp-staff.ts', values: '[...linkIds]', sites: 1, why: 'one invite request, at most 50 application links (schema bound)' },
+  { file: 'routes/whatsapp-staff.ts', values: 'candIds', sites: 1, why: 'the candidates of those at most 50 links' },
   { file: 'lib/r1/meet/integrity/jobs-store.ts', values: '[...from]', sites: 1, why: 'the post-call status source states, a subset of the five post-call statuses (M044 A4)' },
   { file: 'lib/r1/recording/summary.ts', values: 'roundIds', sites: 3, why: "one candidate's R1 rounds" },
   { file: 'lib/r1/review.ts', values: 'otherSessions', sites: 1, why: "one round's attempts: a few starts, less the deciding one" },
