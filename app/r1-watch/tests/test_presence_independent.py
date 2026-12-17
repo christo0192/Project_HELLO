@@ -177,11 +177,7 @@ def test_the_first_state_needs_two_agreeing_observations(first: str) -> None:
     assert p.published == KIND_STATE[first]
 
 
-#: N6 (2026-12-18): the face count is not part of the agreement, so present1/present2 are one state
-_COUNT_ONLY = {"present1", "present2"}
-
-
-@pytest.mark.parametrize("a,b", [ab for ab in itertools.permutations(KIND_STATE, 2) if set(ab) != _COUNT_ONLY])
+@pytest.mark.parametrize("a,b", list(itertools.permutations(KIND_STATE, 2)))
 def test_every_change_needs_two_agreeing_observations(a: str, b: str) -> None:
     p = PresenceTracker()
     _observe(p, a, 0)
@@ -199,7 +195,7 @@ def test_every_change_needs_two_agreeing_observations(a: str, b: str) -> None:
     assert p.changes == 2
 
 
-@pytest.mark.parametrize("a,b", [ab for ab in itertools.combinations(KIND_STATE, 2) if set(ab) != _COUNT_ONLY])
+@pytest.mark.parametrize("a,b", list(itertools.combinations(KIND_STATE, 2)))
 def test_flapping_between_two_states_never_publishes_a_change(a: str, b: str) -> None:
     p = PresenceTracker()
     _observe(p, a, 0)
@@ -215,12 +211,9 @@ def test_flapping_across_three_states_never_publishes() -> None:
     p.sample(1, 0)
     p.sample(1, 500)
     cycle = ["absent", "lag", "present2"]
-    outs = [_observe(p, cycle[i % 3], 1_000 + i * 100) for i in range(300)]
-    # N6: no face/video change is ever published; the present count follows the latest sample,
-    # quietly (once, when it first became 2)
-    quiet = [o for o in outs if o is not None]
-    assert len(quiet) == 1 and quiet[0].quiet and quiet[0].state == PRESENT_2
-    assert p.published == PRESENT_2 and p.changes == 2
+    for i in range(300):
+        assert _observe(p, cycle[i % 3], 1_000 + i * 100) is None
+    assert p.published == PRESENT_1 and p.changes == 1
 
 
 def test_face_count_is_clamped_to_the_api_bound() -> None:

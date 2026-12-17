@@ -126,14 +126,18 @@ class AnalysisPool:
         ``detector_only`` (PR 4 presence samples) skips the landmarker; it is passed on only when
         set, so analysers that predate it keep working for every other sample."""
         try:
-            analyser = self._free.get(timeout=timeout_s)
+            # a presence sample never waits for an analyser: it is shed (a free one seen a moment
+            # ago may be gone), so it cannot hold up the call's own samples
+            analyser = self._free.get_nowait() if detector_only else self._free.get(timeout=timeout_s)
         except queue.Empty:
             return None, 0
         self._mark(+1)
         start = self._clock()
         try:
             sample = analyser.analyse(frame, crop_box, detector_only=True) if detector_only else analyser.analyse(frame, crop_box)
-            return sample, int(round((self._clock() - start) * 1000))
+            # whole milliseconds, truncated as before PR 4. The 0.001 ms only absorbs float error
+            # (10 ms measured as 9.9996 on a clock with a large origin); it is not rounding
+            return sample, int((self._clock() - start) * 1000 + 1e-3)
         finally:
             self._mark(-1)
             self._free.put(analyser)

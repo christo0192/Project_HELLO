@@ -161,15 +161,21 @@ class PresenceTracker:
         self.published = state
         self.changes += 1
 
+    def _key(self, state: PresenceState) -> object:
+        """What two observations must agree on. With presence samples on (``fast_clock`` set) it is
+        face, video and why, and the count follows the latest sample; with them off it is the whole
+        state, count included, exactly as before PR 4 (one sample never publishes a new count)."""
+        return state if self.fast_clock is None else _agree_key(state)
+
     def _observe(self, state: PresenceState, wall_ms: int) -> PresenceOut | None:
-        key = _agree_key(state)
-        if self._candidate is not None and key == _agree_key(self._candidate):
+        key = self._key(state)
+        if self._candidate is not None and key == self._key(self._candidate):
             self._streak += 1
         else:
             self._candidate_since = wall_ms
             self._streak = 1
         self._candidate = state
-        if self.published is not None and key == _agree_key(self.published):
+        if self.published is not None and key == self._key(self.published):
             if state.faces == self.published.faces:
                 return None
             # the same face/video state with another count: the latest count, no agreement needed

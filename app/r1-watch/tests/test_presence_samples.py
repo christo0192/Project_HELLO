@@ -356,8 +356,9 @@ def test_cap_reached_drops_the_still_carries_on_and_is_logged_once() -> None:
 
 @pytest.mark.parametrize("bind,ms", [(OFF_BIND, None), (ON_BIND, 200)])
 def test_n6_a_face_count_flickering_1_2_never_leaves_a_stale_count(bind: Any, ms: int | None) -> None:
-    """N6: agreement is on face/video only; the latest count is published (quietly, so the
-    heartbeat carries it). Before, a 1/2 flicker never agreed and the old count stayed."""
+    """N6: with presence samples on, agreement is on face/video only and the latest count is
+    published (quietly, so the heartbeat carries it). With them off the tracker is exactly as it
+    was before PR 4: a count needs two agreeing samples, so one sample never publishes a count."""
 
     def faces_at(rel: int) -> list[dict[str, Any]]:
         if rel < 10_000:
@@ -368,11 +369,35 @@ def test_n6_a_face_count_flickering_1_2_never_leaves_a_stale_count(bind: Any, ms
     run = feed(build(bind, ms), call(30, faces_at))
     states = [(at, o.state) for at, o in presences(run) if o.state.face != "unknown"]
     assert all(st.face == "present" for _at, st in states)
-    # during the flicker both counts are published; afterwards the count is 2 within a second
+    # samples on: during the flicker both counts are published; samples off: none is (no two
+    # samples agree). Afterwards the count is 2 within a second either way
     counts = {st.faces for at, st in states if 10_000 <= at < 20_000}
-    assert counts == {1, 2}
+    assert counts == ({1, 2} if ms is not None else set())
     assert run.pipe.presence.published == PresenceState("present", 2, "on", "ok")
     assert any(st.faces == 2 for at, st in states if 20_000 <= at <= 21_000) or states[-1][1].faces == 2
+
+
+def test_with_samples_off_one_sample_never_publishes_a_new_face_count() -> None:
+    """The review's B1: with presence samples off the tracker must behave as it did before PR 4.
+    One two-face sample between one-face samples publishes nothing; two agreeing samples do."""
+    from r1_watch.presence import PresenceClock, PresenceTracker
+
+    off = PresenceTracker()
+    assert off.fast_clock is None
+    off.sample(1, 0)
+    assert off.sample(1, 500) is not None
+    assert off.sample(2, 1_000) is None and off.sample(1, 1_500) is None
+    assert off.published == PresenceState("present", 1, "on", "ok") and off.changes == 1
+    assert off.sample(2, 2_000) is None
+    out = off.sample(2, 2_500)
+    assert out is not None and not out.quiet and off.published.faces == 2 and off.changes == 2
+
+    on = PresenceTracker()
+    on.fast_clock = PresenceClock()
+    on.sample(1, 0)
+    on.sample(1, 200)
+    out = on.sample(2, 400)
+    assert out is not None and out.quiet and on.published.faces == 2
 
 
 @pytest.mark.parametrize("bind,ms", [(OFF_BIND, None), (ON_BIND, 200)])
