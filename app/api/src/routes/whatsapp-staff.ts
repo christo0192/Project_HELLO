@@ -475,7 +475,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
       if (!visible.has(x)) results.set(x, { application_link_id: x, outcome: 'refused', code: 'not_found', invite_id: null });
     }
     if (allowed.length > 0) {
-      const source = b.source ?? (allowed.length === 1 ? 'manual' : 'bulk');
+      const source = b.source ?? (ids.length === 1 ? 'manual' : 'bulk');
       const j = await store().lexyRequest(allowed.map((x) => ({ application_link_id: x })), source, actor.id, booking().publicOn, nowIso());
       if (j.status !== 'ok') {
         if (j.status === 'invalid_request') return fail(res, 400, 'invalid_request');
