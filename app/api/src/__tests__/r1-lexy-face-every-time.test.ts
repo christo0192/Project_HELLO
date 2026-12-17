@@ -115,6 +115,24 @@ describe('bind', () => {
     expect(off.body).not.toHaveProperty('face_every_time');
     expect(off.body.presence).toBe(true);
   });
+
+  it('review L1: an invalid face setting raises its closed alert even while the camera truth is not in effect (and is off)', async () => {
+    for (const camera of ['off', 'staff']) {
+      env.R1_LEXY_CAMERA_TRUTH = camera;
+      env.R1_LEXY_FACE_EVERY_TIME = 'garbage';
+      log.error.mockClear();
+      const answer = await bind(BOOKING.id);
+      expect(answer.status).toBe(200);
+      expect(answer.body).not.toHaveProperty('face_every_time');
+      expect(log.error).toHaveBeenCalledWith({ error_category: 'r1_lexy_face_every_time_invalid' });
+      expect(JSON.stringify(log.error.mock.calls)).not.toContain('garbage');
+    }
+    // A valid value raises nothing, camera truth or not.
+    env.R1_LEXY_FACE_EVERY_TIME = 'log';
+    log.error.mockClear();
+    await bind(BOOKING.id);
+    expect(log.error).not.toHaveBeenCalled();
+  });
 });
 
 describe('presence packet fields', () => {
@@ -125,6 +143,22 @@ describe('presence packet fields', () => {
     expect(relay.relay.mock.calls[0]![2]).toMatchObject({ face_every_time: { face_mode: 'say', episode: '1-3', machine: 'abc123' } });
     const bad = await request(app()).post('/v1/presence').set(WATCHER).send(presence({ seq: 2, episode: 'x' }));
     expect(bad.body).toEqual({ error: 'invalid_request', field: 'episode' });
+  });
+
+  it('review L3: the episode must be of the body\'s epoch (400 episode), checked after the fence', async () => {
+    await bind(BOOKING.id);
+    await bind(BOOKING.id); // epoch 2
+    const other = await request(app()).post('/v1/presence').set(WATCHER).send(presence({ epoch: 2, episode: '1-5' }));
+    expect(other.body).toEqual({ error: 'invalid_request', field: 'episode' });
+    expect(relay.relay).not.toHaveBeenCalled();
+    // The stale epoch is still 409 first, whatever the episode.
+    expect((await request(app()).post('/v1/presence').set(WATCHER).send(presence({ epoch: 1, episode: '2-5' }))).body)
+      .toEqual({ error: 'stale_epoch' });
+    const own = await request(app()).post('/v1/presence').set(WATCHER).send(presence({ epoch: 2, seq: 2, episode: '2-5' }));
+    expect(own.status).toBe(200);
+    expect(relay.relay.mock.calls[0]![2]).toMatchObject({ face_every_time: { episode: '2-5' } });
+    // No episode at all is fine.
+    expect((await request(app()).post('/v1/presence').set(WATCHER).send(presence({ epoch: 2, seq: 3 }))).status).toBe(200);
   });
 
   it('mode off: any episode or machine is accepted and dropped; the packet is slice 1\'s', async () => {
@@ -165,6 +199,22 @@ describe('presence stills', () => {
     expect(objects[key]).toBeUndefined();
     env.R1_LEXY_FACE_EVERY_TIME = 'off';
     expect((await request(app()).post('/v1/presence/still-url').send(url())).status).toBe(404);
+  });
+
+  it('review L3: still-url and still-done refuse an episode of another epoch (400 episode, nothing presigned or removed)', async () => {
+    await bind(STAFF.id);
+    await bind(STAFF.id); // epoch 2
+    const server = app();
+    const key = `${STAFF_PREFIX}integrity/presence-1-5.jpg`;
+    objects[key] = { bytes: 4, body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]) };
+    const presign = await request(server).post('/v1/presence/still-url').set(WATCHER).send(url({ epoch: 2, episode: '1-5' }));
+    expect(presign.body).toEqual({ error: 'invalid_request', field: 'episode' });
+    const done = await request(server).post('/v1/presence/still-done').set(WATCHER).send({ booking_id: STAFF.id, epoch: 2, episode: '1-5' });
+    expect(done.body).toEqual({ error: 'invalid_request', field: 'episode' });
+    expect(objects[key]).toBeDefined();
+    expect((await request(server).post('/v1/presence/still-url').set(WATCHER).send(url({ epoch: 2, episode: '2-5' }))).status).toBe(200);
+    // Leading zeros name the same number.
+    expect((await request(server).post('/v1/presence/still-url').set(WATCHER).send(url({ epoch: 2, episode: '02-6' }))).status).toBe(200);
   });
 
   it('a staff trial whose attempt has no session yet: 409 no_session after the fence (never a 404)', async () => {

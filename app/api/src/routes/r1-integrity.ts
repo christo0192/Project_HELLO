@@ -290,10 +290,26 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     return value.setting;
   }
 
-  /** One booking's camera truth and face mode (read once per request). */
+  /**
+   * One booking's camera truth and face mode (read once per request). Both switches are ALWAYS read,
+   * so an invalid face setting raises its alert even while the camera truth is not in effect (it is
+   * then off either way).
+   */
   function lexySight(staffTrial: boolean): { cameraTruth: boolean; faceMode: R1LexyFaceMode } {
     const cameraTruthOn = r1LexyCameraTruthEffective(cameraTruth(), staffTrial);
-    return { cameraTruth: cameraTruthOn, faceMode: cameraTruthOn ? r1LexyFaceMode(faceEveryTime(), staffTrial, true) : 'off' };
+    return { cameraTruth: cameraTruthOn, faceMode: r1LexyFaceMode(faceEveryTime(), staffTrial, cameraTruthOn) };
+  }
+
+  /**
+   * An episode belongs to its own socket epoch (`<epoch>-<n>`, the watcher's `f"{epoch}-{n}"`): its
+   * first number must equal the body's epoch, or the answer is 400 `episode`. Checked after the
+   * fence, so a stale epoch is still 409 `stale_epoch`.
+   */
+  function episodeOfEpoch(episode: string, epochValue: number, res: Response): void {
+    if (Number(episode.slice(0, episode.indexOf('-'))) !== epochValue) {
+      invalid(res, 'episode');
+      throw new Answered();
+    }
   }
 
   /** The master switch's setting, with its alert. */
@@ -719,6 +735,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       return notFound(res);
     }
     await fence(booking, body.epoch, res);
+    if (faceFields.episode !== undefined) episodeOfEpoch(faceFields.episode, body.epoch, res);
     if (booking.sessionId === null) return send(res, 409, { error: 'no_session' });
     const outcome = await presenceRelay.relay(booking.id, booking.sessionId, {
       epoch: body.epoch,
@@ -769,15 +786,19 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   }
 
   /** The booking of a presence still, checked (face mode, capture, session, fence), or an answer. */
-  async function presenceStillBooking(bookingId: string, epochValue: number, res: Response): Promise<R1IntegrityBooking & { sessionId: string; roundId: string }> {
+  async function presenceStillBooking(
+    bookingId: string, epochValue: number, episode: string, res: Response,
+  ): Promise<R1IntegrityBooking & { sessionId: string; roundId: string }> {
     const { booking, mode } = await bookingOf(bookingId, res);
     if (lexySight(booking.staffTrial).faceMode === 'off' || !r1IntegrityCaptureAllowed(mode, booking.staffTrial)) {
       notFound(res);
       throw new Answered();
     }
-    // As /presence: the fence first, then a booking whose attempt has no session (or round) yet is
-    // "not yet", 409 no_session (never a 404, which the watcher reads as final for the socket).
+    // As /presence: the fence first, then the episode's epoch (400 `episode`), then a booking whose
+    // attempt has no session (or round) yet is "not yet", 409 no_session (never a 404, which the
+    // watcher reads as final for the socket).
     await fence(booking, epochValue, res);
+    episodeOfEpoch(episode, epochValue, res);
     if (booking.sessionId === null || booking.roundId === null) {
       send(res, 409, { error: 'no_session' });
       throw new Answered();
@@ -818,7 +839,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
 
   router.post('/presence/still-url', presenceStillGate, watcher, handle(async (req, res) => {
     const body = parse(r1LexyPresenceStillUrlSchema(), req.body, res);
-    const booking = await presenceStillBooking(body.booking_id, body.epoch, res);
+    const booking = await presenceStillBooking(body.booking_id, body.epoch, body.episode, res);
     const { key, objects } = await presenceStillTarget(booking.sessionId, booking.roundId, body.episode, res);
     if (!presenceStillAllowed(booking.id, body.epoch, body.episode)) return send(res, 409, { error: 'cap_reached' });
     let url: string;
@@ -834,7 +855,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
 
   router.post('/presence/still-done', presenceStillGate, watcher, handle(async (req, res) => {
     const body = parse(r1LexyPresenceStillDoneSchema(), req.body, res);
-    const booking = await presenceStillBooking(body.booking_id, body.epoch, res);
+    const booking = await presenceStillBooking(body.booking_id, body.epoch, body.episode, res);
     let target: { key: string; objects: R1ObjectStore };
     try {
       target = await presenceStillTarget(booking.sessionId, booking.roundId, body.episode, res);

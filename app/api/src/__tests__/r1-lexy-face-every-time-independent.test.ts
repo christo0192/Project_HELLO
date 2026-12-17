@@ -490,11 +490,13 @@ describe('3. POST /presence: episode and machine', () => {
         const app = router();
         await bindNew(app, PLAIN.id);
         let seq = 1;
+        // Review L3 (2026-12-17): an episode must be of the body's epoch (1 here), so only those are relayed.
+        const ofEpoch = GOOD_EPISODES.filter((episode) => Number(episode.split('-')[0]) === 1);
         const cases: Array<Record<string, unknown>> = [
           {},
-          ...GOOD_EPISODES.map((episode) => ({ episode })),
+          ...ofEpoch.map((episode) => ({ episode })),
           ...GOOD_MACHINES.map((machine) => ({ machine })),
-          ...GOOD_EPISODES.map((episode, i) => ({ episode, machine: GOOD_MACHINES[i % GOOD_MACHINES.length] })),
+          ...ofEpoch.map((episode, i) => ({ episode, machine: GOOD_MACHINES[i % GOOD_MACHINES.length] })),
         ];
         for (const extra of cases) {
           for (const state of [{ face: 'absent', faces: 0 }, { face: 'present', faces: 1 }, { face: 'unknown', faces: 0, video: 'stalled', why: 'stalled' }]) {
@@ -758,7 +760,8 @@ describe('4. the presence still routes', () => {
 
     it('still-url: the exact bounds pass (bytes 1 and 307200, epoch 1, the longest episode)', async () => {
       const app = await bound();
-      for (const over of [{ bytes: 1 }, { bytes: 307_200 }, { episode: '999999-999999' }, { sha256: '0123456789abcdef'.repeat(4) }]) {
+      // Review L3 (2026-12-17): the longest episode OF EPOCH 1 (an episode must be of the body's epoch).
+      for (const over of [{ bytes: 1 }, { bytes: 307_200 }, { episode: '1-999999' }, { sha256: '0123456789abcdef'.repeat(4) }]) {
         const res = await request(app).post(URL_PATH).set(BEARER).send(stillUrlBody(over));
         expect(res.status, JSON.stringify(over)).toBe(200);
       }

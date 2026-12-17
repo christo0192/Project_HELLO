@@ -299,7 +299,12 @@ export function r1LexyPresenceFaceFieldsSchema() {
     .strict();
 }
 
-/** Lexy vision PR 3: `POST /presence/still-url`, one presence still per episode (live epochs only). */
+/**
+ * Lexy vision PR 3: `POST /presence/still-url`, one presence still per episode (live epochs only).
+ * `sha256` is checked for shape only and never verified against the upload, as with the flag stills
+ * (review N4: kept required because the watcher sends it; still-done checks the size bound and the
+ * JPEG marker). The episode's epoch is checked against `epoch` by the route, after the fence.
+ */
 export function r1LexyPresenceStillUrlSchema() {
   return z
     .object({
