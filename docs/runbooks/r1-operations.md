@@ -5890,12 +5890,19 @@ governor, byte for byte (tests: `app/api/src/__tests__/r1-meet-cpu-switches.test
   `web_gpu` = Recall's 6-core box with WebGL (costs more per bot hour; the owner's decision, he said
   2026-12-07 not to change the size without his word). `web` is accepted but is Recall's 0.25-core
   box: never use it for Lexy. Anything else = `web_4_core` plus one alert
-  `r1_meet_recall_variant_invalid` per bot request. A bad value never fails or delays a bot. A size
+  `r1_meet_recall_variant_invalid` per bot request. A malformed value never fails or delays a bot. A size
   Recall refuses for its body (for example `web_gpu` not enabled on the account) falls back to
   `web_4_core` once, under the Idempotency-Key `<key>-v4`, with one alert
   `r1_meet_recall_variant_refused` (at once when the refusal names `variant`, otherwise after today's
   no-video fallback at the chosen size), so the interview still gets a bot; a 5xx, 429 or timeout
   never triggers it.
+  NOT covered: if Recall answers a size the account is not entitled to with 401, 402 or 403, that
+  is not a body refusal, every bot is deferred and the interview is lost. So make the first call
+  at a new size a staff-trial booking and watch the alerts before any candidate call.
+  Change this setting only when no booking is inside its bot-create window, and never right after
+  a `r1_meet_recall_variant_refused` alert while that booking has no bot attached: Recall caches a
+  refused key for an hour, and a changed size in that hour can leave an orphan bot or a second bot
+  in one interview. Setting or unsetting a secret restarts the API machines.
 - **Only new bots change.** The switches are read when a bot is created (variant, and the page URL
   when the bot is armed at create) or armed (page URL). A bot already scheduled keeps what it was
   created with. No web redeploy is needed: the web reads `gov` and `tmax` from the fragment before

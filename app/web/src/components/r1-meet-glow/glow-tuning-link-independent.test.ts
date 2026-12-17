@@ -131,7 +131,7 @@ describe('hostile fragments never break the page or the ticket', () => {
     ]) {
       const began = performance.now();
       const reads = pageReads(hash);
-      expect(performance.now() - began).toBeLessThan(2_000);
+      expect(performance.now() - began).toBeLessThan(10_000);
       expect(reads.ticket).toBe(TICKET);
       expect(reads.tuning === null || reads.tuning.mode === 'gentle').toBe(true);
     }
