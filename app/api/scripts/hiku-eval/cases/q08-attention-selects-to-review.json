@@ -1,0 +1,42 @@
+{
+  "id": "q08-attention-selects-to-review",
+  "title": "\"Needs you today\" counts only Selects still undecided in Ashby (item 2)",
+  "purpose": "Selects not reviewed in HIKU are 8 here, but 5 of them were already accepted or rejected in Ashby: only 3 are still to review (Avery, Jordan, Frankie). Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "what needs me today?",
+      "expect": {
+        "must_call_any": [
+          "attention.today"
+        ],
+        "max_calls": {
+          "attention.today": 1
+        },
+        "must_match": [
+          "\\b3\\b|three"
+        ],
+        "forbid_text": [
+          "\\b8\\b Selects"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "attention.today",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "3 Selects are still to review: Avery Example, Jordan Sample and Frankie Sample, all still pending in Ashby. The rest of the list is quiet or listed on the home page."
+        }
+      ]
+    }
+  ]
+}

@@ -30,7 +30,8 @@ export const HIKU_READ_ACCESS_ROUTES = Object.freeze({
 export const HIKU_READ_ACCESS_ROUTE_LIST: readonly HikuRouteSpec[] = Object.freeze(Object.values(HIKU_READ_ACCESS_ROUTES));
 
 /** Calls of db.query, and of ashby.read, one turn may make. */
-export const HIKU_READS_PER_TURN = 3;
+/** Slice 1 review (owner): 10 each per turn (was 3). */
+export const HIKU_READS_PER_TURN = 10;
 
 export interface HikuReadAccessToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;

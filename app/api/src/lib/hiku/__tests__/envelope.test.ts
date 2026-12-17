@@ -11,7 +11,7 @@ describe('parseEnvelope: well-formed replies (R22)', () => {
     expect(r).toEqual({
       ok: true,
       say: "Here's the draft.",
-      actions: { ask: ['Cold call?'], tool_calls: [{ tool: 'agents.get', args: { id: 'x' } }], end_turn: false },
+      actions: { ask: ['Cold call?'], tool_calls: [{ tool: 'agents.get', args: { id: 'x' } }], choices: null, end_turn: false },
     });
   });
 
@@ -24,7 +24,7 @@ describe('parseEnvelope: well-formed replies (R22)', () => {
   });
 
   it('missing ask / tool_calls default to empty; empty prose is allowed by the parser', () => {
-    expect(parseEnvelope(block('{"end_turn":true}'))).toEqual({ ok: true, say: '', actions: { ask: [], tool_calls: [], end_turn: true } });
+    expect(parseEnvelope(block('{"end_turn":true}'))).toEqual({ ok: true, say: '', actions: { ask: [], tool_calls: [], choices: null, end_turn: true } });
   });
 
   it('blank asks are dropped', () => {

@@ -95,6 +95,11 @@ export interface HikuToolContext {
   notice?: (text: string) => Promise<void>;
   /** The turn's lease check (R29): throws when the lease is lost. Absent outside an engine turn. */
   guard?: () => void;
+  /**
+   * Slice 1 review: how long (ms) a loopback request may still wait for the per-user limiter, from the
+   * call's own time and the turn's wall clock. Absent outside an engine turn (no wait: `rate_limited`).
+   */
+  limiterWaitMs?: () => number;
 }
 
 /** What a handler answers. `raw` is shaped before anything reaches the model. */

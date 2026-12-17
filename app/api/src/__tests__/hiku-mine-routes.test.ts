@@ -298,7 +298,9 @@ describe('attention', () => {
     expect(first.status).toBe(200);
     expect(first.body.attention.quiet).toBe(true);
     const reads = b.fetch.seen.length;
-    expect(reads).toBe(5);
+    // Calibration slice 1: "Selects to review" reads the list three ways (all, pending, every tracked decision).
+    expect(reads).toBe(7);
+    expect(b.fetch.seen.filter((s) => s.path === '/api/candidates/page')).toHaveLength(3);
     // Review S3: nothing that writes an audit row per read, and no job descriptions.
     expect(b.fetch.seen.map((s) => s.path)).not.toContain('/api/phone/health');
     expect(b.fetch.seen.map((s) => s.path)).not.toContain('/api/roles');

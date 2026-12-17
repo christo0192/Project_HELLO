@@ -38,6 +38,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { sha256Hex } from './canonical.js';
+import { parseChoicesCard } from './choices.js';
 import type { HikuMessage } from './store.js';
 import type { HikuStaffRole, HikuToolCallRow, HikuToolRegistry } from './tools/registry.js';
 
@@ -170,6 +171,11 @@ export interface HikuRenderedToolResult {
   untrusted?: ReadonlyArray<{ source: string; text: string }>;
   /** The message seq this result follows (the last message when the call was made). */
   afterSeq: number;
+  /**
+   * Calibration slice 1 (item 4): what the model wrote beside the calls of this result's step. Not a
+   * message (the user saw it on the status line only); rendered before the result so the model reads it.
+   */
+  interim?: string;
 }
 
 export interface HikuRenderInput {
@@ -187,6 +193,8 @@ export interface HikuRenderInput {
   currentResults: readonly HikuRenderedToolResult[];
   /** One-line reason the previous reply could not be used (the repair step). */
   repairHint?: string | null;
+  /** Slice 1 review: the one last step after a per-turn limit (fixed server text). */
+  finalNote?: string | null;
   boundary: string;
   maxMessages: number;
   maxChars: number;
@@ -235,10 +243,22 @@ interface Part {
   cut: string;
 }
 
+/** Calibration slice 1: the choices a Hiku message offered, as the model reads them back. */
+function choicesLine(card: Record<string, unknown> | null): string {
+  const c = parseChoicesCard(card);
+  if (!c) return '';
+  const qs = c.questions.map((q, i) => `${i + 1}. ${q.header}: ${q.question} (${q.multi_select ? 'any number' : 'one'} of: ${q.options.map((o) => `${o.label} = ${o.description}`).join('; ')}; or something else in their own words)`);
+  return `\n[choices you offered, as buttons: ${qs.join(' ')}]`;
+}
+
 function messagePart(m: HikuMessage): Part {
   const body = m.body ?? '';
   const wrap = (open: string, close: string, content: string): Part => ({ text: `${open}${content}${close}`, cut: `${open}${CUT_MARKER}${close}` });
-  if (m.author === 'user') return wrap(`<user seq=${m.seq}>`, '</user>', escapeText(body));
+  if (m.author === 'user') {
+    // Calibration slice 1: an answer to choices says which message it answers.
+    const answers = m.card?.type === 'choices_answer' && typeof m.card.seq === 'number' && Number.isSafeInteger(m.card.seq) ? ` answers_choices_of=${m.card.seq}` : '';
+    return wrap(`<user seq=${m.seq}${answers}>`, '</user>', escapeText(body));
+  }
   if (m.kind === 'card') {
     const type = typeof m.card?.type === 'string' ? m.card.type : 'card';
     return wrap(`<hiku seq=${m.seq} card="${attr(type)}">`, '</hiku>', `${escapeText(cardSummary(m.card))}${body ? ` ${escapeText(body)}` : ''}`);
@@ -246,7 +266,7 @@ function messagePart(m: HikuMessage): Part {
   if (m.kind === 'notice' || m.kind === 'error' || m.author === 'system') {
     return wrap(`<notice seq=${m.seq}${m.kind === 'error' ? ' kind="error"' : ''}>`, '</notice>', escapeText(body));
   }
-  return wrap(`<hiku seq=${m.seq}>`, '</hiku>', escapeText(body));
+  return wrap(`<hiku seq=${m.seq}>`, '</hiku>', escapeText(`${body}${choicesLine(m.card)}`));
 }
 
 function toolLogPart(turnId: string, calls: readonly HikuToolCallRow[]): Part {
@@ -264,7 +284,9 @@ function resultParts(r: HikuRenderedToolResult, boundary: string, untrustedMax: 
   }
   if (compact && json.length > 2_000) json = JSON.stringify({ truncated: true, note: 'result too long for this step' });
   const open = `<tool_result call="${attr(r.callRef)}" tool="${attr(r.tool)}" status="${attr(r.status)}">`;
-  const parts: Part[] = [{ text: `${open}${escapeText(json)}</tool_result>`, cut: `${open}${CUT_MARKER}</tool_result>` }];
+  const parts: Part[] = [];
+  if (r.interim) parts.push({ text: `<hiku_interim>${escapeText(r.interim)}</hiku_interim>`, cut: `<hiku_interim>${CUT_MARKER}</hiku_interim>` });
+  parts.push({ text: `${open}${escapeText(json)}</tool_result>`, cut: `${open}${CUT_MARKER}</tool_result>` });
   for (const u of r.untrusted ?? []) {
     parts.push({
       text: wrapUntrusted(u.source, u.text, boundary, compact ? Math.min(untrustedMax, 2_000) : untrustedMax),
@@ -291,7 +313,8 @@ export function renderStepInput(input: HikuRenderInput): HikuRendered {
     ? `\n<repair>Your previous reply could not be used: ${escapeText(input.repairHint)}. Write the reply again: the reply text first, then exactly one hiku-actions block at the very end.</repair>`
     : '';
   const personal = input.personal ? `\n${input.personal}` : '';
-  const assemble = (parts: readonly string[]): string => `${context}${personal}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}\n`;
+  const final = input.finalNote ? `\n<limit>${escapeText(input.finalNote)}</limit>` : '';
+  const assemble = (parts: readonly string[]): string => `${context}${personal}\n<transcript>\n${parts.join('\n')}\n</transcript>${repair}${final}\n`;
 
   const partsFor = (messages: readonly HikuMessage[], compact: boolean): Part[] => {
     const parts: Part[] = [];

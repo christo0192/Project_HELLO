@@ -1,0 +1,462 @@
+{
+ "_note": "Invented people for calibration slice 1 (job.pipeline and the attention list): one live job, Customer Success Associate (mapping ...0003, agent ...0003). Every name is made up. Expected answers, computed from this file: 34 people in the whole job; In process 12, Select 6, Borderline 3, Reject 5, No response 3, Disconnected 2 (Hung up 1, Wrong number 1), Advanced 2, Hired 1. In process by reason: no answer and retry due 4 (Morgan, Taylor, Quinn, Rowan; earliest next call tomorrow 10:00 IST), hung up early and retry due 2 (Skyler, Emerson), callback booked 1 (Harper, tomorrow 15:00 IST), waiting for the first call 2 (Finley, Hayden), no usable number 1 (Kendall), duplicate 1 (Reese), do not call 1 (Dakota): 9 of the 12 will be called without anyone acting. By Christy's verdict and Ashby decision: Select 9 (the 6 in the Select group plus the 2 Advanced and 1 Hired): accepted 5, rejected 3, pending 1 (Frankie Sample); Borderline 3: rejected 2, pending 1 (Indigo Testcase); Reject 5: rejected 4, unknown 1. Every scored person is not reviewed in HIKU, so 'Selects not reviewed' is 9 here (11 with Avery and Jordan of candidates.json), but only Frankie is still to review here (3 with Avery and Jordan, both pending in Ashby): the attention list's Selects to review is 3. Slice 1 review: one more person on ANOTHER job (Sales Program Advisor US, mapping ...0001): Ira Example, in process, missed a booked callback (eligible / appointment_missed, last dial disconnected after an answer), new call due tomorrow 11:30 IST; that job now has 6 people (2 Select, 1 Borderline, 1 Reject, 2 In process: Casey Demo and Ira Example). Slice 1 review: the owner's own wording for a job: Program Advisor - US (AI Programs) (mapping ...0005, in reports.json's jobs list only) has 2 people in process, Kit Sample and Lou Example, both waiting for their first call (tomorrow from 09:30 IST); its sibling Program Advisor - India (AI Programs) (...0006) has nobody.",
+ "job_id": "ffffffff-6666-4666-8666-000000000003",
+ "role_id": "aaaaaaaa-1111-4111-8111-000000000003",
+ "job_name": "Customer Success Associate",
+ "people": [
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000001",
+   "name": "Morgan Sample",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "awaiting_retry",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T04:30:00.000Z",
+    "last_outcome": "no_answer",
+    "answered": false
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000002",
+   "name": "Taylor Example",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "awaiting_retry",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T04:30:00.000Z",
+    "last_outcome": "no_answer",
+    "answered": false
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000003",
+   "name": "Quinn Placeholder",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "awaiting_retry",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T06:30:00.000Z",
+    "last_outcome": "busy",
+    "answered": false
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000004",
+   "name": "Rowan Testcase",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "awaiting_retry",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T08:00:00.000Z",
+    "last_outcome": "voicemail",
+    "answered": false
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000005",
+   "name": "Skyler Demo",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "awaiting_retry",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T05:00:00.000Z",
+    "last_outcome": "abandoned_pre_disclosure",
+    "answered": true
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000006",
+   "name": "Emerson Sample",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T05:30:00.000Z",
+    "last_outcome": "disconnected",
+    "answered": true
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000007",
+   "name": "Harper Example",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "scheduled",
+    "reason": "candidate_callback_confirmed",
+    "next_eligible_at": null,
+    "last_outcome": "completed",
+    "answered": true,
+    "callback_at": "{{TOMORROW_IST}}T09:30:00.000Z"
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000008",
+   "name": "Finley Placeholder",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T03:45:00.000Z"
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000009",
+   "name": "Hayden Testcase",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "new",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T03:45:00.000Z"
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000010",
+   "name": "Kendall Demo",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "new",
+   "phone": {
+    "state": "pending_prereqs",
+    "reason": "phone_invalid",
+    "next_eligible_at": null
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000011",
+   "name": "Reese Sample",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "new",
+   "phone": {
+    "state": "pending_prereqs",
+    "reason": "duplicate_application",
+    "next_eligible_at": null
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000012",
+   "name": "Dakota Example",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T04:00:00.000Z",
+    "dnc": true
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000020",
+   "name": "Avery Placeholder",
+   "group": "select",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "accepted",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000021",
+   "name": "Blake Sample",
+   "group": "select",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "accepted",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000022",
+   "name": "Cameron Example",
+   "group": "select",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000023",
+   "name": "Drew Testcase",
+   "group": "select",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000024",
+   "name": "Ellis Demo",
+   "group": "select",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000025",
+   "name": "Frankie Sample",
+   "group": "select",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "pending",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000030",
+   "name": "Gray Example",
+   "group": "borderline",
+   "group_sub": null,
+   "recommendation": "hold",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000031",
+   "name": "Hollis Placeholder",
+   "group": "borderline",
+   "group_sub": null,
+   "recommendation": "hold",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000032",
+   "name": "Indigo Testcase",
+   "group": "borderline",
+   "group_sub": null,
+   "recommendation": "hold",
+   "ta_decision": "pending",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000040",
+   "name": "Jesse Demo",
+   "group": "reject",
+   "group_sub": null,
+   "recommendation": "reject",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000041",
+   "name": "Kai Sample",
+   "group": "reject",
+   "group_sub": null,
+   "recommendation": "reject",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000042",
+   "name": "Lane Example",
+   "group": "reject",
+   "group_sub": null,
+   "recommendation": "reject",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000043",
+   "name": "Marlowe Placeholder",
+   "group": "reject",
+   "group_sub": null,
+   "recommendation": "reject",
+   "ta_decision": "rejected",
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000044",
+   "name": "Noel Testcase",
+   "group": "reject",
+   "group_sub": null,
+   "recommendation": "reject",
+   "ta_decision": null,
+   "status": "screened",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000050",
+   "name": "Oakley Demo",
+   "group": "no_response",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "abandoned_no_answer",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000051",
+   "name": "Parker Sample",
+   "group": "no_response",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "abandoned_no_answer",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000052",
+   "name": "Remy Example",
+   "group": "no_response",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "abandoned_no_answer",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000060",
+   "name": "Sage Placeholder",
+   "group": "disconnected",
+   "group_sub": "abandoned_hung_up",
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000061",
+   "name": "Tatum Testcase",
+   "group": "disconnected",
+   "group_sub": "wrong_number",
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000070",
+   "name": "Umber Demo",
+   "group": "advanced",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "accepted",
+   "status": "advanced",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000071",
+   "name": "Vale Sample",
+   "group": "advanced",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "accepted",
+   "status": "advanced",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000080",
+   "name": "Winter Example",
+   "group": "hired",
+   "group_sub": null,
+   "recommendation": "advance",
+   "ta_decision": "accepted",
+   "status": "advanced",
+   "phone": null
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000090",
+   "name": "Ira Example",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "job_id": "ffffffff-6666-4666-8666-000000000001",
+   "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+   "phone": {
+    "state": "eligible",
+    "reason": "appointment_missed",
+    "next_eligible_at": "{{TOMORROW_IST}}T06:00:00.000Z",
+    "last_outcome": "disconnected",
+    "answered": true
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000091",
+   "name": "Kit Sample",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "job_id": "ffffffff-6666-4666-8666-000000000005",
+   "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T04:00:00.000Z"
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000092",
+   "name": "Lou Example",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "job_id": "ffffffff-6666-4666-8666-000000000005",
+   "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{TOMORROW_IST}}T04:30:00.000Z"
+   }
+  }
+ ]
+}

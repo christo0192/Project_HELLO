@@ -59,11 +59,12 @@ const CASES: Case[] = [
     },
   },
   {
-    name: '3. endless reads: stops at 6 steps',
+    // Slice 1 review: 12 steps a turn, then one last step that may run no tool.
+    name: '3. endless reads: stops at 12 steps plus the last answer step',
     outcomes: Array.from({ length: 20 }, () => reply('', { tool_calls: [read] })),
     check: (t, o) => {
-      expect(o).toMatchObject({ errorCode: 'turn_limit', steps: 6 });
-      expect(t.driver.calls).toHaveLength(6);
+      expect(o).toMatchObject({ errorCode: 'turn_limit', steps: 13 });
+      expect(t.driver.calls).toHaveLength(13);
     },
   },
   {

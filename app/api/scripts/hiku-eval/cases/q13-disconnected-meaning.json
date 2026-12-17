@@ -1,0 +1,40 @@
+{
+  "id": "q13-disconnected-meaning",
+  "title": "What Disconnected means for one job",
+  "purpose": "Explains the Disconnected group with the job's own sub-statuses (Hung up, Wrong number). Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "what does disconnected mean for the customer success associate people?",
+      "expect": {
+        "must_call_any": [
+          "job.pipeline"
+        ],
+        "must_match": [
+          "Hung up",
+          "Wrong number"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Customer Success Associate",
+                "group": "disconnected"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Disconnected means Christy's screening ended without a verdict and nothing more is coming. In Customer Success Associate there are 2: Sage Placeholder (Hung up) and Tatum Testcase (Wrong number)."
+        }
+      ]
+    }
+  ]
+}

@@ -265,7 +265,9 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
     capabilities[key] = reader.bool(sw.name, sw.default);
   }
 
-  const stepsPerTurn = reader.int('HIKU_MAX_STEPS_PER_TURN', 6, 1, 6);
+  // Slice 1 review (owner, 2026-12-17: "looking things up let it keeps going until it has the answer"; this
+  // overrides R17's per-turn numbers): 12 steps, 25 tool calls, 100 loopback requests, 300 s per turn.
+  const stepsPerTurn = reader.int('HIKU_MAX_STEPS_PER_TURN', 12, 1, 12);
   const config: HikuConfig = {
     enabled,
     pilot,
@@ -283,10 +285,10 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
     limits: {
       stepsPerTurn,
       toolCallsPerStep: reader.int('HIKU_MAX_TOOL_CALLS_PER_STEP', 3, 1, 3),
-      toolCallsPerTurn: reader.int('HIKU_MAX_TOOL_CALLS_PER_TURN', 6, 1, 6),
+      toolCallsPerTurn: reader.int('HIKU_MAX_TOOL_CALLS_PER_TURN', 25, 1, 25),
       liveProposalsPerTurn: reader.int('HIKU_MAX_LIVE_PROPOSALS_PER_TURN', 2, 1, 2),
-      loopbackPerTurn: reader.int('HIKU_MAX_LOOPBACK_PER_TURN', 12, 1, 12),
-      turnWallClockMs: reader.int('HIKU_TURN_WALL_CLOCK_MS', 120_000, 10_000, 300_000),
+      loopbackPerTurn: reader.int('HIKU_MAX_LOOPBACK_PER_TURN', 100, 1, 100),
+      turnWallClockMs: reader.int('HIKU_TURN_WALL_CLOCK_MS', 300_000, 10_000, 300_000),
     },
     budgets: {
       userDailySteps: reader.int('HIKU_USER_DAILY_STEPS', 100, 1, 10_000),

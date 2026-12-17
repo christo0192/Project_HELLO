@@ -1,0 +1,13 @@
+{
+  "_note": "Calibration slice 1, case q04: an invented chat from yesterday. Hiku offered to rank two Selects; since then one of them (Cameron Example) was rejected in Ashby (fixtures/pipeline.json). The seeded lines carry no figures.",
+  "messages": [
+    {
+      "author": "user",
+      "body": "which selects in customer success associate still need someone to look at them?"
+    },
+    {
+      "author": "hiku",
+      "body": "Frankie Sample and Cameron Example are the Selects in Customer Success Associate that nobody has reviewed yet. Want me to rank them for you?"
+    }
+  ]
+}

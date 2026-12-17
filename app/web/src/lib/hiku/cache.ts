@@ -183,7 +183,7 @@ export function applyEvents(detail: HikuCachedDetail, events: HikuWireEvent[], r
 }
 
 /** Add our own message before the server answers (design 8.5: optimistic, keyed by client id). */
-export function addOptimistic(detail: HikuCachedDetail, clientMessageId: string, text: string, nowIso: string): HikuCachedDetail {
+export function addOptimistic(detail: HikuCachedDetail, clientMessageId: string, text: string, nowIso: string, card: HikuMessage['card'] = null): HikuCachedDetail {
   const without = detail.messages.filter((m) => !(m.local && m.client_message_id === clientMessageId));
   const message: HikuCachedMessage = {
     id: `local-${clientMessageId}`,
@@ -191,7 +191,7 @@ export function addOptimistic(detail: HikuCachedDetail, clientMessageId: string,
     author: 'user',
     kind: 'text',
     body: text,
-    card: null,
+    card,
     turn_id: null,
     client_message_id: clientMessageId,
     created_at: nowIso,
@@ -211,6 +211,11 @@ export function resolveOptimistic(detail: HikuCachedDetail, clientMessageId: str
   const { local: _local, ...rest } = base;
   const message: HikuCachedMessage = { ...rest, ...stored, client_message_id: clientMessageId };
   return { ...detail, messages: sortMessages([...others, message]) };
+}
+
+/** Calibration slice 1: an answer to choices that was not taken leaves no message (the card says why). */
+export function dropOptimistic(detail: HikuCachedDetail, clientMessageId: string): HikuCachedDetail {
+  return { ...detail, messages: detail.messages.filter((m) => !(m.local && m.client_message_id === clientMessageId)) };
 }
 
 export function failOptimistic(detail: HikuCachedDetail, clientMessageId: string, error: string | null): HikuCachedDetail {

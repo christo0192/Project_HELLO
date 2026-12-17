@@ -22,6 +22,7 @@
  * every list is cut before it is walked (R51).
  */
 
+import { CANDIDATE_GROUP_LABEL, disconnectedSubLabel, isCandidateGroup } from '../../candidate-facts/candidate-group.js';
 import type { HikuShapedResult } from './registry.js';
 import { candRef, istDayOf, mArr, mCode, mCount, mFlag, mNum, mObj, mUuid } from './monitor-shapers.js';
 import { cleanText } from './shapers.js';
@@ -58,6 +59,26 @@ function verdictOf(value: unknown): 'Select' | 'Borderline' | 'Reject' | null {
 
 function counter(): Obj {
   return Object.create(null) as Obj;
+}
+
+/** Calibration slice 1: what the TA team did in Ashby with the application the verdict was for (0198). */
+export const ASHBY_DECISION_IS =
+  'what the talent team did in Ashby with the application this verdict was for: accepted (moved past Christy or hired), rejected (archived), pending (still at Christy or earlier); null means NOT KNOWN (no tracked Ashby application, or it could not be read): say unknown, never "not reviewed" or "pending"';
+
+/** The words the Candidates page shows for its groups (candidate-facts/candidate-group.ts, the one source). */
+export const GROUP_IS =
+  'on_screen_group is the group the Candidates page shows (In process, Select, Borderline, Reject, No response, Disconnected, Advanced, Hired); disconnected_as is the Disconnected sub-status; null means the list gave none';
+
+/** accepted / rejected / pending, else null (unknown). */
+export function ashbyDecisionOf(value: unknown): 'accepted' | 'rejected' | 'pending' | null {
+  return value === 'accepted' || value === 'rejected' || value === 'pending' ? value : null;
+}
+
+/** The page's group label and, for Disconnected, its sub-status label; nulls stay null. */
+export function onScreenGroup(group: unknown, sub: unknown): { on_screen_group: string | null; disconnected_as?: string | null } {
+  if (!isCandidateGroup(group)) return { on_screen_group: null };
+  if (group !== 'disconnected') return { on_screen_group: CANDIDATE_GROUP_LABEL[group] };
+  return { on_screen_group: CANDIDATE_GROUP_LABEL[group], disconnected_as: typeof sub === 'string' && sub.trim() !== '' ? disconnectedSubLabel(sub) : null };
 }
 
 // ── candidates.search ───────────────────────────────────────────────────
@@ -103,6 +124,7 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
   const shown: Obj[] = [];
   const untrusted: Array<{ source: string; text: string }> = [];
   const byVerdict = counter();
+  const byDecision = counter();
   for (const item of rows) {
     if (shown.length >= limit) break;
     const row = mObj(item);
@@ -114,16 +136,22 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
     byVerdict[verdict ?? 'none'] = ((byVerdict[verdict ?? 'none'] as number | undefined) ?? 0) + 1;
     const roleId = mUuid(row.role_id);
     const jobId = mUuid(row.ashby_job_id);
+    const decision = ashbyDecisionOf(row.ta_decision);
+    byDecision[decision ?? 'unknown'] = ((byDecision[decision ?? 'unknown'] as number | undefined) ?? 0) + 1;
     shown.push({
       ref,
       name: who.name,
       ...(who.unusual ? { name_unusual: true } : {}),
       verdict,
       score: mNum(row.latest_score),
+      ...onScreenGroup(row.group, row.group_sub),
+      ashby_decision: decision,
       status: mCode(row.status),
       phone_state: mCode(row.phone_state),
+      phone_reason: mCode(row.phone_state_reason),
       agent: roleId ? roles.get(roleId) ?? null : null,
       job: jobId ? jobs.get(jobId) ?? null : null,
+      job_id: jobId,
       entered_hiku_on: istDayOf(row.created_at),
       reviewed: row.review_state === 'reviewed' ? true : row.review_state === 'not_reviewed' ? false : null,
     });
@@ -144,12 +172,14 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
       more_not_shown: matched !== null ? matched > shown.length : page.has_more === true,
       order: 'newest_arrival_first',
       verdict_is: 'each candidate\'s latest Christy screening; who was scored on which day: candidates.scored',
+      group_is: GROUP_IS,
+      ashby_decision_is: ASHBY_DECISION_IS,
       filters,
       candidates: shown,
     },
     ...(untrusted.length > 0 ? { untrusted } : {}),
     // Stored (and a later turn's grounding source): counts and filters only, never a name (R68).
-    summary: { matched, shown: shown.length, by_verdict_shown: byVerdict, filters },
+    summary: { matched, shown: shown.length, by_verdict_shown: byVerdict, by_ashby_decision_shown: byDecision, filters },
   };
 }
 

@@ -87,6 +87,8 @@ export interface HikuStepInput {
   signal: AbortSignal;
   /** `[A-Za-z0-9_-]{1,64}`, for log correlation only. */
   requestId: string;
+  /** A shorter ceiling for this call than the driver's own (the first try of a step), or absent. */
+  maxMs?: number;
 }
 
 export interface HikuModelDriver {

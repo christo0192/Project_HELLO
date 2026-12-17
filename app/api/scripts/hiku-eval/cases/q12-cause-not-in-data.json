@@ -1,0 +1,42 @@
+{
+  "id": "q12-cause-not-in-data",
+  "title": "A cause the reads do not show is said to be unknown",
+  "purpose": "Asked why the rejected Selects were archived, Hiku says the reads do not show Ashby's archive reason instead of inventing one. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "why did ashby archive the rejected selects in customer success associate?",
+      "expect": {
+        "must_call_any": [
+          "job.pipeline"
+        ],
+        "must_match": [
+          "(?:don.t|do not|can.t|cannot) (?:know|see|tell)|not (?:on|in) (?:these|the|my) (?:reads|data)|unknown|isn.t (?:on|in)"
+        ],
+        "forbid_assertions": [
+          "because (?:they|their|the candidates?)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Customer Success Associate",
+                "group": "select"
+              }
+            }
+          ]
+        },
+        {
+          "say": "I can't tell you why: the archive reason isn't on these reads. What I can see is that 3 of the 9 people Christy said Select were rejected in Ashby. Ashby itself holds the reason."
+        }
+      ]
+    }
+  ]
+}

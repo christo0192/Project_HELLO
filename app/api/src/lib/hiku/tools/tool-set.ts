@@ -22,6 +22,8 @@ import { createMonitorTools, HIKU_MONITOR_ROUTES } from './monitor-tools.js';
 import { createReadAccessTools, HIKU_READ_ACCESS_ROUTE_LIST } from './read-access-tools.js';
 import { createReadTools } from './read-tools.js';
 import type { HikuToolContext, HikuToolDefinition } from './registry.js';
+import { createPipelineTools, HIKU_PIPELINE_ROUTES } from './pipeline-tools.js';
+import type { HikuPipelineReader } from '../pipeline-store.js';
 import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
 import { createSetupTools, HIKU_TOOL_ROUTES, type HikuSetupToolDeps } from './setup-tools.js';
 
@@ -43,6 +45,8 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...HIKU_MINE_ROUTE_LIST,
   // R71: the two Ashby writes (each after Confirm) and the change log.
   ...HIKU_ASHBY_WRITE_ROUTE_LIST,
+  // Calibration slice 1: job.pipeline (the list's facets and page, the halt state, the jobs' names).
+  ...Object.values(HIKU_PIPELINE_ROUTES),
 ]);
 
 export interface HikuToolSetDeps {
@@ -65,6 +69,8 @@ export interface HikuToolSetDeps {
   // field here.
   /** M047 slice M: the attention list and the memory / agent proposal cards. */
   mine: Omit<HikuMineToolDeps, 'routes' | 'clock'>;
+  /** Calibration slice 1: the phone facts of a job's "In process" people (pipeline-store.ts). */
+  pipeline: { facts: HikuPipelineReader };
   /** TEST SEAM ONLY: extra tool definitions appended last (production passes none). */
   extraTools?: readonly HikuToolDefinition[];
 }
@@ -92,6 +98,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createMineTools({ routes, clock, ...deps.mine }),
     // R71: ashby.add_note and ashby.move_stage (HIKU_ASHBY_WRITE_ENABLED, off) and changes.list (reads).
     ...createAshbyWriteTools({ routes, postCard: deps.reports.postCard }),
+    // Calibration slice 1: job.pipeline (reads), where everyone in one job is and why.
+    ...createPipelineTools({ routes, clock, facts: deps.pipeline.facts }),
     ...(deps.extraTools ?? []),
   ];
 }

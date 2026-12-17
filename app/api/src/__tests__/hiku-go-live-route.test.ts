@@ -677,16 +677,18 @@ describe('ashby.enable_mapping: unknown outcomes (R45)', () => {
     ].sort());
   });
 
-  it('the turn\'s loopback cap reached inside the preview: no card, the engine\'s limit wording (not "a read didn\'t answer")', async () => {
-    const b = build({ env: { HIKU_MAX_LOOPBACK_PER_TURN: '3' }, outcomes: [reply('Card.', [ENABLE]), reply('never runs')] });
+  it('the turn\'s loopback cap reached inside the preview: no card, then one last step answers (slice 1 review)', async () => {
+    const b = build({ env: { HIKU_MAX_LOOPBACK_PER_TURN: '3' }, outcomes: [reply('Card.', [ENABLE]), reply('I could not finish the checks, so nothing went live.', [ENABLE])] });
     const id = await newChat(b);
     const turnId = await send(b, id, 'go live');
     expect((await b.mem.getTurn(turnId))?.state).toBe('done');
     expect(b.mem.toolCalls[0]).toMatchObject({ state: 'failed', resultSummary: { status: 'failed', code: 'loopback_limit' } });
-    expect(notices(b, id)).toEqual([HIKU_TEXT.turnLimit]);
+    // The last step runs no tool (its go-live is ignored) and its words are the reply; no dead-end notice.
+    expect(notices(b, id)).toEqual([]);
     expect(b.mem.pendingActions).toEqual([]);
     expect(fake.seen).toHaveLength(3);
-    expect(b.driver.calls).toHaveLength(1);
+    expect(b.driver.calls).toHaveLength(2);
+    expect(b.driver.calls[1].transcript).toContain('<limit>This question has used all its lookups.');
   });
 
   it('halted: the card says no calls start until the halt is cleared', async () => {
