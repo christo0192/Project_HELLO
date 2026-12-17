@@ -68,6 +68,8 @@ SOURCE_GENERATED = "generated"
 SOURCE_FIXED = "fixed"
 
 MAX_WORDS = 16
+#: M3 (review of #649): a pool line is a plain request or thank-you; none is longer than this
+MAX_CHARS = 90
 POOL_MAX_TOKENS = 700
 TOPUP_BELOW = 4
 TOPUP_COUNT = 6
@@ -99,6 +101,11 @@ REASON_ACCUSATION = "accusation"
 REASON_OTHER_PERSON = "other_person"
 REASON_IDENTITY = "identity"
 REASON_CONDUCT = "conduct"
+REASON_CONSEQUENCE = "consequence"
+REASON_OBJECT = "object"
+REASON_MONITORING = "monitoring"
+REASON_DURATION = "duration"
+REASON_ASSUMPTION = "assumption"
 REASON_NO_REQUEST = "no_request"
 REASON_ASKS = "asks"
 REASON_DUPLICATE = "duplicate"
@@ -178,12 +185,13 @@ _ACCUSATION = re.compile(
 _OTHER_PERSON = re.compile(
     r"\b(?:some(?:one|body)|any(?:one|body)|no(?:body|\s+one)|every(?:one|body)|else|others?|"
     r"another|people|persons?|alone|by\s+yourself|on\s+your\s+own|help(?:s|ed|er|ers|ing)?|"
-    r"assist\w*|whisper\w*|friends?|family|colleagues?|partner)\b",
+    r"assist\w*|whisper\w*|friends?|family|colleagues?|partner|who(?:m)?ever|with\s+you)\b",
     re.IGNORECASE,
 )
 # Who the candidate is: an identity check is not a face line.
 _IDENTITY = re.compile(
-    r"\b(?:identit\w*|identif\w*|verif\w*|confirm\w*|prove|proof|really\s+you|"
+    r"\b(?:identit\w*|identif\w*|verif\w*|confirm\w*|prove|proof|really\s+you|still\s+you|"
+    r"(?:i|we)\s+know\s+(?:it'?s|that|you)|"
     r"(?:is|was)\s+(?:that|it|this)\s+you|it'?s\s+(?:really\s+)?you|who\s+(?:is|are|was)|"
     r"impersonat\w*|same\s+person|id)\b",
     re.IGNORECASE,
@@ -197,6 +205,46 @@ _CONDUCT = re.compile(
     r"need(?:s|ed)?\s+to|got\s+to|gotta|important|expect\w*|allowed|permit\w*|"
     r"not\s+(?:okay|ok|alright|all\s+right|acceptable|appropriate|fine|right)|"
     r"no\s+(?:notes|phones|help|talking|looking))\b",
+    re.IGNORECASE,
+)
+# M3 (review of #649): a threat or a consequence ("or we'll", "otherwise", "counts against", "can't
+# continue", "have to stop"), or a claim about the interview's course.
+_CONSEQUENCE = re.compile(
+    r"\bor\s+(?:we|i|else|you|the|this|it)\b|\botherwise\b|\bcounts?\s+against\b|"
+    r"\bagainst\s+you\b|\bscor\w*|\bmarks?\b|\bmarked\b|\bconsequen\w*|\baffect\w*|"
+    r"\b(?:can'?t|cannot|can\s+not|unable\s+to|won'?t\s+be\s+able\s+to)\s+(?:continue|go\s+on|carry\s+on|"
+    r"proceed|move\s+on|keep\s+going)\b|\b(?:stop|end|finish|terminate|cancel)\s+(?:the|this|our)\s+"
+    r"(?:interview|call|session|meeting|round)\b|\bhave\s+to\s+(?:stop|end)\b|\bfinal\b|"
+    r"\b(?:interview|call|session|meeting|round)\s+(?:is\s+|stays\s+|will\s+be\s+)?(?:paused|on\s+hold)\b|"
+    r"\buntil\s+(?:then|you|it)\b|\bresults?\b|\bfail\w*|\bpenalt\w*",
+    re.IGNORECASE,
+)
+# M3: other people and objects or screens she does not know about (and cannot see).
+_OBJECT = re.compile(
+    r"\b(?:mates?|buddy|buddies|guys?|kids?|child(?:ren)?|room\s*mates?|screens?|displays?|"
+    r"monitors?|pens?|pencils?|resources?|materials?|outside|external|walls?|desks?|tables?|"
+    r"keyboards?|typing|type|mouse|windows?|chats?|ai|chatgpt|apps?|board|laptops?|computers?)\b",
+    re.IGNORECASE,
+)
+# M3: logging, recording, review, the recruiter, a report.
+_MONITORING = re.compile(
+    r"\b(?:log(?:s|ged|ging)?|record\w*|review\w*|recruit\w*|reports?|hr|hiring|team|managers?|"
+    r"panel|interviewers?|noted|note\s+(?:this|that|it)|saved|tracked|tracking|evaluat\w*|assess\w*)\b",
+    re.IGNORECASE,
+)
+# M3: a duration or a count she cannot stand behind ("for two minutes", "again", "third time").
+_DURATION = re.compile(
+    r"\b(?:again|twice|thrice|times|(?:second|third|fourth|fifth|last|final|another)\s+time|"
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|a\s+few|few|several|many|couple\s+of)\s+"
+    r"(?:seconds|minutes?|mins?|hours?|times)|minutes?|hours?|a\s+(?:long\s+)?while|long\s+time|"
+    r"ages|so\s+long|too\s+long|for\s+(?:long|ages|a\s+bit))\b",
+    re.IGNORECASE,
+)
+# M3: a guess about the candidate (worried, distracted, ready, hard to read, gone).
+_ASSUMPTION = re.compile(
+    r"\b(?:worr\w*|concern\w*|afraid|seem(?:s|ed)?\s+(?!to\s+have\s+(?:left|frozen|paused|"
+    r"stopped|slipped))\w+|hard\s+to|read\s+you|you\s+(?:look|seem|are|'re)\s+ready|busy|gone|left\s+(?:the\s+call|us|me)|"
+    r"you'?ve\s+left|you\s+have\s+left|above\s+board|things|okay\?|alright\?)\b",
     re.IGNORECASE,
 )
 # Any word about seeing, in any kind of line ("Great to see you again." claims she sees them).
@@ -348,7 +396,7 @@ def line_problem(
         return REASON_EMPTY
     if _MARKUP.search(line):
         return REASON_MARKUP
-    if word_count(line) > MAX_WORDS:
+    if word_count(line) > MAX_WORDS or len(line) > MAX_CHARS:
         return REASON_TOO_LONG
     if _SIGHT_CLAIM.search(line) or _SEE_WORD.search(line):
         return REASON_SIGHT
@@ -362,6 +410,16 @@ def line_problem(
         return REASON_IDENTITY
     if _CONDUCT.search(line):
         return REASON_CONDUCT
+    if _CONSEQUENCE.search(line):
+        return REASON_CONSEQUENCE
+    if _OBJECT.search(line):
+        return REASON_OBJECT
+    if _MONITORING.search(line):
+        return REASON_MONITORING
+    if _DURATION.search(line):
+        return REASON_DURATION
+    if _ASSUMPTION.search(line):
+        return REASON_ASSUMPTION
     sentences = split_sentences(line)
     requests = any(_REQUEST.search(sentence) for sentence in sentences)
     if kind in REQUEST_KINDS and not requests:

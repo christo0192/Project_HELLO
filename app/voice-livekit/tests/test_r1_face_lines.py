@@ -188,6 +188,102 @@ class TestPoolLinesStayOnTheFace(unittest.TestCase):
                         )
 
 
+class TestOnlyAPlainRequestOrThankYou(unittest.TestCase):
+    """Review of #649, M3: threats, consequences, identity, other people and objects, monitoring,
+    durations and counts, guesses about the candidate, and long lines are all refused."""
+
+    def guard(self) -> dict:
+        with mock.patch.dict(os.environ, {"R1_LEXY_SIGHT": "on"}):
+            return dict(r1_face_lines.step1_sight(object()).guard_fields)
+
+    REVIEW = [  # the review's lines, each accepted before this fix
+        ("repeat", "Please return to frame or we'll stop the interview."),
+        ("repeat", "Please move back into frame, it counts against you otherwise."),
+        ("repeat", "Please come back on camera, we can't continue without it."),
+        ("repeat", "Please come back into frame so I know it's still you."),
+        ("repeat", "Tell your mate to leave and come back into frame please."),
+        ("repeat", "Please look at the camera, not the second screen."),
+        ("repeat", "Please put down the pen and come back into frame."),
+        ("repeat", "Please return to frame; no outside resources."),
+        ("repeat", "Please come back into frame and keep things above board."),
+        ("repeat", "Please come back into frame; this session is being logged."),
+        ("repeat", "Please come back into frame, Asha, the recruiter will review this."),
+        ("repeat", "Please come back into frame, your face has been gone for two minutes."),
+        ("repeat", "Please come back into frame, I'm only getting the wall."),
+        # the rest of the reviewer's probe
+        ("repeat", "Please come back where the camera can find you; you've been gone a long time."),
+        ("repeat", "Please come back into frame, I'm worried you've left."),
+        ("first", "Please sit back in front of the camera, it's hard to read you otherwise."),
+        ("repeat", "Please step back into the camera's view; the interview is paused until then."),
+        ("repeat", "Please come back into frame; this will affect your score."),
+    ]
+    OURS = [
+        ("repeat", "Please come back into frame, otherwise this round won't count."),
+        ("repeat", "Please come back into frame or this may count against your result."),
+        ("repeat", "Please come back into frame so we can keep going with the round, or else we stop."),
+        ("repeat", "Please come back into frame; I'll make a note of this for the team."),
+        ("repeat", "Please come back into frame, this is being recorded."),
+        ("repeat", "Please come back into frame, the hiring manager will check this later."),
+        ("repeat", "Please come back into frame, and put the phone away."),
+        ("repeat", "Please come back into frame and close that laptop."),
+        ("repeat", "Please come back into frame, whoever is with you can step out."),
+        ("repeat", "Please come back into frame, this is the third time."),
+        ("repeat", "Please come back into frame again, you've been away for five minutes."),
+        ("repeat", "Please come back into frame, you've been gone ages."),
+        ("repeat", "Please come back into frame so I know you are you."),
+        ("repeat", "Please come back into frame, we need to be sure it is really you."),
+        ("repeat", "Please come back into frame, the interview is on hold until you do."),
+        ("first", "Please move back into frame, you seem busy over there."),
+        ("first", "Could you come back into frame, and keep your hands on the desk?"),
+        ("ack", "Thanks, and please don't use the chat window."),
+        ("repeat", "Please come back into frame, I'm afraid we can't carry on otherwise."),
+        ("repeat", "Could you please return to the frame, because this part of the interview is "
+                   "important to how we assess everyone today?"),
+    ]
+    PLAIN = [  # plain requests and thank-yous stay accepted
+        ("first", "Could you shift back into frame, please?"),
+        ("repeat", "Please move back into the camera's view."),
+        ("repeat", "Would you mind coming back into frame?"),
+        ("ack", "Thank you, that's perfect."),
+        ("ack", "Lovely, thanks for that."),
+        ("past", "Your face slipped out of frame briefly. Please keep in view."),
+    ]
+
+    def test_the_review_lines_and_ours_are_refused(self) -> None:
+        guard = self.guard()
+        self.assertGreaterEqual(len(self.OURS), 12)
+        for kind, text in self.REVIEW + self.OURS:
+            with self.subTest(text=text):
+                self.assertIsNotNone(line_problem(kind, text, first_name="Asha", guard_fields=guard))
+
+    def test_the_new_families_give_their_reason(self) -> None:
+        guard = self.guard()
+        table = [
+            ("repeat", "Please come back into frame, otherwise we stop here.", "consequence"),
+            ("repeat", "Please come back into frame, the camera feed matters for your score.", "consequence"),
+            ("repeat", "Please put down the pen and come back into frame.", "object"),
+            ("repeat", "Please come back into frame; this session is being logged.", "monitoring"),
+            ("repeat", "Please come back into frame, your face has been gone for two minutes.", "duration"),
+            ("repeat", "Please come back into frame, I'm worried you've left.", "assumption"),
+            ("repeat", "Please come back into frame so I know it's still you.", "identity"),
+            ("repeat", "Please come back into frame now, "
+                       "and then we can carry on with the questions without any delay.", "too_long"),
+        ]
+        for kind, text, reason in table:
+            with self.subTest(text=text):
+                self.assertEqual(line_problem(kind, text, first_name="Asha", guard_fields=guard), reason)
+
+    def test_plain_lines_and_every_fixed_and_good_line_pass(self) -> None:
+        guard = self.guard()
+        lines = list(self.PLAIN)
+        for source in (FIXED_LINES, GOOD):
+            lines += [(kind, text) for kind, texts in source.items() for text in texts]
+        for kind, text in lines:
+            with self.subTest(text=text):
+                self.assertLessEqual(len(text), r1_face_lines.MAX_CHARS)
+                self.assertIsNone(line_problem(kind, text, first_name="Asha", guard_fields=guard))
+
+
 class TestHappyPath(unittest.IsolatedAsyncioTestCase):
     async def test_one_generation_fills_the_pool_and_hands_out_a_line(self) -> None:
         runner = FakeRunner("```json\n" + json.dumps(GOOD) + "\n```")
