@@ -59,8 +59,8 @@ describe('phase vocabulary', () => {
     expect(R1_PHASE_ATTRIBUTE).toMatch(/^[a-z]+$/);
   });
 
-  it('is the worker R1Phase enum plus the terminal ended, value for value', () => {
-    expect([...R1_PHASES]).toEqual([...WORKER_PHASES, 'ended']);
+  it('is the worker R1Phase enum plus the published-only paused_face and the terminal ended', () => {
+    expect([...R1_PHASES]).toEqual([...WORKER_PHASES, 'paused_face', 'ended']);
   });
 
   // Skipped, and named so in the report, until PR-4a's worker core is on this branch.
@@ -104,8 +104,16 @@ describe('phase vocabulary', () => {
     });
   });
 
+  it('names the face pause neutrally: it claims nothing about the camera or the microphone', () => {
+    expect(R1_PHASE_LABELS.paused_face).toEqual({
+      label: 'Interview paused',
+      detail: 'Your interviewer will continue in a moment.',
+    });
+  });
+
   it('accepts exact vocabulary only', () => {
     expect(parseR1Phase('paused_media')).toBe('paused_media');
+    expect(parseR1Phase('paused_face')).toBe('paused_face');
     // A phase a future worker adds is ignored, never rendered (how an older page treats paused_media).
     expect(parseR1Phase('paused_for_something_new')).toBeNull();
     expect(parseR1Phase('roleplay')).toBe('roleplay');
@@ -151,9 +159,16 @@ describe('lead card visibility', () => {
     expect(isLeadCardVisible('paused_media', null)).toBe(false);
     expect(isR1ResumingPause('paused_media')).toBe(true);
     expect(isR1ResumingPause('paused_disconnected')).toBe(true);
-    for (const phase of R1_PHASES.filter((p) => p !== 'paused_media' && p !== 'paused_disconnected')) {
+    const pauses: readonly string[] = ['paused_media', 'paused_disconnected', 'paused_face'];
+    for (const phase of R1_PHASES.filter((p) => !pauses.includes(p))) {
       expect(isR1ResumingPause(phase)).toBe(false);
     }
+  });
+
+  it('follows the resume phase while a Meet interview is paused for the face', () => {
+    expect(isR1ResumingPause('paused_face')).toBe(true);
+    expect(isLeadCardVisible('paused_face', 'roleplay')).toBe(true);
+    expect(isLeadCardVisible('paused_face', 'icebreaker')).toBe(false);
   });
 });
 

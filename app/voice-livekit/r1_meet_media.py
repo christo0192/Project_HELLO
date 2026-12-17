@@ -542,7 +542,8 @@ class MeetMediaMixin:
         self._flush_candidate_row()  # type: ignore[attr-defined]
         self.machine.begin_media_pause()  # type: ignore[attr-defined]
         self._sync_rpleft_heartbeat()  # type: ignore[attr-defined]
-        # FACE hook: a face episode publishes ``paused_face`` (the page freezes its clock on it).
+        # FACE hook: a face episode publishes ``paused_face`` (the page reads it as a pause and freezes
+        # the mock-call clock: app/web/src/lib/r1/r1-phase.ts, "Interview paused", a neutral line).
         self._publish_phase(published or self.machine.phase.value)  # type: ignore[attr-defined]
         # S stops in the pause, so the S=32:00 forced close must not fire in it either: it is
         # scheduled again from the remaining S when the pause ends.
