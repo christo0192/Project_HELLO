@@ -110,7 +110,7 @@ export function WhatsappAnswersTab({ canAdmin, jobs }: { canAdmin: boolean; jobs
         <EmptyPanel
           compact
           title={archived ? 'No archived answers' : 'No approved answers yet'}
-          hint={archived ? undefined : 'Lexy answers from the job description and the interview facts. Add an answer for anything else candidates ask.'}
+          hint={archived ? undefined : 'Christy and Lexy answer from the job description and what they know about the call or the interview. Add an answer for anything else candidates ask.'}
         />
       )}
       {state.status === 'ready' && state.items.length > 0 && (
@@ -188,7 +188,7 @@ export function WhatsappAnswersTab({ canAdmin, jobs }: { canAdmin: boolean; jobs
         onClose={() => (busy ? undefined : setArchiving(null))}
         idPrefix="wa-archive"
         title="Archive this answer?"
-        description="Lexy stops using it. Candidates who ask this get the line that she does not have that detail."
+        description="The bots stop using it. Candidates who ask this get the line that the bot does not have that detail."
         returnFocusRef={openerRef}
         busy={busy}
       >

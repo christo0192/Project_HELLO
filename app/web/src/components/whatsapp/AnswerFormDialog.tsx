@@ -1,6 +1,6 @@
 /**
- * Add or edit one approved answer (M052 design 6.2). Lexy answers candidates from these, word for
- * word (she may translate them). Live character counts; no link, email address or phone number
+ * Add or edit one approved answer (M052 design 6.2). Lexy and Christy answer candidates from these,
+ * word for word (they may translate them). Live character counts; no link, email address or phone number
  * (checked here and again by the API).
  */
 import { useEffect, useState, type RefObject } from 'react';
@@ -97,7 +97,7 @@ export function AnswerFormDialog({
       onClose={() => (busy ? undefined : onClose())}
       idPrefix="wa-answer"
       title={editing ? 'Edit approved answer' : 'Add an approved answer'}
-      description="Lexy uses this answer as written when a candidate asks this. She never adds to it."
+      description="The bot uses this answer as written when a candidate asks this, and never adds to it."
       returnFocusRef={returnFocusRef}
       busy={busy}
     >
@@ -110,7 +110,7 @@ export function AnswerFormDialog({
         }}
       >
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Bot" hint={form.bot === 'christy' ? 'Christy does not use approved answers yet.' : undefined}>
+          <Field label="Bot">
             {({ id, describedBy }) => (
               <SelectField
                 id={id}

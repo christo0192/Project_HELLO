@@ -74,7 +74,7 @@ export function WhatsappQuestionsTab({ canAdmin, jobs, onChanged }: { canAdmin: 
     <div className="space-y-4">
       <p className="text-body text-ink-secondary">
         Candidates asked these and got the line "I don't have that detail right now, but I can help with questions about the role or the next step".
-        {canAdmin ? ' Add an answer and Lexy uses it from the next question on.' : ' An admin can add an answer.'}
+        {canAdmin ? ' Add an answer and the bot uses it from the next question on.' : ' An admin can add an answer.'}
       </p>
       {error && (
         <InlineNotice tone="danger" role="alert">

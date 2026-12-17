@@ -64,6 +64,18 @@ export interface ChatInput {
   hours: { open: string; close: string };
   /** The thread, oldest first. The last message must be the candidate's. */
   chat: readonly ChatMessage[];
+  /**
+   * M052: the answers staff approved in HIKU for Christy (bot christy or both, this job and all jobs),
+   * newest first. Undefined when they could not be read (0222 missing, a failed read): Christy then
+   * behaves exactly as before. With answers, money, lengths of time and clock times are also allowed
+   * when the exact words are in an approved answer or the job description.
+   */
+  approvedAnswers?: readonly ApprovedAnswer[];
+}
+
+export interface ApprovedAnswer {
+  question: string;
+  answer: string;
 }
 
 export type ChatResult =
@@ -169,6 +181,21 @@ export const CHAT_SYSTEM_PROMPT = [
   'Output format: {"action": "<one of actions>", "reply": "<text>"}',
 ].join('\n');
 
+/**
+ * M052: added to the system prompt only when approved answers are sent, so a chat without them gets
+ * the prompt above byte for byte.
+ */
+export const APPROVED_ANSWERS_RULE = [
+  '',
+  'Approved answers:',
+  '- "approved_answers" holds answers the hiring team approved. When the candidate asks one of those questions, answer with that approved answer as written (you may translate it, never add to it or change a number). For exactly what an approved answer says, it wins over rules 4, 5, 7 and 9. Anything it does not say still follows those rules.',
+].join('\n');
+
+/** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
+export function chatSystemPromptFor(withAnswers: boolean): string {
+  return withAnswers ? `${CHAT_SYSTEM_PROMPT}\n${APPROVED_ANSWERS_RULE}` : CHAT_SYSTEM_PROMPT;
+}
+
 /** What Christy may say about when she calls, from lane and state (design section 6 codes). */
 export function callStatusFor(lane: 'warm' | 'cold', state: string): string {
   if (lane === 'warm' && state === 'notice_sent') return 'You will call shortly, within calling hours.';
@@ -208,6 +235,10 @@ const MAX_CHAT_MESSAGES = 10;
 const MAX_MESSAGE_CHARS = 1_000;
 const MAX_TITLE_CHARS = 200;
 const MAX_DESCRIPTION_CHARS = 4_000;
+const MAX_ANSWERS = 40;
+const MAX_ANSWERS_CHARS = 8_000;
+const MAX_ANSWER_QUESTION_CHARS = 300;
+const MAX_ANSWER_TEXT_CHARS = 600;
 const PROPOSALS: readonly ChatProposal[] = ['yes', 'no', 'stop', 'tomorrow'];
 const ACTIONS = new Set(['reply', 'yes', 'no', 'stop', 'tomorrow', 'handoff']);
 const STATE_CODE = /^[a-z0-9_]{1,48}$/;
@@ -243,6 +274,28 @@ interface PreparedInput {
   hours: { open: string; close: string };
   chat: ChatMessage[];
   latest: string;
+  /** Null when the answers could not be read: the prompt and the filter stay exactly as before M052. */
+  answers: ApprovedAnswer[] | null;
+}
+
+/** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
+function prepareAnswers(raw: unknown): ApprovedAnswer[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: ApprovedAnswer[] = [];
+  let budget = MAX_ANSWERS_CHARS;
+  for (const a of raw) {
+    if (out.length >= MAX_ANSWERS) break;
+    if (!a || typeof a !== 'object') continue;
+    const r = a as { question?: unknown; answer?: unknown };
+    if (typeof r.question !== 'string' || typeof r.answer !== 'string') continue;
+    const question = cut(flatten(r.question), MAX_ANSWER_QUESTION_CHARS);
+    const answer = cut(flatten(r.answer), MAX_ANSWER_TEXT_CHARS);
+    if (question === '' || answer === '') continue;
+    if (question.length + answer.length > budget) break;
+    budget -= question.length + answer.length;
+    out.push({ question, answer });
+  }
+  return out;
 }
 
 function prepare(input: ChatInput): PreparedInput | { code: string } {
@@ -273,7 +326,10 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
   const recent = chat.slice(-MAX_CHAT_MESSAGES);
   const last = recent[recent.length - 1];
   if (!last || last.from !== 'candidate') return { code: 'no_candidate_text' };
-  return { title, description, lane, state, allowed, hours: { open, close }, chat: recent, latest: last.text };
+  return {
+    title, description, lane, state, allowed, hours: { open, close }, chat: recent, latest: last.text,
+    answers: prepareAnswers(input.approvedAnswers),
+  };
 }
 
 /** The user message: JSON only, the candidate's words inside `chat` as data. */
@@ -299,6 +355,7 @@ function userPrompt(p: PreparedInput): string {
     buttons: buttonLabelsFor(p.lane, p.state),
     actions: ['reply', 'handoff', ...p.allowed],
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
+    ...(p.answers !== null && p.answers.length > 0 ? { approved_answers: p.answers } : {}),
     chat: p.chat,
   });
 }
@@ -427,12 +484,28 @@ export function filterReply(
   hours: { open: string; close: string } = { open: '09:00', close: '21:00' },
   jobDescription = '',
   call?: FilterCallContext,
+  /**
+   * M052: the approved answers' text when they were read (else undefined: the filter is exactly as
+   * before). Then money is allowed when the exact words are in an approved answer or the job
+   * description, and lengths of time and clock times when they are in an approved answer too.
+   */
+  approvedText?: string,
 ): string | null {
   if (typeof text !== 'string') return 'filter_empty';
   const t = text.replace(CURLY_QUOTES, "'").trim();
   if (t === '') return 'filter_empty';
   if (Array.from(t).length > 500) return 'filter_long';
+  const approved = typeof approvedText === 'string' ? approvedText.slice(0, MAX_ANSWERS_CHARS * 2) : null;
+  const moneySource = approved === null
+    ? null
+    : `${typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS) : ''}\n${approved}`.toLowerCase().replace(/\s+/g, ' ');
   for (const [code, re] of FILTERS) {
+    if (code === 'filter_money' && moneySource !== null) {
+      for (const m of t.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))) {
+        if (!moneySource.includes(m[0].toLowerCase().replace(/\s+/g, ' '))) return code;
+      }
+      continue;
+    }
     if (re.test(t)) return code;
   }
   if (CALLER_FILTERS.some((re) => re.test(t))) return 'filter_caller';
@@ -443,14 +516,16 @@ export function filterReply(
   }
   if (RELATIVE_TIME.test(t)) return 'filter_time';
   // A length for the call is not a fact Christy has; a length the job description states is.
-  const jd = typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS).toLowerCase() : '';
+  const jd = (typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS).toLowerCase() : '')
+    + (approved !== null ? `\n${approved.toLowerCase()}` : '');
   for (const m of t.matchAll(CALL_DURATION)) {
     if (!jd.includes(m[0].toLowerCase())) return 'filter_call_fact';
   }
   // Times the code decided (the calling hours) and times in the job description (a shift) are fine.
   const allowed = new Set([hhmmMinutes(hours.open), hhmmMinutes(hours.close)]);
-  if (typeof jobDescription === 'string' && jobDescription !== '') {
-    for (const time of clockTimes(jobDescription.slice(0, MAX_DESCRIPTION_CHARS))) {
+  const timeSource = `${typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS) : ''}${approved !== null ? `\n${approved}` : ''}`;
+  if (timeSource.trim() !== '') {
+    for (const time of clockTimes(timeSource)) {
       if (time.minutes === null) continue;
       allowed.add(time.minutes);
       if (time.ambiguous && time.minutes < 12 * 60) allowed.add(time.minutes + 12 * 60);
@@ -542,6 +617,12 @@ function clampTimeout(value: unknown): number {
     : WHATSAPP_CHAT_TIMEOUT_MS;
 }
 
+/** The approved answers as one text for the filter; undefined when they were not read (the filter as before). */
+export function approvedTextOf(answers: readonly ApprovedAnswer[] | null | undefined): string | undefined {
+  if (answers === null || answers === undefined) return undefined;
+  return answers.map((a) => `${a.question}\n${a.answer}`).join('\n');
+}
+
 /** Make sure a question about being a bot is answered honestly whatever else happened. */
 function honest(result: ChatResult, aiQuestion: boolean): ChatResult {
   if (!aiQuestion || result.kind === 'confirm') return result;
@@ -581,7 +662,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     try {
       raw = await runner.runDeepseek(userPrompt(p), {
         model,
-        system: CHAT_SYSTEM_PROMPT,
+        system: chatSystemPromptFor(p.answers !== null && p.answers.length > 0),
         timeoutMs: clampTimeout(deps.timeoutMs),
         reasoningEffort: 'none',
         responseFormat: 'json_object',
@@ -607,7 +688,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     }
 
     const text = answer.reply.replace(/\s+/g, ' ').trim();
-    const refused = filterReply(text, p.hours, p.description, { lane: p.lane, state: p.state });
+    const refused = filterReply(text, p.hours, p.description, { lane: p.lane, state: p.state }, approvedTextOf(p.answers));
     if (refused !== null) {
       // She wanted to say she will call although nobody tapped Yes: send the Yes question instead.
       if (refused === 'filter_call_promise' && !aiQuestion && canAskForYes(p)) return { kind: 'confirm', action: 'yes' };

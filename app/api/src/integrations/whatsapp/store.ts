@@ -86,6 +86,11 @@ export interface WhatsappStore {
   overview(now: string): Promise<Json>;
   setSwitch(sw: string, on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
   candidateView(candidateId: string): Promise<Json | null>;
+  /**
+   * M052: the approved answers (0222 `whatsapp_answers_list`, active rows only) for Christy's chat.
+   * Optional so older doubles still fit; `not_deployed` before 0222 is applied.
+   */
+  answersList?(): Promise<Json>;
 }
 
 /** PostgREST / Postgres: the function is not in the schema cache, or does not exist. */
@@ -138,6 +143,7 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
     applyStatuses: (list, now) => call('whatsapp_apply_statuses', { p_items: list, p_now: now }),
     recordInbound: (list, chatEnabled, now) =>
       call('whatsapp_record_inbound', { p_items: list, p_chat_enabled: chatEnabled, p_now: now }),
+    answersList: () => call('whatsapp_answers_list', { p_include_archived: false }),
     async chatClaim(now, limit, dailyTurns) {
       const j = await call('whatsapp_chat_claim', { p_now: now, p_limit: limit, p_daily_turns: dailyTurns });
       return { status: String(j.status), items: items<ClaimedChat>(j) };
