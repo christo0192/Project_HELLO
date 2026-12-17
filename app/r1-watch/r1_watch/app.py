@@ -119,7 +119,9 @@ def job_deps_factory(settings: Settings, engines: EngineSet):  # type: ignore[no
     return make
 
 
-def real_deps_factory(engines: EngineSet):  # type: ignore[no-untyped-def]
+def real_deps_factory(engines: EngineSet, presence_sample_ms: int | None = None):  # type: ignore[no-untyped-def]
+    """``presence_sample_ms``: PR 4's presence-sample spacing when R1_WATCH_PRESENCE_SAMPLES is on,
+    else None (no presence samples on any call)."""
     from .media import pyav_decoder_factory
     from .stills import JpegStillEncoder
 
@@ -136,6 +138,7 @@ def real_deps_factory(engines: EngineSet):  # type: ignore[no-untyped-def]
             face_embedder=engines.face_embedder if bind.video else None,
             face_cropper=engines.face_cropper if bind.video else None,
             voice_engine_word=engines.voice_engine,
+            presence_sample_ms=presence_sample_ms,
         )
 
     return make
@@ -165,7 +168,13 @@ async def serve(settings: Settings) -> str:
         min_free_bytes=settings.capture_min_free_mb * 1024 * 1024,
     )
     watcher = Watcher(
-        settings, engines, real_deps_factory(engines), log, capture=capture, job_deps=job_deps_factory(settings, engines), evals=evals
+        settings,
+        engines,
+        real_deps_factory(engines, settings.presence_sample_ms if settings.presence_samples else None),
+        log,
+        capture=capture,
+        job_deps=job_deps_factory(settings, engines),
+        evals=evals,
     )
     app = watcher.build_app()
     runner = app_runner(app)

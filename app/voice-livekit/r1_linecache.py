@@ -89,6 +89,8 @@ BACKOFF_BASE_SEC = 5.0
 BACKOFF_CAP_SEC = 60.0
 MAX_CLIP_SECONDS = 90.0
 MAX_CACHE_FILES = 128
+# A pool spec (Lexy's generated face lines) re-checks ``speaking()`` this often while she talks.
+POOL_SPEAKING_POLL_SEC = 0.25
 _OFF_VALUES = frozenset({"off", "0", "false", "no"})
 
 # on_event(kind, line_id, **detail): kind is one of the labels documented on ``LineCache``.
@@ -436,12 +438,20 @@ class InworldSynthesizer(SarvamSynthesizer):
 @dataclass(frozen=True)
 class LineSpec:
     """One line to warm: its reviewed id, its exact rendered text, whether it may be kept
-    on disk (only a line with no candidate PII may) and the voice that speaks it."""
+    on disk (only a line with no candidate PII may) and the voice that speaks it.
+
+    ``pool`` marks one of Lexy's generated face lines (``r1_face_lines``).  A pool line is never
+    read from or written to disk (``persist`` is ignored for it), is warmed only under an Inworld
+    voice set, waits while she is speaking before its synthesis, and may be dropped again with
+    ``LineCache.evict`` once it has been played.  A scripted line (``pool`` False) behaves
+    exactly as before the field existed.
+    """
 
     line_id: str
     text: str
     persist: bool
     voice: str = INTERVIEWER
+    pool: bool = False
 
 
 class LineCache:
@@ -475,6 +485,7 @@ class LineCache:
         synth_timeout: float = SYNTH_TIMEOUT_SEC,
         max_clip_seconds: float = MAX_CLIP_SECONDS,
         max_files: int = MAX_CACHE_FILES,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
         self._voices: dict[str, dict[str, Any]] = {role: dict(voice) for role in VOICES}
         self._synthesizers: dict[str, Synthesizer] = {role: synthesizer for role in VOICES}
@@ -495,7 +506,10 @@ class LineCache:
         self._synth_timeout = synth_timeout
         self._max_clip_seconds = max_clip_seconds
         self._max_files = max_files
+        self._sleep = sleep
         self._memory: dict[str, PcmClip] = {}
+        # The keys of the clips a POOL spec put in ``_memory``: only these may be evicted.
+        self._pool_keys: set[str] = set()
 
     # ------------------------------------------------------------------------ lookup
 
@@ -536,24 +550,57 @@ class LineCache:
         """Report to ``on_event`` from now on (the interview that owns the cache hooks in)."""
         self._on_event = on_event
 
+    @property
+    def pool_warm_allowed(self) -> bool:
+        """True only under the Inworld set (``R1_TTS_PROFILE=inworld``): pool lines are never
+        synthesised in the background on Sarvam, whose account the phone bot shares."""
+        return is_inworld_voice(self._voices[INTERVIEWER])
+
+    def evict(self, text: str, voice: str = INTERVIEWER) -> bool:
+        """Drop the warmed clip of a POOL line (once played); True when one was dropped.
+
+        A clip a scripted spec warmed is never dropped, even when its text is the same.
+        """
+        key = self.key(text, voice)
+        if key not in self._pool_keys:
+            return False
+        self._pool_keys.discard(key)
+        return self._memory.pop(key, None) is not None
+
     # ------------------------------------------------------------------------ warming
 
-    async def warm(self, specs: Sequence[LineSpec]) -> dict[str, int]:
-        """Fill the cache for ``specs`` in order; returns how each line was obtained."""
+    async def warm(
+        self,
+        specs: Sequence[LineSpec],
+        *,
+        speaking: Callable[[], bool] | None = None,
+    ) -> dict[str, int]:
+        """Fill the cache for ``specs`` in order; returns how each line was obtained.
+
+        A scripted spec (``pool`` False) is warmed exactly as it always was: same order, no
+        waiting, the same disk use and the same stats.  A pool spec is skipped outright unless
+        the voices are Inworld (``pool_warm_allowed``), never touches the disk, and before its
+        synthesis waits while ``speaking()`` is true.  A call made only of pool specs does not
+        report ``warm_done`` (that event belongs to the scripted warm).
+        """
         stats = {"memory": 0, "disk": 0, "synthesized": 0, "failed": 0}
         consecutive = 0
         for spec in specs:
+            if spec.pool and not self.pool_warm_allowed:
+                continue
             key = self.key(spec.text, spec.voice)
             if key in self._memory:
                 stats["memory"] += 1
                 continue
-            if spec.persist:
+            if spec.persist and not spec.pool:
                 clip = await self._load(spec, key)
                 if clip is not None:
                     self._memory[key] = clip
                     stats["disk"] += 1
                     self._event("disk_hit", spec.line_id, seconds=clip.seconds)
                     continue
+            if spec.pool and speaking is not None:
+                await self._while_speaking(speaking)
             clip = await self._synthesize(spec)
             if clip is None:
                 stats["failed"] += 1
@@ -565,10 +612,24 @@ class LineCache:
             consecutive = 0
             self._memory[key] = clip
             stats["synthesized"] += 1
-            if spec.persist:
+            if spec.pool:
+                self._pool_keys.add(key)
+            elif spec.persist:
                 await self._store(spec, key, clip)
-        self._event("warm_done", "", count=len(self._memory))
+        if not specs or not all(spec.pool for spec in specs):
+            self._event("warm_done", "", count=len(self._memory))
         return stats
+
+    async def _while_speaking(self, speaking: Callable[[], bool]) -> None:
+        """Wait (polling every ``POOL_SPEAKING_POLL_SEC``) until ``speaking()`` is false."""
+        while True:
+            try:
+                busy = bool(speaking())
+            except Exception:  # noqa: BLE001 - a broken probe must never stall the warm
+                busy = False
+            if not busy:
+                return
+            await self._sleep(POOL_SPEAKING_POLL_SEC)
 
     async def aclose(self) -> None:
         """Close each synthesizer once (under v3 both roles share one)."""

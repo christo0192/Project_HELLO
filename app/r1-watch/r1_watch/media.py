@@ -12,6 +12,7 @@ the stream waits for the next IDR again (counted, never guessed).
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -65,6 +66,9 @@ class DecodedFrame:
     height: int
     key: bool
     image: FrameImage
+    #: PR 4: this machine's monotonic clock when the frame was decoded (seconds). Durations only:
+    #: never compared with Recall's ``t_ms`` or with another machine's clock.
+    mono_s: float = field(default_factory=time.monotonic)
 
 
 class VideoDecoder(Protocol):

@@ -447,6 +447,8 @@ class MeetMediaMixin:
     def _media_pause_due(self) -> bool:
         """The pause must start now (used by ``_needs_attention``).  In ``observe`` it never is: the
         same timers only log what ``on`` would have done (``_media_observe_step``)."""
+        if getattr(self, "_face", None) is not None and self._face_due():  # type: ignore[attr-defined]
+            return True  # FACE hook (r1_face_episode): its own branch, before the media modes
         tracker = getattr(self, "_media", None)
         if tracker is None or getattr(self, "_media_holding", False):
             return False
@@ -490,15 +492,20 @@ class MeetMediaMixin:
 
     def _media_wake_in(self) -> float | None:
         """Seconds until the pause (or, in ``observe``, a would-be line) may become due, or None."""
+        face_wake = None
+        if getattr(self, "_face", None) is not None:  # FACE hook (r1_face_episode)
+            face_wake = self._face_wake_in()  # type: ignore[attr-defined]
         tracker = getattr(self, "_media", None)
         if tracker is None or getattr(self, "_media_holding", False):
-            return None
+            return face_wake
         now = self._clock()  # type: ignore[attr-defined]
         shadow = getattr(self, "_media_shadow", None)
         wake = tracker.wake_in(now, self._media_turn_since(), shadow["kinds"] if shadow else KINDS)
         if self._media_mode == MEDIA_OBSERVE and shadow is not None and not shadow["ended"]:
             left = max(0.01, shadow["since"] + END_AT_SECONDS - now)
             wake = left if wake is None else min(wake, left)
+        if face_wake is not None:
+            wake = face_wake if wake is None else min(wake, face_wake)
         return wake
 
     def _media_turn_held(self, turn: Any) -> bool:
@@ -530,12 +537,14 @@ class MeetMediaMixin:
             text, interruptible=False, marker=marker, voice=voice
         )
 
-    def _media_enter_pause(self) -> R1Phase:
+    def _media_enter_pause(self, published: str | None = None) -> R1Phase:
         resume = self.machine.phase  # type: ignore[attr-defined]
         self._flush_candidate_row()  # type: ignore[attr-defined]
         self.machine.begin_media_pause()  # type: ignore[attr-defined]
         self._sync_rpleft_heartbeat()  # type: ignore[attr-defined]
-        self._publish_phase(self.machine.phase.value)  # type: ignore[attr-defined]
+        # FACE hook: a face episode publishes ``paused_face`` (the page reads it as a pause and freezes
+        # the mock-call clock: app/web/src/lib/r1/r1-phase.ts, "Interview paused", a neutral line).
+        self._publish_phase(published or self.machine.phase.value)  # type: ignore[attr-defined]
         # S stops in the pause, so the S=32:00 forced close must not fire in it either: it is
         # scheduled again from the remaining S when the pause ends.
         handle = getattr(self, "_forced_close_handle", None)
@@ -689,10 +698,20 @@ class MeetMediaMixin:
                 engine.end_question_lapsed()
                 engine.wrap_question_lapsed(self.machine.roleplay_elapsed)  # type: ignore[attr-defined]
             await self._media_say(START_RESUME_LINE if at_start else RESUME_LINE, "L-MEDIA-RESUME")
-            if not at_start:
+            face_next = (
+                getattr(self, "_face", None) is not None
+                and self._face_absent_now()  # type: ignore[attr-defined]
+            )
+            if not at_start and not face_next:
                 repeat = self._media_repeat(resume_phase)
                 if repeat is not None and self._stop_outcome() is None:  # type: ignore[attr-defined]
                     await self._media_say(repeat[0], "L-MEDIA-REPEAT", voice=repeat[1])
+            elif face_next:
+                # FACE hook (D3): the face is still out of view, so the face line comes next and
+                # asks the question again after it; one voice, not two lines a second apart.
+                self._media_log.info(
+                    "unknown_event", error_type="r1_meet_media_resume", error_category="face_next"
+                )
             self._restart_silence_window()  # type: ignore[attr-defined]
             return None
         finally:
@@ -712,6 +731,8 @@ class MeetMediaMixin:
 
     async def _media_handle_attention(self) -> str | None:
         """From ``_handle_attention``: start the pause when it is due."""
+        if getattr(self, "_face", None) is not None and self._face_due():  # type: ignore[attr-defined]
+            return await self._face_hold()  # type: ignore[attr-defined]  # FACE hook (r1_face_episode)
         if not self._media_pause_due():
             return None
         return await self._media_hold()

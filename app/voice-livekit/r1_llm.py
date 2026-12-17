@@ -21,6 +21,9 @@ LEARNER_TEMPERATURE = 0.6
 # would let the same conversation earn WEAK, MEDIUM or STRONG on different runs, so it runs
 # greedy.  No ``seed`` is sent: the DeepSeek API documentation lists no such parameter.
 JUDGE_TEMPERATURE = 0.0
+# The reply token cap every existing caller uses.  Lexy's face-line pool (``r1_face_lines``) asks
+# for about 25 short lines in one JSON answer and passes its own, larger cap.
+DEFAULT_MAX_TOKENS = 300
 
 
 class R1LLMConfigurationError(RuntimeError):
@@ -28,12 +31,16 @@ class R1LLMConfigurationError(RuntimeError):
 
 
 def r1_llm_config(
-    environ: dict[str, str] | None = None, *, temperature: float = LEARNER_TEMPERATURE
+    environ: dict[str, str] | None = None,
+    *,
+    temperature: float = LEARNER_TEMPERATURE,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> dict[str, Any]:
     """Return the only allowed DeepSeek configuration with thinking disabled.
 
-    ``temperature`` is the one knob that differs by role: the learner speaks at 0.6, the
-    judge grades at 0.  Everything else (model, host, key, thinking, token cap) is shared.
+    ``temperature`` is the knob that differs by role: the learner speaks at 0.6, the judge
+    grades at 0.  ``max_tokens`` stays 300 for every caller but the face-line pool.  Everything
+    else (model, host, key, thinking) is shared.
     """
     if environ is None:
         # Keep literal getenv calls visible to the repository's env-contract scanner.
@@ -66,15 +73,18 @@ def r1_llm_config(
         "api_key": api_key,
         "temperature": temperature,
         "reasoning_effort": "none",
-        "extra_body": {"thinking": {"type": "disabled"}, "max_tokens": 300},
+        "extra_body": {"thinking": {"type": "disabled"}, "max_tokens": int(max_tokens)},
     }
 
 
 def build_r1_llm(
-    environ: dict[str, str] | None = None, *, temperature: float = LEARNER_TEMPERATURE
+    environ: dict[str, str] | None = None,
+    *,
+    temperature: float = LEARNER_TEMPERATURE,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> Any:
     """Build the isolated OpenAI-compatible client with one retry below R1's wall clock."""
-    config = r1_llm_config(environ, temperature=temperature)
+    config = r1_llm_config(environ, temperature=temperature, max_tokens=max_tokens)
     try:
         import httpx
         from livekit.plugins import openai

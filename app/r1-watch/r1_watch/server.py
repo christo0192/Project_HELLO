@@ -469,6 +469,7 @@ class Watcher:
             on_erased=lambda: self.erase_local(booking_id),
             supervisor=self.supervisor,
             health_extras=self.settings.health_extras,
+            machine_id=self.settings.machine_id,
         )
         entry = _Socket(ws, session, bind.epoch)
         entry_holder["entry"] = entry

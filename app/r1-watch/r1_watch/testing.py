@@ -126,12 +126,30 @@ class FakeFaceAnalyser:
     def __init__(self) -> None:
         self.calls = 0
         self.crops = 0
+        #: PR 4: detector-only presence samples (counted inside ``calls`` too)
+        self.detector_only = 0
 
     def warm_up(self) -> None:
         return None
 
-    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None) -> FaceSample:
+    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None, detector_only: bool = False) -> FaceSample:
         self.calls += 1
+        if detector_only:
+            # like the real detector-only path: boxes and confidences, no landmark measures
+            self.detector_only += 1
+            faces_raw = getattr(frame.image, "faces", [])
+            boxes = [
+                Face(
+                    cx=f["cx"],
+                    cy=f["cy"],
+                    w=f.get("w", f["h"] * 0.75),
+                    h=f["h"],
+                    conf=f.get("conf"),
+                    height_px=f.get("height_px", f["h"] * frame.height),
+                )
+                for f in faces_raw
+            ]
+            return FaceSample(frame.t_ms, sort_faces(boxes), True, frame.width, frame.height)
         image = frame.image
         faces_raw = getattr(image, "faces", [])
         faces = [
