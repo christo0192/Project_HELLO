@@ -162,6 +162,11 @@ export const REPLY_TOMORROW = "No problem. I'll call you tomorrow instead.";
 export const REPLY_NOT_INTERESTED = "Thanks for letting me know. We won't call you about this role.";
 /** Owner draft 1: Don't call me, or STOP. */
 export const REPLY_STOP = "Understood. You won't get any more calls or messages from us.";
+/** not yet confirmed: the candidate had already tapped Yes when the typed words were read. */
+export const REPLY_ALREADY_YES = "Thank you. I'll call you within our calling hours, 9 AM to 9 PM.";
+/** not yet confirmed: the same after Not interested. */
+export const REPLY_ALREADY_NO = 'Thanks for letting me know.';
+
 /** Owner draft 1, ruling W16 word for word: anything else (and every chat failure). */
 export const REPLY_FALLBACK =
   'Sorry, I can only read the buttons here. Please tap one of them, and our hiring team will see your message.';

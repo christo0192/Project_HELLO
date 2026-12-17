@@ -39,6 +39,8 @@ import {
   BUTTON_YES_CALL_ME,
   NAME_PLACEHOLDER,
   REPLY_AI_DISCLOSURE,
+  REPLY_ALREADY_NO,
+  REPLY_ALREADY_YES,
 } from './texts.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -881,7 +883,13 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
       if (!p.allowed.includes(action)) {
         // "maybe tomorrow" on an open cold question: ask the question again, never act on it.
         if (action === 'tomorrow' && canAskForYes(p)) return honest({ kind: 'confirm', action: 'yes' }, aiQuestion);
-        return honest({ kind: 'fallback', code: 'action_not_allowed' }, aiQuestion);
+        // A tap decided while the typed words waited (simulation C03, C06, B02). Her checked words go, or a
+        // short closing line; never the "I can only read the buttons" line, which is not true here.
+        const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
+        if (words !== null) return honest({ kind: 'reply', text: boldButtons(words, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
+        if (action === 'yes' && p.state === 'yes') return honest({ kind: 'reply', text: REPLY_ALREADY_YES }, aiQuestion);
+        if (action === 'no' && p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, aiQuestion);
+        return honest({ kind: 'handoff', code: 'action_not_allowed' }, aiQuestion);
       }
       return { kind: 'confirm', action };
     }

@@ -12,7 +12,7 @@ import { CHAT_PROMPT_VERSION, CHAT_SYSTEM_PROMPT, chatSystemPromptFor, filterRep
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { LEXY_PROMPT_VERSION, LEXY_SYSTEM_PROMPT, filterLexyReply, proposeLexyReply, type LexyChatInput } from '../integrations/whatsapp/lexy-chat.js';
 import { lexyChatInput, settleArgs, runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
-import { LEXY_FACTS, NO_DETAIL_VARIANTS, NO_DETAIL_VARIANTS_HINDI, NO_DETAIL_VARIANTS_HINGLISH, REPLY_NO_DETAIL, templateBodyForModelFor } from '../integrations/whatsapp/texts.js';
+import { REPLY_ALREADY_NO, REPLY_ALREADY_YES, LEXY_FACTS, NO_DETAIL_VARIANTS, NO_DETAIL_VARIANTS_HINDI, NO_DETAIL_VARIANTS_HINGLISH, REPLY_NO_DETAIL, templateBodyForModelFor } from '../integrations/whatsapp/texts.js';
 
 const LEXY_JD = 'Inside Sales Associate, Interview Kickstart (Pune office, Kharadi). Work from office, 5 days a week, 10 AM to 7 PM. '
   + 'You speak with working professionals who showed interest in our upskilling programs, understand their goals and help them enrol. '
@@ -222,6 +222,21 @@ describe('S2: no fixed line twice in a row', () => {
     };
     await runChatTick({ store: store as never, dailyTurns: 100, propose: async () => ({ kind: 'confirm', action: 'yes' }) });
     expect(settle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('after a tap has decided (simulation rerun: C03, C06, B02)', () => {
+  const decided = (say: string, state: string): ChatInput => ({ ...christyInput(say), lane: 'cold', state, allowed: ['stop'] });
+  it('a question typed before the tap is answered in her words, never with the buttons-only line', async () => {
+    const r = await proposeChatReply(decided('Which company is this hiring for?', 'yes'), { runner: model({ action: 'yes', reply: "It's for Interview Kickstart itself, for the Bengaluru office. Thanks for tapping Yes, I'll call you soon within calling hours." }) });
+    expect(r).toMatchObject({ kind: 'reply', text: expect.stringContaining("It's for Interview Kickstart itself") });
+  });
+  it('the same decision again without words closes politely', async () => {
+    expect(await proposeChatReply(decided('you can call me', 'yes'), { runner: model({ action: 'yes', reply: '' }) })).toEqual({ kind: 'reply', text: REPLY_ALREADY_YES });
+    expect(await proposeChatReply(decided('I will pass on this one', 'no'), { runner: model({ action: 'no', reply: '' }) })).toEqual({ kind: 'reply', text: REPLY_ALREADY_NO });
+  });
+  it('after a No she never says she will call', async () => {
+    expect(await proposeChatReply(decided('ok', 'no'), { runner: model({ action: 'yes', reply: "Great, I'll call you soon." }) })).toEqual({ kind: 'handoff', code: 'action_not_allowed' });
   });
 });
 

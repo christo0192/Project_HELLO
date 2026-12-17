@@ -179,14 +179,14 @@ describe('proposeChatReply: the model proposes, code decides (W9)', () => {
   it('tomorrow only when allowed', async () => {
     // An open cold question is asked again; it is never moved and never taken as a yes.
     expect(await run('maybe tomorrow', { action: 'tomorrow', reply: '' })).toEqual({ kind: 'confirm', action: 'yes' });
-    expect(await run('kal', { action: 'tomorrow', reply: '' }, { state: 'no' })).toEqual({ kind: 'fallback', code: 'action_not_allowed' });
+    expect(await run('kal', { action: 'tomorrow', reply: '' }, { state: 'no' })).toEqual({ kind: 'handoff', code: 'action_not_allowed' });
     expect(await run('kal', { action: 'tomorrow', reply: '' }, { lane: 'warm', state: 'notice_sent', allowed: ['tomorrow', 'no'] }))
       .toEqual({ kind: 'confirm', action: 'tomorrow' });
   });
 
   it('a yes proposal on a warm thread (not allowed) is a fallback', async () => {
     expect(await run('yes', { action: 'yes', reply: '' }, { lane: 'warm', allowed: ['tomorrow'] }))
-      .toEqual({ kind: 'fallback', code: 'action_not_allowed' });
+      .toEqual({ kind: 'handoff', code: 'action_not_allowed' });
   });
 
   it('handoff', async () => {

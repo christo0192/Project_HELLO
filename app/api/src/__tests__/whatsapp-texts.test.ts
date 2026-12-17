@@ -231,7 +231,7 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       'REPLY_TOMORROW', 'REPLY_NOT_INTERESTED', 'REPLY_STOP', 'REPLY_FALLBACK',
     ]);
     const unconfirmed = new Set([
-      'BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY',
+      'BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY', 'REPLY_ALREADY_YES', 'REPLY_ALREADY_NO',
       // M052 Lexy labels: new words for Legal.
       'BUTTON_STOP_ALL_MESSAGES', 'BUTTON_KEEP_THE_INVITE',
     ]);
