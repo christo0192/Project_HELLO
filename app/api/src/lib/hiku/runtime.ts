@@ -24,6 +24,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { createSupabasePipelineReader, type HikuPipelineReader } from './pipeline-store.js';
 import { env } from '../env.js';
 import { createLogger } from '../logger.js';
 import { createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../scheduler.js';
@@ -189,6 +190,8 @@ export interface CreateHikuRuntimeOptions {
   makeChangeLog?: () => HikuChangeLogStore;
   /** R71 test seam: the Ashby writer (production builds it from HIKU's Ashby configuration). */
   makeWrites?: () => HikuWritesDeps;
+  /** Calibration slice 1 test seam: job.pipeline's phone facts (production reads them with the client). */
+  makePipeline?: () => HikuPipelineReader;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -335,6 +338,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   };
   // M047 slice M: the registry is read lazily (personalFor runs at a turn's start, after it exists).
   let registryRef: HikuToolRegistry | null = null;
+  let pipelineReader: HikuPipelineReader | null = null;
   const mine = createHikuMinePart({
     config, store, routes, clock, supabase: options.supabase, makeMineStore: options.makeMineStore, log,
     registry: () => registryRef as HikuToolRegistry,
@@ -365,6 +369,13 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       postCard,
     },
     mine: mine.toolDeps(postCard),
+    // Calibration slice 1: built on first use (a runtime without a client fails only this read).
+    pipeline: {
+      facts: (q) => {
+        pipelineReader ??= options.makePipeline ? options.makePipeline() : createSupabasePipelineReader(needClient());
+        return pipelineReader(q);
+      },
+    },
     extraTools: options.extraTools ? options.extraTools({ routes }) : [],
   }));
   registryRef = registry;

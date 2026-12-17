@@ -57,6 +57,7 @@ function productionTools(): HikuToolDefinition[] {
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
     mine: { unresolvedActions: never, agentGaps: never, overdueCallbacks: never, areasOff: () => undefined, latestUserText: never, postCard: never },
+    pipeline: { facts: never },
   });
 }
 
@@ -382,8 +383,9 @@ describe('attention', () => {
     });
     const by = new Map(a.items.map((i) => [i.code, i]));
     expect(a.items.map((i) => i.code)).toEqual(ATTENTION_CODES.filter((c) => c !== 'callbacks_overdue'));
-    expect(by.get('selects_unreviewed')).toMatchObject({ state: 'ok', count: 7, more: true });
-    expect(by.get('selects_unreviewed')!.names).toHaveLength(5);
+    // Calibration slice 1: the rows carry no Ashby decision (the TA switch off): all seven are "unknown", named apart.
+    expect(by.get('selects_unreviewed')).toMatchObject({ state: 'ok', count: 7, ashby: { decision_known: false, unknown: 7, pending: null } });
+    expect(by.get('selects_unreviewed')!.ashby!.unknown_names).toHaveLength(5);
     expect(by.get('calling_halted')).toMatchObject({ state: 'ok', count: 1, reason: 'operator_pause', link: null });
     // Interviewers do not get the overdue callbacks (review N5); no phone health read at all (review S3).
     expect(by.has('callbacks_overdue')).toBe(false);
@@ -433,10 +435,58 @@ describe('attention', () => {
       overdueCallbacks: () => slow({ count: 0, names: [] }),
       onTimings: (ms) => { timings = ms; },
     });
-    expect(most).toBe(8);
+    // Calibration slice 1: three list reads for "Selects to review" (all, pending, every tracked decision).
+    expect(most).toBe(10);
     expect(a.items.map((i) => i.code)).toEqual([...ATTENTION_CODES]);
     expect(Object.keys(timings).sort()).toEqual(['agents', 'ashby', 'callbacks', 'candidates', 'halt', 'lexy', 'meet', 'total_ms', 'unresolved']);
     expect(Object.values(timings).every((v) => Number.isFinite(v))).toBe(true);
+  });
+
+  it('Selects to review: only those still pending or unknown in Ashby (the owner\'s 60: 40 rejected, 18 accepted, 2 undecided)', async () => {
+    const rows = [
+      ...Array.from({ length: 40 }, (_, i) => ({ name: `Rejected Example ${i}`, ta_decision: 'rejected' })),
+      ...Array.from({ length: 8 }, (_, i) => ({ name: `Accepted Example ${i}`, ta_decision: 'accepted' })),
+      { name: 'Pending Example', ta_decision: 'pending' },
+      { name: 'Unknown Example', ta_decision: null },
+    ];
+    const bodies: unknown[] = [];
+    const a = await buildAttention({
+      role: 'admin',
+      clock: () => Date.parse('2026-12-15T06:00:00.000Z'),
+      call: async (route, body) => {
+        if (route.template !== '/api/candidates/page') return { status: 'failed' as const, code: 'x' };
+        bodies.push(body);
+        const ta = (body as { ta?: string }).ta;
+        if (ta === 'pending') return ok({ total: 1, rows: [{ name: 'Pending Example', ta_decision: 'pending' }] });
+        if (ta === 'accepted,rejected,pending') return ok({ total: 59, rows: rows.slice(0, 10) });
+        return ok({ total: 60, rows });
+      },
+      unresolvedActions: async () => 0,
+      agentGaps: async () => ({ count: 0, titles: [] }),
+      overdueCallbacks: async () => ({ count: 0, names: [] }),
+    });
+    const item = a.items.find((i) => i.code === 'selects_unreviewed')!;
+    // 60 unreviewed Selects; 18 accepted + 40 rejected are not waiting: 1 pending + 1 unknown.
+    expect(item).toMatchObject({ state: 'ok', count: 2, names: ['Pending Example'], ashby: { decision_known: true, pending: 1, unknown: 1, already_decided: 58, unknown_names: ['Unknown Example'] } });
+    expect(item.link).toBe('/candidates?recommendation=advance&review=not_reviewed');
+    expect(bodies).toEqual(expect.arrayContaining([
+      expect.objectContaining({ recommendation: 'advance', review: 'not_reviewed', ta: 'pending' }),
+      expect.objectContaining({ recommendation: 'advance', review: 'not_reviewed', ta: 'accepted,rejected,pending' }),
+    ]));
+    // A failed decision read is "could not check", never a count that hides the decided ones.
+    const failed = await buildAttention({
+      role: 'admin',
+      clock: () => Date.parse('2026-12-15T06:00:00.000Z'),
+      call: async (route, body) => {
+        if (route.template !== '/api/candidates/page') return { status: 'failed' as const, code: 'x' };
+        if ((body as { ta?: string }).ta) return { status: 'failed' as const, code: 'x', httpStatus: 500 };
+        return ok({ total: 60, rows });
+      },
+      unresolvedActions: async () => 0,
+      agentGaps: async () => ({ count: 0, titles: [] }),
+      overdueCallbacks: async () => ({ count: 0, names: [] }),
+    });
+    expect(failed.items.find((i) => i.code === 'selects_unreviewed')).toMatchObject({ state: 'unavailable', count: null });
   });
 
   it('the times reach the log as they are: the real logger drops a code it does not like', () => {

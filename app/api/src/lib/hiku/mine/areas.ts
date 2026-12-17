@@ -10,6 +10,7 @@
  *   calling     phone.*, dialler.*, recordings.*
  *   ashby       ashby.* (the two Ashby writes are live tools, so they also need actions)
  *   ashby AND calling  changes.list (the change log shows Ashby changes and calling changes)
+ *   candidates AND calling  job.pipeline (a job's groups, and why its in-process people wait for a call)
  *   reports     report.*, audit.*, candidates.summary
  *   (all data)  db.* reads every view, so only when candidates, agents, calling, Ashby AND reports are all on
  *               (ashby.read is the Ashby area, by its prefix)
@@ -51,6 +52,8 @@ const EXACT: Readonly<Record<string, Exclude<HikuAgentArea, 'actions'>>> = Objec
 /** Tools that show data of more than one area: every listed area must be on (R71: the change log). */
 const MULTI: Readonly<Record<string, ReadonlyArray<Exclude<HikuAgentArea, 'actions'>>>> = Object.freeze({
   'changes.list': ['ashby', 'calling'],
+  // Calibration slice 1: where everyone in a job is (candidates) and why the in-process ones wait (calling).
+  'job.pipeline': ['candidates', 'calling'],
 });
 
 const PREFIX: ReadonlyArray<readonly [string, Exclude<HikuAgentArea, 'actions'>]> = [

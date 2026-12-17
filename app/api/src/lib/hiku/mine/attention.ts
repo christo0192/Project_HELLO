@@ -6,7 +6,9 @@
  * called over loopback with the signed-in user's own token, so each route's role, ownership and switch rules
  * hold unchanged (an interviewer sees their own candidates only). No model call, no write.
  *
- *   selects_unreviewed   POST /api/candidates/page {recommendation: advance, review: not_reviewed}   total, names
+ *   selects_unreviewed   POST /api/candidates/page {recommendation: advance, review: not_reviewed} three ways (all,
+ *                        ta=pending, ta=any tracked): Selects to review = Ashby decision pending or unknown
+ *                        (calibration slice 1; one already accepted or rejected in Ashby is not waiting)
  *   calling_halted       GET  /api/phone/halt-state (unaudited) admission.halted (+ reason)          0 or 1
  *   callbacks_overdue    admins only (interviewers have no such row): a slim service-role HEAD count on
  *                        phone_appointments by 0042's definition and up to five names (mine/store.ts
@@ -62,6 +64,12 @@ export interface HikuAttentionItem {
   more: boolean;
   /** calling_halted only: the halt's reason code. */
   reason: string | null;
+  /**
+   * selects_unreviewed only (calibration slice 1): the count split by what the talent team did in Ashby.
+   * `count` = pending + unknown; `names` are the pending ones, `unknown_names` the unknown ones. With the
+   * TA decision switched off `decision_known` is false and every one is unknown.
+   */
+  ashby?: { decision_known: boolean; pending: number | null; unknown: number; already_decided: number | null; unknown_names: string[] };
   /** The page that holds the list, or null when the user's role has no such page. */
   link: string | null;
   /** That page's name in the web menu (R64), for the model to name it: never a path or a guess. */
@@ -150,6 +158,39 @@ function agentTitle(value: unknown): string | null {
   return t.length > 80 ? `${t.slice(0, 80)}…` : t;
 }
 
+const SELECTS_LINK = '/candidates?recommendation=advance&review=not_reviewed';
+
+/**
+ * The "Selects to review" item (calibration slice 1) from three reads of the user's own list: every
+ * unreviewed Select (`all`, size 50), those with the Ashby decision `pending`, and those with any tracked
+ * decision. The count is pending + unknown (unknown = all - tracked); `ashby` splits it. While the TA
+ * decision is switched off the list carries no decision on any row and refuses the `ta` filter: every
+ * unreviewed Select is then unknown (`decision_known: false`). A failed read is "could not check".
+ */
+export function selectsToReview(all: Obj | null, pending: Obj | null, tracked: Obj | null): HikuAttentionItem {
+  const allTotal = count(all?.total);
+  if (!all || allTotal === null) return item('selects_unreviewed', SELECTS_LINK, null);
+  const rows = arr(all.rows, 50).map(obj).filter((r): r is Obj => r !== null);
+  // The decision is on every row while the switch is on (null when unknown), on none while it is off.
+  const switchedOff = rows.length > 0 && rows.every((r) => !Object.prototype.hasOwnProperty.call(r, 'ta_decision'));
+  if (switchedOff || (rows.length === 0 && (!pending || !tracked))) {
+    if (allTotal > 0 && !switchedOff) return item('selects_unreviewed', SELECTS_LINK, null);
+    const v = item('selects_unreviewed', SELECTS_LINK, { count: allTotal, names: [] });
+    return { ...v, ashby: { decision_known: false, pending: null, unknown: allTotal, already_decided: null, unknown_names: namesOf(rows, 'name') } };
+  }
+  const pendingTotal = count(pending?.total);
+  const trackedTotal = count(tracked?.total);
+  if (!pending || !tracked || pendingTotal === null || trackedTotal === null || trackedTotal > allTotal || pendingTotal > trackedTotal) {
+    return item('selects_unreviewed', SELECTS_LINK, null);
+  }
+  const unknown = allTotal - trackedTotal;
+  const unknownNames = namesOf(rows.filter((r) => r.ta_decision === null || r.ta_decision === undefined), 'name');
+  const pendingNames = namesOf(arr(pending.rows, 10), 'name');
+  const link = unknown === 0 ? `${SELECTS_LINK}&ta=pending` : SELECTS_LINK;
+  const v = item('selects_unreviewed', link, { count: pendingTotal + unknown, names: pendingNames, more: pendingTotal > pendingNames.length });
+  return { ...v, ashby: { decision_known: true, pending: pendingTotal, unknown, already_decided: trackedTotal - pendingTotal, unknown_names: unknownNames } };
+}
+
 /** Build today's list. Never throws: a failed source is an `unavailable` item. */
 export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAttention> {
   const now = deps.clock();
@@ -185,8 +226,17 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   const ashbyOn = deps.areasOff?.ashby !== true;
   const dayStart = new Date(Date.parse(`${day}T00:00:00.000Z`) - IST_MS);
   const started = Date.now();
-  const [pageRaw, phoneRaw, ashbyRaw, gaps, roundsRaw, meetRaw, unresolvedRaw, overdue] = await Promise.all([
-    timed('candidates', () => read(ATTENTION_ROUTES.candidatesPage, { recommendation: 'advance', review: 'not_reviewed', page: '1', size: '10' })),
+  // Selects to review (calibration slice 1): only those the talent team has not decided in Ashby. Three list
+  // reads at once: every unreviewed Select (its rows carry the decision), the pending ones, and every tracked
+  // one (so "unknown" = all - tracked is the list's own count, never a guess from one page of rows).
+  const selects = { recommendation: 'advance', review: 'not_reviewed', page: '1' };
+  // One timing for the three (the log code has room for nine fields).
+  const [selectReads, phoneRaw, ashbyRaw, gaps, roundsRaw, meetRaw, unresolvedRaw, overdue] = await Promise.all([
+    timed('candidates', () => Promise.all([
+      read(ATTENTION_ROUTES.candidatesPage, { ...selects, size: '50' }),
+      read(ATTENTION_ROUTES.candidatesPage, { ...selects, ta: 'pending', size: '10' }),
+      read(ATTENTION_ROUTES.candidatesPage, { ...selects, ta: 'accepted,rejected,pending', size: '10' }),
+    ])),
     callingOn ? timed('halt', () => read(ATTENTION_ROUTES.haltState)) : null,
     ashbyOn ? timed('ashby', () => read(ATTENTION_ROUTES.ashbyHealth)) : null,
     ashbyOn ? timed('agents', () => deps.agentGaps()) : null,
@@ -197,6 +247,7 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
     callingOn && admin ? timed('callbacks', () => deps.overdueCallbacks()) : null,
   ]);
   deps.onTimings?.({ total_ms: Date.now() - started, ...took });
+  const [pageRaw, pendingRaw, trackedRaw] = selectReads ?? [null, null, null];
   const page = obj(pageRaw);
   const phone = obj(phoneRaw);
   const ashby = obj(ashbyRaw);
@@ -217,10 +268,9 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
 
   items.push(item('hiku_unclear', '/ask-hiku', unresolved === null ? null : { count: unresolved }));
 
-  // Selects nobody has reviewed: the list's own total, the newest names.
-  const pageTotal = count(page?.total);
-  items.push(item('selects_unreviewed', '/candidates?recommendation=advance&review=not_reviewed',
-    page && pageTotal !== null ? { count: pageTotal, names: namesOf(arr(page.rows, 10), 'name') } : null));
+  // Selects to review: unreviewed Selects whose Ashby decision is pending or unknown (never one already
+  // accepted or rejected in Ashby). Unknown is counted and named apart, as unknown.
+  items.push(selectsToReview(page, obj(pendingRaw), obj(trackedRaw)));
 
   if (callingOn && admin) {
     items.push(item('callbacks_overdue', '/phone-calendar', overdue ? { count: overdue.count, names: overdue.names.map((n) => personName(n).name).filter((n): n is string => n !== null) } : null));
@@ -265,6 +315,6 @@ export function attentionSummary(a: HikuAttention): Record<string, unknown> {
   return {
     day: a.day,
     quiet: a.quiet,
-    items: a.items.map((i) => ({ code: i.code, state: i.state, count: i.count })),
+    items: a.items.map((i) => ({ code: i.code, state: i.state, count: i.count, ...(i.ashby ? { ashby_pending: i.ashby.pending, ashby_unknown: i.ashby.unknown } : {}) })),
   };
 }
