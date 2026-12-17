@@ -120,8 +120,8 @@ describe('GET /api/candidates: rubric', () => {
     // Only the latest phone assessment of each candidate is read: never the old revision or the R1 row.
     const asked = mockRpc.mock.calls.filter((c) => c[0] === 'assessment_rubrics').flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
     expect(asked.sort()).toEqual(['as-c1-new', 'as-c2', 'as-c3']);
-    // The only other rpcs are the TA decision read (0198, by session) and the Ashby positions (0207, by candidate).
-    expect(mockRpc.mock.calls.every((c) => ['assessment_rubrics', 'candidate_ta_decisions', 'candidate_ashby_positions'].includes(c[0] as string))).toBe(true);
+    // The only other rpcs: the TA decision read (0198, by session), the Ashby positions (0207) and the lead lanes (0218), by candidate.
+    expect(mockRpc.mock.calls.every((c) => ['assessment_rubrics', 'candidate_ta_decisions', 'candidate_ashby_positions', 'candidate_lead_lanes'].includes(c[0] as string))).toBe(true);
   });
 
   it('gives a blocked candidate no rubric, like its recommendation, and never reads its ratings', async () => {
