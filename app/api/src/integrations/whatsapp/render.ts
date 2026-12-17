@@ -65,9 +65,6 @@ const COLD_BUTTONS: readonly WhatsappButton[] = Object.freeze([
   Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' as const }),
 ]);
 
-/** Lexy's "no detail" code: texts.ts names it `lexy_no_detail`; `lexy_unknown` is the same reply. */
-const LEXY_ALIASES: Readonly<Record<string, string>> = Object.freeze({ lexy_unknown: 'lexy_no_detail' });
-
 export interface RenderContext {
   /** The public booking page (`<first WEB_ORIGIN>/book`) while it is open; null otherwise. */
   bookUrl?: string | null;
@@ -84,7 +81,7 @@ export function renderReply(
   ctx: RenderContext = {},
 ): OutgoingReply | null {
   if (typeof code === 'string' && code.startsWith('lexy_')) {
-    return lexyReply(LEXY_ALIASES[code] ?? code, { bookUrl: ctx.bookUrl ?? null });
+    return lexyReply(code, { bookUrl: ctx.bookUrl ?? null });
   }
   switch (code) {
     case 'stop':

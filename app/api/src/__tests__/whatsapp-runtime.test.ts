@@ -702,7 +702,6 @@ describe('M052 Lexy: config, template and words', () => {
 
   it('Lexy reply codes render from texts.ts; the link only with a clean booking URL; lexy_unknown is the approved line', () => {
     expect(renderReply('lexy_unknown', 'hiring@example.com')).toEqual({ kind: 'text', body: REPLY_NO_DETAIL });
-    expect(renderReply('lexy_no_detail', null)).toEqual({ kind: 'text', body: REPLY_NO_DETAIL });
     expect(renderReply('lexy_fallback', null)).toEqual({ kind: 'text', body: LEXY_REPLY_FALLBACK });
     expect(renderReply('lexy_link', null)).toBeNull();
     expect(renderReply('lexy_link', null, null, { bookUrl: 'http://hiku.example.test/book' })).toBeNull();

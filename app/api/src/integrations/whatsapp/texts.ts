@@ -459,7 +459,8 @@ export const LEXY_REPLY_CODES = Object.freeze([
   'lexy_booked_info',
   'lexy_not_interested',
   'lexy_fallback',
-  'lexy_no_detail',
+  /** The owner's approved "I don't have that detail" line (REPLY_NO_DETAIL); the name the 0222 SQL queues. */
+  'lexy_unknown',
   'lexy_confirm_stop',
   'lexy_confirm_no',
 ] as const);
@@ -510,7 +511,7 @@ export function lexyReply(code: unknown, ctx: { bookUrl?: string | null } = {}):
       return { kind: 'text', body: LEXY_REPLY_NOT_INTERESTED };
     case 'lexy_fallback':
       return { kind: 'text', body: LEXY_REPLY_FALLBACK };
-    case 'lexy_no_detail':
+    case 'lexy_unknown':
       // Never with a handoff contact: there is none (owner, 2026-12-17 "No one").
       return { kind: 'text', body: REPLY_NO_DETAIL };
     case 'lexy_confirm_stop':

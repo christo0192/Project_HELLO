@@ -99,7 +99,7 @@ export type LexyChatResult =
   /** Send `text` when not null (checked), then the code-written link message (`lexy_link`). */
   | { kind: 'send_link'; text: string | null }
   /**
-   * Send REPLY_NO_DETAIL (`lexy_no_detail`) and record an open question with `topic`. `code` is set
+   * Send REPLY_NO_DETAIL (`lexy_unknown`) and record an open question with `topic`. `code` is set
    * when the reply filter refused the model's words (`filter_*`).
    */
   | { kind: 'unknown'; topic: LexyTopic; code?: string }

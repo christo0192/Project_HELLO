@@ -265,7 +265,7 @@ describe('WhatsApp texts: Lexy (M052)', () => {
   it('the "no detail" line is the owner\'s, for both bots', () => {
     expect(REPLY_NO_DETAIL).toBe(OWNER_NO_DETAIL);
     expect(REPLY_HANDOFF).toBe(OWNER_NO_DETAIL);
-    expect(lexyReply('lexy_no_detail')).toEqual({ kind: 'text', body: OWNER_NO_DETAIL });
+    expect(lexyReply('lexy_unknown')).toEqual({ kind: 'text', body: OWNER_NO_DETAIL });
   });
 
   it('invite template: name, URL button first to /book, Not interested quick reply second', () => {
