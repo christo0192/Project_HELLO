@@ -475,5 +475,232 @@ class TestTheMockCall(SightSim):
         self.assertNotIn("L-SIGHT-STEP-OUT", [marker for marker, _phase in sim.phases])
 
 
+# ======================================================= review of the foundation PR (M1, M2)
+
+SIGHT_STATES = ("present", "absent", "stalled", "unknown")
+
+
+class TestEverydayWordsStay(unittest.TestCase):
+    """M1: the guard never rewrites or drops an ordinary sentence, in any state or turn."""
+
+    REVIEWER = (
+        "Yes, you're coming through loud and clear.",
+        "Okay, I get the picture.",
+        "Got it, I've got the picture.",
+        "I can see you clearly have done your homework.",
+        "I see you there.",
+        "I don't see anything there.",
+        "You have a great background in sales.",
+        "That's a great background for this role.",
+        "I love your background in B2B sales.",
+    )
+    EVERYDAY = (
+        "I see what you mean.",
+        "I see, so you moved from support into sales.",
+        "I can see you've prepared for this.",
+        "I can see you are ready for the mock call.",
+        "I can see you in a data role a year from now.",
+        "I can see you really care about your team.",
+        "I can see you so clearly enjoy selling.",
+        "I can see that this matters to you.",
+        "I can see why the weekend batch suits you.",
+        "I can see how you'd handle that objection.",
+        "Now I see where you're coming from.",
+        "See you tomorrow at ten.",
+        "See you in the next round.",
+        "See you soon, and good luck.",
+        "Let's see how the mock call goes.",
+        "Let me see if I have that right.",
+        "We'll see what the hiring team says.",
+        "You'll see the results in the second month.",
+        "You'll see the dashboard once you log in.",
+        "Let's look at your last role.",
+        "Look, I understand the worry about the fee.",
+        "That looks like a strong answer.",
+        "It looks like you've thought about this.",
+        "You look like a good fit for this team.",
+        "You look good on paper for this role.",
+        "Looking forward to hearing more.",
+        "Take a look at the curriculum later.",
+        "Let's step back and look at the bigger picture.",
+        "That paints a clear picture of your goals.",
+        "You have a clear view of your goals.",
+        "From my point of view, that was a fair answer.",
+        "In your view, what makes a good sales call?",
+        "That's a very clear answer.",
+        "Is that clear?",
+        "Your point is clear.",
+        "Your answer was clear and short.",
+        "Clear enough, thank you.",
+        "Your goals are visible in how you answered.",
+        "The results are visible within a few weeks.",
+        "Your background in B2B sales helps here.",
+        "With your background, the switch makes sense.",
+        "Tell me a bit about your background.",
+        "Your experience shows in that answer.",
+        "The course has recorded video lessons.",
+        "Every class is recorded on video.",
+        "Your video lessons are available for a year.",
+        "You can watch the video lessons on your phone.",
+        "We'll do the mock call on camera like any normal call.",
+        "Light reading before the session helps.",
+        "That sheds some light on your choice.",
+        "Let me shed light on how the mock call works.",
+        "I'd love to see you succeed in this role.",
+        "It would be great to see you in the next round.",
+        "We don't see many candidates with that mix.",
+        "I don't see a problem with that.",
+        "I don't see you having any trouble with the role-play.",
+        "Can't wait to see you in the next round.",
+        "That's a great setup for a demo call.",
+        "You've got a nice setup for remote work, from what you described.",
+        "I get the point.",
+        "I've got the gist of it.",
+        "I have your answer, thank you.",
+        "I have your resume in front of me.",
+        "Yes, I can hear you loud and clear.",
+        "You're coming through fine, I can hear you well.",
+        "Your voice is coming through clearly.",
+        "You come across as confident.",
+        "You seem ready.",
+        "Your face lit up when you mentioned coaching.",
+        "Picture this: a learner who has a job but wants a better one.",
+        "Picture yourself a year from now.",
+        "Watch out for the price objection.",
+    )
+
+    def test_the_reviewer_sentences_are_kept(self) -> None:
+        self.assertAllKept(self.REVIEWER)
+
+    def test_everyday_sentences_are_kept(self) -> None:
+        self.assertGreaterEqual(len(self.EVERYDAY), 60)
+        self.assertAllKept(self.EVERYDAY)
+
+    def assertAllKept(self, sentences: tuple[str, ...]) -> None:  # noqa: N802 - unittest style
+        for sentence in sentences:
+            for key in SIGHT_STATES:
+                for camera_turn in (True, False):
+                    with self.subTest(sentence=sentence, state=key, camera_turn=camera_turn):
+                        verdict = sight_check(sentence, SightGuard(key, camera_turn))
+                        self.assertEqual(verdict, ("keep", ""))
+
+
+class TestTheClaimFamiliesStillCount(unittest.TestCase):
+    """M1: the fix keeps every real claim and denial caught."""
+
+    POSITIVE = (
+        "Yes, I can see you.", "I can see you clearly.", "I can see you clearly now.",
+        "I see you fine.", "Yes, I'm able to see you.", "I am able to see you.",
+        "I can clearly see you.", "Yes, I'm able to see you, back to the call.",
+        "Yep, can see you fine.", "I can see your face now.", "I have your video.",
+        "Your camera is on.", "Your camera's working.", "Your video is working.",
+        "Your video is coming through fine.", "You're on camera.", "You are visible.",
+        "Yes, you're on my screen.", "I can see you, so let's begin.",
+    )
+    NEGATIVE = (
+        "I can't see you.", "I cannot see your face.", "I'm not able to see you.",
+        "I'm unable to see you.", "I'm not seeing you.", "Sorry, I'm not able to see your face.",
+        "I can't really see you.", "Nope, can't see you.", "Your camera isn't on.",
+        "Your face isn't visible.", "I don't have your video.", "Your camera seems to be off.",
+        "Your video is frozen.", "You're not on camera.", "You're out of frame.",
+        "I'm not getting your video.", "I can't see you at all anymore.",
+    )
+
+    def test_positive_claims(self) -> None:
+        for sentence in self.POSITIVE:
+            with self.subTest(sentence=sentence):
+                self.assertEqual(sight_check(sentence, SightGuard("present", True)), ("keep", ""))
+                self.assertEqual(sight_check(sentence, SightGuard("absent", True))[0], "replace")
+                self.assertEqual(sight_check(sentence, SightGuard("present", False))[0], "replace")
+
+    def test_negative_claims(self) -> None:
+        for sentence in self.NEGATIVE:
+            with self.subTest(sentence=sentence):
+                self.assertEqual(sight_check(sentence, SightGuard("absent", True)), ("keep", ""))
+                self.assertEqual(sight_check(sentence, SightGuard("present", True))[0], "replace")
+                self.assertEqual(sight_check(sentence, SightGuard("absent", False))[0], "replace")
+
+    def test_a_remark_about_how_they_look_or_what_is_behind_them_still_goes(self) -> None:
+        for sentence in ("You look great today.", "Lovely background.", "I love your background.",
+                         "Nice background!", "I like the bookshelf behind you.",
+                         "Nice room behind you.", "You're looking sharp."):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(sight_check(sentence, SightGuard("present", True))[0], "drop")
+
+
+class TestSellingTurnsAreNotCameraQuestions(unittest.TestCase):
+    """M2: the name plus a camera word is never enough; a selling turn stays in the role-play."""
+
+    REVIEWER = (
+        "Lexy, our course includes recorded video lessons, so is that okay?",
+        "So Lexy, do you prefer live classes or video?",
+        "Is the video quality an issue for you, Lexy?",
+        "Lexy, are you comfortable on camera for the mock interviews?",
+        "Can you see my point about the video sessions, Lexy?",
+    )
+    SELLING = (
+        "We record every class on video, so you never miss one.",
+        "Lexy, every live class is also recorded on video.",
+        "Do you prefer live classes or recorded videos?",
+        "Is a webcam needed? Yes, any laptop camera works.",
+        "Lexy, do you have a laptop with a camera?",
+        "You only need a laptop with a working camera and a mic.",
+        "Is your camera okay for the live sessions, Lexy?",
+        "Can you see the dashboard on your laptop?",
+        "You'll see the dashboard as soon as you enrol.",
+        "Can you see the value of the mock interviews?",
+        "Do you see how this fits your goals, Lexy?",
+        "Can you see yourself in a data role next year?",
+        "Can you see me as your mentor for the next six months?",
+        "Can you see me helping you prepare for interviews?",
+        "Can you see me on Monday for the demo class?",
+        "Can you see me at the office on Friday?",
+        "Do you see my video on the course page?",
+        "Did you see my video on LinkedIn?",
+        "Have you seen the video I sent you, Lexy?",
+        "Is the video lesson length okay for you?",
+        "Is the camera on during the mock interviews? Yes, it is.",
+        "Is my video on the website useful?",
+        "My video is on the course page, have a look.",
+        "Look, the live classes are on camera, just like a real interview.",
+        "Let's look at the schedule, Lexy.",
+        "Take a look at the screen share during the demo.",
+        "Can you see my screen? I'm sharing the brochure.",
+        "Do you see the brochure in the chat?",
+        "Our mentors review your mock interview video.",
+        "The video sessions are ninety minutes long.",
+        "Lexy, the video recordings stay with you for a year.",
+        "Would you like to see the curriculum video?",
+        "Are you getting my point about the EMI option?",
+        "Are you able to see the value here, Lexy?",
+        "You can see the results on our website, right?",
+        "You'll see a big change in your interviews.",
+        "So Lexy, is video or live better for you?",
+        "Lexy, is the webcam on your laptop working for the demo?",
+        "Are you seeing the benefits yet?",
+        "Is my explanation of the video lessons clear?",
+        "Lexy, can you see why people choose the weekend batch?",
+        "Is the video player working on your phone?",
+    )
+
+    def test_the_reviewer_sentences_are_not_camera_questions(self) -> None:
+        for text in self.REVIEWER:
+            with self.subTest(text=text):
+                self.assertFalse(is_camera_question(text))
+
+    def test_selling_turns_are_not_camera_questions(self) -> None:
+        self.assertGreaterEqual(len(self.SELLING), 40)
+        for text in self.SELLING:
+            with self.subTest(text=text):
+                self.assertFalse(is_camera_question(text))
+
+    def test_real_camera_questions_with_the_name_are_still_caught(self) -> None:
+        for text in ("Lexy, can you see me?", "Lexy, is the camera working on your side?",
+                     "Lexy is my camera on?", "Hello Lexy, am I visible?",
+                     "Are you able to see me, Lexy?", "Lexy, is my video coming?"):
+            with self.subTest(text=text):
+                self.assertTrue(is_camera_question(text))
+
+
 if __name__ == "__main__":
     unittest.main()
