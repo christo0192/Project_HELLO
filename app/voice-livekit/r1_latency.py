@@ -423,6 +423,15 @@ class LatencyTracker:
         if self._turn is not None:
             self._turn.kind = kind
 
+    def held(self) -> None:
+        """FACE hook: the open turn was held (no reply is coming): it closes as ``held`` and never
+        enters the p95 (no first audio, no lost-reply sample)."""
+        turn = self._turn
+        if turn is not None and "first_audio" not in turn.marks:
+            turn.kind = "held"
+            turn.lost = True
+            self._turn = None
+
     def open_turn_id(self) -> int | None:
         """The running number of the open turn, for ``reply_lost`` to find it again later."""
         return None if self._turn is None else self._turn.seq

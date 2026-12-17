@@ -58,6 +58,9 @@ OUTCOME_DISPOSITIONS: dict[str, TerminalDisposition] = {
     # candidate's camera or microphone stayed off.  The session ends as a candidate_left one does (no
     # shared reason is added); the attempt outcome (0159) carries the truth.
     "media_off": TerminalDisposition("worker_crash"),
+    # R1_LEXY_FACE_END_SECONDS (default 0: never): the face stayed out of view for that long.  Not to
+    # be switched on before the API and the attempt-outcome check accept ``face_off``.
+    "face_off": TerminalDisposition("worker_crash"),
 }
 
 

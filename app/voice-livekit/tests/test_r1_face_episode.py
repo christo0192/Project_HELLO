@@ -1,0 +1,241 @@
+"""Smoke tests for Lexy's face episode (``r1_face_episode``): switched off it does nothing, ``log``
+only logs, and ``on`` speaks, holds, records and picks up where she was.
+
+The real ``R1Interview.run`` over the session fakes of ``test_r1_core`` and the Meet harness of
+``test_r1_meet_media`` (a manual clock, no model, no network; the utterance route is a fake).  The
+full contract tests are written separately from ``C:/tmp/lexy-vision/briefs/speaks-for-tester.md``.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from r1_face_episode import CARRY_ON_LINE  # noqa: E402
+from r1_face_lines import FIXED_LINES  # noqa: E402
+from r1_phases import R1Phase  # noqa: E402
+from r1_tts import INTERVIEWER, LEARNER  # noqa: E402
+from tests.test_r1_core import (  # noqa: E402
+    setUpModule,  # noqa: F401 - the structured logger stays quiet in this module too
+    tearDownModule,  # noqa: F401
+    capture_r1_logs,
+    error_types,
+)
+from tests.test_r1_lexy_sight import packet  # noqa: E402
+from tests.test_r1_meet_media import MediaSim  # noqa: E402
+
+FACE_LINES = {text for texts in FIXED_LINES.values() for text in texts}
+
+
+class FaceSim(MediaSim):
+    async def boot_face(self, face: str | None, **kwargs: Any) -> SimpleNamespace:
+        env = {"R1_LEXY_SIGHT": "on"}
+        if face is not None:
+            env["R1_LEXY_FACE_EVERY_TIME"] = face
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        if face is None:
+            os.environ.pop("R1_LEXY_FACE_EVERY_TIME", None)
+        os.environ.pop("R1_LEXY_FACE_POOL", None)
+        sim = await self.boot("off", **kwargs)  # the camera-and-microphone pause is off
+        sim.posts = []
+        sim.seq = 0
+
+        async def poster(body: Any) -> tuple[int, str]:
+            sim.posts.append(body)
+            return 200, "ok"
+
+        if sim.interview._face_switch != "off":
+            sim.interview._face_poster = poster
+        return sim
+
+    def send(self, sim: SimpleNamespace, face: str, **extra: Any) -> None:
+        sim.seq += 1
+        data = packet(face, seq=sim.seq, **extra)
+        sim.ctx.room.emit("data_received", SimpleNamespace(topic="r1presence", participant=None, data=data))
+
+    def face_said(self, sim: SimpleNamespace) -> list[str]:
+        return [text for _at, who, text in sim.transcript if who == "Lexy" and text in FACE_LINES]
+
+    def rows(self, sim: SimpleNamespace) -> list[dict]:
+        return [row for body in sim.posts for row in body["rows"]]
+
+
+class TestSwitchedOff(FaceSim):
+    async def test_off_builds_nothing_and_says_nothing(self) -> None:
+        with capture_r1_logs() as logs:
+            sim = await self.boot_face(None)
+            await self.in_icebreaker(sim)
+            self.send(sim, "absent", face_mode="say", episode="1-1")
+            await self.tick(sim, 15)
+        self.assertIsNone(sim.interview._face)
+        self.assertEqual(self.face_said(sim), [])
+        self.assertFalse([kind for kind in error_types(logs) if kind.startswith("r1_face")])
+
+    async def test_on_without_face_mode_in_the_packet_builds_nothing(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        self.send(sim, "absent")
+        await self.tick(sim, 15)
+        self.assertIsNone(sim.interview._face)
+        self.assertEqual(self.face_said(sim), [])
+
+
+class TestLogOnly(FaceSim):
+    async def test_log_logs_when_she_would_speak_and_never_speaks(self) -> None:
+        with capture_r1_logs() as logs:
+            sim = await self.boot_face("log")
+            await self.in_icebreaker(sim)
+            before = len(sim.transcript)
+            self.send(sim, "absent", face_mode="say", episode="1-1")
+            await self.settle()
+        self.assertEqual(sim.interview._face.mode, "log")
+        self.assertIn("r1_face_would_speak", error_types(logs))
+        self.assertEqual(len(sim.transcript), before)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+
+
+class TestSheSpeaks(FaceSim):
+    async def test_first_line_repeat_held_turn_thanks_then_her_question_again(self) -> None:
+        with capture_r1_logs() as logs:
+            sim = await self.boot_face("on")
+            await self.in_icebreaker(sim)
+            question = [text for _at, who, text in sim.transcript if who == "Lexy"][-1]
+            self.send(sim, "absent", face_mode="say", episode="1-1")
+            await self.settle()
+            await self.played_out(sim)
+            said = self.face_said(sim)
+            self.assertEqual(len(said), 1)
+            self.assertIn(said[0], FIXED_LINES["first"])
+            self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+
+            # What the candidate says out of view is held: no reply, recorded as held.
+            replies = len(sim.session.generated)
+            await self.speak(sim, "Sorry, one second, I'm fixing my laptop.")
+            self.assertEqual(len(sim.session.generated), replies)
+
+            await self.tick(sim, 12)
+            said = self.face_said(sim)
+            self.assertEqual(len(said), 2)
+            self.assertIn(said[1], FIXED_LINES["repeat"])
+
+            self.send(sim, "present", face_mode="say", episode="1-1")
+            await self.tick(sim, 2)
+            said = self.face_said(sim)
+            self.assertIn(said[-1], FIXED_LINES["ack"])
+            await self.played_out(sim)
+            self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+            lexy = [text for _at, who, text in sim.transcript if who == "Lexy"]
+            self.assertTrue(lexy[-1].endswith("?"))
+            self.assertIn(lexy[-1], question)  # her last question, asked again
+            await asyncio.sleep(0)
+        kinds = [row["kind"] for row in self.rows(sim)]
+        self.assertEqual(kinds, ["face_first", "candidate_held", "face_repeat", "face_ack"])
+        indexes = [row["transcript_turn_index"] for row in self.rows(sim)]
+        self.assertEqual(len(set(indexes)), len(indexes))  # each line its own transcript row
+        for row in self.rows(sim):
+            self.assertEqual(row["episode_id"], "1-1")
+            self.assertIsNone(row["flag_id"])
+            if row["speaker"] == "bot":
+                self.assertEqual(row["source"], "fixed")
+                self.assertIn("interrupted", row)
+        self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 4})
+        published = [
+            item[1].get("phase") for item in self.order
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "attributes"
+        ]
+        self.assertIn("paused_face", published)
+        self.assertIn("r1_face_turn_held", error_types(logs))
+        # her face lines never reach a model's context
+        self.assertFalse([item for item in sim.interview._history if item.get("text") in FACE_LINES])
+
+    async def test_back_before_she_spoke_gets_the_past_tense_line(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        sim.session.agent_state_hold = True
+        sim.interview._agent_state = "speaking"  # she is mid-line: the episode waits for a pause
+        self.send(sim, "absent", face_mode="say", episode="2-1")
+        self.send(sim, "present", face_mode="say", episode="2-1")
+        sim.interview._agent_state = "listening"
+        sim.interview._wake()
+        await self.tick(sim, 1)
+        said = self.face_said(sim)
+        self.assertEqual(len(said), 1)
+        self.assertIn(said[0], FIXED_LINES["past"])
+        await self.played_out(sim)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+        self.assertEqual([row["kind"] for row in self.rows(sim)], ["face_past"])
+
+
+class TestOffTheDriverTask(FaceSim):
+    async def test_a_line_on_another_task_is_cut_then_said_again_after_the_hold(self) -> None:
+        sim = await self.boot_face("on", timed=True)
+        await self.in_icebreaker(sim)
+        session = sim.session
+
+        def cut() -> None:
+            speech = session.current_speech
+            if speech is not None:
+                speech.interrupt(force=True)
+            session.release()
+
+        session.interrupt_hook = cut
+        line = "Let me tell you a little about how the next part works before we start."
+        session.manual = True
+        aside = asyncio.ensure_future(
+            sim.interview._say_text(line, interruptible=False, marker="L-TEST-ASIDE", voice=INTERVIEWER)
+        )
+        await self.settle()
+        self.send(sim, "absent", face_mode="say", episode="3-1")
+        await asyncio.sleep(1.3)  # she waits up to 1.0 s (real time) for a pause, then cuts in
+        await self.settle()
+        await self.played_out(sim)
+        self.send(sim, "present", face_mode="say", episode="3-1")
+        await self.tick(sim, 2)
+        await asyncio.wait_for(aside, 10)
+        lexy = [text for _at, who, text in sim.transcript if who == "Lexy"]
+        first = next(i for i, text in enumerate(lexy) if text in FIXED_LINES["first"])
+        self.assertEqual(lexy[first - 1], line)  # cut ...
+        self.assertEqual(lexy[-1], line)  # ... and said whole again after the thank-you
+        self.assertIn(lexy[-2], FIXED_LINES["ack"])
+        self.assertNotIn(CARRY_ON_LINE, lexy)
+
+
+class TestTheMockCall(FaceSim):
+    async def test_she_steps_out_r_stops_then_the_learner_says_her_last_line_again(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        await self.advance_to_roleplay(SimpleNamespace(clock=sim.clock, interview=sim.interview, session=sim.session))
+        await self.played_out(sim)
+        learner = "Yes, I did fill in that form. So what is the course actually about?"
+        sim.interview._history.append({"seq": 999, "role": "bot", "text": learner, "phase": "roleplay", "voice": LEARNER})
+        sim.transcript.append((round(sim.clock.value, 1), "Learner", learner))
+        await self.tick(sim, 5)
+        self.send(sim, "absent", face_mode="say", episode="4-1")
+        await self.settle()
+        await self.played_out(sim)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+        self.assertEqual(sim.transcript[-1][1], "Lexy")  # out of the learner's role
+        r_paused = sim.interview.machine.roleplay_elapsed
+        await self.tick(sim, 25, step=5)
+        self.assertAlmostEqual(sim.interview.machine.roleplay_elapsed, r_paused, delta=0.01)
+        self.send(sim, "present", face_mode="say", episode="4-1")
+        await self.tick(sim, 2)
+        await self.played_out(sim)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ROLEPLAY)
+        self.assertIn(sim.transcript[-2][2], FIXED_LINES["ack"])
+        self.assertEqual(sim.transcript[-1][1:], ("Learner", learner))
+
+
+if __name__ == "__main__":
+    unittest.main()

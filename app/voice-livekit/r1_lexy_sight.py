@@ -591,6 +591,8 @@ class SightMixin:
                 "unknown_event", error_type="r1_lexy_presence_gap", error_category="late",
                 duration_sec=round(min(gap, 1_000_000.0), 3),
             )
+        if getattr(self, "_face_switch", "off") != "off":  # FACE hook (r1_face_episode)
+            self._face_packet(receiver)  # type: ignore[attr-defined]
 
     def _sight_state(self) -> SightState | None:
         """The state now (None = the feature is not active for this session)."""

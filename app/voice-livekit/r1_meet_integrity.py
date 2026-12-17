@@ -811,6 +811,8 @@ class MeetIntegrityMixin:
         attention.clear()
 
     def _integrity_media_pause_due(self) -> bool:
+        if getattr(self, "_face", None) is not None and self._face_due():  # type: ignore[attr-defined]
+            return True  # FACE hook (r1_face_episode): a face episode ends the window, as a pause does
         if getattr(self, "_media", None) is None or getattr(self, "_media_mode", None) != "on":
             return False
         return bool(self._media_pause_due())  # type: ignore[attr-defined]
