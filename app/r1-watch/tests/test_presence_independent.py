@@ -929,7 +929,7 @@ def _presence_tasks() -> list[asyncio.Task[Any]]:
 
 
 async def _call_through(
-    api: PresenceFakeApi, t0: int, seconds: int = 40, absent: tuple[int, int] = (15, 27)
+    api: PresenceFakeApi, t0: int, seconds: int = 40, absent: tuple[int, int] = (15, 27), pace: bool = False
 ) -> tuple[PresenceFakeApi, str, list[int]]:
     seen_tasks: list[int] = []
     async with presence_world(api) as w:
@@ -942,7 +942,7 @@ async def _call_through(
                 await asyncio.sleep(0.01)
 
         spy = asyncio.get_running_loop().create_task(watch_tasks())
-        await stream(ws_url(url), signed_headers(TEST_SECRET), msgs)
+        await stream(ws_url(url), signed_headers(TEST_SECRET), msgs, pace=pace)
         await until(lambda: any(h["status"] == "ended" for h in w.api.health), timeout=20)
         await until(lambda: len(w.api.ends) == 1, timeout=20)
         await until(lambda: not watcher.busy, timeout=20)
@@ -967,9 +967,15 @@ def _flag_shape(api: FakeApi, t0: int) -> list[tuple[str, int, str]]:
 def test_end_to_end_a_slow_presence_route_never_delays_or_drops_a_flag() -> None:
     async def body() -> None:
         t0 = int(time.time() * 1000)
-        base, base_log, _ = await _call_through(PresenceFakeApi(SERVICE_SECRET, BOT, presence_on=False), t0)
+        # Paced like a real call: sent at full speed, a fast machine ends the call before the first
+        # camera state exists, and no presence post is ever due.
+        base, base_log, _ = await _call_through(
+            PresenceFakeApi(SERVICE_SECRET, BOT, presence_on=False), t0, seconds=30, absent=(12, 22), pace=True
+        )
         t1 = int(time.time() * 1000)
-        slow, slow_log, _ = await _call_through(PresenceFakeApi(SERVICE_SECRET, BOT, presence_on=True, delay_s=2.5), t1)
+        slow, slow_log, _ = await _call_through(
+            PresenceFakeApi(SERVICE_SECRET, BOT, presence_on=True, delay_s=2.5), t1, seconds=30, absent=(12, 22), pace=True
+        )
 
         assert base.presence == [] and not any(p == "/presence" for p, _b in base.requests)
         # Counted on arrival: a post the watcher drops at its own timeout or at the end of the call
