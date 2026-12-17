@@ -68,7 +68,9 @@ def peek_video_stream(text: str) -> tuple[int, str] | None:
 
 
 TICK_MS = 200
-_PRESENCE_OUTCOMES = frozenset({"ok", "transient", "not_found", "unauthorized", "invalid", "stale_epoch", "erased", "timeout", "error"})
+_PRESENCE_OUTCOMES = frozenset(
+    {"ok", "no_session", "transient", "not_found", "unauthorized", "invalid", "stale_epoch", "erased", "timeout", "error"}
+)
 CLOSE_ERASED = 4005
 FINISH_BACKLOG_S = 10.0
 
@@ -461,10 +463,12 @@ class LiveSession:
     async def _presence_loop(self) -> None:
         """Send on change, and the latest state again every 5 s. One try, 3 s at most; a failure
         is dropped. A stale epoch or a 404 (switch off, booking out of scope) stops it for this
-        socket."""
+        socket. ``no_session`` (bound before the voice session exists) is "not yet": the latest
+        state stays and goes again at the next beat, logged once until it is accepted."""
         wake = self._presence_wake
         assert wake is not None
         sent: PresenceOut | None = None
+        held = False
         while not self._presence_stopped:
             if not wake.is_set():
                 try:
@@ -488,7 +492,7 @@ class LiveSession:
                 self.presence_sent += 1
             else:
                 self.presence_dropped += 1
-            if changed or outcome != "ok":
+            if (changed or outcome != "ok") and not (held and outcome == "no_session"):
                 self._log.info(
                     "r1_watch_presence",
                     phase="change" if changed else "heartbeat",
@@ -498,6 +502,7 @@ class LiveSession:
                     why=out.state.why,
                     outcome=outcome if outcome in _PRESENCE_OUTCOMES else "other",
                 )
+            held = outcome == "no_session" or (held and outcome != "ok")
             if outcome in ("stale_epoch", "not_found", "unauthorized", "erased"):
                 self._presence_stopped = True
 

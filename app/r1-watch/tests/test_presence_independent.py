@@ -17,6 +17,7 @@ import itertools
 import json
 import re
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -437,7 +438,16 @@ class ScriptedApi:
     """``presence`` answers from a script: an outcome word, ``hang`` (until released), ``raise``,
     ``timeout`` (raises TimeoutError) or a float (seconds to wait, then ok). Empty script = ok."""
 
-    STATUS = {"ok": 200, "transient": 503, "not_found": 404, "unauthorized": 401, "invalid": 400, "stale_epoch": 409, "erased": 409}
+    STATUS = {
+        "ok": 200,
+        "no_session": 409,
+        "transient": 503,
+        "not_found": 404,
+        "unauthorized": 401,
+        "invalid": 400,
+        "stale_epoch": 409,
+        "erased": 409,
+    }
 
     def __init__(self, script: list[Any] | None = None) -> None:
         self.script = list(script or [])
@@ -842,7 +852,7 @@ def test_a_presence_log_line_is_closed_and_complete(monkeypatch: pytest.MonkeyPa
 
 class PresenceFakeApi(FakeApi):
     """The strict fake API plus ``/presence``, answered like the real route: watcher bearer, the
-    strict body, 404 while the booking has no session, 409 for another epoch, else 200."""
+    strict body, 409 for another epoch, 409 no_session while the booking has no session, else 200."""
 
     def __init__(self, *a: Any, presence_on: bool = True, delay_s: float = 0.0, **k: Any) -> None:
         super().__init__(*a, **k)
@@ -877,10 +887,12 @@ class PresenceFakeApi(FakeApi):
         if bad is not None:
             self.presence_refusals.append(bad)
             return web.json_response({"error": "invalid_request", "field": bad}, status=400)
-        if not self.presence_on or body["booking_id"] not in self.known or self.session_id is None:
+        if not self.presence_on or body["booking_id"] not in self.known:
             return web.json_response({"error": "not_found"}, status=404)
         if body["epoch"] != self.epochs.get(body["booking_id"]):
             return web.json_response({"error": "stale_epoch"}, status=409)
+        if self.session_id is None:
+            return web.json_response({"error": "no_session"}, status=409)
         self.presence_in_flight += 1
         try:
             if self.delay_s:
@@ -1004,5 +1016,103 @@ def test_end_to_end_presence_reaches_the_api_with_the_face_states_of_the_call() 
         absent = [b["absent_ms"] for _t, b, _s in api.presence if b["face"] == "absent"]
         assert absent == sorted(absent)
         assert all(b["absent_ms"] == 0 for _t, b, _s in api.presence if b["face"] != "absent")
+
+    asyncio.run(body())
+
+
+# ── defects found by these tests (fixed after 8fffc853) ─────────────────────────────────────────
+
+
+def test_an_exception_in_the_presence_tracker_never_changes_what_the_rules_see() -> None:
+    """D2. The session's worker catches an exception per message and per tick; a broken presence path
+    must still leave the rules, flags and analysis exactly as without presence."""
+    plain, plain_outs = _pipe(presence=False)
+    pipe, outs = _pipe(presence=True)
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("presence_broken")
+
+    pipe.presence.tick = boom  # type: ignore[method-assign]
+    pipe.presence.sample = boom  # type: ignore[method-assign]
+    pipe.presence.stale = boom  # type: ignore[method-assign]
+    pipe.presence.frame_arrived = boom  # type: ignore[method-assign]
+    msgs = list(synthetic_call(BOT, T0, seconds=60, absent=(20, 35)))
+
+    def run_like_the_worker(p: CallPipeline) -> None:
+        last: int | None = None
+        for i, msg in enumerate(msgs):
+            wall = T0 + 500 + i * 50
+            with contextlib.suppress(Exception):
+                p.handle(msg, wall)
+            if last is None or wall - last >= 200:
+                with contextlib.suppress(Exception):
+                    p.tick(wall)
+                last = wall
+        p.finish()
+
+    run_like_the_worker(plain)
+    run_like_the_worker(pipe)
+
+    def flags(xs: list[Any]) -> list[Any]:
+        return [(f.kind, f.episode.rule_id, f.episode.started_ms) for f in xs if isinstance(f, FlagOut)]
+
+    assert flags(plain_outs), "the synthetic absence must raise a flag"
+    assert flags(outs) == flags(plain_outs)
+    assert pipe.frames_analysed == plain.frames_analysed
+
+
+def test_presence_resumes_once_the_session_is_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D1. The API answers 409 no_session while the booking has no session (the fix; it was 404).
+    The watcher binds before the session exists (contracts 3.1: session_id may be null early) and
+    must hold, not stop."""
+    monkeypatch.setattr(session_mod, "PRESENCE_HEARTBEAT_S", 0.05)
+
+    class SessionAwareApi(ScriptedApi):
+        def __init__(self, s_ref: list[Any]) -> None:
+            super().__init__()
+            self.s_ref = s_ref
+
+        async def presence(self, body: dict[str, Any]):  # type: ignore[override]
+            self.script = ["no_session"] if self.s_ref[0].bind.session_id is None else []
+            return await super().presence(body)
+
+    async def main() -> None:
+        ref: list[Any] = [None]
+        api = SessionAwareApi(ref)
+        s, _ = _live(api)
+        s.bind = replace(s.bind, session_id=None)
+        ref[0] = s
+        s._dispatch([PresenceOut(NO_CANDIDATE, None)])  # 400 ms after the bind, before the session
+        await _wait(lambda: len(api.bodies) == 1)
+        await asyncio.sleep(0.1)
+        s.bind = replace(s.bind, session_id=str(uuid.UUID(int=7)))  # the 30 s re-bind learns it
+        s._dispatch([PresenceOut(PRESENT_1, None)])
+        s._dispatch([PresenceOut(ABSENT, T0)])
+        await _wait(lambda: any(b["face"] == "absent" for b in api.bodies), timeout=1.0)
+        await _stop(s)
+
+    asyncio.run(main())
+
+
+def test_end_to_end_presence_reaches_the_api_when_the_session_starts_after_the_bind() -> None:
+    """D1 end to end: real watcher server, the fake API answers /presence like the real route."""
+
+    async def body() -> None:
+        t0 = int(time.time() * 1000)
+        msgs = list(synthetic_call(BOT, t0, seconds=22, absent=(13, 17)))
+        api = PresenceFakeApi(SERVICE_SECRET, BOT, presence_on=True)
+        api.session_id = None  # the attempt is not bound yet
+        async with presence_world(api) as w:
+            watcher, url, _log = await w.add_watcher(rebind_every_s=0.3)
+
+            async def session_starts() -> None:
+                await asyncio.sleep(2.0)
+                api.session_id = str(uuid.UUID(int=1))
+
+            asyncio.get_running_loop().create_task(session_starts())
+            await stream(ws_url(url), signed_headers(TEST_SECRET), msgs, pace=True)
+            await until(lambda: not watcher.busy, timeout=20)
+        faces = [b["face"] for _t, b, _s in api.presence]
+        assert "present" in faces and "absent" in faces, faces
 
     asyncio.run(body())

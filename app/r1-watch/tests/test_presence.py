@@ -325,6 +325,24 @@ def test_publisher_stops_on_a_refusal(monkeypatch: pytest.MonkeyPatch, outcome: 
     asyncio.run(main())
 
 
+def test_publisher_holds_on_no_session_keeps_beating_and_logs_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Bound before the voice session exists: the API answers 409 no_session ("not yet").
+    monkeypatch.setattr(session_mod, "PRESENCE_HEARTBEAT_S", 0.02)
+
+    async def main() -> None:
+        api = _Api(outcomes=["no_session"] * 4)
+        s = _session(api)
+        s._dispatch([PresenceOut(PRESENT_1, None)])
+        await asyncio.sleep(0.15)
+        assert not s._presence_stopped
+        assert len(api.bodies) >= 5 and all(b["face"] == "present" for b in api.bodies)  # the slot stays
+        held = [f for _e, f in s._log.lines if f.get("outcome") == "no_session"]  # type: ignore[attr-defined]
+        assert len(held) == 1
+        s._presence_task.cancel()  # type: ignore[union-attr]
+
+    asyncio.run(main())
+
+
 def test_publisher_is_silent_when_a_rebind_turns_presence_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(session_mod, "PRESENCE_HEARTBEAT_S", 0.02)
 
