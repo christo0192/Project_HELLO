@@ -62,6 +62,9 @@ KEYS = ("present", "absent", "stalled", "unknown")
 # ---- the packet fields PR 3 adds (closed words; validated by r1_lexy_sight) ----------------------
 FACE_MODES = ("log", "say")
 
+# An episode ended by one of these is closed for good: an absence right after it is a new episode.
+NO_CONTINUE = frozenset({"camera", "departed", "error"})
+
 
 @dataclass
 class Episode:
@@ -104,19 +107,24 @@ class FaceEpisodes:
         self.episode: Episode | None = None
         self.episodes = 0
         self.continued = 0
+        # After ``end(..., quiet=True)`` (a failure): no new episode until the state changes.
+        self.quiet = False
 
     # -------------------------------------------------------------------------------- input
 
     def observe(
-        self, key: str, now: float, *, wire: str | None = None, absent_ms: int | None = None
+        self, key: str, now: float, *, wire: str | None = None, absent_ms: int | None = None,
+        may_open: bool = True,
     ) -> str | None:
         """A presence state (packet or tick).  Returns ``opened`` or ``continued`` when an
-        absence starts an episode, else None."""
+        absence starts an episode, else None.  ``may_open`` False (the camera pause holds the
+        interview): the state is noted, no episode starts."""
         if key not in KEYS:
             key = "unknown"
         if key != self.key:
             self.key = key
             self.since = now
+            self.quiet = False
         ep = self.episode
         if ep is not None and ep.open and wire and ep.wire is None:
             ep.wire = wire
@@ -124,10 +132,13 @@ class FaceEpisodes:
             return None
         if ep is not None and ep.open:
             return None
+        if self.quiet or not may_open:
+            return None
         if (
             ep is not None
             and ep.ended_at is not None
             and ep.first_said
+            and ep.ended_by not in NO_CONTINUE
             and now - ep.ended_at <= CONTINUE_S + 1e-9
         ):
             ep.ended_at = None
@@ -237,13 +248,16 @@ class FaceEpisodes:
             ep.ended_at = now
             ep.ended_by = "unknown" if kind == KIND_SETTLE else kind
 
-    def end(self, now: float, ended_by: str) -> None:
-        """The episode ends without her line (the camera took over, a departure, the call ended)."""
+    def end(self, now: float, ended_by: str, *, quiet: bool = False) -> None:
+        """The episode ends without her line (the camera took over, a departure, a failure).
+        It is never continued; ``quiet``: no new episode either until the state changes."""
         ep = self.open_episode()
         if ep is not None:
             ep.speaking = False
             ep.ended_at = now
             ep.ended_by = ended_by
+        if quiet:
+            self.quiet = True
 
     # ------------------------------------------------------------------------------ helpers
 
