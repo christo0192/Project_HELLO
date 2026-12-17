@@ -244,9 +244,11 @@ _CAMERA_STATE = (
     r"(?:on|working|showing|visible|coming\s+through|coming|reaching\s+you|going\s+through|clear|okay|ok|fine|"
     r"turned\s+on|showing\s+up)"
 )
-# "is my camera | video | face on | working | showing | visible | coming"
+# "is my camera | video | face on | working | showing | visible | coming", "is the camera working"
+# (never the name plus a camera word alone: "Lexy, our course has video lessons, is that okay?")
 _IS_MY = re.compile(
-    r"\bis\s+my\s+(?:camera|video|face|webcam|cam)\s+" + _CAMERA_STATE + r"\b(?P<rest>.*)$"
+    r"\bis\s+(?:my\s+(?:camera|video|face|webcam|cam)\s+" + _CAMERA_STATE
+    + r"|the\s+camera\s+(?:working|on))\b(?P<rest>.*)$"
 )
 # "my video is visible?" (a question by its question mark or a tag)
 _MY_IS = re.compile(
@@ -258,8 +260,6 @@ _AM_I = re.compile(
     r"\bam\s+i\s+(?:visible|on\s+camera|on\s+video|on\s+screen|in\s+(?:the\s+)?frame|in\s+view|showing|"
     r"coming\s+on\s+(?:video|camera|screen))\b(?P<rest>.*)$"
 )
-_LEXY_CAMERA = re.compile(r"\blexy\b")
-_CAMERA_WORDS = re.compile(r"\b(?:camera|webcam|video)\b")
 _TAGS = re.compile(r"(?:,\s*|\s+)(?:right|yeah|yes|correct|okay|ok|no|na|yeah\?)\s*\??\s*$")
 # What may follow the question and keep it about the camera NOW: fillers only ("can you see me
 # now, Lexy?"), or where the camera shows them ("on your screen").  "Can you see me in that role?",
@@ -314,8 +314,6 @@ def is_camera_question(text: str) -> bool:
                 and _follower_ok(match.group("rest"))
             ):
                 return True
-        if _LEXY_CAMERA.search(clause) and _CAMERA_WORDS.search(clause) and (asked or clause.startswith(("lexy", "can", "is", "do", "are", "am"))):
-            return True
     return False
 
 
@@ -432,18 +430,25 @@ def _claim_text(sentence: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-_ADV = r"(?:(?:really|clearly|still|now|definitely|actually|also|just|totally|fully|even|quite|so|easily|properly)\s+)*"
-_THEM = r"(?:you|your\s+(?:face|camera|video|webcam|cam|feed|picture|image))"
-_LOOK_AT = r"(?:see|seeing|view|viewing|make\s+out|spot)"
-# What may follow the claim and keep it a claim about the camera ("i can see you now"), so that
-# "i can see you are keen" or "i can see you in a data role" are never claims.
-_AFTER = (
-    r"(?=\s*(?:$|[.!?,;:]|(?:now|right\s+now|clearly|fine|well|very\s+well|perfectly|properly|just\s+fine|"
-    r"on\s+(?:camera|video|screen|my\s+screen|my\s+side|my\s+end)|there|okay|ok|at\s+all|anymore|any\s+more|"
-    r"at\s+the\s+moment|yet|either|too|though|but|and|so|in\s+(?:the\s+)?frame|in\s+view)\b))"
+_ADV = (
+    r"(?:(?:really|clearly|still|now|definitely|actually|also|just|totally|fully|even|quite|so|"
+    r"easily|properly)\s+)*"
 )
-# Positive claims: "i (can | am able to | do | could) (clearly) see / view / make out you | your face",
-# and without the "i" only after a modal ("yes, can see you"; never "see you!", a goodbye)
+# "you" or the candidate's own face / camera / video: never "the picture" ("i get the picture")
+_THEM = r"(?:you|your\s+(?:face|camera|video|webcam|cam|feed))"
+_LOOK_AT = r"(?:see|seeing|view|viewing|make\s+out|spot)"
+# Words that may trail a claim ("i can see you clearly now.")
+_TAIL = (
+    r"(?:right\s+now|now|clearly|fine|very\s+well|well|perfectly|properly|just\s+fine|"
+    r"on\s+(?:camera|video|screen|my\s+screen|my\s+side|my\s+end)|okay|ok|at\s+all|anymore|"
+    r"any\s+more|at\s+the\s+moment|yet|either|too|in\s+(?:the\s+)?frame|in\s+view|really|though)"
+)
+# A claim ends at the sentence end or a punctuation mark, with only trailing words between, so
+# "i can see you clearly have done your homework", "i can see you are ready", "i can see you in
+# a data role" and "i see you there" are never claims.
+_AFTER = r"(?=(?:\s*,?\s*" + _TAIL + r"\b)*\s*(?:$|[.!?,;:]))"
+# Positive claims: "i (can | am able to | do | could) (clearly) see / view / make out you | your
+# face", and without the "i" only after a modal ("yes, can see you"; never "see you!", a goodbye)
 _SEES = re.compile(
     r"(?:\bi\s+" + _ADV + r"(?:(?:can|could|do|am\s+able\s+to|am)\s+)?"
     r"|(?:^|[,;:!.]\s*)(?:(?:yes|yeah|yep|sure)\s*,?\s*)?(?:can|am\s+able\s+to|able\s+to)\s+)"
@@ -451,45 +456,59 @@ _SEES = re.compile(
 )
 _HAVE = re.compile(
     r"\bi\s+" + _ADV + r"(?:have|have\s+got|got|am\s+getting|am\s+receiving|can\s+get|get)\s+"
-    r"(?:your|the)\s+(?:video|camera|feed|picture)" + _AFTER
+    r"your\s+(?:video|camera|feed)" + _AFTER
 )
 # Negative claims: "i cannot / am not able to / am unable to / do not / am not see(ing) you"
 _SEES_NOT = re.compile(
     r"\b(?:cannot|could\s+not|do\s+not|does\s+not|not\s+able\s+to|unable\s+to|not|never)\s+" + _ADV
-    + r"(?:be\s+able\s+to\s+)?" + _ADV + _LOOK_AT + r"\s+" + _ADV + r"(?:" + _THEM + r"|anything|any\s+video)" + _AFTER
+    + r"(?:be\s+able\s+to\s+)?" + _ADV + _LOOK_AT + r"\s+" + _ADV
+    + r"(?:" + _THEM + r"|any\s+video)" + _AFTER
 )
 _HAVE_NOT = re.compile(
-    r"\bi\s+(?:do\s+not|cannot|am\s+not|have\s+not)\s+" + _ADV + r"(?:have|got|get|getting|receive|receiving)\s+"
-    r"(?:your|the|any)\s+(?:video|camera|feed|picture)\b|\bi\s+have\s+no\s+(?:video|picture|feed)\b"
+    r"\bi\s+(?:do\s+not|cannot|am\s+not|have\s+not)\s+" + _ADV
+    + r"(?:have|got|get|getting|receive|receiving)\s+(?:your|any)\s+(?:video|camera|feed)\b"
+    r"|\bi\s+have\s+no\s+(?:video|feed)\s+(?:of|from)\s+you\b"
 )
-_VISIBLE = re.compile(
-    r"\byou\s+are\s+" + _ADV + r"(?:visible|on\s+(?:camera|video|screen|my\s+screen)|in\s+(?:the\s+)?frame|in\s+view|"
-    r"coming\s+through)\b"
+# "you are visible / on camera / in frame" ("coming through" is about the voice as often as not:
+# it counts only next to the video or camera, ``_CAMERA_IS``)
+_PLACES = (
+    r"(?:visible|on\s+(?:camera|video|screen|my\s+screen)|in\s+(?:the\s+)?frame|in\s+view)"
 )
+_VISIBLE = re.compile(r"\byou\s+are\s+" + _ADV + _PLACES + _AFTER)
 _NOT_VISIBLE = re.compile(
-    r"\byou\s+are\s+(?:not\s+" + _ADV + r"(?:visible|on\s+(?:camera|video|screen|my\s+screen)|in\s+(?:the\s+)?frame|"
-    r"in\s+view|coming\s+through)|off\s+camera|out\s+of\s+(?:the\s+)?frame|out\s+of\s+view)\b"
+    r"\byou\s+are\s+(?:not\s+" + _ADV + _PLACES
+    + r"|off\s+camera|out\s+of\s+(?:the\s+)?frame|out\s+of\s+view)\b"
 )
 # "your camera / video / face is | seems (to be) | looks | appears (to be) <state>"
 _CAMERA_IS = re.compile(
-    r"\byour\s+(?:camera|video|webcam|cam|face|feed)\s+(?:is|seems|looks|appears)\s+(?:to\s+be\s+)?" + _ADV
+    r"\byour\s+(?:camera|video|webcam|cam|face|feed)\s+(?:is|seems|looks|appears)\s+"
+    r"(?:to\s+be\s+)?" + _ADV
     + r"(?P<what>not\s+(?:\w+\s+)?\w+|coming\s+through|turned\s+(?:on|off)|switched\s+(?:on|off)|\w+)"
 )
 _CAMERA_GOOD = frozenset({
-    "on", "working", "showing", "visible", "clear", "fine", "great", "good", "perfect", "okay", "ok",
-    "coming", "coming through", "turned on", "switched on", "enabled",
+    "on", "working", "showing", "visible", "clear", "fine", "great", "good", "perfect", "okay",
+    "ok", "coming", "coming through", "turned on", "switched on", "enabled",
 })
 _CAMERA_BAD = frozenset({
-    "off", "frozen", "blank", "black", "down", "stuck", "broken", "dark", "missing", "disabled", "paused",
-    "gone", "empty", "lagging", "turned off", "switched off", "hidden", "blocked", "covered",
+    "off", "frozen", "blank", "black", "down", "stuck", "broken", "dark", "missing", "disabled",
+    "paused", "gone", "empty", "lagging", "turned off", "switched off", "hidden", "blocked",
+    "covered",
 })
+# A remark about how the candidate looks: only when nothing but a time word follows it, so "you
+# look good on paper", "you have a great background in sales" and "nice setup for a demo" stay.
+_LOOK_END = r"(?=\s*(?:today|now|there|on\s+camera)?\s*(?:$|[.!?,;:]))"
 _APPEARANCE = re.compile(
-    r"\byou\s+look\s+(?:great|good|nice|sharp|smart|tired|happy|lovely|well|professional|fresh|busy|young|"
-    r"beautiful|handsome|different|confident|nervous|amazing|fantastic|stressed)\b|"
-    r"\byou(?:'re|\s+are)\s+looking\s+(?:great|good|nice|sharp|smart|tired|happy|lovely|well|professional|fresh|"
-    r"amazing|fantastic|stressed|confident|nervous)\b|"
-    r"\b(?:nice|lovely|great|cool)\s+(?:shirt|background|room|setup|glasses|outfit|jacket|top|hair|smile|office|headphones)\b|"
-    r"\b(?:love|like)\s+(?:your|the)\s+(?:background|shirt|outfit|glasses|setup|jacket|headphones)\b"
+    r"\byou\s+look\s+(?:great|good|nice|sharp|smart|tired|happy|lovely|well|professional|fresh|"
+    r"busy|young|beautiful|handsome|different|confident|nervous|amazing|fantastic|stressed)"
+    + _LOOK_END + r"|"
+    r"\byou(?:'re|\s+are)\s+looking\s+(?:great|good|nice|sharp|smart|tired|happy|lovely|well|"
+    r"professional|fresh|amazing|fantastic|stressed|confident|nervous)" + _LOOK_END + r"|"
+    r"\b(?:nice|lovely|great|cool)\s+(?:shirt|glasses|outfit|jacket|top|hair|smile|headphones)\b|"
+    r"\b(?:nice|lovely|cool|beautiful)\s+(?:background|room|setup|office)" + _LOOK_END + r"|"
+    r"\b(?:love|like)\s+(?:your|the)\s+(?:shirt|outfit|glasses|jacket|headphones)\b|"
+    r"\b(?:love|like)\s+your\s+(?:background|setup|room)" + _LOOK_END + r"|"
+    r"\b(?:room|wall|shelf|shelves|bookshelf|bookcase|painting|plant|poster|background)\s+"
+    r"behind\s+you\b"
 )
 
 
