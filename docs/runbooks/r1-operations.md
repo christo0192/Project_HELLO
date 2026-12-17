@@ -5890,14 +5890,25 @@ governor, byte for byte (tests: `app/api/src/__tests__/r1-meet-cpu-switches.test
   `web_gpu` = Recall's 6-core box with WebGL (costs more per bot hour; the owner's decision, he said
   2026-12-07 not to change the size without his word). `web` is accepted but is Recall's 0.25-core
   box: never use it for Lexy. Anything else = `web_4_core` plus one alert
-  `r1_meet_recall_variant_invalid` per bot request. A bad value never fails or delays a bot.
+  `r1_meet_recall_variant_invalid` per bot request. A bad value never fails or delays a bot. A size
+  Recall refuses for its body (for example `web_gpu` not enabled on the account) falls back to
+  `web_4_core` once, under the Idempotency-Key `<key>-v4`, with one alert
+  `r1_meet_recall_variant_refused` (at once when the refusal names `variant`, otherwise after today's
+  no-video fallback at the chosen size), so the interview still gets a bot; a 5xx, 429 or timeout
+  never triggers it.
 - **Only new bots change.** The switches are read when a bot is created (variant, and the page URL
   when the bot is armed at create) or armed (page URL). A bot already scheduled keeps what it was
   created with. No web redeploy is needed: the web reads `gov` and `tmax` from the fragment before
   the ticket capture strips it.
 - **What the report shows for the mode.** No report field names the mode (the tile report table is
-  closed; no migration was added). Read it from the governor section:
-  - `gov_ceiling` set (1-4) and equal to the lowest level reached = a `R1_MEET_TILE_MAX_QUALITY` limit.
+  closed; no migration was added). Read it from the governor section. The start level is always
+  `quality_last - gov_drops + gov_climbs`; with `gov_ceiling` that gives four readings:
+  - start 0, no ceiling = hold with no limit;
+  - start 3, no ceiling = gentle with no limit;
+  - start c, ceiling c (1, 2 or 4) = a `R1_MEET_TILE_MAX_QUALITY` limit of c (4: either mode);
+  - start 3, ceiling 1 or 2 = gentle with that limit. Start 3 with ceiling 3 is a limit of 3 when
+    `gov_climbs` is 0, or gentle whose level 2 failed twice when it is 1 or more.
+  Other signs:
   - Hold (with no limit) always draws level 0 until at least 20 s after live: `gov_l0_s` is 20 or more
     and the first report's `quality` is 0 (`glow_q0_...` in the log line).
   - Gentle shows `gov_l0_s` 0 (unless it climbed three times, at the earliest about 110 s after live),
