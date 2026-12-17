@@ -3,7 +3,7 @@
  *
  * Covers:
  *   - Landmarks (aside, nav, main) + skip link (WCAG 2.4.1)
- *   - Brand: authorized IK logo on neutral plate + HIKU wordmark
+ *   - Brand: the HIKU logo
  *   - Navigation: Workspace (Dashboard/Candidates/Agents) + admin-only
  *     Ashby Live Jobs (directly above) and Mission Control under
  *     Operations
@@ -164,16 +164,12 @@ describe('Layout shell', () => {
     expect(skip).toHaveAttribute('href', '#main-content');
   });
 
-  it('renders the brand logo on a neutral plate with the HIKU wordmark', () => {
+  it('renders the HIKU logo in the sidebar', () => {
     renderLayout();
     const aside = document.querySelector('aside');
     expect(aside).not.toBeNull();
-    const logo = aside?.querySelector('img[src="/ik-logo.png"]');
-    expect(logo).toBeInTheDocument();
-    // The plate is a neutral backdrop — never a CSS-invert on the image.
-    expect(logo?.getAttribute('class')).not.toMatch(/invert/i);
-    const { getByText } = within(aside as HTMLElement);
-    expect(getByText('HIKU')).toBeInTheDocument();
+    const { getByRole, getByText } = within(aside as HTMLElement);
+    expect(getByRole('img', { name: 'HIKU' })).toBeInTheDocument();
     expect(getByText('Recruiting workspace')).toBeInTheDocument();
   });
 

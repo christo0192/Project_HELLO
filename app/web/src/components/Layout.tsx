@@ -1,8 +1,7 @@
 /**
  * HIKU app shell: a tinted desk with one paper sheet laid on it.
  *
- * - Brand: authorized IK logo on its own white plate (never CSS-inverted),
- *   the HIKU wordmark and a scope line.
+ * - Brand: the HIKU logo and, below 1024px, a scope line.
  * - Navigation: TA/HR daily items (Dashboard · Business impact · Candidates ·
  *   R1 interviews · Agents) under "Workspace"; Operations for admins/interviewers
  *   — Ashby Live Jobs and Mission Control stay admin-only, the phone calendar is

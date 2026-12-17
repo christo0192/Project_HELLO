@@ -71,7 +71,7 @@ describe('LoginPage', () => {
   it('renders HIKU branding and company-only messaging, with no password form', () => {
     import.meta.env.VITE_SSO_PROVIDERS = 'google';
     renderLoginPage();
-    expect(screen.getByText('HIKU')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'HIKU' })).toBeInTheDocument();
     expect(screen.getByText('Recruiting workspace')).toBeInTheDocument();
     expect(screen.getByText('Recruiter sign-in')).toBeInTheDocument();
     expect(
@@ -91,16 +91,9 @@ describe('LoginPage', () => {
     expect(mockSignIn).not.toHaveBeenCalled();
   });
 
-  it('renders the brand logo from the authorised asset path', () => {
-    // The glass shell renders branding through the shared `Brand`
-    // component, which puts the logo on a neutral plate and marks it
-    // decorative — the adjacent "HIKU" wordmark is the accessible name,
-    // so a duplicated alt would be announced twice. The load-bearing part
-    // of this assertion is the authorised asset path, which is pinned.
-    const { container } = renderLoginPage();
-    const img = container.querySelector('img[src="/ik-logo.png"]');
-    expect(img).not.toBeNull();
-    expect(img).toHaveAttribute('alt', '');
+  it('renders the HIKU logo once, as an image named HIKU', () => {
+    renderLoginPage();
+    expect(screen.getAllByRole('img', { name: 'HIKU' })).toHaveLength(1);
   });
 
   it('redirects to /candidates if already authenticated', async () => {

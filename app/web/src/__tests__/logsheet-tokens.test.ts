@@ -849,10 +849,11 @@ describe('surfaces: opaque, flat, printed', () => {
     expect(shadowed.map((m) => m[1].trim())).toEqual(['.glass-modal']);
   });
 
-  it('paints the logo plate on its own white, never a surface token', () => {
+  it('draws the logo in the text colour with the bolt in terracotta, never a surface token', () => {
     const brand = stripJsComments(read('src/components/navigation/Brand.tsx'));
-    expect(brand).toContain('bg-plate');
-    expect(brand).not.toMatch(/invert/);
+    expect(brand).toContain('fill="currentColor"');
+    expect(brand).toContain('fill-voice-mark');
+    expect(brand).not.toMatch(/invert|surface/);
   });
 });
 
@@ -939,7 +940,7 @@ describe('shell and accessibility', () => {
     expect(read('src/components/design/Combobox.tsx')).toContain('data-active=');
   });
 
-  it('leaves a chart, its legend key and every logo plate on their own ground', () => {
+  it('leaves a chart, its legend key and every company logo plate on their own ground', () => {
     // The colours inside a canvas are not forced, so a dark theme would put carbon
     // ink on black. forced-color-adjust inherits, which keeps a tooltip on paper too.
     const css = stripCssComments(indexCss);
@@ -948,7 +949,6 @@ describe('shell and accessibility', () => {
     expect(paper).not.toBeNull();
     expect(paper![1]).toMatch(/forced-color-adjust: none/);
     expect(paper![1]).toMatch(/background-color: var\(--paper\)/);
-    expect(block).toMatch(/\.bg-plate \{\s*forced-color-adjust: none/);
     expect(read('src/components/charts/EChart.tsx')).toContain('chart-paper');
     // An SVG keeps its author stroke under forcing too: the arc was 1.2:1 on black.
     expect(read('src/pages/DashboardPage.tsx')).toMatch(/className="chart-paper [^"]*-rotate-90/);
