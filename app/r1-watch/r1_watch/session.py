@@ -78,6 +78,8 @@ PRESENCE_STILL_QUEUE = 4
 PRESENCE_STILL_TIMEOUT_S = 40.0
 #: PR 4: an answer to a presence still that stops presence stills for this socket
 _PRESENCE_STILL_STOP = frozenset({"stale_epoch", "erased", "not_found", "unauthorized"})
+#: PR 4: the API's bound on a presence still (``bytes`` 1..307200); a bigger one is dropped here
+PRESENCE_STILL_MAX_BYTES = 307_200
 #: PR 4: this machine's monotonic clock (seconds), the other half of ``fast_absent_ms``
 presence_mono_s = time.monotonic
 CLOSE_ERASED = 4005
@@ -151,6 +153,10 @@ class LiveSession:
     _presence_stills_stopped = False
     presence_stills_sent = 0
     presence_stills_failed = 0
+    #: PR 4: episodes whose still was answered ``no_session`` once (retried once, then dropped)
+    _presence_still_retried: frozenset[str] = frozenset()
+    _presence_still_held_logged = False
+    _presence_still_cap_logged = False
 
     def __init__(
         self,
@@ -517,6 +523,9 @@ class LiveSession:
         assert wake is not None
         sent: PresenceOut | None = None
         held = False
+        #: PR 4: the out's first-post fields (the ending ``present``'s episode id) stay on its
+        #: heartbeat re-posts while the API answers ``no_session`` ("not yet")
+        first_pending = False
         while not self._presence_stopped:
             if not wake.is_set():
                 try:
@@ -529,8 +538,9 @@ class LiveSession:
                 continue
             changed = out is not sent
             sent = out
+            first = changed or first_pending
             try:
-                res = await asyncio.wait_for(self._api.presence(self.presence_body(out, changed)), timeout=PRESENCE_POST_TIMEOUT_S)
+                res = await asyncio.wait_for(self._api.presence(self.presence_body(out, first)), timeout=PRESENCE_POST_TIMEOUT_S)
                 outcome = res.outcome
             except TimeoutError:
                 outcome = "timeout"
@@ -551,6 +561,7 @@ class LiveSession:
                     outcome=outcome if outcome in _PRESENCE_OUTCOMES else "other",
                 )
             held = outcome == "no_session" or (held and outcome != "ok")
+            first_pending = first and outcome == "no_session"
             if outcome in ("stale_epoch", "not_found", "unauthorized", "erased"):
                 self._presence_stopped = True
 
@@ -586,17 +597,42 @@ class LiveSession:
                 outcome = "timeout"
             except Exception:  # noqa: BLE001 - a still must never reach the call's analysis
                 outcome = "error"
+            if outcome == "no_session" and out.episode not in self._presence_still_retried:
+                # "not yet" (bound before the voice session exists): once more at the next beat
+                self._presence_still_retried = self._presence_still_retried | {out.episode}
+                self._presence_still_later(out)
+                if not self._presence_still_held_logged:
+                    self._presence_still_held_logged = True
+                    self._log.info("r1_watch_presence", phase="still", outcome="no_session")
+                continue
             if outcome == "ok":
                 self.presence_stills_sent += 1
             else:
                 self.presence_stills_failed += 1
-                self._log.warn("r1_watch_presence", phase="still", outcome=outcome)
+                if outcome != "cap_reached" or not self._presence_still_cap_logged:
+                    self._log.warn("r1_watch_presence", phase="still", outcome=outcome)
+                self._presence_still_cap_logged = self._presence_still_cap_logged or outcome == "cap_reached"
             if outcome in _PRESENCE_STILL_STOP:
                 self._presence_stills_stopped = True
                 queue.clear()
 
+    def _presence_still_later(self, out: PresenceStillOut) -> None:
+        """Put a still back at the front of the queue after one heartbeat (``no_session``)."""
+
+        def again() -> None:
+            queue, wake = self._presence_stills, self._presence_still_wake
+            if self._presence_stills_stopped or self._closing or queue is None or wake is None:
+                return
+            queue.appendleft(out)
+            wake.set()
+
+        asyncio.get_running_loop().call_later(PRESENCE_HEARTBEAT_S, again)
+
     async def _presence_still_upload(self, out: PresenceStillOut) -> str:
-        """PR 3's routes: ``/presence/still-url`` (presign), the upload, ``/presence/still-done``."""
+        """PR 3's routes: ``/presence/still-url`` (presign), the upload, ``/presence/still-done``.
+        A still over the API's size bound is dropped here, before any request."""
+        if not 1 <= len(out.jpeg) <= PRESENCE_STILL_MAX_BYTES:
+            return "too_big"
         base = {"booking_id": self.booking_id, "epoch": self.bind.epoch, "episode": out.episode}
         res = await self._api.presence_still_url({**base, "bytes": len(out.jpeg), "sha256": hashlib.sha256(out.jpeg).hexdigest()})
         if not res.ok:
@@ -610,7 +646,7 @@ class LiveSession:
     def _presence_fast_summary(self) -> dict[str, int]:
         """PR 4's counters for the socket's presence summary line; empty when samples were off."""
         pipe = getattr(self, "_pipeline", None)
-        if pipe is None or pipe.deps.presence_sample_ms is None or self.bind.face_every_time is None:
+        if pipe is None or pipe.deps.presence_sample_ms is None or not (self.bind.face_every_time is not None or pipe.presence_fast_seen):
             return {}
         return {
             "presence_samples": int(pipe.presence_samples),
@@ -690,11 +726,17 @@ class LiveSession:
             if bind.epoch != self.bind.epoch:
                 self._stale()
                 return
-            # Keep the rules of the first bind for the whole socket (one ruleset per call); PR 4's
-            # presence rule block too (``presence`` itself still follows each bind, as in step 1).
-            bind = dataclasses.replace(
-                bind, rules=self.bind.rules, face_every_time=self.bind.face_every_time, face_every_time_bad=self.bind.face_every_time_bad
-            )
+            # Keep the rules of the first bind for the whole socket (one ruleset per call).
+            # ``presence`` follows each bind (step 1), and so does PR 4's presence block: a re-bind
+            # without it (the API's switch turned off) stops presence samples live, a changed one
+            # changes them, and its return resumes them (the pipeline closes open episodes).
+            if bind.face_every_time != self.bind.face_every_time and self._pipeline.deps.presence_sample_ms is not None:
+                self._log.info(
+                    "r1_watch_presence",
+                    phase="samples_changed" if bind.face_every_time is not None else "samples_off",
+                    mode=bind.face_every_time.mode if bind.face_every_time is not None else "off",
+                )
+            bind = dataclasses.replace(bind, rules=self.bind.rules)
             had_session = self.bind.session_id is not None
             self.bind = bind
             if bind.session_id is not None:

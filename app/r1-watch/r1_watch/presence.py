@@ -236,6 +236,18 @@ class PresenceTracker:
         self._publish_now(state, wall_ms)
         return PresenceOut(state, None, episode, True, started, clock, True)
 
+    def rule_close(self, wall_ms: int) -> PresenceOut | None:
+        """The presence block went away or changed (a re-bind): the open episode closes with one
+        final post of the state as published, carrying its id once (``episode_ended``). The state
+        itself stays, so step 1 (or the new rule) carries on from it."""
+        if not self._rule_open:
+            return None
+        episode, started, clock = self._episode, self._episode_started, self._clock
+        self.rule_release()
+        state = self.published if self.published is not None else ABSENT
+        self.changes += 1
+        return PresenceOut(state, self._absent_since, episode, True, started, clock, True)
+
     def rule_release(self) -> None:
         """Forget the open episode without publishing (its rule went away)."""
         self._rule_open = False

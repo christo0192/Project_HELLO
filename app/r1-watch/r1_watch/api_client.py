@@ -32,8 +32,21 @@ from .contracts import iso_ms
 
 BASE_PATH = "/api/internal/r1/integrity/v1"
 MAX_ANSWER_BYTES = 256 * 1024
-OUTCOMES = ("ok", "stale_epoch", "erased", "no_session", "no_recording", "unknown_job", "not_found", "invalid", "unauthorized", "transient")
-REFUSALS_409 = ("stale_epoch", "erased", "no_session", "no_recording", "unknown_job")
+OUTCOMES = (
+    "ok",
+    "stale_epoch",
+    "erased",
+    "no_session",
+    "no_recording",
+    "unknown_job",
+    "cap_reached",
+    "not_found",
+    "invalid",
+    "unauthorized",
+    "transient",
+)
+#: ``cap_reached`` (PR 4): the API's still cap for the booking; the still is dropped, nothing stops
+REFUSALS_409 = ("stale_epoch", "erased", "no_session", "no_recording", "unknown_job", "cap_reached")
 
 
 @dataclass(frozen=True)

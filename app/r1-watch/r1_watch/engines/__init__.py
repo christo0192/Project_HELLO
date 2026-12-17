@@ -104,6 +104,10 @@ class AnalysisPool:
                 if self._busy_since is not None:
                     self._busy_since = now
 
+    def has_free(self) -> bool:
+        """PR 4: an analyser is free right now (presence checks are shed rather than wait)."""
+        return not self._free.empty()
+
     def close(self) -> None:
         """Close every analyser that has a ``close`` (MediaPipe graphs); the pool is unusable after."""
         while True:
@@ -129,7 +133,7 @@ class AnalysisPool:
         start = self._clock()
         try:
             sample = analyser.analyse(frame, crop_box, detector_only=True) if detector_only else analyser.analyse(frame, crop_box)
-            return sample, int((self._clock() - start) * 1000)
+            return sample, int(round((self._clock() - start) * 1000))
         finally:
             self._mark(-1)
             self._free.put(analyser)

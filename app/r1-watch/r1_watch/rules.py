@@ -198,6 +198,90 @@ class FaceAbsentRule(_RuleBase):
         return []
 
 
+#: PR 4: whole-frame samples that must agree for the presence rule's floor (step 1's own
+#: agreement, ``presence.PRESENCE_AGREE``)
+PRESENCE_FLOOR_AGREE = 2
+
+
+class PresenceAbsentRule(FaceAbsentRule):
+    """PR 4: the presence-only absence rule (never a flag rule: ``FaceAbsentRule`` itself is
+    unchanged). Over ``FaceAbsentRule`` it differs in three ways:
+
+    - **Start time.** The episode starts at the first face-less sample AFTER the last face sample
+      at or before the window start (the flag rule's one-period slack may cross a face sample).
+    - **Floor (start).** When too few samples arrive for the coverage test (a low frame rate, or
+      presence checks shed or timed out under load), the episode still starts once every sample
+      for ``absent_s`` has been face-less and at least two of them were whole-frame samples (step
+      1's own two agreeing samples). So the rule never stays silent where step 1 would speak.
+    - **Floor (end).** Likewise the episode ends once a face has been in every sample for
+      ``(end_hits - 1) * interval_ms`` and in at least two whole-frame samples, when the
+      ``end_hits`` of ``end_window`` test is not met for want of samples.
+
+    ``on_sample(ts, full=True)`` marks a whole-frame (full) sample; presence checks pass False."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self._full: deque[int] = deque(maxlen=4096)
+
+    def on_sample(self, ts: TimedSample, full: bool = False) -> list[RuleEvent]:
+        if full and ts.sample.full_frame:
+            self._full.append(ts.sample.t_ms)
+        events = super().on_sample(ts)
+        oldest = self._samples[0][0] if self._samples else None
+        while self._full and (oldest is None or self._full[0] < oldest):
+            self._full.popleft()
+        return events
+
+    def _fulls_since(self, t0: int) -> int:
+        return sum(1 for t in self._full if t >= t0)
+
+    def _run_start(self, *, has_face: bool) -> int | None:
+        """The first sample of the newest run of samples that all have (or all lack) a face."""
+        start = None
+        for t, has in reversed(self._samples):
+            if has != has_face:
+                break
+            start = t
+        return start
+
+    def _evaluate(self, now: int) -> list[RuleEvent]:
+        absent_ms = int(self.t["absent_s"] * 1000)
+        if self.open is None:
+            if self._history_since is None or now - self._history_since < absent_ms:
+                return []
+            cutoff = now - absent_ms
+            window = [x for x in self._samples if x[0] > cutoff]
+            if not window:
+                return []
+            expected = max(1.0, absent_ms / self._interval)
+            coverage = min(1.0, len(window) / expected)
+            absent = sum(1 for _, has in window if not has) / len(window)
+            measured = {"absent_ratio": round(absent, 3), "frame_coverage": round(coverage, 3), "window_s": round(absent_ms / 1000, 1)}
+            if coverage >= self.t["min_frame_coverage"] and absent >= self.t["absent_ratio"]:
+                # the last face sample at or before the window start: the start is never before it
+                last_face = max((t for t, has in self._samples if has and t <= cutoff), default=None)
+                first = next(
+                    (t for t, has in self._samples if t >= cutoff - self._interval and not has and (last_face is None or t > last_face)),
+                    None,
+                )
+                if first is None or now - first < absent_ms:
+                    return []
+                return [self._start(first, measured)]
+            # the floor: every sample face-less for absent_s, two of them whole-frame samples
+            run = self._run_start(has_face=False)
+            if run is None or now - run < absent_ms or self._fulls_since(run) < PRESENCE_FLOOR_AGREE:
+                return []
+            return [self._start(run, {**measured, "floor": 1})]
+        last = list(self._samples)[-self._end_window :]
+        if len(last) == self._end_window and sum(1 for _, has in last if has) >= self._end_hits:
+            back = next(t for t, has in last if has)
+            return [self._end(back, {"duration_s": round((back - self.open.started_ms) / 1000, 1), "ended_by": "face_back"})]
+        run = self._run_start(has_face=True)
+        if run is not None and now - run >= (self._end_hits - 1) * self._interval and self._fulls_since(run) >= PRESENCE_FLOOR_AGREE:
+            return [self._end(run, {"duration_s": round((run - self.open.started_ms) / 1000, 1), "ended_by": "face_back", "floor": 1})]
+        return []
+
+
 # ── still_face_in_view ──────────────────────────────────────────────────────
 
 

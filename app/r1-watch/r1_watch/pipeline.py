@@ -49,6 +49,7 @@ from .rules import (
     IdFactory,
     LipMovementRule,
     OtherSpeechRule,
+    PresenceAbsentRule,
     RuleEvent,
     StillFaceRule,
     TimedSample,
@@ -85,6 +86,9 @@ PRESENCE_STILL_OFFSET_MS = 1_000
 PRESENCE_STILL_WAIT_MS = 500
 #: the API's episode pattern is ``^[0-9]{1,6}-[0-9]{1,6}$``
 MAX_EPISODE_EPOCH = 999_999
+#: PR 4: a presence check is shed (counted skipped) when the frame in hand is this much later than
+#: the call's smallest lag so far (Recall's clock against ours, skew cancelled): the call is behind
+PRESENCE_SHED_LAG_MS = 500
 
 
 @dataclass(frozen=True)
@@ -180,7 +184,7 @@ class _Participant:
         self.runs: deque[VoicedRun] = deque(maxlen=2048)
         self.answers: deque[Answer] = deque(maxlen=256)
         #: PR 4: the presence-only absence rule (kept OUTSIDE ``visual``: no flag, no cap, no still)
-        self.presence_rule: FaceAbsentRule | None = None
+        self.presence_rule: PresenceAbsentRule | None = None
         self.last_presence_t: int | None = None
         #: PR 4: (episode id, target media time) of the presence still still to pick
         self.presence_still: tuple[str, int] | None = None
@@ -237,6 +241,12 @@ class CallPipeline:
         self.presence_busy_ms = 0
         self.presence_episodes = 0
         self.presence_stills = 0
+        #: PR 4: the presence block and spacing the open rules were made for (a change closes them)
+        self._presence_key: tuple[object, int] | None = None
+        #: PR 4: presence samples were on at some point of this socket (for the summary line)
+        self.presence_fast_seen = False
+        #: PR 4: the smallest frame lag seen (the load-shedding baseline)
+        self._lag_floor: int | None = None
         # health counters
         self.frames_decoded = 0
         self.frames_analysed = 0
@@ -482,12 +492,14 @@ class CallPipeline:
         lag = lag_ms(wall_ms, frame.t_ms)
         if lag is not None:
             self.lags.add(lag)
+            if self._lag_floor is None or lag < self._lag_floor:
+                self._lag_floor = lag
             if lag > STALE_MS:
                 stream.slot.take()
                 self.frames_skipped += 1
                 self.stale_frames += 1
                 if not probing and self.bind.presence and person.pid == self.tracker.candidate_id:
-                    self._presence_mode()
+                    self._presence_mode(wall_ms)
                     self._emit_presence(wall_ms, lambda: self.presence.stale(wall_ms))
                 return
         speaking = person.feeder is not None and person.feeder.segmenter.in_answer
@@ -499,21 +511,17 @@ class CallPipeline:
             and person.last_box is not None
             and (person.last_any_t is None or frame.t_ms - person.last_any_t >= CROP_INTERVAL_MS)
         )
-        if not full_due:
-            # PR 4: the presence check keeps its own schedule, whether or not a crop is due on
-            # this frame (a crop that finds no face does not prove absence: the face may only have
-            # left the crop). It reads the frame by peek; the crop below then takes it as before.
-            fast = self._presence_mode() if self.bind.presence else None
-            if (
-                fast is not None
-                and not probing
-                and person.pid == self.tracker.candidate_id
-                and (person.last_presence_t is None or frame.t_ms - person.last_presence_t >= fast)
-            ):
-                self._presence_sample(person, frame, wall_ms, fast)
-            if not crop_due:
-                return
-        stream.slot.take()
+        if full_due or crop_due:
+            stream.slot.take()
+            self._analyse_due(person, frame, wall_ms, full_due, probing)
+        if not full_due and not probing:
+            # PR 4: the presence check keeps its own schedule, also on a frame that got a crop (a
+            # crop with no face does not prove absence: the face may only have left the crop). It
+            # comes AFTER the existing sampling, so its cost or failure never cuts a crop.
+            self._presence_check(person, frame, wall_ms, lag)
+
+    def _analyse_due(self, person: _Participant, frame: DecodedFrame, wall_ms: int, full_due: bool, probing: bool) -> None:
+        assert self.deps.face_pool is not None
         crop = None if full_due else person.last_box
         sample, busy = self.deps.face_pool.analyse(frame, crop, self.deps.analysis_timeout_s)
         if sample is None:
@@ -543,13 +551,13 @@ class CallPipeline:
             person.last_full_t = frame.t_ms
         self._on_face_sample(person, frame, sample)
         if sample.full_frame and self.bind.presence and person.pid == self.tracker.candidate_id:
-            fast = self._presence_mode()
+            fast = self._presence_mode(wall_ms)
             if fast is None:
                 self._emit_presence(wall_ms, lambda: self.presence.sample(person.last_full_count, wall_ms))
             else:
                 # PR 4: a full sample feeds the presence rule too (crops never do)
                 person.last_presence_t = frame.t_ms
-                self._presence_feed(person, frame, sample, wall_ms, fast)
+                self._presence_guard(wall_ms, self._presence_feed, person, frame, sample, wall_ms, fast, True)
         if full_due and self.deps.frame_tap is not None:
             self.deps.frame_tap(person.pid, frame, self._excluded(person))
 
@@ -712,7 +720,7 @@ class CallPipeline:
 
     def tick(self, wall_ms: int) -> None:
         if self.bind.presence:
-            self._presence_mode()
+            self._presence_mode(wall_ms)
             # wall clock: frames that stop while the socket lives must show even without media time
             self._emit_presence(
                 wall_ms, lambda: self.presence.tick(wall_ms, video_bound=self.bind.video, candidate_id=self.tracker.candidate_id)
@@ -727,7 +735,7 @@ class CallPipeline:
                 self._speech_events(person, person.feeder.advance(now))
             camera_on = person.cam_last_t is not None and now - person.cam_last_t <= CAMERA_GAP_MS
             if person.presence_rule is not None:
-                self._presence_tick(person, now, wall_ms, camera_on)
+                self._presence_guard(wall_ms, self._presence_tick, person, now, wall_ms, camera_on)
             events: list[RuleEvent] = []
             for rule_id in ("face_absent", "faces_multiple"):
                 rule = person.visual.get(rule_id)
@@ -837,46 +845,99 @@ class CallPipeline:
         try:
             out = call()
         except Exception:  # noqa: BLE001 - see the docstring
-            self.presence_errors += 1
-            if self._presence_error_ms is None or wall_ms - self._presence_error_ms >= 60_000:
-                self._presence_error_ms = wall_ms
-                _presence_log.warn("r1_watch_presence", phase="error", count=self.presence_errors)
+            self._presence_failed(wall_ms)
             return
         if out is not None:
             self._sink(out)
 
+    def _presence_failed(self, wall_ms: int) -> None:
+        self.presence_errors += 1
+        if self._presence_error_ms is None or wall_ms - self._presence_error_ms >= 60_000:
+            self._presence_error_ms = wall_ms
+            _presence_log.warn("r1_watch_presence", phase="error", count=self.presence_errors)
+
+    def _presence_guard(self, wall_ms: int, fn: Callable[..., object], *args: object) -> None:
+        """PR 4: every presence-sample call site goes through here (or ``_emit_presence``): an
+        error is counted and logged like step 1's, and nothing else of the frame or tick changes."""
+        try:
+            fn(*args)
+        except Exception:  # noqa: BLE001 - see the docstring
+            self._presence_failed(wall_ms)
+
     # ── PR 4: presence samples and the presence-only rule ───────────────
 
-    def _presence_mode(self) -> int | None:
-        """The spacing in force (None = step 1), told to the tracker so its outs are marked."""
-        fast = self.presence_fast_ms
-        self.presence.fast_clock = self.presence_clock if fast is not None else None
-        return fast
+    def _presence_mode(self, wall_ms: int) -> int | None:
+        """The spacing in force (None = step 1), told to the tracker so its outs are marked. When the
+        block or the spacing changed since the open rules were made (a re-bind: the API's switch
+        turned off, or a new block), they are closed with a final post first. Never raises."""
+        try:
+            fast = self.presence_fast_ms
+            key = (self.bind.face_every_time, fast) if fast is not None else None
+            if key != self._presence_key:
+                if self._presence_key is not None:
+                    self._presence_close_all(wall_ms)
+                self._presence_key = key
+            if fast is not None:
+                self.presence_fast_seen = True
+            self.presence.fast_clock = self.presence_clock if fast is not None else None
+            return fast
+        except Exception:  # noqa: BLE001 - presence never changes what the rules see
+            self._presence_failed(wall_ms)
+            return None
+
+    def _presence_close_all(self, wall_ms: int) -> None:
+        """The presence rules were made for a block or spacing no longer in force: close an open
+        episode with one final post (its id, ``episode_ended``) and drop every presence rule. The
+        next sample makes a new rule if presence samples are still on; else step 1 takes over."""
+        for person in self._people.values():
+            if person.presence_rule is not None and person.presence_rule.open is not None:
+                self._emit_presence(wall_ms, lambda: self.presence.rule_close(wall_ms))
+            person.presence_rule = None
+            person.presence_still = None
+
+    def _presence_check(self, person: _Participant, frame: DecodedFrame, wall_ms: int, lag: int | None) -> None:
+        """PR 4: the presence check's own schedule. Shed first under load: when the call is behind
+        (the frame is ``PRESENCE_SHED_LAG_MS`` later than the call's smallest lag) or no analyser is
+        free, the check is skipped and counted (the spacing still advances); the rule's floor keeps
+        the answer right from the full samples."""
+        if not self.bind.presence or person.pid != self.tracker.candidate_id:
+            return
+        fast = self._presence_mode(wall_ms)
+        if fast is None or (person.last_presence_t is not None and frame.t_ms - person.last_presence_t < fast):
+            return
+        pool = self.deps.face_pool
+        has_free = getattr(pool, "has_free", None)
+        behind = lag is not None and self._lag_floor is not None and lag - self._lag_floor > PRESENCE_SHED_LAG_MS
+        if behind or (callable(has_free) and not has_free()):
+            person.last_presence_t = frame.t_ms
+            self.presence_skipped += 1
+            return
+        self._presence_guard(wall_ms, self._presence_sample, person, frame, wall_ms, fast)
 
     def _presence_sample(self, person: _Participant, frame: DecodedFrame, wall_ms: int, fast: int) -> None:
-        """A detector-only sample of the whole frame in the slot, by ``peek`` only: the frame stays
-        for the full and crop samples. It runs on its own schedule, also on frames that get a crop
-        (crops never feed the rule). It feeds only the presence rule (never the flag rules, the
-        baselines, identity, the evaluation capture, ``frame_tap`` or ``frames_analysed``)."""
-        assert self.deps.face_pool is not None
+        """A detector-only sample of the whole frame in hand: by ``peek`` when no crop was due on it,
+        else the same frame right after its crop. It feeds only the presence rule (never the flag
+        rules, the baselines, identity, the evaluation capture, ``frame_tap``, ``frames_analysed``
+        or ``busy_ms``)."""
+        pool = self.deps.face_pool
+        assert pool is not None
         person.last_presence_t = frame.t_ms
-        sample, busy = self.deps.face_pool.analyse(frame, None, self.deps.analysis_timeout_s, detector_only=True)
+        sample, busy = pool.analyse(frame, None, self.deps.analysis_timeout_s, detector_only=True)
         if sample is None:
             self.presence_skipped += 1
             return
         self.presence_samples += 1
         self.presence_busy_ms += busy
-        self.busy_ms += busy
-        self._presence_feed(person, frame, sample, wall_ms, fast)
+        self._presence_feed(person, frame, sample, wall_ms, fast, False)
 
-    def _presence_feed(self, person: _Participant, frame: DecodedFrame, sample: FaceSample, wall_ms: int, fast: int) -> None:
+    def _presence_feed(self, person: _Participant, frame: DecodedFrame, sample: FaceSample, wall_ms: int, fast: int, full: bool) -> None:
         fet = self.bind.face_every_time
         assert fet is not None
         self.presence_clock.anchor = (frame.t_ms, frame.mono_s)
         rule = person.presence_rule
         if rule is None:
             r = fet.rule
-            rule = FaceAbsentRule(
+            rule = PresenceAbsentRule(
                 {"absent_s": r.absent_s, "absent_ratio": r.absent_ratio, "min_frame_coverage": r.min_frame_coverage},
                 person.pid,
                 lambda: "candidate",
@@ -887,10 +948,10 @@ class CallPipeline:
             )
             person.presence_rule = rule
         n = sum(1 for f in sample.faces if is_present(f))
-        for ev in rule.on_sample(TimedSample(sample, n)):
+        for ev in rule.on_sample(TimedSample(sample, n), full):
             self._presence_event(person, ev, wall_ms, n)
         self._emit_presence(wall_ms, lambda: self.presence.fast_sample(n, rule.open is not None, wall_ms))
-        self._presence_still_due(person, frame.t_ms)
+        self._presence_guard(wall_ms, self._presence_still_due, person, frame.t_ms)
 
     def _presence_event(self, person: _Participant, ev: RuleEvent, wall_ms: int, faces: int) -> None:
         if ev.kind == "start":
@@ -976,7 +1037,7 @@ class CallPipeline:
         if person is None:
             return
         if person.presence_rule is not None and person.presence_rule.open is not None:
-            self.presence.rule_release()
+            self._presence_guard(t_ms, self.presence.rule_release)
         events: list[RuleEvent] = []
         for rule in person.visual.values():
             events += rule.close(t_ms, reason)
