@@ -1083,6 +1083,21 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   // allows frames of real candidates while vision is on); the key is under the recording prefix the
   // erase purges; at most R1_LEXY_SCENE_STILL_CAP distinct notes per booking and epoch on this machine.
   const sceneStills = new Map<string, Set<string>>();
+  /** D3b: the kept notes this machine stored, per booking and epoch (the database is read too). */
+  const sceneStored = new Map<string, Set<string>>();
+
+  /**
+   * D3: a note id belongs to its own socket epoch (`<epoch>-<n>`): its first number must equal the
+   * body's epoch, or 400 `note_id`. As `episodeOfEpoch`, checked after the fence (a stale epoch is still
+   * 409 `stale_epoch`) and before the recording, the stored notes or the object store are read or
+   * anything is signed.
+   */
+  function noteOfEpoch(noteId: string, epochValue: number, res: Response): void {
+    if (Number(noteId.slice(0, noteId.indexOf('-'))) !== epochValue) {
+      invalid(res, 'note_id');
+      throw new Answered();
+    }
+  }
 
   function sceneStillAllowed(bookingId: string, epochValue: number, noteId: string): boolean {
     const notes = boundedEntry(sceneStills, `${bookingId}:${epochValue}`, () => new Set<string>());
@@ -1092,14 +1107,15 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     return true;
   }
 
-  /** The booking of a kept frame, checked (vision, fence, session), or an answer. */
-  async function sceneStillBooking(bookingId: string, epochValue: number, res: Response): Promise<R1IntegrityBooking & { sessionId: string; roundId: string }> {
+  /** The booking of a kept frame, checked (vision, fence, the note's epoch, session), or an answer. */
+  async function sceneStillBooking(bookingId: string, epochValue: number, noteId: string, res: Response): Promise<R1IntegrityBooking & { sessionId: string; roundId: string }> {
     const { booking } = await bookingOf(bookingId, res);
     if (!visionFor(booking)) {
       notFound(res);
       throw new Answered();
     }
     await fence(booking, epochValue, res);
+    noteOfEpoch(noteId, epochValue, res);
     if (booking.sessionId === null || booking.roundId === null) {
       send(res, 409, { error: 'no_session' });
       throw new Answered();
@@ -1148,8 +1164,13 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
 
   router.post('/scene/still-url', sceneGate, watcher, handle(async (req, res) => {
     const body = parse(r1LexySceneStillUrlSchema(), req.body, res);
-    const booking = await sceneStillBooking(body.booking_id, body.epoch, res);
+    const booking = await sceneStillBooking(body.booking_id, body.epoch, body.note_id, res);
     const { key, objects } = await sceneStillTarget(booking.sessionId, booking.roundId, body.note_id, res);
+    // D3b: a stored kept note's frame is never signed again (the append-only row describes it).
+    if (sceneStored.get(`${booking.id}:${body.epoch}`)?.has(body.note_id)
+      || await sceneStore.noteStored(booking.sessionId, body.note_id)) {
+      return send(res, 409, { error: 'stored' });
+    }
     if (!sceneStillAllowed(booking.id, body.epoch, body.note_id)) return send(res, 409, { error: 'cap_reached' });
     let url: string;
     try {
@@ -1164,7 +1185,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
 
   router.post('/scene/still-done', sceneGate, watcher, handle(async (req, res) => {
     const body = parse(r1LexySceneStillDoneSchema(), req.body, res);
-    const booking = await sceneStillBooking(body.booking_id, body.epoch, res);
+    const booking = await sceneStillBooking(body.booking_id, body.epoch, body.note_id, res);
     let target: { key: string; objects: R1ObjectStore };
     try {
       target = await sceneStillTarget(booking.sessionId, booking.roundId, body.note_id, res);
@@ -1178,7 +1199,9 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       if (verdict.state === 'bad') await target.objects.remove([target.key]).catch(() => undefined);
       return invalid(res, 'still');
     }
-    const stored = await sceneStore.insertNote({
+    let stored: Awaited<ReturnType<R1IntegritySceneStore['insertNote']>>;
+    try {
+      stored = await sceneStore.insertNote({
       sessionId: booking.sessionId,
       roundId: booking.roundId,
       noteId: body.note_id,
@@ -1191,14 +1214,24 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       latencyMs: body.latency_ms,
       tokensIn: body.tokens_in,
       tokensOut: body.tokens_out,
-    });
+      });
+    } catch (error) {
+      // D2: the row cannot be written (0221 not applied, a database failure): no frame without a row.
+      await removeSceneStillQuietly(booking.roundId, booking.sessionId, body.note_id);
+      throw error;
+    }
     if (stored === 'erased') {
       await removeSceneStillQuietly(booking.roundId, booking.sessionId, body.note_id);
       return send(res, 409, { error: 'erased' });
     }
     // The (session, round) pair is not an attempt: as a booking whose attempt has no session yet.
-    if (stored === 'not_found') return send(res, 409, { error: 'no_session' });
+    if (stored === 'not_found') {
+      await removeSceneStillQuietly(booking.roundId, booking.sessionId, body.note_id);
+      return send(res, 409, { error: 'no_session' });
+    }
     // A duplicate (a retried still-done) is success.
+    const storedHere = boundedEntry(sceneStored, `${booking.id}:${body.epoch}`, () => new Set<string>());
+    if (storedHere.size < R1_LEXY_SCENE_STILL_CAP) storedHere.add(body.note_id);
     send(res, 200, { ok: true });
   }));
 

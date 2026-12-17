@@ -1660,9 +1660,12 @@ describe('8. privacy', () => {
     expect(fake.interventions).toEqual([]);
     expect(objects.objectKeys()).toEqual([]);
     expect(db.touched).toEqual([]);
-    // the only table the scene store reads is the booking of a session
-    expect([...new Set(sdb.calls.map((c) => c.table))]).toEqual(['r1_meet_bookings']);
-    expect(sdb.calls.filter((c) => c.method === 'select').map((c) => c.args[0])).toEqual(['id', 'id']);
+    // the scene store reads the booking of a session and (D3b, added by the builder) whether the
+    // still-url's note is already stored; it writes nothing
+    expect([...new Set(sdb.calls.map((c) => c.table))]).toEqual(['r1_meet_bookings', 'r1_integrity_scene_notes']);
+    expect(sdb.calls.filter((c) => c.method === 'select').map((c) => [c.table, c.args[0]])).toEqual([
+      ['r1_meet_bookings', 'id'], ['r1_meet_bookings', 'id'], ['r1_integrity_scene_notes', 'id'],
+    ]);
   });
 
   it('no route reads a stored note or signs a GET for a scene frame', async () => {

@@ -50,7 +50,16 @@ export interface R1IntegritySceneStore {
   /** The booking whose attempt is this session, or null (none, or more than one). */
   bookingIdOfSession(sessionId: string): Promise<string | null>;
   insertNote(row: R1IntegritySceneNoteRow): Promise<R1IntegritySceneNoteAnswer>;
+  /**
+   * True only when the (session, note id) row is known to be stored. One indexed read (the unique
+   * key), at most R1_INTEGRITY_SCENE_NOTE_READ_MS; a failed, slow or refused read (0221 not applied)
+   * is false. Never throws.
+   */
+  noteStored(sessionId: string, noteId: string): Promise<boolean>;
 }
+
+/** The bound on the stored-note read of /scene/still-url (D3b). */
+export const R1_INTEGRITY_SCENE_NOTE_READ_MS = 1_500;
 
 const FOREIGN_KEY_VIOLATION = '23503';
 
@@ -112,6 +121,28 @@ export function createR1IntegritySceneStore(db: Db): R1IntegritySceneStore {
         throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
       }
       return rowsOf(answer).length > 0 ? 'inserted' : 'duplicate';
+    },
+
+    async noteStored(sessionId: string, noteId: string): Promise<boolean> {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), R1_INTEGRITY_SCENE_NOTE_READ_MS);
+      });
+      const read = (async (): Promise<boolean> => {
+        try {
+          const rows = rowsOf(await run(
+            db.from('r1_integrity_scene_notes').select('id').eq('session_id', sessionId).eq('note_id', noteId).limit(1),
+          ));
+          return rows.length > 0;
+        } catch {
+          return false;
+        }
+      })();
+      try {
+        return await Promise.race([read, late]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     },
   });
 }
