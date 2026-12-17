@@ -324,9 +324,12 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {} }
         if (afterTool) attempt = await oneAttempt(run, input, { sessionId, resume: true }, emit);
         else attempt = await oneAttempt(run, input, { sessionId: resume ? sessionId : randomUUID(), resume }, emit);
       }
-      const result = attempt.stalled ? failure(CODES.TIMEOUT, 'stalled_twice') : classifyAttempt(attempt, run);
+      const result = attempt.result ?? (attempt.stalled ? failure(CODES.TIMEOUT, 'stalled_twice') : classifyAttempt(attempt, run));
       const session = await readSession(sessionId);
-      emit(result.ok ? { type: 'done', ...result, session } : { type: 'error', ...result, session });
+      // A failed run that reached the model still costs: its cumulative cost goes back for billing.
+      const spent = attempt.state?.results?.[0];
+      const failedCost = !result.ok && Number.isFinite(spent?.total_cost_usd) ? { cost_cumulative: spent.total_cost_usd, usage: result.usage ?? pickUsage(spent.usage) } : {};
+      emit(result.ok ? { type: 'done', ...result, session } : { type: 'error', ...result, ...failedCost, session });
       log('turn_end', { request_id: input.requestId, ok: result.ok, code: result.ok ? undefined : result.code, cost_usd: result.ok ? result.cost_cumulative ?? undefined : undefined, bytes: session?.bytes });
     } finally {
       clearInterval(heartbeat);
