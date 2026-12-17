@@ -8162,8 +8162,18 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         )
         if not self._sight_stepping:
             self._sight_stepping = True  # until the learner's line is said again (r1_lexy_sight)
-            self._spawn(self._sight_play_step_out(state, index))  # r1_lexy_sight speaks it
+            try:
+                task = self._spawn(self._sight_play_step_out(state, index))  # r1_lexy_sight
+            except BaseException:
+                self._sight_stepping = False
+                raise
+            # Cleared by the task's own ``finally`` and, if it is cancelled before it ran, here.
+            task.add_done_callback(self._sight_step_out_done)
         raise StopResponse()
+
+    def _sight_step_out_done(self, _task: Any = None) -> None:
+        """The step-out task ended, in any way at all: the step-out is over."""
+        self._sight_stepping = False
 
     def _speak_continuation(self, aside_turn: int | None = None) -> None:
         """M032 S3.3 and SWEEP-24: the learner carries on right after the aside (one reply).
