@@ -132,7 +132,9 @@ function toolNote(t: TraceTool): string {
  * heading, a quote or a speaker label is escaped, so no reply can pass itself off as the harness.
  */
 export function bodyText(text: string): string {
-  return text.replace(/^(\s*)(>|#|\*\*You|\*\*Hiku|harness\b)/gim, '$1\\$2');
+  // Only the speaker labels themselves ("**You:**", "**Hiku:**"), not any bold line that starts "**Your…"
+  // (slice 2 review 13: the evaluation report showed "\**Your…"; the user never saw a backslash).
+  return text.replace(/^(\s*)(>|#|\*\*(?:You|Hiku):|harness\b)/gim, '$1\\$2');
 }
 
 function messageBlock(event: Extract<TimelineEvent, { kind: 'message' }>): string {

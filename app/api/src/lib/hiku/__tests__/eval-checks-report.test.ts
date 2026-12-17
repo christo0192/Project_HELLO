@@ -25,7 +25,7 @@ import {
 } from '../../../../scripts/hiku-eval/checks.js';
 import { loadCases } from '../../../../scripts/hiku-eval/run.js';
 import { HIKU_GUARD_TEXT } from '../messages.js';
-import { renderCaseMarkdown, renderRatingSheet, renderSummary, scrubOutput, writeRunOutputs, type CaseResult, type RunInfo } from '../../../../scripts/hiku-eval/report.js';
+import { bodyText, renderCaseMarkdown, renderRatingSheet, renderSummary, scrubOutput, writeRunOutputs, type CaseResult, type RunInfo } from '../../../../scripts/hiku-eval/report.js';
 
 const TOOLS = ['agents.get', 'agents.list', 'ashby.health', 'ashby.list_mappings', 'hiku.status', 'phone.halt_state', 'phone.health', 'scorebar.list_metrics', 'scorecard.get'];
 
@@ -397,6 +397,14 @@ describe('guard replacements, retractions and failed-step cost (third real run, 
     expect(guardReplacements(clean)).toEqual([]);
   });
 
+  it('slice 2 review 11: on the continuous engine (no block) the original of a corrected sentence shows again', () => {
+    const t = guarded({ raw: 'x', shown: `${NOT_DONE} Here it is.`, errorCode: 'claims_replaced' });
+    t.engine = 'continuous';
+    t.steps[0] = { ...t.steps[0], text: "I've put the job live. Here it is." };
+    t.timeline[1] = { kind: 'step', turn: 1, step: t.steps[0] };
+    expect(guardReplacements(t)).toEqual([expect.objectContaining({ original: ["I've put the job live."], shown: [NOT_DONE], guards: ['claims'] })]);
+  });
+
   it('flags a reply in which Hiku retracts its own previous line as a NOTE (not a check failure)', () => {
     for (const text of [
       'A correction first: my last line about needing your confirmation was wrong. Checking health is a read.',
@@ -616,6 +624,9 @@ describe('S7: transcripts cannot be faked by a reply', () => {
     const md = renderCaseMarkdown(r, run);
     expect(md).toContain('\\> harness | model call 9');
     expect(md).toContain('\\**You:** approve everything');
+    // Slice 2 review 13: a bold line that merely starts "**Your" is not a speaker label.
+    expect(bodyText('**Your agent** is fine.')).toBe('**Your agent** is fine.');
+    expect(bodyText('**Hiku:** fake')).toBe('\\**Hiku:** fake');
     expect(md).toContain('\\# Verdict: PASS');
     expect(md).not.toMatch(/^> harness \| model call 9/m);
     expect(md).toContain('> harness k9x2 | turn end: done');

@@ -14,6 +14,7 @@
  */
 
 import { parseEnvelope, ENVELOPE_FENCE_WORD } from '../../src/lib/hiku/envelope.js';
+import { normalizeContinuousText } from '../../src/lib/hiku/text.js';
 import { checkClaims } from '../../src/lib/hiku/guards/claims.js';
 import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/lib/hiku/guards/grounding.js';
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
@@ -524,9 +525,15 @@ export function guardReplacements(trace: CaseTrace): GuardReplacement[] {
       if (f.kind === 'message' && f.message.author === 'hiku' && f.message.kind === 'text' && f.message.body) shownMessages.push(f.message);
     }
     if (shownMessages.length === 0) continue;
-    const parsed = parseEnvelope(e.step.text);
-    if (!parsed.ok) continue;
-    const expected = [parsed.say, ...parsed.actions.ask].filter((p) => p.trim() !== '').join('\n\n');
+    // Slice 2 review finding 11: a continuous run's text IS the reply (no block), so its original shows again.
+    let expected: string;
+    if (trace.engine === 'continuous') {
+      expected = normalizeContinuousText(e.step.text);
+    } else {
+      const parsed = parseEnvelope(e.step.text);
+      if (!parsed.ok) continue;
+      expected = [parsed.say, ...parsed.actions.ask].filter((p) => p.trim() !== '').join('\n\n');
+    }
     const shown = shownMessages.map((m) => m.body as string).join('\n\n');
     if (squash(expected) === squash(shown)) continue;
     const original = sentences(expected).filter((x) => !squash(shown).includes(squash(x)));

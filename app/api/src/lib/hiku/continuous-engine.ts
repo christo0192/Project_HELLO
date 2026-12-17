@@ -32,7 +32,7 @@ import { choicesCard, choicesTexts, parseChoices } from './choices.js';
 import { HIKU_CONTINUOUS_MIN_RUN_USD } from './config.js';
 import type { HikuDriverCode } from './driver.js';
 import { HikuEngine, LeaseLost, LIMITER_WAIT_MARGIN_MS, MAY_HAVE_RUN, type HikuEngineDeps, type HikuTurnOutcome, type HikuTurnUser, type TurnRun } from './engine.js';
-import { checkClaims, replaceClaims } from './guards/claims.js';
+import { checkClaims, claimKindsInData, replaceClaims, type HikuLiveClaim } from './guards/claims.js';
 import { checkGrounding, groundingReasons } from './guards/grounding.js';
 import { istDate, newBoundary, renderStepInput, renderToolResultText, type HikuRenderedToolResult, type HikuSystemPrompt } from './render.js';
 import type { HikuSessionStore, HikuStoredSession } from './session-store.js';
@@ -105,7 +105,7 @@ interface RunState {
   pendingText: string;
   statusNote: string | null;
   ended: 'live' | 'ask' | null;
-  /** The text written beside the call that ended the run (a live proposal or ask_user), normalised. */
+  /** The text written beside the live proposal that ended the run, normalised. */
   endingBeside: string;
   /** The turn already ended inside a tool call (cancel, wall clock, a card that could not be made). */
   outcome: HikuTurnOutcome | null;
@@ -240,17 +240,17 @@ export class HikuContinuousEngine extends HikuEngine {
       // correction. The session is stored only when it ends with exactly the text the user saw.
       const written = result.ok ? normalizeContinuousText(result.text) : '';
       const chosen = written !== '' ? written : state.endingBeside;
-      const body = chosen === '' ? '' : await this.guardFinal(run, chosen, results);
+      const body = chosen === '' ? '' : await this.guardFinal(run, chosen, results, [], true);
       await this.append(run, 'text', body === '' ? HIKU_CONTINUOUS_CARD_ALONE : body, null);
       if (result.ok && written !== '' && body === written) await this.saveSession(run, result, state);
       else this.log('session_saved', { turn_id: run.turn.id, code: 'kept_previous', bytes: 0 });
       return this.end(run, 'awaiting_confirmation', null, null);
     }
     if (state.ended === 'ask') {
-      // The choices carry the question; anything written after them is dropped, so a session holding such text
-      // is not stored (the previous one stays, and the next question carries the choices and the answer).
-      const written = result.ok ? normalizeContinuousText(result.text) : '';
-      if (result.ok && (written === '' || written === state.endingBeside)) await this.saveSession(run, result, state);
+      // The choices carry the question; anything written after them is dropped. Review finding 12: the session is
+      // stored whenever the run finished (a line such as "I've sent you a question" is harmless), so the turn's
+      // lookups stay in view for the answer.
+      if (result.ok) await this.saveSession(run, result, state);
       else this.log('session_saved', { turn_id: run.turn.id, code: 'kept_previous', bytes: 0 });
       return this.end(run, 'done', null, null);
     }
@@ -288,7 +288,6 @@ export class HikuContinuousEngine extends HikuEngine {
     if (call.name === HIKU_ASK_USER_TOOL) {
       const choices = parseChoices(call.args);
       if (!choices) return { text: HIKU_CONTINUOUS_NOTE.badChoices, isError: true, endRun: false };
-      state.endingBeside = normalizeContinuousText(beside);
       const body = await this.guardFinal(run, normalizeContinuousText(beside), c.results, choicesTexts(choices));
       // A choice that claims a live action happened is not offered at all (decision 2's one correction).
       const claimsInChoices = (await this.liveCorrection(run, choicesTexts(choices).join('\n'), c.results)).corrected;
@@ -366,13 +365,23 @@ export class HikuContinuousEngine extends HikuEngine {
   // ── guards: log only, except the live-action correction (decision 2) ──
 
   /** Claims of a live action happening whose card in this chat was not executed, replaced. */
-  private async liveCorrection(run: TurnRun, text: string, results: readonly HikuRenderedToolResult[]): Promise<{ text: string; corrected: boolean }> {
+  private async liveCorrection(run: TurnRun, text: string, results: readonly HikuRenderedToolResult[], turnPutUpCard = false): Promise<{ text: string; corrected: boolean }> {
     if (text === '') return { text, corrected: false };
     const state = await this.claimState(run, results, []);
     const found = checkClaims(text, state);
     if (found.ok) return { text, corrected: false };
-    const correct = found.claims.filter((c) => state.stateful.has(c.kind));
-    const rest = found.claims.filter((c) => !state.stateful.has(c.kind));
+    // Slice 2 review finding 11: only a sentence that says a live action happened while its card in this chat was
+    // not executed. A first-person claim ("I've paused it") is corrected; a third-person one ("the job is now
+    // live") only in a turn that put up no card itself and in which no read returned that state (a reply beside
+    // a card that reports what a read said, "the halt state says calling is halted", is true and stays).
+    const readKinds = new Set<string>();
+    for (const r of results) {
+      if (r.status === 'ok' && this.deps.registry.get(r.tool)?.class === 'read') for (const k of claimKindsInData(r.data)) readKinds.add(k);
+    }
+    const corrects = (c: HikuLiveClaim): boolean => state.stateful.has(c.kind)
+      && (c.level === 'always' || (!turnPutUpCard && !readKinds.has(c.kind)));
+    const correct = found.claims.filter(corrects);
+    const rest = found.claims.filter((c) => !corrects(c));
     if (rest.length > 0) this.log('guard_would_replace', { turn_id: run.turn.id, code: [...new Set(rest.map((c) => `claims:${c.pattern}`))].join(',').slice(0, 200) });
     if (correct.length === 0) return { text, corrected: false };
     run.claimsReplaced = true;
@@ -381,12 +390,12 @@ export class HikuContinuousEngine extends HikuEngine {
   }
 
   /** The reply as it is stored: grounding logged only, the one live-action correction applied. */
-  private async guardFinal(run: TurnRun, text: string, results: readonly HikuRenderedToolResult[], extra: readonly string[] = []): Promise<string> {
+  private async guardFinal(run: TurnRun, text: string, results: readonly HikuRenderedToolResult[], extra: readonly string[] = [], turnPutUpCard = false): Promise<string> {
     if (text === '' && extra.length === 0) return text;
     const allowed = await this.groundingFor(run);
     const grounding = [text, ...extra].map((part) => checkGrounding(part, allowed));
     if (grounding.some((g) => !g.ok)) this.log('guard_would_replace', { turn_id: run.turn.id, code: groundingReasons(grounding).join(',').slice(0, 200) });
-    return (await this.liveCorrection(run, text, results)).text;
+    return (await this.liveCorrection(run, text, results, turnPutUpCard)).text;
   }
 
   // ── the prompt ──

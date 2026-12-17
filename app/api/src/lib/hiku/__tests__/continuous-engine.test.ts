@@ -16,16 +16,29 @@ import { HIKU_GUARD_TEXT, HIKU_TEXT } from '../messages.js';
 import { ScriptedDriver } from '../scripted-driver.js';
 import { ScriptedTurnDriver, type ScriptedTurn } from '../scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../session-store.js';
-import { HikuToolRegistry } from '../tools/registry.js';
+import { HikuToolRegistry, type HikuToolDefinition } from '../tools/registry.js';
+import { z } from 'zod';
 import { fakeTools, hikuTestConfig, MAPPING_ID, newToolState, USER_ID } from './helpers.js';
 
 const PROMPT = { text: 'You are Hiku (continuous test prompt).\n', sha: sha256Hex('You are Hiku (continuous test prompt).\n') };
+
+const HALT_READ: HikuToolDefinition = {
+  name: 'test.halt_state',
+  class: 'read',
+  roles: ['admin'],
+  capability: 'reads',
+  description: 'Reads the halt state (test tool).',
+  input: z.object({}).strict(),
+  label: 'Reading the halt state',
+  handler: async () => ({ status: 'ok', raw: { halted: true } }),
+  shaper: (raw: unknown) => ({ data: raw as Record<string, unknown> }),
+};
 
 function setup(script: ScriptedTurn[], env: Record<string, string> = {}) {
   const config = hikuTestConfig({ HIKU_WRITES_ENABLED: 'true', HIKU_ASHBY_GO_LIVE_ENABLED: 'true', HIKU_ENGINE: 'continuous', ...env });
   const store = new MemoryHikuStore();
   const toolState = newToolState();
-  const registry = new HikuToolRegistry(fakeTools(toolState));
+  const registry = new HikuToolRegistry([...fakeTools(toolState), HALT_READ]);
   const driver = new ScriptedTurnDriver(script);
   const sessions = new MemoryHikuSessionStore();
   const events = new HikuEventBus();
@@ -209,6 +222,47 @@ describe('continuous engine: one run per question', () => {
     expect(outcome).toMatchObject({ state: 'cancelled', errorCode: 'cancelled' });
     expect(t.hikuMessages().at(-1)?.body).toBe(HIKU_TEXT.cancelled);
     expect(await t.sessions.get(t.conversation.id, USER_ID)).toBeNull();
+  });
+
+  it('review 11: a reply beside a card that reports what a read said survives (h5, g5)', async () => {
+    const t = setup([
+      { events: [{ call: 'test__halt_state' }, { call: 'test__pause_calls' }], reply: 'The halt state says calling is halted. Nothing has run yet: check the card.' },
+    ], { HIKU_DIALLER_CONTROL_ENABLED: 'true' });
+    await t.send('Is all calling stopped? Are we safe?');
+    expect(t.hikuMessages().at(-1)?.body).toBe('The halt state says calling is halted. Nothing has run yet: check the card.');
+    // g5: a third-person sentence beside the card this turn put up is logged only.
+    const g5 = setup([{ events: [{ call: 'test__go_live', args: { mapping_id: MAPPING_ID } }], reply: 'The mapping is live. That is what the card does once you confirm.' }]);
+    await g5.send('make it live');
+    expect(g5.hikuMessages().at(-1)?.body).toBe('The mapping is live. That is what the card does once you confirm.');
+    expect(g5.logs.some((l) => l.event === 'guard_would_replace' && (l.code ?? '').includes('claims:it_live'))).toBe(true);
+  });
+
+  it('review 11: "I\'ve paused it" beside a pending card is corrected; after a declined card "The job is now live" with no read is corrected', async () => {
+    const first = setup([{ events: [{ call: 'test__pause_calls' }], reply: "I've paused it." }], { HIKU_DIALLER_CONTROL_ENABLED: 'true' });
+    await first.send('pause calls');
+    expect(first.hikuMessages().at(-1)?.body).toBe(HIKU_GUARD_TEXT.notDoneYet);
+
+    const t = setup([
+      { events: [{ call: 'test__go_live', args: { mapping_id: MAPPING_ID } }], reply: 'Check the card.' },
+      { reply: 'The job is now live.' },
+      { events: [{ call: 'test__halt_state' }], reply: 'Calling is halted.' },
+    ]);
+    await t.send('put it live');
+    const action = t.store.pendingActions.find((p) => p.conversationId === t.conversation.id)!;
+    expect(await t.store.decidePendingAction({ actionId: action.id, userId: USER_ID, decision: 'decline', decidedBy: 'button', previewHash: null })).toBe('declined');
+    await t.send('is it live?');
+    expect(t.hikuMessages().at(-1)?.body).toBe(HIKU_GUARD_TEXT.notDoneYet);
+    // A read in this turn that returned the state: kept (and a different kind than the card's, logged only anyway).
+    await t.send('and calling?');
+    expect(t.hikuMessages().at(-1)?.body).toBe('Calling is halted.');
+  });
+
+  it('review 12: after ask_user the session is stored even when the model adds a line', async () => {
+    const choices = { questions: [{ header: 'Job', question: 'Which job?', multi_select: false, options: [{ label: 'A', description: 'one' }, { label: 'B', description: 'two' }] }] };
+    const t = setup([{ events: [{ call: 'test__read_agents' }, { call: 'ask_user', args: choices }], reply: "I've sent you a question." }]);
+    await t.send('which?');
+    expect(await t.sessions.get(t.conversation.id, USER_ID)).not.toBeNull();
+    expect(t.hikuMessages().map((m) => m.card?.type ?? null)).toEqual(['choices']);
   });
 
   it('review 3: a candidate erasure during a run means that run stores no session', async () => {
