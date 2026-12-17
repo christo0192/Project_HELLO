@@ -153,10 +153,12 @@ export interface R1AssessmentOptions {
   /** Test seam: a fixed prompt sentinel. */
   readonly sentinel?: string;
   /**
-   * Test seam: the wait between the integrity reads' retries and polls (production: a timer). The
-   * bounded wait adds at most about 24 s to a run (0.5 + 1 + 2 s of retries, then 20 s of polling).
+   * Test seam: the wait between the integrity reads' retries and polls, and the timer a read that has
+   * not answered is raced against (production: real timers). See `R1_INTEGRITY_WORST_CASE_MS`.
    */
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Test seam: the per-read timeout (production: `R1_INTEGRITY_READ_TIMEOUT_MS`). */
+  readonly integrityReadTimeoutMs?: number;
 }
 
 /**
@@ -180,8 +182,78 @@ export const R1_INTEGRITY_POLL_MAX_MS = 20_000;
 /** The utterance read's row cap. */
 export const R1_INTEGRITY_UTTERANCE_LIMIT = 2000;
 const R1_INTEGRITY_INTERVENTION_LIMIT = 1000;
+/**
+ * A single integrity read (the first, each retry, each poll re-read) that has not answered after this
+ * long counts as a failed read: a half-open connection must never hang the run (the shared client sets
+ * no fetch timeout). The abandoned request is left to settle on its own.
+ */
+export const R1_INTEGRITY_READ_TIMEOUT_MS = 5000;
+/**
+ * The most the integrity reads can add to a run (a bound, not a typical wait; the normal case adds
+ * nothing): four tries of both tables, read side by side and each try bounded by the read timeout,
+ * with the 0.5, 1 and 2 s waits between them (4 x 5 + 3.5 = 23.5 s); then the poll, whose budget of
+ * 20 s counts its 2 s waits and its re-reads' time, so its last round can start just under 20 s and
+ * add one more wait and one timed-out re-read (20 + 2 + 5 = 27 s). 50.5 s in all.
+ */
+export const R1_INTEGRITY_WORST_CASE_MS =
+  (R1_INTEGRITY_READ_RETRY_MS.length + 1) * R1_INTEGRITY_READ_TIMEOUT_MS
+  + R1_INTEGRITY_READ_RETRY_MS.reduce((sum, ms) => sum + ms, 0)
+  + R1_INTEGRITY_POLL_MAX_MS + R1_INTEGRITY_POLL_MS + R1_INTEGRITY_READ_TIMEOUT_MS;
 
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * A timer that can be cancelled once the read it guards has answered. `lazy`: armed only for a read
+ * still pending after the current turn of the event loop (the injected-wait test seam, so a test's
+ * recorded waits only include a read that really hangs).
+ */
+interface R1ReadTimer {
+  readonly lazy: boolean;
+  start(ms: number): { readonly done: Promise<void>; cancel(): void };
+}
+
+/** Production: a real, unref'd timer, armed with the read and cleared as soon as it answers. */
+const realReadTimer: R1ReadTimer = {
+  lazy: false,
+  start: (ms) => {
+    let handle: ReturnType<typeof setTimeout> | undefined;
+    const done = new Promise<void>((resolve) => {
+      handle = setTimeout(resolve, ms);
+      (handle as { unref?: () => void }).unref?.();
+    });
+    return { done, cancel: () => { if (handle !== undefined) clearTimeout(handle); } };
+  },
+};
+
+/** Tests: the injected wait stands in for the timer (it cannot be cancelled, nor needs to be). */
+const sleepReadTimer = (sleep: (ms: number) => Promise<void>): R1ReadTimer => ({
+  lazy: true,
+  start: (ms) => ({ done: sleep(ms), cancel: () => undefined }),
+});
+
+const READ_TIMED_OUT = Symbol('r1_integrity_read_timed_out');
+
+/** `read`, or `READ_TIMED_OUT` when it has not answered within `ms`. */
+async function withinReadTimeout<T>(read: Promise<T>, ms: number, timer: R1ReadTimer): Promise<T | typeof READ_TIMED_OUT> {
+  if (timer.lazy) {
+    const pending = Symbol('pending');
+    const first = await Promise.race([read, new Promise<typeof pending>((resolve) => { setImmediate(() => resolve(pending)); })]);
+    if (first !== pending) return first as T;
+  }
+  const armed = timer.start(ms);
+  try {
+    return await Promise.race<T | typeof READ_TIMED_OUT>([read, armed.done.then((): typeof READ_TIMED_OUT => READ_TIMED_OUT)]);
+  } finally {
+    armed.cancel();
+  }
+}
+
+/** The waits and the clock the integrity reads use (see `R1AssessmentOptions.sleep`). */
+interface R1IntegrityWaits {
+  readonly sleep: (ms: number) => Promise<void>;
+  readonly timer: R1ReadTimer;
+  readonly clock: () => number;
+}
 
 export interface R1AssessmentResult {
   readonly sessionId: string;
@@ -702,7 +774,11 @@ export async function runR1Assessment(
         gateFailures: [SCORECARD_MISMATCH_CODE], now: now(),
       });
     }
-    const loaded = await loadScoringInputs(client, session, options.sleep ?? realSleep);
+    const loaded = await loadScoringInputs(client, session, {
+      sleep: options.sleep ?? realSleep,
+      timer: options.sleep ? sleepReadTimer(options.sleep) : realReadTimer,
+      clock: () => now().getTime(),
+    }, options.integrityReadTimeoutMs ?? R1_INTEGRITY_READ_TIMEOUT_MS);
     integrityExclusion = loaded.integrityExclusion;
     const stats = computeTranscriptStats(loaded.turns);
     if (stats.evidenceEligibleCandidateTurns === 0) {
@@ -1000,18 +1076,35 @@ async function readIntegrityRows(
   }
 }
 
+/** One integrity read raced against its timer: the rows, null when it failed, and its cost in ms. */
+async function timedIntegrityRead(
+  read: () => Promise<unknown[] | null>,
+  ms: number,
+  waits: R1IntegrityWaits,
+): Promise<{ rows: unknown[] | null; costMs: number }> {
+  const started = waits.clock();
+  const answer = await withinReadTimeout(read(), ms, waits.timer);
+  if (answer === READ_TIMED_OUT) return { rows: null, costMs: ms };
+  return { rows: answer, costMs: Math.max(0, waits.clock() - started) };
+}
+
 /**
  * The integrity rows the scorer input leaves out, read so that NOTHING here can fail, dead-letter or
- * withhold a verdict (design F, X2; the owner's rule): one read of both tables, then retries after
- * 0.5, 1 and 2 s for whichever failed; when the session facts say `count` utterances were posted and
- * fewer were read, a re-read every 2 s for at most 20 s. Then it ALWAYS returns what it has (the
- * exact-text backstop still applies) and, when that may be incomplete, the closed reasons why.
+ * withhold a verdict (design F, X2; the owner's rule): one read of both tables side by side, then
+ * retries after 0.5, 1 and 2 s for whichever failed; when the session facts say `count` utterances
+ * were posted and fewer were read, a re-read every 2 s within a 20 s poll budget. Every read is raced
+ * against `readTimeoutMs`; one that has not answered by then counts as failed (a hung connection
+ * never hangs the run). The poll budget counts its waits and its reads' time (a timed-out re-read
+ * costs the full timeout), and no new wait starts once 20 s are spent. Then it ALWAYS returns what it
+ * has (the exact-text backstop still applies) and, when that may be incomplete, the closed reasons
+ * why. Worst case: `R1_INTEGRITY_WORST_CASE_MS` (50.5 s).
  */
 async function loadIntegrityExclusionRows(
   client: R1DbClient,
   sessionId: string,
   count: number | null,
-  sleep: (ms: number) => Promise<void>,
+  waits: R1IntegrityWaits,
+  readTimeoutMs: number,
 ): Promise<{ interventions: unknown[]; utterances: unknown[]; exclusion: R1IntegrityExclusion | null }> {
   const readInterventions = () => readIntegrityRows(
     client, 'r1_integrity_interventions', R1_INTEGRITY_EXCLUSION_COLUMNS, sessionId, R1_INTEGRITY_INTERVENTION_LIMIT);
@@ -1020,10 +1113,15 @@ async function loadIntegrityExclusionRows(
   let interventions: unknown[] | null = null;
   let utterances: unknown[] | null = null;
   for (let retry = 0; ; retry += 1) {
-    if (interventions === null) interventions = await readInterventions();
-    if (utterances === null) utterances = await readUtterances();
+    type Timed = Awaited<ReturnType<typeof timedIntegrityRead>> | null;
+    const [i, u]: [Timed, Timed] = await Promise.all([
+      interventions === null ? timedIntegrityRead(readInterventions, readTimeoutMs, waits) : null,
+      utterances === null ? timedIntegrityRead(readUtterances, readTimeoutMs, waits) : null,
+    ]);
+    if (i) interventions = i.rows;
+    if (u) utterances = u.rows;
     if ((interventions !== null && utterances !== null) || retry >= R1_INTEGRITY_READ_RETRY_MS.length) break;
-    await sleep(R1_INTEGRITY_READ_RETRY_MS[retry]!);
+    await waits.sleep(R1_INTEGRITY_READ_RETRY_MS[retry]!);
   }
   const reasons: R1IntegrityExclusionReason[] = [];
   if (interventions === null || utterances === null) reasons.push('read_failed');
@@ -1031,11 +1129,13 @@ async function loadIntegrityExclusionRows(
     // The voice posts as it speaks, so the last rows may land after the session ended. A count above
     // the read's cap can never be met, so it is not waited for.
     if (count <= R1_INTEGRITY_UTTERANCE_LIMIT) {
-      for (let waited = 0; waited < R1_INTEGRITY_POLL_MAX_MS && utterances.length < count; waited += R1_INTEGRITY_POLL_MS) {
-        await sleep(R1_INTEGRITY_POLL_MS);
-        const again = await readUtterances();
+      let spent = 0;
+      while (spent < R1_INTEGRITY_POLL_MAX_MS && utterances.length < count) {
+        await waits.sleep(R1_INTEGRITY_POLL_MS);
+        const again = await timedIntegrityRead(readUtterances, readTimeoutMs, waits);
+        spent += R1_INTEGRITY_POLL_MS + again.costMs;
         // Rows are append-only: a failed re-read keeps what was read, never a smaller set.
-        if (again !== null && again.length >= utterances.length) utterances = again;
+        if (again.rows !== null && again.rows.length >= utterances.length) utterances = again.rows;
       }
     }
     if (utterances.length < count) reasons.push('rows_missing');
@@ -1048,7 +1148,7 @@ async function loadIntegrityExclusionRows(
   };
 }
 
-async function loadScoringInputs(client: R1DbClient, session: SessionRow, sleep: (ms: number) => Promise<void>) {
+async function loadScoringInputs(client: R1DbClient, session: SessionRow, waits: R1IntegrityWaits, readTimeoutMs: number) {
   const { data: turnRows, error: turnError } = await client
     .from('transcript_turns')
     .select('turn_index,speaker,text,phase,interrupted')
@@ -1070,7 +1170,7 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow, sleep:
   // turned off may still hold them); none for every session that never had one. NEVER BLOCKING
   // (design F, X2): a failed or short read is retried and waited for within a bound, then scored with
   // what was read plus the exact-text backstop, and the gap is recorded beside the verdict.
-  const integrity = await loadIntegrityExclusionRows(client, session.id, r1IntegrityUtteranceCount(adminRows), sleep);
+  const integrity = await loadIntegrityExclusionRows(client, session.id, r1IntegrityUtteranceCount(adminRows), waits, readTimeoutMs);
   if (integrity.exclusion) {
     r1Log.warn('unknown_event', {
       error_category: 'r1_integrity_exclusion_incomplete',

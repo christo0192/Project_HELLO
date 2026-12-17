@@ -77,8 +77,23 @@ const MAX_PLAYED_MS = 3_600_000;
 export const R1_INTEGRITY_UTTERANCE_TEXT_STORED_CHARS = 400;
 export const R1_INTEGRITY_UTTERANCE_TEXT_MAX_CHARS = 2000;
 
-/** A line cut to the stored length, by code point (never half a surrogate pair). */
-function storedText(value: string): string {
+/**
+ * The mount's body limit. The largest body the schema accepts is 20 rows of 2,000 characters; sent
+ * with every character escaped (Python's `json.dumps` default, `ensure_ascii`), an astral character
+ * is 12 bytes on the wire ("\ud83d\ude00"), so 20 x 2,000 x 12 = 480,000 bytes plus the other fields.
+ * Mounted ahead of `/api/internal/r1` (whose 64 kB parser would otherwise read this body first).
+ */
+export const R1_INTEGRITY_UTTERANCES_BODY_LIMIT = '512kb';
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * A line made well-formed (each lone UTF-16 surrogate, which JSON allows and Postgres text refuses,
+ * becomes U+FFFD, so such a line is stored rather than becoming a 503 a client retries forever), then
+ * cut to the stored length by code point (never half a surrogate pair).
+ */
+export function r1IntegrityStoredText(raw: string): string {
+  const value = raw.replace(LONE_SURROGATE, '\uFFFD');
   const chars = [...value];
   return chars.length <= R1_INTEGRITY_UTTERANCE_TEXT_STORED_CHARS
     ? value
@@ -145,7 +160,7 @@ function toUtterance(row: Body['rows'][number]): R1IntegrityUtterance {
     interrupted: row.interrupted ?? false,
   };
   return row.speaker === 'bot'
-    ? { ...shared, speaker: 'bot', kind: row.kind, text: storedText(row.text), source: row.source }
+    ? { ...shared, speaker: 'bot', kind: row.kind, text: r1IntegrityStoredText(row.text), source: row.source }
     : { ...shared, speaker: 'candidate', kind: row.kind };
 }
 

@@ -507,7 +507,7 @@ describe('a read that never answers', () => {
   // queue lease expires and the job is reclaimed; on the last attempt that is a dead letter
   // (`lease_expired_attempts_exhausted`) caused by an integrity read. Expected to FAIL until a bound
   // is added; when it passes, drop `.fails`.
-  it.fails('a hanging interventions read still lets the run finish within the bound (FINDING: there is no timeout)', async () => {
+  it('a hanging interventions read still lets the run finish within the bound (FINDING: there is no timeout)', async () => {
     const db = createFakeDb(tables(), happyRpc());
     script(db, INTERVENTIONS, always('hang'));
     const runPromise = runR1Assessment(SESSION_ID, {
@@ -517,7 +517,7 @@ describe('a read that never answers', () => {
     expect(outcome).toBe('settled');
   });
 
-  it.fails('a hanging utterance re-read during the poll still lets the run finish (FINDING: there is no timeout)', async () => {
+  it('a hanging utterance re-read during the poll still lets the run finish (FINDING: there is no timeout)', async () => {
     const db = createFakeDb(tables({ count: 3, utterances: 1 }), happyRpc());
     script(db, UTTERANCES, (read) => (read === 1 ? 'ok' : 'hang'));
     const runPromise = runR1Assessment(SESSION_ID, {

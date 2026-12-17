@@ -26,6 +26,8 @@ import {
   runR1Assessment,
   r1ErrorCode,
   r1OperatorMessage,
+  R1_INTEGRITY_READ_TIMEOUT_MS,
+  R1_INTEGRITY_WORST_CASE_MS,
 } from '../services/r1-assessment.js';
 import { createR1DeepseekRunner, createR1Infer } from '../lib/r1/deepseek-runner.js';
 import { DeepseekError } from '../lib/deepseek.js';
@@ -1508,5 +1510,162 @@ describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded r
     const { db } = setup(tablesWithInterview({ turns: botOnly }));
     await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
     expect(Object.keys(db.tables.assessments![0]!.raw.r1)).toEqual(['outcome', 'valid', 'code', 'gate', 'versions']);
+  });
+
+  it('both tables fail on every try: one read_failed (not two), four reads of each', async () => {
+    const { db } = setup(tablesWithInterview());
+    const a = failReads(db, 'r1_integrity_interventions');
+    const b = failReads(db, 'r1_integrity_utterances');
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep: async () => undefined });
+    expect([a.reads(), b.reads()]).toEqual([4, 4]);
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+  });
+
+  it('a count above the read cap (2,000) is not waited for: rows_missing at once', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(2001) as never });
+    tables.r1_integrity_utterances = utterances(2);
+    const { db } = setup(tables);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['rows_missing'] });
+  });
+
+  it('a re-read that fails during the poll keeps what was read and the poll goes on', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(3) as never });
+    tables.r1_integrity_utterances = utterances(2);
+    const { db } = setup(tables);
+    const from = db.client.from;
+    let reads = 0;
+    db.client.from = (name: string) => {
+      if (name === 'r1_integrity_utterances') {
+        reads += 1;
+        if (reads === 2) {
+          const q: Record<string, unknown> = {};
+          for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+          q.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve);
+          return q;
+        }
+        if (reads === 3) tables.r1_integrity_utterances = utterances(3);
+      }
+      return from(name);
+    };
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([2000, 2000]);
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+  });
+
+  describe('a read that never answers is timed out (the shared client sets no fetch timeout)', () => {
+    /** Reads of `table` that never settle (`times` times, or always); the rest are real. */
+    function hangReads(db: FakeDb, table: string, times = Number.POSITIVE_INFINITY): { reads: () => number } {
+      const from = db.client.from;
+      let reads = 0;
+      db.client.from = (name: string) => {
+        if (name !== table) return from(name);
+        reads += 1;
+        if (reads > times) return from(name);
+        const q: Record<string, unknown> = {};
+        for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+        q.then = () => new Promise(() => undefined);
+        return q;
+      };
+      return { reads: () => reads };
+    }
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('the bound is a named constant: 5 s per read, 50.5 s worst case in all', () => {
+      expect(R1_INTEGRITY_READ_TIMEOUT_MS).toBe(5000);
+      expect(R1_INTEGRITY_WORST_CASE_MS).toBe(50_500);
+    });
+
+    it('production timers: an interventions read that always hangs ends after 4 x 5 s + 3.5 s, read_failed, verdict stands', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      const hung = hangReads(db, 'r1_integrity_interventions');
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(23_499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(hung.reads()).toBe(4);
+      const row = db.tables.assessments![0]!;
+      expect(row.recommendation).toBe('advance');
+      expect(row.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+    });
+
+    it('both tables hang: they are read side by side, so the wait is still 23.5 s (not twice that)', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      hangReads(db, 'r1_integrity_interventions');
+      hangReads(db, 'r1_integrity_utterances');
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(23_499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+    });
+
+    it('one hung read that recovers on the retry: no warning, and the wait is 5 s + 0.5 s', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      hangReads(db, 'r1_integrity_utterances', 1);
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(5_499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+    });
+
+    it('a poll re-read that hangs costs its full timeout against the 20 s poll budget (3 rounds of 2 + 5 s)', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const tables = tablesWithInterview({ logRows: logWithCount(5) as never });
+      tables.r1_integrity_utterances = utterances(3);
+      const { db } = setup(tables);
+      // The first read answers; every re-read during the poll hangs.
+      const from = db.client.from;
+      let reads = 0;
+      db.client.from = (name: string) => {
+        if (name !== 'r1_integrity_utterances') return from(name);
+        reads += 1;
+        if (reads === 1) return from(name);
+        const q: Record<string, unknown> = {};
+        for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+        q.then = () => new Promise(() => undefined);
+        return q;
+      };
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(20_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(reads).toBe(4);
+      expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['rows_missing'] });
+    });
+
+    it('the timeout is injectable for tests', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      hangReads(db, 'r1_integrity_interventions');
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, {
+        client: db.client, infer: goodInfer(), now: () => NOW, integrityReadTimeoutMs: 100,
+      }).then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(3_899);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+    });
   });
 });

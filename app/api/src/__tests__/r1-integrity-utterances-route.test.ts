@@ -142,14 +142,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('the switch and the bearer', () => {
-  it('switch off: 404 before authentication, having read nothing', async () => {
+  it('switch off: 404 before authentication, having read nothing (a VALID bearer and body; auth never runs)', async () => {
+    const auth = vi.fn((_req: express.Request, _res: express.Response, next: express.NextFunction) => next());
+    const server = express();
+    server.use('/v1', express.json({ limit: '64kb' }), createR1IntegrityUtterancesRouter({
+      store: createR1IntegrityUtterancesStore(db.client), env: {}, now: () => NOW, log: log as never, workerAuth: auth as never,
+    }));
     for (const value of [undefined, 'off', 'bogus']) {
       env = value === undefined ? {} : { R1_MEET_INTEGRITY: value };
-      const answer = await post({ session_id: SESSION, rows: [botRow()] }, {});
-      expect(answer.status).toBe(404);
-      expect(answer.body).toEqual({ error: 'not_found' });
-      expect(answer.headers['cache-control']).toBe('no-store');
+      const real = await post({ session_id: SESSION, rows: [botRow()] });
+      expect(real.status).toBe(404);
+      expect(real.body).toEqual({ error: 'not_found' });
+      expect(real.headers['cache-control']).toBe('no-store');
     }
+    const spied = await request(server).post('/v1/utterances').set(WORKER).send({ session_id: SESSION, rows: [botRow()] });
+    expect(spied.status).toBe(404);
+    expect(auth).not.toHaveBeenCalled();
     expect(db.calls).toEqual([]);
   });
 
@@ -241,6 +249,18 @@ describe('POST /utterances', () => {
     expect(db.utterances[1]!.text).toBe('c'.repeat(400));
     expect((await post({ session_id: SESSION, rows: [botRow({ transcript_turn_index: 61, text: 'd'.repeat(2001) })] })).body)
       .toEqual({ error: 'invalid_request', field: 'rows' });
+    // 401 and 2,000 characters (the hard cap itself) are accepted and stored at exactly 400.
+    for (const [index, length] of [[62, 401], [63, 2000]] as const) {
+      expect((await post({ session_id: SESSION, rows: [botRow({ transcript_turn_index: index, text: 'e'.repeat(length) })] })).body)
+        .toEqual({ ok: true, inserted: 1 });
+      expect(db.utterances.at(-1)!.text).toBe('e'.repeat(400));
+    }
+  });
+
+  it('a lone surrogate in text is stored as U+FFFD (never a database refusal, so never a 503)', async () => {
+    const answer = await post({ session_id: SESSION, rows: [botRow({ text: 'I can\uD800t see you' })] });
+    expect(answer.status).toBe(200);
+    expect(db.utterances[0]!.text).toBe('I can\uFFFDt see you');
   });
 
   it('the same transcript turn index twice in one post (any speakers) is refused', async () => {
@@ -300,7 +320,7 @@ describe('POST /utterances', () => {
     expect((await post({ session_id: SESSION, rows })).body).toEqual({ ok: true, inserted: 20 });
   });
 
-  it('never logs the text of a line', async () => {
+  it('never logs the text of a line or the session id', async () => {
     const lines: string[] = [];
     const capture = (...args: unknown[]) => { lines.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' ')); };
     const spies = [
@@ -330,5 +350,8 @@ describe('POST /utterances', () => {
     }
     for (const call of log.error.mock.calls) lines.push(JSON.stringify(call));
     expect(lines.join('\n')).not.toContain('longer see your face');
+    // Nor the session id (the logger's allowlist drops it; this pins that nothing passes it on).
+    expect(lines.join('\n')).not.toContain(SESSION);
+    expect(lines.length).toBeGreaterThan(0);
   });
 });
