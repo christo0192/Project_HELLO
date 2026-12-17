@@ -499,7 +499,10 @@ class CallPipeline:
             and person.last_box is not None
             and (person.last_any_t is None or frame.t_ms - person.last_any_t >= CROP_INTERVAL_MS)
         )
-        if not full_due and not crop_due:
+        if not full_due:
+            # PR 4: the presence check keeps its own schedule, whether or not a crop is due on
+            # this frame (a crop that finds no face does not prove absence: the face may only have
+            # left the crop). It reads the frame by peek; the crop below then takes it as before.
             fast = self._presence_mode() if self.bind.presence else None
             if (
                 fast is not None
@@ -508,7 +511,8 @@ class CallPipeline:
                 and (person.last_presence_t is None or frame.t_ms - person.last_presence_t >= fast)
             ):
                 self._presence_sample(person, frame, wall_ms, fast)
-            return
+            if not crop_due:
+                return
         stream.slot.take()
         crop = None if full_due else person.last_box
         sample, busy = self.deps.face_pool.analyse(frame, crop, self.deps.analysis_timeout_s)
@@ -850,8 +854,9 @@ class CallPipeline:
         return fast
 
     def _presence_sample(self, person: _Participant, frame: DecodedFrame, wall_ms: int, fast: int) -> None:
-        """A detector-only sample of the frame in the slot, by ``peek`` only: the frame stays for
-        the full and crop samples. It feeds only the presence rule (never the flag rules, the
+        """A detector-only sample of the whole frame in the slot, by ``peek`` only: the frame stays
+        for the full and crop samples. It runs on its own schedule, also on frames that get a crop
+        (crops never feed the rule). It feeds only the presence rule (never the flag rules, the
         baselines, identity, the evaluation capture, ``frame_tap`` or ``frames_analysed``)."""
         assert self.deps.face_pool is not None
         person.last_presence_t = frame.t_ms

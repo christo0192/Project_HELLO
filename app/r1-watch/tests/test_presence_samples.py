@@ -25,6 +25,7 @@ from r1_watch.testing import (
     fake_vad,
     fake_video_payload,
     silence_pcm,
+    tone_pcm,
 )
 
 T0 = 1_765_000_000_000
@@ -63,8 +64,10 @@ def _feed(pipe: CallPipeline, messages) -> None:  # type: ignore[no-untyped-def]
     pipe.finish()
 
 
-def _quiet_call(bot_id: str, seconds: int, absent: tuple[int, int], fps: int = 10):  # type: ignore[no-untyped-def]
-    """One candidate who never speaks (so no face crops): a face, no face in ``absent``, a face."""
+def _quiet_call(bot_id: str, seconds: int, absent: tuple[int, int], fps: int = 10, speaking: bool = False):  # type: ignore[no-untyped-def]
+    """One candidate: a face, no face in ``absent``, a face. Quiet by default (so no face crops);
+    ``speaking`` talks the whole call (0.8 s of voice, 0.2 s pause, every second), so one answer
+    opens in the first second and stays open, and the crops take every 200 ms slot."""
     yield participant_event(bot_id, "join", 101, T0)
     step = 1000 // fps
     for i in range(seconds * fps):
@@ -72,8 +75,17 @@ def _quiet_call(bot_id: str, seconds: int, absent: tuple[int, int], fps: int = 1
         gone = absent[0] <= i / fps < absent[1]
         faces = [] if gone else [face_spec()]
         yield video_message(bot_id, 101, t, fake_video_payload(faces=faces, key=(i % (fps * 2) == 0)))
-        yield audio_message(bot_id, 101, t, silence_pcm(step))
+        voiced = speaking and (i * step) % 1000 < 800
+        yield audio_message(bot_id, 101, t, tone_pcm(step) if voiced else silence_pcm(step))
     yield participant_event(bot_id, "leave", 101, T0 + seconds * 1000)
+
+
+def _episode_times(outs: list[tuple[int, Any]]) -> tuple[int, int]:
+    """(published at, of the first episode's absent) and (published at, of its ending present)."""
+    fast = [(at, o) for at, o in outs if isinstance(o, PresenceOut)]
+    start = next(at for at, o in fast if o.state.face == "absent" and o.episode == "1-1" and not o.episode_ended)
+    end = next(at for at, o in fast if o.episode_ended and o.episode == "1-1")
+    return start, end
 
 
 def _flags(outs: list[tuple[int, Any]]) -> list[tuple[int, str, str, int]]:
@@ -139,3 +151,34 @@ def test_face_leaves_rule_fires_at_1_4_s_returns_ends_on_5_of_6_and_the_5_s_flag
     assert body["episode"] == "1-1" and body["machine"] == "abc123" and body["face"] == "absent"
     assert s.presence_body(end, True)["episode"] == "1-1"
     assert "episode" not in s.presence_body(end, False)
+
+
+def test_presence_timing_does_not_depend_on_speaking() -> None:
+    """While the candidate is in an answer the crops take every 200 ms slot; the presence check
+    keeps its own schedule on the whole frame, so leave-to-absent and back-to-present are those of
+    a quiet call, and the crops, the flags and the analysed frames are those of the off run."""
+    leave, back = T0 + 20_000, T0 + 30_000
+    plain_bind = replace(default_bind(), presence=True)
+    bind = replace(plain_bind, face_every_time=FET)
+
+    quiet, quiet_outs, _ = _build(bind, 200)
+    _feed(quiet, _quiet_call(bind.recall_bot_id, 40, (20, 30)))
+    off, off_outs, off_an = _build(plain_bind, None)
+    _feed(off, _quiet_call(plain_bind.recall_bot_id, 40, (20, 30), speaking=True))
+    pipe, outs, analyser = _build(bind, 200)
+    _feed(pipe, _quiet_call(bind.recall_bot_id, 40, (20, 30), speaking=True))
+
+    # the call really is in an answer: the crops run (and the presence-off run crops the same)
+    assert off_an.crops > 100 and analyser.crops == off_an.crops
+
+    q_start, q_end = _episode_times(quiet_outs)
+    s_start, s_end = _episode_times(outs)
+    assert q_start - leave == 1_400 and 600 <= q_end - back <= 800
+    assert (s_start, s_end) == (q_start, q_end)
+    assert pipe.presence_samples == quiet.presence_samples
+    assert pipe.presence_episodes == 1
+
+    # the flag rules, crops and counters: exactly the off run
+    assert [(at, o) for at, o in outs if isinstance(o, FlagOut)] == [(at, o) for at, o in off_outs if isinstance(o, FlagOut)]
+    assert pipe.frames_analysed == off.frames_analysed
+    assert analyser.calls - analyser.detector_only == off_an.calls
