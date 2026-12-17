@@ -167,7 +167,9 @@ def face_end_seconds(environ: Mapping[str, str] | None = None) -> float:
 
 def face_end_requested(environ: Mapping[str, str] | None = None) -> bool:
     """True when ``R1_LEXY_FACE_END_SECONDS`` is set to anything but empty or 0 (it is ignored)."""
-    raw = os.getenv(FACE_END_SWITCH) if environ is None else environ.get(FACE_END_SWITCH)
+    raw = (
+        os.getenv("R1_LEXY_FACE_END_SECONDS") if environ is None else environ.get(FACE_END_SWITCH)
+    )
     return (raw or "").strip() not in ("", "0")
 
 
