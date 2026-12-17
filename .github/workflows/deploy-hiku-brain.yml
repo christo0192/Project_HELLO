@@ -98,6 +98,17 @@ jobs:
         run: |
           set -euo pipefail
           flyctl deploy --remote-only --no-public-ips --config fly.toml --build-arg "HIKU_BRAIN_BUILD=${GITHUB_SHA::12}"
+      # Calibration slice 2 (decision): exactly one machine, so a run's tool results always reach the
+      # machine that runs it (POST /v1/turn/:id/tool-result is also pinned with fly-force-instance-id).
+      - name: Exactly one machine
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_HIKU_BRAIN }}
+        run: |
+          set -euo pipefail
+          count="$(flyctl machines list -a "$APP" --json | jq 'length')"
+          if [ "$count" != "1" ]; then
+            echo "::error::$APP runs $count machines; the continuous runs need exactly one (fly scale count 1 -a $APP)"; exit 1
+          fi
       - name: Still no public address after the deploy
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_HIKU_BRAIN }}

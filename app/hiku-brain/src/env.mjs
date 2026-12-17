@@ -32,13 +32,20 @@ export const MIN_SECRET_LENGTH = 32;
 /** Request body cap: the API caps a step's transcript at 60,000 characters (design 3.8) and the
  *  system prompt plus catalogue is about 10 kB; 1 MiB leaves room for multi-byte text. */
 export const MAX_BODY_BYTES = 1024 * 1024;
+/** POST /v1/turn: the prompt, the catalogue and a stored session (gzip, at most 4 MiB, base64). */
+export const TURN_MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 const DEFAULTS = Object.freeze({
   HIKU_BRAIN_ENABLED: 'false',
   HIKU_CHAT_MODEL: 'claude-opus-5-5',
   HIKU_CHAT_EFFORT: 'medium',
   HIKU_CHAT_FALLBACK_MODEL: '',
-  HIKU_BRAIN_CONCURRENCY: '2',
+  // Calibration slice 2 (decision 3): three runs at once on the 4 GB machine.
+  HIKU_BRAIN_CONCURRENCY: '3',
+  // Calibration slice 2: POST /v1/turn (one continuous run per question), off until the owner turns it on.
+  HIKU_BRAIN_TURN_ENABLED: 'false',
+  HIKU_TURN_MAX_MS: '600000',
+  HIKU_TURN_STALL_MS: '45000',
   HIKU_STEP_MAX_USD: '0.50', // R17 (replaces the design's 1.00)
   HIKU_STEP_TIMEOUT_MS: '90000',
   HIKU_BRAIN_QUEUE_WAIT_MS: '30000', // design 3.6: an extra step waits at most 30 s, then `busy`
@@ -104,6 +111,10 @@ export function readConfig(env = process.env) {
   const stepTimeoutMs = intIn(env, 'HIKU_STEP_TIMEOUT_MS', 5000, 115000, problems);
   const queueWaitMs = intIn(env, 'HIKU_BRAIN_QUEUE_WAIT_MS', 0, 60000, problems);
   const port = intIn(env, 'HIKU_BRAIN_PORT', 1, 65535, problems);
+  const turnEnabledRaw = value(env, 'HIKU_BRAIN_TURN_ENABLED').trim();
+  if (turnEnabledRaw !== 'true' && turnEnabledRaw !== 'false') problems.push('HIKU_BRAIN_TURN_ENABLED must be exactly true or false');
+  const turnMaxMs = intIn(env, 'HIKU_TURN_MAX_MS', 60000, 900000, problems);
+  const turnStallMs = intIn(env, 'HIKU_TURN_STALL_MS', 5000, 120000, problems);
 
   const stepMaxUsd = value(env, 'HIKU_STEP_MAX_USD').trim();
   if (!/^[0-9]{1,2}\.[0-9]{2}$/.test(stepMaxUsd) || Number(stepMaxUsd) <= 0 || Number(stepMaxUsd) > 5) {
@@ -153,6 +164,13 @@ export function readConfig(env = process.env) {
     tokenMintedOn,
     paths: PATHS,
     maxBodyBytes: MAX_BODY_BYTES,
+    turn: Object.freeze({
+      enabled: turnEnabledRaw === 'true',
+      maxMs: turnMaxMs,
+      stallMs: turnStallMs,
+      maxBodyBytes: TURN_MAX_BODY_BYTES,
+      machineId: typeof env.FLY_MACHINE_ID === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(env.FLY_MACHINE_ID) ? env.FLY_MACHINE_ID : 'local',
+    }),
   });
   return { config, problems };
 }
