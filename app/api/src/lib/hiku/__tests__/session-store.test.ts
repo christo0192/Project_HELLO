@@ -1,5 +1,5 @@
 /**
- * Calibration slice 2 (0219): the stored CLI session of a chat. The owner rule, the epoch and erase-all rule for
+ * Calibration slice 2 (0220): the stored CLI session of a chat. The owner rule, the epoch and erase-all rule for
  * the erasure, the idle sweep, and the Supabase store's queries (owner in every one).
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -86,7 +86,7 @@ describe('createSupabaseHikuSessionStore', () => {
     expect(eqs).toEqual([['conversation_id', CHAT], ['owner_id', OWNER], ['conversation_id', CHAT], ['owner_id', OWNER]]);
   });
 
-  it('writes only through hiku_session_put with the epoch; reads the epoch row; the idle sweep is the 0219 function', async () => {
+  it('writes only through hiku_session_put with the epoch; reads the epoch row; the idle sweep is the 0220 function', async () => {
     const { client, rpc } = fakeClient('stale');
     const store = createSupabaseHikuSessionStore(client);
     expect(await store.epoch()).toBe(7);

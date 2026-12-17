@@ -283,6 +283,9 @@ describe('0138 shape', () => {
       // append-only triggers, and replaces 0173's erase_r1_integrity_rows with one more delete; it touches
       // none of these tables.
       '0219_r1_integrity_utterances.sql',
+      // 0220_hiku_sessions.sql (Ask Hiku continuous runs) adds hiku_sessions and hiku_session_epoch with their
+      // functions; it touches none of these tables.
+      '0220_hiku_sessions.sql',
     ]);
   });
 

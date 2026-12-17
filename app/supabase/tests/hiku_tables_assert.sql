@@ -164,11 +164,13 @@ begin
   ) then
     raise exception 'posture: a Hiku table has a key to an existing table';
   end if;
-  -- No constraint trigger on an existing table that points at a Hiku table.
+  -- No constraint trigger on an existing table that points at a Hiku table. 0220's hiku_sessions is
+  -- itself a Hiku table (it follows its chat on delete; hiku_sessions_assert.sql checks its posture).
   if exists (
     select 1 from pg_trigger t
      where t.tgconstrrelid in (select ('screening_v2.' || name)::regclass from _hks.tables)
        and t.tgrelid not in (select ('screening_v2.' || name)::regclass from _hks.tables)
+       and t.tgrelid is distinct from to_regclass('screening_v2.hiku_sessions')
   ) then
     raise exception 'posture: an existing table has a constraint trigger toward a Hiku table';
   end if;

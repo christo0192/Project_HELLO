@@ -122,7 +122,7 @@ let tables: TableStore;
  * filters a write carried and WHEN it ran relative to another table's write.
  */
 let queryLog: Array<{ table: string; method: string; args: unknown[] }> = [];
-/** 0219: when set, hiku_sessions_erase_all answers a database error with this code. */
+/** 0220: when set, hiku_sessions_erase_all answers a database error with this code. */
 let sessionEraseFails: string | null = null;
 
 function makeFrom(tableName: string) {
@@ -257,7 +257,7 @@ function makeFrom(tableName: string) {
 async function fakeRpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }> {
   queryLog.push({ table: 'rpc', method: fn, args: [args] });
   if (fn === 'hiku_change_log_erase_candidate') return { data: 0, error: null };
-  // 0219: the stored Ask Hiku sessions that name the person.
+  // 0220: the stored Ask Hiku sessions that name the person.
   if (fn === 'hiku_sessions_erase_all') return { data: sessionEraseFails ? null : 0, error: sessionEraseFails ? { message: 'down', code: sessionEraseFails } : null };
   if (fn !== 'mark_ashby_application_links_erased') return { data: null, error: { message: `no function ${fn}` } };
   const candidateId = args.p_candidate_id;
@@ -824,7 +824,7 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       { table: 'rpc', method: 'mark_ashby_application_links_erased', args: [{ p_candidate_id: bob }] },
       // 0203: then the Ask Hiku change log loses the person, also before the candidate goes.
       { table: 'rpc', method: 'hiku_change_log_erase_candidate', args: [{ p_candidate_id: bob, p_ashby_candidate_id: null }] },
-      // 0219: then every stored Ask Hiku session (any of them may know the person).
+      // 0220: then every stored Ask Hiku session (any of them may know the person).
       { table: 'rpc', method: 'hiku_sessions_erase_all', args: [undefined] },
     ]);
     const linkUpdate = queryLog.findIndex(e => e.table === 'ashby_application_links' && e.method === 'update');
@@ -835,7 +835,7 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
     expect(candidateDelete).toBeGreaterThan(queryLog.findIndex(e => e.table === 'rpc' && e.method === 'hiku_change_log_erase_candidate'));
   });
 
-  it('0219: a failed session erasure keeps the candidate and the request in progress; a retry completes', async () => {
+  it('0220: a failed session erasure keeps the candidate and the request in progress; a retry completes', async () => {
     const bob = '33333333-3333-4333-8333-333333333333';
     const { app, tables } = createGovApp(makeInterviewer());
     const crate = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: bob, request_type: 'delete' });
@@ -853,7 +853,7 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
     expect(retry.body.data.deleted_entities).toEqual(expect.arrayContaining(['hiku_sessions_erased:0']));
   });
 
-  it('0219: before the migration is applied (no such function) there is no session to erase: the erasure completes', async () => {
+  it('0220: before the migration is applied (no such function) there is no session to erase: the erasure completes', async () => {
     const bob = '33333333-3333-4333-8333-333333333333';
     const { app } = createGovApp(makeInterviewer());
     const crate = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: bob, request_type: 'delete' });

@@ -711,7 +711,7 @@ each call comes back to the API through the same registry, checks, recorder, ver
 - Text between lookups is the status line only. A Confirm card or choices end the run.
 - The guards only log (`hiku_guard_would_replace`, reason ids), except a sentence saying a live action happened
   while its card in this chat was not executed: still replaced (`hiku_claims_replaced`).
-- Each chat keeps its CLI session in `screening_v2.hiku_sessions` (migration 0219): `hiku_session_saved` logs its
+- Each chat keeps its CLI session in `screening_v2.hiku_sessions` (migration 0220): `hiku_session_saved` logs its
   size. Sessions go with the chat, after 30 idle days (the sweeper), and ALL of them on any candidate erasure
   (`hiku_sessions_erase_all`, in `lib/dsar.ts`): a session may know a person by things that carry no HIKU id.
   The erasure raises an epoch; a question running during it stores no session (`hiku_session_saved ... stale`).
@@ -729,7 +729,7 @@ each call comes back to the API through the same registry, checks, recorder, ver
 
 1. Brain, with `HIKU_BRAIN_TURN_ENABLED=false` (`fly.toml`): concurrency 3, CLI 2.1.347, exactly one machine (the
    deploy refuses more).
-2. Migration 0219 (it applies after main's Quality step).
+2. Migration 0220 (it applies after main's Quality step).
 3. API with `HIKU_ENGINE=step`.
 4. Web (headings and tables).
 5. Prove on the brain, with the route still off for users: the `fly-force-instance-id` header over Flycast, a

@@ -1,4 +1,4 @@
--- Calibration slice 2 / migration 0219: Ask Hiku's stored CLI sessions, on real Postgres.
+-- Calibration slice 2 / migration 0220: Ask Hiku's stored CLI sessions, on real Postgres.
 --
 -- One transaction, rolled back. Sections:
 --   1. posture: RLS on, no privilege for anon / authenticated / PUBLIC; service_role reads and deletes sessions
@@ -16,7 +16,7 @@ begin;
 
 create schema _hks;
 create function _hks.id(p_kind int, p_n int) returns uuid language sql immutable as $$
-  select ('02190000-0000-4000-' || lpad(p_kind::text, 4, '0') || '-' || lpad(p_n::text, 12, '0'))::uuid
+  select ('02200000-0000-4000-' || lpad(p_kind::text, 4, '0') || '-' || lpad(p_n::text, 12, '0'))::uuid
 $$;
 create function _hks.eq(p_label text, p_got text, p_want text) returns void language plpgsql as $$
 begin
@@ -92,6 +92,6 @@ select _hks.eq('epoch raised', (select (epoch = (select epoch from _hks_epoch) +
 select _hks.eq('late write refused', _hks.put(1, 1, (select epoch from _hks_epoch)), 'stale');
 select _hks.eq('still none', (select count(*)::text from screening_v2.hiku_sessions), '0');
 
-do $$ begin raise notice 'hiku 0219: ALL ASSERTIONS PASSED'; end $$;
+do $$ begin raise notice 'hiku 0220: ALL ASSERTIONS PASSED'; end $$;
 
 rollback;

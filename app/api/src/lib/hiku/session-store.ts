@@ -1,6 +1,6 @@
 /**
  * Ask Hiku continuous runs (calibration slice 2): the CLI session of each chat between questions
- * (migration 0219). The brain returns the session file (gzip, base64) at the end of each run; it is kept with
+ * (migration 0220). The brain returns the session file (gzip, base64) at the end of each run; it is kept with
  * the chat and sent back for the next question.
  *
  * OWNER IN EVERY QUERY: each read and delete carries both the chat and `owner_id = <the signed-in user>`, as the
@@ -41,7 +41,7 @@ export interface HikuSessionStore {
   put(session: Omit<HikuStoredSession, 'lastUsedAt'>, epoch: number): Promise<HikuSessionPutResult>;
   /** The chat's session goes (a resume that failed, an unreadable file). */
   drop(conversationId: string, ownerId: string): Promise<void>;
-  /** Sessions idle since `beforeIso` (0219 hiku_sessions_drop_idle). */
+  /** Sessions idle since `beforeIso` (0220 hiku_sessions_drop_idle). */
   dropIdle(beforeIso: string): Promise<number>;
 }
 
@@ -146,7 +146,7 @@ export class MemoryHikuSessionStore implements HikuSessionStore {
     return n;
   }
 
-  /** Any candidate erasure (0219 hiku_sessions_erase_all): every session goes, the epoch moves on. */
+  /** Any candidate erasure (0220 hiku_sessions_erase_all): every session goes, the epoch moves on. */
   eraseAll(): number {
     const n = this.sessions.size;
     this.sessions.clear();

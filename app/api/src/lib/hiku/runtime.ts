@@ -268,7 +268,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   const cadence = new HikuSweepCadence(clock);
   const store = withActivity(options.makeStore ? options.makeStore(config) : createSupabaseHikuStore(needClient()), () => cadence.activity());
   const chats = options.makeChatStore ? options.makeChatStore(config) : createSupabaseHikuChatStore(needClient());
-  // Calibration slice 2 (0219): built on first use, so the step engine never touches the table.
+  // Calibration slice 2 (0220): built on first use, so the step engine never touches the table.
   let sessionStore: HikuSessionStore | null = null;
   const realSessions = (): HikuSessionStore => {
     sessionStore ??= options.makeSessionStore ? options.makeSessionStore() : createSupabaseHikuSessionStore(needClient());

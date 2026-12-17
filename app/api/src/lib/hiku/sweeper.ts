@@ -25,7 +25,7 @@ export interface HikuSweepResult {
   toolCallsUnknown: number;
   pendingExpired: number;
   noticesPosted: number;
-  /** Calibration slice 2 (0219): stored CLI sessions idle 30 days, deleted. */
+  /** Calibration slice 2 (0220): stored CLI sessions idle 30 days, deleted. */
   sessionsDropped: number;
   errors: number;
 }
@@ -38,7 +38,7 @@ export interface HikuSweepOptions {
   executingGraceMs?: number;
   /** R71: change-log rows still `started` after the same grace become `unclear` (every account). */
   changeLog?: Pick<HikuChangeLogStore, 'markStale'>;
-  /** Calibration slice 2 (0219): sessions idle HIKU_SESSION_IDLE_DAYS are dropped. */
+  /** Calibration slice 2 (0220): sessions idle HIKU_SESSION_IDLE_DAYS are dropped. */
   sessions?: Pick<HikuSessionStore, 'dropIdle'>;
 }
 

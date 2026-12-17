@@ -1238,19 +1238,19 @@ fi
 log '0215: PASS — get_phone_assessment_state keeps 1,500 characters of the job description.'
 
 # =====================================================================
-# 0219: Ask Hiku stored CLI sessions (calibration slice 2): posture, checks,
+# 0220: Ask Hiku stored CLI sessions (calibration slice 2): posture, checks,
 # the chat-delete cascade, a candidate's erasure and the 30-day idle sweep.
 # One rolled-back transaction.
 # =====================================================================
-log '0219: Ask Hiku stored sessions assertions...'
+log '0220: Ask Hiku stored sessions assertions...'
 docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
   < app/supabase/tests/hiku_sessions_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0219 Ask Hiku stored sessions assertions FAILED.'
+  log 'ERROR: 0220 Ask Hiku stored sessions assertions FAILED.'
   exit 1
 fi
-log '0219: PASS — sessions are service-role only, follow the chat, and go with a candidate erasure or 30 idle days.'
+log '0220: PASS — sessions are service-role only, follow the chat, and go with a candidate erasure or 30 idle days.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

@@ -1,4 +1,4 @@
--- 0219: Ask Hiku continuous runs (calibration slice 2): the CLI session of each chat, stored between questions.
+-- 0220: Ask Hiku continuous runs (calibration slice 2): the CLI session of each chat, stored between questions.
 --
 -- WHY. The brain machine stops between questions, so the CLI's session file (the chat's memory: earlier
 -- lookups and replies) goes back to the API after each question and is restored for the next one.
@@ -156,10 +156,10 @@ grant execute on function screening_v2.hiku_session_put(uuid, uuid, uuid, text, 
 grant execute on function screening_v2.hiku_sessions_drop_idle(timestamptz) to service_role;
 
 comment on table screening_v2.hiku_sessions is
-  '0219: Ask Hiku continuous runs: the CLI session of a chat between questions (gzip, base64). Holds candidate '
+  '0220: Ask Hiku continuous runs: the CLI session of a chat between questions (gzip, base64). Holds candidate '
   'data: service_role only, written only by hiku_session_put, deleted with the chat, all of them on any candidate '
   'erasure (hiku_sessions_erase_all) and after 30 idle days (hiku_sessions_drop_idle). Never logged.';
 comment on table screening_v2.hiku_session_epoch is
-  '0219: one row, raised by every candidate erasure; a run whose epoch is older stores no session.';
+  '0220: one row, raised by every candidate erasure; a run whose epoch is older stores no session.';
 
 notify pgrst, 'reload schema';

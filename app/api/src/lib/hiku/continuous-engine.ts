@@ -9,7 +9,7 @@
  * the claim and queue, the lease, cancel and wall clock, `end`, the recorder and the start-of-turn settling.
  *
  * What differs (design-calibration-2 and its decisions):
- *  - The chat's CLI session is stored (0219) and resumed: the prompt carries only what is new since the
+ *  - The chat's CLI session is stored (0220) and resumed: the prompt carries only what is new since the
  *    stored session (`last_seq`); a missing, unreadable or failed one is rebuilt from the chat's messages.
  *    A run that fails before any tool call on a resumed session is tried once more on a rebuilt one
  *    (decision 7: a session from another CLI version is tried first).
