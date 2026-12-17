@@ -29,7 +29,7 @@ import {
 } from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { buttonPayload, parseButtonPayload, renderReply, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
-import { createWhatsappRuntime } from '../integrations/whatsapp/runtime.js';
+import { createWhatsappRuntime, withHandoffQuestions } from '../integrations/whatsapp/runtime.js';
 import { firstNameOf, runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseWhatsappStore, isMissingFunction, type ClaimedChat, type ClaimedLexyChat, type ClaimedMessage, type Json, type LexyStore, type WhatsappStaffStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import { AshbyError } from '../integrations/ashby/errors.js';
@@ -657,6 +657,7 @@ function fakeLexyStore(over: Partial<Record<keyof LexyStore, (...a: never[]) => 
     chatClaim: () => ({ status: 'ok', items: [] }),
     chatSettle: () => ({ status: 'ok', sent: 'chat' }),
     reconcile: () => ({ status: 'ok', booked: 0 }),
+    openQuestionAdd: () => true,
     ...over,
   } as Record<keyof LexyStore, (...a: never[]) => unknown>;
   const out = { calls } as unknown as Record<string, unknown>;
@@ -929,6 +930,19 @@ describe('M052 Lexy: the runtime and the CLI', () => {
     expect(auto.workerTick).toHaveBeenCalledTimes(1);
     await rt.stop();
     expect(createWhatsappRuntime({ env: {}, store, lexyStore: lexy, lexyAuto: auto })).toBeNull();
+  });
+
+  it('a Christy handoff lists its question for staff (both bots, design 4.7); other outcomes do not', async () => {
+    const claimed = { thread_id: THREAD, lane: 'cold', state: 'asked', claimed_at: '2026-11-02T03:40:00.000Z', job_title: 'Sales Lead', job_description: '', deferrals_left: 2,
+      chat: [{ from: 'candidate', kind: 'text', text: 'What is the pay?' }] } as ClaimedChat;
+    for (const [proposal, listedCount] of [[{ kind: 'handoff' as const }, 1], [{ kind: 'reply' as const, text: 'Sure.' }, 0]] as const) {
+      const store = fakeStore({ chatClaim: async () => ({ status: 'ok', items: [claimed] }) });
+      const lexy = fakeLexyStore();
+      await runChatTick({ store: withHandoffQuestions(store, lexy, () => undefined), dailyTurns: 300, propose: async () => proposal });
+      const listed = lexy.calls.filter((c) => c[0] === 'openQuestionAdd');
+      expect(listed.length).toBe(listedCount);
+      if (listedCount) expect(listed[0]![1].slice(0, 2)).toEqual([THREAD, 'other']);
+    }
   });
 
   it('lexy_manual and lexy_auto switch through the staff store with the control version and the actor', async () => {

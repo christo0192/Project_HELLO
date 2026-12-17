@@ -198,6 +198,8 @@ export interface LexyStore {
   chatClaim(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedLexyChat[] }>;
   chatSettle(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, topic: string | null, now: string): Promise<Json>;
   reconcile(now: string, limit: number): Promise<Json>;
+  /** Lists the newest candidate words of a thread for staff (Christy's handoff; Lexy's is in SQL). */
+  openQuestionAdd(threadId: string, topic: string, now: string): Promise<boolean>;
 }
 
 export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
@@ -249,6 +251,10 @@ export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
         p_now: now,
       }),
     reconcile: (now, limit) => call('whatsapp_lexy_reconcile', { p_now: now, p_limit: limit }),
+    async openQuestionAdd(threadId, topic, now) {
+      const r = await raw('whatsapp_open_question_add', { p_thread_id: threadId, p_topic: topic, p_now: now });
+      return r.ok && typeof r.data === 'string';
+    },
   };
 }
 

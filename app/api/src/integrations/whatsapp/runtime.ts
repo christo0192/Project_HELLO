@@ -18,7 +18,8 @@
  *   - the sender also plans and sends Lexy's invites and reminders (lexy-sender.ts), with the Ashby
  *     pre-flight before each one (lexy-preflight.ts; one attempt, 5 s, the existing ASHBY_API_KEY);
  *   - the reconcile loop also runs whatsapp_lexy_reconcile (booked, reminders due, expiry);
- *   - the chat loop also runs Lexy's chat (lexy-chat-worker.ts);
+ *   - the chat loop also runs Lexy's chat (lexy-chat-worker.ts), and lists the question behind each of
+ *     Christy's handoffs (the approved "no detail" line) for staff, as Lexy's are;
  *   - whatsapp-lexy-auto (15 s) and whatsapp-lexy-sweep (30 min): the automatic R1 trigger
  *     (lexy-auto.ts), which does nothing while the lexy_auto switch is off.
  *
@@ -80,6 +81,28 @@ export interface WhatsappRuntimeOptions {
   lexyBooking?: () => LexyBooking;
   lexyPreflight?: ((ashbyApplicationId: string | null | undefined) => Promise<LexyPreflightResult>) | null;
   lexyAuto?: LexyAutoLoops | null;
+}
+
+/**
+ * Christy's handoff answers the approved "no detail" line: list the question for staff too (design 4.7,
+ * both bots; Lexy's are listed by her settle in SQL). Best effort: the reply has gone either way.
+ */
+export function withHandoffQuestions(
+  store: WhatsappStore,
+  lexyStore: Pick<LexyStore, 'openQuestionAdd'>,
+  log: (event: string, fields: Record<string, string | number | boolean>) => void,
+): WhatsappStore {
+  return {
+    ...store,
+    chatSettle: async (threadId, claimedAt, kind, text, action, now) => {
+      const settled = await store.chatSettle(threadId, claimedAt, kind, text, action, now);
+      if (kind === 'handoff' && settled.status === 'ok') {
+        const listed = await lexyStore.openQuestionAdd(threadId, 'other', now);
+        if (!listed) log('whatsapp_open_question_error', {});
+      }
+      return settled;
+    },
+  };
 }
 
 export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): WhatsappRuntimeHandle | null {
@@ -162,7 +185,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     const c = config();
     if (!c.chatEnabled || !whatsappCanSend(c)) return false;
     try {
-      const r = await runChatTick({ store, dailyTurns: c.chatDailyTurns, clock, log });
+      const r = await runChatTick({ store: withHandoffQuestions(store, lexyStore, log), dailyTurns: c.chatDailyTurns, clock, log });
       let lexyClaimed = 0;
       try {
         lexyClaimed = (await runLexyChatTick({ store: lexyStore, dailyTurns: c.chatDailyTurns, clock, log })).claimed;

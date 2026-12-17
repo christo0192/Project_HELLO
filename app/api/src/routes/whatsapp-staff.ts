@@ -93,11 +93,14 @@ function writeFailure(res: Response, j: Json): Response | null {
   return fail(res, 422, 'refused', { code: asCode(status) ?? 'refused' });
 }
 
-/** No URL, email address or phone number in staff-written answer text (also a CHECK in SQL). */
+/**
+ * No URL, email address or phone number in staff-written answer text. The first pattern is 0222's
+ * whatsapp_text_has_contact word for word (ten digits with at most one space or dash between them, so a
+ * range like "10000 - 20000" passes); the API also refuses a bare web address such as example.com.
+ */
 export function hasContactOrLink(text: string): boolean {
-  return /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|in|org|net|io|co|ai|ly|me|app|link)\b)/i.test(text)
-    || /[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)
-    || /\+?\d[\d\s().-]{8,}\d/.test(text);
+  return /(https?:\/\/|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|([0-9][ -]?){9}[0-9])/i.test(text)
+    || /\b[a-z0-9-]+\.(com|in|org|net|io|co|ai|ly|me|app|link)\b/i.test(text);
 }
 
 const TEXT_OK = (max: number) => z.string().trim().min(1).max(max).refine((t) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(t));

@@ -213,7 +213,7 @@ describe('who may do what', () => {
       [`/api/whatsapp/lexy/invites/${INVITE}/again`, {}],
       ['/api/whatsapp/lexy/test-numbers', { phone: PHONE, expected_version: 7 }],
     ];
-    for (const [p, b] of writes) expect((await request(app).post(p).send(b)).status, p).toBe(403);
+    for (const [p, b] of writes) expect((await request(app).post(p).send(b as object)).status, p).toBe(403);
     expect((await request(app).get(`/api/whatsapp/lexy/eligible?job_mapping_id=${JOB}`)).status).toBe(403);
     expect(calls.map((c) => c[0]).filter((n) => !['overview', 'conversationList', 'conversationView', 'questionList', 'answersList'].includes(n))).toEqual([]);
     // Viewers and admins read unscoped.
@@ -345,6 +345,9 @@ describe('what the routes answer', () => {
     const r = await request(appAs(AS.admin, tooMany.store)).post('/api/whatsapp/answers').send({ bot: 'lexy', job_mapping_id: null, question: 'Q?', answer: 'A.' });
     expect([r.status, r.body]).toEqual([422, { error: 'refused', code: 'too_many' }]);
     expect(hasContactOrLink('Interviews are in English and take place on Google Meet.')).toBe(false);
+    // The SQL rule (0222 whatsapp_text_has_contact): a salary range with spaces is not a phone number.
+    expect(hasContactOrLink('The band is 10000 - 20000 a month.')).toBe(false);
+    expect(hasContactOrLink('Visit example.com for more.')).toBe(true);
   });
 
   it('test numbers: only the digest reaches SQL; the number is never echoed, even when refused', async () => {
