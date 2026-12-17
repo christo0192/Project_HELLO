@@ -104,7 +104,9 @@ CARRY_ON_LINE = "Please carry on from where you were."
 END_LINE = (
     "We'll have to stop here, as the camera check can't see your face. Thank you for your time today."
 )
-FACE_END_OUTCOME = "face_off"
+# The API and the attempt-outcome check know no face outcome: the optional end reuses ``media_off``
+# (the candidate's video could not be used), so the terminal write and the verdict always go through.
+FACE_END_OUTCOME = "media_off"
 
 #: the utterance kinds of 0219 for each line kind
 UTTERANCE_KIND = {
@@ -829,7 +831,7 @@ class FaceEpisodeMixin:
         return False
 
     async def _face_end_interview(self) -> str:
-        """``R1_LEXY_FACE_END_SECONDS`` (default 0 = never): the goodbye, then ``face_off``."""
+        """``R1_LEXY_FACE_END_SECONDS`` (default 0 = never): the goodbye, then ``media_off``."""
         self._face_log.info("unknown_event", error_type="r1_face_end")
         self._goodbye_spoken = True  # type: ignore[attr-defined]
         with contextlib.suppress(Exception):
