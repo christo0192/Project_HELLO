@@ -618,3 +618,20 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     return honest({ kind: 'fallback', code: 'internal' }, aiQuestion);
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Shared with Lexy's chat (M052 lexy-chat.ts). Exports only: nothing above changes.
+// ---------------------------------------------------------------------------------------------
+
+export {
+  AI_ADMISSION,
+  CURLY_QUOTES,
+  FILTERS as CHAT_REPLY_FILTERS,
+  RELATIVE_TIME,
+  SCREENING_QUESTION,
+  clampTimeout as clampChatTimeout,
+  clockTimes,
+  errorCode as chatErrorCode,
+  parseModelAnswer,
+  sentencesOf,
+};

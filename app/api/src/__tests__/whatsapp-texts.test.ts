@@ -233,7 +233,7 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
     const unconfirmed = new Set([
       'BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY',
       // M052 Lexy labels: new words for Legal.
-      'BUTTON_PICK_A_TIME', 'BUTTON_STOP_ALL_MESSAGES', 'BUTTON_KEEP_THE_INVITE',
+      'BUTTON_STOP_ALL_MESSAGES', 'BUTTON_KEEP_THE_INVITE',
     ]);
     const lines = src.split('\n');
     const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);
@@ -251,6 +251,9 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
 // Copied by hand from brief.md (owner 2026-12-17 ~22:15 IST, "1. yes", Legal approved).
 const OWNER_LEXY_INVITE =
   "Hi {first name}, this is Lexy, from Interview Kickstart. You're invited to the next step for the {job title} role: an online interview on Google Meet. It is recorded so the hiring team can review it. Tap below to pick a time, or reply here with any questions.";
+// Copied by hand from brief.md (owner 2026-12-17 ~22:30 IST "2. yes", checked with Legal, FINAL).
+const OWNER_LEXY_REMINDER =
+  'Hi {first name}, this is Lexy, from Interview Kickstart. Your online interview on Google Meet for the {job title} role is not booked yet. Tap below to pick a time, or reply here with any questions.';
 const OWNER_NO_DETAIL = "I don't have that detail right now, but I can help with questions about the role or the next step";
 
 describe('WhatsApp texts: Lexy (M052)', () => {
@@ -277,10 +280,11 @@ describe('WhatsApp texts: Lexy (M052)', () => {
     ]);
   });
 
-  it('reminder template has no default name and is not approved (ruling R5)', () => {
+  it('reminder template: the owner\'s final wording, but no default name (ruling R5)', () => {
     const r = templateSpec('lexy_reminder');
     expect(r.name).toBe('');
-    expect(r.approved).toBe(false);
+    expect(r.approved).toBe(true);
+    expect(asOwnerWrote(LEXY_REMINDER_TEMPLATE_BODY)).toBe(OWNER_LEXY_REMINDER);
     expect(r.envName).toBe('WHATSAPP_TEMPLATE_LEXY_REMINDER');
     expect(r.body).toBe(LEXY_REMINDER_TEMPLATE_BODY);
   });
@@ -377,10 +381,10 @@ describe('WhatsApp texts: Lexy (M052)', () => {
   it('every Lexy text not from the owner says so in the source', () => {
     const src = readFileSync(resolve(__dirname, '../integrations/whatsapp/texts.ts'), 'utf8');
     const lines = src.split('\n');
-    const names = [...src.matchAll(/^export const (LEXY_(?:REPLY|CONFIRM|LINK)_[A-Z0-9_]+|LEXY_REMINDER_TEMPLATE_BODY)\b/gm)]
+    const names = [...src.matchAll(/^export const (LEXY_(?:REPLY|CONFIRM|LINK)_[A-Z0-9_]+)\b/gm)]
       .map((m) => m[1])
       .filter((name) => name !== 'LEXY_REPLY_CODES');
-    expect(names.length).toBeGreaterThanOrEqual(9);
+    expect(names.length).toBeGreaterThanOrEqual(8);
     for (const name of names) {
       const at = lines.findIndex((l) => l.startsWith(`export const ${name}`));
       const before = lines.slice(Math.max(0, at - 4), at).join('\n');

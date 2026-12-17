@@ -304,7 +304,7 @@ export interface WhatsappTemplateSpec {
   samples: readonly [string, string];
   /** The setting that overrides `name`. */
   envName: 'WHATSAPP_TEMPLATE_WARM' | 'WHATSAPP_TEMPLATE_COLD' | 'WHATSAPP_TEMPLATE_LEXY_INVITE' | 'WHATSAPP_TEMPLATE_LEXY_REMINDER';
-  /** False while the owner and Legal have not approved the body: never sent by default. */
+  /** The owner and Legal approved the body. */
   approved: boolean;
 }
 
@@ -316,13 +316,14 @@ export const LEXY_INVITE_TEMPLATE_BODY =
   "Hi {{1}}, this is Lexy, from Interview Kickstart. You're invited to the next step for the {{2}} role: an online interview on Google Meet. It is recorded so the hiring team can review it. Tap below to pick a time, or reply here with any questions.";
 
 /**
- * not yet confirmed (design 5.1, PROPOSED; needs the owner and Legal): the reminder 48 hours after the
- * invite. Ruling R5: planned only when WHATSAPP_TEMPLATE_LEXY_REMINDER is set; no default name.
+ * owner confirmed 2026-12-17 (~22:30 IST, checked with Legal, FINAL): the reminder, once, 48 hours after the
+ * invite when nothing is booked. Ruling R5 still holds: planned only when WHATSAPP_TEMPLATE_LEXY_REMINDER
+ * is set (the Meta name of the approved template); no default name.
  */
 export const LEXY_REMINDER_TEMPLATE_BODY =
   'Hi {{1}}, this is Lexy, from Interview Kickstart. Your online interview on Google Meet for the {{2}} role is not booked yet. Tap below to pick a time, or reply here with any questions.';
 
-/** not yet confirmed (design 5.1 recommendation, new words for Legal): the invite's URL button, opens /book. */
+/** owner confirmed 2026-12-17 (~22:30 IST, checked with Legal, FINAL): the invite's URL button, opens /book. */
 export const BUTTON_PICK_A_TIME = 'Pick a time';
 /** not yet confirmed: first button of Lexy's STOP confirmation (number-wide stop, as Christy's). */
 export const BUTTON_STOP_ALL_MESSAGES = 'Stop all messages';
@@ -356,7 +357,7 @@ const LEXY_REMINDER: WhatsappTemplateSpec = Object.freeze({
   buttons: LEXY_INVITE.buttons,
   samples: Object.freeze(['Rohan', 'Inside Sales Associate']) as readonly [string, string],
   envName: 'WHATSAPP_TEMPLATE_LEXY_REMINDER',
-  approved: false,
+  approved: true,
 }) as WhatsappTemplateSpec;
 
 function christySpec(lane: WhatsappLane): WhatsappTemplateSpec {
@@ -416,6 +417,9 @@ export const LEXY_REPLY_BOOKED =
 /** not yet confirmed: a typed "yes" (or a link request) from someone already booked. */
 export const LEXY_REPLY_BOOKED_INFO =
   "You're all set, your interview is already booked. The Google Meet link is in the calendar invite sent to the email address on your application. If you can't find it, please check spam or junk.";
+/** not yet confirmed: someone already booked says they do not want the interview (fact 8 of LEXY_FACTS). */
+export const LEXY_REPLY_CANCEL_HOW =
+  'To move, cancel or withdraw, please use the personal link in your calendar invite. It works until the interview ends.';
 /** not yet confirmed: after "Not interested" was tapped. */
 export const LEXY_REPLY_NOT_INTERESTED = "Thanks for letting me know. I won't message you about this interview again.";
 /** not yet confirmed (design 4.7 PROPOSED): any chat failure on a Lexy thread. */
@@ -560,6 +564,7 @@ export const LEXY_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   LEXY_REPLY_BOOKED,
   LEXY_REPLY_BOOKED_INFO,
   LEXY_REPLY_NOT_INTERESTED,
+  LEXY_REPLY_CANCEL_HOW,
   LEXY_REPLY_FALLBACK,
   LEXY_REPLY_AI_DISCLOSURE,
   LEXY_CONFIRM_STOP.body,
