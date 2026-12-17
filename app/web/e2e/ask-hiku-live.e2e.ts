@@ -347,7 +347,7 @@ test.describe('Ask Hiku working row against the real routes', () => {
     await live.finish();
   });
 
-  test('narration, then the real tool label, then the answer; several narration lines', async ({ live }) => {
+  test('narration is the status line only (calibration slice 1: one reply per question), then the answer', async ({ live }) => {
     const { page } = live;
     await live.script(
       { delayMs: 800, say: 'Let me look at the agents.', tools: [{ tool: 'agents.list' }] },
@@ -355,18 +355,12 @@ test.describe('Ask Hiku working row against the real routes', () => {
       { delayMs: 2_500, say: 'You have one agent, Sales advisor, and it is live.' },
     );
     await firstMessage(live, 'Which agents are live?');
-    await expect(hikuSaid(page, 'Let me look at the agents.')).toBeVisible({ timeout: 10_000 });
-    // Between the narration and the answer the row stays, under the newest line.
-    await expect(row(page)).toBeVisible();
-    await expect(hikuSaid(page, 'One more look.')).toBeVisible({ timeout: 10_000 });
-    await expect(row(page)).toBeVisible();
-    const below = await page.evaluate(() => {
-      const r = document.querySelector('[data-hiku-working]')!.getBoundingClientRect();
-      const lines = Array.from(document.querySelectorAll('[aria-label="Hiku said"]'));
-      return r.top >= lines[lines.length - 1].getBoundingClientRect().bottom - 1;
-    });
-    expect(below).toBe(true);
+    // The lines written beside the tool calls show in the working row, never as messages.
+    await expect(rowText(page)).toHaveText('Let me look at the agents.', { timeout: 10_000 });
+    await expect(rowText(page)).toHaveText('One more look.', { timeout: 10_000 });
+    await expect(page.getByRole('article', { name: 'Hiku said' })).toHaveCount(0);
     await expect(hikuSaid(page, 'it is live')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('article', { name: 'Hiku said' })).toHaveCount(1);
     await expect(row(page)).toHaveCount(0);
     await live.finish();
   });
@@ -879,7 +873,7 @@ test.describe('Ask Hiku working row: pictures', () => {
     release();
     await expect(page).toHaveURL(/\/ask-hiku\/[0-9a-f-]{36}$/);
     await snap(page, 'a1-sent-words');
-    await expect(hikuSaid(page, 'Let me look at the agents.')).toBeVisible({ timeout: 10_000 });
+    await expect(rowText(page)).toHaveText('Let me look at the agents.', { timeout: 10_000 });
     await snap(page, 'a2-narration-then-waiting');
     await expect(hikuSaid(page, 'Sales advisor')).toBeVisible({ timeout: 10_000 });
     await snap(page, 'a3-reply-landed');
@@ -955,7 +949,7 @@ test.describe('Ask Hiku: the recording', () => {
     await composer(page).pressSequentially('How are my agents doing this week?', { delay: 45 });
     await composer(page).press('Enter');
     await expect(row(page)).toBeVisible({ timeout: 1_000 });
-    await expect(rowText(page)).toHaveText('Reading the agents', { timeout: 15_000 }).catch(() => undefined);
+    await expect(rowText(page)).toHaveText('Let me look at the agents.', { timeout: 15_000 }).catch(() => undefined);
     await expect(hikuSaid(page, 'Calls this week look steady')).toBeVisible({ timeout: 20_000 });
     await expect(row(page)).toHaveCount(0);
     await expect(page.locator('[data-hiku-mark][data-live]')).toHaveCount(1);

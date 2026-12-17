@@ -31,6 +31,8 @@ import { DigestCard } from './cards/DigestCard';
 import { EmailDraftCard } from './cards/EmailDraftCard';
 import { ReportCard } from './cards/ReportCard';
 import { TestCallCard } from './cards/TestCallCard';
+import { ChoicesCard } from './cards/ChoicesCard';
+import { answerOf, choicesStateOf, parseChoicesCard, type HikuChoicesAnswerPayload } from '../../lib/hiku/choices';
 // M047 slice M mount point: the memory and agent proposal cards.
 import { MineCardView } from './mine/MineCards';
 import { parseMineCard } from '../../lib/hiku/mine';
@@ -63,6 +65,10 @@ export interface MessageListProps {
    * is up: it is then the one live mark.
    */
   liveMark?: boolean;
+  /** Calibration slice 1: send an answer to a choices card (rejects with the sentence to show). */
+  onAnswerChoices?: (payload: HikuChoicesAnswerPayload, preview: string) => Promise<void>;
+  /** False while a turn runs (a choices card cannot be answered then). */
+  canAnswerChoices?: boolean;
 }
 
 /** Our own message's bubble (also drawn by the page while a new chat is being made). */
@@ -236,7 +242,32 @@ function HikuBody({ message, props, isLast }: { message: HikuCachedMessage; prop
       </InlineNotice>
     );
   }
+  const choices = parseChoicesCard(message.card);
+  if (choices) return <TextWithChoices message={message} props={props} card={choices} body={body} />;
   return <HikuText text={body} className="text-sm leading-6 text-ink" />;
+}
+
+/** Calibration slice 1: a reply that ends with choices; their state comes from the messages after it. */
+function TextWithChoices({ message, props, card, body }: { message: HikuCachedMessage; props: MessageListProps; card: NonNullable<ReturnType<typeof parseChoicesCard>>; body: string }) {
+  const messages = props.detail.messages;
+  const at = messages.findIndex((m) => messageKey(m) === messageKey(message));
+  const after = at >= 0 ? messages.slice(at + 1) : [];
+  const state = choicesStateOf(message.id, after);
+  const answerMessage = state === 'answered' ? after.find((m) => m.author === 'user') : undefined;
+  return (
+    <>
+      {body.trim() !== '' && <HikuText text={body} className="text-sm leading-6 text-ink" />}
+      <ChoicesCard
+        key={message.id}
+        messageId={message.id}
+        card={card}
+        state={state}
+        answer={answerMessage ? answerOf(answerMessage.card) : null}
+        canSend={props.canAnswerChoices !== false && props.onAnswerChoices !== undefined}
+        onAnswer={props.onAnswerChoices ?? (async () => undefined)}
+      />
+    </>
+  );
 }
 
 /**
