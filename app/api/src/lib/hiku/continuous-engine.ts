@@ -56,7 +56,7 @@ export const HIKU_CONTINUOUS_NOTE = Object.freeze({
   ended: 'This turn has ended. Write nothing more.',
   calls: 'This question has used all its lookups. Answer now with what you have found. If something is still unknown, say what in a few words.',
   time: 'This question is nearly out of time. Answer now with what you have found. If something is still unknown, say what in a few words.',
-  badChoices: 'Those choices could not be shown: one to three questions, two to five options each, short labels. Fix them and call ask_user again, or answer in text.',
+  badChoices: 'Those choices could not be shown: one to three questions, two to four options each, short labels. Fix them and call ask_user again, or answer in text.',
 });
 
 /** A run needs at least this much of the day's USD left to start (its own cap is then what is left). */

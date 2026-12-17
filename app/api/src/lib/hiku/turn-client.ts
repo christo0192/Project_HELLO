@@ -57,7 +57,7 @@ function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
 
 const ASK_USER_DESCRIPTION = 'Ask the user to choose before you go on, when the question could mean more than one thing '
   + 'and the answer changes what you look up (which job, which time range, whose candidates). One to three questions, '
-  + 'two to five options each; "Something else" is added for you. The run ends here: the user\'s answer arrives as '
+  + 'two to four options each; "Something else" is added for you. The run ends here: the user\'s answer arrives as '
   + 'the next message. Never use it for a confirmation of a live action (that is the Confirm card) or when one '
   + 'reading is clearly meant.';
 

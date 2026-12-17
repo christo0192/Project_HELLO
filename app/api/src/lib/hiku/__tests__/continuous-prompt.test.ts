@@ -1,0 +1,95 @@
+/**
+ * Calibration slice 2: prompt/system-continuous.md, the continuous engine's prompt. Pinned by its SHA, and held
+ * line by line against prompt/system.md: every line of system.md is in it except the lines the owner lifted
+ * (the actions-block format, the arithmetic rule, the per-step call limit), each listed below with why. A
+ * rewrite that drops any other rule fails here ("twice now a rewrite dropped a rule silently").
+ */
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryHikuChatStore } from '../chat-store.js';
+import { HikuContinuousEngine } from '../continuous-engine.js';
+import { HikuEngine } from '../engine.js';
+import { MemoryHikuStore } from '../memory-store.js';
+import { loadSystemPromptText } from '../render.js';
+import { continuousSystemPrompt, createHikuRuntime, type HikuRuntimeHandle } from '../runtime.js';
+import { ScriptedTurnDriver } from '../scripted-turn-driver.js';
+import { MemoryHikuSessionStore } from '../session-store.js';
+
+/** Change only with the prompt, in the same commit, saying why. */
+const SYSTEM_CONTINUOUS_MD_SHA256 = '6a6c9a786c899dffa95077f2b1d9a5a4048d3639e1626dbdfdb209a71c997236';
+
+/** The system.md lines the continuous prompt leaves out or rewrites, and why. */
+const LIFTED: ReadonlyArray<[string, string]> = [
+  ['HOW TO ANSWER: look things up first (text beside tool calls shows only on the status line). Then write ONE', 'rewritten: same rule, the tools are called directly'],
+  ['reply: lead with the answer in a sentence or two, then only what supports it. Fit the length to the question:', 'rewrapped, unchanged'],
+  ['"how is X doing" is a verdict and three or four facts; the full breakdown only when asked where everyone is or', 'rewrapped, unchanged'],
+  ['for detail. Mention what is unknown only when it changes the answer. A question you ask is in your sentence or', 'rewrapped, unchanged'],
+  ['in choices, never both. End every reply with exactly one block:', 'format lifted: no actions block'],
+  ['```hiku-actions', 'format lifted'],
+  ['{"tool_calls": [at most 3 {"tool","args"}], "choices": optional, "end_turn": true|false}', 'format and the 3-calls limit lifted'],
+  ['```', 'format lifted'],
+  ['Nothing after it; no second block. Plain text: **bold** and lists only, no headings, tables, HTML, images,', 'format lifted; headings and tables now allowed (HTML, images, code, links still not)'],
+  ['code or links. No notes to yourself or about the block.', 'kept as "No notes to yourself or about the tools"'],
+  ['which people), ask instead of guessing: end the reply with "choices": {"questions": [1 to 3 {"header",', 'choices are the ask_user tool now (same limits)'],
+  ['"question", "multi_select", "options": [2 to 4 {"label", "description"}]}]}, with no tool_calls beside it.', 'choices are the ask_user tool now'],
+  ['The app adds "Something else". When the request is clear, just answer.', 'kept, rewrapped'],
+  ['propose a live action, stop. Never say a live action happened until a tool result says "executed".', 'kept, plus: end the turn when the card is shown'],
+  ['No arithmetic in your head: a sum, difference, percentage or ratio is calc.compute, or say you can\'t work it out.', 'arithmetic rule lifted by the owner'],
+];
+
+const lines = (text: string) => text.split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
+
+describe('prompt/system-continuous.md', () => {
+  const text = loadSystemPromptText(new URL('../prompt/system-continuous.md', import.meta.url));
+
+  it('is pinned by its SHA and holds no at sign', () => {
+    expect(createHash('sha256').update(text, 'utf8').digest('hex')).toBe(SYSTEM_CONTINUOUS_MD_SHA256);
+    expect(text.includes(String.fromCharCode(64))).toBe(false);
+    expect(continuousSystemPrompt().text).toBe(`${text.trimEnd()}\n`);
+  });
+
+  it('keeps every line of system.md except the lifted ones', () => {
+    const kept = new Set(lines(text));
+    const missing = lines(loadSystemPromptText()).filter((l) => !kept.has(l));
+    expect(missing).toEqual(LIFTED.map(([line]) => line));
+  });
+
+  it('tells the model about the MCP names, ask_user, the session and the end of a run', () => {
+    expect(text).toContain('mcp__hiku__a__b');
+    expect(text).toContain('call ask_user');
+    expect(text).toContain('resumed one');
+    expect(text).toContain('when a tool result says a Confirm card is shown, end your turn');
+    expect(text).not.toContain('hiku-actions');
+    expect(text).not.toContain('calc.compute, or say');
+  });
+});
+
+describe('the engine switch (HIKU_ENGINE)', () => {
+  let rt: HikuRuntimeHandle | null = null;
+  afterEach(async () => { await rt?.stop(); rt = null; });
+
+  const build = (env: Record<string, string>) => {
+    const mem = new MemoryHikuStore();
+    return createHikuRuntime({
+      env: { HIKU_ENABLED: 'true', ...env },
+      makeStore: () => mem,
+      makeChatStore: () => new MemoryHikuChatStore(mem),
+      makeTurnDriver: () => new ScriptedTurnDriver([]),
+      makeSessionStore: () => new MemoryHikuSessionStore(),
+      machineId: 'm-1',
+      log: vi.fn(),
+    });
+  };
+
+  it('step by default: the step engine, with the per-question loopback cap', () => {
+    rt = build({});
+    expect(rt!.engine).toBeInstanceOf(HikuEngine);
+    expect(rt!.engine).not.toBeInstanceOf(HikuContinuousEngine);
+  });
+
+  it('continuous: the continuous engine', () => {
+    rt = build({ HIKU_ENGINE: 'continuous' });
+    expect(rt!.engine).toBeInstanceOf(HikuContinuousEngine);
+    expect(rt!.config.engine).toBe('continuous');
+  });
+});
