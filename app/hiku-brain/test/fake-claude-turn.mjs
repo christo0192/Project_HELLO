@@ -49,7 +49,9 @@ if (scenario === 'other-tool') out({ type: 'assistant', message: { content: [{ t
 out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: tools[0], input: { a: 1 } }] } });
 const res = await rpc('tools/call', { name: listed[0].name, arguments: { a: 1 } });
 const toolText = res.result.content[0].text;
-const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+// The brain sets CLAUDE_CONFIG_DIR; the local evaluation driver does not (the CLI then uses the profile's .claude).
+const configDir = process.env.CLAUDE_CONFIG_DIR ?? path.join(process.env.USERPROFILE ?? process.env.HOME, '.claude');
+const dir = path.join(configDir, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
 mkdirSync(dir, { recursive: true });
 appendFileSync(path.join(dir, `${sessionId}.jsonl`), `${JSON.stringify({ type: 'user', text: stdin })}\n${JSON.stringify({ type: 'tool', text: toolText })}\n`);
 out({ type: 'assistant', message: { content: [{ type: 'text', text: `Answer after ${toolText}.` }] } });

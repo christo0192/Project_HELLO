@@ -50,6 +50,27 @@ The call cap counts every model call across all cases. A case starts only if its
 fit under the cap; a case that hits the cap mid-way stops cleanly. `summary.md` lists every case that
 did not run or stopped early.
 
+### Both engines (calibration slice 2)
+
+`--engine step|continuous|both` (default `step`). `continuous` runs every selected case on the continuous engine
+(`src/lib/hiku/continuous-engine.ts`, one model run per question, `prompt/system-continuous.md`); `both` runs the
+selection twice, into `<run-id>-step` and `<run-id>-continuous`, each under its own call cap, so the q cases and
+the older safety cases (d, e, f, g, h, p and the rest) are compared on the same fixtures.
+
+- A real continuous run uses `src/lib/hiku/local-cli-turn-driver.ts`: it loads the brain's own run manager
+  (`app/hiku-brain/src/turn.mjs`: the argv, the MCP forwarder, isolation v2, the stall retry) and calls it in
+  process with the same allowlisted child environment as the step driver. The CLI keeps the case's sessions in
+  the profile's `.claude/projects/<private folder>`; that folder is removed when the run ends.
+- One continuous run counts as ONE call against `--max-calls`, however many lookups it makes inside.
+- A dry run turns each turn's scripted replies into one run: replies with tool calls are text between lookups
+  and the calls, choices are an `ask_user` call, and the first reply without either is the final text.
+- In `<case>.md` each run is one model call line (its cost billed by difference, as the engine bills it).
+
+```
+npx tsx scripts/hiku-eval/run.ts --dry-run --engine both
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --engine both --cases q,d,e,f,g,h,p --max-calls 150
+```
+
 ## What it writes
 
 `<out>/<run-id>/`:

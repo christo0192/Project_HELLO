@@ -53,6 +53,11 @@ export class ScriptedTurnDriver implements HikuTurnDriver {
     return this.queue.length;
   }
 
+  /** Queue one more run's script (the evaluation's dry runs feed one per question). */
+  push(script: ScriptedTurn): void {
+    this.queue.push(script);
+  }
+
   async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
     const record: ScriptedTurnRecord = { input, answers: [] };
     this.runs.push(record);

@@ -698,3 +698,51 @@ as near matches, never "no such job". An interviewer's totals are named `your_ca
 
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.
+
+## 13. Calibration slice 2: one continuous run per question (`HIKU_ENGINE`)
+
+`HIKU_ENGINE=step` (the default) is the step loop of sections 1 to 12, unchanged. `HIKU_ENGINE=continuous` runs
+each question as ONE model run in the brain (`POST /v1/turn`): the model calls Hiku's tools itself over MCP and
+each call comes back to the API through the same registry, checks, recorder, verify, change log and Confirm card.
+
+### What changes for the user and the logs
+
+- Replies may carry headings and tables (`normalizeContinuousText`, 64,000 characters at most); the chat renders both.
+- Text between lookups is the status line only. A Confirm card or choices end the run.
+- The guards only log (`hiku_guard_would_replace`, reason ids), except a sentence saying a live action happened
+  while its card in this chat was not executed: still replaced (`hiku_claims_replaced`).
+- Each chat keeps its CLI session in `screening_v2.hiku_sessions` (migration 0219): `hiku_session_saved` logs its
+  size. Sessions go with the chat, with a candidate's erasure (`hiku_session_erase_candidate`, in `lib/dsar.ts`)
+  and after 30 idle days (the sweeper).
+- Cost per question is the CLI's cumulative figure minus the stored one. The daily budget counts USD only; a run's
+  cap is `HIKU_CONTINUOUS_MAX_USD` (2) or what is left of the day. Backstops: `HIKU_CONTINUOUS_MAX_MS` (10 minutes),
+  the USD cap, 2,550 calls (the model is told to answer with what it has). The per-question step, lookup,
+  loopback and read caps do not apply; the per-user limiter is waited out.
+- `hiku_turn_retry` (the brain restarted or resumed a stalled run), `hiku_session_rebuilt` (a stored session could
+  not be used: the chat was rebuilt from its messages), `brain_lost` on a turn (the stream died; the plain
+  "something went wrong" sentence).
+- `HIKU_EFFORT` (default medium) is the effort a run asks for.
+
+### Deploy order
+
+1. Brain, with `HIKU_BRAIN_TURN_ENABLED=false` (`fly.toml`): concurrency 3, CLI 2.1.347, exactly one machine (the
+   deploy refuses more).
+2. Migration 0219 (it applies after main's Quality step).
+3. API with `HIKU_ENGINE=step`.
+4. Web (headings and tables).
+5. Prove on the brain, with the route still off for users: the `fly-force-instance-id` header over Flycast, a
+   10-minute stream with heartbeats, the session file path and the plugin list on the Linux image.
+6. Brain: `HIKU_BRAIN_TURN_ENABLED=true`.
+7. API: `HIKU_ENGINE=continuous`, then restart.
+
+A brain deploy kills runs in flight (`kill_timeout` 30 s): deploy outside use.
+
+### Rollback
+
+`HIKU_ENGINE=step` on the API and a restart. The step engine ignores stored sessions; they expire after 30 idle
+days, or delete them with `delete from screening_v2.hiku_sessions;` (they rebuild from the messages). Then
+`HIKU_BRAIN_TURN_ENABLED=false` on the brain.
+
+### Evaluation
+
+`scripts/hiku-eval/run.ts --engine both` runs the cases on both engines (README "Both engines").

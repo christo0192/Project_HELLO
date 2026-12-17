@@ -19,6 +19,12 @@ describe('the API loads in real Node', () => {
     'integrations/ashby/runtime-workers.ts',
     'integrations/ashby/runtime-health.ts',
     'integrations/ashby/runtime.ts',
+    // Calibration slice 2: the continuous engine's new modules, each entered first.
+    'lib/hiku/continuous-engine.ts',
+    'lib/hiku/turn-client.ts',
+    'lib/hiku/session-store.ts',
+    'lib/hiku/scripted-turn-driver.ts',
+    'lib/hiku/runtime.ts',
   ])('%s', async (entry) => {
     const { stdout } = await run(process.execPath,
       ['--import', 'tsx', '--input-type=module', '-e', `await import('./src/${entry}'); console.log('loaded'); process.exit(0);`],
