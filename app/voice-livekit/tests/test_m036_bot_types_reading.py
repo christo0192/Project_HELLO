@@ -302,8 +302,9 @@ class TestInstructions(unittest.TestCase):
             self.assertIn(must, r)
 
     def test_fixed_lines(self):
-        self.assertEqual(pi.warm_pitch_text("X"), "Just to confirm, this is about the X role at Interview Kickstart. "
-                         "Thanks for applying for it. Are you still interested in taking this further?")
+        # The owner's exact words (2026-12-17).
+        self.assertEqual(pi.warm_pitch_text("X"), "Thanks for your interest in the X role at Interview Kickstart. "
+                         "I'm calling to take your application forward. Is this still something you'd like to explore?")
         self.assertEqual(pi.reactivation_pitch_text("X"), "Just to confirm, this is about the X role at Interview "
                          "Kickstart. We were in touch with you earlier about an opportunity with us, and this role has "
                          "opened up again, so I wanted to check: would you be interested in being considered for it?")
