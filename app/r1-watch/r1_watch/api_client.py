@@ -195,6 +195,18 @@ class ApiClient:
         """PR 4 (PR 3's route): the presence still is uploaded. One try only."""
         return await self.call("POST", "/presence/still-done", body, attempts=1)
 
+    async def scene_note(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Vision bundle S2: one scene note (or a look's ``failed``) to relay. One try only."""
+        return await self.call("POST", "/scene/note", body, attempts=1)
+
+    async def scene_still_url(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Vision bundle S6: presign the kept frame of a note she used. One try only."""
+        return await self.call("POST", "/scene/still-url", body, attempts=1)
+
+    async def scene_still_done(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Vision bundle S6: the kept frame is uploaded; the API writes the note's row. One try only."""
+        return await self.call("POST", "/scene/still-done", body, attempts=1)
+
     async def live(self) -> ApiResponse:
         return await self.call("GET", "/live", None)
 

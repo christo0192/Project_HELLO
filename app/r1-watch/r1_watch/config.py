@@ -24,6 +24,86 @@ PRESENCE_SAMPLE_MS_DEFAULT = 200
 PRESENCE_SAMPLE_MS_MIN = 100
 PRESENCE_SAMPLE_MS_MAX = 500
 PRESENCE_SAMPLE_MS_FALLBACK = 500
+#: the vision bundle (scene notes): defaults and bounds of the watcher's own settings
+SCENE_MODEL_DEFAULT = "deepseek-flash"
+SCENE_BASE_URL_DEFAULT = "https://api.deepseek.com/v1"
+
+
+@dataclass(frozen=True)
+class SceneSettings:
+    """The scene-note worker's settings (vision bundle, watcher half). Never refuses start-up: a bad
+    value is its default, named in ``invalid`` (closed words, logged once at start-up when the switch
+    is on). The key is used in the model call's Authorization header only; ``repr`` never shows it."""
+
+    on: bool = False
+    api_key: str = field(default="", repr=False)
+    model: str = SCENE_MODEL_DEFAULT
+    base_url: str = SCENE_BASE_URL_DEFAULT
+    period_s: float = 20.0
+    max_notes: int = 240
+    max_per_min: int = 60
+    timeout_s: float = 4.0
+    invalid: tuple[str, ...] = ()
+
+    @property
+    def active(self) -> bool:
+        """The switch is on AND a usable key is set: only then is a worker ever made."""
+        return self.on and bool(self.api_key)
+
+
+def _scene_number(env: Mapping[str, str], name: str, default: float, lo: float, hi: float, whole: bool) -> float | None:
+    """The value, the default when unset, or None when it is not a number in bounds."""
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw) if whole and raw.isdigit() else float(raw)
+    except ValueError:
+        return None
+    if whole and value != int(value):
+        return None
+    return value if lo <= value <= hi else None
+
+
+def scene_settings(env: Mapping[str, str]) -> SceneSettings:
+    """``R1_WATCH_SCENE_*`` and ``R1_WATCH_DEEPSEEK_API_KEY``. Every bad value is its default."""
+    invalid: list[str] = []
+    on = env.get("R1_WATCH_SCENE_NOTES", "").strip().lower() == "on"
+    key = env.get("R1_WATCH_DEEPSEEK_API_KEY", "").strip()
+    if key and (len(key) < 8 or len(key) > 512 or any(c.isspace() or not c.isprintable() for c in key)):
+        key = ""
+        invalid.append("deepseek_key")
+    model = env.get("R1_WATCH_SCENE_MODEL", "").strip() or SCENE_MODEL_DEFAULT
+    if not _BUILD_RE.match(model):
+        model = SCENE_MODEL_DEFAULT
+        invalid.append("model")
+    base = env.get("R1_WATCH_SCENE_BASE_URL", "").strip().rstrip("/") or SCENE_BASE_URL_DEFAULT
+    if not _url_ok(base, allow_loopback_http=True):
+        base = SCENE_BASE_URL_DEFAULT
+        invalid.append("base_url")
+    values: dict[str, float] = {}
+    for word, name, default, lo, hi, whole in (
+        ("period_s", "R1_WATCH_SCENE_PERIOD_S", 20, 10, 120, True),
+        ("max_notes", "R1_WATCH_SCENE_MAX_NOTES", 240, 1, 1000, True),
+        ("max_per_min", "R1_WATCH_SCENE_MAX_PER_MIN", 60, 1, 600, True),
+        ("timeout_s", "R1_WATCH_SCENE_TIMEOUT_S", 4.0, 1.0, 8.0, False),
+    ):
+        value = _scene_number(env, name, default, lo, hi, whole)
+        if value is None:
+            invalid.append(word)
+            value = default
+        values[word] = value
+    return SceneSettings(
+        on=on,
+        api_key=key,
+        model=model,
+        base_url=base,
+        period_s=float(values["period_s"]),
+        max_notes=int(values["max_notes"]),
+        max_per_min=int(values["max_per_min"]),
+        timeout_s=float(values["timeout_s"]),
+        invalid=tuple(invalid),
+    )
 
 
 class ConfigError(Exception):
@@ -87,6 +167,8 @@ class Settings:
     #: their spacing, ``R1_WATCH_PRESENCE_SAMPLE_MS`` (100-500, default 200 = 5 a second). A value
     #: that is not a whole number in range falls back to 500, the old full-sample rate (2 a second).
     presence_sample_ms: int = PRESENCE_SAMPLE_MS_DEFAULT
+    #: the vision bundle's scene-note worker (``R1_WATCH_SCENE_NOTES``, off by default)
+    scene: SceneSettings = field(default_factory=SceneSettings)
 
 
 def presence_sample_settings(env: Mapping[str, str]) -> tuple[bool, int]:
@@ -218,6 +300,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         health_extras=_int_setting(env, "R1_WATCH_HEALTH_EXTRAS", 1, 0, 1) == 1,
         presence_samples=presence_on,
         presence_sample_ms=presence_ms,
+        scene=scene_settings(env),
     )
 
 

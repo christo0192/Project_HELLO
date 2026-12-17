@@ -412,6 +412,28 @@ class BindInfo:
     face_every_time: FaceEveryTime | None = None
     #: the block was there but broke its bounds (ignored; the bind stands; logged once, closed word)
     face_every_time_bad: bool = False
+    #: vision bundle (S1): the API's ``scene`` block, sent only while vision is effective for the
+    #: booking. None = absent or malformed. The session keeps the FIRST bind's value for the socket.
+    scene: SceneBind | None = None
+    #: the block was there but malformed (ignored; the bind stands; logged once, closed word)
+    scene_bad: bool = False
+
+
+@dataclass(frozen=True)
+class SceneBind:
+    """S1: ``scene: {"second_person": bool}``. Unknown extra keys are tolerated."""
+
+    second_person: bool
+
+
+def parse_scene(raw: object) -> tuple[SceneBind | None, bool]:
+    """(block, bad). Absent (or null) -> (None, False). Not an object, or ``second_person`` missing
+    or not a boolean -> (None, True): the bind stands without it."""
+    if raw is None:
+        return None, False
+    if not isinstance(raw, Mapping) or not isinstance(raw.get("second_person"), bool):
+        return None, True
+    return SceneBind(raw["second_person"]), False
 
 
 # ── PR 4: the presence rule block (a SEPARATE code-only rule; face_absent is untouched) ──
@@ -553,6 +575,7 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
             continue
         rows.append(CandidateMapRow(pid, role, decided_by, at_ms))
     face_every_time, face_every_time_bad = parse_face_every_time(body.get("face_every_time"))
+    scene, scene_bad = parse_scene(body.get("scene"))
     return BindInfo(
         booking_id=booking_id,
         epoch=epoch,
@@ -572,4 +595,6 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         presence=body.get("presence") is True,
         face_every_time=face_every_time,
         face_every_time_bad=face_every_time_bad,
+        scene=scene,
+        scene_bad=scene_bad,
     )
