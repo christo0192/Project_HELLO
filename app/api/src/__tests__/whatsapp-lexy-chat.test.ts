@@ -91,9 +91,10 @@ describe('proposeLexyReply: what the model may propose, and what code decides', 
     expect(await proposeLexyReply(input('call me?'), { runner: stub({ action: 'unknown', reply: 'Mail hr@example.test', topic: 'other' }) }))
       .toMatchObject({ kind: 'unknown', topic: 'other', code: expect.stringMatching(/^filter_/) });
     const { settleArgs } = await import('../integrations/whatsapp/lexy-chat-worker.js');
+    // Simulation round S4 (if-data v7): words that stand alone go without the fixed line; none: the fixed line.
     expect(settleArgs({ kind: 'unknown', topic: 'booking', text: fact }))
-      .toEqual({ kind: 'unknown', text: fact, action: null, topic: 'booking' });
-    expect(settleArgs({ kind: 'unknown', topic: 'other' })).toEqual({ kind: 'unknown', text: null, action: null, topic: 'other' });
+      .toEqual({ kind: 'unknown', text: fact, action: null, topic: 'booking', fixed: false });
+    expect(settleArgs({ kind: 'unknown', topic: 'other' })).toEqual({ kind: 'unknown', text: null, action: null, topic: 'other', fixed: true, fixedCode: 'lexy_unknown' });
   });
 
   it('no and stop come back as confirmations (only a tap acts)', async () => {
@@ -230,7 +231,8 @@ describe('filterLexyReply (design 4.8)', () => {
     ['What is your current CTC?', 'filter_money'],
     ['How many years of experience do you have?', 'filter_screening'],
     ['The interview is in English.', 'filter_unapproved_fact'],
-    ['Keep your camera on.', 'filter_unapproved_fact'],
+    // Simulation round S9: camera and microphone on is one of her facts now.
+    ['Keep your camera on.', null],
     ['It takes about 20 minutes.', 'filter_unapproved_fact'],
     ['Pick a time within 2 hours.', 'filter_time'],
     ['The shift is 10 AM to 7 PM.', null],

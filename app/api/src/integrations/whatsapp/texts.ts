@@ -178,6 +178,81 @@ export const REPLY_LATE_YES = 'Thank you. Our hiring team will see your message 
 export const REPLY_HANDOFF = "I don't have that detail right now, but I can help with questions about the role or the next step";
 /** owner confirmed 2026-12-17: the same approved line under the name Lexy's code uses (M052 design 4.7). */
 export const REPLY_NO_DETAIL = REPLY_HANDOFF;
+
+/** not yet confirmed (simulation round S2): the no-detail line when the previous bot message was the approved one. */
+export const REPLY_NO_DETAIL_V2 =
+  "I'm sorry, I don't have the answer to that one either. Is there anything else about the role or the next step I can help with?";
+/** not yet confirmed (simulation round S2): the no-detail line when the previous bot message was V2. */
+export const REPLY_NO_DETAIL_V3 = "That's not something I can answer here. You can still ask me about the role or the next step.";
+/** The three no-detail lines in turn (both bots), so the same fixed line never goes twice in a row. V1 is the owner's. */
+export const NO_DETAIL_VARIANTS: readonly string[] = Object.freeze([REPLY_NO_DETAIL, REPLY_NO_DETAIL_V2, REPLY_NO_DETAIL_V3]);
+
+/** not yet confirmed (simulation wave 2): the three no-detail lines in Hinglish, for a Hinglish message. */
+export const NO_DETAIL_VARIANTS_HINGLISH: readonly string[] = Object.freeze([
+  'Mere paas abhi yeh detail nahi hai, lekin role ya agle step ke baare mein main madad kar sakti hoon.',
+  'Sorry, iska jawab bhi mere paas nahi hai. Role ya agle step ke baare mein kuch aur poochna ho to bataiye.',
+  'Yeh main yahan nahi bata sakti. Aap role ya agle step ke baare mein pooch sakte hain.',
+]);
+/** not yet confirmed (simulation wave 2): the three no-detail lines in Hindi, for a message in Devanagari. */
+export const NO_DETAIL_VARIANTS_HINDI: readonly string[] = Object.freeze([
+  'अभी मेरे पास यह जानकारी नहीं है, लेकिन रोल या अगले कदम के बारे में मैं मदद कर सकती हूँ।',
+  'माफ़ कीजिए, इसका जवाब भी मेरे पास नहीं है। रोल या अगले कदम के बारे में कुछ और पूछना हो तो बताइए।',
+  'यह मैं यहाँ नहीं बता सकती। आप रोल या अगले कदम के बारे में पूछ सकते हैं।',
+]);
+
+export type ChatLanguage = 'en' | 'hinglish' | 'hi';
+const HINGLISH_WORDS = new Set(['hai', 'hain', 'kya', 'nahi', 'nhi', 'kitna', 'kitni', 'kaise', 'kab', 'kahan', 'mujhe', 'aap', 'aapka', 'batao', 'bataiye', 'hoga', 'hogi', 'karna', 'karu', 'yaar', 'bhai', 'chahiye', 'milega', 'milegi', 'kuch', 'mein', 'toh', 'bhi', 'abhi', 'kaam', 'theek', 'acha', 'accha', 'ji', 'haan', 'na', 'ka', 'ki', 'ke', 'se', 'ko', 'par']);
+
+/** The language of the candidate's message, by code: Devanagari is Hindi; two or more Hinglish words, Hinglish. */
+export function chatLanguageOf(text: string | null | undefined): ChatLanguage {
+  const t = typeof text === 'string' ? text : '';
+  if (/[\u0900-\u097f]/.test(t)) return 'hi';
+  const words = t.toLowerCase().match(/[a-z]+/g) ?? [];
+  return words.filter((w) => HINGLISH_WORDS.has(w)).length >= 2 ? 'hinglish' : 'en';
+}
+
+/** The no-detail line number (0, 1, 2) of a text in any language, or -1. */
+export function noDetailIndex(text: string | null | undefined): number {
+  const t = typeof text === 'string' ? text.trim() : '';
+  for (const list of [NO_DETAIL_VARIANTS, NO_DETAIL_VARIANTS_HINGLISH, NO_DETAIL_VARIANTS_HINDI]) {
+    const i = list.indexOf(t);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
+/** Which no-detail line comes next after `lastBotText` (never the same one twice in a row). */
+export function nextNoDetailIndex(lastBotText: string | null | undefined, duplicate = false): number {
+  const i = noDetailIndex(lastBotText);
+  if (i >= 0) return (i + 1) % 3;
+  return duplicate ? 1 : 0;
+}
+
+/** The no-detail line `index` in the candidate's language. */
+export function noDetailText(index: number, language: ChatLanguage): string {
+  const list = language === 'hi' ? NO_DETAIL_VARIANTS_HINDI : language === 'hinglish' ? NO_DETAIL_VARIANTS_HINGLISH : NO_DETAIL_VARIANTS;
+  return list[((index % 3) + 3) % 3];
+}
+
+/** The words already say she has no detail (any of the three languages). */
+const SAYS_NO_DETAIL = /\b(?:don'?t|do not|doesn'?t)\s+have\b|\bno\s+(?:detail|details|information|info)\b|\bnot\s+sure\b|\bcan'?t\s+(?:share|say|tell|confirm|answer)\b|\bnahi\s+(?:pata|hai|bata)\b|\bnahi\s+hai\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902\s*\u0939\u0948/i;
+
+/**
+ * Simulation round S4: checked words are enough on their own (no fixed line after them) when they say she
+ * has no detail, or are long enough to answer part of the question (8 words or more).
+ */
+export function wordsStandAlone(words: string): boolean {
+  return SAYS_NO_DETAIL.test(words) || words.trim().split(/\s+/).length >= 8;
+}
+
+/**
+ * The words to send instead of the no-detail line, or instead of words identical to the previous bot
+ * message: the next variant after the last bot message, in English. Null: the approved line (by its code).
+ */
+export function nextNoDetailWords(lastBotText: string | null | undefined, duplicate = false): string | null {
+  const i = nextNoDetailIndex(lastBotText, duplicate);
+  return i === 0 ? null : NO_DETAIL_VARIANTS[i];
+}
 /**
  * owner confirmed 2026-12-17: asked whether she is a bot or an AI, and the model's own words did not say so.
  * Legal approved that Christy says yes when asked (owner 2026-12-16 ~23:55 IST).
@@ -468,6 +543,9 @@ export const LEXY_REPLY_CODES = Object.freeze([
   'lexy_confirm_no',
   /** M052 fix F7: booked, then "Not interested" tapped: how to move or cancel (LEXY_REPLY_CANCEL_HOW). */
   'lexy_cancel_how',
+  /** Simulation round S2 (0222 p_fixed_code): the second and third no-detail lines. */
+  'lexy_unknown_2',
+  'lexy_unknown_3',
 ] as const);
 export type LexyReplyCode = (typeof LEXY_REPLY_CODES)[number];
 
@@ -516,6 +594,10 @@ export function lexyReply(code: unknown, ctx: { bookUrl?: string | null } = {}):
       return { kind: 'text', body: LEXY_REPLY_NOT_INTERESTED };
     case 'lexy_cancel_how':
       return { kind: 'text', body: LEXY_REPLY_CANCEL_HOW };
+    case 'lexy_unknown_2':
+      return { kind: 'text', body: REPLY_NO_DETAIL_V2 };
+    case 'lexy_unknown_3':
+      return { kind: 'text', body: REPLY_NO_DETAIL_V3 };
     case 'lexy_fallback':
       return { kind: 'text', body: LEXY_REPLY_FALLBACK };
     case 'lexy_unknown':
@@ -550,6 +632,8 @@ export const LEXY_FACTS: readonly string[] = Object.freeze([
   'To join: open the Meet link in the calendar invite at the booked time, on a laptop, or on a phone with Chrome. No Google account is needed. Allow the microphone and join from a quiet place.',
   // invite-copy.ts:57; the owner's invite text
   'The interview is recorded so the hiring team can review it.',
+  // The owner's rule of 2026-12-04 (Lexy pauses when the camera is off or the mic is muted); simulation round S9.
+  'Camera and microphone need to be on during the interview.',
   // invite-copy.ts:59-61; r1-book-copy.ts:131, 136
   'To move, cancel or withdraw, use the personal link in the calendar invite. It works until the interview ends.',
   // r1-book-copy.ts:121
@@ -582,6 +666,10 @@ export const LEXY_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   LEXY_CONFIRM_STOP.body,
   LEXY_CONFIRM_NO.body,
   REPLY_NO_DETAIL,
+  REPLY_NO_DETAIL_V2,
+  REPLY_NO_DETAIL_V3,
+  ...NO_DETAIL_VARIANTS_HINGLISH,
+  ...NO_DETAIL_VARIANTS_HINDI,
 ]);
 
 /** Every fixed text a candidate can read, for tests and for the owner's review. */
@@ -602,6 +690,8 @@ export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   REPLY_MEDIA,
   REPLY_LATE_YES,
   REPLY_HANDOFF,
+  REPLY_NO_DETAIL_V2,
+  REPLY_NO_DETAIL_V3,
   REPLY_AI_DISCLOSURE,
   REPLY_NO_MORE_DEFERRALS,
   BUTTON_STOP_ALL_CALLS,

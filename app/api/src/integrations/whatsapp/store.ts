@@ -204,7 +204,11 @@ export interface LexyStore {
   plan(now: string, totalCap: number, christyReserve: number, lexyCap: number, limit: number, publicBookingOn: boolean, remindersOn: boolean): Promise<Json>;
   preflightRefuse(messageId: string, code: string, now: string): Promise<Json>;
   chatClaim(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedLexyChat[] }>;
-  chatSettle(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, topic: string | null, now: string): Promise<Json>;
+  /**
+   * 0222 if-data v7: `fixed` (kind unknown) false = only the checked words, no fixed line; `fixedCode` which
+   * fixed line (lexy_unknown, lexy_unknown_2, lexy_unknown_3). Left out: the settle's defaults.
+   */
+  chatSettle(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, topic: string | null, now: string, fixed?: boolean, fixedCode?: string): Promise<Json>;
   reconcile(now: string, limit: number): Promise<Json>;
   /** Lists the newest candidate words of a thread for staff (Christy's handoff; Lexy's is in SQL). */
   openQuestionAdd(threadId: string, topic: string, now: string): Promise<boolean>;
@@ -248,12 +252,14 @@ export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
       const j = await call('whatsapp_lexy_chat_claim', { p_now: now, p_limit: limit, p_daily_turns: dailyTurns });
       return { status: String(j.status), items: items<ClaimedLexyChat>(j) };
     },
-    chatSettle: (threadId, claimedAt, kind, text, action, topic, now) =>
+    chatSettle: (threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode) =>
       call('whatsapp_lexy_chat_settle', {
         p_thread_id: threadId,
         p_claimed_at: claimedAt,
         p_kind: kind,
         p_text: text,
+        ...(fixed === undefined ? {} : { p_fixed: fixed }),
+        ...(fixedCode === undefined ? {} : { p_fixed_code: fixedCode }),
         p_action: action,
         p_topic: topic,
         p_now: now,

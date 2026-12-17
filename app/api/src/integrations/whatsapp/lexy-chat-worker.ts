@@ -19,7 +19,7 @@
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
 import type { ClaimedLexyChat, LexyStore } from './store.js';
-import { templateBodyForModelFor } from './texts.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, templateBodyForModelFor, wordsStandAlone } from './texts.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
 const MEDIA_WORDS = '(sent a voice note, picture or file)';
@@ -67,15 +67,61 @@ export function lexyChatInput(item: ClaimedLexyChat): LexyChatInput {
   };
 }
 
-/** The settle arguments for one proposal. */
-export function settleArgs(p: LexyChatResult): { kind: string; text: string | null; action: string | null; topic: string | null } {
+/** Lexy's last message before the candidate's newest ones, and the candidate's newest words. */
+function around(input: LexyChatInput | undefined): { last: string | null; latest: string | null } {
+  const chat = input?.chat ?? [];
+  let last: string | null = null;
+  for (let i = chat.length - 1; i >= 0; i -= 1) if (chat[i].from === 'lexy') { last = chat[i].text; break; }
+  const latest = chat.length > 0 && chat[chat.length - 1].from === 'candidate' ? chat[chat.length - 1].text : null;
+  return { last, latest };
+}
+
+const FIXED_CODES = ['lexy_unknown', 'lexy_unknown_2', 'lexy_unknown_3'] as const;
+
+export interface LexySettleArgs {
+  kind: string;
+  text: string | null;
+  action: string | null;
+  topic: string | null;
+  /** 0222 v7, kind unknown: false = only `text`, no fixed line. */
+  fixed?: boolean;
+  /** 0222 v7, kind unknown: which fixed line. */
+  fixedCode?: string;
+}
+
+/**
+ * A no-detail answer that never repeats the previous bot message (simulation round S2) and is in the
+ * candidate's language (wave 2): English goes by its code (V1 to V3); Hinglish and Hindi as the matching
+ * words, with no fixed line after them. `words` (checked) go first when given.
+ */
+function noDetail(topic: string, last: string | null, latest: string | null, duplicate: boolean, words: string | null = null): LexySettleArgs {
+  const index = nextNoDetailIndex(last, duplicate);
+  const language = chatLanguageOf(latest);
+  if (language === 'en') return { kind: 'unknown', text: words, action: null, topic, fixed: true, fixedCode: FIXED_CODES[index] };
+  const line = noDetailText(index, language);
+  return { kind: 'unknown', text: (words ? `${words} ${line}` : line).slice(0, 1000), action: null, topic, fixed: false };
+}
+
+/**
+ * The settle arguments for one proposal. With `input` (simulation round S2, S4): the same text never goes
+ * twice in a row; checked words that stand alone go without the fixed line (the question is still listed).
+ */
+export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettleArgs {
+  const { last, latest } = around(input);
+  const same = (t: string) => last !== null && t.trim() === last.trim();
   switch (p.kind) {
     case 'reply':
+      if (same(p.text)) return noDetail('other', last, latest, true);
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
     case 'send_link':
-      return { kind: 'send_link', text: p.text === null ? null : p.text.slice(0, 1000), action: null, topic: null };
-    case 'unknown':
-      return { kind: 'unknown', text: p.text ? p.text.slice(0, 1000) : null, action: null, topic: p.topic };
+      return { kind: 'send_link', text: p.text === null || same(p.text) ? null : p.text.slice(0, 1000), action: null, topic: null };
+    case 'unknown': {
+      const words = p.text ? p.text.slice(0, 1000) : null;
+      if (words === null) return noDetail(p.topic, last, latest, false);
+      if (same(words)) return noDetail(p.topic, last, latest, true);
+      if (wordsStandAlone(words)) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      return noDetail(p.topic, last, latest, false, words);
+    }
     case 'confirm':
       return { kind: 'confirm', text: null, action: p.action, topic: null };
     default:
@@ -106,16 +152,17 @@ export async function runLexyChatTick(deps: {
   }
   result.claimed = claim.items.length;
   for (const item of claim.items) {
+    const input = lexyChatInput(item);
     let proposal: LexyChatResult;
     try {
-      proposal = await propose(lexyChatInput(item), deps.chatDeps ?? {});
+      proposal = await propose(input, deps.chatDeps ?? {});
     } catch {
       proposal = { kind: 'fallback', code: 'propose_threw' };
     }
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_lexy_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'unknown' && proposal.code) deps.log?.('whatsapp_lexy_chat_filtered', { code: proposal.code });
-    let a = settleArgs(proposal);
-    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString());
+    let a = settleArgs(proposal, input);
+    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode);
     if (settled.status === 'invalid_request' && a.kind !== 'fallback') {
       a = settleArgs({ kind: 'fallback', code: 'settle_refused' });
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, null, null, null, clock().toISOString());

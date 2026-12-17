@@ -87,7 +87,8 @@ export function withHandoffQuestions(
     ...store,
     chatSettle: async (threadId, claimedAt, kind, text, action, now) => {
       const settled = await store.chatSettle(threadId, claimedAt, kind, text, action, now);
-      if (kind === 'handoff' && settled.status === 'ok') {
+      // Simulation round S1: a handoff that kept her words settles as a reply marked handoff; list it too.
+      if ((kind === 'handoff' || (kind === 'reply' && action === 'handoff')) && settled.status === 'ok') {
         const listed = await lexyStore.openQuestionAdd(threadId, 'other', now);
         if (!listed) log('whatsapp_open_question_error', {});
       }

@@ -20,6 +20,7 @@
  */
 import { proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { modelTemplateText, renderReply } from './render.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, wordsStandAlone } from './texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from './store.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
@@ -144,6 +145,7 @@ export async function runChatTick(deps: {
   }
   for (const item of claim.items) {
     const approvedAnswers = answersForChristy(answerRows, item.job_title);
+    const history = historyForModel(item);
     const proposal = await propose(
       {
         job: { title: item.job_title ?? '', description: item.job_description ?? '' },
@@ -151,7 +153,7 @@ export async function runChatTick(deps: {
         state: item.state,
         allowed: allowedFor(item.lane, item.state, Number(item.deferrals_left) || 0),
         hours: CHAT_HOURS,
-        chat: historyForModel(item),
+        chat: history,
         ...(approvedAnswers === undefined ? {} : { approvedAnswers }),
       },
       deps.chatDeps ?? {},
@@ -159,12 +161,46 @@ export async function runChatTick(deps: {
     let kind: string = proposal.kind;
     let text: string | null = null;
     let action: string | null = null;
-    if (proposal.kind === 'reply') text = proposal.text.slice(0, 1000);
+    // Simulation round S1, S2: her last message before the candidate's newest, so nothing goes twice in a row.
+    const own = history.filter((m) => m.from === 'christy');
+    const last = own.length > 0 ? own[own.length - 1].text : null;
+    const latestCandidate = [...history].reverse().find((m) => m.from === 'candidate')?.text ?? null;
+    const language = chatLanguageOf(latestCandidate);
+    const same = (t: string) => last !== null && t.trim() === last.trim();
+    // A no-detail answer in her language that never repeats the previous message; null = the approved
+    // English line by its code (0216 `handoff`).
+    const noDetailWords = (duplicate: boolean, words: string | null = null): string | null => {
+      const index = nextNoDetailIndex(last, duplicate);
+      if (index === 0 && language === 'en' && words === null) return null;
+      return words === null ? noDetailText(index, language) : `${words} ${noDetailText(index, language)}`;
+    };
+    if (proposal.kind === 'reply') {
+      text = proposal.text.slice(0, 1000);
+      if (same(text)) {
+        // The same words again: the next no-detail line instead, listed for staff.
+        text = noDetailWords(true);
+        action = 'handoff';
+      }
+    }
+    if (proposal.kind === 'handoff') {
+      // Her checked words go instead of the fixed line, as a chat message marked handoff (the question is
+      // listed for staff); words that do not stand alone get the no-detail line after them.
+      const words = proposal.text && !same(proposal.text) ? proposal.text.slice(0, 1000) : null;
+      const swap = words !== null && wordsStandAlone(words) ? words : noDetailWords(proposal.text !== undefined && words === null, words);
+      if (swap !== null) {
+        kind = 'reply';
+        text = swap.slice(0, 1000);
+        action = 'handoff';
+      }
+    }
     if (proposal.kind === 'confirm') action = proposal.action;
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'handoff' && proposal.code) deps.log?.('whatsapp_chat_filtered', { code: proposal.code });
     let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
-    if (settled.status === 'invalid_request' && kind !== 'fallback') {
+    // Simulation round S7 (if-data v7): a confirmation refused because a tap already decided sends nothing.
+    if (settled.status === 'invalid_request' && kind === 'confirm') {
+      deps.log?.('whatsapp_chat_decided_by_tap', {});
+    } else if (settled.status === 'invalid_request' && kind !== 'fallback') {
       kind = 'fallback';
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, null, null, clock().toISOString());
     }

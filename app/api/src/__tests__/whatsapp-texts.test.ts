@@ -369,10 +369,10 @@ describe('WhatsApp texts: Lexy (M052)', () => {
     }
   });
 
-  it('LEXY_FACTS: fourteen facts, none about length, language, pay or results', () => {
-    expect(LEXY_FACTS).toHaveLength(14);
+  it('LEXY_FACTS: fifteen facts (camera on since the simulation round, S9), none about length, language, pay or results', () => {
+    expect(LEXY_FACTS).toHaveLength(15);
     const joined = LEXY_FACTS.join(' ').toLowerCase();
-    for (const word of ['minute', 'hour', 'salary', 'english', 'hindi', 'camera', 'result', 'offer']) {
+    for (const word of ['minute', 'hour', 'salary', 'english', 'hindi', 'result', 'offer']) {
       expect(joined, word).not.toContain(word);
     }
     expect(Object.isFrozen(LEXY_FACTS)).toBe(true);

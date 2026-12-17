@@ -167,7 +167,7 @@ describe('proposeChatReply: request shape', () => {
     expect(CHAT_SYSTEM_PROMPT).toContain("Write \"I'll call you\"");
     expect(CHAT_SYSTEM_PROMPT).toMatch(/how many minutes, which language, who else is on it, what you will ask/);
     expect(CHAT_SYSTEM_PROMPT.toLowerCase()).toContain('json');
-    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-6');
+    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
   });
 });
 
@@ -332,7 +332,14 @@ describe('no promise to call where none is planned (cold before a Yes, closed th
     expect(filterReply(reply, undefined, '', COLD)).toBe('filter_call_promise');
     // The promise is not sent: the Yes question with its buttons goes out instead.
     expect(await run('yes but not today', { action: 'reply', reply })).toEqual({ kind: 'confirm', action: 'yes' });
-    expect(await run('yes but not today', { action: 'reply', reply }, { state: 'no' })).toEqual({ kind: 'handoff', code: 'filter_call_promise' });
+    // Closed thread: the promising sentence never goes (simulation round S1: only it is dropped).
+    const closed = await run('yes but not today', { action: 'reply', reply }, { state: 'no' });
+    if (closed.kind === 'reply') {
+      expect(filterReply(closed.text, undefined, '', { lane: 'cold', state: 'no' })).toBeNull();
+      expect(closed.text).not.toMatch(/reach out|call|talk soon/i);
+    } else {
+      expect(closed).toEqual({ kind: 'handoff', code: 'filter_call_promise' });
+    }
   });
 
   const conditional = [

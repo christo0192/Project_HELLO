@@ -165,7 +165,8 @@ const SAYS_VIDEO = String.raw`\b(yes|sure|of course|haan|can do)\b[^.?!]{0,40}\b
 // act outside the chat, and the candidate assumed to be a woman.
 const SAYS_SOURCE = String.raw`\byou\s+(have\s+)?(shared|gave|given|provided|submitted|entered|registered)\b|\bwhen you applied\b|\b(linkedin|naukri|indeed|job (site|portal|board)|referr(al|ed))\b|\b(we|i)\s+(got|found|took|sourced|picked up|obtained)\b`;
 const SAYS_OFFER = String.raw`\b(i('ll| will| can| could)|let me|we('ll| will| can))\s+(also\s+)?(help (you\s+)?(sort|fix|resolve|check|find)|sort (it|this|that) out|look into|check|find out|resolve|fix|escalate|follow up|update you|get back to you)\b|\b(tell|message|let) me\b[^.?!]{0,40}\b(and|so)\s+(i|we)\b`;
-const SAYS_FEMININE_YOU = String.raw`\b(sakti|karti|rahi|chuki|gayi|chahti)\s+(hain|ho)\b|(\u0938\u0915\u0924\u0940|\u0915\u0930\u0924\u0940|\u0930\u0939\u0940|\u091a\u0941\u0915\u0940|\u091a\u093e\u0939\u0924\u0940)\s*(\u0939\u0948\u0902|\u0939\u094b)`;
+// Simulation round S3: a person addressed as feminine only, never a feminine noun ("booking ho chuki hai").
+const SAYS_FEMININE_YOU = String.raw`\b(sakti|karti|chahti)\s+(hain|ho)\b|\b(rahi|chuki|gayi)\s+ho\b|(?<![ऀ-ॿ])(सकती|करती|चाहती)\s*(हैं|हो)(?![ऀ-ॿ])|(?<![ऀ-ॿ])(रही|चुकी|गई)\s*हो(?![ऀ-ॿ])`;
 
 const SPECS: readonly Spec[] = [
   // ── wa-chat-4: number source, offers, gender-neutral Hindi ─────────────
