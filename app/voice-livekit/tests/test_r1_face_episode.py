@@ -284,6 +284,25 @@ class TestNothingHoldsForEver(FaceCase):
         self.assertFalse(sim.task.done())
 
 
+class TestNoTimedEndingYet(FaceCase):
+    """Review of #649, M4: R1_LEXY_FACE_END_SECONDS is read as 0, with one alert line."""
+
+    async def test_a_set_value_is_ignored_and_reported_once(self) -> None:
+        patcher = mock.patch.dict(os.environ, {"R1_LEXY_FACE_END_SECONDS": "5"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with capture_r1_logs() as logs:
+            sim = await self.boot_face("on")
+            await self.in_icebreaker(sim)
+            self.send(sim, "absent", episode="74-1")
+            await self.beat(sim, 60, "absent", episode="74-1")
+        self.assertEqual(sim.interview._face_end_s, 0.0)
+        self.assertEqual(error_types(logs).count("r1_lexy_face_end_seconds_ignored"), 1)
+        self.assertEqual(sim.early_ends, [])
+        self.assertFalse(sim.task.done())
+        self.assertIsNone(sim.interview._face_ended)
+
+
 class TestTheExitWaitsForFacePosts(FaceCase):
     """Review of #649, S1: a row still in flight at the exit is in the count it lands in time."""
 

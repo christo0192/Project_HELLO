@@ -152,15 +152,23 @@ def face_switch(environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
     return FACE_OFF, True
 
 
+FACE_END_SWITCH = "R1_LEXY_FACE_END_SECONDS"
+
+
 def face_end_seconds(environ: Mapping[str, str] | None = None) -> float:
-    """``R1_LEXY_FACE_END_SECONDS``: end the interview after this many seconds of one episode; 0 (the
-    default, and any value that is not a positive whole number) never ends it."""
-    raw = os.getenv("R1_LEXY_FACE_END_SECONDS") if environ is None else environ.get("R1_LEXY_FACE_END_SECONDS")
-    try:
-        value = int(str(raw or "0").strip())
-    except ValueError:
-        return 0.0
-    return float(value) if 0 < value <= 3600 else 0.0
+    """``R1_LEXY_FACE_END_SECONDS`` is NOT AVAILABLE YET and always reads as 0 (never end the
+    interview).  M4 (review of #649): the ending would be recorded as ``media_off``, which staff
+    pages read as "the camera or microphone stayed off", and no ``face_off`` outcome is accepted
+    end to end (API route, ``r1_settle_attempt``, web labels).  The owner's rule is no automatic
+    stop.  Any value set is reported by ``face_end_requested`` (one alert line at the start)."""
+    del environ
+    return 0.0
+
+
+def face_end_requested(environ: Mapping[str, str] | None = None) -> bool:
+    """True when ``R1_LEXY_FACE_END_SECONDS`` is set to anything but empty or 0 (it is ignored)."""
+    raw = os.getenv(FACE_END_SWITCH) if environ is None else environ.get(FACE_END_SWITCH)
+    return (raw or "").strip() not in ("", "0")
 
 
 def is_protected(marker: str | None) -> bool:
@@ -312,6 +320,8 @@ class FaceEpisodeMixin:
     def _face_init(self, meet: Any, log: Any) -> None:
         self._face: _FaceRuntime | None = None
         self._face_log = log
+        if face_end_requested():  # M4: the timed ending is not available yet (read as 0)
+            log.warn("unknown_event", error_type="r1_lexy_face_end_seconds_ignored")
         self._face_failures = 0
         self._integrity_stored = frozenset()
         self._face_switch = FACE_OFF
@@ -1331,7 +1341,8 @@ async def _await_value(value: Any) -> Any:
 # Unused names kept importable for the tester's reference (timings live in r1_face_presence).
 __all__ = [
     "BACK_HOLD_S", "CARRY_ON_LINE", "END_LINE", "FACE_END_OUTCOME", "FACE_SWITCH", "FaceEpisodeMixin",
-    "FACE_MAX_FAILURES", "FACE_PAUSE_PHASE", "SETTLE_LINE", "UTTERANCE_KIND", "face_end_seconds",
+    "FACE_MAX_FAILURES", "FACE_PAUSE_PHASE", "SETTLE_LINE", "UTTERANCE_KIND", "face_end_requested",
+    "face_end_seconds",
     "face_switch",
     "is_protected", "post_utterances",
     "retry_post",

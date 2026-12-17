@@ -614,11 +614,14 @@ class TestSwitches(unittest.TestCase):
             self.assertEqual(face_switch(env), expected, raw)
 
     def test_face_end_seconds_default_and_bounds(self) -> None:
+        # Review of #649, M4 (ruling 2026-12-18): no face_off outcome is accepted end to end, so the
+        # timed ending is not available yet: every value reads as 0, and any set value is reported.
         table = {None: 0.0, "": 0.0, "0": 0.0, "-5": 0.0, "abc": 0.0, "2.5": 0.0, "3601": 0.0,
-                 "1": 1.0, " 300 ": 300.0, "3600": 3600.0}
+                 "1": 0.0, " 300 ": 0.0, "3600": 0.0}
         for raw, expected in table.items():
             env = {} if raw is None else {"R1_LEXY_FACE_END_SECONDS": raw}
             self.assertEqual(face_end_seconds(env), expected, raw)
+            self.assertEqual(r1_face_episode.face_end_requested(env), raw not in (None, "", "0"), raw)
 
     def test_protected_markers(self) -> None:
         protected = ["L-EXIT", "L-EXIT-WRAP", "L-SIL-END", "L-CLOSE", "L-CLOSE-2", "L-SYSTEM-STOP",

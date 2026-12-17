@@ -55,7 +55,7 @@ class TestSwitch(unittest.TestCase):
         self.assertEqual(face_switch({"R1_LEXY_FACE_EVERY_TIME": "staff"}), ("on", False))
         self.assertEqual(face_switch({"R1_LEXY_FACE_EVERY_TIME": " STAFF "}), ("on", False))
         self.assertEqual(face_end_seconds({}), 0.0)
-        self.assertEqual(face_end_seconds({"R1_LEXY_FACE_END_SECONDS": "300"}), 300.0)
+        self.assertEqual(face_end_seconds({"R1_LEXY_FACE_END_SECONDS": "300"}), 0.0)  # M4: not yet
         self.assertEqual(face_end_seconds({"R1_LEXY_FACE_END_SECONDS": "-1"}), 0.0)
 
     def test_protected_lines_and_retries(self) -> None:
