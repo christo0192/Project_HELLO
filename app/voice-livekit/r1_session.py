@@ -12946,7 +12946,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
                 return await self._finish(outcome)
             self._record_pins()
             self._start_line_warmup(candidate_free=False)
-            start_face_pool(self)  # returns at once while R1_LEXY_FACE_POOL is off
+            start_face_pool(self, _log)  # returns at once while R1_LEXY_FACE_POOL is off
             self._enter(R1Phase.OPENING)
             self._schedule_forced_close()
             await self._start()

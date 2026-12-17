@@ -44,13 +44,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 
-from observability import StructuredLogger
 from r1_guard import GuardContext, check_sentence
 from r1_linecache import LineSpec
 from r1_text import fold, normalize, split_sentences, word_count
 from r1_tts import INTERVIEWER
 
-_LOG = StructuredLogger("r1")
 
 # --------------------------------------------------------------------------- settings
 
@@ -481,6 +479,7 @@ class FaceLinePool:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         log: Callable[..., None] | None = None,
+        logger: Any = None,
         live_deadline: float = LIVE_DEADLINE_SEC,
         generation_timeout: float = GENERATION_TIMEOUT_SEC,
         activation_wait: float = ACTIVATION_WAIT_SEC,
@@ -496,6 +495,7 @@ class FaceLinePool:
         self._clock = clock
         self._sleep = sleep
         self._log = log
+        self._logger = logger
         self._live_deadline = live_deadline
         self._generation_timeout = generation_timeout
         self._activation_wait = activation_wait
@@ -949,12 +949,26 @@ class FaceLinePool:
         try:
             if self._log is not None:
                 self._log(error_type, **meta)
-            elif level == "warn":
-                _LOG.warn("unknown_event", error_type=error_type, **meta)
             else:
-                _LOG.info("unknown_event", error_type=error_type, **meta)
+                _note(self._logger, level, error_type, **meta)
         except Exception:  # noqa: BLE001 - logging must never disturb the call
             pass
+
+
+def _note(logger: Any, level: str, error_type: str, **meta: Any) -> None:
+    """One line through the session's own logger (fence 10: this module owns none).
+
+    ``logger`` is the ``StructuredLogger`` that ``r1_session`` hands to ``start_face_pool``;
+    with none (a unit test, a pool built by hand) the line is dropped.  Never raises.
+    """
+    if logger is None:
+        return
+    try:
+        (logger.warn if level == "warn" else logger.info)(
+            "unknown_event", error_type=error_type, **meta
+        )
+    except Exception:  # noqa: BLE001 - logging must never disturb the call
+        pass
 
 
 def _swallow(task: asyncio.Future[Any]) -> None:
@@ -1019,7 +1033,7 @@ def face_pool_of(session: Any) -> FaceLinePool | None:
     return pool if isinstance(pool, FaceLinePool) else None
 
 
-def start_face_pool(session: Any) -> FaceLinePool | None:
+def start_face_pool(session: Any, logger: Any = None) -> FaceLinePool | None:
     """Start the pool for an activated R1 session; returns at once (None) when the switch is off.
 
     Never raises: anything that goes wrong is one log line and no pool.
@@ -1029,8 +1043,7 @@ def start_face_pool(session: Any) -> FaceLinePool | None:
     try:
         sight = step1_sight(session)
         if not sight.switch_on:
-            _LOG.info("unknown_event", error_type="r1_face_pool_inactive",
-                      error_category="sight_off")
+            _note(logger, "info", "r1_face_pool_inactive", error_category="sight_off")
             return None
         existing = face_pool_of(session)
         if existing is not None:
@@ -1043,13 +1056,14 @@ def start_face_pool(session: Any) -> FaceLinePool | None:
             name_warm=lambda: getattr(session, "_name_warm_task", None),
             spawn=getattr(session, "_spawn", None),
             guard_fields=sight.guard_fields,
+            logger=logger,
         )
         setattr(session, FACE_POOL_ATTR, pool)
         pool.start(sight.active)
         return pool
     except Exception as exc:  # noqa: BLE001 - the pool must never disturb the interview
-        _LOG.warn("unknown_event", error_type="r1_face_pool_failed", error_category="start_error",
-                  rejection_reason=type(exc).__name__)
+        _note(logger, "warn", "r1_face_pool_failed", error_category="start_error",
+              rejection_reason=type(exc).__name__)
         return None
 
 
