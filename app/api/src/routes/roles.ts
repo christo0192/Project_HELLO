@@ -111,7 +111,8 @@ const ROLE_MAPPING_BATCH = 100;
 // Interviewer sees only own records; admin sees all
 //
 // Every row carries `has_ashby_mapping` (M008): true iff at least one
-// NON-ARCHIVED `ashby_job_mappings` row names the role, in any status
+// NON-ARCHIVED `ashby_job_mappings` row names the role, as its main, cold or
+// warm agent, in any status
 // (enabled, paused, drift). The role filters on the Dashboard and Candidates
 // list only mapped roles, and they read it HERE rather than from the
 // Mission Control mappings list, which is interviewer+ (a viewer got 403 and
@@ -141,6 +142,14 @@ rolesRouter.get('/', requireRole('viewer'), async (req, res, next) => {
   const ids = rows.map((row) => row.id).filter((id): id is string => typeof id === 'string');
   const mapped = new Set<string>();
   const statusesByRole = new Map<string, Set<string>>();
+  const note = (roleId: unknown, status: unknown): void => {
+    if (typeof roleId !== 'string') return;
+    mapped.add(roleId);
+    if (status !== 'enabled' && status !== 'paused' && status !== 'drift') return;
+    const set = statusesByRole.get(roleId) ?? new Set<string>();
+    set.add(status);
+    statusesByRole.set(roleId, set);
+  };
   try {
     // Batched only so an admin with hundreds of roles never builds an
     // `in.(…)` URL a proxy refuses; a normal page is one read.
@@ -152,14 +161,19 @@ rolesRouter.get('/', requireRole('viewer'), async (req, res, next) => {
         .in('role_id', ids.slice(start, start + ROLE_MAPPING_BATCH));
       if (mappingError) return next(mappingError);
       for (const mapping of (mappings ?? []) as Array<{ role_id?: unknown; status?: unknown }>) {
-        if (typeof mapping.role_id !== 'string') continue;
-        mapped.add(mapping.role_id);
-        if (mapping.status === 'enabled' || mapping.status === 'paused' || mapping.status === 'drift') {
-          const set = statusesByRole.get(mapping.role_id) ?? new Set<string>();
-          set.add(mapping.status);
-          statusesByRole.set(mapping.role_id, set);
-        }
+        note(mapping.role_id, mapping.status);
       }
+    }
+    // 0208: a job's cold or warm agent is on that job too (few rows: one per job with a bot attached).
+    const { data: lanes, error: laneError } = ids.length === 0 ? { data: [], error: null } : await supabase
+      .from('ashby_job_mappings')
+      .select('cold_role_id, warm_role_id, status')
+      .is('archived_at', null)
+      .or('cold_role_id.not.is.null,warm_role_id.not.is.null');
+    if (laneError && !NO_ROUTING_COLUMNS.has(String((laneError as { code?: unknown }).code ?? ''))) return next(laneError);
+    for (const lane of (laneError ? [] : lanes ?? []) as Array<Record<string, unknown>>) {
+      note(lane.cold_role_id, lane.status);
+      note(lane.warm_role_id, lane.status);
     }
   } catch (err) {
     return next(err);

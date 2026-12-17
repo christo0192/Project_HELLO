@@ -72,7 +72,6 @@ export default {
         'voice-mark': 'var(--voice-mark)',
         wash: 'var(--wash)',
         ai: 'var(--ai)',
-        plate: 'var(--plate)',
         // The four status families (index.css). Each means one thing everywhere.
         moving: 'var(--moving)',
         'moving-light': 'var(--moving-light)',

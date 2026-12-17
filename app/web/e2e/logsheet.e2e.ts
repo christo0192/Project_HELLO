@@ -579,7 +579,7 @@ test.describe('forced colours', () => {
     expect(ratio(dot, fill), `${dot} on ${fill}`).toBeGreaterThanOrEqual(3);
   });
 
-  test('in a dark theme a chart, its legend key and the logo keep their own ground', async ({ app, page }) => {
+  test('in a dark theme a chart, its legend key keep their own ground, and the logo is readable', async ({ app, page }) => {
     await openRoute(app, routeNamed('dashboard'));
     await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'active' });
     const canvas = await canvasOf(page);
@@ -590,7 +590,13 @@ test.describe('forced colours', () => {
       const ground = await fillOf(drawn);
       expect(ratio(ink, ground), `${ink} on ${ground}`).toBeGreaterThanOrEqual(4.5);
     }
-    expect(await fillOf(page.locator('.bg-plate').first())).toBe('rgb(255, 255, 255)');
+    // The logo has no plate: its letters take the theme's text colour, the bolt keeps its terracotta.
+    const logo = page.getByRole('img', { name: 'HIKU' }).first();
+    await expect(logo).toBeVisible();
+    for (const path of await logo.locator('path').all()) {
+      const painted = await path.evaluate((el) => getComputedStyle(el).fill);
+      expect(ratio(painted, canvas), `${painted} on ${canvas}`).toBeGreaterThanOrEqual(3);
+    }
   });
 
   test('in a dark theme the completion ring keeps its arc', async ({ app, page }) => {

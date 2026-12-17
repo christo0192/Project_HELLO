@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Use HIKU in Ashby</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#1f1e1e;background:#fff;line-height:1.6;font-size:17px}
+main{max-width:740px;margin:0 auto;padding:40px 20px 72px}
+.logo{display:block;margin:0 0 28px}
+h1{font-size:32px;line-height:1.2;margin:0 0 12px}h2{font-size:23px;margin:44px 0 8px}h3{font-size:18px;margin:26px 0 6px}
+.t{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:16px}th,td{border-bottom:1px solid #d9d6cd;text-align:left;vertical-align:top;padding:10px 14px 10px 0}
+li{margin-bottom:8px}a{color:#8a4631}
+</style>
+</head>
+<body><main>
+<svg class="logo" width="146" height="40" xmlns="http://www.w3.org/2000/svg" viewBox="84 90 1209 332" role="img" aria-label="HIKU"><path fill="#1f1e1e" d="M90 96H172V416H90ZM268 96H350V206H268ZM268 306H350V416H268Z"/><path fill="#d97757" d="M182 216H424V296H182Z"/><path fill="#1f1e1e" d="M607.13 416H454.92V360.53H496.18V151.47H454.92V96H607.13V151.47H565.87V360.53H607.13ZM871.57 416 786.76 276.63 745.04 327.06V416H675.35V96H745.04V186.32V248.21H747.79L793.17 186.32L865.15 96H944.01L836.27 227.58L953.63 416ZM1002.6 96H1070.45V292.22Q1070.45 314.68 1076.18 329.58Q1081.91 344.48 1094.75 352.05Q1107.59 359.61 1128.22 359.61Q1148.85 359.61 1161.46 352.05Q1174.06 344.48 1180.02 329.58Q1185.98 314.68 1185.98 292.22V96H1253.83V284.88Q1253.83 332.1 1241.46 362.36Q1229.08 392.62 1201.57 407.06Q1174.06 421.5 1128.22 421.5Q1082.37 421.5 1054.87 407.06Q1027.36 392.62 1014.98 362.36Q1002.6 332.1 1002.6 284.88Z"/></svg>
+<h1>Use HIKU in Ashby</h1>
+<p>HIKU screens candidates with AI and reports back on the candidate's Ashby profile. You can start two kinds of assessment:</p>
+<ul>
+<li><b>AI phone screening with Christy:</b> she calls the candidate and asks your screening questions.</li>
+<li><b>AI interview with Lexy:</b> a longer interview with a mock sales call, held on Google Meet.</li>
+</ul>
+
+<h2>Before you start</h2>
+<ul>
+<li>You need admin access in Ashby to set up the integration.</li>
+<li>The HIKU team gives you a HIKU API key and sets up your jobs. An assessment can start only for a job that is set up in HIKU.</li>
+<li>Christy calls Indian mobile numbers. Lexy's interviews are for candidates located in India, who confirm this when they book.</li>
+</ul>
+
+<h2>Set up the integration</h2>
+<ol>
+<li>In Ashby, open the integrations page in your admin settings and choose HIKU.</li>
+<li>Paste your HIKU API key and enable the integration.</li>
+<li>Create an Ashby API key with the <b>candidates: write</b> permission. HIKU uses it to send status and results back. Give it to the HIKU team through the secure channel they name, not by email.</li>
+<li>In a job's interview plan, add the HIKU assessment to the stage where you want it. To start it for everyone who enters the stage, tick <b>Automate on Stage Entry</b>.</li>
+<li>Start it for one test candidate and check that a status appears in Ashby.</li>
+</ol>
+
+<h2>Phone screening with Christy</h2>
+<p>Christy calls candidates who are in the <b>Hello Christy</b> stage, and in <b>New Lead</b> when cold calling is switched on. The assessment shows her progress and result in Ashby. Starting it does not place a call by itself.</p>
+<p>She calls at most twice a day and three times in total, only during calling hours, and never a number on the do-not-call list.</p>
+<div class="t"><table><thead><tr><th>Status in Ashby</th><th>What it means</th></tr></thead><tbody>
+<tr><td>Waiting for Christy</td><td>The candidate is in the queue.</td></tr>
+<tr><td>Christy is calling</td><td>A call is in progress.</td></tr>
+<tr><td>Call booked</td><td>The candidate asked for a later time. The time is shown.</td></tr>
+<tr><td>Christy will call again</td><td>The last call did not finish the screening. The number of calls made is shown.</td></tr>
+<tr><td>Not being called</td><td>Something blocks the call, for example a missing phone number. The reason is shown.</td></tr>
+<tr><td>Call finished, scoring</td><td>The result is on its way.</td></tr>
+<tr><td>Completed</td><td>The score, the recommendation and a link to HIKU are ready.</td></tr>
+<tr><td>Not reached</td><td>The candidate did not answer.</td></tr>
+</tbody></table></div>
+
+<!-- CALL-NOW-START -->
+<h3>Call now</h3>
+<p>Start the <b>Call now</b> assessment when a candidate should be called right away. The candidate goes to the front of Christy's queue. If she was waiting to retry a missed call, the retry is brought forward.</p>
+<ul>
+<li>Calling hours, the do-not-call list and the call limits still apply. Ashby shows the reason if she cannot call.</li>
+<li>If the candidate booked a time, or asked to be called later, that time is kept.</li>
+<li>Cancelling <b>Call now</b> only withdraws the request. Christy carries on as before.</li>
+</ul>
+<!-- CALL-NOW-END -->
+
+<h3>Stop Christy's calls</h3>
+<p>Cancel Christy's phone screening in Ashby. She stops calling that candidate for this application, and a call the candidate booked is cancelled. A call that is already in progress is not cut off.</p>
+
+<h2>Interview with Lexy</h2>
+<ol>
+<li>Open the candidate's application in Ashby and start the HIKU interview. The application must be active.</li>
+<li>Send the candidate the HIKU booking link with your Ashby email template. They must book with <b>the same email address</b> as on their application.</li>
+<li>Lexy joins the Google Meet at the booked time. The interview is recorded so your hiring team can review it.</li>
+</ol>
+<div class="t"><table><thead><tr><th>Status in Ashby</th><th>What it means</th></tr></thead><tbody>
+<tr><td>Waiting for the candidate to book</td><td>Send the booking link if you have not yet.</td></tr>
+<tr><td>Interview booked</td><td>The time is shown.</td></tr>
+<tr><td>Started</td><td>The interview is in progress.</td></tr>
+<tr><td>Completed</td><td>The score, the recommendation and a link to HIKU are ready. If the mock call was too short, the result says "Not scored".</td></tr>
+<tr><td>Interview did not take place</td><td>The booked time passed without an interview. Ask the HIKU team if you want it held again.</td></tr>
+</tbody></table></div>
+<p>To cancel, cancel the assessment in Ashby. A booked interview is cancelled too.</p>
+
+<h2>If a start is refused</h2>
+<div class="t"><table><thead><tr><th>Message</th><th>What to do</th></tr></thead><tbody>
+<tr><td>The application is not active.</td><td>Reactivate it in Ashby, then start again.</td></tr>
+<tr><td>HIKU has not received this application yet.</td><td>Wait a minute and try again. If it stays, ask the HIKU team to check the job.</td></tr>
+<tr><td>This job is not set up for Christy's phone screening in HIKU.</td><td>Ask the HIKU team to set up the job.</td></tr>
+<tr><td>This candidate already has this assessment in progress.</td><td>Wait for it to finish, or cancel it first.</td></tr>
+<tr><td>This candidate has already done the HIKU mock call.</td><td>Each candidate can do it once. Open the existing result.</td></tr>
+</tbody></table></div>
+
+<h2>What HIKU receives and sends</h2>
+<p>When you start an assessment, Ashby sends HIKU the candidate's name and email address, the application and its status, and the job. HIKU sends back the status, times, score, recommendation and a link. It does not send transcripts, recordings or phone numbers to Ashby. Opening a HIKU link requires a HIKU sign-in.</p>
+
+<h2>Get help</h2>
+<p>Contact the person at HIKU who set up your account. Include the job name and the message you see in Ashby, not the candidate's personal details.</p>
+</main></body></html>

@@ -34,7 +34,7 @@ The palette is the whole palette. Every semantic name points at one of these, so
 | `--accent-tint` | `#fbefe9` | the terracotta tint: a fault's wash, the text selection |
 | `--ai` | `#8b8a83` | the interviewer's segments on the call strip |
 | `--danger` | `#b23f37` | faults on our side, and Halt all calling (filled) |
-| `--plate` | `#ffffff` | the IK logo's own plate, never inverted |
+| `--plate` | `#ffffff` | the white plate behind the IK logo on candidate pages |
 | `--go` / `--go-strong` | `#3c7a56` / `#366e4d` | the "Resume calling" button and nothing else (owner request, 2026-09-29) |
 
 **The terracotta pair** is the only place the accent is declared. Since theme Option B (2026-12-13) it is both the candidate's voice and the action colour: `--info` points at `--voice-mark`, so the primary button, a switch that is on, a selected segment, the current page in the sidebar and the focus outline are terracotta. It is never a verdict or a warning.
@@ -186,11 +186,11 @@ No label is uppercase, on any surface, including the exported report. The only u
 
 ## 5. Shell
 
-- A 232px sidebar on the desk, sticky on desktop: the IK logo on its own white plate (never inverted), the HIKU wordmark, a scope line, the grouped nav, and the signed-in user with sign-out at the foot.
+- A 232px sidebar on the desk, sticky on desktop: the HIKU logo (the owner's pick of 2026-12-17, drawn inline by `Brand`; a scope line under it below 1024px), the grouped nav, and the signed-in user with sign-out at the foot.
 - The active nav item is a paper tab with a 3:1 `--control` edge, shown statically.
 - A skip link to `#main-content`. A 2px terracotta focus outline on every control (the sidebar's rings stay ink, because terracotta is 2.59 on the desk); a ring on a filled control takes a paper offset or goes inset, and a scroller leaves it room. A forced-colours rule in `index.css` for every state drawn with a fill or a shadow.
 - Under forced colours a selection, including the transcript turn being played, is `Highlight` with `HighlightText` on everything inside it. The option the arrow keys are on is a `Highlight` outline, a filled button keeps an edge through its transparent border, and a data fill (`.data-fill`: bars, meters, legend swatches) is `CanvasText`.
-- A canvas keeps its author colours in every theme, so a chart and its legend key stay on paper (`.chart-paper`, `[data-series-key]`) and the logo stays on its white plate. Without that, a dark contrast theme puts carbon ink on black.
+- A canvas keeps its author colours in every theme, so a chart and its legend key stay on paper (`.chart-paper`, `[data-series-key]`) and the HIKU logo's letters take the theme's text colour. Without that, a dark contrast theme puts carbon ink on black.
 - The page is keyed on the path, so a read still in flight cannot land on the next record.
 - A calling halt is in the shell for admins and interviewers, the two roles `GET /api/phone/health` answers: "Calling halted — operator pause", in red below the nav, or under the top bar on a narrow screen. A viewer's shell asks nothing, so there is no 403 on their routes. The rest of the calling state (window, on a call, queued) still needs a read that is safe for every role.
 

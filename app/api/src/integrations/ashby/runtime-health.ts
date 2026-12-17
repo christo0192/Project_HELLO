@@ -33,7 +33,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AshbySchedulerHandle, SchedulerLoopHealth } from './scheduler.js';
 import { isLoopStale } from '../../lib/scheduler.js';
 import { ASHBY_SIGNAL_QUEUE, ASHBY_IMPORT_QUEUE } from './signal-worker.js';
-import { ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE } from './runtime-workers.js';
+import { ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE } from './profile-queue.js';
 import { DEFAULT_CHECKPOINT_KEY, RECONCILE_STALL_NO_PROGRESS_RUNS, RECONCILE_WINDOW_LARGE_PAGES } from './reconciliation.js';
 import { identifierCode } from './errors.js';
 import {

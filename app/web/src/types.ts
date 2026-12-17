@@ -2554,6 +2554,8 @@ export interface PhoneVerificationInput {
 
 export interface PhoneVerificationResponse {
   ok: boolean;
+  /** True when a first call was waiting for a number: its application is now read again in Ashby. */
+  rechecking?: boolean;
 }
 
 // ── The phone admission kill switch (the operator halt) ─────────────────

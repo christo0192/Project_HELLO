@@ -68,11 +68,12 @@ the exception, because a reader opens it under their own system theme.
 
 ## 5. Branding
 
-- Sidebar/404/login render the **authorized** `public/ik-logo.png`
-  (byte-identical to the SIP-dashboard source, md5
-  `b3440bdbd91a65946c05928ba7f74e8a`) on its own **white plate**; the logo is
-  never CSS-inverted.
-- Wordmark: **HIKU** + "Talent Workspace & Mission Control" tagline.
+- Sidebar, mobile top bar, sign-in, 404 and no-access pages draw the **HIKU logo**
+  inline (`Brand.tsx`, the owner's pick of 2026-12-17): letters in the text colour,
+  the bolt in terracotta, never CSS-inverted. `favicon.svg` and
+  `apple-touch-icon.png` are the H alone on white.
+- Candidate pages keep the authorized `public/ik-logo.png` (md5
+  `b3440bdbd91a65946c05928ba7f74e8a`) on its own white plate.
 
 ## 6. Chunking / bundle
 

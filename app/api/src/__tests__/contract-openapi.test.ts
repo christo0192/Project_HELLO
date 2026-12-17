@@ -251,7 +251,7 @@ function chain(value: unknown) {
   const methods = [
     'select', 'insert', 'update', 'upsert', 'delete',
     'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'is', 'not',
-    'order', 'limit', 'range', 'single', 'maybeSingle', 'execute',
+    'order', 'or', 'limit', 'range', 'single', 'maybeSingle', 'execute',
   ];
   for (const m of methods) c[m] = (..._args: unknown[]) => chain(value);
   c.then = (resolve: (v: unknown) => unknown) => Promise.resolve(value).then(resolve);

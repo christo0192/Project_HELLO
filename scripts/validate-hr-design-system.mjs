@@ -485,7 +485,11 @@ export function checkDesignSystem({ css, stylesheets, app, tailwind, main, packa
     errors.push('the skip link lost its target');
   }
   const brand = stripJs(sources['src/components/navigation/Brand.tsx'] ?? '');
-  if (!brand.includes('bg-plate') || /invert/.test(brand)) errors.push('the IK logo must sit on its own white plate');
+  // The letters take the text colour (readable in every theme), the bolt is terracotta, one accessible name.
+  const letters = brand.split('fill="currentColor"').length - 1;
+  if (letters !== 2 || !brand.includes('fill-voice-mark') || !brand.includes('aria-label="HIKU"') || /invert/.test(brand)) {
+    errors.push('the HIKU logo must keep its letters in the text colour and its bolt in terracotta');
+  }
 
   // ── Type ──────────────────────────────────────────────────────────────
   if (!main.includes("'@fontsource-variable/ibm-plex-sans/wdth.css'")) errors.push('main.tsx must import the width axis');

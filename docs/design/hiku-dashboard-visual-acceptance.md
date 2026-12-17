@@ -66,7 +66,7 @@ and failed call. Check for:
   never crimson; crimson only on a fault;
 - a word on every status;
 - nothing entering, revealing or counting up, and no layout shift on arrival;
-- the IK logo on its white plate, never inverted;
+- the HIKU logo: letters in the text colour, the bolt in terracotta, never inverted;
 - a 2px ink focus ring, and states that survive Windows contrast themes.
 
 Commit no screenshot baselines until the owner and the stakeholder have accepted

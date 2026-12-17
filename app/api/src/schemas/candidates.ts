@@ -113,7 +113,7 @@ export type PhoneTestGateBodyInput = z.infer<typeof phoneTestGateBodySchema>;
 /** Admin-only number reverification input. The value is never echoed or audited. */
 export const phoneVerificationBodySchema = z
   .object({
-    phone_e164: z.string().regex(/^\\+91[6-9][0-9]{9}$/, 'phone_e164 must be an Indian mobile'),
+    phone_e164: z.string().regex(/^\+91[6-9][0-9]{9}$/, 'phone_e164 must be an Indian mobile'),
   })
   .strict();
 
