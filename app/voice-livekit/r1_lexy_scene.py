@@ -455,15 +455,16 @@ class SceneGuard:
             line = self.front or truth
             return (line, True) if line else None
         lead = self.lead
-        if lead and self.block() is not None:  # read live: the kill switch, a face, a hold
-            return None
+        if lead and (self.block() is not None or not self.compliments.enabled):
+            return None  # read live: the kill switch, a face, a hold, the switch off
         if lead and self.lead_subject and (lead, self.lead_subject) not in self.kept:
             self.kept.append((lead, self.lead_subject))
         return (lead, False) if lead else None
 
     def _vet(self, sentence: str) -> tuple[str, bool, bool]:
         from r1_lexy_compliment import (
-            accuses, closed_world, find, reply_forbidden, sight_claim, strip_clauses,
+            accuses, accuses_any_turn, closed_world, find, reply_forbidden, sight_claim,
+            strip_clauses,
         )
 
         # 1. the never-list (D2, every reply): the clause goes, a sentence still on it goes whole
@@ -473,7 +474,10 @@ class SceneGuard:
         if not sentence:
             return self._scene_fallback()
         # 2. accusing, or someone in view named (D3, review M1): every reply while the scene is on
-        if accuses(sentence):
+        # (the full list on a camera answer and on the second-person turn; plain accusations only
+        # on other turns, where "failed", "report", "coach" are ordinary sales words)
+        full = self.scene_turn or self.second_person
+        if (accuses if full else accuses_any_turn)(sentence):
             self.reasons.append("accuses")
             return self._scene_fallback()
         if self.scene_turn:

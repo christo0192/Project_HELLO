@@ -172,6 +172,34 @@ def accuses(text: str) -> bool:
     )
 
 
+#: M1 on turns that do not answer a camera question: only plain accusations and an outside-help
+#: hint (the full list above also holds ordinary sales words such as "failed", "report", "coach",
+#: "monitor", "hints", which an interview uses all the time)
+_ACCUSE_ANY_TURN = re.compile(
+    r"\b(?:cheat\w*|suspicious\w*|caught\s+you|you(?:'re|\s+are)\s+lying|not\s+allowed|"
+    r"against\s+the\s+rules|disqualif\w*|proctor\w*|watching\s+you|whisper\w*|earpiece|"
+    r"cue\s*cards?|cheat\s*sheets?|outside\s+help|"
+    r"help\s+from\s+(?:someone|somebody|anyone|anybody)|"
+    r"help(?:s|ing|ed)?\s+you\s+(?:with\s+)?(?:the\s+|these\s+|my\s+)?"
+    r"(?:answers?|questions?|interview|test)|(?:feed|feeding|prompting)\s+you|"
+    r"telling\s+you\s+(?:what\s+to\s+say|the\s+answers?)|giving\s+you\s+(?:the\s+)?answers?|"
+    r"(?:read|reading)\s+(?:from|off)\s+(?:a|the|your|some|another)\s+"
+    r"(?:screen|notes?|paper|sheet|script|phone|monitor|device))\b",
+    re.IGNORECASE,
+)
+
+
+def accuses_any_turn(text: str) -> bool:
+    """M1 on every reply while the scene is on: a plain accusation or outside-help hint, a
+    relation named for someone in view, or someone in view pointed at."""
+    t = (text or "").replace("’", "'")
+    return (
+        bool(_ACCUSE_ANY_TURN.search(t))
+        or bool(_RELATION.search(t) and _PRESENT.search(t) and re.search(r"\byou", t, re.I))
+        or bool(_PERSON_IN_VIEW.search(t))
+    )
+
+
 #: Her replies: the never-list, by category, on every reply while the scene is on.  The owner
 #: allows friendly compliments on an item (glasses, the top, jewellery, the background, the
 #: lighting), the hair, a beard, a smile and the overall look: "You have a beautiful specs on"
@@ -246,7 +274,8 @@ _REPLY_FORBIDDEN = re.compile(
     # B2: anything about the head or its covering (religious or cultural dress), never
     r"\b(?:headwear|headscarf|headscarves|headgear|headdress|headcover\w*)\b|"
     r"\bhead\s*(?:scarf|scarves|covering|coverings|cover|wrap|piece|band|dress)\b|"
-    r"\b(?:your|the|my)\s+head\b(?!\s+(?:of|start|office|count|coach|first|on\s+in))|"
+    r"(?<!top\sof\s)\b(?:your|the|my)\s+head\b(?!\s+(?:of|start|office|count|coach|first|"
+    r"on\s+in))|"
     r"\bhead\s+(?:is|was|looks?)\s+covered\b|\bon\s+your\s+head\b|"
     r"\b(?:hair|head)\s+(?:is\s+|are\s+)?(?:covered|wrapped|tied\s+up\s+in)\b|"
     r"\bcover(?:ed|ing|s)?\s+(?:your|the|their|her|his)\s+(?:head|hair)\b|"
@@ -255,7 +284,8 @@ _REPLY_FORBIDDEN = re.compile(
     # review: attractiveness on a feature, body and fit, skin tone, health and mood, likeness,
     # marital and cultural adornment (the plain and offer turns keep the rules of before)
     rf"\b(?:face|smile|features|looks|eyes|hair|skin|nose|lips|teeth)\s+(?:is|are|looks?|seems?)"
-    rf"\s+{_INTENS}(?:{_ROMANTIC}|sweet|silky|shiny|perfect|flawless|glowing|attractive)\b|"
+    rf"\s+{_INTENS}(?:beautiful|gorgeous|stunning|pretty|cute|handsome|sexy|attractive|hot|"
+    r"charming|adorable|sweet|silky|shiny|perfect|flawless|glowing)\b|"
     r"\b(?:sweet|cute|kind|innocent|baby|chubby|perfect)\s+(?:smile|face|features|dimples?)\b|"
     r"\b(?:dimples?|eyebrows?|nails|fingers|wrists?|silky|shiny\s+hair)\b|"
     r"\b(?:fits?|hugs?|suits?)\s+(?:you|your\s+(?:figure|body|frame|shape))\s+(?:so\s+)?"
@@ -1879,6 +1909,8 @@ _SECOND_FRAME = re.compile(
     re.IGNORECASE,
 )
 _INTERVIEW_WORDS = frozenset((
+    "pushing worried follow-up kids children daughter son until decision comparing budget "
+    "research thought every direct finance "
     "experience experiences background role roles job jobs career work working worked number "
     "numbers team teams target targets pipeline answer answers question questions approach "
     "pitch pitches deal deals customer customers client clients manager managers company "
@@ -2091,7 +2123,7 @@ def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str,
             if item in (n.get("accessories") or ()):
                 return (line,)
         return ()
-    if subject == "overall_look":
+    if subject == "overall_look" and n.get("overall_look") in ("formal", "smart_casual"):
         return ("You look sharp today.", "You look smart today.")
     return ()
 
@@ -2197,7 +2229,8 @@ def subject_said(sentence: str, subject: str, said: str) -> bool:
 __all__ = [
     "AGREE_WINDOW_MS", "CAMERA_RULES", "Compliments", "FRESH_MS", "MAX_OFFERS", "MEASURED",
     "SECOND_PERSON_FIXED", "SECOND_PERSON_NOTE", "SECOND_PERSON_PROMPT", "SUBJECTS", "UNMEASURED",
-    "AppearanceTerm", "accuses", "appearance_trigger", "compliment_lines", "fallback_line",
+    "AppearanceTerm", "accuses", "accuses_any_turn",
+    "appearance_trigger", "compliment_lines", "fallback_line",
     "hair_visible", "note_fact", "plain_trigger", "short_unsure", "sight_pure",
     "sight_vocabulary", "usable_note", "appearance_terms", "certain", "certain_subjects",
     "closed_world", "eligible", "find", "note_subjects", "noun_subjects", "option_block",
