@@ -24,6 +24,10 @@
 --   I10 cascades: the attempt (and its session) going removes the rows; a booking going nulls the
 --      flags' and health rows' booking link and removes its bindings and candidate map.
 --   I11 behavioural privilege proof as anon, authenticated and service_role.
+--   I12 0219 r1_integrity_utterances: catalog posture, the CHECKs (closed kind, speaker and kind
+--       paired, text and source for her lines only, the turn range, 400 characters), the idempotency
+--       key, append-only, the erase guard, the erase (no row of the session left in ANY
+--       r1_integrity_* table that has a session_id), the cascades and the privileges.
 --
 -- Fixture ids live in 7d000000-0000-4000-8000-<kind:4><n:8>; candidate names are "integrity assert
 -- <n>"; no real data.
@@ -226,9 +230,34 @@ begin
 end;
 $$;
 
--- The fixture helper runs as service_role in I11 (its own privileges decide; the helper adds none).
+-- An utterance row (0219) with sensible defaults (one of her face lines); p_cols override any column.
+create function _r1_int_tests.utterance(p_session uuid, p_cols jsonb default '{}'::jsonb) returns uuid
+language plpgsql as $$
+declare
+  v_id uuid;
+  v_round uuid := (select a.round_id from screening_v2.interview_round_attempts a where a.session_id = p_session);
+  v_row jsonb := jsonb_build_object(
+    'session_id', p_session, 'round_id', v_round, 'episode_id', 'ep-1', 'flag_id', null,
+    'kind', 'face_first', 'speaker', 'bot', 'transcript_turn_index', 10,
+    'text', 'I can''t see you right now. Could you move back into view?', 'source', 'generated',
+    'spoken_at', '2026-12-14T10:41:00+00:00', 'played_ms', 2100, 'interrupted', false) || p_cols;
+begin
+  insert into screening_v2.r1_integrity_utterances
+    (session_id, round_id, episode_id, flag_id, kind, speaker, transcript_turn_index, text, source,
+     spoken_at, played_ms, interrupted)
+  values ((v_row ->> 'session_id')::uuid, (v_row ->> 'round_id')::uuid, v_row ->> 'episode_id',
+          (v_row ->> 'flag_id')::uuid, v_row ->> 'kind', v_row ->> 'speaker',
+          (v_row ->> 'transcript_turn_index')::integer, v_row ->> 'text', v_row ->> 'source',
+          (v_row ->> 'spoken_at')::timestamptz, (v_row ->> 'played_ms')::integer, (v_row ->> 'interrupted')::boolean)
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+
+-- The fixture helpers run as service_role in I11 and I12 (their own privileges decide; the helpers add none).
 grant usage on schema _r1_int_tests to service_role;
 grant execute on function _r1_int_tests.flag(uuid, jsonb) to service_role;
+grant execute on function _r1_int_tests.utterance(uuid, jsonb) to service_role;
 
 -- ---------------------------------------------------------------------------------------------
 -- I1. Catalog posture
@@ -747,6 +776,214 @@ begin
   perform _r1_int_tests.raises_as('anon', 'I11 bind is closed', format('select screening_v2.r1_integrity_bind(%L, gen_random_uuid(), true, null, now())', b), '42501');
   perform _r1_int_tests.raises_as('authenticated', 'I11 claim_ask is closed', format('select screening_v2.r1_integrity_claim_ask(%L, 2, 0, now())', f), '42501');
   perform _r1_int_tests.raises_as('authenticated', 'I11 set_rules is closed', format('select screening_v2.r1_integrity_set_rules(%L::jsonb, %L)', '{}', _r1_int_tests.id(1, 1)), '42501');
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------------
+-- I12. 0219 r1_integrity_utterances
+-- ---------------------------------------------------------------------------------------------
+-- Catalog posture.
+do $$
+begin
+  perform _r1_int_tests.assert('I12 r1_integrity_utterances exists with RLS on and no policy',
+    (select c.relrowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'screening_v2' and c.relname = 'r1_integrity_utterances')
+    and not exists (select 1 from pg_policies p where p.schemaname = 'screening_v2' and p.tablename = 'r1_integrity_utterances'));
+  perform _r1_int_tests.assert('I12 r1_integrity_utterances: nothing for anon, authenticated, PUBLIC',
+    not has_table_privilege('anon', 'screening_v2.r1_integrity_utterances', 'select, insert, update, delete, truncate, references, trigger')
+    and not has_table_privilege('authenticated', 'screening_v2.r1_integrity_utterances', 'select, insert, update, delete, truncate, references, trigger')
+    and not exists (select 1 from information_schema.role_table_grants g
+                     where g.table_schema = 'screening_v2' and g.table_name = 'r1_integrity_utterances' and g.grantee = 'PUBLIC'));
+  perform _r1_int_tests.assert('I12 r1_integrity_utterances: service_role SELECT and INSERT only',
+    has_table_privilege('service_role', 'screening_v2.r1_integrity_utterances', 'select, insert')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_utterances', 'update')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_utterances', 'delete')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_utterances', 'truncate')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_utterances', 'references')
+    and not has_table_privilege('service_role', 'screening_v2.r1_integrity_utterances', 'trigger'));
+  perform _r1_int_tests.assert('I12 trigger function r1_integrity_utterance_guard_insert(): definer, pinned path, no EXECUTE',
+    (select p.prosecdef and p.proconfig @> array['search_path=pg_catalog, screening_v2']
+       from pg_proc p where p.oid = 'screening_v2.r1_integrity_utterance_guard_insert()'::regprocedure)
+    and not has_function_privilege('anon', 'screening_v2.r1_integrity_utterance_guard_insert()', 'execute')
+    and not has_function_privilege('authenticated', 'screening_v2.r1_integrity_utterance_guard_insert()', 'execute')
+    and not has_function_privilege('service_role', 'screening_v2.r1_integrity_utterance_guard_insert()', 'execute'));
+  perform _r1_int_tests.assert('I12 the guard, append-only and erase triggers are in place and enabled',
+    (select count(*) from pg_trigger g join pg_class c on c.oid = g.tgrelid
+      where not g.tgisinternal and g.tgenabled = 'O'
+        and ((c.relname = 'r1_integrity_utterances'
+              and g.tgname in ('trg_r1_integrity_utterances_guard', 'trg_r1_integrity_utterances_append_only'))
+             or (c.relname = 'interview_round_recordings' and g.tgname = 'trg_erase_r1_integrity_rows'))) = 3);
+  perform _r1_int_tests.assert('I12 erase_r1_integrity_rows deletes the utterances (and still the 0173 tables)',
+    (select position('delete from screening_v2.r1_integrity_utterances where session_id = new.session_id' in p.prosrc) > 0
+            and position('delete from screening_v2.r1_integrity_flags where session_id = new.session_id' in p.prosrc) > 0
+            and position('delete from screening_v2.r1_integrity_health where session_id = new.session_id' in p.prosrc) > 0
+       from pg_proc p where p.oid = 'screening_v2.erase_r1_integrity_rows()'::regprocedure));
+end;
+$$;
+
+-- The CHECKs, the idempotency key, append-only.
+do $$
+declare
+  s uuid := _r1_int_tests.attempt(13);
+  u uuid;
+begin
+  u := _r1_int_tests.utterance(s);
+  perform _r1_int_tests.assert('I12 her face line is stored; interrupted defaults to false, created_at is set',
+    (select x.kind = 'face_first' and x.speaker = 'bot' and x.source = 'generated' and x.flag_id is null
+            and x.interrupted = false and x.created_at is not null
+       from screening_v2.r1_integrity_utterances x where x.id = u));
+  perform _r1_int_tests.assert('I12 a held candidate turn is stored with no text and no source',
+    _r1_int_tests.utterance(s, '{"kind":"candidate_held","speaker":"candidate","transcript_turn_index":11,"text":null,"source":null,"played_ms":null}') is not null);
+  perform _r1_int_tests.assert('I12 every bot kind is accepted, at the turn bounds and at 400 characters',
+    _r1_int_tests.utterance(s, jsonb_build_object('kind', 'face_repeat', 'transcript_turn_index', 0, 'source', 'fixed', 'text', repeat('a', 400))) is not null
+    and _r1_int_tests.utterance(s, '{"kind":"face_past","transcript_turn_index":100000,"source":"frozen"}') is not null
+    and _r1_int_tests.utterance(s, '{"kind":"face_answer","transcript_turn_index":12}') is not null
+    and _r1_int_tests.utterance(s, '{"kind":"face_ack","transcript_turn_index":13,"interrupted":true,"played_ms":0}') is not null
+    and _r1_int_tests.utterance(s, '{"kind":"video_stopped","transcript_turn_index":14,"spoken_at":null,"played_ms":null}') is not null
+    and _r1_int_tests.utterance(s, '{"kind":"second_person_ask","transcript_turn_index":15,"episode_id":"ask-2"}') is not null
+    and _r1_int_tests.utterance(s, '{"kind":"step_out","transcript_turn_index":16,"episode_id":"5f0c2a1e-7b9d-4e21-8a40-2b1c9d0e3f47"}') is not null);
+
+  perform _r1_int_tests.raises('I12 a candidate row carries no text',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"kind":"candidate_held","speaker":"candidate","transcript_turn_index":20,"source":null}'), '23514');
+  perform _r1_int_tests.raises('I12 a candidate row carries no source',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"kind":"candidate_held","speaker":"candidate","transcript_turn_index":21,"text":null}'), '23514');
+  perform _r1_int_tests.raises('I12 her line needs its text',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":22,"text":null}'), '23514');
+  perform _r1_int_tests.raises('I12 her line is never empty',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":23,"text":""}'), '23514');
+  perform _r1_int_tests.raises('I12 her line needs its source',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":24,"source":null}'), '23514');
+  perform _r1_int_tests.raises('I12 the source is closed',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":25,"source":"pool"}'), '23514');
+  perform _r1_int_tests.raises('I12 her text is at most 400 characters',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, jsonb_build_object('transcript_turn_index', 26, 'text', repeat('a', 401))), '23514');
+  perform _r1_int_tests.raises('I12 an unknown kind',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":27,"kind":"face_lecture"}'), '23514');
+  perform _r1_int_tests.raises('I12 an unknown speaker',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":28,"speaker":"other"}'), '23514');
+  perform _r1_int_tests.raises('I12 a held turn is the candidate''s, never hers',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":29,"kind":"candidate_held"}'), '23514');
+  perform _r1_int_tests.raises('I12 a candidate row is only a held turn',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":30,"speaker":"candidate","text":null,"source":null}'), '23514');
+  perform _r1_int_tests.raises('I12 a turn index below 0',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":-1}'), '23514');
+  perform _r1_int_tests.raises('I12 a turn index above 100000',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":100001}'), '23514');
+  perform _r1_int_tests.raises('I12 played_ms is never negative',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":31,"played_ms":-1}'), '23514');
+  perform _r1_int_tests.raises('I12 an episode id is bounded (64 characters)',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, jsonb_build_object('transcript_turn_index', 32, 'episode_id', repeat('e', 65))), '23514');
+  perform _r1_int_tests.raises('I12 an episode id is never empty',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":33,"episode_id":""}'), '23514');
+  perform _r1_int_tests.raises('I12 an episode id is required',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":34,"episode_id":null}'), '23502');
+  perform _r1_int_tests.raises('I12 a flag id must be a real flag',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, jsonb_build_object('transcript_turn_index', 35, 'flag_id', gen_random_uuid())), '23503');
+
+  -- The idempotency key: one row per (session, speaker, turn index).
+  perform _r1_int_tests.raises('I12 the same (session, speaker, turn index) twice',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"kind":"face_repeat","episode_id":"ep-2"}'), '23505');
+  perform _r1_int_tests.assert('I12 the same turn index with the other speaker is its own row',
+    _r1_int_tests.utterance(s, '{"kind":"candidate_held","speaker":"candidate","transcript_turn_index":10,"text":null,"source":null}') is not null);
+  perform _r1_int_tests.assert('I12 rows of the session read back in turn order through the index columns',
+    (select array_agg(x.transcript_turn_index order by x.transcript_turn_index, x.speaker)
+       from screening_v2.r1_integrity_utterances x where x.session_id = s)
+    = array[0, 10, 10, 11, 12, 13, 14, 15, 16, 100000]);
+
+  -- Append-only.
+  perform _r1_int_tests.raises('I12 an utterance is never updated',
+    format('update screening_v2.r1_integrity_utterances set interrupted = true where id = %L', u), 'P0001', 'r1_integrity_append_only');
+  perform _r1_int_tests.raises('I12 an utterance''s text is never rewritten',
+    format('update screening_v2.r1_integrity_utterances set text = %L where id = %L', 'something else', u), 'P0001', 'r1_integrity_append_only');
+end;
+$$;
+
+-- The erase: the tombstone leaves no row of the session in ANY r1_integrity_* table with a session_id
+-- (challenge finding 8: a later migration that replaces the erase must keep every delete).
+do $$
+declare
+  s uuid := _r1_int_tests.attempt(14);
+  keep uuid := _r1_int_tests.attempt(15);
+  r uuid := (select a.round_id from screening_v2.interview_round_attempts a where a.session_id = s);
+  f uuid;
+  ku uuid;
+  t text;
+  n bigint;
+  tables integer := 0;
+begin
+  perform _r1_int_tests.recording(s);
+  perform _r1_int_tests.recording(keep);
+  f := _r1_int_tests.flag(s);
+  insert into screening_v2.r1_integrity_interventions (session_id, round_id, flag_id, flag8, rule_id, after_check, after_check_at)
+  select s, r, f, x.flag8, 'face_absent', 'unknown', now() from screening_v2.r1_integrity_flags x where x.id = f;
+  insert into screening_v2.r1_integrity_reviews (flag_id, session_id, round_id, decision, reviewed_by)
+  values (f, s, r, 'concern', _r1_int_tests.id(1, 1));
+  perform _r1_int_tests.utterance(s, jsonb_build_object('flag_id', f));
+  perform _r1_int_tests.utterance(s, '{"kind":"candidate_held","speaker":"candidate","transcript_turn_index":11,"text":null,"source":null}');
+  perform _r1_int_tests.utterance(s, '{"kind":"face_repeat","transcript_turn_index":12,"episode_id":"ep-no-flag"}');
+  ku := _r1_int_tests.utterance(keep);
+
+  update screening_v2.interview_round_recordings
+     set status = 'deleted', deleted_at = now(), delete_reason = 'consent_withdrawn', updated_at = now()
+   where session_id = s;
+  perform _r1_int_tests.assert('I12 the tombstone deletes every utterance of the session',
+    not exists (select 1 from screening_v2.r1_integrity_utterances x where x.session_id = s));
+  for t in
+    select c.relname::text
+      from pg_class c
+      join pg_namespace ns on ns.oid = c.relnamespace
+      join pg_attribute a on a.attrelid = c.oid and a.attname = 'session_id' and not a.attisdropped
+     where ns.nspname = 'screening_v2' and c.relkind in ('r', 'p') and c.relname like 'r1\_integrity\_%'
+     order by 1
+  loop
+    execute format('select count(*) from screening_v2.%I where session_id = $1', t) into n using s;
+    perform _r1_int_tests.assert('I12 the tombstone leaves no row of the session in ' || t, n = 0, n::text);
+    tables := tables + 1;
+  end loop;
+  -- Not vacuous: the five 0173 session tables, 0174's jobs and 0219's utterances at least.
+  perform _r1_int_tests.assert('I12 the erase check covered every r1_integrity_* table with a session_id', tables >= 7, tables::text);
+  perform _r1_int_tests.assert('I12 and nothing of another session',
+    exists (select 1 from screening_v2.r1_integrity_utterances x where x.id = ku));
+  perform _r1_int_tests.raises('I12 an erased attempt refuses an utterance',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":40}'), 'P0001', 'r1_integrity_erased');
+  update screening_v2.interview_round_recordings set delete_requested_at = now() where session_id = keep;
+  perform _r1_int_tests.raises('I12 an erase-requested attempt refuses an utterance',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', keep, '{"transcript_turn_index":41}'), 'P0001', 'r1_integrity_erased');
+end;
+$$;
+
+-- Cascades and privileges.
+do $$
+declare
+  s uuid := _r1_int_tests.attempt(16);
+  p uuid := _r1_int_tests.attempt(17);
+  f uuid;
+  u uuid;
+begin
+  f := _r1_int_tests.flag(s);
+  perform _r1_int_tests.utterance(s, jsonb_build_object('flag_id', f));
+  perform _r1_int_tests.utterance(s, '{"kind":"candidate_held","speaker":"candidate","transcript_turn_index":11,"text":null,"source":null}');
+  delete from screening_v2.call_sessions where id = s;
+  perform _r1_int_tests.assert('I12 the attempt going (its session deleted) removes its utterances',
+    not exists (select 1 from screening_v2.r1_integrity_utterances x where x.session_id = s));
+
+  u := _r1_int_tests.utterance(p);
+  perform _r1_int_tests.raises_as('anon', 'I12 r1_integrity_utterances is closed', 'select * from screening_v2.r1_integrity_utterances', '42501');
+  perform _r1_int_tests.raises_as('authenticated', 'I12 r1_integrity_utterances is closed', 'select * from screening_v2.r1_integrity_utterances', '42501');
+  perform _r1_int_tests.raises_as('anon', 'I12 r1_integrity_utterances takes no insert',
+    format('insert into screening_v2.r1_integrity_utterances (session_id, round_id, episode_id, kind, speaker, transcript_turn_index, text, source) select %L, a.round_id, %L, %L, %L, 50, %L, %L from screening_v2.interview_round_attempts a where a.session_id = %L',
+           p, 'ep-1', 'face_first', 'bot', 'Could you move back into view?', 'generated', p), '42501');
+  perform _r1_int_tests.raises_as('authenticated', 'I12 r1_integrity_utterances takes no insert',
+    format('insert into screening_v2.r1_integrity_utterances (session_id, round_id, episode_id, kind, speaker, transcript_turn_index, text, source) values (%L, %L, %L, %L, %L, 51, %L, %L)',
+           p, (select a.round_id from screening_v2.interview_round_attempts a where a.session_id = p), 'ep-1', 'face_first', 'bot', 'Could you move back into view?', 'generated'), '42501');
+  perform _r1_int_tests.raises_as('service_role', 'I12 r1_integrity_utterances is never deleted from by the API',
+    'delete from screening_v2.r1_integrity_utterances', '42501');
+  perform _r1_int_tests.raises_as('service_role', 'I12 r1_integrity_utterances is never updated by the API',
+    format('update screening_v2.r1_integrity_utterances set interrupted = true where id = %L', u), '42501');
+  perform _r1_int_tests.works_as('service_role', 'I12 r1_integrity_utterances is readable by the API',
+    'select * from screening_v2.r1_integrity_utterances');
+  perform _r1_int_tests.works_as('service_role', 'I12 the API stores an utterance',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', p, '{"transcript_turn_index":52}'));
 end;
 $$;
 
