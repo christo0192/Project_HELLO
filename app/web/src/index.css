@@ -42,7 +42,7 @@
     --accent-tint: #fbefe9; /* the terracotta tint: a fault's wash, the text selection */
     --ai: #8b8a83;         /* the interviewer's segments on the call strip */
     --danger: #b23f37;     /* faults on our side, and Halt all calling (filled) */
-    --plate: #ffffff;      /* the IK logo's own plate, never inverted */
+    --plate: #ffffff;      /* the white plate behind the IK logo on candidate pages */
 
     /* ── The four status families ─────────────────────────────────────
        Each colour means one thing on every screen, and is never the only
@@ -651,11 +651,6 @@
   [data-series-key] {
     forced-color-adjust: none;
     background-color: var(--paper);
-  }
-
-  /* The logo's own white plate, in every theme. */
-  .bg-plate {
-    forced-color-adjust: none;
   }
 
   /* The tab row's rule is an inset line, which forcing drops. */

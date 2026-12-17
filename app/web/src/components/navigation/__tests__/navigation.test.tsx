@@ -4,11 +4,13 @@
  * - SkipLink: sr-only until focused, targets #main-content
  * - NavLinkItem: link, icon, active state (aria-current) + onNavigate
  * - NavGroup: labelled group for sectioned navigation
- * - Brand: logo plate + wordmark, never inverted
+ * - Brand: the HIKU logo, drawn inline
  * - IntegrationIcon (Ashby Live Jobs): same SVG contract as its siblings
  *   (Layout.test.tsx covers where the link sits and who sees it)
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -27,34 +29,43 @@ describe('SkipLink', () => {
 });
 
 describe('Brand', () => {
-  it('renders the IK logo on a neutral plate with the HIKU wordmark', () => {
-    render(<Brand />);
-    const img = document.querySelector('img[src="/ik-logo.png"]');
-    expect(img).toBeInTheDocument();
-    expect(img?.getAttribute('class')).not.toMatch(/invert/i);
-    expect(screen.getByText('HIKU')).toBeInTheDocument();
+  const logo = () => screen.getByRole('img', { name: 'HIKU' });
+
+  it('draws the HIKU logo inline, with the scope line', () => {
+    const { container } = render(<Brand />);
+    expect(logo().tagName.toLowerCase()).toBe('svg');
+    expect(container.querySelector('img')).toBeNull();
     expect(screen.getByText('Recruiting workspace')).toBeInTheDocument();
   });
 
-  it('gives the logo its own white plate, not a surface token', () => {
+  it('paints the letters in the text colour and only the bolt in terracotta', () => {
     render(<Brand />);
-    const img = document.querySelector('img[src="/ik-logo.png"]');
-    expect(img?.parentElement).toHaveClass('bg-plate');
+    const [h, bolt, iku] = [...logo().querySelectorAll('path')];
+    expect(h).toHaveAttribute('fill', 'currentColor');
+    expect(iku).toHaveAttribute('fill', 'currentColor');
+    expect(bolt).toHaveClass('fill-voice-mark');
+    // On the wrapper, not the svg, so a forced-colours theme can repaint it.
+    expect(logo().parentElement).toHaveClass('text-ink');
+    expect(logo().getAttribute('class')).not.toMatch(/text-/);
   });
 
-  it('in the sidebar, at 1024px and wider, is the smaller plate and wordmark alone (sidebar B)', () => {
+  it('in the sidebar, at 1024px and wider, stands alone', () => {
     render(<Brand sidebar />);
-    const plate = document.querySelector('img[src="/ik-logo.png"]')!.parentElement!;
-    expect(plate).toHaveClass('h-9', 'w-9', 'lg:h-[30px]', 'lg:w-[30px]');
-    // The scope line stays on a phone and goes on a wide screen.
     expect(screen.getByText('Recruiting workspace')).toHaveClass('lg:hidden');
   });
 
-  it('on the public pages is as it always was', () => {
+  it('in the mobile top bar has no scope line', () => {
+    render(<Brand compact />);
+    expect(logo()).toBeInTheDocument();
+    expect(screen.queryByText('Recruiting workspace')).toBeNull();
+  });
+
+  it('uses the same H and bolt as the browser tab icon', () => {
     render(<Brand />);
-    const plate = document.querySelector('img[src="/ik-logo.png"]')!.parentElement!;
-    expect(plate.className).not.toMatch(/lg:/);
-    expect(screen.getByText('Recruiting workspace').className).not.toMatch(/lg:hidden/);
+    const favicon = readFileSync(resolve(__dirname, '../../../../public/favicon.svg'), 'utf8');
+    const [h, bolt] = [...logo().querySelectorAll('path')];
+    expect(favicon).toContain(h.getAttribute('d'));
+    expect(favicon).toContain(bolt.getAttribute('d'));
   });
 });
 
