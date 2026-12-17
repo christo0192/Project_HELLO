@@ -731,7 +731,7 @@ async def test_keep_uploads_once_then_gone_and_store_bound() -> None:
     await rig.note(1)
     assert rig.w.keep("3-1") == (True, None)
     assert rig.w.keep("3-1") == (True, None)  # once
-    await until(lambda: len(rig.api.dones) == 1)
+    await until(lambda: len(rig.api.dones) == 1 and not rig.w._uploading)
     url, done = rig.api.urls[0], rig.api.dones[0]
     jpeg = rig.client.jpegs[0]
     assert rig.api.puts == [jpeg] and jpeg[:2] == b"\xff\xd8" and len(jpeg) <= 150_000

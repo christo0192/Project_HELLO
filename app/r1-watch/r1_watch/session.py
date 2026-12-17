@@ -767,9 +767,12 @@ class LiveSession:
                     mode=bind.face_every_time.mode if bind.face_every_time is not None else "off",
                 )
             bind = dataclasses.replace(bind, rules=self.bind.rules)
+            if bind.scene is None and self.scene is not None and not self.scene.stopped:
+                # vision bundle: a re-bind without ``scene`` (vision switched off) stops the worker
+                # for this socket: the queued note is not called and kept frames go
+                self.scene.vision_off()
             if bind.scene != self.bind.scene or bind.scene_bad != self.bind.scene_bad:
-                # vision bundle: the scene block of the socket's FIRST bind stands for the socket
-                # (the API's live off switch answers 404 on /scene/note, which stops the worker)
+                # the FIRST bind decides whether the worker starts; a later bind can only stop it
                 bind = dataclasses.replace(bind, scene=self.bind.scene, scene_bad=self.bind.scene_bad)
             had_session = self.bind.session_id is not None
             self.bind = bind

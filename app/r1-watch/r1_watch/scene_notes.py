@@ -33,17 +33,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import http.client
 import io
 import itertools
 import json
 import re
+import socket
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -64,6 +65,7 @@ MAX_JPEG_BYTES = 150_000
 #: the model call (the lab's request, exactly)
 MAX_TOKENS = 200
 MAX_ANSWER_BYTES = 256 * 1024
+READ_CHUNK = 16 * 1024
 DISPATCH_WORKERS = 4
 #: an encode plus the call may take the call's timeout plus this before the note is a ``timeout``
 ENCODE_ALLOWANCE_S = 1.0
@@ -73,6 +75,9 @@ RATE_WINDOW_S = 60.0
 #: triggers and timing (seconds on the worker's monotonic clock)
 TICK_S = 0.25
 MIN_GAP_S = 2.0
+#: after this many notes in a row with no note posted OK, at most one try per FAIL_GAP_S
+FAIL_RUN = 3
+FAIL_GAP_S = 60.0
 RIDE_S = 1.0
 MAX_LOOK_IDS = 4
 FRAME_WAIT_S = 1.0
@@ -184,10 +189,74 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _Deadline:
+    """One call's hard deadline. The connection's socket is attached as soon as it exists (before
+    TLS); at the deadline a timer shuts it down, which ends any blocked connect, handshake, send or
+    read at once. ``urllib``'s own timeout is per socket operation, so a model that trickles its
+    answer a byte at a time would otherwise hold the call (and its thread) for minutes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sock: Any = None
+        self.fired = False
+
+    def attach(self, sock: Any) -> Any:
+        with self._lock:
+            self._sock = sock
+            fired = self.fired
+        if fired:
+            _shut(sock)
+        return sock
+
+    def fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            sock = self._sock
+        if sock is not None:
+            _shut(sock)
+
+
+def _shut(sock: Any) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _deadline_connection(base: type, deadline: _Deadline) -> type:
+    class _Connection(base):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            create = self._create_connection
+            self._create_connection = lambda *a, **k: deadline.attach(create(*a, **k))
+
+    return _Connection
+
+
+class _DeadlineHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, deadline: _Deadline) -> None:
+        super().__init__()
+        self._deadline = deadline
+
+    def http_open(self, req: Any) -> Any:  # noqa: ANN401
+        return self.do_open(_deadline_connection(http.client.HTTPConnection, self._deadline), req)
+
+
+class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, deadline: _Deadline) -> None:
+        super().__init__()
+        self._deadline = deadline
+
+    def https_open(self, req: Any) -> Any:  # noqa: ANN401
+        return self.do_open(_deadline_connection(http.client.HTTPSConnection, self._deadline), req, context=self._context)
+
+
 class SceneClient:
-    """Blocking urllib, run only on the dispatcher's executor. Two headers (Authorization and
-    Content-Type; urllib's default User-Agent is removed), a hard timeout, no redirects, no retry.
-    The key is held privately: never logged, never in an error, never in ``repr``."""
+    """Blocking urllib, run only on a dispatcher thread. Two headers (Authorization and
+    Content-Type; urllib's default User-Agent is removed), no redirects, no retry, and ONE hard
+    deadline of ``timeout_s`` for the whole call (connect, send and every read), with the answer
+    read in chunks up to 256 KB. The key is held privately: never logged, never in an error, never
+    in ``repr``. ``opener`` (tests) replaces the real transport and its deadline."""
 
     def __init__(
         self, base_url: str, api_key: str, model: str, *, opener: Any = None, clock: Callable[[], float] = time.perf_counter
@@ -195,11 +264,14 @@ class SceneClient:
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._key = api_key
         self.model = model
-        if opener is None:
-            opener = urllib.request.build_opener(_NoRedirect)
-            opener.addheaders = []  # no User-Agent: only the two headers below are ours
         self._opener = opener
         self._clock = clock
+
+    @staticmethod
+    def _real_opener(deadline: _Deadline) -> Any:
+        opener = urllib.request.build_opener(_NoRedirect, _DeadlineHTTPHandler(deadline), _DeadlineHTTPSHandler(deadline))
+        opener.addheaders = []  # no User-Agent: only the two headers below are ours
+        return opener
 
     def __repr__(self) -> str:
         return f"SceneClient(model={self.model!r})"
@@ -219,11 +291,21 @@ class SceneClient:
         def ms() -> int:
             return int((self._clock() - start) * 1000)
 
+        deadline = _Deadline()
+        opener = self._opener if self._opener is not None else self._real_opener(deadline)
+        ends = time.monotonic() + timeout_s
+        timer = threading.Timer(timeout_s, deadline.fire)
+        timer.daemon = True
+        timer.start()
         try:
-            with self._opener.open(request, timeout=timeout_s) as resp:
+            with opener.open(request, timeout=timeout_s) as resp:
                 status = int(getattr(resp, "status", 200) or 200)
-                raw = resp.read(MAX_ANSWER_BYTES + 1)
+                raw = _read_until(resp, ends, deadline)
+        except _TooBig:
+            return CallAnswer("error", latency_ms=ms())
         except urllib.error.HTTPError as exc:
+            if deadline.fired:
+                return CallAnswer("timeout", latency_ms=ms())
             code = int(exc.code)
             try:
                 exc.close()
@@ -233,16 +315,18 @@ class SceneClient:
         except TimeoutError:
             return CallAnswer("timeout", latency_ms=ms())
         except (urllib.error.URLError, OSError) as exc:
-            word = "timeout" if "timed out" in str(getattr(exc, "reason", "")) else "error"
+            word = "timeout" if deadline.fired or "timed out" in str(getattr(exc, "reason", "")) else "error"
             return CallAnswer(word, latency_ms=ms())
         except Exception:  # noqa: BLE001 - any client failure is a closed word, never its text
-            return CallAnswer("error", latency_ms=ms())
+            return CallAnswer("timeout" if deadline.fired else "error", latency_ms=ms())
+        finally:
+            timer.cancel()
+        if raw is None or deadline.fired:
+            return CallAnswer("timeout", latency_ms=ms())
         latency = ms()
         if not 200 <= status < 300:
             return CallAnswer("error" if status >= 500 else "refused", latency_ms=latency, status=status)
         try:
-            if len(raw) > MAX_ANSWER_BYTES:
-                raise ValueError("too_big")
             data = json.loads(raw)
             text = data["choices"][0]["message"]["content"] or ""
             usage = data.get("usage") or {}
@@ -256,6 +340,24 @@ class SceneClient:
         if reasoning > 0:
             return CallAnswer("refused", latency_ms=latency, status=status, tokens_in=tokens_in, tokens_out=tokens_out)
         return CallAnswer(None, text=str(text), tokens_in=tokens_in, tokens_out=tokens_out, latency_ms=latency, status=status)
+
+
+class _TooBig(Exception):
+    pass
+
+
+def _read_until(resp: Any, ends: float, deadline: _Deadline) -> bytes | None:
+    """The answer in chunks, never past ``ends`` (None) and never more than 256 KB (``_TooBig``)."""
+    out = bytearray()
+    while True:
+        if deadline.fired or time.monotonic() >= ends:
+            return None
+        chunk = resp.read(min(READ_CHUNK, MAX_ANSWER_BYTES + 1 - len(out)))
+        if not chunk:
+            return None if deadline.fired else bytes(out)
+        out += chunk
+        if len(out) > MAX_ANSWER_BYTES:
+            raise _TooBig
 
 
 def encode_jpeg(rgb: Any) -> bytes | None:
@@ -297,7 +399,7 @@ class NoteOutcome:
 
 
 def run_note(client: SceneCaller, rgb: Any, timeout_s: float) -> NoteOutcome:
-    """On the dispatcher's executor: encode, one call, judge. Never raises."""
+    """On a dispatcher thread: encode, one call, judge. Never raises."""
     t0 = time.perf_counter()
     try:
         jpeg = encode_jpeg(rgb)
@@ -346,7 +448,7 @@ class SceneJob:
 
 
 class SceneDispatcher:
-    """One per machine: a priority queue, 4 consumers, one shared executor, the machine's caps."""
+    """One per machine: a priority queue, 4 consumers, a daemon thread per call (at most 8 alive), the machine's caps."""
 
     def __init__(
         self,
@@ -363,7 +465,11 @@ class SceneDispatcher:
         self._clock = clock
         self._workers = workers
         self._spawn = spawn
-        self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scene")
+        #: thread names ``scene_<k>`` in use; a call past its deadline keeps its slot until its
+        #: thread really ends (the client's own deadline), and a fresh slot serves the next note
+        self._slots: set[int] = set()
+        self._slots_lock = threading.Lock()
+        self._max_threads = workers * 2
         self._queue: asyncio.PriorityQueue[tuple[int, int, SceneJob]] | None = None
         self._tasks: list[asyncio.Task[Any]] = []
         self._seq = itertools.count()
@@ -431,27 +537,70 @@ class SceneDispatcher:
             return NoteOutcome("error")
         if self.backoff_until is not None and self._clock() < self.backoff_until:
             return NoteOutcome("refused")
+        slot = self._take_slot()
+        if slot is None:
+            # every scene thread is still held by a call past its deadline: no call, no wait
+            return NoteOutcome("budget")
         loop = asyncio.get_running_loop()
         timeout = self.settings.timeout_s
         self.calls += 1
         self.running += 1
+        fut: asyncio.Future[NoteOutcome] = loop.create_future()
         try:
-            fut = loop.run_in_executor(self._executor, run_note, self.client, job.rgb, timeout)
-            try:
-                outcome = await asyncio.wait_for(fut, timeout + ENCODE_ALLOWANCE_S)
-            except TimeoutError:
-                return NoteOutcome("timeout", latency_ms=int((timeout + ENCODE_ALLOWANCE_S) * 1000), called=True)
+            threading.Thread(target=self._call_thread, args=(loop, fut, slot, job.rgb, timeout), name=f"scene_{slot}", daemon=True).start()
+        except Exception:  # noqa: BLE001 - no thread, no call
+            self._give_slot(slot)
+            self.running -= 1
+            return NoteOutcome("error")
+        try:
+            outcome = await asyncio.wait_for(fut, timeout + ENCODE_ALLOWANCE_S)
+        except TimeoutError:
+            return NoteOutcome("timeout", latency_ms=int((timeout + ENCODE_ALLOWANCE_S) * 1000), called=True)
         finally:
             self.running -= 1
         if outcome.status == 429:
             self.backoff_until = self._clock() + BACKOFF_S
         return outcome
 
+    def _take_slot(self) -> int | None:
+        with self._slots_lock:
+            for k in range(self._max_threads):
+                if k not in self._slots:
+                    self._slots.add(k)
+                    return k
+        return None
+
+    def _give_slot(self, slot: int) -> None:
+        with self._slots_lock:
+            self._slots.discard(slot)
+
+    @property
+    def threads_busy(self) -> int:
+        with self._slots_lock:
+            return len(self._slots)
+
+    def _call_thread(self, loop: asyncio.AbstractEventLoop, fut: asyncio.Future[NoteOutcome], slot: int, rgb: Any, timeout: float) -> None:
+        """A daemon thread per call (never joined at exit): encode, one call, judge."""
+        try:
+            out = run_note(self.client, rgb, timeout)
+        except BaseException:  # noqa: BLE001 - run_note never raises; this is belt and braces
+            out = NoteOutcome("error")
+        finally:
+            self._give_slot(slot)
+
+        def deliver() -> None:
+            if not fut.done():
+                fut.set_result(out)
+
+        try:
+            loop.call_soon_threadsafe(deliver)
+        except RuntimeError:  # the loop closed (shutdown): nobody waits for this note
+            pass
+
     def close(self) -> None:
         self.closed = True
         for task in self._tasks:
             task.cancel()
-        self._executor.shutdown(wait=False, cancel_futures=True)
 
 
 # ── the pipeline thread's tap ───────────────────────────────────────────
@@ -699,6 +848,11 @@ class SceneWorker:
         self._uploads: deque[str] = deque()
         self._upload_wake: asyncio.Event | None = None
         self._uploading = False
+        self._uploading_id: str | None = None
+        self._upload_task: asyncio.Future[str] | None = None
+        self._erase_gen = 0
+        #: notes completed since a note was last posted OK (the failing-run back-off)
+        self._unposted_run = 0
         # counters (the socket summary)
         self.counts: Counter[str] = Counter()
         self.latencies: list[int] = []
@@ -724,9 +878,22 @@ class SceneWorker:
             task.cancel()
 
     def erase(self) -> None:
-        """``erase_local``: the booking's integrity data is gone: no kept frame stays."""
+        """``erase_local``: the booking's integrity data is gone: no kept frame stays, and an upload
+        in flight is cancelled (and, between its steps, refused by the erase mark)."""
+        self._erase_gen += 1
         self._store.clear()
         self._uploads.clear()
+        task = self._upload_task
+        if task is not None and not task.done():
+            task.cancel()
+
+    def vision_off(self) -> None:
+        """A re-bind no longer carries ``scene`` (vision switched off for the booking): stop for
+        this socket. A later bind never starts it again."""
+        if self.stopped:
+            return
+        self._stop()
+        self._log.warn(EVENT, phase="stopped", outcome="bind_off")
 
     def _stop(self) -> None:
         if not self.stopped:
@@ -734,8 +901,12 @@ class SceneWorker:
             self.tap.cancel()
             self._pending = None
             self._flight = None
+        self._erase_gen += 1
         self._store.clear()
         self._uploads.clear()
+        task = self._upload_task
+        if task is not None and not task.done():
+            task.cancel()
         self._posts.clear()
         self._held = None
 
@@ -872,6 +1043,8 @@ class SceneWorker:
         pending = self._pending
         if pending is None or (self._last_start is not None and now - self._last_start < MIN_GAP_S):
             return
+        if self._unposted_run >= FAIL_RUN and not pending.look_ids and self._last_start is not None and now - self._last_start < FAIL_GAP_S:
+            return  # a failing run: at most one try a minute (a look is still served)
         self._pending = None
         blocked = "no_face" if face == "absent" else ("no_frame" if video == "stalled" or why in ("lag", "stalled") else None)
         if blocked is not None:
@@ -926,6 +1099,7 @@ class SceneWorker:
         if self.stopped or cur is not self._flight:
             return
         self._flight = None
+        self._unposted_run += 1  # back to 0 when a note is posted OK
         if out.called:
             self.latencies.append(int(out.latency_ms))
             self.work_ms.append(int(out.work_ms))
@@ -1064,6 +1238,8 @@ class SceneWorker:
             outcome = await self._api_call(self._api.scene_note({**body, "age_ms": age}), POST_TIMEOUT_S)
             if outcome == "ok":
                 self.counts["posted"] += 1
+                if "note" in body:
+                    self._unposted_run = 0
             elif outcome == "no_session" and not self._posts:
                 self._held = (body, built)
                 if not self._held_logged:
@@ -1157,13 +1333,20 @@ class SceneWorker:
 
     def _expire(self) -> None:
         now = self._clock()
-        for key in [k for k, v in self._store.items() if now - v.at > KEEP_S and not (v.kept and k in self._uploads)]:
+        for key in [k for k, v in self._store.items() if now - v.at > KEEP_S and not self._held_for_upload(k)]:
             del self._store[key]
 
+    def _held_for_upload(self, note_id: str) -> bool:
+        return note_id in self._uploads or note_id == self._uploading_id
+
     def _keep_store(self, note_id: str, entry: _Kept) -> None:
+        """At most 20, the oldest out first, but never a frame a keep already queued (``keep``
+        answered ``queued`` for it). With no other room the new frame is simply not kept."""
         self._expire()
         while len(self._store) >= KEEP_MAX:
-            oldest = next(iter(self._store))
+            oldest = next((k for k in self._store if not self._held_for_upload(k)), None)
+            if oldest is None:
+                return
             del self._store[oldest]
         self._store[note_id] = entry
 
@@ -1180,14 +1363,24 @@ class SceneWorker:
             if entry is None:
                 continue
             self._uploading = True
+            self._uploading_id = note_id
+            task = asyncio.ensure_future(self._upload(note_id, entry, self._erase_gen))
+            self._upload_task = task
             try:
-                outcome = await asyncio.wait_for(self._upload(note_id, entry), timeout=KEEP_TIMEOUT_S)
-            except TimeoutError:
-                outcome = "timeout"
-            except Exception:  # noqa: BLE001 - an upload never reaches the call's analysis
-                outcome = "error"
+                done, _ = await asyncio.wait({task}, timeout=KEEP_TIMEOUT_S)
+                if not done:
+                    task.cancel()
+                    outcome = "timeout"
+                elif task.cancelled():
+                    outcome = "erased_here"  # an erase arrived while it was in flight
+                elif task.exception() is not None:
+                    outcome = "error"  # an upload never reaches the call's analysis
+                else:
+                    outcome = task.result()
             finally:
                 self._uploading = False
+                self._uploading_id = None
+                self._upload_task = None
             if outcome == "ok":
                 self.counts["kept"] += 1
             else:
@@ -1199,16 +1392,22 @@ class SceneWorker:
                 self._stop()
                 self._log.warn(EVENT, phase="stopped", outcome=outcome)
 
-    async def _upload(self, note_id: str, entry: _Kept) -> str:
+    async def _upload(self, note_id: str, entry: _Kept, gen: int) -> str:
+        """still-url, PUT, still-done. An erase (or a stop) between any two steps ends it: no frame
+        byte and no note leaves the machine after an erase is received."""
         jpeg = entry.jpeg
         if not 1 <= len(jpeg) <= MAX_STILL_BYTES:
             return "too_big"
         base = {"booking_id": self.booking_id, "epoch": self.epoch, "note_id": note_id}
         res = await self._api.scene_still_url({**base, "bytes": len(jpeg), "sha256": hashlib.sha256(jpeg).hexdigest()})
+        if gen != self._erase_gen or self.stopped:
+            return "erased_here"
         if not res.ok:
             return str(res.outcome)
         answer = res.body if isinstance(res.body, dict) else {}
         upload = await self._api.put_object(answer.get("put_url"), answer.get("headers") or {}, jpeg, self._allowed_hosts)
+        if gen != self._erase_gen or self.stopped:
+            return "erased_here"
         if upload != "ok":
             return "put_" + upload
         done = await self._api.scene_still_done(
