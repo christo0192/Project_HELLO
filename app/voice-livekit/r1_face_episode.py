@@ -90,6 +90,10 @@ FACE_LINE_PLAYOUT_SECONDS = 30.0
 PROTECTED_WAIT_SECONDS = 60.0
 #: an off-driver task waits this long for the driver to start the hold before it replays its own line
 HANDOVER_START_SECONDS = 15.0
+#: S1: at the exit the facts rows wait at most this long for face posts still in flight before
+#: the count is read (the drain gives all its writes 10 s, so the rows keep time to post; a post
+#: that hangs never holds the close longer than this)
+FACE_POSTS_DRAIN_SECONDS = 2.0
 #: the hold re-reads presence at least this often (12 s without a packet turns it unknown)
 HOLD_POLL_SECONDS = 1.0
 #: B2 backstop: a hold that says no face line for this long is released (the longest gap the engine
@@ -98,7 +102,7 @@ HOLD_BACKSTOP_SECONDS = 35.0
 
 
 class FaceHoldStuck(Exception):
-    """The hold went ``HOLD_BACKSTOP_SECONDS`` without a face line (its type is the logged reason)."""
+    """The hold went ``HOLD_BACKSTOP_SECONDS`` without a face line (its type is the reason)."""
 
 #: failures of the face code in one session before the face mode is switched off for it (D1)
 FACE_MAX_FAILURES = 3
@@ -1208,6 +1212,19 @@ class FaceEpisodeMixin:
             return
         face.posts.add(task)
         task.add_done_callback(face.posts.discard)
+
+    async def _face_posts_settled(self, timeout: float = FACE_POSTS_DRAIN_SECONDS) -> None:
+        """S1: wait (at most ``timeout``) for utterance posts still in flight, so the count read
+        after it includes a row stored in the last second.  Never raises."""
+        try:
+            face = self._face
+            pending = [task for task in (face.posts if face is not None else ()) if not task.done()]
+            if pending:
+                await asyncio.wait(pending, timeout=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the count must never block the exit
+            self._face_fail("posts", exc)
 
     async def _face_deliver(self, body: Mapping[str, Any]) -> None:
         word, status = "network", None

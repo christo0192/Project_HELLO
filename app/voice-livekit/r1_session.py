@@ -5368,9 +5368,26 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         poster = getattr(self.writer, "admin_log", None)
         if not callable(poster) or not events:
             return
-        task = asyncio.ensure_future(self._post_fidelity(poster, events))
+        task = asyncio.ensure_future(self._post_fidelity_counted(poster, events))
         self._turn_writes.add(task)
         task.add_done_callback(self._turn_writes.discard)
+
+    async def _post_fidelity_counted(
+        self, poster: Callable[..., Awaitable[Any]], events: list[dict[str, Any]]
+    ) -> None:
+        """FACE hook (S1): utterance posts still in flight are waited for (bounded), and the
+        ``integrity_utterances`` count is read again, before the facts row is posted."""
+        if self._face is not None and self._face.posts:
+            await self._face_posts_settled()
+            count = self._face_facts().get("integrity_utterances")
+            for event in events:
+                payload = event.get("payload")
+                if (
+                    event.get("event_type") == "session_facts" and isinstance(payload, dict)
+                    and "integrity_utterances" in payload and count is not None
+                ):
+                    payload["integrity_utterances"] = count
+        await self._post_fidelity(poster, events)
 
     def _log_latency_summary(self) -> None:
         """Log one line per statistic using numbers and labels only.
@@ -5415,17 +5432,17 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
 
     def _queue_utterance_count(self) -> None:
         """A ``session_facts`` row with only ``integrity_utterances``, for a session that posted
-        utterance rows but never entered the role-play (it gets no full facts row)."""
+        utterance rows but never entered the role-play (it gets no full facts row).  The count
+        is read after the posts still in flight settle (S1, bounded)."""
         try:
-            count = self._face_facts().get("integrity_utterances")
             poster = getattr(self.writer, "admin_log", None)
-            if not count or not callable(poster):
+            if not callable(poster):
                 return
-            event = {
-                "event_type": "session_facts", "turn_index": None, "family_id": None,
-                "payload": {"integrity_utterances": int(count)},
-            }
-            task = asyncio.ensure_future(self._post_fidelity(poster, [event]))
+            if not self._face_facts().get("integrity_utterances") and not (
+                self._face is not None and self._face.posts
+            ):
+                return
+            task = asyncio.ensure_future(self._post_utterance_count(poster))
             self._turn_writes.add(task)
             task.add_done_callback(self._turn_writes.discard)
         except Exception as exc:  # noqa: BLE001 - the count must never block the exit
@@ -5433,6 +5450,17 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
                 "unknown_event", error_type="r1_face_count_failed",
                 error_category=_error_type_of(exc),
             )
+
+    async def _post_utterance_count(self, poster: Callable[..., Awaitable[Any]]) -> None:
+        await self._face_posts_settled()
+        count = self._face_facts().get("integrity_utterances")
+        if not count:
+            return
+        event = {
+            "event_type": "session_facts", "turn_index": None, "family_id": None,
+            "payload": {"integrity_utterances": int(count)},
+        }
+        await self._post_fidelity(poster, [event])
 
     def _repair_facts(self) -> dict[str, Any]:
         """M032 S6: the labels and counts the repairs add to ``session_facts`` (flags on only)."""

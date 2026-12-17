@@ -284,6 +284,64 @@ class TestNothingHoldsForEver(FaceCase):
         self.assertFalse(sim.task.done())
 
 
+class TestTheExitWaitsForFacePosts(FaceCase):
+    """Review of #649, S1: a row still in flight at the exit is in the count it lands in time."""
+
+    async def test_a_post_in_flight_at_the_exit_is_counted(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        posted: list[dict] = []
+
+        async def admin_log(event_type: str, **row: Any) -> None:
+            posted.append({"event_type": event_type, **row})
+
+        sim.interview.writer.admin_log = admin_log
+        gate = asyncio.Event()
+
+        async def slow_route(body: Any) -> tuple[int, str]:
+            sim.posts.append(body)
+            await gate.wait()
+            return 200, "ok"
+
+        sim.interview._face_poster = slow_route
+        self.send(sim, "absent", episode="72-1")
+        await self.beat(sim, 3, "absent", episode="72-1")
+        self.assertTrue(sim.interview._face.posts)  # her first line's row is still in flight
+        self.assertEqual(sim.interview._face_facts(), {"integrity_utterances": 0})
+        asyncio.get_running_loop().call_later(0.2, gate.set)  # it lands well inside the bound
+        await self.stop(sim)
+        facts = [event["payload"] for event in posted if event["event_type"] == "session_facts"]
+        self.assertEqual(facts, [{"integrity_utterances": len(self.rows(sim))}])
+        self.assertGreater(len(self.rows(sim)), 0)
+
+    async def test_the_full_facts_row_reads_the_count_after_the_posts_settle(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        gate = asyncio.Event()
+
+        async def slow_route(body: Any) -> tuple[int, str]:
+            sim.posts.append(body)
+            await gate.wait()
+            return 200, "ok"
+
+        sim.interview._face_poster = slow_route
+        self.send(sim, "absent", episode="73-1")
+        await self.beat(sim, 3, "absent", episode="73-1")
+        events = [{"event_type": "session_facts", "turn_index": None, "family_id": None,
+                   "payload": {"roleplay_seconds": 1.0, **sim.interview._face_facts()}}]
+        self.assertEqual(events[0]["payload"]["integrity_utterances"], 0)
+        posted: list[dict] = []
+
+        async def admin_log(event_type: str, **row: Any) -> None:
+            posted.append(row["payload"])
+
+        asyncio.get_running_loop().call_later(0.2, gate.set)
+        await sim.interview._post_fidelity_counted(admin_log, events)
+        self.assertEqual(posted, [{"roleplay_seconds": 1.0, "integrity_utterances": len(self.rows(sim))}])
+        self.assertGreater(len(self.rows(sim)), 0)
+        await self.stop(sim)
+
+
 class TestFollowUp20261217(FaceCase):
     async def test_only_rows_the_route_stored_are_counted(self) -> None:
         sim = await self.boot_face("on")
