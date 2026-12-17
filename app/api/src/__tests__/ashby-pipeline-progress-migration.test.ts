@@ -276,6 +276,9 @@ describe('0138 shape', () => {
       // 0215_phone_jd_1500.sql (Christy reads 1,500 characters of the job description) re-declares
       // get_phone_assessment_state with one changed line; it touches none of these tables.
       '0215_phone_jd_1500.sql',
+      // 0218_candidate_lead_lane.sql (cold and warm leads on the Candidates page) re-declares the list reads and
+      // adds three lane functions; it touches no table.
+      '0218_candidate_lead_lane.sql',
     ]);
   });
 

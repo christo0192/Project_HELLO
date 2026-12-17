@@ -52,10 +52,14 @@
  * serverFilterParams). Unlike the page's presets, a date the server is sent is never dropped: a malformed
  * day, a day that does not exist or a start after its end is a 400, so a list is never quietly wider than
  * its chip. `ashby=active|paused` is still read (older tabs, old links); the page no longer sends it.
+ *
+ * THE LEAD LANE (0218, owner 2026-12-17). `lead=cold|warm`: New Lead (cold) or Hello Christy (warm) leads, from
+ * the link the row takes its job from (lib/candidate-lead-lane.ts). Any other value is dropped, as the page does.
  */
 import { z } from 'zod';
 import { isTaDecisionEnabled, TA_DECISIONS, type TaDecision } from './candidate-ta-decision.js';
 import { CANDIDATE_GROUP_ORDER, type CandidateGroup } from './candidate-facts/candidate-group.js';
+import { isLeadLane, type LeadLane } from './candidate-lead-lane.js';
 
 /** The display status keys, in the page's order (candidateFilters.ts CANDIDATE_STATUS_ORDER). */
 export const CANDIDATE_STATUS_ORDER = [
@@ -100,7 +104,7 @@ const text = (max: number) => z.string().max(max).refine(NO_NUL, 'must not hold 
 /** The list keys the server understands (the page's own address keys). */
 export const LIST_FILTER_KEYS = [
   'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric',
-  'ta', 'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'q', 'page', 'size', 'sort', 'dir',
+  'ta', 'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead', 'q', 'page', 'size', 'sort', 'dir',
 ] as const;
 
 /** The keys understood only while their switch is on (0198 `ta`: CANDIDATE_TA_DECISION). */
@@ -144,6 +148,7 @@ export const candidateListQuerySchema = z.object({
   added_to: text(16),
   scored_from: text(16),
   scored_to: text(16),
+  lead: text(16),
   q: text(1000),
   page: text(32),
   size: text(8),
@@ -179,6 +184,8 @@ export interface CandidateListFilters {
   added?: DayRange;
   /** The scorecard-date range (0207), as `added`. */
   scored?: DayRange;
+  /** The lead lane (0218); absent for every lead. */
+  lead?: LeadLane;
   query: string;
 }
 
@@ -298,6 +305,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
   const scored = dayRangeOf(raw.scored_from, raw.scored_to);
   if (scored === 'invalid') return { ok: false, field: 'scored' };
   const groups = pick(raw.group, GROUP_ORDER);
+  const lead = raw.lead?.trim();
   return {
     ok: true,
     filters: {
@@ -317,6 +325,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
       ...(groups.length > 0 ? { groups } : {}),
       ...(added ? { added } : {}),
       ...(scored ? { scored } : {}),
+      ...(isLeadLane(lead) ? { lead } : {}),
       query: normalizeCandidateQuery(raw.q),
     },
     view: {
@@ -435,6 +444,8 @@ export interface CandidateListSqlQuery {
   added_to: string | null;
   scored_from: string | null;
   scored_to: string | null;
+  /** The lead lane (0218 candidate_list_lead); null for every lead. */
+  lead: LeadLane | null;
   /** The search terms (the page's tokens). Named `terms` in the query object. */
   terms: string[];
   phone_terms: Array<string | null>;
@@ -473,6 +484,7 @@ export function buildCandidateListQuery(
     added_to: filters.added?.to ?? null,
     scored_from: filters.scored?.from ?? null,
     scored_to: filters.scored?.to ?? null,
+    lead: filters.lead ?? null,
     terms: search.tokens,
     phone_terms: withPhone ? search.phoneTokens : search.tokens.map(() => null),
     whole_phone: withPhone ? search.wholePhone : null,

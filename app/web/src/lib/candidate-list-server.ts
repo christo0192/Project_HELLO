@@ -263,6 +263,8 @@ export const LIST_FILTER_KEYS = [
   'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'q', 'rubric', 'ta',
   // 2026-12-16: the candidate groups and the two date filters, as the server takes them (India days, inclusive).
   'group', 'added_from', 'added_to', 'scored_from', 'scored_to',
+  // 0218: the lead lane. An API that predates it answers 422, and that query is the legacy list's.
+  'lead',
 ] as const;
 /** The list's view keys. */
 export const LIST_VIEW_KEYS = ['page', 'size', 'sort', 'dir'] as const;
@@ -446,6 +448,11 @@ export interface CandidateFacetsAnswer {
   group?: Record<string, number>;
   group_sub?: Record<string, number>;
   group_total?: number;
+  /**
+   * The lead lanes (0218): `all` the view with every filter but the lane, then warm and cold. ABSENT from
+   * an API or a database that predates them: the Lead type control is then not shown.
+   */
+  lead?: { all: number; warm: number; cold: number };
 }
 
 /** The group not counted this time (`rubric_group=0`): the caller keeps the last full one for the job. */
@@ -670,6 +677,7 @@ export function readFacetsAnswer(raw: unknown): CandidateFacetsAnswer {
           ...(typeof raw.group_total === 'number' && Number.isFinite(raw.group_total) ? { group_total: raw.group_total } : {}),
         }
       : {}),
+    ...(isRecord(raw.lead) ? { lead: { all: num(raw.lead.all), warm: num(raw.lead.warm), cold: num(raw.lead.cold) } } : {}),
   };
 }
 

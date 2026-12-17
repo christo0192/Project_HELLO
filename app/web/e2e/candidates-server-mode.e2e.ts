@@ -44,7 +44,10 @@ async function shownState(page: Page) {
   // The colour bar (2026-12-16): its total and its eight numbers.
   const bar = (await page.locator('[data-group-bar] [data-group-total]').textContent())?.trim() ?? '';
   const groups = await page.locator('[data-group-bar] [data-group-count]').allTextContents();
-  return { heading, names, pager, bar, groups };
+  // The lead type (0218): its three choices and their counts.
+  const leadControl = page.locator('[data-lead-filter]');
+  const lead = (await leadControl.count()) > 0 ? ((await leadControl.textContent())?.trim() ?? '') : '';
+  return { heading, names, pager, bar, groups, lead };
 }
 
 function forgetFailedResponses(app: AppHarness) {
@@ -55,7 +58,9 @@ function forgetFailedResponses(app: AppHarness) {
 test.describe('Candidates page', () => {
   for (const address of ['/candidates', '/candidates?status=screened', '/candidates?sort=score&dir=asc&size=25', '/candidates?sort=date&dir=asc', '/candidates?page=2', '/candidates?q=a',
     // 2026-12-16: the groups, a Disconnected reason and a date filter.
-    '/candidates?group=select,disconnected', '/candidates?group=disconnected&status=archived_unscreened', '/candidates?added=7d']) {
+    '/candidates?group=select,disconnected', '/candidates?group=disconnected&status=archived_unscreened', '/candidates?added=7d',
+    // 0218: a lead type.
+    '/candidates?lead=cold']) {
     test(`shows the same thing in both modes at ${address}`, async ({ app, page }) => {
       app.db.reviewMarks.enabled = true;
       await app.goto(address);

@@ -46,6 +46,7 @@ import {
 } from './candidate-list-query.js';
 import { isTaDecision, isTaDecisionEnabled, TA_DECISIONS } from './candidate-ta-decision.js';
 import { CANDIDATE_GROUP_ORDER, isCandidateGroup, type CandidateGroup } from './candidate-facts/candidate-group.js';
+import { isLeadLane } from './candidate-lead-lane.js';
 
 const logger = createLogger('candidates');
 
@@ -54,7 +55,7 @@ export const LIST_ROW_KEYS = [
   'id', 'name', 'email', 'phone_e164', 'phone_valid', 'skills', 'experience_years', 'status', 'role_id',
   'created_at', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type', 'ashby_job_status',
   'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at', 'review_state',
-  'reviewed_at', 'reviewed_by', 'rubric', 'ta_decision', 'group', 'group_sub', 'scorecard_at',
+  'reviewed_at', 'reviewed_by', 'rubric', 'ta_decision', 'group', 'group_sub', 'scorecard_at', 'lead_lane',
 ] as const;
 
 export type ListRow = Record<(typeof LIST_ROW_KEYS)[number], unknown>;
@@ -83,6 +84,8 @@ export type ReadResult<T> =
   | { kind: 'ok'; body: T }
   | { kind: 'missing' }
   | { kind: 'invalid' }
+  /** A filter this database cannot apply (`lead` before 0218): the route answers 422, the web goes legacy. */
+  | { kind: 'unsupported'; keys: string[] }
   | { kind: 'failed' };
 
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -124,6 +127,11 @@ export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole'])
     }
     if (key === 'group_sub') {
       ordered[key] = raw.group === 'disconnected' && typeof raw[key] === 'string' ? raw[key] : null;
+      continue;
+    }
+    // 0218: warm | cold, else null (no lane, or a database before 0218).
+    if (key === 'lead_lane') {
+      ordered[key] = isLeadLane(raw[key]) ? raw[key] : null;
       continue;
     }
     ordered[key] = raw[key] ?? null;
@@ -421,6 +429,9 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
   const ownerOf = (p: CandidateListPrincipal): string | null => (p.appRole === 'interviewer' ? p.id : null);
   const map = <T>(r: ReadResult<Json>, f: (body: Json) => T): ReadResult<T> =>
     (r.kind === 'ok' ? { kind: 'ok', body: f(r.body) } : r);
+  /** A lane filter a database before 0218 would ignore (its answer lacks `lead_ready`): never a wider list. */
+  const laneGate = (filters: CandidateListFilters, r: ReadResult<Json>): ReadResult<Json> =>
+    (filters.lead && r.kind === 'ok' && r.body.lead_ready !== true ? { kind: 'unsupported', keys: ['lead'] } : r);
   const asOf = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 
   return {
@@ -443,13 +454,13 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           },
         };
       }
-      const r = await read('candidate_list_page', {
+      const r = laneGate(filters, await read('candidate_list_page', {
         p_query: buildCandidateListQuery(principal, filters, view),
         p_limit: view.size,
         p_offset: keyset ? 0 : offset,
         p_after: anchor.after ?? null,
         p_before: anchor.before ?? null,
-      }, ownerOf(principal));
+      }, ownerOf(principal)));
       return map(r, (data) => ({
         rows: rowsOf(data.rows, principal.appRole),
         page: keyset ? null : view.page,
@@ -471,13 +482,14 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       view: CandidateListView,
       opts: { rubricGroup?: boolean } = {},
     ): Promise<ReadResult<Json>> {
-      const r = await read('candidate_list_facets', {
+      const r = laneGate(filters, await read('candidate_list_facets', {
         p_query: { ...buildCandidateListQuery(principal, filters, view), rubric_group: opts.rubricGroup ?? true },
-      }, ownerOf(principal));
+      }, ownerOf(principal)));
       return map(r, (data) => {
         const review = isRecord(data.review) ? data.review : {};
         const jobs = isRecord(data.job_state) ? data.job_state : {};
         const arriving = isRecord(data.arriving) ? data.arriving : {};
+        const lead = isRecord(data.lead) ? data.lead : null;
         return {
           total: count(data.total),
           status: counts(data.status),
@@ -497,6 +509,8 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           ...(isTaDecisionEnabled() ? { ta_decision: taGroupOf(data.ta_decision) } : {}),
           // Candidate groups (0207): over the view with every filter but the group and the status.
           ...groupCountsOf(data),
+          // Lead lanes (0218): over the view with every filter but the lane; absent before 0218 (the web hides it).
+          ...(lead ? { lead: { all: count(lead.all), warm: count(lead.warm), cold: count(lead.cold) } } : {}),
           search_capped: data.search_capped === true,
           facts_as_of: asOf(data.facts_as_of),
           pending_refresh: count(data.pending_refresh),
@@ -510,10 +524,10 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       view: CandidateListView,
       current: string,
     ): Promise<ReadResult<ReviewNextAnswer>> {
-      const r = await read('candidate_list_review_next', {
+      const r = laneGate(filters, await read('candidate_list_review_next', {
         p_query: buildCandidateListQuery(principal, filters, view),
         p_current: current,
-      }, ownerOf(principal));
+      }, ownerOf(principal)));
       return map(r, (data) => ({
         next_id: typeof data.next_id === 'string' ? data.next_id : null,
         others_not_reviewed: count(data.others_not_reviewed),

@@ -42,6 +42,7 @@ import {
   ServerListOff,
   ServerListUnsupported,
   LIST_QUERY_MAX,
+  LIST_FILTER_KEYS,
 } from './candidate-list-server';
 import { EMPTY_CANDIDATE_FILTERS, DEFAULT_CANDIDATE_VIEW } from '../components/talent/candidateFilters';
 import { serverRubricCapability, serverRubricFits, isFullRubricGroup } from './candidate-list-server';
@@ -398,4 +399,12 @@ describe('S11b: the Rubric group, the capability and the pick fields', () => {
     auth.me = null;
   });
 
+});
+
+describe('the lead type (0218)', () => {
+  it('facets carry the lane counts only when the server sends them; lead is a key the server is sent', () => {
+    expect(readFacetsAnswer({ lead: { all: 9, warm: 5, cold: 3 } }).lead).toEqual({ all: 9, warm: 5, cold: 3 });
+    expect(readFacetsAnswer({ total: 1 })).not.toHaveProperty('lead');
+    expect(LIST_FILTER_KEYS).toContain('lead');
+  });
 });
