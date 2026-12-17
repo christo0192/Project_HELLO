@@ -36,6 +36,8 @@ export const HIKU_READS_PER_TURN = 10;
 export interface HikuReadAccessToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
   turnMemo: (ctx: HikuToolContext) => Map<string, unknown> | null;
+  /** Calibration slice 2: the continuous engine lifts the per-question cap (design 5); default HIKU_READS_PER_TURN. */
+  readsPerTurn?: number;
 }
 
 const ADMIN = ['admin'] as const;
@@ -45,7 +47,7 @@ function takeTurnCall(deps: HikuReadAccessToolDeps, ctx: HikuToolContext, key: s
   const memo = deps.turnMemo(ctx);
   if (!memo) return false;
   const used = typeof memo.get(key) === 'number' ? (memo.get(key) as number) : 0;
-  if (used >= HIKU_READS_PER_TURN) return false;
+  if (used >= (deps.readsPerTurn ?? HIKU_READS_PER_TURN)) return false;
   memo.set(key, used + 1);
   return true;
 }

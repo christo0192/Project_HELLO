@@ -151,7 +151,9 @@ describe('the read tool catalogue', () => {
     const result = await t.handler({}, ctx);
     const shaped = t.shaper((result as { raw: unknown }).raw, {});
     expect(shaped.data).toMatchObject({ effort: 'requested: medium', allowance: { utilization: 0.42 }, capabilities_on: ['reads'] });
-    expect(t.shaper({ effort: 'requested: max', model: `x${AT}y`, login_state: 'Ok Now', extra: PII }, {}).data).toMatchObject({ effort: null, model: null, login_state: 'unknown' });
+    expect(t.shaper({ effort: 'requested: extreme', model: `x${AT}y`, login_state: 'Ok Now', extra: PII }, {}).data).toMatchObject({ effort: null, model: null, login_state: 'unknown' });
+    // Calibration slice 2 (decision 8): the effort is one setting, so any of the CLI's levels reads back.
+    expect(t.shaper({ effort: 'requested: high' }, {}).data).toMatchObject({ effort: 'requested: high' });
   });
 
   it('hiku.status rounds money to two decimals (run 7: "0.3238" was read out as spend)', () => {

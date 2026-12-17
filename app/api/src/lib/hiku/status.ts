@@ -8,7 +8,7 @@
  */
 
 import { displayUtilization } from './budget.js';
-import { HIKU_CAPABILITIES, HIKU_EFFORT_REQUESTED, type HikuConfig } from './config.js';
+import { HIKU_CAPABILITIES, type HikuConfig } from './config.js';
 import type { HikuStore } from './store.js';
 
 export interface HikuStatusView {
@@ -56,7 +56,7 @@ export async function buildHikuStatus(input: { config: HikuConfig; store: HikuSt
     login_state: runtime.loginState,
     halted: runtime.halted,
     model: config.model,
-    effort: `requested: ${HIKU_EFFORT_REQUESTED}`,
+    effort: `requested: ${config.effort}`,
     allowance: {
       utilization: utilization === null ? null : round4(utilization),
       resets_at: utilization === null ? null : runtime.allowanceResetsAt,

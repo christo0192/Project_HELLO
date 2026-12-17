@@ -1,0 +1,543 @@
+/**
+ * Ask Hiku, calibration slice 2: one continuous model run per question (HIKU_ENGINE=continuous).
+ *
+ * The step engine (engine.ts) asks the model once per step and parses an actions block. Here the model runs
+ * once per question in the brain (POST /v1/turn) and calls Hiku's tools itself over MCP; each call comes back
+ * to this engine and goes through the very same path as before: executeToolCall (registry, role, capability,
+ * argument checks, recorder, redaction, verify, change log) and handleOutcome (results, live proposals and
+ * their Confirm card, R27 stale cards, the previous_attempt_unresolved guard). What is shared is inherited:
+ * the claim and queue, the lease, cancel and wall clock, `end`, the recorder and the start-of-turn settling.
+ *
+ * What differs (design-calibration-2 and its decisions):
+ *  - The chat's CLI session is stored (0219) and resumed: the prompt carries only what is new since the
+ *    stored session (`last_seq`); a missing, unreadable or failed one is rebuilt from the chat's messages.
+ *    A run that fails before any tool call on a resumed session is tried once more on a rebuilt one
+ *    (decision 7: a session from another CLI version is tried first).
+ *  - Text the model writes between lookups is the status line only, one plain line, no guard (decision 5).
+ *  - A live proposal or ask_user ends the run: the model is told so, gets up to a minute to finish, and
+ *    whatever it writes after that is dropped. The run is not killed mid-call, so the stored session never
+ *    holds a cut-off call that a resume would repeat (the CLI repeats it, proven on 2.1.347).
+ *  - The guards only log (`guard_would_replace`), except a sentence saying a live action has happened
+ *    while that action's card in this chat was not executed: it is still corrected (decision 2).
+ *  - Cost is the CLI's cumulative figure minus the stored one; the daily budget counts USD only (decision 4).
+ *    Backstops: the run's wall clock (10 minutes), its USD cap (2, or what is left of today), and 2,550
+ *    calls; per-question step, lookup, loopback and read caps are lifted. The per-user loopback limiter is
+ *    waited out and never ends the run (decision 10).
+ *  - One step row per model run (a retry is step 2); tool call n is numbered step floor(n/51)+1, idx n%51.
+ */
+
+import { checkAdmission, type HikuAdmission } from './budget.js';
+import { sha256Hex } from './canonical.js';
+import { choicesCard, choicesTexts, parseChoices } from './choices.js';
+import type { HikuDriverCode } from './driver.js';
+import { HikuEngine, LeaseLost, LIMITER_WAIT_MARGIN_MS, MAY_HAVE_RUN, type HikuEngineDeps, type HikuTurnOutcome, type HikuTurnUser, type TurnRun } from './engine.js';
+import { checkClaims, replaceClaims } from './guards/claims.js';
+import { checkGrounding, groundingReasons } from './guards/grounding.js';
+import { istDate, newBoundary, renderStepInput, renderToolResultText, type HikuRenderedToolResult, type HikuSystemPrompt } from './render.js';
+import type { HikuSessionStore, HikuStoredSession } from './session-store.js';
+import type { HikuConversation } from './store.js';
+import { normalizeContinuousText } from './text.js';
+import { executeToolCall, HikuTurnToolLimits } from './tools/registry.js';
+import {
+  buildMcpCatalogue,
+  fromMcpName,
+  HIKU_ASK_USER_TOOL,
+  toMcpName,
+  type HikuTurnDriver,
+  type HikuTurnResult,
+  type HikuTurnToolAnswer,
+  type HikuTurnToolCall,
+} from './turn-client.js';
+
+/** What the model is told after a tool call (fixed server text; no user or model words). */
+export const HIKU_CONTINUOUS_NOTE = Object.freeze({
+  liveShown: 'A Confirm card is shown to the user. Nothing has run. End your turn now: write nothing more.',
+  askShown: 'Shown to the user. Their answer comes as the next message. End your turn now: write nothing more.',
+  ended: 'This turn has ended. Write nothing more.',
+  calls: 'This question has used all its lookups. Answer now with what you have found. If something is still unknown, say what in a few words.',
+  time: 'This question is nearly out of time. Answer now with what you have found. If something is still unknown, say what in a few words.',
+  badChoices: 'Those choices could not be shown: one to three questions, two to five options each, short labels. Fix them and call ask_user again, or answer in text.',
+});
+
+/** A run needs at least this much of the day's USD left to start (its own cap is then what is left). */
+export const CONTINUOUS_MIN_RUN_USD = 0.1;
+/** After a live proposal or ask_user, the run gets this long to end on its own before it is stopped. */
+export const CONTINUOUS_WRAP_UP_MS = 60_000;
+/** Tool calls stop with the time note when less than this is left of the run's wall clock. */
+export const CONTINUOUS_TIME_NOTE_MS = 60_000;
+/** The longest a per-user limiter wait may take inside one call (decision 10). */
+const LIMITER_WAIT_MAX_MS = 60_000;
+const CALLS_PER_STEP_ROW = 51;
+const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+/** Failures of the stream itself (the brain restarted, the connection dropped): `brain_lost`. */
+const BRAIN_LOST = new Set(['brain_connection', 'stream_ended_without_result', 'stream_silent', 'tool_result_not_delivered']);
+
+export interface HikuContinuousDeps {
+  driver: HikuTurnDriver;
+  sessions: HikuSessionStore;
+  systemPrompt: HikuSystemPrompt;
+}
+
+/** The candidate ids a call's args and result name (every UUID under a key that mentions a candidate). */
+export function candidateIdsIn(value: unknown, into: Set<string> = new Set(), under = false, depth = 0): Set<string> {
+  if (depth > 12 || value === null || value === undefined) return into;
+  if (typeof value === 'string') {
+    if (under) for (const m of value.matchAll(UUID_RE)) into.add(m[0].toLowerCase());
+  } else if (Array.isArray(value)) {
+    for (const v of value) candidateIdsIn(v, into, under, depth + 1);
+  } else if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) candidateIdsIn(v, into, under || /candidate/i.test(k), depth + 1);
+  }
+  return into;
+}
+
+/** One line for the status line: markdown marks out, spaces folded, at most 80 characters. */
+export function statusLine(text: string): string | null {
+  const line = text.replace(/\*\*|__|^#+\s*/gm, '').replace(/\s+/g, ' ').trim();
+  if (line === '') return null;
+  return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
+}
+
+interface RunState {
+  calls: number;
+  /** Text since the last tool call (the reply written beside a live proposal or ask_user). */
+  pendingText: string;
+  statusNote: string | null;
+  ended: 'live' | 'ask' | null;
+  /** The turn already ended inside a tool call (cancel, wall clock, a card that could not be made). */
+  outcome: HikuTurnOutcome | null;
+  candidateIds: Set<string>;
+}
+
+export class HikuContinuousEngine extends HikuEngine {
+  constructor(deps: HikuEngineDeps, private readonly continuous: HikuContinuousDeps) {
+    super(deps);
+    if (continuous.systemPrompt.text.includes('@')) throw new Error('hiku_system_prompt_contains_at_sign');
+  }
+
+  /** Decision 4: USD only (a question is not a step), with a run's minimum left. */
+  override async checkTurnAdmission(user: HikuTurnUser): Promise<HikuAdmission> {
+    const runtime = await this.store.getRuntimeState();
+    const nowMs = this.clock();
+    const first = checkAdmission({ config: this.config, userId: user.id, role: user.role, runtime, usage: null, nowMs });
+    if (!first.ok) return first;
+    const usage = await this.store.budgetUsage(user.id, this.nowIso());
+    return checkAdmission({ config: this.config, userId: user.id, role: user.role, runtime, usage, nowMs, usdOnly: { reserveUsd: CONTINUOUS_MIN_RUN_USD } });
+  }
+
+  protected override async execute(run: TurnRun, progress: Record<string, unknown> | null, chatKindOverride?: string): Promise<HikuTurnOutcome> {
+    const conversation = await this.store.getConversation(run.turn.conversationId);
+    if (!conversation || conversation.ownerId !== run.user.id) return this.end(run, 'failed', 'conversation_not_found', null);
+    run.lastSeq = conversation.lastSeq;
+
+    const claimed = await this.claim(run);
+    if (claimed !== 'claimed') return claimed;
+    this.log('turn_claimed', { turn_id: run.turn.id });
+    const maxMs = this.config.continuous.maxMs;
+    run.wallDeadline = this.clock() + maxMs;
+    run.wallTimer = setTimeout(() => {
+      run.wallExpired = true;
+      run.wallCtrl.abort();
+    }, maxMs);
+    (run.wallTimer as { unref?: () => void }).unref?.();
+
+    const results: HikuRenderedToolResult[] = [...run.initialResults];
+    const allowTool = run.user.personal?.allowTool;
+    const access = { role: run.user.role, capabilities: this.config.capabilities, ...(allowTool ? { allowTool } : {}) };
+    const enabled = this.deps.registry.enabledFor(access);
+    await this.startOfTurn(run, results);
+    const stop = await this.stopReason(run);
+    if (stop) return stop;
+
+    const runtime = await this.store.getRuntimeState();
+    const usage = await this.store.budgetUsage(run.user.id, this.nowIso());
+    const admission = checkAdmission({ config: this.config, userId: run.user.id, role: run.user.role, runtime, usage, nowMs: this.clock(), usdOnly: { reserveUsd: CONTINUOUS_MIN_RUN_USD } });
+    if (!admission.ok) return this.end(run, 'failed', admission.code, { kind: 'notice', body: admission.message });
+    const left = Math.min(this.config.budgets.userDailyUsd - usage.userCostUsd, this.config.budgets.globalDailyUsd - usage.globalCostUsd);
+    const maxUsd = Math.floor(Math.max(CONTINUOUS_MIN_RUN_USD, Math.min(this.config.continuous.maxUsd, left)) * 100) / 100;
+
+    let stored = await this.readSession(run);
+    const tools = buildMcpCatalogue(enabled.map((name) => this.deps.registry.get(name)).filter((d) => d !== undefined));
+    const state: RunState = { calls: 0, pendingText: '', statusNote: null, ended: null, outcome: null, candidateIds: new Set() };
+    const limits = new HikuTurnToolLimits({ toolCallsPerStep: Number.MAX_SAFE_INTEGER, toolCallsPerTurn: Number.MAX_SAFE_INTEGER, liveProposalsPerTurn: this.config.limits.liveProposalsPerTurn });
+
+    let result: HikuTurnResult;
+    let attempt = 0;
+    for (;;) {
+      attempt += 1;
+      const sent = stored;
+      const prompt = await this.renderPrompt(run, { conversation, chatKind: chatKindOverride ?? conversation.kind, progress, enabled, results, since: sent?.lastSeq ?? null });
+      const wrapUp = new AbortController();
+      const wrap: { timer: ReturnType<typeof setTimeout> | null } = { timer: null };
+      const started = this.clock();
+      this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'thinking' } });
+      this.guard(run);
+      try {
+        result = await this.continuous.driver.turn({
+          requestId: `h${run.turn.id.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)}r${attempt}`,
+          system: this.continuous.systemPrompt.text,
+          prompt,
+          tools,
+          session: sent ? { id: sent.sessionId, data: sent.dataB64 } : null,
+          maxUsd,
+          timeoutMs: Math.max(10_000, run.wallDeadline - this.clock()),
+          effort: this.config.effort,
+          signal: AbortSignal.any([run.stepSignal, wrapUp.signal]),
+        }, {
+          onStatus: (text) => {
+            if (state.ended || state.outcome) return;
+            state.pendingText = state.pendingText === '' ? text : `${state.pendingText}\n${text}`;
+            state.statusNote = statusLine(text);
+          },
+          onRateLimit: () => undefined,
+          onRetry: (reason) => this.log('turn_retry', { turn_id: run.turn.id, code: `brain:${reason}` }),
+          onToolCall: async (call) => {
+            const answer = await this.toolCall(run, call, { state, limits, access, results });
+            if ((state.ended || state.outcome) && !wrap.timer) {
+              wrap.timer = setTimeout(() => wrapUp.abort(), state.outcome ? 0 : CONTINUOUS_WRAP_UP_MS);
+            }
+            return answer;
+          },
+        });
+      } catch (err) {
+        if (err instanceof LeaseLost || run.leaseLost) throw err;
+        result = { ok: false, code: 'spawn_failed', detail: 'driver_threw', usage: null, costCumulative: null, session: null, toolCalls: state.calls };
+      } finally {
+        if (wrap.timer) clearTimeout(wrap.timer);
+      }
+      this.guard(run);
+      if (state.outcome) {
+        await this.recordRun(run, attempt, result, sent, maxUsd, this.clock() - started);
+        return state.outcome;
+      }
+      if (result.ok && result.model !== this.config.model) {
+        await this.recordRun(run, attempt, result, sent, maxUsd, this.clock() - started);
+        result = { ok: false, code: 'model_mismatch', detail: `usage_models:${result.model}`, usage: null, costCumulative: null, session: null, toolCalls: result.toolCalls };
+      } else {
+        await this.recordRun(run, attempt, result, sent, maxUsd, this.clock() - started);
+      }
+      // Decision 7: a resumed session that fails before any tool call is rebuilt once (another CLI version,
+      // a file the CLI cannot read). Never after a live proposal or a question to the user.
+      if (!result.ok && sent && attempt === 1 && result.toolCalls === 0 && !state.ended && (result.code === 'bad_output' || result.code === 'spawn_failed') && !BRAIN_LOST.has(result.detail)) {
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: `${result.code}:${result.detail}`.slice(0, 120) });
+        await this.continuous.sessions.drop(run.turn.conversationId, run.user.id).catch(() => undefined);
+        stored = null;
+        continue;
+      }
+      break;
+    }
+
+    if (state.ended) {
+      // The Confirm card or the choices are up: what the model wrote after them is dropped.
+      if (result.ok) await this.saveSession(run, result, state);
+      return this.end(run, state.ended === 'live' ? 'awaiting_confirmation' : 'done', null, null);
+    }
+    if (!result.ok) {
+      if (BRAIN_LOST.has(result.detail) && !run.cancelled && !run.wallExpired) return this.end(run, 'failed', 'brain_lost', { kind: 'error', body: this.wentWrongText(run) });
+      return this.handleFailure(run, result.code);
+    }
+
+    const reply = await this.guardFinal(run, normalizeContinuousText(result.text), results);
+    if (reply === '') return this.end(run, 'failed', 'bad_output', { kind: 'error', body: this.wentWrongText(run) });
+    await this.append(run, 'text', reply, null);
+    await this.saveSession(run, result, state);
+    return this.end(run, 'done', null, null);
+  }
+
+  // ── one tool call ──
+
+  private async toolCall(
+    run: TurnRun,
+    call: HikuTurnToolCall,
+    c: { state: RunState; limits: HikuTurnToolLimits; access: Parameters<typeof executeToolCall>[0]['access']; results: HikuRenderedToolResult[] },
+  ): Promise<HikuTurnToolAnswer> {
+    const { state } = c;
+    if (state.ended || state.outcome) return { text: HIKU_CONTINUOUS_NOTE.ended, isError: true, endRun: true };
+    const stop = await this.stopReason(run);
+    if (stop) {
+      state.outcome = stop;
+      return { text: HIKU_CONTINUOUS_NOTE.ended, isError: true, endRun: true };
+    }
+    const beside = state.pendingText;
+    state.pendingText = '';
+    if (state.calls >= this.config.continuous.maxCalls) return { text: HIKU_CONTINUOUS_NOTE.calls, isError: true, endRun: false };
+    if (run.wallDeadline - this.clock() < CONTINUOUS_TIME_NOTE_MS) return { text: HIKU_CONTINUOUS_NOTE.time, isError: true, endRun: false };
+
+    if (call.name === HIKU_ASK_USER_TOOL) {
+      const choices = parseChoices(call.args);
+      if (!choices) return { text: HIKU_CONTINUOUS_NOTE.badChoices, isError: true, endRun: false };
+      const body = await this.guardFinal(run, normalizeContinuousText(beside), c.results, choicesTexts(choices));
+      // A choice that claims a live action happened is not offered at all (decision 2's one correction).
+      const claimsInChoices = (await this.liveCorrection(run, choicesTexts(choices).join('\n'), c.results)).corrected;
+      await this.append(run, 'text', body === '' ? null : body, claimsInChoices ? null : choicesCard(choices));
+      state.ended = 'ask';
+      return { text: HIKU_CONTINUOUS_NOTE.askShown, isError: false, endRun: true };
+    }
+
+    const tool = fromMcpName(call.name);
+    const n = state.calls;
+    state.calls += 1;
+    const step = Math.floor(n / CALLS_PER_STEP_ROW) + 1;
+    const idx = n % CALLS_PER_STEP_ROW;
+    const def = this.deps.registry.get(tool);
+    // The reply written beside a live proposal goes right above its card (as in slice 1).
+    run.heldLiveText = def?.class === 'live' && beside.trim() !== ''
+      ? { body: (await this.guardFinal(run, normalizeContinuousText(beside), c.results)) || null, card: null, notice: null }
+      : null;
+    c.limits.startStep();
+    const startedAt = this.clock();
+    const outcome = await executeToolCall({
+      registry: this.deps.registry,
+      limits: c.limits,
+      recorder: this.guardedRecorder(run),
+      access: c.access,
+      call: { tool, args: call.args },
+      ctx: {
+        userId: run.user.id,
+        role: run.user.role,
+        conversationId: run.turn.conversationId,
+        turnId: run.turn.id,
+        step,
+        idx,
+        signal: run.cancelCtrl.signal,
+        grounding: await this.groundingFor(run),
+        notice: async (text: string) => {
+          await this.append(run, 'notice', text);
+        },
+        guard: () => this.guard(run),
+        // Decision 10: the per-user limiter is waited out (up to a minute a call) while the run has time.
+        limiterWaitMs: () => (run.cancelled || run.leaseLost ? 0 : Math.min(LIMITER_WAIT_MAX_MS, run.wallDeadline - this.clock() - LIMITER_WAIT_MARGIN_MS) - (this.clock() - startedAt)),
+      },
+      newId: this.newId,
+      beforeRun: () => {
+        this.guard(run);
+        return run.cancelled || this.checkWall(run) ? 'stop' : null;
+      },
+      timeoutMs: Math.max(0, Math.min(this.toolTimeoutMs + LIMITER_WAIT_MAX_MS, run.wallDeadline - this.clock())),
+      onStart: (label) => this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'tool', label, ...(state.statusNote ? { note: state.statusNote } : {}) } }),
+      onDraftSaved: this.deps.changeLog ? (saved) => this.logDraft(run, saved) : undefined,
+    });
+    this.guard(run);
+    const before = c.results.length;
+    const handled = await this.handleOutcome(run, outcome, `c${step}_${idx}`, run.lastSeq, c.results);
+    run.heldLiveText = null;
+    if (typeof handled === 'object') {
+      state.outcome = handled;
+      return { text: HIKU_CONTINUOUS_NOTE.ended, isError: true, endRun: true };
+    }
+    if (handled === 'stopped') {
+      const stopped = await this.stopReason(run);
+      if (stopped) {
+        state.outcome = stopped;
+        return { text: HIKU_CONTINUOUS_NOTE.ended, isError: true, endRun: true };
+      }
+    }
+    if (handled === 'live') {
+      state.ended = 'live';
+      return { text: HIKU_CONTINUOUS_NOTE.liveShown, isError: false, endRun: true };
+    }
+    const r = c.results.length > before ? c.results[c.results.length - 1] : null;
+    candidateIdsIn({ candidate: call.args }, state.candidateIds);
+    if (r) candidateIdsIn(r.data, state.candidateIds);
+    for (const u of r?.untrusted ?? []) candidateIdsIn({ candidate: u.text }, state.candidateIds);
+    if (!r) return { text: '{"status":"failed"}', isError: true, endRun: false };
+    return { text: renderToolResultText(r, newBoundary(), this.config.context.untrustedMaxChars), isError: r.status !== 'ok', endRun: false };
+  }
+
+  // ── guards: log only, except the live-action correction (decision 2) ──
+
+  /** Claims of a live action happening whose card in this chat was not executed, replaced. */
+  private async liveCorrection(run: TurnRun, text: string, results: readonly HikuRenderedToolResult[]): Promise<{ text: string; corrected: boolean }> {
+    if (text === '') return { text, corrected: false };
+    const state = await this.claimState(run, results, []);
+    const found = checkClaims(text, state);
+    if (found.ok) return { text, corrected: false };
+    const correct = found.claims.filter((c) => state.stateful.has(c.kind));
+    const rest = found.claims.filter((c) => !state.stateful.has(c.kind));
+    if (rest.length > 0) this.log('guard_would_replace', { turn_id: run.turn.id, code: [...new Set(rest.map((c) => `claims:${c.pattern}`))].join(',').slice(0, 200) });
+    if (correct.length === 0) return { text, corrected: false };
+    run.claimsReplaced = true;
+    this.log('claims_replaced', { turn_id: run.turn.id, code: [...new Set(correct.map((c) => `claims:${c.pattern}`))].join(',').slice(0, 200) });
+    return { text: replaceClaims(text, correct), corrected: true };
+  }
+
+  /** The reply as it is stored: grounding logged only, the one live-action correction applied. */
+  private async guardFinal(run: TurnRun, text: string, results: readonly HikuRenderedToolResult[], extra: readonly string[] = []): Promise<string> {
+    if (text === '' && extra.length === 0) return text;
+    const allowed = await this.groundingFor(run);
+    const grounding = [text, ...extra].map((part) => checkGrounding(part, allowed));
+    if (grounding.some((g) => !g.ok)) this.log('guard_would_replace', { turn_id: run.turn.id, code: groundingReasons(grounding).join(',').slice(0, 200) });
+    return (await this.liveCorrection(run, text, results)).text;
+  }
+
+  // ── the prompt ──
+
+  private async renderPrompt(
+    run: TurnRun,
+    p: { conversation: HikuConversation; chatKind: string; progress: Record<string, unknown> | null; enabled: readonly string[]; results: readonly HikuRenderedToolResult[]; since: number | null },
+  ): Promise<string> {
+    const all = await this.store.listRecentMessages(run.turn.conversationId, this.config.context.maxMessages);
+    const history = p.since === null ? all : all.filter((m) => m.seq > (p.since as number));
+    const older = p.since === null ? (await this.store.listRecentToolCalls(run.turn.conversationId, 60)).filter((c) => c.turnId !== run.turn.id) : [];
+    const rendered = renderStepInput({
+      context: {
+        todayIst: istDate(this.clock()),
+        firstName: run.user.firstName,
+        role: run.user.role,
+        chatKind: p.chatKind,
+        enabledTools: [...p.enabled.map(toMcpName), HIKU_ASK_USER_TOOL],
+        progress: p.progress,
+        notes: [
+          ...(p.conversation.lastSeq > this.config.context.longChatMessages ? ['chat length: long'] : []),
+          p.since === null ? 'session: new (the transcript is the chat so far)' : 'session: resumed (the transcript is what is new since your last reply)',
+        ],
+      },
+      personal: run.user.personal?.block ?? null,
+      history,
+      olderToolCalls: older,
+      currentResults: p.results,
+      boundary: this.boundary(),
+      maxMessages: this.config.context.maxMessages,
+      maxChars: this.config.context.maxChars,
+      untrustedMaxChars: this.config.context.untrustedMaxChars,
+    });
+    const contextBlock = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(rendered.text);
+    if (contextBlock) (await this.groundingFor(run)).addText(contextBlock[0]);
+    if (run.user.personal?.ground) (await this.groundingFor(run)).addText(run.user.personal.ground);
+    return rendered.text;
+  }
+
+  // ── the session ──
+
+  private async readSession(run: TurnRun): Promise<HikuStoredSession | null> {
+    try {
+      const s = await this.continuous.sessions.get(run.turn.conversationId, run.user.id);
+      if (!s) return null;
+      if (sha256Hex(s.dataB64) !== s.sha256) {
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: 'sha_mismatch' });
+        await this.continuous.sessions.drop(run.turn.conversationId, run.user.id).catch(() => undefined);
+        return null;
+      }
+      return s;
+    } catch {
+      // A store that cannot be read rebuilds from the messages: the chat never fails for this.
+      this.log('session_rebuilt', { turn_id: run.turn.id, code: 'read_failed' });
+      return null;
+    }
+  }
+
+  private async saveSession(run: TurnRun, result: Extract<HikuTurnResult, { ok: true }>, state: RunState): Promise<void> {
+    const s = result.session;
+    try {
+      this.guard(run);
+      if (!s || !s.data || !s.cliVersion || !/^\d+\.\d+\.\d+$/.test(s.cliVersion)) {
+        // No usable session came back (too large, say): the stored one is older than this question, so it goes.
+        await this.continuous.sessions.drop(run.turn.conversationId, run.user.id);
+        this.log('session_saved', { turn_id: run.turn.id, code: 'dropped', bytes: s?.bytes ?? 0 });
+        return;
+      }
+      await this.continuous.sessions.put({
+        conversationId: run.turn.conversationId,
+        ownerId: run.user.id,
+        sessionId: s.id,
+        cliVersion: s.cliVersion,
+        dataB64: s.data,
+        bytes: s.bytes,
+        sha256: sha256Hex(s.data),
+        cumulativeUsd: result.costCumulative ?? 0,
+        lastSeq: run.lastSeq,
+      }, [...state.candidateIds]);
+      // Decision 1: the size is logged, so the egress is seen as it grows (never the content).
+      this.log('session_saved', { turn_id: run.turn.id, code: 'saved', bytes: s.bytes });
+    } catch (err) {
+      if (err instanceof LeaseLost) throw err;
+      this.log('engine_error', { turn_id: run.turn.id, code: 'session_save_failed' });
+    }
+  }
+
+  // ── the step row and cost ──
+
+  private billed(result: HikuTurnResult, sent: HikuStoredSession | null, maxUsd: number, run: TurnRun): number {
+    const resumed = sent !== null && (result.session === null || result.session.id === sent.sessionId);
+    const baseline = resumed ? sent.cumulativeUsd : 0;
+    if (result.costCumulative !== null) {
+      if (result.costCumulative + 1e-9 < baseline) {
+        this.log('cost_baseline_unknown', { turn_id: run.turn.id, code: 'below_stored' });
+        return result.costCumulative;
+      }
+      return result.costCumulative - baseline;
+    }
+    if (result.ok) {
+      this.log('cost_baseline_unknown', { turn_id: run.turn.id, code: 'no_cost' });
+      return maxUsd;
+    }
+    // R32 for a run: a failed run that may have reached the model counts at its cap.
+    if (result.code === 'cancelled' && result.detail === 'aborted_before_send') return 0;
+    return MAY_HAVE_RUN.has(result.code as HikuDriverCode) || result.toolCalls > 0 ? maxUsd : 0;
+  }
+
+  private async recordRun(run: TurnRun, step: number, result: HikuTurnResult, sent: HikuStoredSession | null, maxUsd: number, elapsedMs: number): Promise<void> {
+    this.guard(run);
+    const cost = Math.round(this.billed(result, sent, maxUsd, run) * 1e6) / 1e6;
+    const usage = result.usage;
+    const rl = result.ok ? result.rateLimit : null;
+    const modelReported = result.ok ? result.model : null;
+    await this.store.insertStep({
+      turnId: run.turn.id,
+      step,
+      userId: run.user.id,
+      kind: 'model',
+      isError: !result.ok,
+      errorCode: result.ok ? null : result.code,
+      modelReported,
+      costEstimateUsd: cost,
+      inputTokens: usage?.input_tokens ?? null,
+      outputTokens: usage?.output_tokens ?? null,
+      cacheReadTokens: usage?.cache_read_input_tokens ?? null,
+      cacheWriteTokens: usage?.cache_creation_input_tokens ?? null,
+      durationMs: result.ok ? result.durationMs : Math.max(0, Math.floor(elapsedMs)),
+      safetyStops: 0,
+      allowanceUtilization: rl?.utilization ?? null,
+      allowanceType: rl?.type ?? null,
+      allowanceResetsAt: rl?.resets_at ?? null,
+      usingOverage: rl?.is_using_overage ?? null,
+      overageStatus: rl?.overage_status ?? null,
+    });
+    const t = run.totals;
+    t.steps = step;
+    run.steps = step;
+    t.costEstimateUsd += cost;
+    if (usage) {
+      t.inputTokens += usage.input_tokens;
+      t.outputTokens += usage.output_tokens;
+      t.cacheReadTokens += usage.cache_read_input_tokens;
+      t.cacheWriteTokens += usage.cache_creation_input_tokens;
+    }
+    if (modelReported) t.modelReported = modelReported;
+    this.guard(run);
+    await this.store.updateTurnTotals(run.turn.id, this.deps.machineId, run.totals);
+    this.log('step_end', { turn_id: run.turn.id, step, code: result.ok ? 'ok' : result.code, duration_ms: Math.floor(elapsedMs) });
+    if (result.ok && (!rl || rl.utilization === null)) this.log('allowance_reading_missing', { turn_id: run.turn.id, step });
+    if (result.ok) {
+      if (rl) {
+        this.guard(run);
+        await this.store.recordObservation({
+          utilization: rl.utilization,
+          type: rl.type,
+          resetsAt: rl.resets_at,
+          usingOverage: rl.is_using_overage,
+          overageStatus: rl.overage_status,
+          credentialExpiresAt: null,
+          observedAt: this.nowIso(),
+        });
+      }
+      const runtime = await this.store.getRuntimeState();
+      this.guard(run);
+      if (runtime.loginState !== 'ok') await this.store.setLoginState('ok');
+    }
+  }
+}
+
+export function createHikuContinuousEngine(deps: HikuEngineDeps, continuous: HikuContinuousDeps): HikuContinuousEngine {
+  return new HikuContinuousEngine(deps, continuous);
+}

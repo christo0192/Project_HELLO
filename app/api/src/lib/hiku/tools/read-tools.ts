@@ -68,7 +68,7 @@ function shapeStatus(raw: unknown): HikuShapedResult {
       login_state: typeof v.login_state === 'string' && /^[a-z_]{1,32}$/.test(v.login_state) ? v.login_state : 'unknown',
       halted: v.halted === true,
       model: typeof v.model === 'string' && /^[a-z0-9.-]{1,100}$/.test(v.model) ? v.model : null,
-      effort: v.effort === 'requested: medium' ? v.effort : null,
+      effort: typeof v.effort === 'string' && /^requested: (?:low|medium|high|xhigh|max)$/.test(v.effort) ? v.effort : null,
       allowance: a
         ? {
             utilization: typeof a.utilization === 'number' ? a.utilization : null,

@@ -54,6 +54,10 @@ import { createSupabaseHikuChangeLog, MemoryHikuChangeLog, type HikuChangeLogSto
 import { createHikuWritesDeps, type HikuWritesDeps } from './writes/deps.js';
 import type { HikuRenderedToolResult } from './render.js';
 import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
+import { sha256Hex } from './canonical.js';
+import { HikuContinuousEngine } from './continuous-engine.js';
+import { createSupabaseHikuSessionStore, type HikuSessionStore } from './session-store.js';
+import { BrainTurnClient, turnFailure, type HikuTurnDriver } from './turn-client.js';
 import { agentUnavailablePersonal } from './mine/personal.js';
 import type { HikuMineStore } from './mine/store.js';
 
@@ -69,6 +73,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
   process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
+  process.env.HIKU_ENGINE, process.env.HIKU_EFFORT, process.env.HIKU_CONTINUOUS_MAX_MS, process.env.HIKU_CONTINUOUS_MAX_USD,
   process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED, process.env.HIKU_ASHBY_WRITE_ENABLED,
   process.env.HIKU_MEMORY_ENABLED, process.env.HIKU_USER_AGENTS_ENABLED,
   process.env.HIKU_MAX_STEPS_PER_TURN, process.env.HIKU_MAX_TOOL_CALLS_PER_STEP, process.env.HIKU_MAX_TOOL_CALLS_PER_TURN,
@@ -101,6 +106,24 @@ export function hikuMachineId(env: HikuEnv): string {
 }
 
 /** A driver for when the brain is not configured: every step fails before reaching any model. */
+/** Calibration slice 2: the continuous engine's driver while the brain is not configured. */
+export const UNCONFIGURED_TURN_DRIVER: HikuTurnDriver = Object.freeze({
+  name: 'unconfigured',
+  async turn() {
+    return turnFailure('spawn_failed', 'brain_not_configured');
+  },
+});
+
+/** Calibration slice 2: the continuous engine's system prompt (no tool catalogue: the tools go over MCP). */
+export function continuousSystemPrompt(url: URL = new URL('./prompt/system-continuous.md', import.meta.url)): HikuSystemPrompt {
+  const text = `${loadSystemPromptText(url).trimEnd()}\n`;
+  if (text.includes('@')) throw new Error('hiku_system_prompt_contains_at_sign');
+  return { text, sha: sha256Hex(text) };
+}
+
+/** Calibration slice 2: the per-question loopback and read caps the continuous engine lifts (design 5). */
+export const HIKU_CONTINUOUS_UNCAPPED = 1_000_000;
+
 export const UNCONFIGURED_DRIVER: HikuModelDriver = Object.freeze({
   name: 'unconfigured',
   async step() {
@@ -192,6 +215,9 @@ export interface CreateHikuRuntimeOptions {
   makeWrites?: () => HikuWritesDeps;
   /** Calibration slice 1 test seam: job.pipeline's phone facts (production reads them with the client). */
   makePipeline?: () => HikuPipelineReader;
+  /** Calibration slice 2 test seams (HIKU_ENGINE=continuous): the run driver and the session store. */
+  makeTurnDriver?: (config: HikuConfig) => HikuTurnDriver;
+  makeSessionStore?: () => HikuSessionStore;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -249,6 +275,18 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   const cadence = new HikuSweepCadence(clock);
   const store = withActivity(options.makeStore ? options.makeStore(config) : createSupabaseHikuStore(needClient()), () => cadence.activity());
   const chats = options.makeChatStore ? options.makeChatStore(config) : createSupabaseHikuChatStore(needClient());
+  // Calibration slice 2 (0219): built on first use, so the step engine never touches the table.
+  let sessionStore: HikuSessionStore | null = null;
+  const realSessions = (): HikuSessionStore => {
+    sessionStore ??= options.makeSessionStore ? options.makeSessionStore() : createSupabaseHikuSessionStore(needClient());
+    return sessionStore;
+  };
+  const sessions: HikuSessionStore = {
+    get: (c, o) => realSessions().get(c, o),
+    put: (s, ids) => realSessions().put(s, ids),
+    drop: (c, o) => realSessions().drop(c, o),
+    dropIdle: (before) => realSessions().dropIdle(before),
+  };
   const driver = options.makeDriver
     ? options.makeDriver(config)
     : config.brain.ready && config.brain.url && config.brain.secret
@@ -267,7 +305,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   const events = new HikuEventBus();
   const routes = new HikuRouteClient({
     port: options.port ?? env.port,
-    maxPerTurn: config.limits.loopbackPerTurn,
+    maxPerTurn: config.engine === 'continuous' ? HIKU_CONTINUOUS_UNCAPPED : config.limits.loopbackPerTurn,
     fetchImpl: options.fetchImpl,
     // Every tool route (tools/tool-set.ts): reads and setup writes, monitoring and report reads, Live Jobs.
     routes: HIKU_ALL_TOOL_ROUTES,
@@ -376,11 +414,12 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         return pipelineReader(q);
       },
     },
+    ...(config.engine === 'continuous' ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
     extraTools: options.extraTools ? options.extraTools({ routes }) : [],
   }));
   registryRef = registry;
   const systemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
-  const engine = new HikuEngine({
+  const engineDeps: ConstructorParameters<typeof HikuEngine>[0] = {
     config,
     store,
     driver,
@@ -401,13 +440,30 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       // R57: a guard sent the reply back for repair, or removed numbers: the reason ids only.
       if (event === 'guard_repair' || event === 'grounding_removed') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'claims_replaced') log('hiku_claims_replaced', { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
+      // Calibration slice 2: the continuous engine's ids-only events, and the stored session's size (decision 1).
+      if (event === 'guard_would_replace' || event === 'turn_retry' || event === 'session_rebuilt' || event === 'cost_baseline_unknown') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''}` });
+      if (event === 'session_saved') log('hiku_session_saved', { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''} bytes=${fields.bytes ?? 0}` });
       if (event === 'reconcile_unresolved') log('hiku_reconcile_unresolved', { code: `${fields.code ?? 'tool'} age_ms=${Math.round(fields.age_ms ?? 0)}` });
     },
-  });
+  };
+  // Calibration slice 2: HIKU_ENGINE, read once per process (rollback: step and a restart; the step engine
+  // ignores stored sessions).
+  const engine: HikuEngine = config.engine === 'continuous'
+    ? new HikuContinuousEngine(engineDeps, {
+      driver: options.makeTurnDriver
+        ? options.makeTurnDriver(config)
+        : config.brain.ready && config.brain.url && config.brain.secret
+          ? new BrainTurnClient({ url: config.brain.url, secret: config.brain.secret })
+          : UNCONFIGURED_TURN_DRIVER,
+      sessions,
+      systemPrompt: continuousSystemPrompt(),
+    })
+    : new HikuEngine(engineDeps);
 
   const sweepOnce = async (): Promise<boolean> => {
     // Review NIT: change-log rows of accounts that never come back are settled here too (15 minutes on).
-    const result = await sweepHiku({ store, events, clock, changeLog });
+    // Calibration slice 2: stored sessions idle 30 days go (only where the continuous engine stores them).
+    const result = await sweepHiku({ store, events, clock, changeLog, ...(config.engine === 'continuous' && { sessions }) });
     cadence.recordSweep(result);
     if (result.errors > 0) log('hiku_sweep_errors', { code: String(result.errors) });
     return true;
