@@ -713,19 +713,16 @@ class SightMixin:
         """``(text, source)``: generated in 2.5 s, else a fixed line (source names why)."""
         built = getattr(self, "_scene_step_out_line", None)
         if getattr(self, "_scene", None) is not None and callable(built):
-            line = built(state)  # SCENE hook (review B1 r2): never a model-written step-out
+            try:  # SCENE hook (review B1 r2/r3): never a model-written step-out; a throw: fixed
+                line = built(state)
+            except Exception:  # noqa: BLE001
+                line = STEP_OUT_FIXED[state.key][0]
             if line:
                 return line, "fixed_scene"
         runner = self._sight_runner or self._sight_default_runner
         reason = "ok"
-        note = None
-        scene_facts = getattr(self, "_scene_step_out_facts", None)
-        if getattr(self, "_scene", None) is not None and callable(scene_facts):
-            note = scene_facts()  # SCENE hook (r1_lexy_scene): a fresh note already there
         try:
-            raw = await asyncio.wait_for(
-                runner(step_out_messages(state, note)), SIGHT_STEP_OUT_DEADLINE_SECONDS
-            )
+            raw = await asyncio.wait_for(runner(step_out_messages(state)), SIGHT_STEP_OUT_DEADLINE_SECONDS)
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:

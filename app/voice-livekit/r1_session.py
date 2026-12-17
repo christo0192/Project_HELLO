@@ -297,7 +297,9 @@ from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
 from r1_lexy_sight import SIGHT_TOPIC, SightMixin  # SIGHT hook (r1_lexy_sight, slice 1)
 # FACE hook (r1_face_episode): None unless switched on
 from r1_face_episode import FACE_PAUSE_PHASE, FaceEpisodeMixin
-from r1_lexy_scene import SCENE_TOPIC, SceneMixin  # SCENE hook: None unless R1_LEXY_SCENE=on
+from r1_lexy_scene import (  # SCENE hook: None unless R1_LEXY_SCENE=on
+    SCENE_TOPIC, SceneMixin, closed_guard_for,
+)
 from r1_persistence import R1TurnWriter
 from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
 from r1_replies import (
@@ -9375,10 +9377,12 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             sight = self._sight_guard_for(reply)
             if sight is not None:
                 changes["sight"] = sight
-        if self._scene is not None:  # SCENE hook: the scene step, once the first scene packet came
-            scene = self._scene_guard_for(reply)
-            if scene is not None:
-                changes["scene"] = scene
+        # SCENE hook: the scene step, once the first scene packet came; fail closed (review B1
+        # r3, F3): a scene turn without its guard speaks no model text
+        scene = self._scene_guard_for(reply) if self._scene is not None else None
+        scene = scene if scene is not None else closed_guard_for(reply)
+        if scene is not None:
+            changes["scene"] = scene
         return _dataclass_replace(ctx, **changes) if changes else ctx
 
     def _offer_phrase_said(self) -> bool:

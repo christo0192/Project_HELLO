@@ -4146,16 +4146,16 @@ class StreamGuard:
 
     def _vet(self, sentence: str) -> list[str]:
         scene = self.ctx.scene
-        if scene is not None and getattr(scene, "scene_turn", False):
-            return self._scene_answer()  # SCENE (review B1 r2): the camera answer is all code
-        out = self._vet_base(sentence)
+        if scene is not None and getattr(scene, "coded", False):
+            return self._scene_answer()  # SCENE (review B1 r2/r3): a camera answer or the reply
+        out = self._vet_base(sentence)  # to the second-person ask is all code
         if scene is not None and not self._scene_lead_done:
             out = self._scene_lead(out)  # SCENE (review B1): the code-built compliment
         return out
 
     def _scene_answer(self) -> list[str]:
-        """SCENE: a scene turn says the code-built answer and bridge once; no word of the model's
-        reply is spoken.  A failure says the sight truth line."""
+        """SCENE: a scene turn (or the reply to the second-person ask) says the code-built answer
+        once; no word of the model's reply is spoken.  A failure says the sight truth line."""
         if self._scene_lead_done:
             return []
         self._scene_lead_done = True
@@ -4181,6 +4181,11 @@ class StreamGuard:
             return out
         if not lead:
             return out
+        if out[0].rstrip().endswith("?"):  # review B1 r3: before a question, never after it
+            lead = lead.replace(", by the way.", ".")
+            self._emitted.insert(max(0, len(self._emitted) - 1), lead)
+            self._used += word_count(lead)
+            return [lead, *out]
         self._emitted.append(lead)
         self._used += word_count(lead)
         return [out[0], lead, *out[1:]]
@@ -4586,7 +4591,7 @@ class StreamGuard:
             self._style_edits += 1
             out.append(restate)
         scene = self.ctx.scene
-        if scene is not None and getattr(scene, "scene_turn", False):
+        if scene is not None and getattr(scene, "coded", False):
             out.extend(self._scene_answer())  # SCENE (review B1 r2): a reply with no sentence
         if not self._emitted and not self.ctx.quiet_empty:
             self._fallback_used = True

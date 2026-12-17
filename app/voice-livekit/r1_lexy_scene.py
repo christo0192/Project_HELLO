@@ -410,10 +410,19 @@ class SceneGuard:
     #: the reply hit the never-list or the full accusation list (no offer line then)
     hit: bool = False
     _answer: list[str] | None = None
+    #: review B1 r3 (F3): fail closed: the scene could not build this reply's guard, so a scene
+    #: turn says the sight truth line only
+    closed: bool = False
     #: (the sentence as vetted, the subject) of every compliment the judge kept
     kept: list[tuple[str, str]] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     _cache: dict[str, tuple[str, bool, bool]] = field(default_factory=dict)
+
+    @property
+    def coded(self) -> bool:
+        """Review B1 r2/r3: a reply whose every word is built by code (the camera answer, the
+        reply to the second-person ask)."""
+        return self.scene_turn or self.second_person
 
     @property
     def marks_kept(self) -> bool:
@@ -423,7 +432,7 @@ class SceneGuard:
     def vet(self, sentence: str) -> tuple[str, bool, bool]:
         """``(sentence or "", scene_kept, passed_noun_check)``.  A sentence seen before (the
         guard's re-vet of a praise- or summary-dropped one) gets the same answer."""
-        if self.scene_turn:  # review B1 r2: no word of the model's reply is spoken
+        if self.coded:  # review B1 r2/r3: no word of the model's reply is spoken
             return "", False, False
         if self.failed:
             return sentence, False, False
@@ -458,12 +467,20 @@ class SceneGuard:
     def answer_lines(self, truth: str | None) -> list[str]:
         """Review B1 r2: a scene turn's whole answer, built once: opener, facts for the
         question, one compliment when allowed, and a bridge; the truth line without a usable
-        note."""
-        from r1_lexy_compliment import SCENE_BRIDGES, scene_answer, usable_note
+        note.  Review B1 r3: the reply to the second-person ask is one fixed line."""
+        from r1_lexy_compliment import (
+            SCENE_BRIDGES, SECOND_PERSON_REPLIES, scene_answer, usable_note,
+        )
 
         if self._answer is not None:
             return []
         pick = self.pick or secrets.choice
+        if self.second_person and not self.scene_turn:  # review B1 r3 (M2): one fixed line
+            self._answer = [pick(SECOND_PERSON_REPLIES)]
+            return list(self._answer)
+        if self.closed:  # review B1 r3 (F3): fail closed, the sight truth line only
+            self._answer = [truth] if truth else []
+            return list(self._answer)
         if usable_note(self.note) is None:
             self._answer = [truth] if truth else []
         else:
@@ -506,7 +523,7 @@ class SceneGuard:
     def _vet(self, sentence: str) -> tuple[str, bool, bool]:
         from r1_lexy_compliment import (
             accuses, accuses_any_turn, closed_world, find, reply_forbidden, sight_claim,
-            strip_clauses, wearing_claim,
+            strip_clauses, wearing_claim, without_first_person,
         )
 
         if reply_forbidden(sentence) or accuses(sentence):
@@ -544,7 +561,8 @@ class SceneGuard:
             self.reasons += ["not_offered"] if why else []
             if not sentence:
                 return "", False, False
-        if compliment or sight_claim(sentence):
+        # review B1 r3: her own clothes in the role-play ("I'm wearing ...") are no sight claim
+        if compliment or sight_claim(without_first_person(sentence)):
             sentence, wrong, _backed = closed_world(sentence, self.note)
             if wrong:
                 self.reasons.append("wrong_value")
@@ -616,6 +634,30 @@ class _Window:
     note_id: str
     opened_at: float
     turn_index: int | None = None
+
+
+def step_out_fixed(state: Any, host: Any) -> str:
+    """Review B1 r3 (M1): the sight's own fixed step-out line for ``state`` (the next variant)."""
+    from r1_lexy_sight import STEP_OUT_FIXED
+
+    variants = STEP_OUT_FIXED[state.key]
+    turns = int(getattr(host, "_sight_fixed_turns", 0) or 0)
+    host._sight_fixed_turns = turns + 1
+    return variants[turns % len(variants)]
+
+
+def closed_guard_for(reply: Any) -> SceneGuard | None:
+    """Review B1 r3 (F3): fail closed.  A reply marked as a scene turn (or as the reply to the
+    second-person ask) whose scene guard could not be built (the scene off or failed, the build
+    threw) still speaks no model text: the sight truth line, or one fixed line.  None for every
+    other reply (then nothing changes)."""
+    info = getattr(reply, "scene", None)
+    if not isinstance(info, _ReplyScene):
+        return None
+    if not info.scene_turn and info.second is None:
+        return None
+    return SceneGuard(compliments=None, scene_turn=info.scene_turn,
+                      second_person=info.second is not None, closed=True)
 
 
 @dataclass
@@ -1012,17 +1054,14 @@ class SceneMixin:
         if window is not None and window.turn_index is not None and (
             window.turn_index == index or window.turn_index == -1
         ):
-            from r1_lexy_compliment import SECOND_PERSON_NOTE
-
-            info.second = window
+            info.second = window  # review B1 r3 (M2): the reply is built by code, no note
             info.episode_id = f"sp-{window.appearance}"
             rt.window = None  # closed after this reply
-            extra.append(SECOND_PERSON_NOTE)
         elif getattr(reply, "sight_turn", False):
             self._scene_facts(rt, reply, info, text, extra)
         elif not getattr(reply, "scripted", False) and reply.phase in ("opening", "icebreaker"):
             self._scene_offer(rt, info, extra)
-        if not extra and not info.scene_turn and not info.unprompted:
+        if not extra and not info.scene_turn and not info.unprompted and info.second is None:
             return
         reply.scene = info
         if extra:
@@ -1034,8 +1073,10 @@ class SceneMixin:
         self, rt: _SceneRuntime, reply: Any, info: _ReplyScene, text: str | None,
         extra: list[str],
     ) -> None:
-        from r1_lexy_compliment import CAMERA_RULES, option_block, scene_question
+        from r1_lexy_compliment import scene_question
 
+        # review B1 r3 (F3): the prompt gets no facts, camera rules or options on a scene turn
+        # (the model sees what it sees on main; every spoken word is built by code)
         info.scene_turn = True
         info.category = scene_question(text) or "see_me"
         index = getattr(reply, "candidate_index", None)
@@ -1049,8 +1090,6 @@ class SceneMixin:
         if found is not None and state is not None and state.face == "present":
             note = found[0].note or {}
             packet = found[0] if note.get("confidence") == "high" else None
-        extra.append(facts_line(packet))
-        extra.append(CAMERA_RULES)
         self._scene_note("facts", schema="note" if packet is not None else "none",
                          turn_index=index)
         if packet is None:
@@ -1066,7 +1105,6 @@ class SceneMixin:
         )
         if subjects:
             info.offered = dict(subjects)
-            extra.append(option_block(subjects))
         elif why:
             self._scene_note("skip", schema=why, turn_index=index)
 
@@ -1133,7 +1171,9 @@ class SceneMixin:
             presence=self._scene_presence_now,
             on_error=lambda exc: self._scene_fail("guard", exc),
             topic=info.category if info else None,
-            lead=info.lead if info else None,
+            # review B1 r3: once a compliment was recorded as given, a retried reply never
+            # places its line again
+            lead=info.lead if info and not rt.compliments.given else None,
             lead_subject=info.lead_subject if info else None,
         )
         if info is not None:
@@ -1183,9 +1223,9 @@ class SceneMixin:
                 return line
             return f"Stepping out of the call for a second: yes, I can see you. {facts[0]} " \
                 "Back to the call."
-        except Exception as exc:  # noqa: BLE001 - the generated path's own checks then run
+        except Exception as exc:  # noqa: BLE001 - review B1 r3 (M1): the sight's fixed line
             self._scene_fail("step_out_line", exc)
-            return None
+            return step_out_fixed(state, self)
 
     def _scene_step_out_ok(self, text: str) -> bool:
         """From ``_sight_vet_generated``: the generated step-out passes the scene checks."""
@@ -1508,7 +1548,9 @@ class SceneMixin:
             self._scene_note("compliment", schema="kept",
                              phase="unprompted" if info.unprompted else "prompted")
         # review B1: built by code (a scene turn's whole answer, an offer turn's compliment)
-        coded = info.scene_turn or (info.unprompted and subject is not None)
+        coded = info.scene_turn or info.second is not None or (
+            info.unprompted and subject is not None
+        )
         row = {**base, "source": "fixed" if coded else "generated"}
         if info.second is not None:
             row.update(episode_id=f"sp-{info.second.appearance}", kind="second_person_ask",
