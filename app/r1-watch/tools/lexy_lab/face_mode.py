@@ -39,7 +39,7 @@ class Printer:
                 else:
                     voice = ep.voice_ms(self.lab.cfg.voice_extra_ms)
                     print(
-                        f"{stamp} FIRED episode {ep.n}: detection delay {fmt_s(ep.delay_ms)}, her voice in production about {fmt_s(voice)}"
+                        f"{stamp} FIRED episode {ep.n}: detection delay {fmt_s(ep.delay_ms)}, her voice at these settings about {fmt_s(voice)}"
                     )
             elif a.kind == "line":
                 print(f'{stamp} LEXY ({a.data.get("tense")}, {a.data.get("line_kind")}): "{a.text}"')

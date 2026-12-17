@@ -103,10 +103,26 @@ PROMPT = (
 
 #: words that must never appear outside the allowed keys and values
 _FORBIDDEN = re.compile(
-    r"\b(skin|complexion|tan(?:ned)?|age|aged|years?\s+old|young|elderly|old(?:er)?|gender|male|female|man|woman|men|women|boy|girl|"
-    r"body|weight|fat|thin|slim|muscular|hair|hairstyle|haircut|bald|blond[e]?|brunette|curly|hat|cap|turban|hijab|headscarf|scarf|"
-    r"headwear|bandana|jewel(?:le)?ry|earrings?|necklace|bracelet|ring|piercing|bindi|nose\s*pin|emotion|happy|sad|angry|nervous|"
-    r"anxious|smil(?:e|es|ing)|frown(?:ing)?|crying|tired|race|ethnic(?:ity)?|religion|religious)\b",
+    r"\b("
+    # skin, age
+    r"skin\w*|complexion\w*|tan(?:ned)?|fair[- ]skinned|dark[- ]skinned|age|aged|ageing|aging|years?\s+old|young\w*|youth\w*|elderly|"
+    r"old(?:er|ish)?|teen\w*|kids?|child\w*|(?:twent|thirt|fort|fift|sixt)(?:y|ies)|\d0s|middle[- ]aged|"
+    # gender
+    r"gender\w*|male|female|man|woman|men|women|boys?|girls?|lad(?:y|ies)|guys?|gentlem[ae]n|gal|dude|"
+    r"he|she|his|her|hers|him|himself|herself|"
+    # body
+    r"body|bodies|weight\w*|fat|thin|slim|skinny|chubby|muscul\w*|tall|short|petite|"
+    # head hair, headwear
+    r"hair\w*|bald\w*|blond\w*|brunette\w*|redhead\w*|curl(?:y|s)?|ponytail\w*|braid\w*|"
+    r"hats?|caps?|beanies?|turbans?|hijabs?|headscarf|headscarves|scarf|scarves|veils?|dupattas?|headwear|bandanas?|"
+    # jewellery, makeup, marks
+    r"jewel\w*|earrings?|necklaces?|bracelets?|rings?|piercing\w*|bindi|nose\s*pin|makeup|make-up|lipstick|tattoo\w*|"
+    # emotion
+    r"emotion\w*|expression\w*|happy|sad|angry|upset|nervous\w*|anxious\w*|calm|relaxed|stressed|smil\w*|frown\w*|cry\w*|tired|"
+    # ethnicity, religion
+    r"race|racial\w*|ethnic\w*|religio\w*|asian|african|caucasian|european|indian|hispanic|latin[oa]|arab\w*|"
+    r"chinese|japanese|korean|south\s+asian|east\s+asian"
+    r")\b",
     re.IGNORECASE,
 )
 

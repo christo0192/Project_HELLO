@@ -5,7 +5,8 @@ measured as they are. DeepSeek is called as the interviewer's own client calls i
 (``app/voice-livekit/r1_llm.py``): ``reasoning_effort: "none"`` and ``thinking: {"type":
 "disabled"}``; any reasoning token in the usage marks the call failed. Gemini runs at its lowest
 thinking setting through its OpenAI-compatible endpoint: ``reasoning_effort: "minimal"`` (Google's
-documentation says thinking cannot be switched off for Gemini 3 models; ``minimal`` is the lowest).
+documentation says thinking cannot be switched off for Gemini 3 models; ``minimal`` is the lowest),
+so a Gemini call's reasoning tokens are recorded and costed as output, never counted as an error.
 
 The key goes only into the Authorization header of the request. It is never printed, logged,
 stored or put into an error; a provider's error text is scrubbed with ``redact`` before it is shown.
@@ -200,7 +201,8 @@ class HttpCaller:
         latency = _ms(start)
         if status != 200:
             word = "rate_limited" if status == 429 else ("server_error" if status >= 500 else "refused")
-            detail = redact(raw[:300].decode("utf-8", "replace"), [self._key])
+            # scrub the whole body first, then cut: a cut first could leave part of a key behind
+            detail = redact(raw.decode("utf-8", "replace"), [self._key])[:300]
             return CallResult(False, latency_ms=latency, error=word, error_detail=f"http {status}: {detail}")
         try:
             data = json.loads(raw)
@@ -208,7 +210,9 @@ class HttpCaller:
             return CallResult(False, latency_ms=latency, error="bad_response")
         result = parse_response(data)
         result.latency_ms = latency
-        if result.ok and result.reasoning_tokens > 0:
+        # only where thinking is meant to be OFF: Gemini 3 cannot switch it off, so its reasoning
+        # tokens are recorded and costed, not counted as errors
+        if result.ok and result.reasoning_tokens > 0 and self.provider.family == "deepseek":
             result.ok = False
             result.error = "reasoning_tokens"
         return result

@@ -61,12 +61,19 @@ _APOS = str.maketrans({"’": "'", "‘": "'"})
 _AUDIO_ONLY = re.compile(r"\baudio[\s-]*only\b", re.IGNORECASE)
 _SEES = re.compile(
     r"\b(?:i\s+can\s+(?:clearly\s+|still\s+|now\s+)?see\s+(?:you\b|your\s+face)"
-    r"|i\s+see\s+you\s+(?:clearly|fine|well|now|on\s+camera|perfectly)"
+    # a bare "I see you" ending the clause (not "I see you have...", "I see you next week")
+    r"|i\s+(?:can\s+)?see\s+you(?=\s*(?:[.!?,;]|$|\s+(?:clearly|fine|well|now|there|perfectly|again|on\s+camera|in\s+(?:the\s+)?(?:frame|view|video))\b))"
+    r"|(?<!n't\s)(?<!not\s)(?<!cannot\s)see\s+that\s+you(?:'re|\s+are)?\b"
+    r"|(?<!not\s)(?<!un)able\s+to\s+see\s+you\b"
+    r"|you\s+look\s+(?:\w+\s+){0,2}on\s+camera"
+    r"|you\s+look\s+(?:great|good|nice|fine|sharp|clear|lovely|smart|well)\b"
+    r"|you(?:'re|\s+are)\s+showing\s+up\b"
     r"|you(?:'re|\s+are)\s+(?:clearly\s+|fully\s+)?(?:visible|on\s+camera|in\s+view|in\s+frame|in\s+the\s+frame))",
     re.IGNORECASE,
 )
 _NOT_SEES = re.compile(
     r"\b(?:i\s+(?:can't|cannot|can\s+not|don't|do\s+not|couldn't)\s+see\s+(?:you\b|your\s+face)"
+    r"|(?:not|unable)\s+(?:able\s+)?to\s+see\s+you\b"
     r"|you(?:'re|\s+are)\s+not\s+(?:visible|on\s+camera|in\s+view|in\s+frame|in\s+the\s+frame)"
     r"|your\s+camera\s+(?:is|seems|looks)\s+(?:to\s+be\s+)?(?:off|not\s+on|turned\s+off))",
     re.IGNORECASE,

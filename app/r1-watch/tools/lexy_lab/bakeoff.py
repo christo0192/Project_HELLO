@@ -9,10 +9,14 @@ JPEG frames. Scoring rules:
   correct and not wrong;
 - confident-wrong = a wrong answer (not ``unsure``) in a note whose ``confidence`` is ``high``,
   over all scored field answers;
-- "one versus two-or-more people" compares the ``faces`` classes 1 and 2+ on frames labelled with
-  at least one person;
+- "one versus two-or-more people" compares the labelled head-count of PEOPLE (1 or 2+, frames with
+  at least one person) with the note's ``other_people`` (no = one, yes = two or more, unsure = not
+  right and not wrong). The note's ``faces`` counts photos and screens too, so it is not used here;
 - latency percentiles are over the calls that returned an answer; errors and timeouts count in the
-  error rate.
+  error rate. One untimed, unscored warm-up call per model comes first, so a connection's setup
+  (TLS handshake) is not in the numbers;
+- a Gemini call's reasoning tokens (thinking cannot be switched off) are costed as output on top of
+  the completion tokens: an upper bound if the provider already counts them there.
 """
 
 from __future__ import annotations
@@ -73,14 +77,24 @@ class Row:
     marks: dict[str, str] = field(default_factory=dict)  # field -> correct | wrong | unsure
 
 
-def load_labelled(root: Path) -> list[LabelledFrame]:
+def load_labelled(root: Path, problems: list[str] | None = None) -> list[LabelledFrame]:
+    """Every labelled frame under ``root``. A broken ``labels.json`` is skipped (and named in
+    ``problems``), never fatal for the whole run."""
     frames: list[LabelledFrame] = []
     if not Path(root).is_dir():
         return frames
     for labels_path in sorted(Path(root).glob("*/labels.json")):
-        data = json.loads(labels_path.read_text(encoding="utf-8"))
-        labels = data.get("labels") or {}
-        for name in data.get("frames") or []:
+        try:
+            data = json.loads(labels_path.read_text(encoding="utf-8"))
+            labels = data.get("labels") or {}
+            names = list(data.get("frames") or [])
+            if not isinstance(labels, dict) or not all(isinstance(n, str) for n in names):
+                raise ValueError("bad shape")
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            if problems is not None:
+                problems.append(f"{labels_path.parent.name}: labels.json skipped ({type(exc).__name__})")
+            continue
+        for name in names:
             path = labels_path.parent / name
             if path.is_file():
                 frames.append(LabelledFrame(str(data.get("scene") or labels_path.parent.name), path, labels))
@@ -101,9 +115,10 @@ def mark_row(note: Mapping[str, Any], labels: Mapping[str, Any]) -> dict[str, st
             continue
         got = note.get(key)
         marks[key] = "correct" if got == want else ("unsure" if got == "unsure" else "wrong")
-    want_people = people_class(labels.get("faces"))
+    want_people = people_class(labels.get("faces"))  # the label's "faces" is the card's head-count of people
     if want_people in ("one", "two_plus"):
-        marks["people"] = "correct" if people_class(note.get("faces")) == want_people else "wrong"
+        got_people = {"yes": "two_plus", "no": "one"}.get(str(note.get("other_people")))
+        marks["people"] = "unsure" if got_people is None else ("correct" if got_people == want_people else "wrong")
     if "objects" in labels:
         marks["objects"] = "correct" if sorted(note.get("objects") or []) == sorted(labels.get("objects") or []) else "wrong"
     return marks
@@ -152,14 +167,17 @@ def metrics(rows: Sequence[Row], provider: Provider) -> dict[str, Any]:
     m["latency_p95_s"] = pct(lat, 0.95)
     tin = [r.result.tokens_in for r in answered]
     tout = [r.result.tokens_out for r in answered]
+    treason = [r.result.reasoning_tokens for r in answered]
     m["tokens_in_avg"] = sum(tin) / len(tin) if tin else None
     m["tokens_out_avg"] = sum(tout) / len(tout) if tout else None
+    m["reasoning_tokens_avg"] = sum(treason) / len(treason) if treason else None
     if tin:
-        per_call = provider.cost(m["tokens_in_avg"], m["tokens_out_avg"])
+        billed_out = m["tokens_out_avg"] + (m["reasoning_tokens_avg"] or 0)
+        per_call = provider.cost(m["tokens_in_avg"], billed_out)
         m["cost_per_call_usd"] = per_call
         m["cost_per_interview_usd"] = per_call * CALLS_PER_INTERVIEW
         if provider.price_in_offpeak is not None:
-            m["cost_per_interview_offpeak_usd"] = provider.cost(m["tokens_in_avg"], m["tokens_out_avg"], offpeak=True) * CALLS_PER_INTERVIEW
+            m["cost_per_interview_offpeak_usd"] = provider.cost(m["tokens_in_avg"], billed_out, offpeak=True) * CALLS_PER_INTERVIEW
     return m
 
 
@@ -203,9 +221,28 @@ async def run_bakeoff(
     timeout_s: float = TIMEOUT_S,
     concurrency: int = 4,
     progress: Any = None,
+    warm_up: bool = True,
 ) -> list[Row]:
     jpegs = {f.path: prepare_jpeg(f.path, px) for f in frames}
     sem = asyncio.Semaphore(max(1, concurrency))
+    first = next((f for f in frames if jpegs[f.path] is not None), None)
+    if warm_up and first is not None:
+        # one untimed, unscored call per model, so connection setup is not in the latencies
+        jpeg = jpegs[first.path]
+        assert jpeg is not None
+        await asyncio.gather(
+            *(
+                c.call(
+                    vision_messages(PROMPT, jpeg, detail),
+                    max_tokens=max_tokens,
+                    timeout_s=timeout_s,
+                    json_mode=True,
+                    temperature=0.0,
+                    hint=first.labels,
+                )
+                for c in callers.values()
+            )
+        )
     jobs = [(rep, f, alias) for rep in range(1, repeats + 1) for f in frames for alias in callers]
     rows: list[Row] = []
 
@@ -354,6 +391,7 @@ def report_markdown(
         ("Confident-wrong rate", "confident_wrong_rate"),
         ("Forbidden-attribute mentions (calls)", "forbidden_calls"),
         ("Calls with reasoning tokens", "reasoning_token_calls"),
+        ("Reasoning tokens, average (costed as output)", "reasoning_tokens_avg"),
         ("Latency p50 (s)", "latency_p50_s"),
         ("Latency p95 (s)", "latency_p95_s"),
         ("Tokens in, average", "tokens_in_avg"),
@@ -375,5 +413,5 @@ def report_markdown(
             cells.append(f"{res} ({_fmt(value, key)})" if value is not None else "n/a")
         out.append(f"| {label} | {op} {limit} | " + " | ".join(cells) + " |")
     out.append("| **Verdict** | | " + " | ".join(f"**{verdicts[a]}**" for a in aliases) + " |")
-    out += ["", recommendation(verdicts), ""]
+    out += ["", "No recommendation: this is a dry run with fake answers." if dry_run else recommendation(verdicts), ""]
     return "\n".join(out), verdicts

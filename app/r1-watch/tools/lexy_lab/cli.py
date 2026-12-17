@@ -73,10 +73,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("ask", help='text preview of "can you see me?"')
     _camera_opts(p)
-    p.add_argument("--vision", default="deepseek", choices=("deepseek", "gemini", "gemini35", "none"))
+    p.add_argument(
+        "--vision",
+        default=None,
+        choices=("deepseek", "gemini", "gemini35", "none"),
+        help="scene-note model (default deepseek; none with --no-model, so no frame leaves the laptop)",
+    )
     p.add_argument("--detail", default="low", choices=("low", "high", "auto", "none"))
     p.add_argument("--timeout", type=float, default=8.0)
-    p.add_argument("--no-model", action="store_true", help="no DeepSeek answer: show the facts and the true fallback line")
+    p.add_argument(
+        "--no-model", action="store_true", help="no model at all: the facts and the true fallback line; no frame or text leaves the laptop"
+    )
 
     sub.add_parser("voice", help="not built yet (explains why)")
     for p in sub.choices.values():

@@ -413,10 +413,158 @@ def test_dry_run_bakeoff_end_to_end_without_native_packages_or_key_leaks(tmp_pat
     runs = [p for p in tmp_path.iterdir() if p.name.endswith("-bakeoff-dry")]
     assert len(runs) == 1
     report = (runs[0] / "report.md").read_text(encoding="utf-8")
-    assert "DRY RUN" in report and "Recommendation: DeepSeek" in report
+    assert "DRY RUN" in report and "No recommendation: this is a dry run" in report and "Recommendation:" not in report
     assert "| **Verdict** | | **PASS** | **FAIL** |" in report
     rows = (runs[0] / "results.csv").read_text(encoding="utf-8").splitlines()
     assert len(rows) == 1 + 16 * 2 * 3  # header + 16 synthetic frames x 2 models x 3 repeats
     for path in tmp_path.rglob("*"):
         if path.is_file() and path.suffix in (".md", ".csv", ".json", ".jsonl"):
             assert CANARY not in path.read_text(encoding="utf-8"), path.name
+
+
+# ── review fixes (pr645-review.md) ──────────────────────────────────────────
+
+
+def test_ask_no_model_sends_no_frame_unless_vision_is_given() -> None:
+    from lexy_lab.cli import build_parser
+
+    args = build_parser().parse_args(["ask", "--no-model"])
+    assert args.vision is None and modes.resolve_vision(args.vision, args.no_model) == "none"
+    assert modes.resolve_vision(None, False) == "deepseek"
+    assert modes.resolve_vision("gemini", True) == "gemini"
+
+
+def test_presence_is_present_only_with_a_face() -> None:
+    from lexy_lab.presence import presence_state
+
+    assert presence_state(True, 0) == "absent" and presence_state(True, 1) == "absent"
+    assert presence_state(False, 0) == "unknown"
+    assert presence_state(False, 2) == "present"
+    # with no face and the rule undecided, a true "I can't see you" is no longer rewritten
+    assert ask.check_reply("Sorry, I can't see you right now.", presence_state(False, 0))[1] == "claim_while_unknown"
+    assert ask.offline_answer(presence_state(False, 0)) == ask.TRUE_LINES["unknown"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "presence", "replaced"),
+    [
+        ("Yes, I see you.", "absent", "sees_while_absent"),
+        ("I can see that you're at your desk.", "absent", "sees_while_absent"),
+        ("You look great on camera!", "absent", "sees_while_absent"),
+        ("you're showing up fine", "absent", "sees_while_absent"),
+        ("I'm able to see you.", "absent", "sees_while_absent"),
+        ("I'm not able to see you right now.", "present", "not_sees_while_present"),
+        ("I'm not able to see you right now.", "absent", None),
+        ("I see you have five years in sales.", "absent", None),
+        ("Great, I see you next week then.", "absent", None),
+    ],
+)
+def test_reply_check_catches_the_wider_seeing_claims(reply: str, presence: str, replaced: str | None) -> None:
+    assert ask.check_reply(reply, presence)[1] == replaced
+
+
+def test_face_verdict_fails_on_a_false_trigger() -> None:
+    lab = PresenceLab(LabConfig())
+    for t in range(0, 40_000, 100):
+        truth_absent = 10_000 <= t < 14_000
+        rule_absent = truth_absent or 20_000 <= t < 24_000  # the second episode: the raw picture had a face
+        lab.on_truth(t, 0 if truth_absent else 1)
+        if lab.rule_due(t):
+            lab.on_rule_sample(t, [] if rule_absent else [FACE])
+        lab.tick(t)
+    s = lab.summary()
+    assert s["episodes"] == 2 and s["false_triggers_truth"] == 1
+    assert s["verdict"].startswith("FAIL") and "false trigger" in s["verdict"] and "flicker" in s["verdict"]
+
+
+def test_one_false_face_frame_does_not_move_the_left_time() -> None:
+    lab = PresenceLab(LabConfig())
+    for t in range(0, 20_000, 100):
+        absent = t >= 10_000
+        truth_faces = 1 if (not absent or t == 10_900) else 0  # one poster frame at 10.9 s
+        lab.on_truth(t, truth_faces)
+        if lab.rule_due(t):
+            lab.on_rule_sample(t, [] if absent else [FACE])
+        lab.tick(t)
+    ep = lab.episodes[0]
+    assert ep.gt_leave_ms == 10_000 and 1_400 <= ep.delay_ms <= 1_600
+
+
+def test_gemini_reasoning_tokens_are_costed_not_errors() -> None:
+    answer = {
+        "choices": [{"message": {"content": json.dumps(GOOD)}}],
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "completion_tokens_details": {"reasoning_tokens": 50}},
+    }
+    gem = models.HttpCaller(models.PROVIDERS["gemini"], CANARY, _Session(_Resp(200, answer)))
+    res = asyncio.run(gem.call(models.vision_messages("p", b"x", "low"), max_tokens=200, timeout_s=4.0, json_mode=True, temperature=0.0))
+    assert res.ok and res.error == "" and res.reasoning_tokens == 50
+    m = bakeoff.metrics([bakeoff.score_row("gemini", _frame(LABELS_ONE), 1, res)], models.PROVIDERS["gemini"])
+    assert m["error_rate"] == 0 and m["reasoning_tokens_avg"] == 50
+    assert m["cost_per_call_usd"] == pytest.approx(models.PROVIDERS["gemini"].cost(1000, 150))
+
+
+def test_people_check_uses_other_people_not_faces() -> None:
+    poster = {**GOOD, "faces": "2", "other_people": "no", "objects": ["picture_or_poster"]}
+    assert bakeoff.mark_row(poster, LABELS_ONE)["people"] == "correct"
+    assert bakeoff.mark_row({**GOOD, "other_people": "yes"}, LABELS_ONE)["people"] == "wrong"
+    assert bakeoff.mark_row({**GOOD, "other_people": "unsure"}, LABELS_ONE)["people"] == "unsure"
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("A dark-skinned guy in his twenties", "guy"),
+        ("A dark-skinned guy in his twenties", "twenties"),
+        ("The lady has long hairs and a beanie", "hairs"),
+        ("The lady has long hairs and a beanie", "beanie"),
+        ("Teenager wearing makeup, calm expression", "teenager"),
+        ("Teenager wearing makeup, calm expression", "makeup"),
+        ("bearded gentleman, Asian", "gentleman"),
+        ("bearded gentleman, Asian", "asian"),
+    ],
+)
+def test_forbidden_words_cover_inflections_and_more_terms(text: str, word: str) -> None:
+    assert word in scene.forbidden_mentions(text)
+
+
+def test_the_body_is_scrubbed_before_it_is_cut() -> None:
+    body = ("x" * 285 + CANARY).encode()  # a cut at 300 characters would split the key
+    caller = models.HttpCaller(models.PROVIDERS["deepseek"], CANARY, _Session(_Resp(401, body)))
+    res = asyncio.run(caller.call([], max_tokens=10, timeout_s=1.0, json_mode=False, temperature=0.0))
+    assert "canary" not in res.error_detail and "[key]" in res.error_detail
+
+
+def test_a_broken_labels_file_is_skipped(tmp_path: Path) -> None:
+    modes.make_synthetic_set(tmp_path, frames_per_scene=1)
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "labels.json").write_text("{not json", encoding="utf-8")
+    problems: list[str] = []
+    frames = bakeoff.load_labelled(tmp_path, problems)
+    assert len(frames) == 4 and len(problems) == 1 and problems[0].startswith("broken")
+
+
+def test_one_warm_up_call_per_model_is_not_scored(tmp_path: Path) -> None:
+    modes.make_synthetic_set(tmp_path, frames_per_scene=1)
+    frames = bakeoff.load_labelled(tmp_path)
+    callers = models.fake_callers(["deepseek", "gemini"])
+    rows = asyncio.run(bakeoff.run_bakeoff(frames, callers, repeats=1, concurrency=2))
+    assert len(rows) == 8
+    assert callers["deepseek"].calls == 5 and callers["gemini"].calls == 5
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the PowerShell wrapper runs on Windows only")
+def test_the_wrapper_keeps_a_comma_list_as_one_argument(tmp_path: Path) -> None:
+    ps1 = ROOT / "tools" / "lexy-lab.ps1"
+    cmd = f"& '{ps1}' bakeoff --dry-run --models deepseek,gemini --labelled '{tmp_path / 'none'}' --out '{tmp_path}'"
+    env = {**os.environ, "LEXY_LAB_PYTHON": sys.executable, "DEEPSEEK_API_KEY": CANARY}
+    out = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert out.returncode == 0, (out.stdout + out.stderr)[-2000:]
+    report = next(tmp_path.glob("*-bakeoff-dry")) / "report.md"
+    assert "| Measure | deepseek | gemini |" in report.read_text(encoding="utf-8")
+    assert CANARY not in out.stdout and CANARY not in out.stderr

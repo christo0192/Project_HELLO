@@ -19,7 +19,9 @@ $oldModels = $env:R1_WATCH_MODEL_DIR
 try {
     if (-not $env:R1_WATCH_MODEL_DIR) { $env:R1_WATCH_MODEL_DIR = 'C:\tmp\m044\models' }
     $env:PYTHONPATH = "$watchRoot;$PSScriptRoot"
-    & $python -m lexy_lab @args
+    # Called from a PowerShell session, "--models deepseek,gemini" arrives as an array: join it back.
+    $flat = @(foreach ($x in $args) { if ($x -is [array]) { $x -join ',' } else { $x } })
+    & $python -m lexy_lab @flat
     $code = $LASTEXITCODE
 }
 finally {

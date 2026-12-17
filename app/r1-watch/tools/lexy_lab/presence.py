@@ -30,6 +30,18 @@ from .common import fmt_s, median, pct
 CLIP_MS = 100  # a prepared clip starts about 100 ms after it is asked for (design-v2 C, step e)
 TARGET_VOICE_MS = 2_500  # owner target: median from leaving to her voice at most 2.5 s
 FLICKER_MS = 3_000
+#: the ground truth ends an absent stretch only after this many face frames in a row, so one false
+#: face on a single raw frame (a poster, a detector glitch) does not move the "left" time
+TRUTH_DEBOUNCE_FRAMES = 3
+
+
+def presence_state(rule_open: bool, faces: int) -> str:
+    """The camera fact for answers: ``absent`` while the rule is open, ``present`` only with a face
+    in the newest sample, else ``unknown`` (no face yet, but the rule has not decided)."""
+    if rule_open:
+        return "absent"
+    return "present" if faces > 0 else "unknown"
+
 
 PRESENT_LINES = (
     "I can't see you on camera right now. Could you move back into view?",
@@ -161,6 +173,8 @@ class PresenceLab:
         self._past_i = 0
         self.rule_samples = 0
         self.truth_frames = 0
+        self._present_run = 0
+        self._present_run_start: int | None = None
 
     # ── inputs ──────────────────────────────────────────────────────────────
 
@@ -178,18 +192,36 @@ class PresenceLab:
         present = faces > 0
         if present:
             self._seen_face = True
-            if self.truth_absent_since is not None:
-                actions += self._close_stretch(t_ms)
-            if self.open is not None and self.open.gt_back_ms is None:
-                self.open.gt_back_ms = t_ms
-        else:
             if self.truth_absent_since is None:
-                self.truth_absent_since = t_ms
-                self._stretch_covered = self.open is not None
-            if self.open is not None:
-                self.open.gt_back_ms = None
-        self.truth_present = present
+                if self.open is not None and self.open.gt_back_ms is None:
+                    self.open.gt_back_ms = t_ms
+                self.truth_present = True
+                return actions
+            # inside an absent stretch: the face is back only after a few face frames in a row
+            if self._present_run_start is None:
+                self._present_run_start = t_ms
+            self._present_run += 1
+            if self._present_run >= TRUTH_DEBOUNCE_FRAMES:
+                back = self._present_run_start
+                actions += self._close_stretch(back)
+                if self.open is not None and self.open.gt_back_ms is None:
+                    self.open.gt_back_ms = back
+                self._present_run, self._present_run_start = 0, None
+                self.truth_present = True
+            return actions
+        self._present_run, self._present_run_start = 0, None
+        if self.truth_absent_since is None:
+            self.truth_absent_since = t_ms
+            self._stretch_covered = self.open is not None
+        if self.open is not None:
+            self.open.gt_back_ms = None
+        self.truth_present = False
         return actions
+
+    @property
+    def truth_face_now(self) -> bool:
+        """The raw picture shows a face now (the debounce still running counts as a face)."""
+        return bool(self.truth_present) or self._present_run > 0
 
     def on_rule_sample(self, t_ms: int, faces: tuple[Face, ...] | list[Face], src_w: int = 640, src_h: int = 360) -> list[Action]:
         self.rule_samples += 1
@@ -226,7 +258,7 @@ class PresenceLab:
         actions: list[Action] = []
         for ep in self.episodes[-2:]:
             if not ep.lines and t_ms >= ep.first_line_due_ms:
-                present_tense = ep is self.open and not self.truth_present
+                present_tense = ep is self.open and not self.truth_face_now
                 actions.append(self._say(ep, t_ms, "first", present_tense))
         ep = self.open
         if ep is not None and ep.next_repeat_ms is not None and t_ms >= ep.next_repeat_ms:
@@ -292,18 +324,25 @@ class PresenceLab:
         delays = [float(e.delay_ms) for e in real if e.delay_ms is not None]
         voice = [d + extra for d in delays]
         misses = len(self.manual_misses) + len(self.auto_misses)
+        false_truth = sum(1 for e in self.episodes if e.truth_saw_face)
+        flicker = self.flicker_count()
         med_voice = median(voice)
         if not voice:
             verdict = "NO DATA: no measured episodes. Leave the camera view a few times for 3 to 5 seconds."
-        elif med_voice is not None and med_voice <= TARGET_VOICE_MS and misses == 0:
-            verdict = f"PASS: median time to her voice {fmt_s(med_voice)} (target at most 2.50 s), no misses."
+        elif med_voice is not None and med_voice <= TARGET_VOICE_MS and misses == 0 and self.false_marks == 0 and false_truth == 0:
+            verdict = (
+                f"PASS: median time to her voice {fmt_s(med_voice)} (target at most 2.50 s), no misses, no false triggers, "
+                f"flicker {flicker}. Recall and Meet video lag are not included."
+            )
         else:
             why = []
             if med_voice is not None and med_voice > TARGET_VOICE_MS:
                 why.append(f"median time to her voice {fmt_s(med_voice)} is over 2.50 s")
             if misses:
                 why.append(f"{misses} miss(es)")
-            verdict = "FAIL: " + " and ".join(why) + "."
+            if self.false_marks or false_truth:
+                why.append(f"{self.false_marks + false_truth} false trigger(s)")
+            verdict = "FAIL: " + " and ".join(why) + f" (flicker {flicker})."
         end_delays = [float(e.end_delay_ms) for e in self.episodes if e.end_delay_ms is not None]
         return {
             "episodes": len(self.episodes),
@@ -313,10 +352,10 @@ class PresenceLab:
             "voice_p95_ms": pct(voice, 0.95),
             "end_median_ms": median(end_delays),
             "false_triggers_marked": self.false_marks,
-            "false_triggers_truth": sum(1 for e in self.episodes if e.truth_saw_face),
+            "false_triggers_truth": false_truth,
             "misses_marked": len(self.manual_misses),
             "misses_truth": len(self.auto_misses),
-            "flicker": self.flicker_count(),
+            "flicker": flicker,
             "lines_said": sum(len(e.lines) for e in self.episodes),
             "rule_samples": self.rule_samples,
             "truth_frames": self.truth_frames,

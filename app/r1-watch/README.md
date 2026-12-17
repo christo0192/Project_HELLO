@@ -549,17 +549,23 @@ C:\tmp\lexy-vision\lab.ps1 check
 powershell -ExecutionPolicy Bypass -File C:\tmp\lexy-vision\lab.ps1 check
 ```
 
-**Keys** (only for `see`, `bakeoff` and `ask`): set them in your own PowerShell window, never in
-a chat or a file. They last until the window closes. The lab prints only which key NAMES are set,
-never a value.
+**Keys** (only for `see`, `bakeoff` and `ask`). The launcher `C:\tmp\lexy-vision\lab.ps1` loads
+them into its PowerShell window by itself: `DEEPSEEK_API_KEY` from the hosting provider's secret
+store (the API app's secrets), and the speech keys when they are available. A key you set by hand
+in the window takes precedence and is never replaced. Keys are never shown, logged or written to a
+file, and the lab prints only which key NAMES are set. To set one by hand (never in a chat or a
+file; it lasts until the window closes):
 
 ```powershell
 $env:DEEPSEEK_API_KEY = '...'
 $env:GEMINI_API_KEY = '...'
 ```
 
-(`R1_WATCH_DEEPSEEK_API_KEY` and `R1_WATCH_GEMINI_API_KEY` work too.) Every mode that sends a
-camera frame out prints one line first naming the company that receives it.
+(`R1_WATCH_DEEPSEEK_API_KEY` and `R1_WATCH_GEMINI_API_KEY` work too.) The DeepSeek key the
+launcher loads is production's: lab traffic uses the same DeepSeek account, its rate limits and its
+bill, so keep bake-off repeats modest (the default 3, concurrency 4). Every mode that sends a
+camera frame out prints one line first naming the company that receives it; `ask --no-model`
+sends nothing (no answer and no scene note, unless `--vision` is given).
 
 | Command | What it does |
 |---|---|
@@ -571,7 +577,7 @@ camera frame out prints one line first naming the company that receives it.
 | `lab.ps1 see` | One frame now to DeepSeek and Gemini; scene notes side by side with latency, tokens and cost. `--models deepseek`, `--image C:\path\photo.jpg`, `--dry-run` (no key, fake answers). |
 | `lab.ps1 capture` | Asks a short scene card (people, glasses, top colour and type, facial hair, background, lighting, objects, a scene name), then saves 8 frames, one every 0.5 s, with `labels.json` under `C:\tmp\lexy-vision\lab-runs\labelled\<scene>`. Capture one scene per look: with and without glasses, different tops, out of view (people 0), a second person, dim light, backlit. |
 | `lab.ps1 bakeoff` | Every labelled frame through `deepseek-flash` and `gemini-3.1-flash-lite`, 3 repeats each, identical settings (same prompt, 640 px and at most 150 KB JPEG, temperature 0, JSON output, 200 max tokens, 4 s timeout, no retries). Writes `report.md` and `results.csv`. `--px 960`, `--models deepseek,gemini,gemini35`, `--dry-run`. |
-| `lab.ps1 ask` | Type "can you see me?" and similar; she answers from the camera facts. `--vision gemini` or `--vision none`; `--no-model` shows the facts and the true fallback line without any key. This previews the wording only: it is not the production prompt or guard. |
+| `lab.ps1 ask` | Type "can you see me?" and similar; she answers from the camera facts. `--vision gemini` or `--vision none`; `--no-model` shows the facts and the true fallback line without any key, and sends no frame. The facts say `present` only while a face is in the newest sample, else `unknown` until the rule decides `absent`. This previews the wording only: it is not the production prompt or guard. |
 | `lab.ps1 voice` | Not built: same-microphone calibration needs the voice model, which is not on the laptop. |
 
 Outputs go to `C:\tmp\lexy-vision\lab-runs\<yyyyMMdd-HHmmss>-<mode>\` (`--out` to change). No frame
@@ -581,7 +587,11 @@ is saved unless asked, and never with less than 150 MB free on the disk.
 truth); five times a second the picture the rule sees goes to the real `FaceAbsentRule`.
 
 - *Detection delay*: from the first raw frame with no face to the moment the rule fires. With
-  `absent_s` 1.4 at 5 samples a second it is about 1.4 to 1.6 s.
+  `absent_s` 1.4 at 5 samples a second it is about 1.4 to 1.6 s. The raw picture counts as "face
+  back" only after 3 face frames in a row, so one false face on a single frame (a poster, a
+  detector glitch) does not move the time you left.
+- *Verdict*: PASS needs a median time to her voice of at most 2.5 s, no misses and no false
+  triggers (your `f` presses and the lab's own hint); flicker is reported with it.
 - *Estimated time to her voice*: the detection delay plus `--legs-ms` (watcher to API to voice,
   400 ms assumed) plus 100 ms for a prepared clip. Target: median at most 2.5 s, and no misses.
   Recall's own video lag (unmeasured, design-v2 section C step b) comes on top in a real call.
@@ -604,7 +614,12 @@ bar: glasses at least 95%, top colour family at least 90%, facial hair at least 
 two-or-more people at least 98%, face visible at least 97%, confident-wrong at most 3%, zero
 forbidden-attribute mentions, valid JSON at least 99%, p50 at most 1.2 s, p95 at most 3 s, errors
 at most 1%. A check with no labelled frames reads "n/a" and the model is INCOMPLETE. The last line
-recommends DeepSeek if it passes, else Gemini if it passes, else neither.
+recommends DeepSeek if it passes, else Gemini if it passes, else neither (a dry run recommends
+nothing). "One vs two-or-more people" compares your head-count of people with the note's
+`other_people` (the note's `faces` also counts photos and screens). One untimed warm-up call per
+model goes first, so connection setup is not in the latencies. Gemini's reasoning tokens (its
+thinking cannot be switched off) are reported and costed as output, not counted as errors. A broken
+`labels.json` is skipped with a WARN line.
 
 **Honest limits.** A laptop camera is not Meet: the Meet-like mode only approximates Meet's
 640x360 low-bitrate picture, the lab has no Recall lag, and the laptop's light and angle are not a

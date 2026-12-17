@@ -461,7 +461,10 @@ async def run_bakeoff_async(args: Any) -> int:
     aliases = parse_models(args.models)
     out = Path(args.run_dir) if getattr(args, "run_dir", None) else run_dir(Path(args.out), "bakeoff" + ("-dry" if args.dry_run else ""))
     out.mkdir(parents=True, exist_ok=True)
-    frames = load_labelled(Path(args.labelled))
+    label_problems: list[str] = []
+    frames = load_labelled(Path(args.labelled), label_problems)
+    for problem in label_problems:
+        print("WARN  " + problem)
     if args.dry_run and not frames:
         synthetic = out / "synthetic-labelled"
         make_synthetic_set(synthetic)
@@ -538,7 +541,7 @@ class PresenceWorker(threading.Thread):
         return s
 
     def run(self) -> None:
-        from .presence import LabConfig, PresenceLab, present_count
+        from .presence import LabConfig, PresenceLab, presence_state, present_count
 
         try:
             analyser = load_analyser(model_dir())
@@ -567,7 +570,7 @@ class PresenceWorker(threading.Thread):
                 lab.on_rule_sample(t, faces, int(rgb.shape[1]), int(rgb.shape[0]))
                 with self.lock:
                     self.state.update(
-                        presence="absent" if lab.open is not None else "present",
+                        presence=presence_state(lab.open is not None, present_count(faces)),
                         faces=present_count(faces),
                         last_frame=time.monotonic(),
                         rgb=rgb,
@@ -577,11 +580,20 @@ class PresenceWorker(threading.Thread):
             analyser.close()
 
 
+def resolve_vision(vision: str | None, no_model: bool) -> str:
+    """The scene-note model for ``ask``: as given, else none with ``--no-model``, else deepseek."""
+    if vision:
+        return vision.lower()
+    return "none" if no_model else "deepseek"
+
+
 async def run_ask_async(args: Any) -> int:
     import aiohttp
 
     print("Lexy lab: ask. This previews the WORDING of camera answers. It is not the production prompt or the production guard.")
-    vision = args.vision.lower()
+    vision = resolve_vision(args.vision, args.no_model)
+    if vision == "none":
+        print("No camera frame leaves this laptop (no scene note).")
     async with aiohttp.ClientSession() as session:
         answerer = None
         if not args.no_model:
