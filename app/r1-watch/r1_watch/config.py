@@ -19,6 +19,11 @@ _BUILD_RE = re.compile(r"^[0-9A-Za-z._-]{1,64}\Z")
 _MACHINE_RE = re.compile(r"^[0-9a-z]{1,32}\Z")
 _HOST_RE = re.compile(r"^(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\Z")
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+#: PR 4 presence samples: default spacing, bounds, and the old full-sample rate a bad value falls to
+PRESENCE_SAMPLE_MS_DEFAULT = 200
+PRESENCE_SAMPLE_MS_MIN = 100
+PRESENCE_SAMPLE_MS_MAX = 500
+PRESENCE_SAMPLE_MS_FALLBACK = 500
 
 
 class ConfigError(Exception):
@@ -75,6 +80,24 @@ class Settings:
     #: API must accept first, proposal B4-W1); off = the v1.5 health body exactly
     #: contracts v1.7 R30/R34/R35: on by default; ``R1_WATCH_HEALTH_EXTRAS=0`` turns them off
     health_extras: bool = True
+    #: PR 4 (Lexy face every time): extra detector-only presence samples for bookings whose bind
+    #: carries ``face_every_time``. ``R1_WATCH_PRESENCE_SAMPLES`` = off (default) | on; anything
+    #: else is off. Off = step 1's behaviour and posts exactly.
+    presence_samples: bool = False
+    #: their spacing, ``R1_WATCH_PRESENCE_SAMPLE_MS`` (100-500, default 200 = 5 a second). A value
+    #: that is not a whole number in range falls back to 500, the old full-sample rate (2 a second).
+    presence_sample_ms: int = PRESENCE_SAMPLE_MS_DEFAULT
+
+
+def presence_sample_settings(env: Mapping[str, str]) -> tuple[bool, int]:
+    """(on, spacing ms). Never refuses to start: a bad switch is off, a bad spacing is the old rate."""
+    on = env.get("R1_WATCH_PRESENCE_SAMPLES", "").strip().lower() == "on"
+    raw = env.get("R1_WATCH_PRESENCE_SAMPLE_MS", "").strip()
+    if not raw:
+        return on, PRESENCE_SAMPLE_MS_DEFAULT
+    if raw.isdigit() and PRESENCE_SAMPLE_MS_MIN <= int(raw) <= PRESENCE_SAMPLE_MS_MAX:
+        return on, int(raw)
+    return on, PRESENCE_SAMPLE_MS_FALLBACK
 
 
 def _url_ok(url: str, *, allow_loopback_http: bool) -> bool:
@@ -163,6 +186,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     vlm_base = env.get("R1_WATCH_VLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/").strip()
     if not _url_ok(vlm_base.rstrip("/"), allow_loopback_http=True):
         raise ConfigError("invalid_vlm_base_url")
+    presence_on, presence_ms = presence_sample_settings(env)
     return Settings(
         recall_key=recall_key,
         service_secret=service,
@@ -192,6 +216,8 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         vlm_base_url=vlm_base,
         vlm_max_calls=_int_setting(env, "R1_WATCH_VLM_MAX_CALLS", 400, 1, 5000),
         health_extras=_int_setting(env, "R1_WATCH_HEALTH_EXTRAS", 1, 0, 1) == 1,
+        presence_samples=presence_on,
+        presence_sample_ms=presence_ms,
     )
 
 

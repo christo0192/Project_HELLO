@@ -10,11 +10,27 @@ Nothing here adds a sample, a rule or a threshold. The pipeline feeds it:
 
 A change is published only once two observations in a row agree. Times here are this machine's
 wall clock and only ever turn into DURATIONS (``absent_ms``): nothing is compared across machines.
+
+PR 4 (Lexy face every time) adds a second, rule-driven way to say present/absent, used only when
+the bind carries ``face_every_time`` and the watcher's ``R1_WATCH_PRESENCE_SAMPLES`` is on. The
+pipeline then runs a presence-only ``FaceAbsentRule`` over 5-a-second detector samples and calls:
+
+- ``rule_start`` when that rule opens an episode: ``absent`` is published AT ONCE (no agreement);
+- ``rule_end`` when it closes one on ``face_back``: ``present`` is published AT ONCE; any other end
+  (camera off, socket close) publishes nothing, and the wall tick says ``stalled`` as before;
+- ``fast_sample`` for every presence-rule sample in between: ``absent`` while the rule is open,
+  ``present`` with the face count when a face is seen and the rule is closed (count changes still
+  need two agreeing samples), and NOTHING for a face-less sample while the rule is closed (the
+  rule, not one sample, decides absence).
+
+Outs made this way carry ``fast=True``, the episode id while it is open (and on the ``present``
+that ends it), and the episode's start on Recall's clock with a ``PresenceClock`` so the session
+can compute ``absent_ms`` from the watcher's own clocks (``fast_absent_ms``).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 #: frames missing this long while the socket lives = the video stalled (same gap as CAMERA_GAP_MS)
 PRESENCE_STALL_MS = 2_000
@@ -50,14 +66,34 @@ SPEAKER_VIEW = PresenceState("unknown", 0, "unknown", "speaker_view")
 STALLED = PresenceState("unknown", 0, "stalled", "stalled")
 #: the candidate's frames arrive too late to say anything (the 10 s rule)
 LAGGING = PresenceState("unknown", 0, "on", "lag")
+#: PR 4: the presence rule's absence (a face count is never claimed while it is open)
+ABSENT = PresenceState("absent", 0, "on", "ok")
+
+
+class PresenceClock:
+    """PR 4: the last frame the presence rule saw, as (Recall ``t_ms``, this machine's monotonic
+    seconds at decode). Written by the call's worker thread as one tuple, read by the publisher."""
+
+    def __init__(self) -> None:
+        self.anchor: tuple[int, float] | None = None
 
 
 @dataclass(frozen=True)
 class PresenceOut:
-    """A published change. ``absent_since_ms`` is the wall time the absence began (else None)."""
+    """A published change. ``absent_since_ms`` is the wall time the absence began (else None).
+
+    PR 4 fields (defaults = step 1's out exactly): ``fast`` = made by the presence rule's path;
+    ``episode`` = the open episode's id (or, with ``episode_ended``, the one this ``present`` ended);
+    ``started_media_ms`` = the episode's first face-less sample on Recall's clock; ``clock`` = the
+    pipeline's ``PresenceClock``."""
 
     state: PresenceState
     absent_since_ms: int | None
+    episode: str | None = None
+    episode_ended: bool = False
+    started_media_ms: int | None = None
+    clock: PresenceClock | None = field(default=None, compare=False)
+    fast: bool = False
 
 
 def absent_ms(out: PresenceOut, now_ms: int) -> int:
@@ -65,6 +101,20 @@ def absent_ms(out: PresenceOut, now_ms: int) -> int:
     if out.state.face != "absent" or out.absent_since_ms is None:
         return 0
     return max(0, min(PRESENCE_MAX_ABSENT_MS, now_ms - out.absent_since_ms))
+
+
+def fast_absent_ms(out: PresenceOut, mono_now_s: float) -> int | None:
+    """PR 4: how long the absence has lasted on the watcher's own clocks, or None when it cannot be
+    said this way: (last presence frame's Recall time - episode start's Recall time) + (now - that
+    frame's decode time on this machine's monotonic clock). Two same-clock differences, bounded."""
+    if out.state.face != "absent" or out.started_media_ms is None or out.clock is None:
+        return None
+    anchor = out.clock.anchor
+    if anchor is None:
+        return None
+    t_ms, mono_s = anchor
+    value = (t_ms - out.started_media_ms) + (mono_now_s - mono_s) * 1000
+    return int(max(0, min(PRESENCE_MAX_ABSENT_MS, value)))
 
 
 class PresenceTracker:
@@ -77,6 +127,28 @@ class PresenceTracker:
         self._frame_pid: int | None = None
         self._frame_wall: int | None = None
         self.changes = 0
+        # PR 4: the presence rule's open episode (fast mode only)
+        self._rule_open = False
+        self._episode: str | None = None
+        self._episode_started: int | None = None
+        self._clock: PresenceClock | None = None
+        #: PR 4: set by the pipeline while presence samples are on; every out is then ``fast``
+        #: (so every post carries the machine id), with the episode fields only while one is open
+        self.fast_clock: PresenceClock | None = None
+
+    def _make(self, state: PresenceState) -> PresenceOut:
+        if self._rule_open:
+            return PresenceOut(state, self._absent_since, self._episode, False, self._episode_started, self._clock, True)
+        if self.fast_clock is not None:
+            return PresenceOut(state, self._absent_since, None, False, None, self.fast_clock, True)
+        return PresenceOut(state, self._absent_since)
+
+    def _publish_now(self, state: PresenceState, wall_ms: int) -> None:
+        self._candidate = state
+        self._candidate_since = wall_ms
+        self._streak = PRESENCE_AGREE
+        self.published = state
+        self.changes += 1
 
     def _observe(self, state: PresenceState, wall_ms: int) -> PresenceOut | None:
         if state == self._candidate:
@@ -87,14 +159,16 @@ class PresenceTracker:
             self._streak = 1
         if self._streak < PRESENCE_AGREE or state == self.published:
             return None
-        if state.face == "absent":
+        if self._rule_open:
+            pass  # PR 4: the episode's own start stands (set by rule_start)
+        elif state.face == "absent":
             if self.published is None or self.published.face != "absent":
                 self._absent_since = self._candidate_since
         else:
             self._absent_since = None
         self.published = state
         self.changes += 1
-        return PresenceOut(state, self._absent_since)
+        return self._make(state)
 
     def frame_arrived(self, pid: int, wall_ms: int) -> None:
         self._frame_pid = pid
@@ -116,3 +190,44 @@ class PresenceTracker:
         if self._frame_pid != candidate_id or self._frame_wall is None or wall_ms - self._frame_wall > PRESENCE_STALL_MS:
             return self._observe(STALLED, wall_ms)
         return None
+
+    # ── PR 4: the presence rule drives present/absent ─────────────────────
+
+    def rule_start(
+        self, wall_ms: int, episode: str | None, started_media_ms: int, absent_since_wall_ms: int, clock: PresenceClock
+    ) -> PresenceOut:
+        """The presence rule opened an episode: ``absent`` now, whatever was published."""
+        self._rule_open = True
+        self._episode = episode
+        self._episode_started = started_media_ms
+        self._clock = clock
+        self._absent_since = absent_since_wall_ms
+        self._publish_now(ABSENT, wall_ms)
+        return self._make(ABSENT)
+
+    def rule_end(self, faces: int, wall_ms: int, ended_by: object) -> PresenceOut | None:
+        """The presence rule closed its episode. ``face_back``: ``present`` now, carrying the ended
+        episode once. Anything else (camera off, close): nothing is claimed."""
+        episode, started, clock = self._episode, self._episode_started, self._clock
+        self.rule_release()
+        if ended_by != "face_back":
+            return None
+        state = PresenceState("present", max(1, min(PRESENCE_MAX_FACES, int(faces))), "on", "ok")
+        self._absent_since = None
+        self._publish_now(state, wall_ms)
+        return PresenceOut(state, None, episode, True, started, clock, True)
+
+    def rule_release(self) -> None:
+        """Forget the open episode without publishing (its rule went away)."""
+        self._rule_open = False
+        self._episode = None
+        self._episode_started = None
+
+    def fast_sample(self, faces: int, rule_open: bool, wall_ms: int) -> PresenceOut | None:
+        """One presence-rule sample between rule edges (see the module docstring)."""
+        if rule_open:
+            return self._observe(ABSENT, wall_ms)
+        n = max(0, min(PRESENCE_MAX_FACES, int(faces)))
+        if n == 0:
+            return None
+        return self._observe(PresenceState("present", n, "on", "ok"), wall_ms)
