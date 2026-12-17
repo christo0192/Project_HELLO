@@ -65,7 +65,7 @@ NOT_BUILT = ("ext_deepfake",)
 class FaceAnalyser(Protocol):
     """One face analyser (one MediaPipe graph); used by one thread at a time."""
 
-    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None) -> FaceSample: ...
+    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None, detector_only: bool = False) -> FaceSample: ...
 
     def warm_up(self) -> None: ...
 
@@ -115,8 +115,12 @@ class AnalysisPool:
             if callable(closer):
                 closer()
 
-    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None, timeout_s: float) -> tuple[FaceSample | None, int]:
-        """(sample, busy_ms), or (None, 0) when no analyser came free in time (a skipped sample)."""
+    def analyse(
+        self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None, timeout_s: float, *, detector_only: bool = False
+    ) -> tuple[FaceSample | None, int]:
+        """(sample, busy_ms), or (None, 0) when no analyser came free in time (a skipped sample).
+        ``detector_only`` (PR 4 presence samples) skips the landmarker; it is passed on only when
+        set, so analysers that predate it keep working for every other sample."""
         try:
             analyser = self._free.get(timeout=timeout_s)
         except queue.Empty:
@@ -124,7 +128,8 @@ class AnalysisPool:
         self._mark(+1)
         start = self._clock()
         try:
-            return analyser.analyse(frame, crop_box), int((self._clock() - start) * 1000)
+            sample = analyser.analyse(frame, crop_box, detector_only=True) if detector_only else analyser.analyse(frame, crop_box)
+            return sample, int((self._clock() - start) * 1000)
         finally:
             self._mark(-1)
             self._free.put(analyser)

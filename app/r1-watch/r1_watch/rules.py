@@ -130,9 +130,19 @@ class _RuleBase:
 class FaceAbsentRule(_RuleBase):
     rule_id = "face_absent"
 
-    def __init__(self, *args: object, interval_ms: int = FULL_SAMPLE_INTERVAL_MS, **kwargs: object) -> None:
+    def __init__(
+        self,
+        *args: object,
+        interval_ms: int = FULL_SAMPLE_INTERVAL_MS,
+        end_hits: int = END_HITS,
+        end_window: int = END_WINDOW,
+        **kwargs: object,
+    ) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
         self._interval = interval_ms
+        #: PR 4: the presence-only instance ends on 5 of 6; the flag rule keeps the 4 of 5 defaults
+        self._end_hits = end_hits
+        self._end_window = end_window
         self._samples: deque[tuple[int, bool]] = deque(maxlen=4096)
         self._history_since: int | None = None
         self._last_t: int | None = None
@@ -148,7 +158,7 @@ class FaceAbsentRule(_RuleBase):
         self._last_t = s.t_ms
         self._samples.append((s.t_ms, any(is_present(f) for f in s.faces)))
         absent_ms = int(self.t["absent_s"] * 1000)
-        while self._samples and self._samples[0][0] <= s.t_ms - max(absent_ms, END_WINDOW * self._interval) - 60_000:
+        while self._samples and self._samples[0][0] <= s.t_ms - max(absent_ms, self._end_window * self._interval) - 60_000:
             self._samples.popleft()
         return self._evaluate(s.t_ms)
 
@@ -175,8 +185,8 @@ class FaceAbsentRule(_RuleBase):
                     first, {"absent_ratio": round(absent, 3), "frame_coverage": round(coverage, 3), "window_s": round(absent_ms / 1000, 1)}
                 )
             ]
-        last = list(self._samples)[-END_WINDOW:]
-        if len(last) == END_WINDOW and sum(1 for _, has in last if has) >= END_HITS:
+        last = list(self._samples)[-self._end_window :]
+        if len(last) == self._end_window and sum(1 for _, has in last if has) >= self._end_hits:
             back = next(t for t, has in last if has)
             return [self._end(back, {"duration_s": round((back - self.open.started_ms) / 1000, 1), "ended_by": "face_back"})]
         return []
