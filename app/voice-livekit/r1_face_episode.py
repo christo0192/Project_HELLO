@@ -71,6 +71,8 @@ from r1_tts import INTERVIEWER
 
 FACE_SWITCH = "R1_LEXY_FACE_EVERY_TIME"
 FACE_OFF, FACE_LOG, FACE_ON, FACE_STAFF = "off", "log", "on", "staff"
+#: the phase published to the page during a face hold (r1-phase.ts: a pause that resumes)
+FACE_PAUSE_PHASE = "paused_face"
 
 #: the utterance route (pull request #646, migration 0219)
 UTTERANCES_PATH = "/api/internal/r1/integrity-utterances/v1/utterances"
@@ -790,7 +792,9 @@ class FaceEpisodeMixin:
                 return self._stop_outcome()  # type: ignore[attr-defined]
             in_transition = machine.phase is R1Phase.TRANSITION
             loop_started = loop.time()
-            resume_phase = self._media_enter_pause(published="paused_face")  # type: ignore[attr-defined]
+            resume_phase = self._media_enter_pause(  # type: ignore[attr-defined]
+                published=FACE_PAUSE_PHASE
+            )
             face.resume_phase = resume_phase
             entered = True
             ep = engine.open_episode()
@@ -1286,7 +1290,8 @@ async def _await_value(value: Any) -> Any:
 # Unused names kept importable for the tester's reference (timings live in r1_face_presence).
 __all__ = [
     "BACK_HOLD_S", "CARRY_ON_LINE", "END_LINE", "FACE_END_OUTCOME", "FACE_SWITCH", "FaceEpisodeMixin",
-    "FACE_MAX_FAILURES", "SETTLE_LINE", "UTTERANCE_KIND", "face_end_seconds", "face_switch",
+    "FACE_MAX_FAILURES", "FACE_PAUSE_PHASE", "SETTLE_LINE", "UTTERANCE_KIND", "face_end_seconds",
+    "face_switch",
     "is_protected", "post_utterances",
     "retry_post",
 ]

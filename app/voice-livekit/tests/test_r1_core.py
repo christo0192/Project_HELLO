@@ -6415,7 +6415,8 @@ class TestPhaseAttribute(R1TestCase):
         listing = re.search(r"R1_PHASES = \[(.*?)\] as const", source, re.DOTALL)
         self.assertIsNotNone(listing)
         vocabulary = set(re.findall(r"'([a-z_]+)'", listing.group(1)))
-        worker = {phase.value for phase in R1Phase} | {"ended"}
+        # ``paused_face``: published (not a machine phase) while Lexy holds for the face.
+        worker = {phase.value for phase in R1Phase} | {"ended", r1_session.FACE_PAUSE_PHASE}
         self.assertEqual(vocabulary, worker)
 
     async def test_each_phase_change_is_published_in_order(self) -> None:

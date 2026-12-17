@@ -295,7 +295,8 @@ from r1_meet import MeetChannel, cap_recording_context, meet_voice_enabled, reso
 from r1_meet_integrity import MeetIntegrityMixin  # M-INTEGRITY hook (r1_meet_integrity)
 from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
 from r1_lexy_sight import SIGHT_TOPIC, SightMixin  # SIGHT hook (r1_lexy_sight, slice 1)
-from r1_face_episode import FaceEpisodeMixin  # FACE hook (r1_face_episode): None unless switched on
+# FACE hook (r1_face_episode): None unless switched on
+from r1_face_episode import FACE_PAUSE_PHASE, FaceEpisodeMixin
 from r1_persistence import R1TurnWriter
 from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
 from r1_replies import (
@@ -4882,7 +4883,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
             self._awaiting_published = False
         resume = self.machine.resume_phase
         in_roleplay = value in (R1Phase.ROLEPLAY.value, R1Phase.ASIDE.value) or (
-            value in (R1Phase.PAUSED_DISCONNECTED.value, R1Phase.PAUSED_MEDIA.value, "paused_face")  # M-MEDIA, FACE hooks
+            # M-MEDIA, FACE hooks
+            value in (
+                R1Phase.PAUSED_DISCONNECTED.value, R1Phase.PAUSED_MEDIA.value, FACE_PAUSE_PHASE
+            )
             and resume in (R1Phase.ROLEPLAY, R1Phase.ASIDE)
         )
         if in_roleplay:
