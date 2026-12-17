@@ -110,7 +110,9 @@ describe('two API machines at once (M1, minor 1): what only real connections cou
     const step5 = rec.slice(rec.indexOf('-- 5.'), rec.indexOf('-- 6.'));
     expect(step5).toContain('for update of i skip locked');
     // Every write re-checks the state it read, and "booked" is queued only when this machine wrote it.
-    expect(step5).toContain("where id = r.id and closed_reason is null;\n      get diagnostics v_rows = row_count;\n      if v_rows = 1 then");
+    expect(step5).toContain("where id = r.id and closed_reason is not distinct from r.closed_reason;\n      get diagnostics v_rows = row_count;\n      if v_rows = 1 then");
+    // S6: never the booked message after STOP: a stopped invite only records booked_at.
+    expect(step5).toContain("if v_code = 'already_booked' and coalesce(r.stopped, false) then");
     expect(step5).toContain("where id = r.id and closed_reason = 'booked';");
     const step3 = rec.slice(rec.indexOf('-- 3.'), rec.indexOf('-- 4.'));
     expect(step3).toContain('for update of i skip locked');

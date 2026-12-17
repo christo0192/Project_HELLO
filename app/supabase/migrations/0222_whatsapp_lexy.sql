@@ -1238,6 +1238,9 @@ begin
   end if;
 
   if v_action = 'stop_maybe' then
+    if screening_v2.whatsapp_lexy_confirm_open(v_thr.id, 'stop', p_now) then
+      return 'confirm_open';   -- one STOP confirmation at a time (S5)
+    end if;
     update screening_v2.whatsapp_threads set pending_confirm = 'stop', pending_confirm_at = p_now where id = v_thr.id;
     perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_confirm_stop', p_now);
     return 'stop_maybe';
@@ -1285,7 +1288,10 @@ begin
 
   if v_action = 'no' then
     if p_source is distinct from 'button' then
-      -- A typed "no" asks first (F6): nothing changes until the tap.
+      -- A typed "no" asks first (F6): nothing changes until the tap. One confirmation at a time (S5).
+      if screening_v2.whatsapp_lexy_confirm_open(v_thr.id, 'no', p_now) then
+        return 'confirm_open';
+      end if;
       update screening_v2.whatsapp_threads set pending_confirm = 'no', pending_confirm_at = p_now where id = v_thr.id;
       perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_confirm_no', p_now);
       return 'confirm_no';
@@ -1344,8 +1350,9 @@ $$;
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- §5e. Lexy's chat (the API runs it only with WHATSAPP_CHAT_ENABLED). The model writes words; code
--- decides. Limits: 6 model turns per invite per IST day, 20 per invite, p_daily_turns overall (shared
--- with Christy in whatsapp_chat_usage). Over a limit: lexy_fallback once, then quiet until the next day.
+-- decides. Limits (simulation round S8): 20 model turns per invite per IST day, 60 per invite,
+-- p_daily_turns overall (shared with Christy in whatsapp_chat_usage). Over a limit: lexy_fallback once,
+-- then quiet until the next day.
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 create or replace function screening_v2.whatsapp_lexy_chat_claim(p_now timestamptz, p_limit integer, p_daily_turns integer)
 returns jsonb
@@ -1387,7 +1394,7 @@ begin
     end if;
     v_turns := case when i.chat_day is distinct from v_today then 0 else i.chat_turns_day end;
     select u.turns into v_used from screening_v2.whatsapp_chat_usage u where u.ist_date = v_today for update;
-    if v_turns >= 6 or i.chat_turns_total >= 20 or v_used >= v_cap then
+    if v_turns >= 20 or i.chat_turns_total >= 60 or v_used >= v_cap then
       if i.chat_limited_day is distinct from v_today then
         perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_fallback', p_now);
       end if;
@@ -1488,8 +1495,32 @@ begin
 end;
 $$;
 
+-- One STOP or "Not interested" confirmation at a time (simulation round S5): true when the same
+-- confirmation is open on the thread, or its code was queued there in the last 10 minutes.
+create or replace function screening_v2.whatsapp_lexy_confirm_open(p_thread_id uuid, p_action text, p_now timestamptz)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select exists (select 1 from screening_v2.whatsapp_threads t
+                  where t.id = p_thread_id and t.pending_confirm = p_action)
+      or exists (select 1 from screening_v2.whatsapp_messages m
+                  where m.thread_id = p_thread_id and m.purpose = 'reply'
+                    and m.reply_code = 'lexy_confirm_' || p_action
+                    and m.created_at > p_now - interval '10 minutes');
+$$;
+
 -- Settle one Lexy chat turn. Nothing here changes an invite's state (W9): a proposed "no" or STOP
 -- only sends the confirmation buttons (a STOP holds nothing, F2).
+-- Simulation round:
+--   S4 kind `unknown`: the worker decides whether the fixed line follows the checked words (p_fixed; false
+--      needs words) and which fixed line it is (p_fixed_code: lexy_unknown, lexy_unknown_2, lexy_unknown_3,
+--      so the same line never goes twice in a row, S2). The open question is recorded either way.
+--   S5 kind `confirm`: nothing when the same confirmation is open or was queued in the last 10 minutes.
+--   S7 a button tap reached the thread after the candidate's newest typed message: the tap decided, this
+--      late answer sends nothing (an `unknown` question is still listed for staff).
 create or replace function screening_v2.whatsapp_lexy_chat_settle(
   p_thread_id  uuid,
   p_claimed_at timestamptz,
@@ -1497,7 +1528,9 @@ create or replace function screening_v2.whatsapp_lexy_chat_settle(
   p_text       text,
   p_action     text,
   p_topic      text,
-  p_now        timestamptz)
+  p_now        timestamptz,
+  p_fixed      boolean default true,
+  p_fixed_code text default 'lexy_unknown')
 returns jsonb
 language plpgsql
 security definer
@@ -1512,6 +1545,8 @@ begin
      or p_kind is null or p_kind not in ('reply', 'send_link', 'unknown', 'confirm', 'fallback')
      or (p_kind = 'reply' and (p_text is null or btrim(p_text) = '' or length(p_text) > 1000))
      or (p_kind in ('send_link', 'unknown') and p_text is not null and length(p_text) > 1000)
+     or (p_kind = 'unknown' and p_fixed is not distinct from false and (p_text is null or btrim(p_text) = ''))
+     or (p_kind = 'unknown' and coalesce(p_fixed_code, '') not in ('lexy_unknown', 'lexy_unknown_2', 'lexy_unknown_3'))
      or (p_kind = 'confirm' and (p_action is null or p_action not in ('no', 'stop'))) then
     return jsonb_build_object('status', 'invalid_request');
   end if;
@@ -1527,6 +1562,21 @@ begin
    where id = v_inv.id;
   update screening_v2.whatsapp_threads set last_activity_at = p_now, updated_at = p_now where id = v_thr.id;
   if v_thr.opted_out_at is not null then
+    return jsonb_build_object('status', 'ok', 'sent', 'none');
+  end if;
+  -- S7: a tap after the newest typed message already decided.
+  if exists (select 1 from screening_v2.whatsapp_chat_messages b
+              where b.thread_id = v_thr.id and b.direction = 'in' and b.kind = 'button'
+                and b.created_at > coalesce((select max(cm.created_at) from screening_v2.whatsapp_chat_messages cm
+                                              where cm.thread_id = v_thr.id and cm.direction = 'in' and cm.kind = 'text'),
+                                            '-infinity'::timestamptz)) then
+    if p_kind = 'unknown' then
+      perform screening_v2.whatsapp_open_question_add(v_thr.id, p_topic, p_now);
+    end if;
+    return jsonb_build_object('status', 'ok', 'sent', 'none');
+  end if;
+  -- S5: one confirmation at a time.
+  if p_kind = 'confirm' and screening_v2.whatsapp_lexy_confirm_open(v_thr.id, p_action, p_now) then
     return jsonb_build_object('status', 'ok', 'sent', 'none');
   end if;
   -- The model's filtered words go first (reply, or before the code-written link or the approved line).
@@ -1546,7 +1596,9 @@ begin
     return jsonb_build_object('status', 'ok', 'sent', 'link');
   end if;
   if p_kind = 'unknown' then
-    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_unknown', p_now + interval '1 millisecond');
+    if coalesce(p_fixed, true) then
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, p_fixed_code, p_now + interval '1 millisecond');
+    end if;
     perform screening_v2.whatsapp_open_question_add(v_thr.id, p_topic, p_now);
     return jsonb_build_object('status', 'ok', 'sent', 'unknown');
   end if;
@@ -1570,9 +1622,10 @@ $$;
 --   2. queued Lexy first messages of an earlier IST day -> failed expired;
 --   3. stopped: the line opted out, or an unanswered STOP confirmation closed the thread;
 --   4. undeliverable: Meta said later that the number cannot get the invite;
---   5. booked / interviewed, from the /book person gate (0154), oldest checked first; a booked
---      invite whose booking is gone with nothing live left reopens; the booked message once when the
---      24 h window is open;
+--   5. booked / interviewed, from the /book person gate (0154), oldest checked first, open invites and
+--      (S6) every sent invite closed in the last 30 days; a booked invite whose booking is gone with
+--      nothing live left reopens (or returns to not_interested); the booked message once when the 24 h
+--      window is open and never after STOP;
 --   6. application closed (the link went terminal);
 --   7. expiry: 120 h after the invite without a booking; a request not sent within 3 IST days (refused
 --      `not_sent_christy_busy` instead when Christy is still busy with the person, re-check N1);
@@ -1675,14 +1728,19 @@ begin
     from x where i.id = x.id;
   get diagnostics v_undel = row_count;
 
-  -- 5.
+  -- 5. (Simulation round S6: also every invite that was SENT and closed in the last 30 days, however it
+  --    was closed but interviewed: a booking makes it booked. A stopped one keeps STOP (step 3 would turn
+  --    it back every minute) and only records booked_at. The booked message never after STOP.)
   for r in
-    select i.id, i.candidate_id, i.closed_reason, i.thread_id, t.last_inbound_at
+    select i.id, i.candidate_id, i.closed_reason, i.thread_id, i.declined_at, t.last_inbound_at,
+           (i.closed_reason = 'stopped' or t.opted_out_at is not null or t.closed_reason = 'whatsapp_opt_out') as stopped
       from screening_v2.whatsapp_lexy_invites i
       left join screening_v2.whatsapp_threads t on t.id = i.thread_id
      where i.candidate_id is not null
        and (i.closed_at is null
-            or (i.closed_reason = 'booked' and i.closed_at > p_now - interval '30 days'))
+            or (i.closed_reason = 'booked' and i.closed_at > p_now - interval '30 days')
+            or (i.invite_sent_at is not null and i.closed_reason <> 'interviewed'
+                and i.closed_at > p_now - interval '30 days'))
      order by i.booking_checked_at nulls first, i.id
      limit v_lim
      -- Two API machines reconcile at once and walk the same rows in the same order: each row is taken by
@@ -1692,10 +1750,14 @@ begin
   loop
     v_code := screening_v2.whatsapp_lexy_person_code(r.candidate_id, p_now);
     update screening_v2.whatsapp_lexy_invites set booking_checked_at = p_now where id = r.id;
-    if v_code = 'already_booked' and r.closed_reason is null then
+    if v_code = 'already_booked' and coalesce(r.stopped, false) then
+      update screening_v2.whatsapp_lexy_invites set booked_at = p_now, version = version + 1, updated_at = p_now
+       where id = r.id and booked_at is null;
+    elsif v_code = 'already_booked' and r.closed_reason is distinct from 'booked' then
       update screening_v2.whatsapp_lexy_invites
-         set booked_at = p_now, closed_reason = 'booked', closed_at = p_now, version = version + 1, updated_at = p_now
-       where id = r.id and closed_reason is null;
+         set booked_at = p_now, closed_reason = 'booked', closed_at = p_now, refused_code = null,
+             version = version + 1, updated_at = p_now
+       where id = r.id and closed_reason is not distinct from r.closed_reason;
       get diagnostics v_rows = row_count;
       if v_rows = 1 then
         v_booked := v_booked + 1;
@@ -1711,8 +1773,11 @@ begin
       get diagnostics v_rows = row_count;
       v_done := v_done + v_rows;
     elsif r.closed_reason = 'booked' and v_code = 'eligible' then
+      -- The booking went away: open again, or back to "not interested" for someone who had declined.
       update screening_v2.whatsapp_lexy_invites
-         set closed_reason = null, closed_at = null, version = version + 1, updated_at = p_now
+         set closed_reason = case when declined_at is not null then 'not_interested' end,
+             closed_at = case when declined_at is not null then p_now end,
+             version = version + 1, updated_at = p_now
        where id = r.id and closed_reason = 'booked';
       get diagnostics v_rows = row_count;
       v_reopen := v_reopen + v_rows;

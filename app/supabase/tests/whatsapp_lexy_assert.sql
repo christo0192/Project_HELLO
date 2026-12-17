@@ -635,7 +635,8 @@ begin
   perform _wl.ok(s, 'model_stop_buttons_only', v ->> 'sent' = 'confirm_stop'
                  and (select pending_confirm is null from screening_v2.whatsapp_threads where id = t), v::text);
   perform _wl.ok(s, 'bad_kind', screening_v2.whatsapp_lexy_chat_settle(t, _wl.at(13), 'handoff', null, null, null, _wl.at(13, 18)) ->> 'status' = 'invalid_request');
-  -- Limits: 6 model turns a day (4 used), then the fixed reply once, then quiet.
+  -- Limits: 20 model turns a day (S8; 4 used here, 18 marked used below), then the fixed reply once, then quiet.
+  update screening_v2.whatsapp_lexy_invites set chat_turns_day = 18, chat_turns_total = 18 where thread_id = t;
   for i in 1..2 loop
     perform _wl.inbound(l, 'text', 'other', 'question ' || i, _wl.at(13, 20 + i));
     x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(13, 20 + i), 5, 300) -> 'items' -> 0;
@@ -1224,6 +1225,107 @@ begin
                  (select array_agg(m.reply_code order by m.created_at) from screening_v2.whatsapp_messages m
                        join screening_v2.whatsapp_threads t on t.id = m.thread_id where t.application_link_id = c2),
                  v::text || ' / ' || w::text);
+end;
+$$;
+
+-- L12i the simulation round (S4-S8, fix-rulings.md "Simulation round").
+do $$
+declare s constant text := 'L12i_simulation'; l uuid; t uuid; b uuid; tb uuid; c uuid; tc uuid; v jsonb; x jsonb; n integer;
+        bk uuid; rp text[];
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(162) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(162));
+  l := _wl.person(390); b := _wl.person(391); c := _wl.person(392);
+  perform _wl.req(l, _wl.at(162)); perform _wl.req(b, _wl.at(162)); perform _wl.req(c, _wl.at(162));
+  perform _wl.plan(_wl.at(162, 1)); perform _wl.send(_wl.at(162, 2));
+  t := (_wl.inv(l)).thread_id; tb := (_wl.inv(b)).thread_id; tc := (_wl.inv(c)).thread_id;
+  -- S4: the worker decides; words that already say "no detail" go alone, the question is still listed.
+  perform _wl.inbound(l, 'text', 'other', 'which language is the interview in?', _wl.at(162, 3));
+  x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(162, 3), 5, 300) -> 'items' -> 0;
+  v := screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'unknown',
+         'I don''t have that detail on the interview language.', null, 'interview', _wl.at(162, 4), false, 'lexy_unknown');
+  rp := _wl.replies(l);
+  perform _wl.ok(s, 'words_alone', v ->> 'sent' = 'unknown' and rp[array_length(rp, 1)] = 'chat'
+                 and not ('lexy_unknown' = any (rp)), v::text || rp::text);
+  perform _wl.ok(s, 'question_still_listed', exists (select 1 from screening_v2.whatsapp_open_questions
+                                                      where thread_id = t and topic = 'interview'));
+  perform _wl.ok(s, 'no_fixed_needs_words', screening_v2.whatsapp_lexy_chat_settle(t, _wl.at(162, 4), 'unknown', null, null,
+                 'other', _wl.at(162, 4), false, 'lexy_unknown') ->> 'status' = 'invalid_request');
+  perform _wl.ok(s, 'bad_fixed_code', screening_v2.whatsapp_lexy_chat_settle(t, _wl.at(162, 4), 'unknown', null, null,
+                 'other', _wl.at(162, 4), true, 'lexy_unknown_9') ->> 'status' = 'invalid_request');
+  -- S2 key: the variant the worker picked.
+  perform _wl.inbound(l, 'text', 'other', 'and the result date?', _wl.at(162, 5));
+  x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(162, 5), 5, 300) -> 'items' -> 0;
+  v := screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'unknown', null, null, 'process',
+         _wl.at(162, 6), true, 'lexy_unknown_2');
+  rp := _wl.replies(l);
+  perform _wl.ok(s, 'variant_two', rp[array_length(rp, 1)] = 'lexy_unknown_2', rp::text);
+  -- S7: a tap after the typed message already decided: the late answer sends nothing.
+  perform _wl.inbound(l, 'text', 'other', 'hmm what is this about', _wl.at(162, 7));
+  x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(162, 7), 5, 300) -> 'items' -> 0;
+  perform _wl.inbound(l, 'button', null, null, _wl.at(162, 8), 'keep', t);
+  select count(*) into n from screening_v2.whatsapp_messages where thread_id = t and purpose = 'reply';
+  v := screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'reply', 'It is about the interview.',
+         null, null, _wl.at(162, 9));
+  perform _wl.ok(s, 'tap_decided_sends_nothing', v ->> 'sent' = 'none'
+                 and (select count(*) from screening_v2.whatsapp_messages where thread_id = t and purpose = 'reply') = n, v::text);
+  -- S5: one STOP confirmation at a time: the code's and then the model's give ONE message.
+  v := _wl.inbound(l, 'text', 'stop_maybe', 'please do not message me about this', _wl.at(162, 10));
+  x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(162, 10), 5, 300) -> 'items' -> 0;
+  if x is not null then
+    perform screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'confirm', null, 'stop', null, _wl.at(162, 11));
+  end if;
+  v := screening_v2.whatsapp_lexy_chat_settle(t, _wl.at(162, 10), 'confirm', null, 'stop', null, _wl.at(162, 11));
+  perform _wl.ok(s, 'model_stop_none', v ->> 'sent' = 'none', v::text);
+  v := _wl.inbound(l, 'text', 'stop_maybe', 'stop it', _wl.at(162, 12));
+  perform _wl.ok(s, 'second_stop_maybe_open', v -> 'actions' ? 'confirm_open', v::text);
+  perform _wl.ok(s, 'one_stop_confirmation', (select count(*) from unnest(_wl.replies(l)) r where r = 'lexy_confirm_stop') = 1,
+                 (_wl.replies(l))::text);
+  -- ... and one "Not interested" confirmation.
+  v := _wl.inbound(c, 'text', 'no', 'no', _wl.at(162, 13));
+  v := _wl.inbound(c, 'text', 'no', 'nahi', _wl.at(162, 14));
+  perform _wl.ok(s, 'one_no_confirmation', v -> 'actions' ? 'confirm_open'
+                 and (select count(*) from unnest(_wl.replies(c)) r where r = 'lexy_confirm_no') = 1, v::text);
+  -- After the Keep tap (closed) and 10 minutes, a new confirmation may go.
+  perform _wl.inbound(c, 'button', null, null, _wl.at(162, 15), 'keep', tc);
+  v := _wl.inbound(c, 'text', 'no', 'no', _wl.at(162, 26));
+  perform _wl.ok(s, 'confirmation_again_later', v -> 'actions' ? 'confirm_no', v::text);
+  -- S6: "Not interested", then booked anyway: the booking is seen; the booked message in the window.
+  perform _wl.inbound(b, 'button', null, null, _wl.at(162, 30), 'no', tb);
+  perform _wl.ok(s, 'declined', _wl.state(b, _wl.at(162, 31)) = 'not_interested');
+  bk := _wl.booking(_wl.cand(b), 391);
+  v := screening_v2.whatsapp_lexy_reconcile(_wl.at(162, 32), 200);
+  perform _wl.ok(s, 'declined_then_booked', _wl.state(b, _wl.at(162, 33)) = 'booked'
+                 and 'lexy_booked' = any (_wl.replies(b)), v::text || (_wl.replies(b))::text);
+  -- The booking goes away: back to not interested (no reminder to someone who declined).
+  update screening_v2.r1_meet_bookings set status = 'cancelled', reason = 'cancelled' where id = bk;
+  update screening_v2.interview_rounds set status = 'cancelled' where id = (select round_id from screening_v2.r1_meet_bookings where id = bk);
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(162, 34), 200);
+  perform _wl.ok(s, 'reopened_as_declined', _wl.state(b, _wl.at(162, 35)) = 'not_interested');
+  -- After STOP: the booking is recorded (booked_at), the invite stays stopped (STOP wins, and step 3 would
+  -- turn it back every minute otherwise), and no booked message.
+  perform _wl.inbound(c, 'text', 'stop', 'STOP', _wl.at(162, 40));
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(162, 41), 200);
+  perform _wl.booking(_wl.cand(c), 392);
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(162, 42), 200);
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(162, 43), 200);
+  perform _wl.ok(s, 'stopped_then_booked_recorded', (_wl.inv(c)).closed_reason = 'stopped' and (_wl.inv(c)).booked_at is not null
+                 and _wl.state(c, _wl.at(162, 44)) = 'stopped'
+                 and not ('lexy_booked' = any (_wl.replies(c))), (_wl.inv(c)).closed_reason || (_wl.replies(c))::text);
+  -- S8: 19 turns today is not the limit; 60 in all is.
+  update screening_v2.whatsapp_lexy_invites set chat_day = screening_v2.phone_ist_date(_wl.at(163)), chat_turns_day = 19,
+         chat_turns_total = 19, chat_limited_day = null, closed_reason = null, closed_at = null where thread_id = tb;
+  update screening_v2.whatsapp_threads set opted_out_at = null where id = tb;
+  perform _wl.inbound(b, 'text', 'other', 'one more question', _wl.at(163, 1));
+  v := screening_v2.whatsapp_lexy_chat_claim(_wl.at(163, 1), 5, 300);
+  perform _wl.ok(s, 'turn_20_allowed', exists (select 1 from jsonb_array_elements(v -> 'items') it where it ->> 'thread_id' = tb::text)
+                 and (select chat_limited_day is null from screening_v2.whatsapp_lexy_invites where thread_id = tb), v::text);
+  update screening_v2.whatsapp_lexy_invites set chat_turns_total = 60, chat_lease_until = null where thread_id = tb;
+  perform _wl.inbound(b, 'text', 'other', 'and another', _wl.at(163, 2));
+  v := screening_v2.whatsapp_lexy_chat_claim(_wl.at(163, 2), 5, 300);
+  perform _wl.ok(s, 'total_60_limited', (v ->> 'limited')::integer >= 1
+                 and (select chat_limited_day is not null from screening_v2.whatsapp_lexy_invites where thread_id = tb), v::text);
 end;
 $$;
 
