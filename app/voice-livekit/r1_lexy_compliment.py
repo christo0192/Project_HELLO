@@ -20,7 +20,7 @@ state object: no I/O, no SDK, nothing here logs.  The owner's rules (``briefs/pr
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -184,7 +184,17 @@ _ACCUSE_ANY_TURN = re.compile(
     r"(?:answers?|questions?|interview|test)|(?:feed|feeding|prompting)\s+you|"
     r"telling\s+you\s+(?:what\s+to\s+say|the\s+answers?)|giving\s+you\s+(?:the\s+)?answers?|"
     r"(?:read|reading)\s+(?:from|off)\s+(?:a|the|your|some|another)\s+"
-    r"(?:screen|notes?|paper|sheet|script|phone|monitor|device))\b",
+    r"(?:screen|notes?|paper|sheet|script|phone|monitor|device)|"
+    # review round 2 (q2): screens, notes, searching, memorised answers, anyone in the room
+    r"(?:another|a\s+second|other)\s+(?:screen|monitor|tab|window|device)|"
+    r"(?:are\s+you|you're|you\s+are|stop)\s+(?:reading(?=\s*(?:[?,]|$|off\b|from\b|out\b|"
+    r"something\b|it\b|the\s+answers))|looking\s+away|googling|searching(?=\s*(?:[?,]|$|for\s+"
+    r"the\s+answers)))|"
+    r"(?:at|from|off|read)\s+your\s+notes|googl\w*|chat\s*gpt|memori[sz]ed|rehearsed\s+answers|"
+    r"whoever\s+is\s+(?:with|there|next|behind|beside)|alone\s+in\s+(?:the|your)\s+room|"
+    r"are\s+you\s+alone|wait\s+outside|leave\s+the\s+room|anyone\s+else\s+(?:there|with)|"
+    r"who(?:'s|\s+is)\s+(?:that|this)\s+(?:talking|speaking|whispering|in\s+the\s+background)|"
+    r"listening\s+in)\b",
     re.IGNORECASE,
 )
 
@@ -198,6 +208,29 @@ def accuses_any_turn(text: str) -> bool:
         or bool(_RELATION.search(t) and _PRESENT.search(t) and re.search(r"\byou", t, re.I))
         or bool(_PERSON_IN_VIEW.search(t))
     )
+
+
+#: Review B1 r2: a clothing or glasses claim about the candidate on any turn (a wearing cue
+#: and a garment or glasses word, or "dressed in <colour>"); "wear many hats" is not one
+_GARMENT = (
+    r"(?:t-?shirts?|tshirts?|tees?|shirts?|kurtas?|kurtis?|dress(?:es)?|sarees?|saris?|jackets?|"
+    r"blazers?|sweaters?|jumpers?|hoodies?|sweatshirts?|coats?|blouses?|outfits?|attire|"
+    r"(?:sun)?glasses|specs|spectacles|clothes|kurta\s+pyjama)"
+)
+_WEARING = re.compile(
+    rf"\byou(?:'re|\s+are)\s+(?:wearing|in|dressed)\b[^.?!,;]*\b{_GARMENT}\b|"
+    rf"\byou(?:'ve|\s+have)\s+got\b[^.?!,;]*\b{_GARMENT}\b[^.?!,;]*\bon\b|"
+    rf"\b(?:nice|love|like|lovely|great|cool|neat)\s+(?:your|the|that)\s+(?:\w+\s+)?{_GARMENT}\b|"
+    r"\b(?:you(?:'re|\s+are)\s+)?dressed\s+(?:all\s+)?in\s+(?:black|white|grey|gray|blue|green|"
+    r"red|yellow|orange|pink|purple|brown|beige|navy|maroon)\b",
+    re.IGNORECASE,
+)
+
+
+def wearing_claim(text: str) -> bool:
+    """A clothing or glasses claim about the candidate (cut on every turn while the scene is
+    on; review B1 r2)."""
+    return bool(_WEARING.search((text or "").replace("’", "'")))
 
 
 #: Her replies: the never-list, by category, on every reply while the scene is on.  The owner
@@ -1800,8 +1833,9 @@ _PURE_OBJECTS: dict[str, tuple[str, ...]] = {
     "plant": ("plant",), "picture_or_poster": ("picture", "poster"), "lamp": ("lamp",),
 }
 _PURE_ITEMS: dict[str, tuple[str, ...]] = {
-    "watch": ("watch",), "earrings": ("earrings",), "necklace": ("necklace",),
-    "bracelet": ("bracelet",),
+    # review B1 r2: only these two are ever spoken (a necklace, bracelet or ring can be a
+    # religious or marital item)
+    "watch": ("watch",), "earrings": ("earrings",),
 }
 _PURE_FACIAL: dict[str, tuple[str, ...]] = {
     "beard": ("beard",), "moustache": ("moustache", "mustache"), "stubble": ("stubble",),
@@ -2038,16 +2072,33 @@ def short_unsure(sentence: str) -> bool:
 
 # the fallback and the compliment, built by code from the note (every one sight-pure)
 
-_TOP_NAME = {"collared_shirt": "shirt", "t_shirt": "t-shirt", "sweater_or_hoodie": "sweater",
-             "jacket_or_blazer": "jacket", "kurta_or_tunic": "kurta", "dress_or_top": "dress"}
-_BG_LINE = {"plain_wall": "Behind you there's a plain wall.",
-            "room": "I can see the room behind you.",
-            "shelves": "I can see some shelves behind you.",
-            "window": "There's a window behind you.",
-            "outdoors": "It looks like you're outside.",
-            "virtual_or_blurred": "Your background looks blurred."}
-_LIGHT_LINE = {"good": "Your lighting looks good.", "dim": "The light is a little dim.",
-               "backlit": "You're a little backlit."}
+_TOP_NAME = {"collared_shirt": "shirt", "t_shirt": "t-shirt", "jacket_or_blazer": "jacket",
+             # review B1 r2: every other top type is just "top" (never "kurta" or "dress")
+             "kurta_or_tunic": "top", "dress_or_top": "top", "sweater_or_hoodie": "top",
+             "other": "top"}
+_BG_LINES = {
+    "plain_wall": ("Behind you there's a plain wall.", "There's a plain wall behind you."),
+    "room": ("I can see the room behind you.", "There's a room behind you."),
+    "shelves": ("I can see some shelves behind you.", "There are shelves behind you."),
+    "window": ("There's a window behind you.", "I can see a window behind you."),
+    "outdoors": ("It looks like you're outside.", "You look like you're outdoors."),
+    "virtual_or_blurred": ("Your background looks blurred.", "Your background is blurred."),
+}
+_LIGHT_LINES = {
+    "good": ("Your lighting looks good.", "The lighting looks good."),
+    "dim": ("The light is a little dim.", "Your light is a little dim."),
+    "backlit": ("You're a little backlit.", "The light behind you is a bit strong."),
+}
+#: the opener of every code-built camera answer, and the line that carries the talk on
+SCENE_OPENERS = ("Yes, I can see you.", "Yeah, I can see you clearly.", "Yes, I can see you fine.")
+SCENE_BRIDGES = ("Shall we carry on?", "Okay, let's continue.", "Where were we?")
+#: the accessories that may ever be spoken (fact or compliment)
+SPOKEN_ITEMS = ("watch", "earrings")
+
+
+def article(word: str) -> str:
+    """"a" or "an" for the word that follows."""
+    return "an" if word[:1].lower() in "aeiou" else "a"
 
 
 def _top_phrase(n: Mapping[str, Any]) -> str | None:
@@ -2060,33 +2111,91 @@ def _top_phrase(n: Mapping[str, Any]) -> str | None:
     return f"{colour} {name}"
 
 
-def note_fact(note: Mapping[str, Any] | None, topic: str | None) -> str | None:
-    """One true sentence from the note about ``topic`` (a scene-question category)."""
+def fact_lines(note: Mapping[str, Any] | None, kind: str) -> tuple[str, ...]:
+    """The phrasings of one true fact from a usable note (kind: top, glasses, item, facial_hair,
+    background, lighting, people), or () when the note does not say it for certain."""
     n = usable_note(note)
     if n is None:
-        return None
-    top = _top_phrase(n)
-    if topic == "glasses" and n.get("glasses") in ("yes", "no"):
-        return ("You've got your glasses on." if n.get("glasses") == "yes"
-                else "You're not wearing glasses.")
-    if topic == "facial_hair" and n.get("facial_hair") in ("beard", "moustache", "stubble",
-                                                           "none"):
+        return ()
+    if kind == "top":
+        top = _top_phrase(n)
+        if not top:
+            return ()
+        a = article(top)
+        return (f"You're in {a} {top}.", f"You're wearing {a} {top}.",
+                f"I can see you're in {a} {top}.")
+    if kind == "glasses":
+        if n.get("glasses") == "yes":
+            return ("You've got your glasses on.", "You're wearing glasses.",
+                    "I can see your glasses.")
+        return ("You're not wearing glasses.",) if n.get("glasses") == "no" else ()
+    if kind == "item":
+        items = n.get("accessories") or ()
+        if "watch" in items:
+            return ("You're wearing a watch.", "I can see your watch.")
+        if "earrings" in items:
+            return ("You're wearing earrings.", "I can see your earrings.")
+        return ()
+    if kind == "facial_hair":
         value = n.get("facial_hair")
-        return "You don't have a beard." if value == "none" else f"You have a {value}."
-    if topic == "background" and n.get("background_kind") in _BG_LINE:
-        return _BG_LINE[n["background_kind"]]
-    if topic == "lighting" and n.get("lighting") in _LIGHT_LINE:
-        return _LIGHT_LINE[n["lighting"]]
-    if topic == "people" and n.get("faces") == "1" and n.get("other_people") == "no":
-        return "It's just you on camera."
-    if topic in ("clothing", "describe", "see_me", "see_me_tag", None) and top:
-        return f"You're in a {top}."
-    return None
+        if value == "stubble":
+            return ("You have stubble.", "I can see some stubble.")
+        if value in ("beard", "moustache"):
+            return (f"You have a {value}.", f"I can see your {value}.")
+        return ()
+    if kind == "background":
+        return _BG_LINES.get(str(n.get("background_kind")), ())
+    if kind == "lighting":
+        return _LIGHT_LINES.get(str(n.get("lighting")), ())
+    if kind == "people":
+        if n.get("faces") == "1" and n.get("other_people") == "no":
+            return ("It's just you on camera.",)
+        return ()
+    return ()
+
+
+#: the facts a scene question's category asks for, in order (the first that the note holds)
+_TOPIC_FACTS: dict[str | None, tuple[tuple[str, ...], ...]] = {
+    "glasses": (("glasses",),),
+    "facial_hair": (("facial_hair",),),
+    "background": (("background",),),
+    "lighting": (("lighting",),),
+    "people": (("people",),),
+    "clothing": (("top",), ("glasses_on", "item")),
+    "describe": (("top",), ("glasses_on", "background")),
+}
+_GENERAL_FACTS: tuple[tuple[str, ...], ...] = (("top",), ("glasses_on", "background", "item"))
+
+
+def answer_facts(note: Mapping[str, Any] | None, topic: str | None,
+                 pick: Callable[[Sequence[str]], str], two: bool = True) -> list[str]:
+    """One or two code-built facts for a scene question (``pick`` chooses the phrasing)."""
+    if usable_note(note) is None:
+        return []
+    plan = _TOPIC_FACTS.get(topic, _GENERAL_FACTS)
+    out: list[str] = []
+    for slot in plan[: 2 if two else 1]:
+        for kind in slot:
+            if kind == "glasses_on":
+                lines = fact_lines(note, "glasses") if (note or {}).get("glasses") == "yes" else ()
+            else:
+                lines = fact_lines(note, kind)
+            if lines:
+                out.append(pick(lines))
+                break
+    if not out and topic in _TOPIC_FACTS and topic not in ("clothing", "describe"):
+        return []  # the asked thing is not certain: the opener alone
+    return out
+
+
+def note_fact(note: Mapping[str, Any] | None, topic: str | None) -> str | None:
+    """One true sentence from the note about ``topic`` (a scene-question category)."""
+    facts = answer_facts(note, topic, lambda seq: seq[0], two=False)
+    return facts[0] if facts else None
 
 
 def fallback_line(note: Mapping[str, Any] | None, topic: str | None) -> str | None:
-    """A scene turn whose model answer went: "Yes, I can see you." and one fact, or None (then
-    the sight truth line)."""
+    """"Yes, I can see you." and one fact, or None (then the sight truth line)."""
     if usable_note(note) is None:
         return None
     fact = note_fact(note, topic)
@@ -2105,8 +2214,8 @@ def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str,
     if subject == "top":
         top = _top_phrase(n)
         return (f"Nice {top}, by the way.", f"I like the {top}.") if top else ()
-    if subject == "background" and n.get("background_kind") in _PURE_BACKGROUND:
-        return ("Your background looks nice and tidy.", "Nice background, by the way.")
+    if subject == "background" and n.get("background_kind") in _BG_LINES:
+        return ("Nice background, by the way.", "Your background looks good.")
     if subject == "lighting" and n.get("lighting") == "good":
         return ("Your lighting looks great, by the way.", "Nice lighting, by the way.")
     if subject == "smile" and n.get("smiling") == "yes":
@@ -2116,16 +2225,32 @@ def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str,
     if subject == "facial_hair" and n.get("facial_hair") in ("beard", "moustache"):
         return (f"Nice {n['facial_hair']}, by the way.",)
     if subject == "accessories":
-        for item, line in (("watch", "Nice watch, by the way."),
-                           ("earrings", "Lovely earrings, by the way."),
-                           ("necklace", "Lovely necklace, by the way."),
-                           ("bracelet", "Nice bracelet, by the way.")):
-            if item in (n.get("accessories") or ()):
-                return (line,)
+        items = n.get("accessories") or ()
+        if "watch" in items:
+            return ("Nice watch, by the way.",)
+        if "earrings" in items:
+            return ("Lovely earrings, by the way.",)
         return ()
     if subject == "overall_look" and n.get("overall_look") in ("formal", "smart_casual"):
         return ("You look sharp today.", "You look smart today.")
     return ()
+
+
+def scene_answer(note: Mapping[str, Any] | None, topic: str | None,
+                 pick: Callable[[Sequence[str]], str], compliment: str | None = None
+                 ) -> list[str]:
+    """The code-built camera answer: an opener, one or two facts for the question (a "how do I
+    look" with a compliment allowed: the compliment in place of the second fact), and the
+    compliment when one was allowed.  [] without a usable note (the caller says the truth)."""
+    if usable_note(note) is None:
+        return []
+    two = not (compliment and topic == "describe")
+    if two and topic not in _TOPIC_FACTS:  # "can you see me?": one or two facts
+        two = pick(("one", "two")) == "two"
+    lines = [pick(SCENE_OPENERS), *answer_facts(note, topic, pick, two=two)]
+    if compliment:
+        lines.append(compliment)
+    return lines
 
 
 #: The lab's PERSONA camera rules (both the allowed list and the never list), for a scene turn.
@@ -2229,7 +2354,9 @@ def subject_said(sentence: str, subject: str, said: str) -> bool:
 __all__ = [
     "AGREE_WINDOW_MS", "CAMERA_RULES", "Compliments", "FRESH_MS", "MAX_OFFERS", "MEASURED",
     "SECOND_PERSON_FIXED", "SECOND_PERSON_NOTE", "SECOND_PERSON_PROMPT", "SUBJECTS", "UNMEASURED",
-    "AppearanceTerm", "accuses", "accuses_any_turn",
+    "AppearanceTerm", "SCENE_BRIDGES", "SCENE_OPENERS", "SPOKEN_ITEMS", "accuses",
+    "accuses_any_turn", "answer_facts", "article", "fact_lines", "scene_answer",
+    "wearing_claim",
     "appearance_trigger", "compliment_lines", "fallback_line",
     "hair_visible", "note_fact", "plain_trigger", "short_unsure", "sight_pure",
     "sight_vocabulary", "usable_note", "appearance_terms", "certain", "certain_subjects",

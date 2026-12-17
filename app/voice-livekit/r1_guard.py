@@ -4145,29 +4145,44 @@ class StreamGuard:
         return ""
 
     def _vet(self, sentence: str) -> list[str]:
+        scene = self.ctx.scene
+        if scene is not None and getattr(scene, "scene_turn", False):
+            return self._scene_answer()  # SCENE (review B1 r2): the camera answer is all code
         out = self._vet_base(sentence)
-        if out and self.ctx.scene is not None and not self._scene_lead_done:
+        if scene is not None and not self._scene_lead_done:
             out = self._scene_lead(out)  # SCENE (review B1): the code-built compliment
         return out
 
-    def _scene_lead(self, out: list[str]) -> list[str]:
-        """SCENE: an offer turn says its code-built compliment once, beside the reply's first
-        sentence (before it when that sentence asks); a scene turn whose reply was only interview
-        text gets its camera answer in front."""
-        try:
-            truth = getattr(self.ctx.sight, "truth", None)
-            taken = self.ctx.scene.take_lead(truth)  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001 - the reply goes on without it
-            self._scene_lead_done = True
-            return out
-        if not taken:
-            return out
+    def _scene_answer(self) -> list[str]:
+        """SCENE: a scene turn says the code-built answer and bridge once; no word of the model's
+        reply is spoken.  A failure says the sight truth line."""
+        if self._scene_lead_done:
+            return []
         self._scene_lead_done = True
-        lead, in_front = taken
+        truth = getattr(self.ctx.sight, "truth", None)
+        try:
+            lines = list(self.ctx.scene.answer_lines(truth))  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - the truth line, never the model's words
+            lines = [truth] if truth else []
+        for line in lines:
+            self._emitted.append(line)
+            self._used += word_count(line)
+        return lines
+
+    def _scene_lead(self, out: list[str]) -> list[str]:
+        """SCENE: an offer turn says its code-built compliment once, right after the reply's first
+        spoken sentence; none when that sentence went or the reply hit the lists."""
+        self._scene_lead_done = True
+        if not out:
+            return out
+        try:
+            lead = self.ctx.scene.take_lead()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - the reply goes on without it
+            return out
+        if not lead:
+            return out
         self._emitted.append(lead)
         self._used += word_count(lead)
-        if in_front or out[0].rstrip().endswith("?"):
-            return [lead, *out]
         return [out[0], lead, *out[1:]]
 
     def _vet_base(self, sentence: str) -> list[str]:
@@ -4570,6 +4585,9 @@ class StreamGuard:
             self._used += word_count(restate)
             self._style_edits += 1
             out.append(restate)
+        scene = self.ctx.scene
+        if scene is not None and getattr(scene, "scene_turn", False):
+            out.extend(self._scene_answer())  # SCENE (review B1 r2): a reply with no sentence
         if not self._emitted and not self.ctx.quiet_empty:
             self._fallback_used = True
             only_repeats = self._repeat_drops > 0 and self._other_drops == 0

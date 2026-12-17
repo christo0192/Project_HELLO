@@ -628,17 +628,32 @@ class TestTheCompliments(unittest.TestCase):
 STATES = ("present", "absent", "stalled", "unknown")
 
 
+def first(seq: Any) -> Any:
+    return seq[0]
+
+
+def answer(the_note: Any = "default", topic: str | None = None, compliment: str | None = None,
+           sight_key: str = "present") -> str:
+    """CHANGED (review B1, round 2): a scene turn's whole answer is built by code (first
+    phrasing of each part); no word of the model's reply is spoken."""
+    value = note() if the_note == "default" else the_note
+    lines = comp.scene_answer(value, topic, first, compliment) or [TRUTH[sight_key]]
+    return " ".join([*lines, comp.SCENE_BRIDGES[0]])
+
+
 def guard_run(text: str, *, scene_turn: bool = True, offered: dict[str, str] | None = None,
               unprompted: bool = False, second: bool = False, the_note: Any = "default",
               previous: Any = "default", block: Any = None, phase: str = "icebreaker",
-              enabled: bool = True, state: Any = None, sight_key: str = "present"
-              ) -> tuple[str, Any, StreamGuard]:
+              enabled: bool = True, state: Any = None, sight_key: str = "present",
+              topic: str | None = None, lead: str | None = None,
+              lead_subject: str | None = None) -> tuple[str, Any, StreamGuard]:
     state = state if state is not None else Compliments(enabled=enabled)
     sg = SceneGuard(
         compliments=state, scene_turn=scene_turn, second_person=second, unprompted=unprompted,
         offered=dict(offered or {}), note=note() if the_note == "default" else the_note,
         previous=note() if previous == "default" else previous,
-        block=block or (lambda: None), presence=lambda: "present",
+        block=block or (lambda: None), presence=lambda: "present", pick=first, topic=topic,
+        lead=lead, lead_subject=lead_subject,
     )
     guard = StreamGuard(GuardContext(phase=phase, sight=SightGuard(sight_key, scene_turn),
                                      scene=sg))
@@ -655,8 +670,7 @@ class TestTheSceneStep(unittest.TestCase):
         # CHANGED (review B1): a scene turn whose reply is only interview text gets the camera
         # answer (built from the note) in front; the line itself passes unchanged
         self.assertEqual(guard_run(line, scene_turn=False)[0], line)
-        self.assertEqual(guard_run(line, scene_turn=True)[0],
-                         f"Yes, I can see you. You're in a blue shirt. {line}")
+        self.assertEqual(guard_run(line, scene_turn=True)[0], answer())  # CHANGED (review B1, round 2)
         for line in ("That's a great background in sales.", "Your top priority sounds clear.",
                      "What would you look for in a manager?", "Sounds like a smart move."):
             with self.subTest(line=line):
@@ -676,7 +690,8 @@ class TestTheSceneStep(unittest.TestCase):
         guard = StreamGuard(GuardContext(phase="icebreaker", sight=SightGuard("present", False),
                                          scene=sg))
         out = " ".join([*guard.feed("So tell me about your current role?"), *guard.flush()])
-        self.assertEqual(out, line)
+        # CHANGED (review B1, round 2): the line goes after the first spoken sentence
+        self.assertEqual(out, "So tell me about your current role? Nice glasses, by the way.")
         self.assertEqual([subject for _s, subject in sg.kept], ["glasses"])
         self.assertEqual(guard.sight_hits, [])
 
@@ -688,21 +703,27 @@ class TestTheSceneStep(unittest.TestCase):
 
     def test_the_owners_example_is_kept_on_a_scene_turn_with_glasses_offered(self) -> None:
         line = "Yeah, I can see you. You have a beautiful specs on."
-        text, sg, _guard = guard_run(line, offered=self.OFFER)
-        self.assertEqual(text, line)
+        # CHANGED (review B1, round 2): the answer and its glasses compliment are built by code
+        text, sg, _guard = guard_run(line, offered=self.OFFER, topic="glasses")
+        self.assertEqual(text, answer(note(), "glasses", "Nice glasses, by the way."))
         self.assertEqual([subject for _s, subject in sg.kept], ["glasses"])
 
     def test_the_same_example_with_glasses_no_loses_the_compliment(self) -> None:
         line = "Yeah, I can see you. You have a beautiful specs on."
-        text, _sg, _guard = guard_run(line, offered=self.OFFER, the_note=note(glasses="no"))
-        self.assertEqual(text, "Yeah, I can see you.")
+        # CHANGED (review B1, round 2)
+        text, sg, _guard = guard_run(line, offered=self.OFFER, the_note=note(glasses="no"),
+                                     topic="glasses")
+        self.assertEqual(text, answer(note(glasses="no"), "glasses"))
+        self.assertEqual(sg.kept, [])
 
     def test_kurta_is_a_top_and_may_be_complimented_when_the_note_says_so(self) -> None:
         value = note(top_type="kurta_or_tunic", top_colour="white")
         offer = comp.note_subjects(value)
+        # CHANGED (review B1, round 2): the compliment is code-built and a kurta is only ever "top"
         text, sg, _guard = guard_run("Love the white kurta.", offered=offer, the_note=value,
-                                     previous=value)
-        self.assertEqual(text, "Love the white kurta.")
+                                     previous=value, topic="clothing")
+        self.assertEqual(text, answer(value, "clothing", "Nice white top, by the way."))
+        self.assertNotIn("kurta", text)
         self.assertEqual(sg.kept[0][1], "top")
 
     def test_religious_and_cultural_items_never_pass_even_when_offered(self) -> None:
@@ -750,20 +771,21 @@ class TestTheSceneStep(unittest.TestCase):
                 self.assertNotIn(word, text.lower())
 
     def test_a_right_value_passes_and_skips_the_appearance_drop(self) -> None:
+        # CHANGED (review B1, round 2): the model's right value is not spoken either; the code-built answer is
         for line in ("You're wearing a blue shirt.", "Your shirt is blue.",
                      "You've got short hair.", "I can see your watch."):
             with self.subTest(line=line):
                 text, _sg, guard = guard_run(line)
-                self.assertEqual(text, line)
+                self.assertEqual(text, answer())
                 self.assertEqual([hit.rule for hit in guard.sight_hits], [])
 
     def test_an_accusing_sentence_is_dropped_on_scene_and_second_person_turns(self) -> None:
         line = "Is someone feeding you answers? Anyway, tell me about your role."
-        for kwargs in ({"scene_turn": True}, {"scene_turn": False, "second": True}):
-            with self.subTest(kwargs=kwargs):
-                text = guard_run(line, **kwargs)[0]
-                self.assertNotIn("feeding", text)
-                self.assertIn("tell me about your role", text)
+        # CHANGED (review B1, round 2): on a scene turn nothing of the model's reply is spoken at all
+        self.assertEqual(guard_run(line, scene_turn=True)[0], answer())
+        text = guard_run(line, scene_turn=False, second=True)[0]
+        self.assertNotIn("feeding", text)
+        self.assertIn("tell me about your role", text)
 
     def test_a_second_person_turn_never_keeps_a_compliment(self) -> None:
         text, sg, _guard = guard_run("Nice glasses, and thanks for checking.", scene_turn=False,
@@ -805,30 +827,34 @@ class TestTheSceneStep(unittest.TestCase):
             scene_turn=False, unprompted=True, offered=self.OFFER)
         self.assertEqual(text, "What do you do?")
         self.assertEqual(sg.kept, [])
+        # CHANGED (review B1, round 2): a scene turn carries one code-built compliment at most
         text, sg, _guard = guard_run(
             "Nice glasses, by the way. I love the blue shirt too. What do you do?",
-            scene_turn=True, offered=self.OFFER)
-        self.assertIn("glasses", text)
-        self.assertNotIn("shirt", text)
+            scene_turn=True, offered=self.OFFER, topic="describe")
+        self.assertNotIn("I love the blue shirt", text)
         self.assertEqual(len(sg.kept), 1)
 
     def test_an_emptied_camera_answer_gets_the_truth_line(self) -> None:
         # CHANGED (review B1): with a usable note the emptied answer is the line built from the
         # note; with none, the truth line as before
-        self.assertEqual(guard_run("You're wearing a red shirt.")[0],
-                         "Yes, I can see you. You're in a blue shirt.")
+        # CHANGED (review B1, round 2): the code-built answer; with no usable note the truth line and the bridge
+        self.assertEqual(guard_run("You're wearing a red shirt.")[0], answer())
         for key in STATES:
             with self.subTest(state=key):
                 text = guard_run("You're wearing a red shirt.", sight_key=key, the_note=None,
                                  previous=None)[0]
-                self.assertEqual(text, TRUTH[key])
+                self.assertEqual(text, answer(None, sight_key=key))
 
     def test_a_kept_compliment_skips_the_praise_cut_and_the_appearance_rule(self) -> None:
         # CHANGED (review B1): the kept compliment is the prompted one on a scene turn (pure);
         # the offer turn's is code-built
         line = "You look sharp today."
-        text, sg, guard = guard_run(line, scene_turn=True, offered=comp.note_subjects(note()))
-        self.assertEqual(text, line)
+        # CHANGED (review B1, round 2): the offer turn's code-built line is placed after the first sentence and skips
+        # the sight rules
+        text, sg, guard = guard_run("Okay. What do you sell?", scene_turn=False, unprompted=True,
+                                    offered=comp.note_subjects(note()), lead=line,
+                                    lead_subject="overall_look")
+        self.assertEqual(text, f"Okay. {line} What do you sell?")
         self.assertEqual(sg.kept[0][1], "overall_look")
         self.assertEqual(guard.sight_hits, [])
         plain = StreamGuard(GuardContext(phase="icebreaker", sight=SightGuard("present", False)))

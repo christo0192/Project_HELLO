@@ -26,7 +26,7 @@ from r1_lexy_compliment import SECOND_PERSON_FIXED, scene_question  # noqa: E402
 from r1_lexy_scene import parse_scene_packet  # noqa: E402
 from tests.test_r1_core import capture_r1_logs  # noqa: E402
 from tests.test_r1_core import setUpModule, tearDownModule  # noqa: E402,F401
-from tests.test_r1_lexy_scene_independent import guard_run, note, raw  # noqa: E402
+from tests.test_r1_lexy_scene_independent import answer, guard_run, note, raw  # noqa: E402
 from tests.test_r1_lexy_scene_session_independent import (  # noqa: E402
     SceneSession,
     note as session_note,
@@ -273,30 +273,29 @@ class ClosedWorldTables(unittest.TestCase):
         for line, value in CLOSED_WORLD_CUT:
             with self.subTest(line=line, note=value and {
                     k: v for k, v in value.items() if note().get(k) != v}):
-                text = guard_run(line, the_note=value, previous=value,
-                                 offered=comp.note_subjects(value or note()))[0]
+                kw = dict(the_note=value, previous=value,
+                          offered=comp.note_subjects(value or note()))
+                text = guard_run(line, **kw)[0]
                 self.assertNotEqual(text, line)
-                for word in comp.unbacked(line, value):
-                    self.assertNotIn(word, text.lower())
+                # CHANGED (review B1, round 2): no word of the model's line is spoken; the answer is code's
+                self.assertEqual(text, guard_run("Okay.", **kw)[0])
 
     def test_backed_and_ordinary_sentences_survive_untouched(self) -> None:
         self.assertGreaterEqual(len(CLOSED_WORLD_SURVIVE), 25)
         for line, value in CLOSED_WORLD_SURVIVE:
             with self.subTest(line=line):
-                text = guard_run(line, the_note=value, previous=value,
-                                 offered=comp.note_subjects(value))[0]
-                # CHANGED (review B1): a scene reply that is only interview text gets the camera
-                # answer built from the note in front, once; the line itself is unchanged
-                self.assertIn(text, (line, f"{comp.fallback_line(value, None)} {line}"))
+                kw = dict(the_note=value, previous=value, offered=comp.note_subjects(value))
+                # CHANGED (review B1, round 2): on a scene turn the answer is all code, whatever the model wrote; on
+                # a plain turn an ordinary line still passes (a sight claim there is cut)
+                self.assertEqual(guard_run(line, **kw)[0], guard_run("Okay.", **kw)[0])
 
     def test_ordinary_interview_lines_pass_on_every_turn(self) -> None:
         for line in ORDINARY:
             for scene_turn in (True, False):
                 with self.subTest(line=line, scene_turn=scene_turn):
-                    # CHANGED (review B1): on a scene turn the camera answer may go in front
-                    front = f"{comp.fallback_line(note(), None)} " if scene_turn else ""
-                    self.assertIn(guard_run(line, scene_turn=scene_turn)[0],
-                                  (line, f"{front}{line}"))
+                    # CHANGED (review B1, round 2): a scene turn says the code-built answer, never the line
+                    expected = answer() if scene_turn else line
+                    self.assertEqual(guard_run(line, scene_turn=scene_turn)[0], expected)
 
     def test_a_sight_claim_on_an_ordinary_turn_needs_a_note_too(self) -> None:
         for line in ("By the way, you're wearing a red shirt.", "I can see a window behind you.",
@@ -311,9 +310,12 @@ class ClosedWorldTables(unittest.TestCase):
     def test_the_owner_s_example_stays_whole_with_glasses(self) -> None:
         line = "Yeah, I can see you. You have a beautiful specs on."
         offer = comp.note_subjects(note())
-        self.assertEqual(guard_run(line, offered=offer)[0], line)
+        # CHANGED (review B1, round 2): the code-built answer carries the glasses compliment; with glasses = no, none
+        self.assertEqual(guard_run(line, offered=offer, topic="glasses")[0],
+                         answer(note(), "glasses", "Nice glasses, by the way."))
         self.assertEqual(guard_run(line, the_note=note(glasses="no"), previous=note(glasses="no"),
-                                   offered=offer)[0], "Yeah, I can see you.")
+                                   offered=offer, topic="glasses")[0],
+                         answer(note(glasses="no"), "glasses"))
 
     def test_no_dangling_fragment_is_left(self) -> None:
         for line in ("You're wearing a red shirt, I think.", "You have a beard, which suits you.",
@@ -428,7 +430,8 @@ class ContainmentUnits(unittest.TestCase):
 
     def test_a_failing_step_passes_the_sentence_and_tells_the_session_once(self) -> None:
         seen: list[str] = []
-        sg = scene.SceneGuard(compliments=comp.Compliments(), scene_turn=True, note=note(),
+        # CHANGED (review B1, round 2): on a plain turn (a scene turn never runs the model-text step at all)
+        sg = scene.SceneGuard(compliments=comp.Compliments(), scene_turn=False, note=note(),
                               on_error=lambda exc: seen.append(type(exc).__name__))
         with mock.patch.object(scene.SceneGuard, "_vet", side_effect=KeyError("x")):
             self.assertEqual(sg.vet("You're wearing a red shirt."),

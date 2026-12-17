@@ -711,6 +711,11 @@ class SightMixin:
 
     async def _sight_line(self, state: SightState, guard_ctx: Any) -> tuple[str, str]:
         """``(text, source)``: generated in 2.5 s, else a fixed line (source names why)."""
+        built = getattr(self, "_scene_step_out_line", None)
+        if getattr(self, "_scene", None) is not None and callable(built):
+            line = built(state)  # SCENE hook (review B1 r2): never a model-written step-out
+            if line:
+                return line, "fixed_scene"
         runner = self._sight_runner or self._sight_default_runner
         reason = "ok"
         note = None

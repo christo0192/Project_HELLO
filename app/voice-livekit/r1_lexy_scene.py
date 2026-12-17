@@ -31,7 +31,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -405,12 +405,11 @@ class SceneGuard:
     topic: str | None = None
     lead: str | None = None
     lead_subject: str | None = None
-    #: a pure sentence (or the fallback) was said on this scene turn
-    pure_seen: bool = False
-    fallback_said: bool = False
-    #: a scene turn with only interview text: the line the guard puts in front ("" = the truth)
-    front: str | None = None
-    _fell_back: bool = False
+    #: review B1 r2: chooses each code-built phrasing (tests pin it)
+    pick: Callable[[Sequence[str]], str] | None = None
+    #: the reply hit the never-list or the full accusation list (no offer line then)
+    hit: bool = False
+    _answer: list[str] | None = None
     #: (the sentence as vetted, the subject) of every compliment the judge kept
     kept: list[tuple[str, str]] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
@@ -424,11 +423,12 @@ class SceneGuard:
     def vet(self, sentence: str) -> tuple[str, bool, bool]:
         """``(sentence or "", scene_kept, passed_noun_check)``.  A sentence seen before (the
         guard's re-vet of a praise- or summary-dropped one) gets the same answer."""
+        if self.scene_turn:  # review B1 r2: no word of the model's reply is spoken
+            return "", False, False
         if self.failed:
             return sentence, False, False
         if sentence in self._cache:
             return self._cache[sentence]
-        self._fell_back = False
         try:
             result = self._vet(sentence)
         except Exception as exc:  # noqa: BLE001 - D7: the base rules carry this reply
@@ -437,51 +437,100 @@ class SceneGuard:
                 if self.on_error is not None:
                     self.on_error(exc)
             return sentence, False, False
-        if self._fell_back:  # a re-vet of the dropped sentence never says the fallback twice
-            self._cache[sentence] = ("", False, False)
-            return result
         self._cache[sentence] = result
         if result[0]:
             self._cache.setdefault(result[0], result)
         return result
 
-    def take_lead(self, truth: str | None = None) -> tuple[str, bool] | None:
-        """``(line, in_front)``: a scene turn's camera answer (the note line, or ``truth``) when
-        the reply had only interview text, else the offer turn's code-built compliment (the
-        guard places it once; a rolled-back early release asks again; recorded as kept)."""
-        if self.failed:  # D7: after a failure the reply gets the base rules only
+    def take_lead(self) -> str | None:
+        """The offer turn's code-built compliment (the guard places it once, after the reply's
+        first spoken sentence; recorded as kept), or None: blocked, switched off, or the reply
+        hit the never-list or the full accusation list."""
+        if self.failed or self.hit:
             return None
-        if self.front is not None:
-            line = self.front or truth
-            return (line, True) if line else None
         lead = self.lead
         if lead and (self.block() is not None or not self.compliments.enabled):
             return None  # read live: the kill switch, a face, a hold, the switch off
         if lead and self.lead_subject and (lead, self.lead_subject) not in self.kept:
             self.kept.append((lead, self.lead_subject))
-        return (lead, False) if lead else None
+        return lead or None
+
+    def answer_lines(self, truth: str | None) -> list[str]:
+        """Review B1 r2: a scene turn's whole answer, built once: opener, facts for the
+        question, one compliment when allowed, and a bridge; the truth line without a usable
+        note."""
+        from r1_lexy_compliment import SCENE_BRIDGES, scene_answer, usable_note
+
+        if self._answer is not None:
+            return []
+        pick = self.pick or secrets.choice
+        if usable_note(self.note) is None:
+            self._answer = [truth] if truth else []
+        else:
+            line = self._scene_compliment()
+            self._answer = scene_answer(self.note, self.topic, pick, line)
+        if self._answer:
+            self._answer.append(pick(SCENE_BRIDGES))
+        return list(self._answer)
+
+    def _scene_compliment(self) -> str | None:
+        """One code-built compliment on a scene turn when the judge's rules allow it: the
+        question's own subject, or any offered subject on "how do I look"."""
+        from r1_lexy_compliment import compliment_lines
+
+        if not self.offered or self.second_person or self.kept or self.block() is not None:
+            return None
+        own = {"glasses": "glasses", "facial_hair": "facial_hair", "background": "background",
+               "clothing": "top"}.get(self.topic or "")
+        if own is not None:
+            subjects = [own] if own in self.offered else []
+        else:  # "can you see me?", "how do I look?": an offered subject the facts did not name
+            order = ("smile", "glasses", "background", "lighting", "accessories", "overall_look",
+                     "facial_hair", "hair")
+            subjects = [subject for subject in order if subject in self.offered]
+        for subject in subjects:
+            lines = compliment_lines(subject, self.note)
+            if not lines:
+                continue
+            line = (self.pick or secrets.choice)(lines)
+            said, kept, _why = self.compliments.judge(
+                line, offered=self.offered, note=self.note, unprompted=False,
+                presence=self.presence(), episode_open=False, taken=False,
+                previous=self.previous,
+            )
+            if said == line and kept == subject:
+                self.kept.append((line, subject))
+                return line
+        return None
 
     def _vet(self, sentence: str) -> tuple[str, bool, bool]:
         from r1_lexy_compliment import (
             accuses, accuses_any_turn, closed_world, find, reply_forbidden, sight_claim,
-            strip_clauses,
+            strip_clauses, wearing_claim,
         )
 
+        if reply_forbidden(sentence) or accuses(sentence):
+            self.hit = True  # no offer line on this reply (review B1 r2)
         # 1. the never-list (D2, every reply): the clause goes, a sentence still on it goes whole
         sentence, cut = strip_clauses(sentence, lambda c: bool(reply_forbidden(c)))
         if cut:
             self.reasons.append("forbidden")
         if not sentence:
-            return self._scene_fallback()
+            return "", False, False
         # 2. accusing, or someone in view named (D3, review M1): every reply while the scene is on
         # (the full list on a camera answer and on the second-person turn; plain accusations only
         # on other turns, where "failed", "report", "coach" are ordinary sales words)
         full = self.scene_turn or self.second_person
         if (accuses if full else accuses_any_turn)(sentence):
             self.reasons.append("accuses")
-            return self._scene_fallback()
-        if self.scene_turn:
-            return self._vet_scene(sentence)
+            return "", False, False
+        # review B1 r2: a clothing or glasses claim about the candidate ("you're wearing a red
+        # shirt", "you're dressed in white") is cut on every turn; the model has no note here
+        sentence, cut = strip_clauses(sentence, wearing_claim)
+        if cut:
+            self.reasons.append("wearing")
+        if not sentence:
+            return "", False, False
         # 3. any other turn (plain, offer, second-person): the rules of before; the model is never
         # invited to compliment (the offer's line is built by code, ``lead``), so a compliment
         # it writes is judged with nothing offered, and nothing here sets ``scene_kept``
@@ -500,75 +549,6 @@ class SceneGuard:
             if wrong:
                 self.reasons.append("wrong_value")
         return sentence, False, False
-
-    def _vet_scene(self, sentence: str) -> tuple[str, bool, bool]:
-        """Review B1: on a scene turn an appearance statement is said only when it is sight-pure
-        (every word in the note's vocabulary); the consistency checks run on top."""
-        from r1_lexy_compliment import (
-            appearance_trigger, closed_world, fallback_line, find, short_unsure, sight_pure,
-            strip_clauses,
-        )
-
-        note = self.note
-
-        def bad(clause: str) -> bool:
-            return not sight_pure(clause, note) and appearance_trigger(clause) is not None
-
-        if not sight_pure(sentence, note):
-            if bad(sentence) or appearance_trigger(sentence) is not None:
-                sentence, _cut = strip_clauses(sentence, bad)
-                if sentence and bad(sentence):
-                    sentence = ""
-                if not sentence:
-                    self.reasons.append("not_pure")
-                    return self._scene_fallback()
-            if not sight_pure(sentence, note):
-                if short_unsure(sentence):
-                    self.reasons.append("short")
-                    return self._scene_fallback()
-                if not self.pure_seen and not self.fallback_said and len(sentence.split()) > 5:
-                    # the camera question must not go unanswered: the guard puts the note line
-                    # (or the truth line) in front of this reply, once
-                    self.fallback_said = self.pure_seen = True
-                    self.front = fallback_line(note, self.topic) or ""
-                return sentence, False, False  # interview text: the interview goes on
-        # a pure sentence: the judge (compliments) and the closed world on top
-        kept_subject = None
-        if find(sentence):
-            blocked = self.block()
-            offered = {} if blocked or self.second_person else self.offered
-            sentence, kept_subject, why = self.compliments.judge(
-                sentence, offered=offered, note=note, unprompted=False,
-                presence=self.presence(), episode_open=False, taken=bool(self.kept),
-                previous=self.previous,
-            )
-            self.reasons += [blocked] if (blocked and why) else why
-            if not sentence:
-                return self._scene_fallback()
-        sentence, wrong, _backed = closed_world(sentence, note)
-        if wrong:
-            self.reasons.append("wrong_value")
-        if not sentence or not sight_pure(sentence, note):
-            return self._scene_fallback()
-        if kept_subject is not None and kept_subject not in find(sentence):
-            kept_subject = None
-        if kept_subject is not None:
-            self.kept.append((sentence, kept_subject))
-        self.pure_seen = True
-        return sentence, kept_subject is not None, True
-
-    def _scene_fallback(self) -> tuple[str, bool, bool]:
-        """A dropped sentence on a scene turn with nothing pure said yet: once, the code-built
-        answer from the note ("Yes, I can see you." and one fact); else nothing."""
-        from r1_lexy_compliment import fallback_line
-
-        if not self.scene_turn or self.pure_seen or self.fallback_said:
-            return "", False, False
-        line = fallback_line(self.note, self.topic)
-        if not line:
-            return "", False, False
-        self.fallback_said = self.pure_seen = self._fell_back = True
-        return line, False, True
 
 
 # --------------------------------------------------------------------------- the network (S4, S5)
@@ -1181,6 +1161,32 @@ class SceneMixin:
             self._scene_fail("step_out", exc)
             return None
 
+    def _scene_step_out_line(self, state: Any) -> str | None:
+        """Review B1 r2: the mock-call step-out while the scene is on is built by code: the
+        answer from a fresh confident note, else the sight's own fixed line (no generation)."""
+        from r1_lexy_compliment import answer_facts
+        from r1_lexy_sight import STEP_OUT_FIXED
+
+        rt = self._scene_active()
+        if rt is None:
+            return None
+        try:
+            fixed = STEP_OUT_FIXED[state.key]
+            line = fixed[self._sight_fixed_turns % len(fixed)]  # type: ignore[attr-defined]
+            if self._scene_step_out_facts() is None or state.key != "present":
+                self._sight_fixed_turns += 1  # type: ignore[attr-defined]
+                return line
+            packet = rt.receiver.last_note
+            note = packet.note if packet is not None else None
+            facts = answer_facts(note, None, secrets.choice, two=False)
+            if not facts:
+                return line
+            return f"Stepping out of the call for a second: yes, I can see you. {facts[0]} " \
+                "Back to the call."
+        except Exception as exc:  # noqa: BLE001 - the generated path's own checks then run
+            self._scene_fail("step_out_line", exc)
+            return None
+
     def _scene_step_out_ok(self, text: str) -> bool:
         """From ``_sight_vet_generated``: the generated step-out passes the scene checks."""
         rt = self._scene_active()
@@ -1501,7 +1507,8 @@ class SceneMixin:
             rt.compliments.record(subj, info.unprompted, info.note_id)
             self._scene_note("compliment", schema="kept",
                              phase="unprompted" if info.unprompted else "prompted")
-        coded = info.unprompted and subject is not None  # review B1: built by code
+        # review B1: built by code (a scene turn's whole answer, an offer turn's compliment)
+        coded = info.scene_turn or (info.unprompted and subject is not None)
         row = {**base, "source": "fixed" if coded else "generated"}
         if info.second is not None:
             row.update(episode_id=f"sp-{info.second.appearance}", kind="second_person_ask",
