@@ -4,7 +4,7 @@
  * too); a hostile fragment never breaks the page or changes the ticket it exchanges; `gov` hidden in
  * the ticket value is no setting. The engine (Rive, canvases) is a fake that records what it was given.
  */
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -125,9 +125,12 @@ describe('read before the strip', () => {
   it('StrictMode (double render, effects twice): the tuning changes nothing about the page outcome', async () => {
     // Under StrictMode's development double mount the page ends on the classic tile for ANY ticket
     // (with or without tuning; production builds do not double-mount). The tuning must not change that.
+    // The page reaches that end state a few turns of the event loop after it goes live, so each run
+    // waits for it: sampling a fixed moment compared a run still on its way with one that had arrived.
     const outcome = async (hash: string) => {
       const view = openPage(hash, true);
       await findH1(R1_MEET_TILE_COPY.live.title);
+      await waitFor(() => expect(document.querySelector('[data-tile="classic"]')).not.toBeNull(), { timeout: 5_000 });
       await settle();
       const result = {
         glow: document.querySelector('[data-tile="glow"]') !== null,
