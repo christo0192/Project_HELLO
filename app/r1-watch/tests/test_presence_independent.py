@@ -82,6 +82,8 @@ API_MAX_EPOCH = 1_000_000
 API_MAX_FACES = 32
 API_MAX_ABSENT_MS = 86_400_000
 API_KEYS = {"booking_id", "epoch", "seq", "face", "faces", "video", "why", "absent_ms"}
+# The face-every-time API also accepts these two; the step 1 watcher never sends them.
+API_OPTIONAL_KEYS = {"episode", "machine"}
 
 
 def _int(v: Any, lo: int, hi: int) -> bool:
@@ -91,7 +93,7 @@ def _int(v: Any, lo: int, hi: int) -> bool:
 def api_accepts(body: dict[str, Any]) -> str | None:
     """The first field the API's ``r1IntegrityPresenceSchema`` would refuse, or None."""
     for key in body:
-        if key not in API_KEYS:
+        if key not in API_KEYS | API_OPTIONAL_KEYS:
             return key
     checks: list[tuple[str, Callable[[Any], bool]]] = [
         ("booking_id", lambda v: isinstance(v, str) and UUID_RE.match(v) is not None),
@@ -123,7 +125,7 @@ def test_the_mirror_matches_the_api_validator_source() -> None:
     for name, words in (("face", API_FACE), ("video", API_VIDEO), ("why", API_WHY)):
         assert f"{name}: z.enum([{', '.join(repr(w) for w in words)}])" in schema
     keys = set(re.findall(r"^\s+([a-z_]+)[:,]", schema, re.MULTILINE))
-    assert keys == API_KEYS
+    assert keys == API_KEYS | API_OPTIONAL_KEYS
     # and the watcher's own bounds are the API's
     assert PRESENCE_MAX_FACES == API_MAX_FACES and PRESENCE_MAX_ABSENT_MS == API_MAX_ABSENT_MS
 
@@ -860,6 +862,7 @@ class PresenceFakeApi(FakeApi):
         self.delay_s = delay_s
         self.presence: list[tuple[float, dict[str, Any], int]] = []
         self.presence_in_flight = 0
+        self.presence_arrived = 0
         self.flags_during_presence = 0
         self.presence_refusals: list[str] = []
 
@@ -894,6 +897,7 @@ class PresenceFakeApi(FakeApi):
         if self.session_id is None:
             return web.json_response({"error": "no_session"}, status=409)
         self.presence_in_flight += 1
+        self.presence_arrived += 1
         try:
             if self.delay_s:
                 await asyncio.sleep(self.delay_s)
@@ -968,7 +972,11 @@ def test_end_to_end_a_slow_presence_route_never_delays_or_drops_a_flag() -> None
         slow, slow_log, _ = await _call_through(PresenceFakeApi(SERVICE_SECRET, BOT, presence_on=True, delay_s=2.5), t1)
 
         assert base.presence == [] and not any(p == "/presence" for p, _b in base.requests)
-        assert len(slow.presence) >= 1, "the presence path must have run"
+        # Counted on arrival: a post the watcher drops at its own timeout or at the end of the call
+        # never reaches the fake's "answered" list on a fast machine.
+        assert slow.presence_arrived >= 1, (
+            f"the presence path must have run (arrived={slow.presence_arrived}, answered={len(slow.presence)})"
+        )
         assert _flag_shape(slow, t1) == _flag_shape(base, t0) and _flag_shape(base, t0)
         assert len(slow.ends) == len(base.ends) == 1
         assert sorted(n for _d, n in slow.still_done) == sorted(n for _d, n in base.still_done)

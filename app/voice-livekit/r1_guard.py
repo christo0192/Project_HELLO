@@ -4120,7 +4120,8 @@ class StreamGuard:
     def _vet_sight(self, sentence: str) -> str:
         """Slice 1: a camera claim against the live check is replaced by the true sentence (once
         per reply; a second one goes), an appearance remark goes, "audio only" never stays."""
-        from r1_lexy_sight import sight_check  # lazy: only a session with R1_LEXY_SIGHT on gets here
+        # lazy: only a session with R1_LEXY_SIGHT on gets here
+        from r1_lexy_sight import sight_check
 
         action, rule = sight_check(sentence, self.ctx.sight)  # type: ignore[arg-type]
         if action == "keep":
