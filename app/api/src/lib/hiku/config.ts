@@ -76,6 +76,8 @@ export const HIKU_ENGINES = ['step', 'continuous'] as const;
 export type HikuEngineKind = (typeof HIKU_ENGINES)[number];
 /** Design 2: tool calls of one continuous run, numbered onto the 0196 checks (step 1..50 x idx 0..50). */
 export const HIKU_CONTINUOUS_MAX_CALLS = 2_550;
+/** A continuous run needs at least this much of the day's USD left to start (its own cap is then what is left). */
+export const HIKU_CONTINUOUS_MIN_RUN_USD = 0.1;
 
 export type HikuPilot =
   | { readonly mode: 'none' }

@@ -477,6 +477,8 @@ describe('AskHikuPage: limits and switches (design 3.3, 3.6, 8.3)', () => {
   const CASES: Array<[string, HikuHealthResponse, string]> = [
     ['daily steps used up', { ...healthy, today: { steps_used: 100, steps_limit: 100, usd_used: 1, usd_limit: 5 } }, HIKU_COPY.userDailyLimit],
     ['daily spend used up', { ...healthy, today: { steps_used: 9, steps_limit: 100, usd_used: 5, usd_limit: 5 } }, HIKU_COPY.userDailyLimit],
+    // Calibration slice 2: counted in USD only, a question needs its minimum left.
+    ['continuous: too little of the day left to start', { ...healthy, today: { steps_used: 3, steps_limit: null, usd_used: 4.95, usd_limit: 5, counts: 'usd_only', runs_used: 3, usd_needed_to_start: 0.1 } }, HIKU_COPY.userDailyLimit],
     ['allowance at the stop line', { ...healthy, allowance: { ...healthy.allowance, utilization: 0.95 } }, HIKU_COPY.usageLimit],
     ['on overage', { ...healthy, allowance: { ...healthy.allowance, using_overage: true } }, HIKU_COPY.usageLimit],
     ['halted', { ...healthy, halted: true }, HIKU_COPY.switchedOff],
@@ -494,6 +496,15 @@ describe('AskHikuPage: limits and switches (design 3.3, 3.6, 8.3)', () => {
       expect(screen.getAllByText(text).filter((el) => !el.closest('.sr-only'))).toHaveLength(1);
     });
   }
+
+  it('continuous engine: 150 runs today is no limit while USD is left (one run per question is not a step)', async () => {
+    api.hikuHealth.mockResolvedValue({ ...healthy, today: { steps_used: 150, steps_limit: null, usd_used: 1, usd_limit: 5, counts: 'usd_only', runs_used: 150, usd_needed_to_start: 0.1 } });
+    renderPage(`/ask-hiku/${CID}`);
+    const box = await screen.findByRole('textbox');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(box).toBeEnabled();
+    expect(screen.queryByText(HIKU_COPY.userDailyLimit)).toBeNull();
+  });
 
   it('a send refused for the limit keeps the composer off with the design sentence when the API sends no words', async () => {
     api.hikuSendMessage.mockRejectedValue(new ApiError('409 Conflict', 409, 'user_daily_limit'));

@@ -8,6 +8,7 @@ import { sha256Hex } from '../canonical.js';
 import { HIKU_CONTINUOUS_NOTE, HikuContinuousEngine, statusLine } from '../continuous-engine.js';
 import type { HikuEngineLog, HikuTurnUser } from '../engine.js';
 import { readHikuConfig } from '../config.js';
+import { buildHikuStatus } from '../status.js';
 import { HikuEventBus, type HikuEvent } from '../events.js';
 import { MemoryHikuStore } from '../memory-store.js';
 import { HIKU_GUARD_TEXT, HIKU_TEXT } from '../messages.js';
@@ -211,6 +212,15 @@ describe('continuous engine: one run per question', () => {
     await t.send('one');
     expect((await t.engine.checkTurnAdmission(t.user)).ok).toBe(true);
     expect((await t.send('two')).state).toBe('done');
+  });
+
+  it('review 7: hiku.status says the day is counted in USD only, with the runs used and what a question needs', async () => {
+    const t = setup([{ reply: 'One.', costCumulative: 0.3 }]);
+    await t.send('one');
+    const status = await buildHikuStatus({ config: t.config, store: t.store, userId: USER_ID, nowMs: Date.now() });
+    expect(status.today).toMatchObject({ steps_used: 1, steps_limit: null, counts: 'usd_only', runs_used: 1, usd_needed_to_start: 0.1, usd_used: 0.3 });
+    const step = await buildHikuStatus({ config: readHikuConfig({ HIKU_ENABLED: 'true' }).config, store: t.store, userId: USER_ID, nowMs: Date.now() });
+    expect(step.today).toMatchObject({ steps_limit: 100, counts: 'steps_and_usd', usd_needed_to_start: 0.5 });
   });
 
   it('the run cap is what is left of the day, at most 2 USD', async () => {

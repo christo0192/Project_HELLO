@@ -75,10 +75,20 @@ function shapeStatus(raw: unknown): HikuShapedResult {
             resets_at: typeof a.resets_at === 'string' ? a.resets_at : null,
             using_overage: typeof a.using_overage === 'boolean' ? a.using_overage : null,
             stop_at: typeof a.stop_at === 'number' ? a.stop_at : null,
+            reading: a.reading === 'missing' ? 'missing' : 'present',
           }
         : null,
       today: t
-        ? { steps_used: t.steps_used, steps_limit: t.steps_limit, usd_used: money(t.usd_used), usd_limit: money(t.usd_limit) }
+        ? {
+            steps_used: t.steps_used,
+            steps_limit: typeof t.steps_limit === 'number' ? t.steps_limit : null,
+            usd_used: money(t.usd_used),
+            usd_limit: money(t.usd_limit),
+            // Review finding 7: how the day is counted, so "why am I out of budget" can be answered.
+            counts: t.counts === 'usd_only' ? 'usd_only' : 'steps_and_usd',
+            runs_used: typeof t.runs_used === 'number' ? t.runs_used : t.steps_used,
+            usd_needed_to_start: money(t.usd_needed_to_start),
+          }
         : null,
       capabilities_on: Array.isArray(v.capabilities_on) ? v.capabilities_on.filter((c) => typeof c === 'string' && /^[a-z_]{1,32}$/.test(c)) : [],
       // S4 review S4: live actions whose outcome nobody could tell yet.
@@ -189,7 +199,7 @@ export function createReadTools(deps: HikuReadToolDeps): HikuToolDefinition[] {
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: "Hiku's own state: brain configured, Claude sign-in state, halt, model, requested effort, allowance used, today's usage for you, which capabilities are on.",
+      description: "Hiku's own state: brain configured, Claude sign-in state, halt, model, requested effort, allowance used, today's usage for you, which capabilities are on. today.counts says how the day is counted: steps_and_usd (model steps and USD) or usd_only (USD only; one model run per question in runs_used, two when a chat's memory was rebuilt); a new question needs usd_needed_to_start of the day left.",
       input: empty,
       label: 'Checking my own status',
       handler: async (_args, ctx) => ({ status: 'ok', raw: await deps.status(ctx) }),

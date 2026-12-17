@@ -29,6 +29,7 @@
 import { checkAdmission, type HikuAdmission } from './budget.js';
 import { sha256Hex } from './canonical.js';
 import { choicesCard, choicesTexts, parseChoices } from './choices.js';
+import { HIKU_CONTINUOUS_MIN_RUN_USD } from './config.js';
 import type { HikuDriverCode } from './driver.js';
 import { HikuEngine, LeaseLost, LIMITER_WAIT_MARGIN_MS, MAY_HAVE_RUN, type HikuEngineDeps, type HikuTurnOutcome, type HikuTurnUser, type TurnRun } from './engine.js';
 import { checkClaims, replaceClaims } from './guards/claims.js';
@@ -60,7 +61,7 @@ export const HIKU_CONTINUOUS_NOTE = Object.freeze({
 });
 
 /** A run needs at least this much of the day's USD left to start (its own cap is then what is left). */
-export const CONTINUOUS_MIN_RUN_USD = 0.1;
+export const CONTINUOUS_MIN_RUN_USD = HIKU_CONTINUOUS_MIN_RUN_USD;
 /** After a live proposal or ask_user, the run gets this long to end on its own before it is stopped. */
 export const CONTINUOUS_WRAP_UP_MS = 60_000;
 /** Tool calls stop with the time note when less than this is left of the run's wall clock. */
