@@ -26,7 +26,7 @@
  *      picker uses the existing GET /api/candidates/ashby-jobs); jobs_without_r1 is a list; questions are
  *      open only; answer writes answer {status, id, version}; refusal codes for answers are
  *      contact_in_text and too_many; candidate panel lexy has no job_title/manual_on (hide a refusal
- *      line when code is lexy_off); invite results use 
+ *      line when code is lexy_off); invite results use
 ef -> application_link_id kept as named here.
  *   v1 2026-12-17 first version.
  */
