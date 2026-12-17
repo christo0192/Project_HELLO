@@ -1222,6 +1222,7 @@ declare
   v_status text;
   v_action text := p_action;
   v_chat   boolean;
+  v_booked_now boolean := false;
 begin
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
   select * into v_inv from screening_v2.whatsapp_lexy_invites where thread_id = p_thread_id for update;
@@ -1230,6 +1231,14 @@ begin
   end if;
   select * into v_ctl from screening_v2.whatsapp_control where control_key = 'default';
   update screening_v2.whatsapp_threads set last_activity_at = p_now, updated_at = p_now where id = v_thr.id;
+  -- Wave 2: booked before writing anything (the window was closed, so no booked message): the first
+  -- message after it gets the booked message once, first; then the message is answered as usual.
+  if v_inv.closed_reason = 'booked'
+     and not exists (select 1 from screening_v2.whatsapp_messages m
+                      where m.thread_id = v_thr.id and m.purpose = 'reply' and m.reply_code = 'lexy_booked') then
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_booked', p_now - interval '1 millisecond');
+    v_booked_now := true;
+  end if;
   v_chat := coalesce(p_chat_enabled, false)
             and (v_ctl.lexy_manual_on or v_ctl.lexy_auto_on
                  or v_thr.recipient_sha256 = any (coalesce(v_ctl.lexy_test_digests, '{}'::text[])));
@@ -1308,10 +1317,13 @@ begin
   if v_action in ('yes', 'keep') then
     update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null where id = v_thr.id;
     if v_status = 'booked' then
-      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_booked_info', p_now);
+      if not v_booked_now then
+        perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_booked_info', p_now);
+      end if;
       return 'booked_info';
     end if;
-    if p_source is distinct from 'button' and v_inv.link_sent_at > p_now - interval '6 hours' then
+    if p_source is distinct from 'button'
+       and (v_inv.link_sent_at > p_now - interval '6 hours' or screening_v2.whatsapp_lexy_link_recent(v_thr.id, p_now)) then
       -- "ok", "theek hai" after the link: not a request for it again; the chat answers (F8).
       v_action := 'other';
     else
@@ -1495,6 +1507,20 @@ begin
 end;
 $$;
 
+-- One link per 10 minutes (simulation wave 2): a lexy_link queued or sent on the thread in the last 10
+-- minutes (a failed one does not count).
+create or replace function screening_v2.whatsapp_lexy_link_recent(p_thread_id uuid, p_now timestamptz)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select exists (select 1 from screening_v2.whatsapp_messages m
+                  where m.thread_id = p_thread_id and m.purpose = 'reply' and m.reply_code = 'lexy_link'
+                    and m.status <> 'failed' and m.created_at > p_now - interval '10 minutes');
+$$;
+
 -- One STOP or "Not interested" confirmation at a time (simulation round S5): true when the same
 -- confirmation is open on the thread, or its code was queued there in the last 10 minutes.
 create or replace function screening_v2.whatsapp_lexy_confirm_open(p_thread_id uuid, p_action text, p_now timestamptz)
@@ -1521,6 +1547,8 @@ $$;
 --   S5 kind `confirm`: nothing when the same confirmation is open or was queued in the last 10 minutes.
 --   S7 a button tap reached the thread after the candidate's newest typed message: the tap decided, this
 --      late answer sends nothing (an `unknown` question is still listed for staff).
+--   Wave 2: `send_link` queues no link when one went in the last 10 minutes (sent 'link_recent'), unless
+--      p_new_link (the link does not open).
 create or replace function screening_v2.whatsapp_lexy_chat_settle(
   p_thread_id  uuid,
   p_claimed_at timestamptz,
@@ -1530,7 +1558,8 @@ create or replace function screening_v2.whatsapp_lexy_chat_settle(
   p_topic      text,
   p_now        timestamptz,
   p_fixed      boolean default true,
-  p_fixed_code text default 'lexy_unknown')
+  p_fixed_code text default 'lexy_unknown',
+  p_new_link   boolean default false)
 returns jsonb
 language plpgsql
 security definer
@@ -1590,6 +1619,11 @@ begin
     return jsonb_build_object('status', 'ok', 'sent', 'chat');
   end if;
   if p_kind = 'send_link' then
+    -- One link per 10 minutes (wave 2): the words went, the link went a moment ago. p_new_link (the
+    -- candidate says the link does not open) sends a new one anyway.
+    if screening_v2.whatsapp_lexy_link_recent(v_thr.id, p_now) and not coalesce(p_new_link, false) then
+      return jsonb_build_object('status', 'ok', 'sent', 'link_recent');
+    end if;
     -- The link is written by code, 1 ms after the model's words so it always comes second.
     update screening_v2.whatsapp_lexy_invites set link_sent_at = p_now where id = v_inv.id;
     perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_link', p_now + interval '1 millisecond');

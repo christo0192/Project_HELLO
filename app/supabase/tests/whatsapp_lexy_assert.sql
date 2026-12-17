@@ -1329,6 +1329,50 @@ begin
 end;
 $$;
 
+-- L12j simulation wave 2: one link per 10 minutes; booked before writing gets the booked message once.
+do $$
+declare s constant text := 'L12j_wave2'; l uuid; t uuid; b uuid; tb uuid; v jsonb; x jsonb; n integer;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(164) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(164));
+  l := _wl.person(395); b := _wl.person(396);
+  perform _wl.req(l, _wl.at(164)); perform _wl.req(b, _wl.at(164));
+  perform _wl.plan(_wl.at(164, 1)); perform _wl.send(_wl.at(164, 2));
+  t := (_wl.inv(l)).thread_id; tb := (_wl.inv(b)).thread_id;
+  -- "link plz": the code sends the link; the model's send_link a moment later sends only its words.
+  perform _wl.inbound(l, 'text', 'yes', 'link plz', _wl.at(164, 3));
+  perform _wl.inbound(l, 'text', 'other', 'link plz, and how long is it?', _wl.at(164, 3) + interval '20 seconds');
+  x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(164, 4), 5, 300) -> 'items' -> 0;
+  v := screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'send_link', 'Here is the link again.',
+         null, null, _wl.at(164, 4));
+  select count(*) into n from unnest(_wl.replies(l)) r where r = 'lexy_link';
+  perform _wl.ok(s, 'one_link_in_10_min', n = 1 and v ->> 'sent' = 'link_recent'
+                 and (_wl.replies(l))[array_length(_wl.replies(l), 1)] = 'chat', v::text || (_wl.replies(l))::text);
+  -- "the link does not open": the worker's flag sends a new one at once.
+  perform _wl.inbound(l, 'text', 'other', 'the link does not open', _wl.at(164, 5));
+  x := screening_v2.whatsapp_lexy_chat_claim(_wl.at(164, 5), 5, 300) -> 'items' -> 0;
+  v := screening_v2.whatsapp_lexy_chat_settle(t, (x ->> 'claimed_at')::timestamptz, 'send_link', 'Here is a fresh one.',
+         null, null, _wl.at(164, 6), true, 'lexy_unknown', true);
+  select count(*) into n from unnest(_wl.replies(l)) r where r = 'lexy_link';
+  perform _wl.ok(s, 'link_broken_new_one', n = 2 and v ->> 'sent' = 'link', v::text);
+  -- The Keep button always sends a new one.
+  v := _wl.inbound(l, 'button', null, null, _wl.at(164, 7), 'keep', t);
+  select count(*) into n from unnest(_wl.replies(l)) r where r = 'lexy_link';
+  perform _wl.ok(s, 'keep_new_link', n = 3 and v -> 'actions' ? 'link', v::text);
+  -- b books on /book without writing: no booked message (window closed); writes later: booked once, then the answer.
+  perform _wl.booking(_wl.cand(b), 396);
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(164, 10), 200);
+  perform _wl.ok(s, 'silent_booker_no_message', _wl.state(b, _wl.at(164, 11)) = 'booked' and not ('lexy_booked' = any (_wl.replies(b))));
+  v := _wl.inbound(b, 'text', 'other', 'hi, what should I prepare?', _wl.at(164, 30));
+  perform _wl.ok(s, 'first_write_gets_booked', (_wl.replies(b))[1] = 'lexy_booked' and v -> 'actions' ? 'chat',
+                 v::text || (_wl.replies(b))::text);
+  v := _wl.inbound(b, 'text', 'other', 'thanks', _wl.at(164, 31));
+  perform _wl.ok(s, 'booked_message_once', (select count(*) from unnest(_wl.replies(b)) r where r = 'lexy_booked') = 1,
+                 (_wl.replies(b))::text);
+end;
+$$;
+
 -- L12d (minors 1, 7, 9, 11): the person lock, "Send again", audit objects, the sweep's known list.
 do $$
 declare s constant text := 'L12d_staff'; l uuid; l2 uuid; l3 uuid; t uuid; q uuid; v jsonb; inv uuid; n integer;
