@@ -78,6 +78,15 @@ export interface HikuContinuousDeps {
   systemPrompt: HikuSystemPrompt;
 }
 
+/**
+ * A failure detail as it may be logged: a short `word` or `word:value` of plain characters, never a tool name the
+ * model chose (an isolation breach) or anything longer; otherwise `detail_redacted`.
+ */
+export function loggableDetail(detail: string): string {
+  if (detail.startsWith('tool_use:')) return 'tool_use_foreign';
+  return /^[a-z_]{1,40}(?::[A-Za-z0-9_.,-]{1,60})?$/.test(detail) ? detail : 'detail_redacted';
+}
+
 /** One line for the status line: markdown marks out, spaces folded, at most 80 characters. */
 export function statusLine(text: string): string | null {
   const line = text.replace(/\*\*|__|^#+\s*/gm, '').replace(/\s+/g, ' ').trim();
@@ -210,7 +219,7 @@ export class HikuContinuousEngine extends HikuEngine {
       // Decision 7: a resumed session that fails before any tool call is rebuilt once (another CLI version,
       // a file the CLI cannot read). Never after a live proposal or a question to the user.
       if (!result.ok && sent && attempt === 1 && result.toolCalls === 0 && !state.ended && (result.code === 'bad_output' || result.code === 'spawn_failed') && !BRAIN_LOST.has(result.detail)) {
-        this.log('session_rebuilt', { turn_id: run.turn.id, code: `${result.code}:${result.detail}`.slice(0, 120) });
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: `${result.code}:${loggableDetail(result.detail)}` });
         await this.continuous.sessions.drop(run.turn.conversationId, run.user.id).catch(() => undefined);
         stored = null;
         continue;

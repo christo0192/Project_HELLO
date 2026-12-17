@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../canonical.js';
-import { HIKU_CONTINUOUS_NOTE, HikuContinuousEngine, statusLine } from '../continuous-engine.js';
+import { HIKU_CONTINUOUS_NOTE, HikuContinuousEngine, loggableDetail, statusLine } from '../continuous-engine.js';
 import type { HikuEngineLog, HikuTurnUser } from '../engine.js';
 import { readHikuConfig } from '../config.js';
 import { buildHikuStatus } from '../status.js';
@@ -238,6 +238,14 @@ describe('continuous engine helpers', () => {
     const bad = readHikuConfig({ HIKU_ENGINE: 'loop', HIKU_EFFORT: 'huge', HIKU_CONTINUOUS_MAX_MS: '900000' });
     expect(bad.config).toMatchObject({ engine: 'step', effort: 'medium', continuous: { maxMs: 600_000 } });
     expect(bad.problems).toHaveLength(3);
+  });
+
+  it('log hardening: a failure detail reaches a log only as a short plain id', () => {
+    expect(loggableDetail('cli_error')).toBe('cli_error');
+    expect(loggableDetail('init_model:claude-opus-5-5')).toBe('init_model:claude-opus-5-5');
+    expect(loggableDetail('tool_use:Bash')).toBe('tool_use_foreign');
+    expect(loggableDetail('assistant_error:Some sentence with spaces')).toBe('detail_redacted');
+    expect(loggableDetail('x'.repeat(200))).toBe('detail_redacted');
   });
 
   it('the status line is one plain line of at most 80 characters', () => {

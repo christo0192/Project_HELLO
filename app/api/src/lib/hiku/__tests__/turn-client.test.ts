@@ -55,6 +55,9 @@ describe('parseTurnEvent', () => {
     expect(parseTurnEvent('{"type":"started","run_id":"a/b","machine_id":"m1","run_token":"t"}').type).toBe('bad');
     expect(parseTurnEvent('{"type":"tool_call","call_id":"c","name":"agents__list","args":[],"n":0}').type).toBe('bad');
     expect(parseTurnEvent('not json').type).toBe('bad');
+    // Log hardening: a retry reason is the brain's own word or `other`.
+    expect(parseTurnEvent('{"type":"retry","reason":"stall_after_tool"}')).toEqual({ type: 'retry', reason: 'stall_after_tool' });
+    expect(parseTurnEvent('{"type":"retry","reason":"Alex Smith said hi"}')).toEqual({ type: 'retry', reason: 'other' });
     expect(parseTurnEvent('{"type":"something_new"}').type).toBe('ignored');
     expect(parseTurnEvent('{"type":"error","code":"no_such_code","detail":"x"}')).toMatchObject({ type: 'error', code: 'bad_output', detail: 'brain_unknown_code' });
     expect(parseTurnEvent('{"type":"error","code":"step_budget","detail":"error_max_budget_usd","cost_cumulative":1.9}')).toMatchObject({ code: 'step_budget', costCumulative: 1.9 });

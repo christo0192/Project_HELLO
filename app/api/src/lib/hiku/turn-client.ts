@@ -235,7 +235,8 @@ export function parseTurnEvent(line: string): HikuTurnEvent {
       return rl ? { type: 'rate_limit', rateLimit: rl } : { type: 'bad' };
     }
     case 'retry':
-      return { type: 'retry', reason: str(e.reason, 64) ?? 'stall' };
+      // Only the brain's own reasons pass (they reach a log); anything else is `other`.
+      return { type: 'retry', reason: e.reason === 'stall_before_output' || e.reason === 'stall_after_tool' ? e.reason : 'other' };
     case 'tool_call': {
       const callId = str(e.call_id, 64);
       const name = str(e.name, 64);
