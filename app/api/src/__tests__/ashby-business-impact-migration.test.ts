@@ -257,9 +257,18 @@ describe('0140 shape', () => {
       // 0215_phone_jd_1500.sql (Christy reads 1,500 characters of the job description) re-declares
       // get_phone_assessment_state with one changed line; it touches none of these tables.
       '0215_phone_jd_1500.sql',
+      // 0216_whatsapp.sql (M050 WhatsApp before Christy's calls) adds NEW whatsapp_* tables and functions and
+      // re-declares three phone functions; 0217_whatsapp_partner_facts.sql re-declares partner_phone_facts. Neither
+      // alters any of these tables.
+      '0216_whatsapp.sql',
+      '0217_whatsapp_partner_facts.sql',
       // 0218_candidate_lead_lane.sql (cold and warm leads on the Candidates page) re-declares the list reads and
       // adds three lane functions; it touches no table.
       '0218_candidate_lead_lane.sql',
+      // 0219_r1_integrity_utterances.sql (Lexy vision slice 2) adds r1_integrity_utterances, its guard and
+      // append-only triggers, and replaces 0173's erase_r1_integrity_rows with one more delete; it touches
+      // none of these tables.
+      '0219_r1_integrity_utterances.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

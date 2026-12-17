@@ -1032,6 +1032,10 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/candidates/ashby-jobs':
     'grows with Ashby mappings (configuration), not candidates; paged past the row cap and bounded at 5 pages with an explicit error, and no id-list read',
   '/api/candidates/:id/ashby-workflow': ONE_CANDIDATE,
+  // 0216 (M050): one database function keyed by the candidate (their WhatsApp threads); no id-list read.
+  '/api/candidates/:id/whatsapp': ONE_CANDIDATE,
+  // M050: Meta's subscription handshake compares a token and echoes a challenge; it reads no data at all.
+  '/api/integrations/whatsapp/webhook': 'a handshake: compares one token, echoes one value; no database read',
   // M045 S10 (404 unless CANDIDATE_LIST_MODE=server): each is ONE database function call (0187) that
   // filters, counts, orders and pages in Postgres over the list read model; no id list is read into the
   // API and no `.in()` is sent. A page answers at most 50 rows, the pick at most 50, the Dashboard's

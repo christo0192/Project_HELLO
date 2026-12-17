@@ -565,6 +565,26 @@ export const PROVIDER_BOUNDARIES: readonly ProviderBoundaryEntry[] = [
       "bot's own line and the candidate's first name only; legacy sends nothing. A non-DeepSeek model id " +
       'disables it. Env names only; no values recorded here.',
   },
+  {
+    id: 'api-whatsapp-chat-deepseek',
+    workloads: ['screening'],
+    provider: 'deepseek',
+    runtime: 'api',
+    boundaryKind: 'http_call',
+    constructorPath: 'app/api/src/integrations/whatsapp/chat.ts',
+    envVars: ['DEEPSEEK_API_KEY', 'DEEPSEEK_MODEL', 'DEEPSEEK_BASE_URL', 'WHATSAPP_CHAT_ENABLED'],
+    allowlists: ['deepseek'],
+    policyStatus: 'PROPOSED',
+    notes:
+      "M050 WhatsApp chat before Christy's calls, off unless WHATSAPP_CHAT_ENABLED. proposeChatReply calls " +
+      'chat completions through its own runner and circuit breaker (8 s timeout, JSON object, at most 300 ' +
+      'tokens, no reasoning). Sends the job title and description, lane and state codes, the allowed ' +
+      'proposals, the calling hours and the last 10 messages of the thread (candidate words verbatim, each cut ' +
+      'to 1,000 characters). Never sends the first name (first messages carry a {name} placeholder), number, ' +
+      'email, ids, resume or scores. The model only proposes: yes, no, stop and tomorrow come back as a ' +
+      'confirmation the candidate must tap; replies pass a code filter. No text is logged. Legal agreed to ' +
+      'DeepSeek processing these replies (owner, 2026-12-16). Env names only; no values recorded here.',
+  },
 ];
 
 // ── Inventory verification ──────────────────────────────────────────────

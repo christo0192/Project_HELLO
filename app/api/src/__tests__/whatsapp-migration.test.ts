@@ -1,0 +1,233 @@
+/**
+ * 0216 / 0217 WhatsApp before Christy's calls (M050): the migration text.
+ *
+ * Rule 7 of the build: every re-declared function is its newest body byte for byte plus marked
+ * hunks, pinned here by stripping the hunks back. phone_route_admit and phone_due_row_dialable come
+ * from 0208, phone_due_sibling_blocked from 0186 and partner_phone_facts from 0213. The behaviour on
+ * rows is proven by app/supabase/tests/whatsapp_assert.sql (PGlite and the local stack).
+ */
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations/', import.meta.url));
+const FILE_0216 = '0216_whatsapp.sql';
+const FILE_0217 = '0217_whatsapp_partner_facts.sql';
+const read = (f: string): string => readFileSync(path.join(MIGRATIONS, f), 'utf8');
+const files = (): string[] => readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
+
+const M0216 = read(FILE_0216);
+const M0217 = read(FILE_0217);
+
+function bodyIn(sql: string, name: string): string {
+  const anchor = `create or replace function screening_v2.${name}(`;
+  const start = sql.indexOf(anchor);
+  if (start === -1) throw new Error(`${name} not declared`);
+  if (sql.indexOf(anchor, start + 1) !== -1) throw new Error(`${name} declared twice`);
+  const end = sql.indexOf('\n$$;\n', start);
+  if (end === -1) throw new Error(`${name} unterminated`);
+  return sql.slice(start, end + 5);
+}
+
+type Stripped = { residue: string; tags: string[]; wasLines: string[] };
+function stripHunks(body: string, mig: string): Stripped {
+  const tags: string[] = [];
+  const wasLines: string[] = [];
+  const re = new RegExp(`^[ \\t]*-- ▼ ${mig} ([^\\n]+)\\n([\\s\\S]*?)^[ \\t]*-- ▲ ${mig} ([^\\n]+)\\n`, 'gm');
+  const residue = body.replace(re, (_m, open: string, inner: string, close: string) => {
+    if (open !== close) throw new Error(`hunk ${open} closed as ${close}`);
+    tags.push(open);
+    let restored = '';
+    for (const line of inner.split('\n')) {
+      const was = /^([ \t]*)-- was: (.*)$/.exec(line);
+      if (was) {
+        restored += `${was[1]}${was[2]}\n`;
+        wasLines.push(was[2]!);
+      }
+    }
+    return restored;
+  });
+  if (new RegExp(`▼ ${mig}|▲ ${mig}`).test(residue)) throw new Error(`unbalanced ${mig} hunk marker`);
+  return { residue, tags, wasLines };
+}
+
+/** The newest declaration of a function in the migrations before `before`. */
+function newestBefore(name: string, before: string): { file: string; body: string } {
+  const earlier = files().filter((f) => f < before).reverse();
+  for (const f of earlier) {
+    const text = read(f);
+    if (text.includes(`create or replace function screening_v2.${name}(`)) return { file: f, body: bodyIn(text, name) };
+  }
+  throw new Error(`${name} has no declaration before ${before}`);
+}
+
+describe('0216 / 0217 placement', () => {
+  it('each owns its number and 0217 follows 0216', () => {
+    const all = files();
+    expect(all.filter((f) => f.startsWith('0216_'))).toEqual([FILE_0216]);
+    expect(all.filter((f) => f.startsWith('0217_'))).toEqual([FILE_0217]);
+    expect(all.indexOf(FILE_0217)).toBeGreaterThan(all.indexOf(FILE_0216));
+  });
+
+  it('no later migration re-declares a function 0216 or 0217 declares', () => {
+    const declared = (sql: string) => [...sql.matchAll(/create or replace function screening_v2\.(\w+)\(/g)].map((m) => m[1]!);
+    const own = new Set([...declared(M0216), ...declared(M0217)]);
+    const all = files();
+    for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
+      const text = read(later);
+      for (const name of own) expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
+    }
+  });
+});
+
+describe('rule 7: re-declared bodies are the newest byte for byte plus marked hunks', () => {
+  const cases: [string, string, string, string[]][] = [
+    ['phone_route_admit', FILE_0216, '0216', ['whatsapp declare', 'whatsapp gate']],
+    ['phone_due_row_dialable', FILE_0216, '0216', ['whatsapp']],
+    ['phone_due_sibling_blocked', FILE_0216, '0216', ['whatsapp']],
+    ['partner_phone_facts', FILE_0217, '0217', ['whatsapp declare', 'whatsapp', 'whatsapp']],
+  ];
+  for (const [name, file, mig, tags] of cases) {
+    it(`${name} (${mig})`, () => {
+      const live = bodyIn(read(file), name);
+      const prior = newestBefore(name, file);
+      const s = stripHunks(live, mig);
+      expect(s.tags).toEqual(tags);
+      expect(s.residue).toBe(prior.body);
+    });
+  }
+
+  it('the newest prior bodies are the expected files', () => {
+    expect(newestBefore('phone_route_admit', FILE_0216).file).toBe('0208_phone_routing_lanes.sql');
+    expect(newestBefore('phone_due_row_dialable', FILE_0216).file).toBe('0208_phone_routing_lanes.sql');
+    expect(newestBefore('phone_due_sibling_blocked', FILE_0216).file).toBe('0186_m045_phone_due_read.sql');
+    expect(newestBefore('partner_phone_facts', FILE_0217).file).toBe('0213_hiku_ashby_christy.sql');
+  });
+
+  it('the sibling hunk replaces exactly the one last line of 0186', () => {
+    const s = stripHunks(bodyIn(M0216, 'phone_due_sibling_blocked'), '0216');
+    expect(s.wasLines).toEqual(['and not screening_v2.phone_due_row_dialable(a.id, p_now))']);
+  });
+
+  it('0217 re-declares only partner_phone_facts; 0216 re-declares only the three phone functions', () => {
+    const declared = (sql: string) => [...sql.matchAll(/create or replace function screening_v2\.(\w+)\(/g)].map((m) => m[1]!);
+    expect(declared(M0217)).toEqual(['partner_phone_facts']);
+    const before = files().filter((f) => f < FILE_0216);
+    const redeclared = declared(M0216).filter((n) =>
+      before.some((f) => read(f).includes(`function screening_v2.${n}(`)));
+    expect(redeclared.sort()).toEqual(['phone_due_row_dialable', 'phone_due_sibling_blocked', 'phone_route_admit']);
+  });
+});
+
+describe('rule 8: posture of every new function', () => {
+  const declared = [...M0216.matchAll(/create or replace function screening_v2\.(\w+)\(/g)].map((m) => m[1]!);
+  it('security definer with a pinned search_path (the grant loop covers whatsapp_* and the gate)', () => {
+    for (const name of declared) {
+      const head = bodyIn(M0216, name).split('$$')[0]!;
+      if (name === 'phone_due_sibling_blocked' || name === 'phone_route_admit' || name === 'phone_due_row_dialable') continue;
+      expect(head, name).toContain('security definer');
+      expect(head, name).toMatch(/set search_path = pg_catalog, screening_v2\b/);
+      expect(
+        name.startsWith('whatsapp_') || name === 'phone_whatsapp_gate' || name === 'set_whatsapp_switch',
+        `${name} is covered by the service_role-only grant loop`,
+      ).toBe(true);
+    }
+    expect(M0216).toContain("revoke all on function %s from public, anon, authenticated");
+    expect(M0216).toContain("grant execute on function %s to service_role");
+  });
+
+  it('the gate bypass is set by exactly two helpers, each putting the old value back', () => {
+    const setters = declared.filter((n) => bodyIn(M0216, n).includes("set_config('hiku.whatsapp_gate'"));
+    expect(setters.sort()).toEqual(['whatsapp_dialable_ungated', 'whatsapp_row_ready']);
+    for (const n of setters) {
+      const calls = bodyIn(M0216, n).match(/set_config\('hiku\.whatsapp_gate', [^)]*\)/g);
+      expect(calls, n).toEqual([
+        "set_config('hiku.whatsapp_gate', 'bypass', true)", "set_config('hiku.whatsapp_gate', v_prior, true)"]);
+    }
+    expect(M0216.match(/set_config\('hiku\.whatsapp_gate'/g)).toHaveLength(4);
+    // A custom setting in a SET clause needs a superuser, and production's migration role is not one.
+    for (const sql of [M0216, M0217]) expect(sql).not.toMatch(/^\s*set\s+(local\s+)?[a-z_]+\.[a-z_]+\s*(=|to\b)/im);
+  });
+
+  it('the constants live in SQL (W17)', () => {
+    expect(bodyIn(M0216, 'whatsapp_wait_minutes')).toContain('select 10');
+    expect(bodyIn(M0216, 'whatsapp_question_hours')).toContain('select 48');
+    expect(bodyIn(M0216, 'whatsapp_retention_days')).toContain('select 90');
+  });
+
+  it('every table has RLS on and is revoked from public, anon and authenticated', () => {
+    const tables = [...M0216.matchAll(/create table if not exists screening_v2\.(whatsapp_\w+)/g)].map((m) => m[1]!);
+    expect(tables.sort()).toEqual([
+      'whatsapp_chat_messages', 'whatsapp_chat_usage', 'whatsapp_control', 'whatsapp_control_events',
+      'whatsapp_inbound_receipts', 'whatsapp_messages', 'whatsapp_threads',
+    ]);
+    const loop = M0216.slice(M0216.indexOf("foreach t in array array['whatsapp_control'"));
+    for (const t of tables) expect(loop.slice(0, 400)).toContain(`'${t}'`);
+    expect(loop).toContain('enable row level security');
+  });
+
+  it('no foreign key onto a phone or Ashby table; the whatsapp ones cascade', () => {
+    const refs = [...M0216.matchAll(/references screening_v2\.(\w+)\(id\) on delete (\w+)/g)].map((m) => `${m[1]}:${m[2]}`);
+    expect(new Set(refs)).toEqual(new Set(['whatsapp_threads:cascade']));
+  });
+});
+
+describe('rule 6: no number, name, text or Meta id where it must not be', () => {
+  it('only whatsapp_chat_messages has a text body; the rest keep digests and codes', () => {
+    const tableSql = (t: string) => {
+      const at = M0216.indexOf(`create table if not exists screening_v2.${t} (`);
+      return M0216.slice(at, M0216.indexOf('\n);', at));
+    };
+    for (const t of ['whatsapp_threads', 'whatsapp_messages', 'whatsapp_inbound_receipts', 'whatsapp_control',
+                     'whatsapp_control_events', 'whatsapp_chat_usage']) {
+      const cols = tableSql(t);
+      expect(cols, t).not.toMatch(/\b(phone|e164|name|body|text|wa_id|wamid)\b\s+text/);
+    }
+    expect(tableSql('whatsapp_chat_messages')).toContain('body       text null');
+  });
+
+  it('the close writes a ledger row of codes only', () => {
+    const close = bodyIn(M0216, 'whatsapp_close_cycle');
+    expect(close).toContain("'engagement.whatsapp_closed'");
+    expect(close).toContain("jsonb_build_object('prior_state', v_eng.state, 'reason', p_reason, 'site', 'whatsapp')");
+    expect('engagement.whatsapp_closed').toMatch(/^[a-z][a-z0-9_.]{1,63}$/);
+  });
+
+  it('the new close reasons fit state_reason and never reuse candidate_not_interested (W8)', () => {
+    for (const r of ['whatsapp_not_interested', 'whatsapp_no_reply', 'whatsapp_undeliverable', 'whatsapp_opt_out']) {
+      expect(r).toMatch(/^[a-z0-9_.:-]{1,64}$/);
+      expect(M0216).toContain(`'${r}'`);
+    }
+    expect(bodyIn(M0216, 'whatsapp_close_cycle')).not.toContain('candidate_not_interested');
+  });
+
+  it('the inbound receipt keeps a digest and a class, never the words', () => {
+    const rec = bodyIn(M0216, 'whatsapp_record_inbound');
+    expect(rec).toMatch(/insert into screening_v2\.whatsapp_inbound_receipts \(provider_sha256, kind, class, received_at\)/);
+  });
+});
+
+describe('0214 comment on call_now_at is updated in 0216, not by editing 0214', () => {
+  it('0216 restates the column comment', () => {
+    expect(M0216).toContain('comment on column screening_v2.phone_engagements.call_now_at is');
+    expect(M0216).toContain('the WhatsApp gate');
+  });
+});
+
+describe('the production drift check knows the new bodies', () => {
+  const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
+  const pins: [string, string, string, string][] = [
+    ['phone_route_admit', '(uuid,text,timestamptz)', 'phone_whatsapp_gate', FILE_0216],
+    ['phone_due_row_dialable', '(uuid,timestamptz)', 'phone_whatsapp_gate', FILE_0216],
+    ['phone_due_sibling_blocked', '(uuid,timestamptz,integer,boolean)', 'whatsapp_dialable_ungated', FILE_0216],
+    ['phone_whatsapp_gate', '(uuid,text,timestamptz)', 'wa_not_asked', FILE_0216],
+    ['partner_phone_facts', '(uuid,timestamptz)', 'whatsapp_phone_facts', FILE_0217],
+  ];
+
+  it.each(pins)('%s is pinned on a token only its newest body has', (name, sig, token, file) => {
+    expect(DRIFT).toContain(`"screening_v2.${name}${sig}|${token}"`);
+    expect(bodyIn(read(file), name)).toContain(token);
+    if (name !== 'phone_whatsapp_gate') expect(newestBefore(name, file).body).not.toContain(token);
+  });
+});

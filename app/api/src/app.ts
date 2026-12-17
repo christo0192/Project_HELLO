@@ -32,6 +32,7 @@ import { ashbyWebhookRouter } from './routes/ashby-webhook.js';
 import { phoneWebhookRouter } from './routes/phone-webhook.js';
 import { plivoWebhookRouter } from './routes/plivo-webhook.js';
 import { recallWebhookRouter } from './routes/recall-webhook.js';
+import { whatsappWebhookRouter } from './routes/whatsapp-webhook.js';
 import { ashbyPartnerRouter } from './integrations/ashby-partner/routes.js';
 import { ashbyMissionControlRouter } from './routes/ashby-mission-control.js';
 import { ashbyReviewRouter } from './routes/ashby-review.js';
@@ -420,6 +421,12 @@ export function createApp(opts: CreateAppOptions = {}) {
   // read, verification, database or queue work (a 503 would get the Recall
   // endpoint disabled before go-live). It reads its own raw body.
   app.use('/api/integrations/recall', recallWebhookRouter);
+
+  // Meta's WhatsApp webhook (M050). Mounted before recruiter auth like the receivers above: its trust
+  // boundary is Meta's X-Hub-Signature-256 HMAC over the exact raw bytes. Only GET and POST /webhook
+  // exist on the router. Dark (app secret or verify token unset): POST answers 200 `disabled` with no
+  // body read and no database work; GET answers 404. It reads its own raw body.
+  app.use('/api/integrations/whatsapp', whatsappWebhookRouter);
 
   // Ashby partner (marketplace Assessments) API, M042 part A. Mounted before
   // recruiter auth like the receivers above: its trust boundary is the partner

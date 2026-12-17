@@ -832,15 +832,18 @@ describe('OpenAPI document integrity', () => {
     // "Shorten with Ask Hiku" adds ONE recruiter path: POST /api/roles/jd/shorten, which rewrites a
     //   job description to at most 1,500 characters and writes nothing (inline bodies, no new
     //   schema). 245 + 1 = 246.
+    // 0216 (M050 WhatsApp, dark) adds TWO: GET /api/candidates/{id}/whatsapp (the candidate page panel)
+    //   and /api/integrations/whatsapp/webhook (GET handshake + POST deliveries; inline bodies, no new
+    //   schema). 246 + 2 = 248.
     // Slice 1 (Lexy camera truth, dark) adds ONE internal watcher path:
     //   POST /api/internal/r1/integrity/v1/presence (relayed to the room's agent, never stored; inline
-    //   bodies, no new schema). 246 + 1 = 247.
+    //   bodies, no new schema). 248 + 1 = 249.
     // Lexy vision (0219, dark) adds ONE internal worker path: POST
-    //   /api/internal/r1/integrity-utterances/v1/utterances (inline bodies, no new schema). 247 + 1 = 248.
+    //   /api/internal/r1/integrity-utterances/v1/utterances (inline bodies, no new schema). 249 + 1 = 250.
     // Lexy vision PR 3 (dark) adds TWO internal watcher paths: POST
     //   /api/internal/r1/integrity/v1/presence/still-url and .../presence/still-done (one presence still
-    //   per absence episode; inline bodies, no new schema). 248 + 2 = 250.
-    expect(Object.keys(paths).length).toBe(250);
+    //   per absence episode; inline bodies, no new schema). 250 + 2 = 252.
+    expect(Object.keys(paths).length).toBe(252);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1399,6 +1402,11 @@ describe('auth boundary vs spec security model', () => {
     // they answer 200 `disabled` while R1 over Meet is dark, never the recruiter 401.
     'POST /api/integrations/recall/webhook',
     'POST /api/integrations/recall/realtime',
+    // M050 (dark): the WhatsApp webhook. Mounted pre-auth; its trust boundary is Meta's
+    // X-Hub-Signature-256 over the raw body (POST) and the verify token (GET). Dark it answers
+    // 200 disabled (POST, no body read) or an empty 404 (GET), never the recruiter 401.
+    'GET /api/integrations/whatsapp/webhook',
+    'POST /api/integrations/whatsapp/webhook',
     // M042 part A (dark): the Ashby partner API. Mounted pre-auth; its trust boundary is the partner
     // key Ashby sends as Basic auth, and while ASHBY_PARTNER_ENABLED is off it answers an empty 404
     // having read nothing, never the recruiter 401: the router answers every path under its prefix.
