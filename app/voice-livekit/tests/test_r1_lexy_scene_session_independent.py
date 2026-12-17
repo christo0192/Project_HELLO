@@ -24,7 +24,9 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import r1_lexy_scene as scene  # noqa: E402
-from r1_lexy_compliment import CAMERA_RULES, SECOND_PERSON_FIXED  # noqa: E402
+from r1_lexy_compliment import (  # noqa: E402
+    CAMERA_RULES, SECOND_PERSON_FIXED, SECOND_PERSON_REPLIES,
+)
 from r1_lexy_sight import SIGHT_TOPIC  # noqa: E402
 from r1_phases import R1Phase  # noqa: E402
 from tests.test_r1_core import (  # noqa: E402
@@ -82,6 +84,27 @@ def scene_packet(seq: int, *, epoch: int = 1, the_note: Any = "default", complim
 
 def scene_logs(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [line for line in logs if line.get("error_type") == "r1_lexy_scene"]
+
+
+def scene_used(reply: Any) -> str:
+    """CHANGED (review B1, round 3; F3, M2): the prompt carries no camera facts, options or
+    second-person note any more; what the code-built reply uses is read from ``reply.scene``
+    in the old block's words, so the note-choice tests keep their meaning.  The prompt itself
+    must hold none of it (checked here)."""
+    from r1_lexy_scene import facts_line
+
+    info = getattr(reply, "scene", None)
+    prompt = str(getattr(reply, "note", None) or "")
+    for block in ("camera check note", "[second person check:", "[compliment option:"):
+        assert block not in prompt, prompt
+    if info is None:
+        return ""
+    if getattr(info, "second", None) is not None:
+        return "\n[second person check: code-built]"
+    if not info.scene_turn:
+        return ""
+    packet = SimpleNamespace(note_id=info.note_id, note=info.note) if info.note else None
+    return "\n" + facts_line(packet)
 
 
 class SceneSession(MediaSim):
@@ -177,7 +200,8 @@ class SceneSession(MediaSim):
                 if row["kind"] == "candidate_held"]
 
     def note_of(self, sim: SimpleNamespace) -> str:
-        return str(sim.interview._last_reply.note or "")
+        reply = sim.interview._last_reply  # CHANGED (review B1, round 3): + scene_used
+        return str(reply.note or "") + scene_used(reply)
 
     async def ready(self, sim: SimpleNamespace, *, faces: int = 1, the_note: Any = "default",
                     compliments: Any = True) -> None:
@@ -329,7 +353,7 @@ class TestSceneAnswers(SceneSession):
         await self.speak(sim, "Can you see me?")
         first = self.note_of(sim)
         self.assertIn("[camera check note: note=1-2: glasses=yes", first)
-        self.assertIn(CAMERA_RULES, first)
+        self.assertNotIn(CAMERA_RULES, first)  # CHANGED (review B1, round 3; F3): no rules
         self.assertEqual(sim.looks, [])
         said = await self.reply(sim, "Yeah, I can see you. You have a beautiful specs on.")
         # CHANGED (review B1, round 2): the answer is built by code; none of the model's words are
@@ -792,6 +816,8 @@ class TestTheSecondPersonAsk(SceneSession):
                 said = await self.reply(sim, "Thanks for letting me know. Is someone feeding "
                                              "you answers? Let's go on.")
                 self.assertNotIn("feeding", said)
+                # CHANGED (review B1, round 3; M2): the whole reply is one fixed line
+                self.assertIn(said, SECOND_PERSON_REPLIES)
 
 
 # ======================================================================================= rows

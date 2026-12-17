@@ -354,8 +354,9 @@ class TestOfferLinePlacement(unittest.TestCase):
     LEAD = dict(lead="Nice glasses, by the way.", lead_subject="glasses")
 
     def test_after_the_first_spoken_sentence(self) -> None:
+        # CHANGED (review B1, round 3): before a first sentence that is a question
         self.assertEqual(run("So what do you sell?", "N1", "offer", **self.LEAD),
-                         "So what do you sell? Nice glasses, by the way.")
+                         "Nice glasses. So what do you sell?")
         self.assertEqual(run("Insurance, nice. Why insurance?", "N1", "offer", **self.LEAD),
                          "Insurance, nice. Nice glasses, by the way. Why insurance?")
 

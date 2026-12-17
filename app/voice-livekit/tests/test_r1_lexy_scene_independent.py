@@ -454,9 +454,18 @@ class TestLabParity(unittest.TestCase):
 
     def test_note_subjects_and_value_ok_match_the_lab(self) -> None:
         for value in self.NOTES:
-            self.assertEqual(comp.note_subjects(value), lab_comp.note_subjects(value))
+            # CHANGED (review B1, round 3; F1): the top is a subject only for a shirt, t-shirt
+            # or jacket in a certain colour with the head not covered (the lab names any top)
+            lab = dict(lab_comp.note_subjects(value))
+            if not (value["top_type"] in ("collared_shirt", "t_shirt", "jacket_or_blazer")
+                    and value["top_colour"] not in (None, "unsure", "multicoloured")
+                    and value["hair"] != "covered"):
+                lab.pop("top", None)
+            self.assertEqual(comp.note_subjects(value), lab)
             for sentence in self.SENTENCES:
                 for subject in comp.SUBJECTS:
+                    if subject == "top" and "top" not in lab:
+                        continue  # F1: the top is no subject here (checked above)
                     with self.subTest(note=value["top_type"], sentence=sentence, subject=subject):
                         self.assertEqual(comp.value_ok(subject, sentence, value),
                                          lab_comp.value_ok(subject, sentence, value))
@@ -691,8 +700,9 @@ class TestTheSceneStep(unittest.TestCase):
         guard = StreamGuard(GuardContext(phase="icebreaker", sight=SightGuard("present", False),
                                          scene=sg))
         out = " ".join([*guard.feed("So tell me about your current role?"), *guard.flush()])
-        # CHANGED (review B1, round 2): the line goes after the first spoken sentence
-        self.assertEqual(out, "So tell me about your current role? Nice glasses, by the way.")
+        # CHANGED (review B1, round 3): before a first sentence that is a question, without
+        # ", by the way"
+        self.assertEqual(out, "Nice glasses. So tell me about your current role?")
         self.assertEqual([subject for _s, subject in sg.kept], ["glasses"])
         self.assertEqual(guard.sight_hits, [])
 
@@ -720,12 +730,15 @@ class TestTheSceneStep(unittest.TestCase):
     def test_kurta_is_a_top_and_may_be_complimented_when_the_note_says_so(self) -> None:
         value = note(top_type="kurta_or_tunic", top_colour="white")
         offer = comp.note_subjects(value)
-        # CHANGED (review B1, round 2): the compliment is code-built and a kurta is only ever "top"
+        # CHANGED (review B1, round 3; F1): a kurta is never named, as a fact or a compliment,
+        # and is no subject
+        self.assertNotIn("top", offer)
         text, sg, _guard = guard_run("Love the white kurta.", offered=offer, the_note=value,
                                      previous=value, topic="clothing")
-        self.assertEqual(text, answer(value, "clothing", "Nice white top, by the way."))
+        self.assertEqual(text, answer(value, "clothing"))
         self.assertNotIn("kurta", text)
-        self.assertEqual(sg.kept[0][1], "top")
+        self.assertNotIn("top", text)
+        self.assertEqual(sg.kept, [])
 
     def test_religious_and_cultural_items_never_pass_even_when_offered(self) -> None:
         lines = ("Nice turban.", "That TURBAN is lovely.", "Love  the   turban!",
@@ -788,7 +801,8 @@ class TestTheSceneStep(unittest.TestCase):
         self.assertEqual(guard_run(line, scene_turn=True)[0], answer())
         text = guard_run(line, scene_turn=False, second=True)[0]
         self.assertNotIn("feeding", text)
-        self.assertIn("tell me about your role", text)
+        # CHANGED (review B1, round 3; M2): the reply to the ask is one fixed line
+        self.assertIn(text, comp.SECOND_PERSON_REPLIES)
 
     def test_a_second_person_turn_never_keeps_a_compliment(self) -> None:
         text, sg, _guard = guard_run("Nice glasses, and thanks for checking.", scene_turn=False,

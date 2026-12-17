@@ -8,6 +8,7 @@ Every look, keep and row post goes to a fake: no network, no model.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import sys
@@ -289,7 +290,8 @@ class SceneSim(MediaSim):
 
     async def note_for(self, sim: SimpleNamespace, text: str) -> str:
         await self.speak(sim, text)
-        return sim.interview._latest_reply.note or ""
+        reply = sim.interview._latest_reply  # CHANGED (review B1, round 3): + scene_used
+        return (reply.note or "") + scene_used(reply)
 
     def rows(self, sim: SimpleNamespace) -> list[dict[str, Any]]:
         return [row for body in sim.posts for row in body["rows"]]
@@ -298,6 +300,27 @@ class SceneSim(MediaSim):
         await self.in_icebreaker(sim)
         self.presence(sim)
         self.scene(sim, **kw)
+
+
+def scene_used(reply: Any) -> str:
+    """CHANGED (review B1, round 3; F3, M2): the prompt carries no camera facts, options or
+    second-person note any more; what the code-built reply uses is read from ``reply.scene``
+    in the old block's words, so the note-choice tests keep their meaning.  The prompt itself
+    must hold none of it (checked here)."""
+    from r1_lexy_scene import facts_line
+
+    info = getattr(reply, "scene", None)
+    prompt = str(getattr(reply, "note", None) or "")
+    for block in ("camera check note", "[second person check:", "[compliment option:"):
+        assert block not in prompt, prompt
+    if info is None:
+        return ""
+    if getattr(info, "second", None) is not None:
+        return "\n[second person check: code-built]"
+    if not info.scene_turn:
+        return ""
+    packet = SimpleNamespace(note_id=info.note_id, note=info.note) if info.note else None
+    return "\n" + facts_line(packet)
 
 
 class TestInert(SceneSim):
@@ -346,7 +369,7 @@ class TestFactsAndLooks(SceneSim):
         with capture_r1_logs() as logs:
             text = await self.note_for(sim, "Hey, can you see me?")
         self.assertIn("[camera check note: note=1-1: glasses=yes", text)
-        self.assertIn(CAMERA_RULES, text)
+        self.assertNotIn(CAMERA_RULES, text)  # CHANGED (review B1, round 3; F3): no rules
         self.assertEqual(sim.looks, [])
         self.assertIn("r1_lexy_scene", error_types(logs))
         later = await self.note_for(sim, "I work in retail sales at the moment.")
@@ -548,8 +571,8 @@ class TestCompliments(SceneSim):
         sim = await self.boot_scene("on", compliments="on")
         await self.offered(sim)
         _reply, ctx = await self.guard_for(sim)
-        # CHANGED (review B1, round 2)
-        self.assertEqual(self.say(ctx, line), f"{line} Nice glasses, by the way.")
+        # CHANGED (review B1, round 3): before a first sentence that is a question
+        self.assertEqual(self.say(ctx, line), f"Nice glasses. {line}")
 
     async def test_read_live_per_sentence(self) -> None:
         sim = await self.boot_scene("on", compliments="on")
@@ -578,8 +601,8 @@ class TestCompliments(SceneSim):
         await self.offered(sim)
         reply, ctx = await self.guard_for(sim)
         said = self.say(ctx, "So what do you sell?")  # CHANGED (review B1): the line is code's
-        # CHANGED (review B1, round 2)
-        self.assertEqual(said, "So what do you sell? Nice glasses, by the way.")
+        # CHANGED (review B1, round 3): before a first sentence that is a question
+        self.assertEqual(said, "Nice glasses. So what do you sell?")
         slot = SimpleNamespace(handle=SimpleNamespace(id="sp-2"), source="generate_reply",
                                reply=reply, finished_at=None)
         sim.interview._scene_after_bot_turn(41, slot, False, said)
@@ -592,10 +615,52 @@ class TestCompliments(SceneSim):
         self.assertEqual(rt.compliments.subjects, {"glasses"})
         await self.until(lambda: any(path == KEEP_PATH for path, _ in sim.looks))
         self.assertIn("integrity_utterances", sim.interview._face_facts())
+        # review B1 r3: a retried reply (its guard built again) cannot place the line twice,
+        # and the same turn reported twice records the compliment once
+        again = sim.interview._scene_guard_for(reply)
+        self.assertIsNone(again.lead)
+        retry = dataclasses.replace(ctx, scene=again)
+        self.assertEqual(self.say(retry, "So what do you sell?"), "So what do you sell?")
+        sim.interview._scene_after_bot_turn(41, slot, False, said)
+        await self.settle()
+        self.assertEqual(len(rt.compliments.given), 1)
         # no second unprompted offer
         await self.note_for(sim, "I have been in sales for four years.")
         later = sim.interview._latest_reply
         self.assertFalse(getattr(getattr(later, "scene", None), "unprompted", False))
+
+    async def test_f3_a_scene_turn_without_its_guard_speaks_no_model_text(self) -> None:
+        # review B1 r3 (F3): fail closed; the guard not built (None), its build throwing, or the
+        # scene off after the reply was marked: the sight truth line only, never the model's text
+        model = "You look great in that red kurta, by the way. So, what do you sell?"
+        for how in ("none", "throws", "off"):
+            with self.subTest(how=how):
+                sim = await self.boot_scene("on")
+                await self.ready(sim)
+                prompt = await self.note_for(sim, "Hey, can you see me?")
+                self.assertNotIn("camera check note", sim.interview._latest_reply.note or "")
+                self.assertIn("camera check note", prompt)  # scene_used: the code's note
+                reply = sim.interview._latest_reply
+                if how == "none":
+                    patch = mock.patch.object(sim.interview, "_scene_guard_for",
+                                              return_value=None)
+                elif how == "throws":
+                    patch = mock.patch.object(sim.interview, "_scene_active",
+                                              side_effect=RuntimeError("boom"))
+                else:
+                    sim.interview._scene_off()
+                    patch = mock.patch.object(sim.interview, "_scene_off")
+                with patch:
+                    ctx = sim.interview._interviewer_guard_context(reply)
+                self.assertTrue(ctx.scene is not None and ctx.scene.closed)
+                said = self.say(ctx, model)
+                for word in ("kurta", "red", "sell", "great"):
+                    self.assertNotIn(word, said)
+                truth = getattr(ctx.sight, "truth", None)
+                if truth:
+                    self.assertEqual(said, truth)
+                else:
+                    self.assertTrue(said)
 
     async def test_a_scene_turn_cuts_a_wrong_value_and_anything_forbidden(self) -> None:
         sim = await self.boot_scene("on")
@@ -719,7 +784,8 @@ class TestSecondPerson(SceneSim):
         self.assertIsNotNone(sim.interview._scene.window)
         with capture_r1_logs() as logs:
             text = await self.note_for(sim, " ".join(["yes"] * (words - 1) + ["sister."]))
-        self.assertIn(SECOND_PERSON_NOTE, text)
+        self.assertNotIn(SECOND_PERSON_NOTE, text)  # CHANGED (review B1, round 3; M2)
+        self.assertIn("[second person check: code-built]", text)
         self.assertIsNone(sim.interview._scene.window)
         return sim, logs
 
