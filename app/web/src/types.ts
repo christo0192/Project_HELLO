@@ -338,7 +338,7 @@ export const BOT_TYPES: ReadonlyArray<{ value: BotType; label: string; forWhom: 
     value: 'warm',
     label: 'Warm calling',
     forWhom:
-      "For candidates who applied to Interview Kickstart. Christy thanks them for applying and asks if they're still interested in taking it further.",
+      "For candidates who applied to Interview Kickstart. Christy thanks them for their interest, says she is calling to take their application forward, and asks if they'd still like to explore it.",
   },
   {
     value: 'reactivation',
