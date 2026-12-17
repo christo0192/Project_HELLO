@@ -37,7 +37,20 @@ SYSTEM_PROMPT = (
 )
 
 
-def facts_block(presence: str, faces: int | None, video: str, note_id: str | None = None, note: Mapping[str, Any] | None = None) -> str:
+def _value(v: Any) -> Any:
+    if isinstance(v, list):
+        return None if not v or v == ["unsure"] else "+".join(v)
+    return v
+
+
+def facts_block(
+    presence: str,
+    faces: int | None,
+    video: str,
+    note_id: str | None = None,
+    note: Mapping[str, Any] | None = None,
+    items_: tuple[str, ...] = NOTE_ITEMS,
+) -> str:
     """``[camera check: face=present; faces=1; video=on; note=n12: glasses=yes, background=room]``."""
     parts = [f"face={presence}"]
     if presence != "unknown" and faces is not None:
@@ -45,7 +58,9 @@ def facts_block(presence: str, faces: int | None, video: str, note_id: str | Non
     parts.append(f"video={video}")
     if presence == "present" and note is not None and note_id:
         if note.get("confidence") == "high":
-            items = [f"{k.replace('_kind', '')}={note[k]}" for k in NOTE_ITEMS if note.get(k) not in (None, "unsure", "not_visible")]
+            items = [
+                f"{k.replace('_kind', '')}={_value(note[k])}" for k in items_ if _value(note.get(k)) not in (None, "unsure", "not_visible")
+            ]
             if items:
                 parts.append(f"note={note_id}: " + ", ".join(items))
         else:

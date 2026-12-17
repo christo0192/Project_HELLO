@@ -1,7 +1,8 @@
 """Run folders, disk checks, API keys and small statistics shared by every mode.
 
 Keys come only from the environment (``DEEPSEEK_API_KEY`` / ``R1_WATCH_DEEPSEEK_API_KEY`` and
-``GEMINI_API_KEY`` / ``R1_WATCH_GEMINI_API_KEY``). A key is never printed, logged or written: the
+``GEMINI_API_KEY`` / ``R1_WATCH_GEMINI_API_KEY``; for ``talk`` also ``SARVAM_API_KEY`` and
+``INWORLD_API_KEY``). A key is never printed, logged or written: the
 lab reports only which variable NAMES are set, and ``redact`` scrubs a key out of any text that
 might echo it (a provider's error message, for example).
 """
@@ -30,6 +31,8 @@ KEY_NAMES: dict[str, tuple[str, ...]] = {
         "GEMINI_API_KEY",
         "R1_WATCH_GEMINI_API_KEY",
     ),
+    "sarvam": ("SARVAM_API_KEY",),
+    "inworld": ("INWORLD_API_KEY",),
 }
 
 
