@@ -293,6 +293,9 @@ describe('0138 shape', () => {
       // 0222_whatsapp_lexy.sql (M052, Lexy on WhatsApp) adds NEW whatsapp_* tables and functions, widens
       // three whatsapp_* constraints and re-declares four 0216 whatsapp_* functions; it alters none of these tables.
       '0222_whatsapp_lexy.sql',
+      // 0223_hiku_read_ta_reasons.sql (Ask Hiku calibration slice 3) replaces hiku_read.application_progress and adds
+      // three hiku_read views over the TA feedback copy; it alters none of these tables.
+      '0223_hiku_read_ta_reasons.sql',
     ]);
   });
 

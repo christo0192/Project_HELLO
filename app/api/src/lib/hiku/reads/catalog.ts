@@ -1,6 +1,6 @@
 /**
- * Ask Hiku reads: the hiku_read views (migration 0201) as the model is told about them. The migration is
- * the source: a test parses its CREATE VIEW blocks and COMMENT lines and holds this list equal to them
+ * Ask Hiku reads: the hiku_read views (migrations 0201 and 0223) as the model is told about them. The migrations
+ * are the source: a test parses their CREATE VIEW blocks and COMMENT lines (a later file's view replaces an earlier one's) and holds this list equal to them
  * (names, columns in order, comments), and the SQL assert file checks the views themselves. So the
  * description the model reads (db.schema) cannot drift from what the database exposes.
  */
@@ -72,9 +72,9 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     name: 'application_progress',
     columns: ['application_id', 'decision_use_blocked', 'status', 'current_stage_id', 'current_stage_entered_at',
       'current_job_id', 'archive_reason_type', 'archived_at', 'ashby_updated_at',
-      'last_checked_at', 'check_error_code'],
+      'last_checked_at', 'check_error_code', 'archive_reason'],
     freeText: [],
-    comment: "The application's CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.",
+    comment: "The application's CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). archive_reason is the written reason Ashby shows for an Archived application (its catalogue text). Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.",
   },
   {
     name: 'phone_engagements',
@@ -192,6 +192,28 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'refreshed_at'],
     freeText: [],
     comment: 'Daily funnel per Ashby job mapping BY COHORT (the UTC day the candidates entered), like funnel_daily_by_agent.',
+  },
+  // Calibration slice 3 (migration 0223): the TA's reasons the Calibration page holds.
+  {
+    name: 'ta_feedback',
+    columns: ['id', 'application_id', 'candidate_id', 'author_kind', 'form_kind', 'author_name', 'form_title',
+      'submitted_at', 'submitted_on_ist', 'overall_value', 'overall_label', 'answers', 'truncated'],
+    freeText: ['answers'],
+    comment: "The feedback forms the talent team submitted in Ashby on an application (application_id = applications.id), as HIKU last copied them for the Calibration page: author_kind ta is a person (author, form, overall rating, answers); bot_christy and bot_r1 are HIKU's own scorecards (date and kind only). answers is text people wrote. Left out: a candidate under a decision-use block or a restriction request. Check ta_feedback_reads for how complete the copy is.",
+  },
+  {
+    name: 'ta_notes',
+    columns: ['id', 'candidate_id', 'ashby_candidate_id', 'author_kind', 'author_name', 'noted_at', 'noted_on_ist',
+      'is_private', 'content_text', 'truncated'],
+    freeText: ['content_text'],
+    comment: 'Notes staff wrote on the candidate in Ashby (candidate_id = candidates.id; ashby_candidate_id = applications.ashby_candidate_id), as HIKU last copied them for the Calibration page: author_kind ta (a person) or system. content_text is text people wrote; a private note shows only that it exists (is_private, no text). Left out: a candidate under a decision-use block or a restriction request.',
+  },
+  {
+    name: 'ta_feedback_reads',
+    columns: ['application_id', 'decision_use_blocked', 'last_read_at', 'feedback_complete', 'notes_complete',
+      'check_error_code'],
+    freeText: [],
+    comment: "How complete and fresh HIKU's copy of the TA feedback and notes is, per application (application_id = applications.id): when it was last read from Ashby, whether that read had every feedback form (feedback_complete) and every note (notes_complete), and its last error code. Only applications whose Christy scorecard reached Ashby are copied. Under a decision-use block every field but the flag is null (the copy is withheld).",
   },
 ]);
 

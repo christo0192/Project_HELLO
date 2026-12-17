@@ -17,7 +17,9 @@
 --   6. read-only below the wall: as hiku_reader a write, a screening_v2 read and an auth read fail on
 --      privileges; a STABLE plpgsql function cannot write, run a data-changing CTE or lock rows;
 --   7. results: decision-use block suppression, 200 rows + more, the 512 KB cut, literals that contain
---      blocked words, non-ASCII inside literals.
+--      blocked words, non-ASCII inside literals;
+--   7b. calibration slice 3 (0223): the archive reason text, the TA's feedback, notes and read state, with a
+--      decision-use block, a restriction request, a private note, HIKU's own bot card and note, and a gone card.
 -- The 5 s statement timeout cancelling a running query (through PostgREST, and in SQL with the timeout
 -- set before the call as PostgREST sets it) needs a real server clock: scripts/test-hiku-read.sh.
 
@@ -145,7 +147,8 @@ end $$;
 do $$
 declare v record; t record;
 begin
-  perform _hkr.expect('22 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '22');
+  -- 0201's 22 and 0223's three (ta_feedback, ta_notes, ta_feedback_reads).
+  perform _hkr.expect('25 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '25');
   perform _hkr.expect('only views (and nothing else) in hiku_read',
     (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read' and c.relkind <> 'v'), '0');
   perform _hkr.expect('no function in hiku_read',
@@ -254,6 +257,37 @@ select '02010000-0000-4000-8000-0000000000d1', n, case when n % 2 = 0 then 'bot'
 insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text, phase)
 select '02010000-0000-4000-8000-0000000000d2', n, 'candidate', repeat('x', 3000), 'opening'
   from generate_series(1, 250) n;
+-- Calibration slice 3 (0223): the archive reason and the TA copy. c1 open, c2 under a decision-use block, c4 under a
+-- restriction request (each with its own archived application and the same TA material).
+insert into screening_v2.candidates (id, name, email, status, role_id) values
+  ('02010000-0000-4000-8000-0000000000c4', 'Rae Example', 'rae.example@example.test', 'screened', '02010000-0000-4000-8000-0000000000b1');
+insert into screening_v2.ashby_application_links (id, external_application_id, candidate_id)
+values ('02010000-0000-4000-8000-0000000000f4', 'hiku-read-app-4', '02010000-0000-4000-8000-0000000000c4');
+insert into screening_v2.ashby_application_progress (application_link_id, status, current_stage_id)
+values ('02010000-0000-4000-8000-0000000000f4', 'Archived', 'hiku-read-stage');
+insert into screening_v2.data_subject_requests (candidate_id, request_type, request_status, requested_by)
+values ('02010000-0000-4000-8000-0000000000c4', 'restrict', 'pending', '02010000-0000-4000-8000-0000000000a1');
+insert into screening_v2.ashby_archive_reasons (reason_id, text, reason_type)
+values ('hiku-read-reason-1', 'Not enough sales experience', 'RejectedByOrg');
+update screening_v2.ashby_application_progress set archive_reason_id = 'hiku-read-reason-1'
+ where application_link_id in ('02010000-0000-4000-8000-0000000000f1', '02010000-0000-4000-8000-0000000000f2', '02010000-0000-4000-8000-0000000000f4');
+insert into screening_v2.ashby_ta_feedback (ashby_feedback_id, application_link_id, candidate_id, author_kind, form_kind,
+                                            author_name, form_title, submitted_at, overall_value, overall_label, answers, content_hash, gone_at)
+select 'hiku-read-fb-' || n || '-' || k, ('02010000-0000-4000-8000-0000000000f' || n)::uuid, ('02010000-0000-4000-8000-0000000000c' || n)::uuid,
+       k, case k when 'ta' then 'other' else 'christy' end,
+       'Pat Example', 'TA screen', timestamptz '2026-12-16 06:00:00+00', '1', 'No',
+       '[{"title":"Why","type":"LongText","text":"Weak on objection handling"}]'::jsonb, md5('hiku-read-fb-' || n || k), null
+  from unnest(array[1, 2, 4]) n, unnest(array['ta', 'bot_christy']) k;
+-- A card Ashby no longer returns (gone) on the open application.
+insert into screening_v2.ashby_ta_feedback (ashby_feedback_id, application_link_id, candidate_id, author_kind, form_kind, content_hash, gone_at)
+values ('hiku-read-fb-gone', '02010000-0000-4000-8000-0000000000f1', '02010000-0000-4000-8000-0000000000c1', 'ta', 'other', md5('gone'), now());
+insert into screening_v2.ashby_ta_notes (ashby_note_id, candidate_id, external_candidate_id, author_kind, author_name, noted_at, is_private, content_text, content_hash)
+select 'hiku-read-note-' || n || '-' || k, ('02010000-0000-4000-8000-0000000000c' || n)::uuid, 'hiku-read-ashby-cand-' || n,
+       case k when 'bot' then 'bot' else 'ta' end, 'Pat Example', timestamptz '2026-12-16 07:00:00+00', k = 'private',
+       'Note ' || k || ': asked for a higher salary', md5('hiku-read-note-' || n || k)
+  from unnest(array[1, 2, 4]) n, unnest(array['open', 'private', 'bot']) k;
+insert into screening_v2.ashby_ta_feedback_sync (application_link_id, last_read_at, feedback_complete, notes_complete, check_error_code)
+select ('02010000-0000-4000-8000-0000000000f' || n)::uuid, now(), true, true, null from unnest(array[1, 2, 4]) n;
 
 -- ── 5. the second wall (as service_role, the API's role) ──
 set local role service_role;
@@ -472,13 +506,54 @@ begin
 end $$;
 reset role;
 
+-- ── 7b. calibration slice 3 (0223): the TA's stored reasons, as the Calibration page shows them ──
+set local role service_role;
+do $$
+declare j json;
+begin
+  -- The written archive reason, null under a block.
+  j := screening_v2.hiku_read_query($q$select t1.ashby_application_id as ashby_application_id, t0.archive_reason as archive_reason, t0.archive_reason_type as archive_reason_type from hiku_read.application_progress t0 join hiku_read.applications t1 on t0.application_id = t1.id where t1.ashby_application_id in ('hiku-read-app-1', 'hiku-read-app-2') order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('archive reason text shown', (j -> 'rows' -> 0 ->> 'archive_reason'), 'Not enough sales experience');
+  perform _hkr.eq('archive reason text null under a block', (j -> 'rows' -> 1 ->> 'archive_reason'), null);
+
+  -- TA feedback: the open application's TA card in full, HIKU's own card as kind and date only, the gone card,
+  -- the blocked candidate's and the restricted candidate's cards left out.
+  j := screening_v2.hiku_read_query($q$select t1.ashby_application_id as ashby_application_id, t0.author_kind as author_kind, t0.form_title as form_title, t0.overall_label as overall_label, left(t0.answers::text, 2000) as answers, t0.submitted_on_ist as submitted_on_ist, t0.author_name as author_name from hiku_read.ta_feedback t0 join hiku_read.applications t1 on t0.application_id = t1.id where t1.ashby_application_id in ('hiku-read-app-1', 'hiku-read-app-2', 'hiku-read-app-4') order by 1 asc nulls last, 2 asc nulls last limit 51$q$);
+  perform _hkr.eq('feedback rows: the open application only, gone card left out',
+    (select string_agg((r ->> 'ashby_application_id') || ':' || (r ->> 'author_kind'), ',') from json_array_elements(j -> 'rows') r),
+    'hiku-read-app-1:bot_christy,hiku-read-app-1:ta');
+  perform _hkr.eq('our bot card: no author, form, rating or answers',
+    coalesce(j -> 'rows' -> 0 ->> 'author_name', '-') || '/' || coalesce(j -> 'rows' -> 0 ->> 'form_title', '-') || '/' || coalesce(j -> 'rows' -> 0 ->> 'overall_label', '-') || '/' || coalesce(j -> 'rows' -> 0 ->> 'answers', '-'),
+    '-/-/-/-');
+  perform _hkr.eq('the TA card in full',
+    (j -> 'rows' -> 1 ->> 'author_name') || '/' || (j -> 'rows' -> 1 ->> 'overall_label') || '/' || (position('objection' in j -> 'rows' -> 1 ->> 'answers') > 0)::text || '/' || (j -> 'rows' -> 1 ->> 'submitted_on_ist'),
+    'Pat Example/No/true/2026-12-16');
+
+  -- TA notes: the open candidate's public note with its text, the private one without, the bot note left out,
+  -- the blocked and the restricted candidates' notes left out.
+  j := screening_v2.hiku_read_query($q$select t0.candidate_id as candidate_id, t0.is_private as is_private, left(t0.content_text, 2000) as content_text, t0.author_kind as author_kind from hiku_read.ta_notes t0 where t0.candidate_id in ('02010000-0000-4000-8000-0000000000c1'::uuid, '02010000-0000-4000-8000-0000000000c2'::uuid, '02010000-0000-4000-8000-0000000000c4'::uuid) order by 2 asc nulls last limit 51$q$);
+  perform _hkr.eq('notes: two of the open candidate''s, none of the bot''s', json_array_length(j -> 'rows')::text, '2');
+  perform _hkr.eq('a public note''s text', (j -> 'rows' -> 0 ->> 'is_private') || '/' || (j -> 'rows' -> 0 ->> 'content_text'), 'false/Note open: asked for a higher salary');
+  perform _hkr.eq('a private note: that it exists, never its text', (j -> 'rows' -> 1 ->> 'is_private') || '/' || coalesce(j -> 'rows' -> 1 ->> 'content_text', '-'), 'true/-');
+  perform _hkr.eq('notes of the open candidate only',
+    (select string_agg(distinct r ->> 'candidate_id', ',') from json_array_elements(j -> 'rows') r), '02010000-0000-4000-8000-0000000000c1');
+
+  -- The read state: complete for the open application, withheld (flag only) under a block, left out under a restriction.
+  j := screening_v2.hiku_read_query($q$select t1.ashby_application_id as ashby_application_id, t0.decision_use_blocked as decision_use_blocked, t0.feedback_complete as feedback_complete, t0.notes_complete as notes_complete, t0.last_read_at as last_read_at from hiku_read.ta_feedback_reads t0 join hiku_read.applications t1 on t0.application_id = t1.id where t1.ashby_application_id in ('hiku-read-app-1', 'hiku-read-app-2', 'hiku-read-app-4') order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('read rows: the restricted application left out', json_array_length(j -> 'rows')::text, '2');
+  perform _hkr.eq('the open application''s read', (j -> 'rows' -> 0 ->> 'decision_use_blocked') || '/' || (j -> 'rows' -> 0 ->> 'feedback_complete') || '/' || (j -> 'rows' -> 0 ->> 'notes_complete') || '/' || ((j -> 'rows' -> 0 ->> 'last_read_at') is not null)::text, 'false/true/true/true');
+  perform _hkr.eq('a blocked application''s read is withheld', (j -> 'rows' -> 1 ->> 'decision_use_blocked') || '/' || coalesce(j -> 'rows' -> 1 ->> 'feedback_complete', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'last_read_at', '-'), 'true/-/-');
+  raise notice 'hiku 0223: archive reasons, TA feedback, notes and read state are shown as the Calibration page shows them';
+end $$;
+reset role;
+
 -- ── 8. the compiler's type listing matches the views (lib/hiku/reads/types.ts) ──
 do $$
 begin
   perform _hkr.eq('type listing md5',
     (select md5(string_agg(table_name || '.' || column_name || ':' || data_type, ',' order by table_name collate "C", ordinal_position))
        from information_schema.columns where table_schema = 'hiku_read'),
-    '2d66206cdf230115c06183d4f2a1a18a');
+    '740b10e6a1e7b9c852a9571698913c59');
 end $$;
 
 do $$ begin raise notice 'hiku 0201: ALL ASSERTIONS PASSED'; end $$;

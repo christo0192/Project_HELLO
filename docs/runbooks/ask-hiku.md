@@ -392,12 +392,13 @@ sum, avg, min, max, date_trunc and left, and no schema-qualified name. The SQL a
 (spaces, upper case, in a filter, a cast, an aggregate, a join on the queue) and checks the request queue is
 unchanged; it also prints, as a notice, which such schemas and functions are reachable through PUBLIC.
 
-What it can see (22 views, explicit columns): agents, scorecard versions and metrics, the metric library,
+What it can see (25 views, explicit columns): agents, scorecard versions and metrics, the metric library,
 candidates with contact details and parsed resume facts, per-candidate questions, Ashby applications and their
-current Ashby stage, phone engagements, every dial (`dialled_on_ist`), callbacks, sessions, transcript turns,
-assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy rounds, attempts and bookings,
-Ashby mappings and operation states, the daily funnel by agent and by job (by COHORT day: the UTC day candidates
-entered, not the day they were scored).
+current Ashby stage with the written archive reason, phone engagements, every dial (`dialled_on_ist`), callbacks,
+sessions, transcript turns, assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy rounds,
+attempts and bookings, Ashby mappings and operation states, the daily funnel by agent and by job (by COHORT day: the
+UTC day candidates entered, not the day they were scored), and the Calibration page's copy of the TA's reasons
+(below).
 
 What it never sees: anything in `auth`, `vault`, `storage` or any other schema; tokens, secrets, hashes,
 digests, lease tokens, invite / booking / manage tokens and links, meeting links, webhook payloads, storage keys,
@@ -408,6 +409,21 @@ status, stage and archive fields the list's TA decision is built from) read null
 the verdict-tag and stage-move rows. Still readable under a block, as the app's own pages show them: the
 candidate's status (advanced / rejected are status changes staff made), recruiter notes, transcripts, and the
 daily funnel counts (aggregates that include blocked candidates, as the funnel pages do).
+
+The TA's reasons (migration 0223, calibration slice 3; owner, 2026-12-18: "we have a calibration section in the
+sidepanel that has already pulled data from ashby that you can use"). Four reads over what the TA feedback worker
+(0205) and the progress worker (0138) already store, no new Ashby call:
+`application_progress.archive_reason` (Ashby's written archive reason while Archived), `ta_feedback` (each feedback
+form on the application: author, form, overall rating, answers), `ta_notes` (the candidate's Ashby notes) and
+`ta_feedback_reads` (per application: last read, `feedback_complete`, `notes_complete`, last error code). What they
+never show, as the Calibration page (0206) never shows it: anything of a candidate under a decision-use block (no
+card or note rows; `ta_feedback_reads` keeps only the flag, so Hiku says the copy is withheld) or under a restriction
+or erasure request (no rows at all); HIKU's own bot cards beyond their kind and date; bot notes. Stricter than the
+page: a private note shows only that it exists (no text), as `ashby.read` has always done (review S2). The answers
+and note text are free text (an `in` filter on `application_id` / `candidate_id` to read them); archive reasons,
+ratings, authors and form titles are untrusted text that a whole job can read in one query. Erasure: a candidate's
+copies go with 0205's cascade and erasure-list trigger; these views hold nothing of their own, so a DSAR needs no
+extra step for them.
 
 Confidential Ashby jobs: the database holds no Ashby job title. A mapping has the Ashby job id and the label an
 admin typed; mappings and their applications are what Live Jobs and the Candidates page already show admins.
