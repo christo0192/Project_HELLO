@@ -134,6 +134,9 @@ export function answerRead<T>(res: Response, result: ReadResult<T>): void {
     case 'invalid':
       res.status(400).json({ error: { type: 'validation_error', message: 'A value is outside what the list takes' } });
       return;
+    case 'unsupported':
+      res.status(422).json({ error: 'unsupported_filter', keys: result.keys });
+      return;
     default:
       res.status(503).json({ error: 'service_unavailable' });
   }

@@ -433,6 +433,9 @@ export interface CandidateResumeFacts {
 /** TA decision on the Ashby application (0198): see `Candidate.ta_decision`. */
 export type TaDecision = 'accepted' | 'rejected' | 'pending';
 
+/** Lead lane (0218): see `Candidate.lead_lane`. */
+export type LeadLane = 'warm' | 'cold';
+
 export interface Candidate {
   id: string;
   /**
@@ -524,6 +527,11 @@ export interface Candidate {
    * ABSENT on an API that predates it: the Scorecard date filter is then not applied.
    */
   scorecard_at?: string | null;
+  /**
+   * The lead lane (0218, list and detail): warm (Hello Christy) or cold (New Lead), from the Ashby link the
+   * row takes its job from; null for none. ABSENT when the API could not read it: the lane is then hidden.
+   */
+  lead_lane?: LeadLane | null;
   /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.

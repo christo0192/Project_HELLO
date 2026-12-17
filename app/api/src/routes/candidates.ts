@@ -41,6 +41,7 @@ import {
   loadListRubrics,
   loadListTaDecisions,
   loadListAshbyPositions,
+  loadListLeadLanes,
   resolveIntakeType,
   withoutR1Assessments,
   type AshbyJobStatus,
@@ -377,17 +378,20 @@ export async function enrichCandidateListRows(
   // Candidate groups (0207): where each application stands in Ashby (one RPC per 500 candidates). A failed
   // read leaves `group` / `group_sub` off every row, so the web works them out itself rather than trust a
   // group computed without the position.
-  const [links, phoneProgress, reviewMarks, rubrics, taDecisions, positions] = await Promise.all([
+  // Lead lanes (0218): one RPC per 500 candidates; a failed read (a database before 0218) leaves `lead_lane`
+  // off every row, so the web hides the lane filter.
+  const [links, phoneProgress, reviewMarks, rubrics, taDecisions, positions, leadLanes] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
     loadListRubrics(latest, rows), // rubric filter (0183)
     isTaDecisionEnabled() ? loadListTaDecisions(latest, rows) : Promise.resolve(undefined), // TA decision (0198)
     loadListAshbyPositions(ids), // candidate groups (0207)
+    loadListLeadLanes(ids), // lead lanes (0218)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
-  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics, taDecisions, positions }; // rubric filter (0183): rubrics; TA decision (0198): taDecisions; groups (0207): positions
+  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics, taDecisions, positions, leadLanes }; // rubric filter (0183): rubrics; TA decision (0198): taDecisions; groups (0207): positions; 0218: leadLanes
   return { ok: true, rows: rows.map((row) => buildCandidateListRow(row, enrichment, role)) };
 }
 
@@ -1765,6 +1769,8 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     authorizedId,
     (candidate as { resume_id?: unknown } | null)?.resume_id,
   );
+  // Lead lane (0218), the list's rule for the same candidate; null for none or a failed read.
+  const leadLanePromise = loadListLeadLanes([authorizedId]);
   // M045 S13: every read below that needs only the authorized candidate starts
   // now, together, and is awaited where its answer is used: the assessments,
   // the role's title (`role_title`, the roles list's own visibility rule) and,
@@ -1955,11 +1961,13 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
   const phoneProgress = await phoneProgressPromise;
   const intakeType = await intakeTypePromise;
   const roleTitle = await roleTitlePromise;
+  const leadLanes = await leadLanePromise;
   res.json({
     candidate: {
       ...redactCandidatePhone(candidate as Record<string, unknown>, req.authUser?.appRole),
       ...phoneProgressFields(phoneProgress, authorizedId, req.authUser?.appRole),
       intake_type: intakeType,
+      lead_lane: leadLanes?.get(authorizedId) ?? null,
     },
     sessions: (sessions ?? []).map((session) => {
       const row = session as Record<string, unknown>;

@@ -43,6 +43,9 @@
  * ticked recommendations (all three when none is ticked). Under it, on its own line and on the same
  * base as those counts, "M not tracked in Ashby" when M > 0. The "Of N with a recommendation." line
  * stays as it was. Not drawn while the rows carry no TA decision.
+ *
+ * LEAD TYPE (0218). At the top of the right column: All leads, Warm · Hello Christy and Cold · New Lead,
+ * radio buttons (one at a time) with their counts: the same choice as the control above the colour bar.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -70,6 +73,8 @@ export interface FilterGroup {
   options: readonly FilterOption[];
   selected: readonly string[];
   onToggle: (key: string) => void;
+  /** One choice at a time (radio buttons), as the Lead type (0218). */
+  exclusive?: boolean;
 }
 
 /** One metric of the Rubric group. */
@@ -112,6 +117,8 @@ export interface CandidateFiltersPanelProps {
    * recommendation are not tracked in Ashby. Null or absent: not drawn.
    */
   ta?: { group: FilterGroup; untracked: number } | null;
+  /** "Lead type" (0218): All leads, warm or cold, one at a time; null or absent: not drawn. */
+  lead?: FilterGroup | null;
   /** "Intake" and "Resume", when the loaded rows carry them. */
   intake: FilterGroup | null;
   resume: FilterGroup | null;
@@ -196,6 +203,7 @@ function FiltersPanel({
   recommendation,
   assessedTotal,
   ta,
+  lead,
   intake,
   resume,
   rubric,
@@ -322,6 +330,7 @@ function FiltersPanel({
             )}
           </fieldset>
           <div className="min-w-0 space-y-4">
+            {lead && <OptionGroup group={lead} sheet={sheet} syncToken={syncToken} />}
             <fieldset className="min-w-0">
               <legend className="text-label font-semibold text-ink">{recommendation.label}</legend>
               <PipelineBar
@@ -451,7 +460,9 @@ function Options({ group, sheet, syncToken }: { group: FilterGroup; sheet: boole
   return (
     <ul className="mt-1" role="list">
       {options.map((option) => {
-        const checked = ticked[option.key] ?? group.selected.includes(option.key);
+        // One choice at a time: a pick shown ahead of the URL unpicks the others too.
+        const held = group.exclusive && Object.keys(ticked).length > 0;
+        const checked = held ? ticked[option.key] === true : ticked[option.key] ?? group.selected.includes(option.key);
         const descId = `${baseId}-${option.key}`;
         return (
           <li key={option.key}>
@@ -464,12 +475,13 @@ function Options({ group, sheet, syncToken }: { group: FilterGroup; sheet: boole
               )}
             >
               <input
-                type="checkbox"
+                type={group.exclusive ? 'radio' : 'checkbox'}
+                name={group.exclusive ? baseId : undefined}
                 checked={checked}
                 aria-describedby={option.count === null ? undefined : descId}
                 onChange={(event) => {
                   const next = event.currentTarget.checked;
-                  setTicked((was) => ({ ...was, [option.key]: next }));
+                  setTicked((was) => (group.exclusive ? { [option.key]: true } : { ...was, [option.key]: next }));
                   group.onToggle(option.key);
                 }}
                 data-filter-option={option.key}

@@ -53,6 +53,7 @@ import {
 } from "../components/talent/status";
 import { CandidateHeadlineFacts } from "../components/talent/CandidateHeadlineFacts";
 import { IntakeBadge } from "../components/talent/ResumeReviewBadge";
+import { LeadLaneBadge } from "../components/talent/LeadLaneBadge";
 import { ashbyWorkflowOf, type AshbyWorkflowRead } from "../components/talent/ashbyWorkflowRead";
 import { ExportReportButton } from "../components/talent/ExportReportButton";
 import { PhoneReviewMark } from "../components/review/PhoneReviewMark";
@@ -626,6 +627,7 @@ export function CandidateDetailPage() {
             {/* M017: "Resume parsing" / "Phone parsing", after the status and
                 its own detail; nothing on an API without the field. */}
             <IntakeBadge value={candidate.intake_type} />
+            <LeadLaneBadge lane={candidate.lead_lane} />
             {r1LineInCompactHeader && (
               <span data-header-r1-line="" className={`inline-block min-h-4 min-w-[12rem] text-meta ${r1LineShade}`}>{r1Line}</span>
             )}

@@ -84,9 +84,9 @@ export function serverListOf(db: Dataset): ServerListSwitches {
 
 /** The keys the list routes know (lib/candidate-list-query.ts LIST_FILTER_KEYS), and each route's own. */
 const LIST_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric', 'q', 'page', 'size', 'sort', 'dir',
-  'group', 'added_from', 'added_to', 'scored_from', 'scored_to'];
-/** The keys an API before the candidate groups (2026-12-16) does not know. */
-const GROUP_KEYS = ['group', 'added_from', 'added_to', 'scored_from', 'scored_to'];
+  'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead'];
+/** The keys an API before the candidate groups (2026-12-16) does not know (nor the lead type, 0218). */
+const GROUP_KEYS = ['group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead'];
 
 /** An API before 0194 does not know `rubric` (a 422); one before the groups (`db.noGroups`) not the group keys. */
 const keysFor = (db: Dataset) =>
@@ -128,6 +128,7 @@ interface ListFilters {
   groups: string[];
   added: { from: string; to: string } | null;
   scored: { from: string; to: string } | null;
+  lead: 'warm' | 'cold' | null;
 }
 interface ListView {
   page: number;
@@ -168,6 +169,7 @@ function parseList(params: URLSearchParams): { filters: ListFilters; view: ListV
       groups: pickIn(params.get('group'), GROUP_ORDER),
       added: dayRange(params.get('added_from'), params.get('added_to')),
       scored: dayRange(params.get('scored_from'), params.get('scored_to')),
+      lead: params.get('lead') === 'warm' || params.get('lead') === 'cold' ? (params.get('lead') as 'warm' | 'cold') : null,
     },
     view: {
       page: Number.isInteger(page) && page > 0 ? page : 1,
@@ -283,7 +285,9 @@ function listOf(db: Dataset, rows: Rows, metricsOf: Metrics, params: URLSearchPa
   const metrics = jobRole ? metricsOf(db, jobRole) : [];
   const scope = jobRole && metrics.length > 0 ? rubricScopeOf(jobRole, metrics) : null;
   const roleById = new Map<string, FilterableRole>();
-  const jobScoped = filters.jobId ? raw.filter((c) => c.ashby_job_id === filters.jobId) : raw;
+  const jobAll = filters.jobId ? raw.filter((c) => c.ashby_job_id === filters.jobId) : raw;
+  // The lead type (0218) is scope, like the job: every count below takes it; the lane counts do not.
+  const jobScoped = filters.lead ? jobAll.filter((c) => c.lead_lane === filters.lead) : jobAll;
   const candidates = filters.jobState
     ? jobScoped.filter((c) => candidateMatchesJobState(c, filters.jobState!, true, roleById))
     : jobScoped;
@@ -311,7 +315,9 @@ function listOf(db: Dataset, rows: Rows, metricsOf: Metrics, params: URLSearchPa
         metrics: metrics.map((m) => ({ key: m.key, counts: rubricLevelCounts(candidates, [m.key], scope).get(m.key) ?? [0, 0, 0, 0] })),
       }
     : null;
-  return { filters, view, candidates, jobScoped, roleById, visible, ordered, reviewBase, keepArrivals, rubricGroup, groupBase };
+  const laneBase = jobAll.filter((c) => matchesList(c, filters, review) && rubricOk(c) && matchesCandidateSearch(c, filters.query));
+  const lead = { all: laneBase.length, warm: laneBase.filter((c) => c.lead_lane === 'warm').length, cold: laneBase.filter((c) => c.lead_lane === 'cold').length };
+  return { filters, view, candidates, jobScoped, roleById, visible, ordered, reviewBase, keepArrivals, rubricGroup, groupBase, lead };
 }
 
 function countBy(rows: readonly Candidate[], key: (c: Candidate) => string | null | undefined): Record<string, number> {
@@ -381,7 +387,7 @@ function facets(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
   // A failed counts read (the legacy fake's `rubricReadFails`, here as the API really answers one): a
   // 503. The API has no "ratings read failed" answer of its own: its counts read stored facts only.
   if ((db as { rubricReadFails?: boolean }).rubricReadFails) return { status: 503, json: { error: 'service_unavailable' } };
-  const { candidates, jobScoped, roleById, visible, reviewBase, rubricGroup, groupBase } = listOf(db, rows, metricsOf, params);
+  const { candidates, jobScoped, roleById, visible, reviewBase, rubricGroup, groupBase, lead } = listOf(db, rows, metricsOf, params);
   const arrivals = visible.filter(isShell);
   const oldest = arrivals.reduce<string | null>((o, c) => (o === null || c.created_at < o ? c.created_at : o), null);
   return ok({
@@ -418,6 +424,7 @@ function facets(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res {
           group: countBy(groupBase, (c) => c.group),
           group_sub: countBy(groupBase.filter((c) => c.group === 'disconnected'), (c) => c.group_sub),
           group_total: groupBase.length,
+          lead,
         }),
     ...(serverListOf(db).noRubricCounts
       ? {}
