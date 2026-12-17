@@ -34,6 +34,12 @@ describe('P1 Christy: after the tomorrow reply, a proposed tomorrow is never ask
     expect(await proposeChatReply(warmDeferred('tomorrow then', REPLY_TOMORROW), { runner: model({ action: 'tomorrow', reply: '' }) }))
       .toEqual({ kind: 'reply', text: REPLY_ALREADY_TOMORROW });
   });
+  it('the tap is in the chat but her tomorrow reply is still on its way (simulation C01): not asked again', async () => {
+    const input = warmDeferred('Ok fine, I will tap Call me tomorrow then.', 'I can\'t fix an exact time.');
+    input.chat = [...input.chat, { from: 'candidate', text: 'Call me tomorrow' }];
+    expect(await proposeChatReply(input, { runner: model({ action: 'tomorrow', reply: '' }) })).toEqual({ kind: 'reply', text: REPLY_ALREADY_TOMORROW });
+    expect(await proposeChatReply({ ...input, state: 'notice_sent' }, { runner: model({ action: 'tomorrow', reply: '' }) })).toEqual({ kind: 'confirm', action: 'tomorrow' });
+  });
   it('a new wish on another day, later in the chat, still gets the confirmation', async () => {
     expect(await proposeChatReply(warmDeferred('actually tomorrow is bad, day after?', 'Sure, happy to help with that.'), { runner: model({ action: 'tomorrow', reply: '' }) }))
       .toEqual({ kind: 'confirm', action: 'tomorrow' });

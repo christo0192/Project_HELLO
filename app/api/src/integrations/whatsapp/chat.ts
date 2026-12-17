@@ -811,6 +811,15 @@ function lastChristyText(p: PreparedInput): string | null {
   return null;
 }
 
+/** The candidate tapped Call me tomorrow after her last message: decided, even while her reply is on its way. */
+function tappedTomorrow(p: PreparedInput): boolean {
+  if (p.state !== 'deferred') return false;
+  for (let i = p.chat.length - 1; i >= 0 && p.chat[i].from === 'candidate'; i -= 1) {
+    if (p.chat[i].text.trim() === BUTTON_CALL_ME_TOMORROW) return true;
+  }
+  return false;
+}
+
 /** An open cold question: sending its two buttons again is always allowed and changes no state. */
 function canAskForYes(p: PreparedInput): boolean {
   return p.lane === 'cold' && p.state === 'asked' && p.allowed.includes('yes');
@@ -901,7 +910,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
       }
       // Polish round P1: right after her tomorrow reply, "tomorrow" is not asked again: her checked words,
       // or one short line. A new wish later in the chat still gets the confirmation.
-      if (action === 'tomorrow' && lastChristyText(p) === REPLY_TOMORROW) {
+      if (action === 'tomorrow' && (lastChristyText(p) === REPLY_TOMORROW || tappedTomorrow(p))) {
         const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
         return honest({ kind: 'reply', text: words === null ? REPLY_ALREADY_TOMORROW : boldButtons(words, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
       }
