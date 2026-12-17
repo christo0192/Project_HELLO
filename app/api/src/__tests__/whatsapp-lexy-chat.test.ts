@@ -57,7 +57,7 @@ describe('proposeLexyReply: what the model may propose, and what code decides', 
     expect(await proposeLexyReply(input('send the link'), { runner: stub({ action: 'send_link', reply: 'Sure, here you go.' }) }))
       .toEqual({ kind: 'send_link', text: 'Sure, here you go.' });
     expect(await proposeLexyReply(input('send the link'), { runner: stub({ action: 'send_link', reply: 'Open https://x.test/book' }) }))
-      .toEqual({ kind: 'send_link', text: null });
+      .toEqual({ kind: 'send_link', text: null, code: 'filter_link' });
     expect(await proposeLexyReply(input('link?'), { runner: stub({ action: 'send_link', reply: '' }) }))
       .toEqual({ kind: 'send_link', text: null });
   });

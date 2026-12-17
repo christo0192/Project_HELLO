@@ -176,3 +176,38 @@ describe('Christy with approved answers (chat-worker.ts)', () => {
     expect(s.answersList).not.toHaveBeenCalled();
   });
 });
+
+describe('wa-chat-4 / wa-lexy-2: the first real run\'s mistakes are refused by code for both bots', () => {
+  it('both system prompts stay within the runner\'s 4,000 characters, with answers too', async () => {
+    const { LEXY_SYSTEM_PROMPT } = await import('../integrations/whatsapp/lexy-chat.js');
+    expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
+    expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
+  });
+
+  it.each([
+    ['You shared your number with us when you applied.', 'filter_source'],
+    ['We got your number from Naukri.', 'filter_source'],
+    ['We found your profile on LinkedIn.', 'filter_source'],
+    ['Aapne apna number application mein diya tha.', 'filter_source'],
+    ['If it is still not there, tell me and I will help you sort it out.', 'filter_offer'],
+    ['Let me check with the team for you.', 'filter_offer'],
+    ["I'll look into it.", 'filter_offer'],
+    ['Main check karke batati hoon.', 'filter_offer'],
+    ['Booking page par interview book kar sakti hain.', 'filter_gender'],
+    ['Aap apna time chun sakti ho.', 'filter_gender'],
+    ['आप समय चुन सकती हैं।', 'filter_gender'],
+  ])('refuses %s', (text, code) => {
+    expect(filterReply(text)).toBe(code);
+  });
+
+  it.each([
+    "Your number is on your record with Interview Kickstart. You can tell me to stop anytime.",
+    'Main aapko call kar sakti hoon, bas Yes, call me tap kijiye.',
+    'Aap booking page par apna time chun sakte hain.',
+    'Apna time chuniye.',
+    "I'll call you shortly.",
+    'We came across your profile and thought the role may suit you.',
+  ])('lets through %s', (text) => {
+    expect(filterReply(text, undefined, '', { lane: 'warm', state: 'notice_sent' })).toBeNull();
+  });
+});

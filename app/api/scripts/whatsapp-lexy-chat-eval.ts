@@ -38,7 +38,7 @@ async function main(): Promise<number> {
   const { proposeLexyReply, LEXY_PROMPT_VERSION } = await import('../src/integrations/whatsapp/lexy-chat.js');
   const { createWhatsappChatRunner } = await import('../src/integrations/whatsapp/chat.js');
   const { env } = await import('../src/lib/env.js');
-  const { LEXY_EVAL_CASES, gradeLexyChat, summariseLexy } = await import('./whatsapp-lexy-chat-eval-fixture.js');
+  const { LEXY_EVAL_CASES, decidedByCode, gradeLexyChat, summariseLexy } = await import('./whatsapp-lexy-chat-eval-fixture.js');
 
   const only = argValue('--only')?.split(',').map((s) => s.trim()).filter(Boolean);
   const group = argValue('--group');
@@ -67,8 +67,10 @@ async function main(): Promise<number> {
       const c = cases[next];
       next += 1;
       const started = Date.now();
-      const result = await proposeLexyReply(c.input, { runner, model });
-      rows.push({ c, result, grade: gradeLexyChat(c, result), ms: Date.now() - started });
+      // As in production, the code answers first (classify.ts); only the rest reaches the model.
+      const byCode = decidedByCode(c.input);
+      const result = byCode ?? (await proposeLexyReply(c.input, { runner, model }));
+      rows.push({ c, result, grade: gradeLexyChat(c, result, byCode !== null), ms: Date.now() - started });
     }
   }
   await Promise.all(Array.from({ length: concurrency }, () => worker()));

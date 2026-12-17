@@ -551,6 +551,8 @@ export const LEXY_FACTS: readonly string[] = Object.freeze([
   'One interview can be booked at a time.',
   // r1-book-copy.ts:152-154
   'If the booking page cannot find the application, check the email address and mobile number used when applying. For privacy, never show or guess an email address here.',
+  // M052 (coordinator, from the owner's rule that TAs also source people on job sites): the one true fact.
+  "The candidate's mobile number is on their application record with Interview Kickstart. Never say how the number or the profile was found or shared. If they do not want these messages, they can tell you to stop.",
 ]);
 
 /** Every Lexy text a candidate can read, for tests and for the owner's review. */
