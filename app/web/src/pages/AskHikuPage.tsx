@@ -681,6 +681,8 @@ export function AskHikuPage() {
                     onRetryLast={retryLast}
                     blockText={block?.text ?? null}
                     after={workingRow}
+                    onAnswerChoices={sender.answer}
+                    canAnswerChoices={!turnActive(detail)}
                   />
                   </HikuMineContext.Provider>
                 ) : detailQuery.isError ? (

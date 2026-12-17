@@ -110,6 +110,23 @@ describe('needs you today', () => {
     expect(screen.getByText(/Aarav Example, Bela Example, and 5 more/)).toBeTruthy();
   });
 
+  it('Selects to review: the ones with no Ashby decision on record are said apart, by name (calibration slice 1)', async () => {
+    vi.mocked(mineApi.attention).mockResolvedValueOnce({
+      checked_at: '2026-12-17T06:00:00.000Z',
+      attention: {
+        day: '2026-12-17',
+        quiet: false,
+        items: [
+          { code: 'selects_unreviewed', state: 'ok', count: 2, names: ['Frankie Sample'], more: false, reason: null, link: '/candidates', ashby: { decision_known: true, pending: 1, unknown: 1, already_decided: 58, unknown_names: ['Noel Testcase'] } },
+        ],
+      },
+    });
+    wrap(<AttentionBlock />);
+    expect(await screen.findByText('Selects to review')).toBeTruthy();
+    expect(screen.getByText('Frankie Sample')).toBeTruthy();
+    expect(screen.getByText(`${MINE_COPY.ashbyUnknown(1)}: Noel Testcase`)).toBeTruthy();
+  });
+
   it('one plain line when nothing is due', async () => {
     vi.mocked(mineApi.attention).mockResolvedValueOnce({ checked_at: '2026-12-15T06:00:00.000Z', attention: { day: '2026-12-15', quiet: true, items: [] } });
     wrap(<AttentionBlock />);

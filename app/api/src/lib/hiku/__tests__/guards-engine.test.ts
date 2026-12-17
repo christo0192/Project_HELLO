@@ -60,7 +60,8 @@ describe('grounding in a turn (design 6.3)', () => {
     });
     expect((await t.send('how many is 61% of 142?')).errorCode).toBeNull();
     expect((await t.send('say it again')).errorCode).toBeNull();
-    expect(t.hikuMessages().map((m) => m.body)).toEqual(['Working it out.', 'About 87 people.', 'As I said, about 87 people.']);
+    // Calibration slice 1: the interim line beside the calculator call is not a message.
+    expect(t.hikuMessages().map((m) => m.body)).toEqual(['About 87 people.', 'As I said, about 87 people.']);
   });
 
   it('"61% of 142" answered without calc.compute fails grounding', async () => {

@@ -18,6 +18,8 @@
 
 /* ── Conversations ─────────────────────────────────────────────────────── */
 
+import type { HikuChoicesAnswerPayload } from './choices';
+
 export type HikuConversationKind = 'setup_christy' | 'setup_lexy' | 'question' | 'report' | 'other';
 
 /** The API's conversation view. */
@@ -96,8 +98,11 @@ export interface HikuMessage {
 export type HikuStatus =
   | { kind: 'queued'; position: number; text: string }
   | { kind: 'thinking' }
-  /** `label` is server wording ("Reading the agents"): shown verbatim. */
-  | { kind: 'tool'; label: string };
+  /**
+   * `label` is server wording ("Reading the agents"): shown verbatim. `note` (calibration slice 1) is what
+   * Hiku wrote beside the call, checked by the server's guards: shown instead of the label when present.
+   */
+  | { kind: 'tool'; label: string; note?: string };
 
 /** `GET /api/hiku/conversations/:id`: the last 50 messages, oldest first. */
 export interface HikuConversationDetailResponse {
@@ -113,7 +118,10 @@ export interface HikuConversationDetailResponse {
 /** `POST /api/hiku/conversations/:id/messages` body (design 3.8). `text` 1..8000 characters. */
 export interface HikuSendMessageInput {
   client_message_id: string;
-  text: string;
+  /** A typed message; absent when the message answers choices (the server writes the words). */
+  text?: string;
+  /** Calibration slice 1: the answer to the chat's open choices card. */
+  choices_answer?: HikuChoicesAnswerPayload;
 }
 
 /**
@@ -435,7 +443,11 @@ export type HikuCard =
   | HikuDigestCard
   | HikuVerifyCard
   | HikuUnresolvedCard
-  | HikuAttachmentCard;
+  | HikuAttachmentCard
+  /** Calibration slice 1: choices on a Hiku text message (checked by lib/hiku/choices.ts before drawing). */
+  | { type: 'choices'; v?: number; questions?: unknown }
+  /** Calibration slice 1: the card on the user's answer (what it answers). */
+  | { type: 'choices_answer'; message_id: string; seq?: number; answers?: unknown };
 
 /* ── Refusal codes on a send (409 unless noted) ───────────────────────── */
 

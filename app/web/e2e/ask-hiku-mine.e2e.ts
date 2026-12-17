@@ -96,7 +96,7 @@ test.describe('slice M switched on (axe strict)', () => {
     await openHome(app);
     const block = page.getByRole('region', { name: 'Needs you today' });
     await expect(block).toBeVisible();
-    await expect(block.getByText('Selects nobody has reviewed')).toBeVisible();
+    await expect(block.getByText('Selects to review')).toBeVisible();
     await expect(block.getByText(/Aarav Example, Bela Example, Chirag Example, Divya Example, Esha Example, and 2 more/)).toBeVisible();
     await expect(block.getByText('Failed Ashby operations')).toBeVisible();
     await expect(block.getByText('could not check')).toBeVisible();

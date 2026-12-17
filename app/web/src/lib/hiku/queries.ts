@@ -23,6 +23,7 @@ import {
   addOptimistic,
   applyEvents,
   declinePendingLocally,
+  dropOptimistic,
   failOptimistic,
   fromDetailResponse,
   maxSeq,
@@ -30,6 +31,7 @@ import {
   turnActive,
 } from './cache';
 import type { HikuCachedDetail } from './cache';
+import type { HikuChoicesAnswerPayload } from './choices';
 import { HIKU_ALREADY_DONE_TEXT, HIKU_COPY, refusalText } from './copy';
 import { HikuPoller } from './poller';
 import type {
@@ -269,7 +271,29 @@ export function useHikuSend(conversationId: string | null, cache: AppQueryClient
   );
   const send = useCallback((text: string) => post(newClientMessageId(), text), [post]);
   const retry = useCallback((clientMessageId: string, text: string) => post(clientMessageId, text), [post]);
-  return { send, retry };
+  /**
+   * Calibration slice 1: answer the chat's choices. Shown at once as our message (the server's plain words
+   * replace the preview); a refused answer leaves no message and rejects with the sentence the card shows.
+   */
+  const answer = useCallback(
+    async (payload: HikuChoicesAnswerPayload, preview: string) => {
+      if (!conversationId) return;
+      const { client } = cache;
+      const key = queryKeys.hikuConversation(prefix, conversationId);
+      const clientMessageId = newClientMessageId();
+      const card = { type: 'choices_answer' as const, message_id: payload.message_id };
+      client.setQueryData<HikuCachedDetail>(key, (held) => (held ? addOptimistic(held, clientMessageId, preview, new Date().toISOString(), card) : held));
+      try {
+        const reply = await api.hikuSendMessage(conversationId, { client_message_id: clientMessageId, choices_answer: payload });
+        client.setQueryData<HikuCachedDetail>(key, (held) => (held ? afterSend(held, clientMessageId, reply) : held));
+      } catch (error) {
+        client.setQueryData<HikuCachedDetail>(key, (held) => (held ? dropOptimistic(held, clientMessageId) : held));
+        throw new Error(sendErrorText(error));
+      }
+    },
+    [cache, conversationId, prefix],
+  );
+  return { send, retry, answer };
 }
 
 /* ── Confirmation card ─────────────────────────────────────────────────── */

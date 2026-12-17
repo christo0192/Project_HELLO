@@ -303,14 +303,17 @@ describe('a scripted chat', () => {
     expect(b.rt.registry.enabledFor({ role: 'admin', capabilities: b.rt.config.capabilities })).toEqual(expect.arrayContaining(['db.schema', 'db.query', 'ashby.read']));
   });
 
-  it('at most three db.query calls in one turn', async () => {
+  it('at most ten db.query calls in one turn (slice 1 review: was three)', async () => {
     const q = { tool: 'db.query', args: { from: 'candidates', select: [{ agg: 'count' }] } };
-    const b = build({ outcomes: [reply('One.', [q, q]), reply('Two.', [q, q]), reply('Done.')], rpc: async () => ({ data: { rows: [{ n: 4 }], more: false, cut: false }, error: null }) });
+    const b = build({
+      outcomes: [reply('One.', [q, q, q]), reply('Two.', [q, q, q]), reply('Three.', [q, q, q]), reply('Four.', [q, q]), reply('Done.')],
+      rpc: async () => ({ data: { rows: [{ n: 4 }], more: false, cut: false }, error: null }),
+    });
     const id = await newChat(b, T.admin);
-    expect(await send(b, id, 'Count four times.', T.admin)).toBe('done');
+    expect(await send(b, id, 'Count eleven times.', T.admin)).toBe('done');
     const calls = b.mem.toolCalls.filter((c) => c.tool === 'db.query');
-    expect(calls.map((c) => c.state)).toEqual(['ok', 'ok', 'ok', 'failed']);
-    expect(calls[3].resultSummary).toMatchObject({ code: 'turn_read_limit' });
-    expect(b.fakes.rpc).toHaveBeenCalledTimes(3);
+    expect(calls.map((c) => c.state)).toEqual([...Array(10).fill('ok'), 'failed']);
+    expect(calls[10].resultSummary).toMatchObject({ code: 'turn_read_limit' });
+    expect(b.fakes.rpc).toHaveBeenCalledTimes(10);
   });
 });

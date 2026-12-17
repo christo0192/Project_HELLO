@@ -62,7 +62,8 @@ describe('the engine on a refusal', () => {
     expect(t.driver.calls).toHaveLength(2);
     expect(t.store.toolCalls).toHaveLength(1);
     expect(t.store.toolCalls[0]).toMatchObject({ tool: 'test.read_agents', state: 'ok' });
-    expect(t.hikuMessages().map((m) => m.body)).toEqual(['Reading.', REFUSED]);
+    // Calibration slice 1: the interim line beside the read is not a message.
+    expect(t.hikuMessages().map((m) => m.body)).toEqual([REFUSED]);
   });
 
   it('a refused confirmation turn never changes the executed action, and the closing verification sentence still comes last', async () => {
