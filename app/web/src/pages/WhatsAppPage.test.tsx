@@ -287,6 +287,18 @@ describe('WhatsAppPage: switches', () => {
     expect(await screen.findByText(/This switch cannot change right now/)).toBeInTheDocument();
   });
 
+  it('the refusal code comes out as its own sentence, never as the code', async () => {
+    const refused = new ApiError('refused', 422, 'refused');
+    refused.refusal = 'sender_not_running';
+    fns.setWhatsappSwitch.mockRejectedValue(refused);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('switch', { name: 'Hello Christy message' }));
+    await user.click(screen.getByRole('button', { name: 'Switch on' }));
+    expect(await screen.findByText('WhatsApp is not sending yet, so this switch cannot go on. It can once WhatsApp is connected and sending.')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('sender_not_running');
+  });
+
   it('interviewer and viewer: states as words, no switch to flip', async () => {
     for (const [me, caller] of [[INTERVIEWER, INTERVIEWER_CALLER], [VIEWER, VIEWER_CALLER]] as const) {
       signedIn.me = me;
@@ -454,6 +466,20 @@ describe('WhatsAppPage: questions and approved answers', () => {
       expect(within(dialog).getByText(line)).toBeInTheDocument();
     }
     expect(fns.createWhatsappAnswer).not.toHaveBeenCalled();
+  });
+
+  it('a refused answer says why: 200 in use', async () => {
+    const tooMany = new ApiError('refused', 422, 'refused');
+    tooMany.refusal = 'too_many';
+    fns.createWhatsappAnswer.mockRejectedValueOnce(tooMany);
+    const user = userEvent.setup();
+    renderPage('?tab=answers');
+    await user.click(await screen.findByRole('button', { name: 'Add an answer' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add an approved answer' });
+    await user.type(within(dialog).getByLabelText(/^Question/), 'Is there a night shift?');
+    await user.type(within(dialog).getByLabelText(/^Approved answer/), 'No, the role has day shifts only.');
+    await user.click(within(dialog).getByRole('button', { name: 'Add answer' }));
+    expect(await within(dialog).findByText('At most 200 answers can be in use. Archive one first, then add this one.')).toBeInTheDocument();
   });
 
   it('edit sends the version read; archive asks first', async () => {

@@ -15,7 +15,36 @@ export function isAccessError(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);
 }
 
+/**
+ * M052: the API's refusal code (`{error: 'refused', code}`) as one plain sentence, or null for a code
+ * this page does not know (the line for the action is used then).
+ */
+export function refusalLine(code: string | null | undefined, action: WhatsappAction): string | null {
+  switch (code) {
+    case 'sender_not_running':
+      return 'WhatsApp is not sending yet, so this switch cannot go on. It can once WhatsApp is connected and sending.';
+    case 'switch_still_on':
+      return 'The New Lead rule can only end while the New Lead question and its test mode are both off.';
+    case 'contact_in_text':
+      return 'An answer cannot contain a link, an email address or a phone number. Remove it and save again.';
+    case 'too_many':
+      return action === 'test_number'
+        ? 'There are already 10 test numbers. Remove them first, then add this one.'
+        : 'At most 200 answers can be in use. Archive one first, then add this one.';
+    case 'not_allowed':
+      return 'Only an expired invite can be sent again.';
+    case 'already_again':
+      return 'This invite was already sent again once, so it cannot be sent again.';
+    default:
+      return null;
+  }
+}
+
 export function whatsappErrorLine(error: unknown, action: WhatsappAction): string {
+  if (error instanceof ApiError && (error.status === 422 || error.code === 'refused')) {
+    const line = refusalLine(error.refusal, action);
+    if (line !== null) return line;
+  }
   if (error instanceof ApiError) {
     if (error.status === 401 || error.status === 403) return 'Your role cannot do this.';
     if (error.status === 409 || error.code === 'version_conflict') {
