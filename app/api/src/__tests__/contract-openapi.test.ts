@@ -843,7 +843,11 @@ describe('OpenAPI document integrity', () => {
     // Lexy vision PR 3 (dark) adds TWO internal watcher paths: POST
     //   /api/internal/r1/integrity/v1/presence/still-url and .../presence/still-done (one presence still
     //   per absence episode; inline bodies, no new schema). 250 + 2 = 252.
-    expect(Object.keys(paths).length).toBe(252);
+    // 0222 (M052 WhatsApp page, Christy and Lexy, dark) adds FIFTEEN under /api/whatsapp: overview,
+    //   switches, conversations (list, one, done), questions (list, dismiss), answers (list and add,
+    //   edit, archive), Lexy invites (invite, eligible, again) and Lexy test numbers (add, clear).
+    //   Inline bodies, no new schema. 252 + 15 = 267.
+    expect(Object.keys(paths).length).toBe(267);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

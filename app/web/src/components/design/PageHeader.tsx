@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { cx } from './cx';
 
 export interface PageHeaderProps {
-  title: string;
+  title: ReactNode;
   description?: string;
   /** Small context label above the title (e.g. area name). Sentence case. */
   eyebrow?: string;

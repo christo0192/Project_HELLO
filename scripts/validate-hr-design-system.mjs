@@ -200,6 +200,8 @@ export const GRADIENT_ALLOWED = ['src/components/design/Slider.tsx'];
  */
 export const RAW_COLOUR_ALLOWED = [
   'src/pages/LoginPage.tsx',
+  // The WhatsApp logo in its own green (M052).
+  'src/components/whatsapp/WhatsAppIcon.tsx',
   'src/lib/candidate-report/reportStyles.ts',
   'src/components/r1-meet-glow/glow-engine.ts',
   // The booking pages' orb (owner-approved "Same Lexy", 2026-12-07) draws canvas pixels with the

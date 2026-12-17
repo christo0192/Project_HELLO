@@ -33,6 +33,7 @@ import { phoneWebhookRouter } from './routes/phone-webhook.js';
 import { plivoWebhookRouter } from './routes/plivo-webhook.js';
 import { recallWebhookRouter } from './routes/recall-webhook.js';
 import { whatsappWebhookRouter } from './routes/whatsapp-webhook.js';
+import { whatsappStaffRouter } from './routes/whatsapp-staff.js';
 import { ashbyPartnerRouter } from './integrations/ashby-partner/routes.js';
 import { ashbyMissionControlRouter } from './routes/ashby-mission-control.js';
 import { ashbyReviewRouter } from './routes/ashby-review.js';
@@ -641,6 +642,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Business impact (M031): interviewer+ aggregates and the candidate list behind them,
   // admin switches. Each is one database function call; the default bucket.
   app.use('/api/impact', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'impact:', useUserKey: true }));
+  // M052 WhatsApp page (Christy and Lexy): reads viewer+, invites interviewer+, switches admin.
+  app.use('/api/whatsapp', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'whatsapp:', useUserKey: true }));
   // Ask Hiku (M047, dark; design 3.5 / 3.6): ONLY when the runtime exists. Every route but the
   // events long-poll takes the default bucket under its own prefix; the poll is exempt from those
   // buckets but has its own (below), and its held polls are capped per machine and per user inside
@@ -800,6 +803,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   // PHONE_SCREENING_ENABLED is off, its reads answer `enabled: false` without
   // touching the database and its mutations are refused with 503.
   app.use('/api/phone', phoneApiRouter);
+  // M052 WhatsApp page (dark by default: every switch off; F9 empty reads before 0222 is applied).
+  app.use('/api/whatsapp', whatsappStaffRouter);
   // Ask Hiku (M047, dark): mounted only with the runtime; the router checks role, pilot list and
   // chat ownership itself. `/api/me` reads app.locals.hikuVisibleFor for its hiku flag.
   if (hiku) {

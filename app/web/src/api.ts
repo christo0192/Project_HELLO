@@ -173,7 +173,22 @@ import {
   readR1MeetStaffTrialAnswer,
 } from './lib/r1-meet-bookings';
 import type { R1MeetBookingsQuery } from './lib/r1-meet-bookings';
-import { parseWhatsappThreads, type WhatsappThread } from './lib/whatsapp';
+import { parseCandidateWhatsapp, parseWhatsappThreads, type WhatsappThread } from './lib/whatsapp';
+import type {
+  LexyEligibleList,
+  LexyInviteResponse,
+  LexyTestNumbersResponse,
+  WhatsappAnswerBot,
+  WhatsappAnswerList,
+  WhatsappAnswerWrite,
+  WhatsappAnswerWriteResponse,
+  WhatsappConversation,
+  WhatsappConversationList,
+  WhatsappOverview,
+  WhatsappQuestionList,
+  WhatsappSwitchName,
+  WhatsappSwitchResponse,
+} from './lib/whatsapp-staff-types';
 
 export { ApiError };
 
@@ -943,6 +958,93 @@ export const api = {
     request<unknown>(`/api/candidates/${encodeURIComponent(candidateId)}/whatsapp`, { signal }).then(
       parseWhatsappThreads,
     ),
+  // M052: the panel with every lane (Christy and Lexy) and Lexy's invite button, parsed closed.
+  getCandidateWhatsappPanel: (candidateId: string, signal?: AbortSignal) =>
+    request<unknown>(`/api/candidates/${encodeURIComponent(candidateId)}/whatsapp`, { signal }).then(
+      parseCandidateWhatsapp,
+    ),
+
+  // ── M052: the staff WhatsApp page (/whatsapp). The API checks every role again. ──
+  getWhatsappOverview: (signal?: AbortSignal) => request<WhatsappOverview>('/api/whatsapp/overview', { signal }),
+  setWhatsappSwitch: (name: WhatsappSwitchName, on: boolean, expectedVersion: number) =>
+    request<WhatsappSwitchResponse>('/api/whatsapp/switches', {
+      method: 'POST',
+      body: JSON.stringify({ switch: name, on, expected_version: expectedVersion }),
+    }),
+  listWhatsappConversations: (
+    filters: { bot?: 'christy' | 'lexy'; state?: string; needsTeam?: boolean; q?: string; cursor?: string | null },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    if (filters.bot) qs.set('bot', filters.bot);
+    if (filters.state) qs.set('state', filters.state);
+    if (filters.needsTeam) qs.set('needs_team', 'true');
+    if (filters.q && filters.q.trim().length >= 2) qs.set('q', filters.q.trim().slice(0, 80));
+    if (filters.cursor) qs.set('cursor', filters.cursor);
+    const query = qs.toString();
+    return request<WhatsappConversationList>(`/api/whatsapp/conversations${query ? `?${query}` : ''}`, { signal });
+  },
+  getWhatsappConversation: (threadId: string, signal?: AbortSignal) =>
+    request<WhatsappConversation>(`/api/whatsapp/conversations/${encodeURIComponent(threadId)}`, { signal }),
+  markWhatsappConversationDone: (threadId: string) =>
+    request<{ status: 'ok' }>(`/api/whatsapp/conversations/${encodeURIComponent(threadId)}/done`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  listWhatsappQuestions: (cursor: string | null, signal?: AbortSignal) =>
+    request<WhatsappQuestionList>(
+      `/api/whatsapp/questions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { signal },
+    ),
+  dismissWhatsappQuestion: (id: string) =>
+    request<{ status: 'ok' }>(`/api/whatsapp/questions/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  listWhatsappAnswers: (archived: boolean, signal?: AbortSignal) =>
+    request<WhatsappAnswerList>(`/api/whatsapp/answers?archived=${archived ? 'true' : 'false'}`, { signal }),
+  createWhatsappAnswer: (body: WhatsappAnswerWrite) =>
+    request<WhatsappAnswerWriteResponse>('/api/whatsapp/answers', { method: 'POST', body: JSON.stringify(body) }),
+  updateWhatsappAnswer: (
+    id: string,
+    body: { bot: WhatsappAnswerBot; job_mapping_id: string | null; question: string; answer: string },
+    expectedVersion: number,
+  ) =>
+    request<WhatsappAnswerWriteResponse>(`/api/whatsapp/answers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ ...body, expected_version: expectedVersion }),
+    }),
+  archiveWhatsappAnswer: (id: string) =>
+    request<WhatsappAnswerWriteResponse>(`/api/whatsapp/answers/${encodeURIComponent(id)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  inviteToLexy: (applicationLinkIds: string[]) =>
+    request<LexyInviteResponse>('/api/whatsapp/lexy/invites', {
+      method: 'POST',
+      body: JSON.stringify({ application_link_ids: applicationLinkIds.slice(0, 50) }),
+    }),
+  listLexyEligible: (jobMappingId: string, cursor: string | null, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ job_mapping_id: jobMappingId });
+    if (cursor) qs.set('cursor', cursor);
+    return request<LexyEligibleList>(`/api/whatsapp/lexy/eligible?${qs.toString()}`, { signal });
+  },
+  inviteLexyAgain: (inviteId: string) =>
+    request<{ status: 'ok' }>(`/api/whatsapp/lexy/invites/${encodeURIComponent(inviteId)}/again`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  addLexyTestNumber: (phone: string, expectedVersion: number) =>
+    request<LexyTestNumbersResponse>('/api/whatsapp/lexy/test-numbers', {
+      method: 'POST',
+      body: JSON.stringify({ phone, expected_version: expectedVersion }),
+    }),
+  clearLexyTestNumbers: (expectedVersion: number) =>
+    request<LexyTestNumbersResponse>('/api/whatsapp/lexy/test-numbers/clear', {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+
   getAshbyScopedReviewWorkflow: (applicationLinkId: string) =>
     request<AshbyCandidateWorkflowResponse>(
       `/api/integrations/ashby/review/${encodeURIComponent(applicationLinkId)}/workflow`,

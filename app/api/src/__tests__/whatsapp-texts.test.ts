@@ -2,6 +2,23 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  BUTTON_KEEP_THE_INVITE,
+  BUTTON_PICK_A_TIME,
+  BUTTON_STOP_ALL_MESSAGES,
+  LEXY_CANDIDATE_TEXTS,
+  LEXY_CONFIRM_NO,
+  LEXY_CONFIRM_STOP,
+  LEXY_FACTS,
+  LEXY_INVITE_TEMPLATE_BODY,
+  LEXY_REMINDER_TEMPLATE_BODY,
+  LEXY_REPLY_CODES,
+  REPLY_NO_DETAIL,
+  isLexyReplyCode,
+  lexyBookUrl,
+  lexyReply,
+  renderTemplateBodyFor,
+  templateBodyForModelFor,
+  templateSpec,
   ALL_CANDIDATE_TEXTS,
   COLD_TEMPLATE_BODY,
   CONFIRM_NO,
@@ -195,7 +212,8 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       "Thank you. I'll call you soon.",
       'I can only read typed messages here. Please type your answer or tap a button.',
       'Thank you. Our hiring team will see your message and get back to you about this role.',
-      "I'll pass this to our hiring team, and they will get back to you.",
+      // Owner 2026-12-17 ~22:15 IST "2. yes": both bots, word for word, no final full stop.
+      "I don't have that detail right now, but I can help with questions about the role or the next step",
       "Yes, I'm an AI assistant at Interview Kickstart. Our hiring team can see this chat.",
       "I can't move the call again. Our hiring team will see your message.",
       'Do you want us to stop all calls and messages to this number? If you only want a different time, tap Call me later.',
@@ -212,7 +230,11 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       'BUTTON_YES_CALL_ME', 'BUTTON_NOT_INTERESTED', 'REPLY_YES_IN_HOURS', 'REPLY_YES_OUT_OF_HOURS',
       'REPLY_TOMORROW', 'REPLY_NOT_INTERESTED', 'REPLY_STOP', 'REPLY_FALLBACK',
     ]);
-    const unconfirmed = new Set(['BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY']);
+    const unconfirmed = new Set([
+      'BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY', 'REPLY_ALREADY_YES', 'REPLY_ALREADY_NO', 'REPLY_ALREADY_TOMORROW',
+      // M052 Lexy labels: new words for Legal.
+      'BUTTON_STOP_ALL_MESSAGES', 'BUTTON_KEEP_THE_INVITE',
+    ]);
     const lines = src.split('\n');
     const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);
     expect(declared.length).toBeGreaterThan(15);
@@ -222,5 +244,170 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       const before = lines.slice(Math.max(0, at - 4), at).join('\n');
       expect(before, name).toContain(unconfirmed.has(name) ? 'not yet confirmed' : 'owner confirmed 2026-12-17');
     }
+  });
+});
+
+// ── M052 Lexy ─────────────────────────────────────────────────────────────────────────────────
+// Copied by hand from brief.md (owner 2026-12-17 ~22:15 IST, "1. yes", Legal approved).
+const OWNER_LEXY_INVITE =
+  "Hi {first name}, this is Lexy, from Interview Kickstart. You're invited to the next step for the {job title} role: an online interview on Google Meet. It is recorded so the hiring team can review it. Tap below to pick a time, or reply here with any questions.";
+// Copied by hand from brief.md (owner 2026-12-17 ~22:30 IST "2. yes", checked with Legal, FINAL).
+const OWNER_LEXY_REMINDER =
+  'Hi {first name}, this is Lexy, from Interview Kickstart. Your online interview on Google Meet for the {job title} role is not booked yet. Tap below to pick a time, or reply here with any questions.';
+const OWNER_NO_DETAIL = "I don't have that detail right now, but I can help with questions about the role or the next step";
+
+describe('WhatsApp texts: Lexy (M052)', () => {
+  it('the invite body is the owner\'s final wording, character for character', () => {
+    expect(asOwnerWrote(LEXY_INVITE_TEMPLATE_BODY)).toBe(OWNER_LEXY_INVITE);
+    expect(templateSpec('lexy_invite').body).toBe(LEXY_INVITE_TEMPLATE_BODY);
+  });
+
+  it('the "no detail" line is the owner\'s, for both bots', () => {
+    expect(REPLY_NO_DETAIL).toBe(OWNER_NO_DETAIL);
+    expect(REPLY_HANDOFF).toBe(OWNER_NO_DETAIL);
+    expect(lexyReply('lexy_unknown')).toEqual({ kind: 'text', body: OWNER_NO_DETAIL });
+  });
+
+  it('invite template: name, URL button first to /book, Not interested quick reply second', () => {
+    const t = templateSpec('lexy_invite');
+    expect(t.name).toBe('lexy_r1_invite_v1');
+    expect(t.category).toBe('UTILITY');
+    expect(t.approved).toBe(true);
+    expect(t.envName).toBe('WHATSAPP_TEMPLATE_LEXY_INVITE');
+    expect(t.buttons).toEqual([
+      { type: 'url', index: 0, label: 'Pick a time', path: '/book' },
+      { type: 'quick_reply', index: 1, label: 'Not interested', choice: 'no' },
+    ]);
+  });
+
+  it('reminder template: the owner\'s final wording, but no default name (ruling R5)', () => {
+    const r = templateSpec('lexy_reminder');
+    expect(r.name).toBe('');
+    expect(r.approved).toBe(true);
+    expect(asOwnerWrote(LEXY_REMINDER_TEMPLATE_BODY)).toBe(OWNER_LEXY_REMINDER);
+    expect(r.envName).toBe('WHATSAPP_TEMPLATE_LEXY_REMINDER');
+    expect(r.body).toBe(LEXY_REMINDER_TEMPLATE_BODY);
+  });
+
+  it('Christy\'s templates in the shared shape keep their names and button order', () => {
+    expect(templateSpec('warm').buttons.map((b) => [b.type, b.index, b.label])).toEqual([
+      ['quick_reply', 0, 'Call me tomorrow'],
+      ['quick_reply', 1, "Don't call me"],
+    ]);
+    expect(templateSpec('cold').name).toBe('christy_cold_interest_v1');
+    expect(templateSpec('warm').envName).toBe('WHATSAPP_TEMPLATE_WARM');
+  });
+
+  it('Lexy bodies fit Meta\'s rules and render with the name, or with {name} for the model', () => {
+    for (const body of [LEXY_INVITE_TEMPLATE_BODY, LEXY_REMINDER_TEMPLATE_BODY]) {
+      expect(body.length).toBeLessThanOrEqual(1024);
+      expect(body.match(/\{\{\d+\}\}/g)).toEqual(['{{1}}', '{{2}}']);
+    }
+    expect(renderTemplateBodyFor('lexy_invite', 'Rohan', 'Inside Sales Associate')).toBe(
+      OWNER_LEXY_INVITE.replace('{first name}', 'Rohan').replace('{job title}', 'Inside Sales Associate'),
+    );
+    expect(renderTemplateBodyFor('lexy_invite', '', '')).toContain('Hi there, this is Lexy');
+    expect(templateBodyForModelFor('lexy_invite', 'Inside Sales Associate')).toMatch(/^Hi \{name\}, this is Lexy/);
+    expect(renderTemplateBodyFor('warm', 'Tara', 'X')).toBe(renderTemplateBody('warm', 'Tara', 'X'));
+  });
+
+  it('button labels fit Meta: template buttons 25, reply buttons 20', () => {
+    for (const b of templateSpec('lexy_invite').buttons) expect(b.label.length).toBeLessThanOrEqual(25);
+    for (const c of [LEXY_CONFIRM_STOP, LEXY_CONFIRM_NO]) {
+      for (const b of c.buttons) expect(b.label.length).toBeLessThanOrEqual(20);
+    }
+    expect([BUTTON_PICK_A_TIME, BUTTON_STOP_ALL_MESSAGES, BUTTON_KEEP_THE_INVITE]).toEqual([
+      'Pick a time', 'Stop all messages', 'Keep the invite',
+    ]);
+  });
+
+  it('confirmations: STOP is a number-wide stop or keep; no is not interested or keep', () => {
+    expect(LEXY_CONFIRM_STOP.buttons.map((b) => b.choice)).toEqual(['stop', 'keep']);
+    expect(LEXY_CONFIRM_NO.buttons.map((b) => b.choice)).toEqual(['no', 'keep']);
+    expect(lexyReply('lexy_confirm_stop')).toEqual({ kind: 'buttons', body: LEXY_CONFIRM_STOP.body, buttons: LEXY_CONFIRM_STOP.buttons });
+    expect(lexyReply('lexy_confirm_no')?.kind).toBe('buttons');
+  });
+
+  it('every Lexy code renders; unknown codes render nothing', () => {
+    for (const code of LEXY_REPLY_CODES) {
+      const r = lexyReply(code, { bookUrl: 'https://hiku.example.test/book' });
+      expect(r, code).not.toBeNull();
+      expect(isLexyReplyCode(code)).toBe(true);
+    }
+    expect(lexyReply('handoff')).toBeNull();
+    expect(lexyReply('lexy_nope')).toBeNull();
+    expect(lexyReply(null)).toBeNull();
+    for (const code of LEXY_REPLY_CODES) expect(code).toMatch(/^[a-z0-9_]{1,48}$/);
+  });
+
+  it('the link message is written by code, with a safe https /book URL only', () => {
+    expect(lexyReply('lexy_link', { bookUrl: 'https://hiku.example.test/book' })).toEqual({
+      kind: 'text',
+      body: 'You can pick a time for your interview here: https://hiku.example.test/book\nPlease use the email address and mobile number from your application.',
+    });
+    expect(lexyBookUrl('https://hiku.example.test/book/')).toBe('https://hiku.example.test/book');
+    for (const bad of [
+      null, '', 'http://hiku.example.test/book', 'https://hiku.example.test/', 'https://hiku.example.test/book?x=1',
+      'https://u:p@hiku.example.test/book', 'https://hiku.example.test/book#a', 'javascript:alert(1)', 'not a url',
+      `https://${'a'.repeat(300)}.test/book`,
+    ]) {
+      expect(lexyBookUrl(bad), String(bad)).toBeNull();
+    }
+    expect(lexyReply('lexy_link', { bookUrl: 'http://x.test/book' })).toBeNull();
+    expect(lexyReply('lexy_link')).toBeNull();
+  });
+
+  it('house rules hold for every Lexy text: no long dashes, no banned word, ASCII quotes, no link', () => {
+    const dashes = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+    const banned = new RegExp(['role', 'play'].join('[- ]?'), 'i');
+    const curly = new RegExp(`[${String.fromCharCode(0x2018, 0x2019, 0x201c, 0x201d)}]`);
+    for (const text of [...LEXY_CANDIDATE_TEXTS, ...LEXY_FACTS]) {
+      expect(text).not.toMatch(dashes);
+      expect(text).not.toMatch(banned);
+      expect(text).not.toMatch(curly);
+      expect(text).not.toMatch(/https?:\/\//);
+    }
+  });
+
+  it('LEXY_FACTS: sixteen facts (camera S9, two steps P2), none about length, language, pay or results', () => {
+    expect(LEXY_FACTS).toHaveLength(16);
+    const joined = LEXY_FACTS.join(' ').toLowerCase();
+    for (const word of ['minute', 'hour', 'salary', 'english', 'hindi', 'result', 'offer']) {
+      expect(joined, word).not.toContain(word);
+    }
+    expect(Object.isFrozen(LEXY_FACTS)).toBe(true);
+  });
+
+  it('every Lexy text not from the owner says so in the source', () => {
+    const src = readFileSync(resolve(__dirname, '../integrations/whatsapp/texts.ts'), 'utf8');
+    const lines = src.split('\n');
+    const names = [...src.matchAll(/^export const (LEXY_(?:REPLY|CONFIRM|LINK)_[A-Z0-9_]+)\b/gm)]
+      .map((m) => m[1])
+      .filter((name) => name !== 'LEXY_REPLY_CODES');
+    expect(names.length).toBeGreaterThanOrEqual(8);
+    for (const name of names) {
+      const at = lines.findIndex((l) => l.startsWith(`export const ${name}`));
+      const before = lines.slice(Math.max(0, at - 4), at).join('\n');
+      expect(before, name).toContain('not yet confirmed');
+    }
+  });
+});
+
+describe('M052 fix round: F7 cancel-how code, F9 fallback words', () => {
+  it('F9: the Lexy fallback points to the button her first message really has, not a link', async () => {
+    const t = await import('../integrations/whatsapp/texts.js');
+    expect(t.LEXY_REPLY_FALLBACK).toBe(
+      "Sorry, I couldn't answer that just now. You can pick a time whenever you like with the Pick a time button in my first message.",
+    );
+    expect(t.lexyReply('lexy_fallback')).toEqual({ kind: 'text', body: t.LEXY_REPLY_FALLBACK });
+  });
+
+  it('F7: booked + a "Not interested" tap gets the cancel-how words under their own code', async () => {
+    const t = await import('../integrations/whatsapp/texts.js');
+    expect(t.LEXY_REPLY_CODES).toContain('lexy_cancel_how');
+    expect(t.isLexyReplyCode('lexy_cancel_how')).toBe(true);
+    expect(t.lexyReply('lexy_cancel_how')).toEqual({ kind: 'text', body: t.LEXY_REPLY_CANCEL_HOW });
+    // The 0216 reply_code column allows at most 40 characters.
+    for (const code of t.LEXY_REPLY_CODES) expect(code.length).toBeLessThanOrEqual(40);
   });
 });

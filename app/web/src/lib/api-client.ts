@@ -49,6 +49,11 @@ export class ApiError extends Error {
   retryAfterMs: number | null = null;
   /** The `error.reason` of an `{error: {code, reason}}` refusal (identifier-like only), or null. Ask Hiku upload. */
   reason: string | null = null;
+  /**
+   * M052: the refusal code next to a bare `error` (`{"error": "refused", "code": "too_many"}`,
+   * identifier-like only), or null. The WhatsApp page turns it into a sentence; never printed as is.
+   */
+  refusal: string | null = null;
   constructor(message: string, status: number, code: string | null = null, field: string | null = null, keys: string[] | null = null) {
     super(message);
     this.name = 'ApiError';
@@ -108,6 +113,14 @@ function errorReasonFromBody(data: unknown): string | null {
   return typeof reason === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(reason) ? reason : null;
 }
 
+/** M052: `{error: '<code>', code: '<code>'}`'s second code (identifier-like), or null. */
+function errorRefusalFromBody(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const { error, code } = data as { error?: unknown; code?: unknown };
+  if (typeof error !== 'string') return null;
+  return typeof code === 'string' && /^[a-z_][a-z0-9_]{0,63}$/.test(code) ? code : null;
+}
+
 /** A bare `error` that reads as a code, or the envelope's `error.type` (else its identifier-like `error.code`). A sentence is not a code. */
 function errorCodeFromBody(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
@@ -140,6 +153,7 @@ async function parseError(res: Response): Promise<never> {
   }
   const error = new ApiError(message, res.status, code, field, keys);
   error.reason = errorReasonFromBody(parsedBody);
+  error.refusal = errorRefusalFromBody(parsedBody);
   const retryAfter = Number(res.headers?.get?.('Retry-After') ?? NaN);
   if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = Math.round(retryAfter * 1000);
   throw error;

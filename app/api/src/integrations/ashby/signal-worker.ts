@@ -292,6 +292,15 @@ export interface SignalWorkerDeps {
    */
   nudgeProgress?: (input: { applicationId: string }) => Promise<unknown> | unknown;
   /**
+   * The Lexy stage nudge (M052, integrations/whatsapp/lexy-auto.ts): a stage change whose webhook
+   * names a stage is passed on, with the time the signal was queued, so Lexy can record an automatic
+   * invite request when that stage is labelled R1 and Lexy auto is on. Same rules as the progress
+   * nudge: called at the same spot, never for an explicit backlog import, its answer ignored, any
+   * throw or rejection swallowed, every later step unchanged. Production binds a nudge that reads
+   * a cached switch and makes no call while Lexy auto is off. Absent: byte-identical to before.
+   */
+  lexyStageNudge?: (input: { applicationId: string; hintedStageId: string; receivedAt?: string }) => Promise<unknown> | unknown;
+  /**
    * The COLD lane (0208, routing-lanes.ts): the job's New Lead lane, or null.
    * Consulted ONLY where today's path answers `stage_not_ai`, so it can only
    * add an import, never remove one. Must not throw (the source answers null
@@ -379,6 +388,21 @@ export async function processAshbySignal(
       await deps.nudgeProgress({ applicationId: payload.externalApplicationId });
     } catch {
       // A nudge must never fail, retry or reorder a signal.
+    }
+  }
+  // ── Lexy stage nudge (M052): never a decision, the same rules as above ──
+  if (deps.lexyStageNudge && payload.source !== 'explicit_backlog') {
+    const lexyStageId = stageIdFromWebhookActionId(payload.webhookActionId, payload.externalApplicationId);
+    if (lexyStageId !== null) {
+      try {
+        await deps.lexyStageNudge({
+          applicationId: payload.externalApplicationId,
+          hintedStageId: lexyStageId,
+          ...(context.createdAt ? { receivedAt: context.createdAt } : {}),
+        });
+      } catch {
+        // A nudge must never fail, retry or reorder a signal.
+      }
     }
   }
 

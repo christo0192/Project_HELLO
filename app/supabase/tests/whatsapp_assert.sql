@@ -399,7 +399,8 @@ begin
       and not has_table_privilege('authenticated', 'screening_v2.' || r.relname, 'select'));
     n := n + 1;
   end loop;
-  perform _wa.ok(s, 'seven_tables', n = 7, n::text);
+  -- 0222 (Lexy) adds five more whatsapp_* tables; whatsapp_lexy_assert.sql pins them.
+  perform _wa.ok(s, 'seven_tables', n >= 7, n::text);
   n := 0;
   for r in select p.oid::regprocedure as f, p.prosecdef, p.proconfig from pg_proc p
              join pg_namespace ns on ns.oid = p.pronamespace

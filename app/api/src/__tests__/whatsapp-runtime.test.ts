@@ -29,9 +29,16 @@ import {
 } from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { buttonPayload, parseButtonPayload, renderReply, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
-import { createWhatsappRuntime } from '../integrations/whatsapp/runtime.js';
+import { createWhatsappRuntime, withHandoffQuestions } from '../integrations/whatsapp/runtime.js';
 import { firstNameOf, runSenderTick } from '../integrations/whatsapp/sender.js';
-import { createSupabaseWhatsappStore, isMissingFunction, type ClaimedChat, type ClaimedMessage, type Json, type WhatsappStore } from '../integrations/whatsapp/store.js';
+import { createSupabaseWhatsappStore, isMissingFunction, type ClaimedChat, type ClaimedLexyChat, type ClaimedMessage, type Json, type LexyStore, type WhatsappStaffStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
+import { AshbyError } from '../integrations/ashby/errors.js';
+import { runLexyChatTick, lexyHistoryForModel, settleArgs } from '../integrations/whatsapp/lexy-chat-worker.js';
+import { runLexyPreflight } from '../integrations/whatsapp/lexy-preflight.js';
+import { LEXY_PLAN_LIMIT, type LexySenderDeps } from '../integrations/whatsapp/lexy-sender.js';
+import { panelText, whatsappPanelLexy } from '../integrations/whatsapp/render.js';
+import { whatsappLexyFirstMessagesActive } from '../integrations/whatsapp/config.js';
+import { LEXY_INVITE_TEMPLATE_BODY, LEXY_REPLY_FALLBACK, REPLY_NO_DETAIL } from '../integrations/whatsapp/texts.js';
 import { REPLY_FALLBACK, REPLY_STOP, REPLY_YES_IN_HOURS, WARM_TEMPLATE_BODY } from '../integrations/whatsapp/texts.js';
 import { PHONE_PROGRESS_REASON_ALLOWLIST } from '../lib/candidate-phone-progress.js';
 import { createWhatsappWebhookRouter } from '../routes/whatsapp-webhook.js';
@@ -427,7 +434,7 @@ describe('the sender', () => {
       clock: () => new Date('2026-11-02T03:40:00Z'),
       log: (e, f) => lines.push(JSON.stringify([e, f])),
     });
-    expect(r).toEqual({ planned: true, claimed: 2, sent: 1, failed: 1, heartbeat: true });
+    expect(r).toEqual({ planned: true, claimed: 2, sent: 1, failed: 1, heartbeat: true, lexyPlanned: false });
     expect(sent[0]).toEqual([PHONE, 'warm', THREAD, 'Asha', 'Sales Lead']);
     expect(sent[1]).toEqual([PHONE, THREAD, { kind: 'text', body: REPLY_YES_IN_HOURS }]);
     const settles = store.calls.filter((c) => c[0] === 'settle').map((c) => c[1].slice(0, 5));
@@ -628,5 +635,327 @@ describe('F9: a read before the migration is deployed', () => {
     const broken = createSupabaseWhatsappStore(client({ code: '57014', message: 'canceling statement' }));
     expect(await broken.candidateView(THREAD)).toBeNull();
     expect(whatsappPanelThreads({ first_name: null, threads: [] }, null)).toEqual([]);
+  });
+});
+
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// M052: Lexy on the same number (0222). All people, numbers and ids invented.
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+const APP_ID = '3c000000-0000-4000-8000-000000000001';
+const ASHBY_CAND = '3c000000-0000-4000-8000-000000000002';
+const INVITE_ID = '3c000000-0000-4000-8000-000000000003';
+const BOOK = 'https://hiku.example.test/book';
+
+function fakeLexyStore(over: Partial<Record<keyof LexyStore, (...a: never[]) => unknown>> = {}): LexyStore & { calls: [string, unknown[]][] } {
+  const calls: [string, unknown[]][] = [];
+  const base: Record<keyof LexyStore, (...a: never[]) => unknown> = {
+    firstToday: () => 30,
+    plan: () => ({ status: 'ok', invites_queued: 1, reminders_queued: 0 }),
+    preflightRefuse: () => ({ status: 'ok' }),
+    chatClaim: () => ({ status: 'ok', items: [] }),
+    chatSettle: () => ({ status: 'ok', sent: 'chat' }),
+    reconcile: () => ({ status: 'ok', booked: 0 }),
+    openQuestionAdd: () => true,
+    ...over,
+  } as Record<keyof LexyStore, (...a: never[]) => unknown>;
+  const out = { calls } as unknown as Record<string, unknown>;
+  for (const [k, fn] of Object.entries(base)) {
+    out[k] = async (...a: unknown[]) => { calls.push([k, a]); return (fn as (...x: unknown[]) => unknown)(...a); };
+  }
+  return out as unknown as LexyStore & { calls: [string, unknown[]][] };
+}
+
+describe('M052 Lexy: config, template and words', () => {
+  it('new settings: Lexy cap 100, Christy reserve 100, no reminder template by default; Lexy needs no dialler', () => {
+    const c = loadWhatsappConfig({});
+    expect([c.lexyDailyCap, c.christyReserve, c.templateLexyInvite, c.templateLexyReminder]).toEqual([100, 100, null, null]);
+    const live = loadWhatsappConfig({ ...LIVE_ENV, PHONE_DUE_READ_MODE: 'legacy' });
+    expect(whatsappLexyFirstMessagesActive(live)).toBe(true);
+    expect(whatsappFirstMessagesActive(live, { ...LIVE_ENV, PHONE_DUE_READ_MODE: 'legacy' })).toBe(false);
+    expect(whatsappLexyFirstMessagesActive(loadWhatsappConfig({ ...LIVE_ENV, WHATSAPP_ENABLED: 'false' }))).toBe(false);
+    expect(whatsappLexyFirstMessagesActive(loadWhatsappConfig({ ...LIVE_ENV, WHATSAPP_ACCESS_TOKEN: '' }))).toBe(false);
+    expect(loadWhatsappConfig({ WHATSAPP_TEMPLATE_LEXY_REMINDER: 'Bad Name!' }).templateLexyReminder).toBeNull();
+  });
+
+  it('the invite template: the URL button sends nothing, the quick reply its payload at index 1', () => {
+    const body = buildTemplateBody(loadWhatsappConfig(LIVE_ENV), DIGITS, 'lexy_invite', THREAD, 'Rohan', 'Inside Sales Associate') as {
+      template: { name: string; components: { type: string; index?: string; sub_type?: string; parameters: { text?: string; payload?: string }[] }[] };
+    };
+    expect(body.template.name).toBe('lexy_r1_invite_v1');
+    expect(body.template.components).toEqual([
+      { type: 'body', parameters: [{ type: 'text', text: 'Rohan' }, { type: 'text', text: 'Inside Sales Associate' }] },
+      { type: 'button', sub_type: 'quick_reply', index: '1', parameters: [{ type: 'payload', payload: `wa1:no:${THREAD}` }] },
+    ]);
+  });
+
+  it('the reminder is never sent without its template setting (R5); with it, its name', async () => {
+    expect(buildTemplateBody(loadWhatsappConfig(LIVE_ENV), DIGITS, 'lexy_reminder', THREAD, 'Rohan', 'X')).toBeNull();
+    const fetch = vi.fn();
+    const r = await createWhatsappClient(loadWhatsappConfig(LIVE_ENV), { fetch: fetch as unknown as FetchLike }).sendTemplate(PHONE, 'lexy_reminder', THREAD, 'Rohan', 'X');
+    expect(r).toEqual({ ok: false, kind: 'other', code: 'no_template' });
+    expect(fetch).not.toHaveBeenCalled();
+    const named = buildTemplateBody(loadWhatsappConfig({ ...LIVE_ENV, WHATSAPP_TEMPLATE_LEXY_REMINDER: 'lexy_r1_reminder_v1' }), DIGITS, 'lexy_reminder', THREAD, 'Rohan', 'X') as { template: { name: string } };
+    expect(named.template.name).toBe('lexy_r1_reminder_v1');
+  });
+
+  it('Lexy reply codes render from texts.ts; the link only with a clean booking URL; lexy_unknown is the approved line', () => {
+    expect(renderReply('lexy_unknown', 'hiring@example.com')).toEqual({ kind: 'text', body: REPLY_NO_DETAIL });
+    expect(renderReply('lexy_fallback', null)).toEqual({ kind: 'text', body: LEXY_REPLY_FALLBACK });
+    expect(renderReply('lexy_link', null)).toBeNull();
+    expect(renderReply('lexy_link', null, null, { bookUrl: 'http://hiku.example.test/book' })).toBeNull();
+    expect(renderReply('lexy_link', null, null, { bookUrl: BOOK })!.body).toContain(BOOK);
+    const b = renderReply('lexy_confirm_stop', null)!;
+    expect(b.kind === 'buttons' && b.buttons.map((x) => x.choice)).toEqual(['stop', 'keep']);
+    expect(renderReply('lexy_surprise', null)).toBeNull();
+    expect(panelText('template', 'lexy_invite', null, 'Rohan', 'Inside Sales Associate', null)).toBe(
+      LEXY_INVITE_TEMPLATE_BODY.replace('{{1}}', 'Rohan').replace('{{2}}', 'Inside Sales Associate'));
+    // The team still reads what the link message said while the booking page is closed.
+    expect(panelText('text', 'lexy_link', null, null, '', null)).toContain('/book');
+  });
+
+  it('the panel takes the Lexy lane and the invite button state; junk is dropped', () => {
+    const threads = whatsappPanelThreads({
+      first_name: 'Rohan',
+      threads: [{ id: THREAD, lane: 'lexy', job_title: 'Inside Sales Associate', state: 'invited', needs_team: false,
+        messages: [{ id: 'm1', at: '2026-12-18T05:00:00Z', from: 'christy', kind: 'template', code: 'lexy_invite', status: 'sent' }] },
+      { id: 'x', lane: 'other', messages: [] }],
+    }, null);
+    expect(threads).toHaveLength(1);
+    expect(threads[0]!.messages[0]!.from).toBe('lexy');
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD } })).toEqual({ can_invite: true, code: null, application_link_id: THREAD, job_title: null });
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: 'Bad Code', application_link_id: 'nope' } })).toEqual({ can_invite: false, code: null, application_link_id: null, job_title: null });
+    // M052: the job title for the invite preview, flattened and cut to 200 characters.
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD, job_title: '  Inside\nSales   Associate ' } })?.job_title).toBe('Inside Sales Associate');
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD, job_title: 'x'.repeat(300) } })?.job_title).toHaveLength(200);
+    expect(whatsappPanelLexy({ lexy: { can_invite: true, code: null, application_link_id: THREAD, job_title: 42 } })?.job_title).toBeNull();
+    expect(whatsappPanelLexy({})).toBeNull();
+  });
+});
+
+describe('M052 Lexy: the sender pass', () => {
+  const lexyItem = (over: Partial<ClaimedMessage> = {}): ClaimedMessage => ({
+    message_id: MSG, thread_id: THREAD, purpose: 'lexy_invite', lane: 'lexy', reply_code: null, phone_e164: PHONE,
+    name: 'Rohan Invented', job_title: 'Inside Sales Associate', text: null, invite_id: INVITE_ID, ashby_application_id: APP_ID, ...over,
+  });
+  const lexyDeps = (store: LexyStore, preflight: LexySenderDeps['preflight'] = async () => ({ ok: true }), bookUrl: string | null = BOOK): LexySenderDeps => ({
+    store, active: () => true, booking: () => ({ publicOn: bookUrl !== null, bookUrl, requireR1Stage: false }), preflight,
+  });
+
+  it('Christy plans with the total less today\'s Lexy messages; then Lexy plans with the caps; the heartbeat stays Christy\'s', async () => {
+    const store = fakeStore();
+    const lexy = fakeLexyStore();
+    const r = await runSenderTick({
+      store, client: { sendTemplate: vi.fn(), sendReply: vi.fn() },
+      config: () => loadWhatsappConfig({ ...LIVE_ENV, WHATSAPP_DAILY_CAP: '200', WHATSAPP_LEXY_DAILY_CAP: '80', WHATSAPP_CHRISTY_RESERVE: '60' }),
+      firstMessagesActive: () => true, lexy: lexyDeps(lexy),
+    });
+    expect(store.calls.find((c) => c[0] === 'plan')![1][1]).toBe(170);
+    expect(lexy.calls.find((c) => c[0] === 'plan')![1].slice(1)).toEqual([200, 60, 80, LEXY_PLAN_LIMIT, true, false]);
+    expect(r).toMatchObject({ planned: true, lexyPlanned: true, heartbeat: true });
+    expect(store.calls.map((c) => c[0])).toEqual(['plan', 'claim', 'heartbeat']);
+  });
+
+  it('Lexy only (the dialler not live): no Christy plan, no heartbeat; an unreadable Lexy count leaves Christy\'s cap whole', async () => {
+    const store = fakeStore();
+    const lexy = fakeLexyStore({ firstToday: () => null });
+    await runSenderTick({ store, client: { sendTemplate: vi.fn(), sendReply: vi.fn() }, config: () => loadWhatsappConfig(LIVE_ENV), firstMessagesActive: () => false, lexy: lexyDeps(lexy) });
+    expect(store.calls.map((c) => c[0])).toEqual(['claim']);
+    expect(lexy.calls.map((c) => c[0])).toEqual(['plan']);
+    const store2 = fakeStore();
+    await runSenderTick({ store: store2, client: { sendTemplate: vi.fn(), sendReply: vi.fn() }, config: () => loadWhatsappConfig(LIVE_ENV), firstMessagesActive: () => true, lexy: lexyDeps(lexy) });
+    expect(store2.calls.find((c) => c[0] === 'plan')![1][1]).toBe(200);
+  });
+
+  it('an invite passes the Ashby pre-flight, then goes as the Lexy template; only the digest is stored', async () => {
+    const store = fakeStore({ claim: async () => ({ status: 'ok', items: [lexyItem()] }) });
+    const sent: unknown[][] = [];
+    const preflight = vi.fn(async () => ({ ok: true as const }));
+    const lines: string[] = [];
+    const r = await runSenderTick({
+      store, client: { sendTemplate: async (...a) => { sent.push(a); return { ok: true, messageId: 'wamid.lexy.1' }; }, sendReply: vi.fn() },
+      config: () => loadWhatsappConfig(LIVE_ENV), firstMessagesActive: () => false, lexy: lexyDeps(fakeLexyStore(), preflight),
+      log: (e, f) => lines.push(JSON.stringify([e, f])),
+    });
+    expect(preflight).toHaveBeenCalledWith(APP_ID);
+    expect(sent).toEqual([[PHONE, 'lexy_invite', THREAD, 'Rohan', 'Inside Sales Associate']]);
+    expect(store.calls.find((c) => c[0] === 'settle')![1].slice(0, 5)).toEqual([MSG, 'sent', sha('wamid.lexy.1'), null, null]);
+    expect(r.sent).toBe(1);
+    expect(lines).toEqual([]);
+  });
+
+  it('a pre-flight refusal fails the row with its code and sends nothing; Ashby down queues it again; no Ashby key waits', async () => {
+    for (const [pre, expectRefuse, expectSettle] of [
+      [async () => ({ ok: false as const, kind: 'refused' as const, code: 'do_not_contact' }), ['preflightRefuse', [MSG, 'do_not_contact']], null],
+      [async () => ({ ok: false as const, kind: 'unavailable' as const, code: 'ashby_unavailable' }), null, [MSG, 'failed', null, 'ashby_unavailable', 'transient']],
+      [null, null, [MSG, 'failed', null, 'ashby_unavailable', 'transient']],
+    ] as const) {
+      const store = fakeStore({ claim: async () => ({ status: 'ok', items: [lexyItem()] }) });
+      const lexy = fakeLexyStore();
+      const client = { sendTemplate: vi.fn(), sendReply: vi.fn() };
+      const lines: string[] = [];
+      await runSenderTick({ store, client, config: () => loadWhatsappConfig(LIVE_ENV), firstMessagesActive: () => false,
+        lexy: lexyDeps(lexy, pre as LexySenderDeps['preflight']), log: (e, f) => lines.push(JSON.stringify([e, f])) });
+      expect(client.sendTemplate).not.toHaveBeenCalled();
+      if (expectRefuse) expect(lexy.calls.find((c) => c[0] === 'preflightRefuse')![1].slice(0, 2)).toEqual(expectRefuse[1]);
+      if (expectSettle) expect(store.calls.find((c) => c[0] === 'settle')![1].slice(0, 5)).toEqual(expectSettle);
+      for (const secret of [PHONE, DIGITS, 'Rohan', APP_ID]) expect(lines.join('\n')).not.toContain(secret);
+      expect(lines.some((l) => l.includes('whatsapp_lexy_preflight'))).toBe(true);
+    }
+  });
+
+  it('the link message carries the booking URL inserted by code; with /book closed it fails no_book_link', async () => {
+    const store = fakeStore({ claim: async () => ({ status: 'ok', items: [lexyItem({ purpose: 'reply', reply_code: 'lexy_link', name: null })] }) });
+    const replies: unknown[][] = [];
+    await runSenderTick({ store, client: { sendTemplate: vi.fn(), sendReply: async (...a) => { replies.push(a); return { ok: true, messageId: 'wamid.r' }; } },
+      config: () => loadWhatsappConfig(LIVE_ENV), firstMessagesActive: () => false, lexy: lexyDeps(fakeLexyStore()) });
+    expect((replies[0]![2] as { body: string }).body).toContain(BOOK);
+    const closed = fakeStore({ claim: async () => ({ status: 'ok', items: [lexyItem({ purpose: 'reply', reply_code: 'lexy_link', name: null })] }) });
+    const client = { sendTemplate: vi.fn(), sendReply: vi.fn() };
+    await runSenderTick({ store: closed, client, config: () => loadWhatsappConfig(LIVE_ENV), firstMessagesActive: () => false, lexy: lexyDeps(fakeLexyStore(), undefined, null) });
+    expect(client.sendReply).not.toHaveBeenCalled();
+    expect(closed.calls.find((c) => c[0] === 'settle')![1].slice(0, 5)).toEqual([MSG, 'failed', null, 'no_book_link', 'other']);
+  });
+
+  it('a STOP reply goes out with every switch off and no Lexy wiring at all', async () => {
+    const store = fakeStore({ claim: async () => ({ status: 'ok', items: [lexyItem({ purpose: 'reply', reply_code: 'stop', name: null })] }) });
+    const replies: unknown[][] = [];
+    await runSenderTick({ store, client: { sendTemplate: vi.fn(), sendReply: async (...a) => { replies.push(a); return { ok: true, messageId: 'wamid.s' }; } },
+      config: () => loadWhatsappConfig({ ...LIVE_ENV, WHATSAPP_ENABLED: 'false' }), firstMessagesActive: () => false });
+    expect(replies[0]![2]).toEqual({ kind: 'text', body: REPLY_STOP });
+  });
+});
+
+describe('M052 Lexy: the Ashby pre-flight (the /book decision on one application)', () => {
+  const appInfo = (over: Record<string, unknown> = {}) => ({ results: { id: APP_ID, candidate: { id: ASHBY_CAND }, job: { id: 'job-1' }, currentInterviewStage: { id: 'stage-r1' }, status: 'Active', ...over } });
+  const candInfo = (over: Record<string, unknown> = {}) => ({ results: { id: ASHBY_CAND, primaryEmailAddress: { value: 'rohan@example.com' }, emailAddresses: [], applicationIds: [APP_ID], doNotContact: false, fraudStatus: null, ...over } });
+  const deps = (o: { app?: unknown; cand?: unknown; facts?: unknown; requireR1Stage?: boolean; appThrows?: unknown; factsThrows?: boolean } = {}) => ({
+    ashby: {
+      applicationInfo: vi.fn(async () => { if (o.appThrows) throw o.appThrows; return o.app ?? appInfo(); }),
+      candidateInfo: vi.fn(async () => o.cand ?? candInfo()),
+    } as never,
+    facts: async (views: readonly { applicationId: string; status: string | null; jobId: string | null; stageId: string | null }[]) => {
+      if (o.factsThrows) throw new Error('db');
+      return (o.facts as never) ?? views.map((v) => ({ applicationId: v.applicationId, status: v.status, jobId: v.jobId, stageId: v.stageId, stageMilestone: 'r1', mappingEnabled: true, link: { candidateId: THREAD, terminal: false } }));
+    },
+    requireR1Stage: o.requireR1Stage ?? false,
+  });
+  const fact = (over: Record<string, unknown>) => [{ applicationId: APP_ID, status: 'Active', jobId: 'job-1', stageId: 'stage-r1', stageMilestone: 'r1', mappingEnabled: true, link: { candidateId: THREAD, terminal: false }, ...over }];
+
+  it('a bookable application passes; every refusal comes back as a Lexy code', async () => {
+    expect(await runLexyPreflight(deps(), APP_ID)).toEqual({ ok: true });
+    expect(await runLexyPreflight(deps({ cand: candInfo({ doNotContact: true }) }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'do_not_contact' });
+    expect(await runLexyPreflight(deps({ cand: candInfo({ fraudStatus: 'Fraudulent' }) }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'fraud_flag' });
+    expect(await runLexyPreflight(deps({ cand: candInfo({ primaryEmailAddress: null }) }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'no_on_file_email' });
+    expect(await runLexyPreflight(deps({ facts: fact({ status: 'Archived' }) }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'not_active' });
+    expect(await runLexyPreflight(deps({ facts: fact({ mappingEnabled: false }) }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'job_not_mapped' });
+    expect(await runLexyPreflight(deps({ facts: fact({ link: { candidateId: THREAD, terminal: true } }) }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'application_closed' });
+    expect(await runLexyPreflight(deps({ requireR1Stage: true, facts: fact({ stageMilestone: 'christy' }) }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'stage_not_r1' });
+    expect(await runLexyPreflight(deps({ requireR1Stage: false, facts: fact({ stageMilestone: 'christy' }) }), APP_ID)).toEqual({ ok: true });
+    expect(await runLexyPreflight(deps(), null)).toEqual({ ok: false, kind: 'refused', code: 'not_found' });
+  });
+
+  it('Ashby or the database not answering is unavailable (try again), a record Ashby says is gone is not_active', async () => {
+    expect(await runLexyPreflight(deps({ appThrows: new AshbyError('network') }), APP_ID)).toEqual({ ok: false, kind: 'unavailable', code: 'ashby_unavailable' });
+    expect(await runLexyPreflight(deps({ appThrows: new AshbyError('timeout') }), APP_ID)).toEqual({ ok: false, kind: 'unavailable', code: 'ashby_unavailable' });
+    expect(await runLexyPreflight(deps({ appThrows: new AshbyError('logical_failure') }), APP_ID)).toEqual({ ok: false, kind: 'refused', code: 'not_active' });
+    expect(await runLexyPreflight(deps({ factsThrows: true }), APP_ID)).toEqual({ ok: false, kind: 'unavailable', code: 'db_unavailable' });
+    expect(await runLexyPreflight(deps({ app: { results: { id: 'another-app', candidate: { id: ASHBY_CAND } } } }), APP_ID)).toEqual({ ok: false, kind: 'unavailable', code: 'ashby_unreadable' });
+  });
+});
+
+describe('M052 Lexy: the chat worker', () => {
+  const item = (over: Partial<ClaimedLexyChat> = {}): ClaimedLexyChat => ({
+    thread_id: THREAD, invite_id: INVITE_ID, claimed_at: '2026-12-18T05:00:00.000Z', job_title: 'Inside Sales Associate',
+    job_description: 'Sell courses.', invite_status: 'not_booked', approved_answers: [{ question: 'Remote?', answer: 'Office based.' }],
+    chat: [
+      { from: 'lexy', kind: 'template', code: 'lexy_invite' },
+      { from: 'lexy', kind: 'reply', code: 'lexy_link' },
+      { from: 'candidate', kind: 'media' },
+      { from: 'candidate', kind: 'text', text: 'what is the salary?' },
+    ],
+    ...over,
+  });
+
+  it('the model sees our template with {name}, never the link or a name; answers and status pass through', () => {
+    const h = lexyHistoryForModel(item());
+    expect(h[0]!.text).toBe(LEXY_INVITE_TEMPLATE_BODY.replace('{{1}}', '{name}').replace('{{2}}', 'Inside Sales Associate'));
+    expect(h[1]!.text).toBe('(sent the booking page link)');
+    expect(h.map((x) => x.from)).toEqual(['lexy', 'lexy', 'candidate', 'candidate']);
+    expect(JSON.stringify(h)).not.toContain('https://');
+  });
+
+  it('each proposal is settled by the database with its topic or action; a refused settle becomes the fallback', async () => {
+    expect(settleArgs({ kind: 'reply', text: 'x'.repeat(1200) }).text).toHaveLength(1000);
+    const cases: [Parameters<typeof settleArgs>[0], unknown[]][] = [
+      [{ kind: 'reply', text: 'Happy to help.' }, ['reply', 'Happy to help.', null, null]],
+      [{ kind: 'send_link', text: null }, ['send_link', null, null, null]],
+      [{ kind: 'unknown', topic: 'salary' }, ['unknown', null, null, 'salary']],
+      [{ kind: 'confirm', action: 'stop' }, ['confirm', null, 'stop', null]],
+      [{ kind: 'fallback', code: 'model_timeout' }, ['fallback', null, null, null]],
+    ];
+    for (const [proposal, expected] of cases) {
+      const store = fakeLexyStore({ chatClaim: () => ({ status: 'ok', items: [item()] }) });
+      const propose = vi.fn(async () => proposal);
+      await runLexyChatTick({ store, dailyTurns: 300, propose });
+      const input = (propose.mock.calls[0] as unknown as [{ inviteStatus: string; approvedAnswers: unknown[] }])[0];
+      expect([input.inviteStatus, input.approvedAnswers]).toEqual(['not_booked', [{ question: 'Remote?', answer: 'Office based.' }]]);
+      expect(store.calls.find((c) => c[0] === 'chatSettle')![1].slice(2, 6)).toEqual(expected);
+    }
+    const refusing = fakeLexyStore({
+      chatClaim: () => ({ status: 'ok', items: [item()] }),
+      chatSettle: (_t: never, _c: never, kind: never) => ((kind as string) === 'reply' ? { status: 'invalid_request' } : { status: 'ok', sent: 'fallback' }),
+    });
+    const r = await runLexyChatTick({ store: refusing, dailyTurns: 300, propose: async () => ({ kind: 'reply', text: 'Sure.' }) });
+    expect(r.outcomes).toEqual({ fallback: 1 });
+    const throwing = fakeLexyStore({ chatClaim: () => ({ status: 'ok', items: [item()] }) });
+    await runLexyChatTick({ store: throwing, dailyTurns: 300, propose: async () => { throw new Error('x'); } });
+    expect(throwing.calls.find((c) => c[0] === 'chatSettle')![1][2]).toBe('fallback');
+  });
+
+  it('before 0222 is applied the claim is not_deployed: nothing logged, nothing done', async () => {
+    const lines: string[] = [];
+    const r = await runLexyChatTick({ store: fakeLexyStore({ chatClaim: () => ({ status: 'not_deployed', items: [] }) }), dailyTurns: 1, log: (e) => lines.push(e) });
+    expect([r.claimed, lines]).toEqual([0, []]);
+  });
+});
+
+describe('M052 Lexy: the runtime and the CLI', () => {
+  it('reconcile runs Lexy\'s pass too; nothing is built when dark', async () => {
+    const store = fakeStore();
+    const lexy = fakeLexyStore({ reconcile: () => ({ status: 'not_deployed' }) });
+    const rt = createWhatsappRuntime({ env: LIVE_ENV, store, lexyStore: lexy, lexyPreflight: null,
+      lexyBooking: () => ({ publicOn: false, bookUrl: null, requireR1Stage: false }), client: { sendTemplate: vi.fn(), sendReply: vi.fn() } })!;
+    await rt.tickAll();
+    expect(lexy.calls.map((c) => c[0])).toEqual(expect.arrayContaining(['firstToday', 'plan', 'reconcile']));
+    await rt.stop();
+    expect(createWhatsappRuntime({ env: {}, store, lexyStore: lexy })).toBeNull();
+  });
+
+  it('a Christy handoff lists its question for staff (both bots, design 4.7); other outcomes do not', async () => {
+    const claimed = { thread_id: THREAD, lane: 'cold', state: 'asked', claimed_at: '2026-11-02T03:40:00.000Z', job_title: 'Sales Lead', job_description: '', deferrals_left: 2,
+      chat: [{ from: 'candidate', kind: 'text', text: 'What is the pay?' }] } as ClaimedChat;
+    for (const [proposal, listedCount] of [[{ kind: 'handoff' as const }, 1], [{ kind: 'reply' as const, text: 'Sure.' }, 0]] as const) {
+      const store = fakeStore({ chatClaim: async () => ({ status: 'ok', items: [claimed] }) });
+      const lexy = fakeLexyStore();
+      await runChatTick({ store: withHandoffQuestions(store, lexy, () => undefined), dailyTurns: 300, propose: async () => proposal });
+      const listed = lexy.calls.filter((c) => c[0] === 'openQuestionAdd');
+      expect(listed.length).toBe(listedCount);
+      if (listedCount) expect(listed[0]![1].slice(0, 2)).toEqual([THREAD, 'other']);
+    }
+  });
+
+  it('lexy_manual and lexy_auto switch through the staff store with the control version and the actor', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const store = fakeStore();
+    const setLexySwitch = vi.fn(async () => ({ status: 'ok', version: 4 }));
+    const staff = { setLexySwitch, overview: vi.fn(async () => ({ status: 'ok', version: 3 })) } as unknown as WhatsappStaffStore;
+    expect(await runWhatsappAdmin(['switch', '--switch', 'lexy_auto', '--on', 'yes', '--actor', THREAD], { store, staff, out: (l) => out.push(l), err: (l) => err.push(l) })).toBe(0);
+    expect(setLexySwitch.mock.calls[0]!.slice(0, 4)).toEqual(['lexy_auto', true, 3, THREAD]);
+    expect(out.at(-1)).toBe('lexy_auto on (version 4)');
+    expect(await runWhatsappAdmin(['switch', '--switch', 'lexy_manual', '--on', 'yes', '--actor', THREAD], { store, out: (l) => out.push(l), err: (l) => err.push(l) })).toBe(1);
+    expect(await runWhatsappAdmin(['status'], { store, staff, out: (l) => out.push(l), err: (l) => err.push(l) })).toBe(0);
   });
 });

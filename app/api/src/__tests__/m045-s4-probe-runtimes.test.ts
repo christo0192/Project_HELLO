@@ -23,6 +23,7 @@ vi.mock('../integrations/ashby/scheduler.js', async (importOriginal) => {
 // ORDER MATTERS (see ashby-profile-sweep.test.ts): runtime-health before runtime-workers.
 import { clearAshbySchedulerRegistration } from '../integrations/ashby/runtime-health.js';
 import { ASHBY_PROGRESS_LOOP, ASHBY_TA_FEEDBACK_LOOP, createAshbyWorkers } from '../integrations/ashby/runtime-workers.js';
+import { LEXY_AUTO_LOOP } from '../integrations/whatsapp/lexy-auto.js';
 import { createRecordingRuntime } from '../lib/recording/runtime.js';
 import { RECORDING_FINALIZE_QUEUE, type RecordingRuntimeConfig } from '../lib/recording/config.js';
 import { createWorkerOrchestrationRuntime, BROWSER_FLY_APP, PHONE_FLY_APP } from '../lib/worker-orchestration-runtime.js';
@@ -92,9 +93,11 @@ const gatedNames = (loops: Array<{ name: string; tick: () => Promise<boolean> }>
 describe('switches off (the default): every runtime exactly as before', () => {
   it('Ashby: no loop gated, no gate handed out', () => {
     const { workers, loops } = ashby();
-    // The six probe loops, the reconcile, and (0205) the TA feedback loop.
-    expect(loops.map((l) => l.name).sort()).toEqual([...ASHBY_PROBE_LOOPS, 'reconcile', ASHBY_TA_FEEDBACK_LOOP].sort());
-    expect(loops.length).toBe(8);
+    // The six probe loops, the reconcile, (0205) the TA feedback loop and (M052) the Lexy auto loop.
+    expect(loops.map((l) => l.name).sort()).toEqual(
+      [...ASHBY_PROBE_LOOPS, 'reconcile', ASHBY_TA_FEEDBACK_LOOP, LEXY_AUTO_LOOP].sort());
+    expect(loops.length).toBe(9);
+    expect(ASHBY_PROBE_LOOPS).not.toContain(LEXY_AUTO_LOOP);
     expect(gatedNames(loops)).toEqual([]);
     expect(workers.probeGate).toBeNull();
   });

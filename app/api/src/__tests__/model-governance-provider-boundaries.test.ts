@@ -230,3 +230,15 @@ describe('negative controls — unsafe optional metadata', () => {
     expect(result.valid).toBe(true);
   });
 });
+
+describe('M052: the Lexy WhatsApp chat boundary', () => {
+  it('is recorded as PROPOSED DeepSeek on the API, with its constructor path', () => {
+    const entry = PROVIDER_BOUNDARIES.find((e) => e.id === 'api-whatsapp-lexy-chat-deepseek');
+    expect(entry).toBeDefined();
+    expect(entry!.provider).toBe('deepseek');
+    expect(entry!.runtime).toBe('api');
+    expect(entry!.policyStatus).toBe('PROPOSED');
+    expect(entry!.constructorPath).toBe('app/api/src/integrations/whatsapp/lexy-chat.ts');
+    expect(entry!.envVars).toContain('WHATSAPP_CHAT_ENABLED');
+  });
+});

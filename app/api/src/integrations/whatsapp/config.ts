@@ -15,6 +15,12 @@
  *     reads nothing, and it never acts on another number's messages.
  *   - WHATSAPP_CHAT_ENABLED=true lets the model answer free-text questions (chat.ts). Off: the fixed
  *     reply.
+ *   - Lexy (M052): with WHATSAPP_ENABLED and a sender, Lexy's invites are planned too, but only for the
+ *     people the database lets through: its own switches (lexy_manual, lexy_auto, test numbers) are all
+ *     off at release. Lexy does not depend on the dialler's mode. WHATSAPP_DAILY_CAP is the total for
+ *     both bots per IST day; WHATSAPP_LEXY_DAILY_CAP bounds Lexy and WHATSAPP_CHRISTY_RESERVE is the part
+ *     Lexy may not use while a Christy lane is on. The reminder is planned only while
+ *     WHATSAPP_TEMPLATE_LEXY_REMINDER names a template (no default: Meta must approve it first).
  *
  * Read lazily from an injectable env map, never at import, and never throws.
  *
@@ -43,6 +49,10 @@ const _contractVisibleEnvReads = [
   process.env.WHATSAPP_WARM_IN_FLIGHT,
   process.env.WHATSAPP_HANDOFF_CONTACT,
   process.env.WHATSAPP_CHAT_DAILY_TURNS,
+  process.env.WHATSAPP_TEMPLATE_LEXY_INVITE,
+  process.env.WHATSAPP_TEMPLATE_LEXY_REMINDER,
+  process.env.WHATSAPP_LEXY_DAILY_CAP,
+  process.env.WHATSAPP_CHRISTY_RESERVE,
 ];
 void _contractVisibleEnvReads;
 
@@ -69,8 +79,16 @@ export interface WhatsappConfig {
   templateWarm: string | null;
   templateCold: string | null;
   templateLang: string | null;
-  /** First messages per IST day, warm and cold together (cold questions get at most half). */
+  /** Lexy's invite template name; null = the texts.ts default (lexy_r1_invite_v1). */
+  templateLexyInvite: string | null;
+  /** Lexy's reminder template name. NO default: null = no reminder is ever planned (ruling R5). */
+  templateLexyReminder: string | null;
+  /** First messages per IST day, both bots together (cold questions get at most half of Christy's part). */
   dailyCap: number;
+  /** Lexy's first messages (invites and reminders) per IST day, within dailyCap. */
+  lexyDailyCap: number;
+  /** The part of dailyCap Lexy may not use while a Christy lane is on. */
+  christyReserve: number;
   /** Warm notices in flight at once before pacing holds new ones. */
   warmInFlight: number;
   /** Appended to the fallback and handoff replies when set (ruling W16). */
@@ -123,7 +141,11 @@ export function loadWhatsappConfig(source: NodeJS.ProcessEnv = process.env): Wha
     templateWarm: plain(source.WHATSAPP_TEMPLATE_WARM, /^[a-z0-9_]{1,512}$/),
     templateCold: plain(source.WHATSAPP_TEMPLATE_COLD, /^[a-z0-9_]{1,512}$/),
     templateLang: plain(source.WHATSAPP_TEMPLATE_LANG, /^[a-z]{2,3}(_[A-Z]{2})?$/),
+    templateLexyInvite: plain(source.WHATSAPP_TEMPLATE_LEXY_INVITE, /^[a-z0-9_]{1,512}$/),
+    templateLexyReminder: plain(source.WHATSAPP_TEMPLATE_LEXY_REMINDER, /^[a-z0-9_]{1,512}$/),
     dailyCap: int(source.WHATSAPP_DAILY_CAP, 200, 0, 10000),
+    lexyDailyCap: int(source.WHATSAPP_LEXY_DAILY_CAP, 100, 0, 10000),
+    christyReserve: int(source.WHATSAPP_CHRISTY_RESERVE, 100, 0, 10000),
     warmInFlight: int(source.WHATSAPP_WARM_IN_FLIGHT, 15, 1, 200),
     handoffContact: plain(source.WHATSAPP_HANDOFF_CONTACT, /^[^\r\n]{1,120}$/),
     chatDailyTurns: int(source.WHATSAPP_CHAT_DAILY_TURNS, 300, 0, 100000),
@@ -144,6 +166,12 @@ export function whatsappFirstMessagesActive(c: WhatsappConfig, source: NodeJS.Pr
     (source.PHONE_DUE_READ_MODE ?? '').trim() === 'dialable' &&
     isLiveDialPermitted(loadPhoneScreeningConfig(source))
   );
+}
+
+/** Lexy's first messages may be planned (M052): the switch and a sender. The database decides who
+ *  (Lexy's own switches and test numbers); the dialler's mode does not matter. */
+export function whatsappLexyFirstMessagesActive(c: WhatsappConfig): boolean {
+  return c.enabled && whatsappCanSend(c);
 }
 
 /** Which rows the dialler would dial, read per tick (F8, F12): the due read's phone-parsing hold and,
@@ -185,6 +213,9 @@ export function describeWhatsappConfig(c: WhatsappConfig): Record<string, boolea
     webhook: whatsappWebhookActive(c),
     handshake: whatsappHandshakeActive(c),
     dailyCap: c.dailyCap,
+    lexyDailyCap: c.lexyDailyCap,
+    christyReserve: c.christyReserve,
+    lexyReminder: c.templateLexyReminder !== null,
     warmInFlight: c.warmInFlight,
     graphVersion: c.graphVersion,
   };

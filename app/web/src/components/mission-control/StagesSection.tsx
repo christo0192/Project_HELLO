@@ -75,7 +75,9 @@ import type { ComboboxOption, NoticeTone } from '../design';
 
 const DESCRIPTION =
   'What each Ashby interview stage counts as on Business impact. The Christy stage, R1 to R5, ' +
-  'Reference Check, Offer, Hired and Archived are labelled by default. A label you set is kept on every refresh.';
+  'Reference Check, Offer, Hired and Archived are labelled by default. A label you set is kept on every refresh. ' +
+  // M052 (F11): the stage list also shows the AI Interview jobs' stages, so their R1 can be labelled here.
+  "AI Interview jobs are listed after the screening jobs: Lexy's automatic WhatsApp invite looks for the stage labelled R1.";
 
 const OPTIONS: ComboboxOption[] = MILESTONE_OPTIONS.map((o) => ({ ...o }));
 

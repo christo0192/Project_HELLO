@@ -19,10 +19,15 @@
  *              a 2xx without a message id, a 5xx with no error body): a first message is never sent
  *              again by itself (F11).
  *   other      anything else.
+ *
+ * M052: the template is chosen by key (Christy's `warm`, `cold`; Lexy's `lexy_invite`, `lexy_reminder`).
+ * Lexy's URL button has a static URL in the Meta template, so it carries no parameter; only the quick
+ * reply's payload is sent, at its own index. A template with no name (the reminder without its
+ * setting) is never sent: `no_template`.
  */
 import type { WhatsappConfig } from './config.js';
 import { buttonPayload, type OutgoingReply } from './render.js';
-import { templateFor, templateParameters, type WhatsappLane } from './texts.js';
+import { templateParameters, templateSpec, type WhatsappTemplateKey } from './texts.js';
 
 export type FailureKind = 'recipient' | 'later' | 'account' | 'transient' | 'unknown' | 'other';
 export type SendResult = { ok: true; messageId: string } | { ok: false; kind: FailureKind; code: string };
@@ -33,7 +38,7 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
 }>;
 
 export interface WhatsappClient {
-  sendTemplate(to: string, lane: WhatsappLane, threadId: string, firstName: string | null, jobTitle: string | null): Promise<SendResult>;
+  sendTemplate(to: string, key: WhatsappTemplateKey, threadId: string, firstName: string | null, jobTitle: string | null): Promise<SendResult>;
   sendReply(to: string, threadId: string, reply: OutgoingReply): Promise<SendResult>;
 }
 
@@ -75,17 +80,31 @@ function digits(e164: string): string | null {
   return /^\d{8,15}$/.test(d) ? d : null;
 }
 
+/** The Meta template name for a key: the setting, else the texts.ts default; null = none (never sent). */
+export function templateNameFor(config: WhatsappConfig, key: WhatsappTemplateKey): string | null {
+  const override = key === 'warm'
+    ? config.templateWarm
+    : key === 'cold'
+      ? config.templateCold
+      : key === 'lexy_invite'
+        ? config.templateLexyInvite
+        : config.templateLexyReminder;
+  const name = override ?? templateSpec(key).name;
+  return name === '' ? null : name;
+}
+
 export function buildTemplateBody(
   config: WhatsappConfig,
   to: string,
-  lane: WhatsappLane,
+  key: WhatsappTemplateKey,
   threadId: string,
   firstName: string | null,
   jobTitle: string | null,
-): Record<string, unknown> {
-  const t = templateFor(lane);
+): Record<string, unknown> | null {
+  const t = templateSpec(key);
+  const name = templateNameFor(config, key);
+  if (name === null) return null;
   const [p1, p2] = templateParameters(firstName ?? '', jobTitle ?? '');
-  const name = (lane === 'warm' ? config.templateWarm : config.templateCold) ?? t.name;
   return {
     messaging_product: 'whatsapp',
     recipient_type: 'individual',
@@ -96,12 +115,15 @@ export function buildTemplateBody(
       language: { code: config.templateLang ?? t.language },
       components: [
         { type: 'body', parameters: [{ type: 'text', text: p1 }, { type: 'text', text: p2 }] },
-        ...t.buttons.map((b, i) => ({
-          type: 'button',
-          sub_type: 'quick_reply',
-          index: String(i),
-          parameters: [{ type: 'payload', payload: buttonPayload(b.choice, threadId) }],
-        })),
+        // A URL button's URL is static in the template: no component. Quick replies at their own index.
+        ...t.buttons.flatMap((b) => (b.type === 'quick_reply'
+          ? [{
+              type: 'button',
+              sub_type: 'quick_reply',
+              index: String(b.index),
+              parameters: [{ type: 'payload', payload: buttonPayload(b.choice, threadId) }],
+            }]
+          : [])),
       ],
     },
   };
@@ -173,10 +195,12 @@ export function createWhatsappClient(
   }
 
   return {
-    async sendTemplate(to, lane, threadId, firstName, jobTitle) {
+    async sendTemplate(to, key, threadId, firstName, jobTitle) {
       const d = digits(to);
       if (d === null) return { ok: false, kind: 'recipient', code: 'bad_number' };
-      return post(buildTemplateBody(config, d, lane, threadId, firstName, jobTitle));
+      const body = buildTemplateBody(config, d, key, threadId, firstName, jobTitle);
+      if (body === null) return { ok: false, kind: 'other', code: 'no_template' };
+      return post(body);
     },
     async sendReply(to, threadId, reply) {
       const d = digits(to);

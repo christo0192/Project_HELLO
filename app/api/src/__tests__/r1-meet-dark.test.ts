@@ -315,6 +315,22 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'app/api/src/routes/calibration.ts': [
     'app/api/src/lib/r1/meet/config.js',
   ],
+  // M052 Lexy on WhatsApp (0222, dark: every switch off). She invites people to the public booking page, so
+  // she asks that page's own rules who may book and whether it is open, and imports an applicant exactly as
+  // it does. No Meet or booking code changes; she never books, moves or cancels anything.
+  'app/api/src/integrations/whatsapp/lexy-auto.ts': [
+    'app/api/src/lib/r1/meet/public/import.js',
+  ],
+  'app/api/src/integrations/whatsapp/lexy-preflight.ts': [
+    'app/api/src/lib/r1/meet/public/match-facts-store.js',
+    'app/api/src/lib/r1/meet/public/match.js',
+  ],
+  'app/api/src/integrations/whatsapp/lexy-sender.ts': [
+    'app/api/src/lib/r1/meet/config.js',
+  ],
+  'app/api/src/integrations/whatsapp/runtime.ts': [
+    'app/api/src/lib/r1/meet/public/match-facts-store.js',
+  ],
   // M035 S03: the owner-run OAuth consent helper (local, never in CI or the API process).
   'app/api/scripts/m035-google-oauth-consent.ts': [
     'app/api/src/integrations/google/errors.js',
@@ -415,6 +431,11 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/scripts/m035-google-spike.ts',
       // 0205 TA feedback: the two Meet Ashby ids only (readR1MeetAshbyIds).
       'app/api/src/index.ts',
+      // M052 Lexy on WhatsApp (dark): the booking page's own rules, read only, and its applicant import.
+      'app/api/src/integrations/whatsapp/lexy-auto.ts',
+      'app/api/src/integrations/whatsapp/lexy-preflight.ts',
+      'app/api/src/integrations/whatsapp/lexy-sender.ts',
+      'app/api/src/integrations/whatsapp/runtime.ts',
       'app/api/src/lib/r1/recording/meet-video-runtime.ts',
       'app/api/src/lib/r1/recording/meet-video.ts',
       'app/api/src/lib/r1/runtime.ts',

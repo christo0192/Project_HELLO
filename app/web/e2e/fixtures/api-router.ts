@@ -50,6 +50,7 @@ import { candidateGroupOf } from '../../src/components/talent/candidate-group';
 import { candidateStatusKeyOf } from '../../src/components/talent/status-key';
 import { fixtureDef } from './rubric';
 import { hikuRoutes } from './hiku';
+import { whatsappRoutes } from './whatsapp';
 
 export interface MockRequest {
   method: string;
@@ -997,6 +998,8 @@ const ROUTES: Array<[string, string, Handler]> = [
 
   // ── Ask Hiku chat (M047, design 8.4; hiku.ts) ──────────────────────
   ...hikuRoutes(),
+  // M052: the staff WhatsApp page.
+  ...whatsappRoutes(),
 
   // ── Scorecards: metric library ("Scorebar") + role scorecards ──────
   ['GET', '/api/scorecards/metrics', (_r, db) => ok(db.metrics)],

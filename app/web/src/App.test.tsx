@@ -80,6 +80,9 @@ vi.mock('./pages/R1SettingsPage', () => ({
 vi.mock('./pages/PhoneCalendarPage', () => ({
   PhoneCalendarPage: () => <div data-testid="page-phone-calendar">Phone calendar</div>,
 }));
+vi.mock('./pages/WhatsAppPage', () => ({
+  WhatsAppPage: () => <div data-testid="page-whatsapp">WhatsApp</div>,
+}));
 vi.mock('./pages/BusinessImpactPage', () => ({
   BusinessImpactPage: () => <div data-testid="page-impact">Business impact</div>,
 }));
@@ -219,6 +222,20 @@ describe('App route wiring', () => {
     what lets a viewer be shown a truthful panel instead of a redirect, with
     no phone request made. `PhoneCalendarPage.test.tsx` covers that gating.
   */
+  // M052: the WhatsApp page, reached by every staff role like the phone calendar; the page gates.
+  it('renders the WhatsApp page at /whatsapp for an admin, an interviewer and a viewer', async () => {
+    const first = renderApp('/whatsapp');
+    expect(await screen.findByTestId('page-whatsapp')).toBeInTheDocument();
+    first.unmount();
+    authedInterviewer();
+    const second = renderApp('/whatsapp');
+    expect(await screen.findByTestId('page-whatsapp')).toBeInTheDocument();
+    second.unmount();
+    authedViewer();
+    renderApp('/whatsapp');
+    expect(await screen.findByTestId('page-whatsapp')).toBeInTheDocument();
+  });
+
   it('renders the phone calendar at /phone-calendar for an admin', async () => {
     renderApp('/phone-calendar');
     expect(await screen.findByTestId('page-phone-calendar')).toBeInTheDocument();
