@@ -19,6 +19,7 @@ import { MEET_BRIDGE_IDENTITY_PATTERN, roomNameForSession } from '../../room-pro
 import { R1MeetJobError, R1_MEET_DB_ERROR, R1_MEET_QUEUE, R1_MEET_RECALL_MEDIA_EVENTS } from './jobs.js';
 import { R1_MEET_MEDIA_END_LINES, r1MeetMediaEventOf, type R1MeetMediaDeps, type R1MeetMediaEventRow, type R1MeetMediaPushAnswer } from './media.js';
 import { parseR1MeetInstant } from './ticket.js';
+import type { R1LexyScenePacket } from './integrity/scene.js';
 
 type Db = typeof supabase;
 
@@ -165,6 +166,8 @@ export function createR1MeetMediaPorts(client: Db, options: R1MeetMediaPortOptio
 // is sent (never a broadcast): the packet is dropped and counted.
 
 export const R1_LEXY_PRESENCE_TOPIC = 'r1presence';
+/** The vision bundle's scene packets (S3). */
+export const R1_LEXY_SCENE_TOPIC = 'r1scene';
 export const R1_LEXY_PRESENCE_AGENT_TTL_MS = 5_000;
 export const R1_LEXY_PRESENCE_RELAY_TIMEOUT_MS = 2_000;
 /** Bounded cache: a machine never holds more than this many (booking, epoch) entries. */
@@ -235,8 +238,16 @@ export interface R1LexyPresenceRelayDeps {
 
 export interface R1LexyPresenceRelay {
   relay(bookingId: string, sessionId: string, presence: R1LexyPresence): Promise<R1LexyPresenceRelayOutcome>;
+  /**
+   * The vision bundle (S3): one scene packet on topic `r1scene`, through the same cached agent
+   * identities (per booking, epoch and room) and the same rules: to the agent identity only, never a
+   * broadcast, nothing sent when no agent is known.
+   */
+  relayScene(bookingId: string, sessionId: string, packet: R1LexyScenePacket): Promise<R1LexyPresenceRelayOutcome>;
   /** Counts since start (`no_agent` = dropped, never broadcast). */
   readonly counts: Readonly<Record<R1LexyPresenceRelayOutcome, number>>;
+  /** The scene packets' counts, kept apart so the presence counts mean what they meant. */
+  readonly sceneCounts: Readonly<Record<R1LexyPresenceRelayOutcome, number>>;
 }
 
 /** `ParticipantInfo_Kind.AGENT` (number) or its JSON spelling, as the ready relay reads it. */
@@ -268,6 +279,7 @@ export function createR1LexyPresenceRelay(deps: R1LexyPresenceRelayDeps = {}): R
   const timeoutMs = deps.timeoutMs ?? R1_LEXY_PRESENCE_RELAY_TIMEOUT_MS;
   const agents = new Map<string, { readonly identities: string[]; readonly at: number }>();
   const counts: Record<R1LexyPresenceRelayOutcome, number> = { relayed: 0, no_agent: 0, no_room: 0, unconfigured: 0, failed: 0 };
+  const sceneCounts: Record<R1LexyPresenceRelayOutcome, number> = { relayed: 0, no_agent: 0, no_room: 0, unconfigured: 0, failed: 0 };
 
   function remember(key: string, identities: string[]): void {
     if (agents.size >= R1_LEXY_PRESENCE_CACHE_MAX && !agents.has(key)) {
@@ -282,12 +294,22 @@ export function createR1LexyPresenceRelay(deps: R1LexyPresenceRelayDeps = {}): R
   }
 
   async function relayOnce(bookingId: string, sessionId: string, presence: R1LexyPresence): Promise<R1LexyPresenceRelayOutcome> {
+    return sendOnce(bookingId, sessionId, presence.epoch, R1_LEXY_PRESENCE_TOPIC, r1LexyPresencePacket(presence));
+  }
+
+  async function sendOnce(
+    bookingId: string,
+    sessionId: string,
+    epoch: number,
+    topic: string,
+    data: Uint8Array,
+  ): Promise<R1LexyPresenceRelayOutcome> {
     const endpoint = endpointOf();
     if (!endpoint.url || !endpoint.apiKey || !endpoint.apiSecret) return 'unconfigured';
     const rooms = roomsFor(endpoint);
     const roomName = roomNameForSession(sessionId.toLowerCase());
     // The room is in the key: a replaced session never gets packets addressed to the old agent.
-    const key = `${bookingId}:${presence.epoch}:${roomName}`;
+    const key = `${bookingId}:${epoch}:${roomName}`;
     const cached = agents.get(key);
     let identities: string[];
     if (cached !== undefined && now() - cached.at < R1_LEXY_PRESENCE_AGENT_TTL_MS) {
@@ -305,8 +327,8 @@ export function createR1LexyPresenceRelay(deps: R1LexyPresenceRelayDeps = {}): R
     if (identities.length === 0) return 'no_agent';
     try {
       await boundedPresence(
-        rooms.sendData(roomName, r1LexyPresencePacket(presence), DataPacket_Kind.RELIABLE, {
-          topic: R1_LEXY_PRESENCE_TOPIC,
+        rooms.sendData(roomName, data, DataPacket_Kind.RELIABLE, {
+          topic,
           destinationIdentities: identities,
         }),
         timeoutMs,
@@ -330,6 +352,17 @@ export function createR1LexyPresenceRelay(deps: R1LexyPresenceRelayDeps = {}): R
       counts[outcome] += 1;
       return outcome;
     },
+    async relayScene(bookingId: string, sessionId: string, packet: R1LexyScenePacket): Promise<R1LexyPresenceRelayOutcome> {
+      let outcome: R1LexyPresenceRelayOutcome;
+      try {
+        outcome = await sendOnce(bookingId, sessionId, packet.epoch, R1_LEXY_SCENE_TOPIC, new TextEncoder().encode(JSON.stringify(packet)));
+      } catch {
+        outcome = 'failed';
+      }
+      sceneCounts[outcome] += 1;
+      return outcome;
+    },
     counts,
+    sceneCounts,
   });
 }
