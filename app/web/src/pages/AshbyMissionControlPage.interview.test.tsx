@@ -94,17 +94,21 @@ describe('the pipeline toggle', () => {
     expect(screen.queryByRole('heading', { name: 'Application workflows' })).toBeNull();
     const list = screen.getByRole('list', { name: 'AI screening jobs' });
     const rows = within(list).getAllByRole('listitem');
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     expect(within(rows[0]).getByText('Inside Sales')).toBeInTheDocument();
     expect(within(rows[0]).getByText('Live')).toBeInTheDocument();
     expect(within(rows[1]).getByText('Paused')).toBeInTheDocument();
+    // A job live in TA Screening is open for Lexy too: listed live, managed there (no buttons).
+    expect(within(rows[2]).getByText('Live')).toBeInTheDocument();
+    expect(within(rows[2]).getByText(/Pause it in TA Screening to stop both/)).toBeInTheDocument();
+    expect(within(rows[2]).queryByRole('button')).toBeNull();
     // No role line, no stage warning on an AI Screening row.
     expect(within(list).queryByText(/Role:/)).toBeNull();
     expect(within(list).queryByText(/stage/i)).toBeNull();
   });
 
-  it('the AI Screening empty state', async () => {
-    h.listAshbyMappings.mockResolvedValue({ ok: true, mappings: [SCREEN_ROW] });
+  it('the AI Screening empty state: a job paused in TA Screening is not open for Lexy', async () => {
+    h.listAshbyMappings.mockResolvedValue({ ok: true, mappings: [{ ...SCREEN_ROW, status: 'paused' }] });
     renderPage();
     await toInterview();
     expect(await screen.findByText('No jobs are open for AI screening yet.')).toBeInTheDocument();
@@ -127,7 +131,7 @@ describe('adding an AI screening job', () => {
     const option = (title: string) => within(list).getAllByRole('option').find((o) => (o.textContent ?? '').startsWith(title))!;
     expect(option('Sales Advisor')).toHaveAttribute('aria-disabled', 'true');
     expect(option('Inside Sales')).toHaveAttribute('aria-disabled', 'true');
-    expect(within(list).getByText('Already in TA Screening')).toBeInTheDocument();
+    expect(within(list).getByText('Already live for Lexy, through TA Screening')).toBeInTheDocument();
     expect(within(list).getByText('Already in AI Screening')).toBeInTheDocument();
     await userEvent.click(option('Account Executive'));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Make it live' }));

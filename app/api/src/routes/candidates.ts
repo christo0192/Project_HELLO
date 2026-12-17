@@ -60,6 +60,9 @@ import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-
 import { candidateWordCountMode } from '../lib/read-paths-config.js';
 import { wake } from '../lib/wake-bus.js';
 import { isR1PublicBookingEngagementRefusal } from '../integrations/ashby/orchestration.js';
+import { enqueueNumberSavedCheck } from '../integrations/ashby/runtime-workers.js';
+import { Queue } from '../lib/queue/index.js';
+import { PgAdapter } from '../lib/queue/pg-adapter.js';
 
 // M045 S9: the list enrichment lives in lib/candidate-list-enrichment.ts, shared with the list read
 // model's refresher. These were declared here; tests and callers still import them from this module.
@@ -1692,6 +1695,20 @@ candidatesRouter.post(
   },
 );
 
+/** The candidate's one first call still waiting on its checks: its application link, or null. */
+async function waitingCallLink(candidateId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('phone_engagements')
+    .select('application_link_id')
+    .eq('candidate_id', candidateId)
+    .eq('state', 'pending_prereqs')
+    .is('terminal_at', null)
+    .limit(2);
+  if (error) throw error;
+  return Array.isArray(data) && data.length === 1
+    ? (data[0] as { application_link_id: string }).application_link_id : null;
+}
+
 // A wrong-number cycle may be resumed only after an administrator verifies a
 // replacement number. The value is sent to the SQL boundary and never echoed,
 // logged or placed in an audit payload.
@@ -1707,6 +1724,17 @@ candidatesRouter.post(
     }
     const body = req.body as { phone_e164: string };
     try {
+      const waitingLink = await waitingCallLink(req.params.id);
+      if (waitingLink) {
+        // Christy opens by confirming the name: a first call never goes out without one.
+        const { data: person, error: personError } = await supabase
+          .from('candidates').select('name').eq('id', req.params.id).maybeSingle();
+        if (personError) throw personError;
+        if (person && !String((person as { name?: unknown }).name ?? '').trim()) {
+          res.status(409).json({ ok: false, error: 'candidate_name_missing' });
+          return;
+        }
+      }
       const { data, error } = await supabase.rpc('verify_candidate_phone', {
         p_candidate_id: req.params.id,
         p_phone_e164: body.phone_e164,
@@ -1721,7 +1749,10 @@ candidatesRouter.post(
         ? String((data as { status?: unknown }).status)
         : 'unknown_status';
       if (status === 'ok') {
-        res.json({ ok: true });
+        // The waiting call is checked by the profile job, which reads the application in Ashby
+        // again first: a person archived or moved on there is never called from here.
+        if (waitingLink) await enqueueNumberSavedCheck(new Queue(new PgAdapter(supabase as never)), waitingLink);
+        res.json({ ok: true, rechecking: waitingLink !== null });
         return;
       }
       res.status(status === 'candidate_not_found' ? 404 : 409).json({
