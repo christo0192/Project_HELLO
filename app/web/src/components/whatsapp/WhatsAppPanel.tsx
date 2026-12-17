@@ -29,6 +29,7 @@ import {
 import { Button, GlassPanel, InlineNotice, SectionHeader, StatusBadge } from '../design';
 import { LexyInviteDialog } from './LexyInviteDialog';
 import { WhatsappMessageList } from './WhatsappMessages';
+import { WhatsAppIcon } from './WhatsAppIcon';
 
 type Lexy = CandidateWhatsappPanel['lexy'];
 type State =
@@ -100,7 +101,7 @@ export function WhatsAppPanel({ candidateId, enabled = true }: { candidateId: st
   return (
     <GlassPanel as="section" level="ruled" padding="md" aria-labelledby={headingId} data-whatsapp-panel="">
       <SectionHeader
-        title="WhatsApp"
+        title={<span className="inline-flex items-center gap-2"><WhatsAppIcon className="h-4 w-4 shrink-0" />WhatsApp</span>}
         id={headingId}
         level={3}
         description="The candidate's WhatsApp chats with Christy before her calls and with Lexy about the AI interview. Read only."

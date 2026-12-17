@@ -78,6 +78,7 @@ import {
   SkipLink,
   UsersIcon,
 } from './navigation';
+import { WhatsAppIcon } from './whatsapp/WhatsAppIcon';
 
 const DESKTOP_QUERY = '(min-width: 1024px)';
 
@@ -201,16 +202,6 @@ const ROLE_LABEL: Record<MembershipRole, string> = {
   interviewer: 'Interviewer',
   viewer: 'Viewer',
 };
-
-/** A speech bubble with a phone handset: the WhatsApp page (M052). Decorative; the link has its name. */
-function WhatsAppNavIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-      <path d="M4.5 19.5 5.6 16A8 8 0 1 1 8.4 18.6Z" />
-      <path d="M9.5 9.2c.2 1.9 2.1 4 4.2 4.6l.9-1 1.5.7-.4 1.3c-2.9.3-6.5-3-6.8-6l1.3-.5.8 1.4Z" />
-    </svg>
-  );
-}
 
 /** Human page name for the top bar, derived from the first path segment. */
 const PAGE_TITLES: Array<[RegExp, string]> = [
@@ -533,7 +524,7 @@ export function Layout() {
 
                 onIntent={intentFor("/whatsapp")}
                 label="WhatsApp"
-                icon={<WhatsAppNavIcon className="h-4 w-4" />}
+                icon={<WhatsAppIcon className="h-4 w-4" />}
                 onNavigate={closeDrawer}
               />
             </NavGroup>

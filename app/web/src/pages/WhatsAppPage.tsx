@@ -26,6 +26,7 @@ import { WhatsappInviteTab } from '../components/whatsapp/WhatsappInviteTab';
 import { WhatsappOverviewTab } from '../components/whatsapp/WhatsappOverviewTab';
 import { WhatsappQuestionsTab } from '../components/whatsapp/WhatsappQuestionsTab';
 import { whatsappErrorLine } from '../components/whatsapp/whatsappErrors';
+import { WhatsAppIcon } from '../components/whatsapp/WhatsAppIcon';
 
 export type WhatsappTab = 'overview' | 'chats' | 'questions' | 'answers' | 'invite';
 const TABS: readonly WhatsappTab[] = ['overview', 'chats', 'questions', 'answers', 'invite'];
@@ -145,7 +146,7 @@ export function WhatsAppPage() {
 
   const header = (
     <PageHeader
-      title="WhatsApp"
+      title={<span className="inline-flex items-center gap-2"><WhatsAppIcon className="h-6 w-6 shrink-0" />WhatsApp</span>}
       description="Christy's messages before her phone screening calls, and Lexy's invites to the AI interview on Google Meet."
     />
   );
