@@ -480,7 +480,8 @@ class LiveSession:
             self._presence_wake = asyncio.Event()
             self._presence_task = self._supervisor.spawn(self._presence_loop(), "presence_loop", loop=self._loop)
             self._tasks.append(self._presence_task)
-        self._presence_wake.set()
+        if not out.quiet:
+            self._presence_wake.set()
 
     def presence_body(self, out: PresenceOut, first: bool = True) -> dict[str, Any]:
         """Step 1's body. PR 4 (only for outs of presence-sample mode, ``out.fast``): ``absent_ms``

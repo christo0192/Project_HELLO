@@ -8,7 +8,10 @@ Nothing here adds a sample, a rule or a threshold. The pipeline feeds it:
 - ``stale`` for every candidate frame the 10 s rule dropped (``STALE_MS`` in ``media``),
 - ``tick`` on the existing 200 ms wall tick.
 
-A change is published only once two observations in a row agree. Times here are this machine's
+A change of ``face``/``video``/``why`` is published only once two observations in a row agree on
+them; the face COUNT is not part of that agreement: the latest count is published as it comes,
+quietly (the publisher's next beat carries it), so a count that flickers between 1 and 2 can never
+leave a stale count published. Times here are this machine's
 wall clock and only ever turn into DURATIONS (``absent_ms``): nothing is compared across machines.
 
 PR 4 (Lexy face every time) adds a second, rule-driven way to say present/absent, used only when
@@ -30,7 +33,7 @@ can compute ``absent_ms`` from the watcher's own clocks (``fast_absent_ms``).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 #: frames missing this long while the socket lives = the video stalled (same gap as CAMERA_GAP_MS)
 PRESENCE_STALL_MS = 2_000
@@ -94,6 +97,14 @@ class PresenceOut:
     started_media_ms: int | None = None
     clock: PresenceClock | None = field(default=None, compare=False)
     fast: bool = False
+    #: only the face count changed: the publisher keeps it as the latest state and sends it at its
+    #: next beat (no immediate post)
+    quiet: bool = field(default=False, compare=False)
+
+
+def _agree_key(state: PresenceState) -> tuple[str, str, str]:
+    """What two observations must agree on before a change is published (never the count)."""
+    return (state.face, state.video, state.why)
 
 
 def absent_ms(out: PresenceOut, now_ms: int) -> int:
@@ -151,13 +162,21 @@ class PresenceTracker:
         self.changes += 1
 
     def _observe(self, state: PresenceState, wall_ms: int) -> PresenceOut | None:
-        if state == self._candidate:
+        key = _agree_key(state)
+        if self._candidate is not None and key == _agree_key(self._candidate):
             self._streak += 1
         else:
-            self._candidate = state
             self._candidate_since = wall_ms
             self._streak = 1
-        if self._streak < PRESENCE_AGREE or state == self.published:
+        self._candidate = state
+        if self.published is not None and key == _agree_key(self.published):
+            if state.faces == self.published.faces:
+                return None
+            # the same face/video state with another count: the latest count, no agreement needed
+            self.published = state
+            self.changes += 1
+            return replace(self._make(state), quiet=True)
+        if self._streak < PRESENCE_AGREE:
             return None
         if self._rule_open:
             pass  # PR 4: the episode's own start stands (set by rule_start)
