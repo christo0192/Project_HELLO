@@ -30,8 +30,8 @@ from r1_watch.engines import AnalysisPool
 from r1_watch.media import DecodedFrame
 from r1_watch.observations import Face, FaceSample
 from r1_watch.pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, PipelineDeps, PresenceStillOut, StillOut
-from r1_watch.presence import PRESENCE_MAX_ABSENT_MS, PresenceOut, PresenceState, fast_absent_ms
-from r1_watch.rules import FaceAbsentRule, TimedSample
+from r1_watch.presence import PRESENCE_MAX_ABSENT_MS, PresenceOut, PresenceState, PresenceTracker, fast_absent_ms
+from r1_watch.rules import FaceAbsentRule, PresenceAbsentRule, TimedSample
 from r1_watch.session import LiveSession
 from r1_watch.testing import (
     FakeCropper,
@@ -142,7 +142,8 @@ API_BLOCK: dict[str, Any] = {
 
 def presence_rule(**over: Any) -> FaceAbsentRule:
     r = replace(PresenceRule(), **over)
-    return FaceAbsentRule(
+    # ruling D4 (2026-12-18): the presence rule is its own class; the flag rule stays as it was
+    return PresenceAbsentRule(
         {"absent_s": r.absent_s, "absent_ratio": r.absent_ratio, "min_frame_coverage": r.min_frame_coverage},
         CAND,
         lambda: "candidate",
@@ -570,21 +571,23 @@ def test_episode_ids_always_fit_the_api_pattern(epoch: int, first: str | None) -
     assert [e[2] for e in episode_edges(run) if e[1] == "absent"] == [first]
 
 
-def test_two_faces_and_count_changes_need_two_agreeing_samples_and_an_end_reports_the_count() -> None:
+def test_two_faces_and_count_changes_follow_the_latest_sample_and_an_end_reports_the_count() -> None:
     def faces_at(rel: int) -> list[dict[str, Any]]:
         if 20_000 <= rel < 24_000:
             return []
         n = 2 if 15_000 <= rel < 30_000 else 1
-        if rel == 16_000:  # one sample of one face inside the two-face stretch: not a change
+        if rel == 16_000:  # one sample of one face inside the two-face stretch
             n = 1
         return [face_spec(cx=0.3 + 0.4 * k, h=0.3) for k in range(n)] if n > 1 else [face_spec()]
 
     run = feed(build(ON_BIND, 200), call(40, faces_at))
     states = [(at, o.state.face, o.state.faces) for at, o in presences(run) if o.state.face != "unknown"]
     faces_seq = [(f, n) for _at, f, n in states]
-    assert faces_seq == [("present", 1), ("present", 2), ("absent", 0), ("present", 2), ("present", 1)]
+    # ruling N6 (2026-12-18): the count is not part of the agreement; the latest count is
+    # published (quietly), so the one-face sample at 16.0 s shows as 1 and then 2 again
+    assert faces_seq == [("present", 1), ("present", 2), ("present", 1), ("present", 2), ("absent", 0), ("present", 2), ("present", 1)]
     two_at = next(at for at, f, n in states if (f, n) == ("present", 2))
-    assert 15_000 < two_at <= 15_500
+    assert 15_000 <= two_at <= 15_500  # N6: the first two-face sample, no agreement needed
     end = next(o for _at, o in presences(run) if o.episode_ended)
     assert end.state.faces == 2
 
@@ -694,7 +697,10 @@ def test_presence_samples_read_the_slot_by_peek_and_feed_nothing_else() -> None:
 
     def spy(person: Any, frame: DecodedFrame, wall_ms: int, fast: int) -> None:
         real(person, frame, wall_ms, fast)
-        held.append(person.streams["webcam"].slot.peek() is frame)
+        # ruling D1 (2026-12-18): on a frame that also gets a crop, the crop runs first and takes
+        # the frame; the presence check never takes one itself
+        cropped = any(t == frame.t_ms and crop for t, crop, det, _w in run.analyser.log if not det)
+        held.append(cropped or person.streams["webcam"].slot.peek() is frame)
 
     pipe._presence_sample = spy  # type: ignore[method-assign]
     feed(run, call(30, gone((20_000, 25_000)), speaking=True))
@@ -1175,7 +1181,9 @@ def test_session_start_logs_the_block_and_a_bad_block_never_stops_the_watcher(
     asyncio.run(main())
 
 
-def test_a_second_bind_cannot_change_the_block_but_presence_still_follows_it() -> None:
+def test_a_second_bind_changes_or_removes_the_block_and_presence_follows_it() -> None:
+    # ruling (kill switch, 2026-12-18): the watcher honours the API's re-bind: a changed block
+    # changes presence samples, no block stops them, and presence:false still applies
     async def main() -> None:
         first = parse_bind(bind_body(presence=True, face_every_time=API_BLOCK), BOOKING)
         other = {**API_BLOCK, "mode": "say", "presence_ms": 400, "presence_rule": {**API_BLOCK["presence_rule"], "interval_ms": 400}}
@@ -1191,13 +1199,16 @@ def test_a_second_bind_cannot_change_the_block_but_presence_still_follows_it() -
         seen = []
         for _ in range(200):
             await asyncio.sleep(0.01)
-            seen.append((s.bind.presence, s.bind.face_every_time))
+            if not seen or seen[-1] != (s.bind.presence, s.bind.face_every_time):
+                seen.append((s.bind.presence, s.bind.face_every_time))
             if not api.binds and not s.bind.presence:
                 break
         await asyncio.sleep(0.3)  # the worker thread applies the last re-bind
-        fet_after_each = {f for _p, f in seen}
-        assert fet_after_each == {first.face_every_time}
+        other_fet = parse_bind(bind_body(presence=True, face_every_time=other), BOOKING).face_every_time
+        assert [f for _p, f in seen] == [first.face_every_time, other_fet, None, first.face_every_time]
         assert s.bind.presence is False and s._pipeline.presence_fast_ms is None
+        phases = [p for p in log.phases() if p[1] in ("samples_changed", "samples_off")]
+        assert phases == [("info", "samples_changed"), ("info", "samples_off"), ("info", "samples_changed")]
         await s.finish("ended")
 
     asyncio.run(main())
@@ -1427,8 +1438,8 @@ def test_no_still_is_uploaded_when_the_bind_says_no_capture() -> None:
 
 #: (the API's answer to still-url, the watcher's outcome word, stops presence stills for the socket)
 STILL_ANSWERS = [
-    (classify(409, {"error": "cap_reached"}), "invalid", False),
-    (classify(409, {"error": "no_session"}), "no_session", False),
+    # ruling D6 (2026-12-18): cap_reached is its own word; no_session is retried once (its own test)
+    (classify(409, {"error": "cap_reached"}), "cap_reached", False),
     (classify(409, {"error": "no_recording"}), "no_recording", False),
     (classify(409, {"error": "erased"}), "erased", True),
     (classify(409, {"error": "stale_epoch"}), "stale_epoch", True),
@@ -1478,15 +1489,16 @@ def test_a_failed_upload_is_dropped_and_still_done_is_not_called(put: str, word:
     asyncio.run(main())
 
 
-def test_a_still_over_the_api_size_limit_is_refused_by_the_api_and_dropped() -> None:
+def test_a_still_over_the_api_size_limit_is_dropped_before_any_request() -> None:
+    # ruling (2026-12-18): the size is checked locally; no URL is asked for an oversized still
     async def main() -> None:
         api = FakeApi()
         s = _still_session(api)
         big = b"\xff\xd8" + b"x" * MAX_STILL_BYTES + b"\xff\xd9"
         s._dispatch([PresenceStillOut("3-1", big), PresenceStillOut("3-2", JPEG)])
         await _settle(40)
-        assert [b["episode"] for b in api.url_bodies] == ["3-1", "3-2"]
-        assert api_still_url_problems(api.url_bodies[0]) == ["bytes"]
+        assert [b["episode"] for b in api.url_bodies] == ["3-2"]
+        assert ("warn", "r1_watch_presence", {"phase": "still", "outcome": "too_big"}) in s._log.lines  # type: ignore[attr-defined]
         assert (s.presence_stills_sent, s.presence_stills_failed) == (1, 1)
 
     asyncio.run(main())
@@ -1653,3 +1665,142 @@ def test_detector_only_never_runs_the_landmarker_and_agrees_with_the_full_analys
         assert det_crop.full_frame and len(det_crop.faces) == len(det[1].faces)
     finally:
         analyser.close()
+
+
+# ── the tester's left-out defect tests (added once fixed) ──────────────────────
+
+# ── D1: an exception in a new presence call disturbs the analysis ──────────────
+
+
+class RaisingDetector(RecAnalyser):
+    def analyse(self, frame: DecodedFrame, crop_box: Any, detector_only: bool = False) -> FaceSample:
+        if detector_only:
+            self.log.append((frame.t_ms, False, True, frame.width))
+            raise RuntimeError("detector-only failed")
+        return super().analyse(frame, crop_box)
+
+
+def _boom(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("presence failed")
+
+
+SITES = {
+    "detector_only_analyse": None,
+    "tracker_fast_sample": (PresenceTracker, "fast_sample"),
+    "tracker_rule_start": (PresenceTracker, "rule_start"),
+    "tracker_rule_end": (PresenceTracker, "rule_end"),
+    "pipeline_presence_still_due": (pipeline_mod.CallPipeline, "_presence_still_due"),
+    "pipeline_presence_tick": (pipeline_mod.CallPipeline, "_presence_tick"),
+}
+
+
+@pytest.mark.parametrize("site", sorted(SITES))
+def test_D1_an_exception_in_any_presence_call_never_changes_what_the_rules_see(site: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    faces_at = gone((20_000, 30_000), (40_000, 46_000))
+    bind_off = replace(OFF_BIND, capture=True)
+    bind_on = replace(bind_off, face_every_time=FET)
+    off = feed(build(bind_off, None), call(60, faces_at, speaking=True))
+    target = SITES[site]
+    analyser = RaisingDetector() if target is None else RecAnalyser()
+    if target is not None:
+        monkeypatch.setattr(target[0], target[1], _boom)
+    on = feed(build(bind_on, 200, analyser=analyser), call(60, faces_at, speaking=True))
+    assert on.errors == 0, f"{on.errors} exceptions escaped the pipeline (the session counts them as invalid messages)"
+    assert [o for o in not_presence(on) if isinstance(o, FlagOut)] == [o for o in not_presence(off) if isinstance(o, FlagOut)]
+    assert on.pipe.frames_analysed == off.pipe.frames_analysed
+    assert on.analyser.crops == off.analyser.crops
+    assert on.taps == off.taps and on.identity == off.identity
+
+
+# ── D2: at 3 frames a second or fewer the presence rule never starts ───────────
+
+
+@pytest.mark.parametrize("fps", [3, 2])
+def test_D2_absent_is_published_at_low_frame_rates_as_step_one_did(fps: int) -> None:
+    leave = 20_000
+    step1 = feed(build(OFF_BIND, None), call(40, gone((leave, 30_000)), fps=fps))
+    step1_absent = [at for at, o in presences(step1) if o.state.face == "absent"]
+    assert step1_absent, "step 1 publishes absent at this frame rate"
+    on = feed(build(ON_BIND, 200), call(40, gone((leave, 30_000)), fps=fps))
+    on_absent = [at for at, o in presences(on) if o.state.face == "absent"]
+    assert on_absent and on_absent[0] - leave <= 2_500, f"fast mode at {fps} fps: absent never published ({episode_edges(on)})"
+
+
+# ── D3: a slow analyser makes presence checks back the call up ─────────────────
+
+
+class SimClock:
+    def __init__(self) -> None:
+        self.ms = float(T0)
+
+
+class SlowAnalyser(RecAnalyser):
+    def __init__(self, clock: SimClock, cost_ms: float) -> None:
+        super().__init__()
+        self.clock = clock
+        self.cost_ms = cost_ms
+
+    def analyse(self, frame: DecodedFrame, crop_box: Any, detector_only: bool = False) -> FaceSample:
+        self.clock.ms += self.cost_ms
+        return super().analyse(frame, crop_box, detector_only)
+
+
+def _run_in_real_time(bind: Any, ms: int | None, cost_ms: float, seconds: int, speaking: bool) -> tuple[Run, float]:
+    """Messages arrive in real time (media time + 100 ms); the call's worker handles them one by
+    one, so its wall clock is max(arrival, when it finished the previous one)."""
+    clock = SimClock()
+    analyser = SlowAnalyser(clock, cost_ms)
+    run = build(bind, ms, analyser=analyser, pool=AnalysisPool([analyser], clock=lambda: clock.ms / 1000), identity=False)
+    worst = 0.0
+    last_tick = None
+    for msg in call(seconds, gone((20_000, 30_000)), speaking=speaking):
+        t = _t(msg)
+        clock.ms = max(clock.ms, t + 100)
+        if msg["event"] == "video_separate_h264.data":
+            worst = max(worst, clock.ms - t)
+        run.pipe.handle(msg, int(clock.ms))
+        if last_tick is None or clock.ms - last_tick >= 200:
+            run.pipe.tick(int(clock.ms))
+            last_tick = clock.ms
+    run.pipe.finish()
+    return run, worst
+
+
+def test_D3_a_slow_analyser_backs_the_call_up_only_with_presence_on() -> None:
+    off, off_worst = _run_in_real_time(OFF_BIND, None, 150, 120, speaking=True)
+    on, on_worst = _run_in_real_time(ON_BIND, 200, 150, 120, speaking=True)
+    assert off_worst < 2_000
+    assert on_worst < 2_000, f"with presence on the worker falls {on_worst / 1000:.1f} s behind (off: {off_worst / 1000:.1f} s)"
+    assert on.pipe.stale_frames == off.pipe.stale_frames
+    assert [o for o in not_presence(on) if isinstance(o, FlagOut)] == [o for o in not_presence(off) if isinstance(o, FlagOut)]
+
+
+# ── D4: a single face sample is crossed when the episode start is chosen ───────
+
+
+def test_D4_the_episode_starts_after_the_last_face_sample_and_fires_1_4_s_later() -> None:
+    rule = presence_rule()
+    samples = [(t, 0 if t >= 10_000 and t != 10_800 else 1) for t in range(0, 20_000, 200)]
+    events = drive(rule, samples)
+    assert events == [(11_000 + 1_400, "start", 11_000, None)], events
+
+
+# ── D5: health busy_ms changes when the feature is on ──────────────────────────
+
+
+def test_D5_the_existing_busy_ms_health_counter_is_unchanged() -> None:
+    def run(bind: Any, ms: int | None) -> Run:
+        clock = SimClock()
+        analyser = SlowAnalyser(clock, 10)
+        r = build(bind, ms, analyser=analyser, pool=AnalysisPool([analyser], clock=lambda: clock.ms / 1000), identity=False)
+        return feed(r, call(30, gone((20_000, 25_000))))
+
+    off, on = run(OFF_BIND, None), run(ON_BIND, 200)
+    assert on.pipe.health_fields()["busy_ms"] == off.pipe.health_fields()["busy_ms"]
+
+
+# ── D6 (seam): the API's cap_reached answer is not a closed outcome word ───────
+
+
+def test_D6_cap_reached_is_classified_as_its_own_word() -> None:
+    assert classify(409, {"error": "cap_reached"}).outcome == "cap_reached"

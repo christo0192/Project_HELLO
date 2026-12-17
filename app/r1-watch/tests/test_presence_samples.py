@@ -6,15 +6,32 @@ An independent tester writes the full suite from ``pr4-for-tester.md``.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from typing import Any
 
+import pytest
 from fake_recall import audio_message, participant_event, synthetic_call, video_message
+from test_presence_samples_independent import JPEG as STILL_JPEG
+from test_presence_samples_independent import (
+    OFF_BIND,
+    ON_BIND,
+    RecAnalyser,
+    _still_session,
+    _t,
+    build,
+    call,
+    feed,
+    gone,
+    presences,
+)
 
+import r1_watch.session as session_mod
+from r1_watch.api_client import classify
 from r1_watch.contracts import FaceEveryTime, PresenceRule
 from r1_watch.engines import AnalysisPool
-from r1_watch.pipeline import CallPipeline, FlagOut, PipelineDeps
-from r1_watch.presence import PresenceOut
+from r1_watch.pipeline import CallPipeline, FlagOut, PipelineDeps, PresenceStillOut
+from r1_watch.presence import PresenceOut, PresenceState
 from r1_watch.session import LiveSession
 from r1_watch.testing import (
     FakeDecoder,
@@ -182,3 +199,182 @@ def test_presence_timing_does_not_depend_on_speaking() -> None:
     assert [(at, o) for at, o in outs if isinstance(o, FlagOut)] == [(at, o) for at, o in off_outs if isinstance(o, FlagOut)]
     assert pipe.frames_analysed == off.frames_analysed
     assert analyser.calls - analyser.detector_only == off_an.calls
+
+
+# ── fix round 2026-12-18: the rulings on the tester's findings ─────────────────
+# Helpers come from the independent file (same folder) so both drive the pipeline the same way.
+
+
+def _edges(run: Any, leave: int = 20_000, back: int = 30_000) -> tuple[int | None, int | None]:
+    """(absent published - leave, present published - back), media ms; quiet count updates ignored."""
+    ps = [(at, o) for at, o in presences(run) if o.state.face != "unknown" and not o.quiet]
+    a = next((at - leave for at, o in ps if o.state.face == "absent" and at >= leave), None)
+    b = next((at - back for at, o in ps if o.state.face == "present" and at >= back), None)
+    return a, b
+
+
+@pytest.mark.parametrize("fps", [1, 2, 3, 4, 10])
+@pytest.mark.parametrize("speaking", [False, True])
+def test_d2_absent_and_present_are_always_published_at_any_frame_rate(fps: int, speaking: bool) -> None:
+    """Ruling D2: the fast path never stays silent where step 1 speaks. The presence rule's floor
+    (every sample face-less for 1.4 s, two whole-frame samples agreeing) starts the episode when
+    the coverage test cannot be met; the end floor ends it likewise."""
+    step1 = _edges(feed(build(OFF_BIND, None), call(40, gone((20_000, 30_000)), fps=fps, speaking=speaking)))
+    on = feed(build(ON_BIND, 200), call(40, gone((20_000, 30_000)), fps=fps, speaking=speaking))
+    absent, present = _edges(on)
+    assert step1[0] is not None and step1[1] is not None
+    assert absent is not None and 1_400 <= absent <= 2_000, (fps, absent)
+    assert present is not None and present <= 1_400, (fps, present)
+    assert on.pipe.presence_episodes == 1 and on.errors == 0
+    if fps == 10:
+        assert (absent, present) == (1_400, 700)  # the coverage path, unchanged
+
+
+class _SkippingPool(AnalysisPool):
+    """Times out a fixed share of the detector-only checks (whole-frame and crop samples pass)."""
+
+    def __init__(self, analyser: Any, keep: Any) -> None:
+        super().__init__([analyser])
+        self.n = 0
+        self.keep = keep
+
+    def analyse(self, frame: Any, crop_box: Any, timeout_s: float, *, detector_only: bool = False) -> Any:
+        if detector_only:
+            self.n += 1
+            if not self.keep(self.n):
+                return None, 0
+        return super().analyse(frame, crop_box, timeout_s, detector_only=detector_only)
+
+
+@pytest.mark.parametrize("share,keep", [(30, lambda n: n % 10 not in (1, 4, 7)), (60, lambda n: n % 5 in (1, 3))])
+def test_d2_with_30_or_60_percent_of_checks_skipped_absent_still_comes_in_time(share: int, keep: Any) -> None:
+    analyser = RecAnalyser()
+    run = feed(build(ON_BIND, 200, analyser=analyser, pool=_SkippingPool(analyser, keep)), call(40, gone((20_000, 30_000))))
+    skipped, done = run.pipe.presence_skipped, run.pipe.presence_samples
+    assert abs(100 * skipped / (skipped + done) - share) <= 2
+    assert _edges(run) == (1_400, 1_000)
+
+
+def test_kill_switch_a_rebind_without_the_block_closes_the_episode_and_falls_back_to_step_one() -> None:
+    """Seam ruling: a later bind without ``face_every_time`` (the API's switch off) stops presence
+    samples live; an open episode closes with one final post (its id, ``episode_ended``); step 1
+    carries on; the block's return resumes presence samples with the next episode id."""
+    run = build(ON_BIND, 200)
+    pipe = run.pipe
+    msgs = list(call(60, gone((20_000, 30_000), (40_000, 50_000))))
+    split = next(i for i, m in enumerate(msgs) if m["event"] == "video_separate_h264.data" and _t(m) >= T0 + 22_000)
+    resume = next(i for i, m in enumerate(msgs) if m["event"] == "video_separate_h264.data" and _t(m) >= T0 + 35_000)
+    feed(run, iter(msgs[:split]), finish=False)
+    assert pipe.presence_fast_ms == 200 and pipe.presence.published == PresenceState("absent", 0, "on", "ok")
+    pipe.update_bind(replace(ON_BIND, face_every_time=None))
+    feed(run, iter(msgs[split:resume]), finish=False)
+    pipe.update_bind(ON_BIND)
+    feed(run, iter(msgs[resume:]))
+
+    outs = [(at, o) for at, o in presences(run)]
+    final = [(at, o) for at, o in outs if o.episode == "1-1" and o.episode_ended]
+    assert len(final) == 1 and final[0][1].fast and final[0][1].state.face == "absent"
+    assert 22_000 <= final[0][0] <= 22_300
+    between = [o for at, o in outs if final[0][0] < at < 35_000]
+    assert between and not any(o.fast or o.episode for o in between)  # step 1: no machine, no episode
+    back = next(o for at, o in outs if 30_000 <= at < 35_000 and o.state.face == "present")
+    assert back.episode is None
+    later = [(at, o) for at, o in outs if at >= 40_000 and o.state.face == "absent" and o.episode]
+    assert later and later[0][1].episode == "1-2" and later[0][0] == 41_400
+    assert run.errors == 0
+
+
+def test_no_session_keeps_the_episode_of_the_ending_present_on_the_heartbeat_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_mod, "PRESENCE_HEARTBEAT_S", 0.02)
+    from test_presence import _Api, _session
+
+    async def main() -> None:
+        api = _Api(outcomes=["no_session", "no_session", "ok", "ok"])
+        s = _session(api)
+        s._machine_id = "m1"
+        ended = PresenceOut(PresenceState("present", 1, "on", "ok"), None, "3-1", True, T0, None, True)
+        s._dispatch([ended])
+        await asyncio.sleep(0.12)
+        eps = [b.get("episode") for b in api.bodies]
+        assert eps[:3] == ["3-1", "3-1", "3-1"]  # held: the id stays until a post is accepted
+        assert all(e is None for e in eps[3:]) and len(eps) >= 4
+        s._presence_task.cancel()  # type: ignore[union-attr]
+
+    asyncio.run(main())
+
+
+def test_a_still_answered_no_session_is_retried_once_at_the_next_beat_then_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_mod, "PRESENCE_HEARTBEAT_S", 0.05)
+    from test_presence_samples_independent import FakeApi
+
+    async def main() -> None:
+        for answers, sent, failed in (
+            ([classify(409, {"error": "no_session"})], 1, 0),
+            ([classify(409, {"error": "no_session"})] * 2, 0, 1),
+        ):
+            api = FakeApi(still_answers=list(answers))
+            s = _still_session(api)
+            s._dispatch([PresenceStillOut("3-1", STILL_JPEG)])
+            await asyncio.sleep(0.01)
+            assert len(api.url_bodies) == 1 and (s.presence_stills_sent, s.presence_stills_failed) == (0, 0)
+            await asyncio.sleep(0.1)
+            assert [b["episode"] for b in api.url_bodies] == ["3-1", "3-1"]
+            assert (s.presence_stills_sent, s.presence_stills_failed) == (sent, failed)
+            await asyncio.sleep(0.1)
+            assert len(api.url_bodies) == 2  # never a third try
+            held = [f for _l, _e, f in s._log.lines if f.get("outcome") == "no_session"]  # type: ignore[attr-defined]
+            assert len(held) == (1 if sent else 2)
+
+    asyncio.run(main())
+
+
+def test_cap_reached_drops_the_still_carries_on_and_is_logged_once() -> None:
+    from test_presence_samples_independent import FakeApi, _settle
+
+    async def main() -> None:
+        cap = classify(409, {"error": "cap_reached"})
+        api = FakeApi(still_answers=[cap, cap, cap])
+        s = _still_session(api)
+        s._dispatch([PresenceStillOut(f"3-{i}", STILL_JPEG) for i in range(1, 5)])
+        await _settle(60)
+        assert len(api.url_bodies) == 4 and (s.presence_stills_sent, s.presence_stills_failed) == (1, 3)
+        lines = [f for _l, _e, f in s._log.lines if f.get("outcome") == "cap_reached"]  # type: ignore[attr-defined]
+        assert len(lines) == 1 and not s._presence_stills_stopped
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("bind,ms", [(OFF_BIND, None), (ON_BIND, 200)])
+def test_n6_a_face_count_flickering_1_2_never_leaves_a_stale_count(bind: Any, ms: int | None) -> None:
+    """N6: agreement is on face/video only; the latest count is published (quietly, so the
+    heartbeat carries it). Before, a 1/2 flicker never agreed and the old count stayed."""
+
+    def faces_at(rel: int) -> list[dict[str, Any]]:
+        if rel < 10_000:
+            return [face_spec()]
+        n = 1 + (rel // 100) % 2 if rel < 20_000 else 2
+        return [face_spec(cx=0.3 + 0.4 * k, h=0.3) for k in range(n)] if n > 1 else [face_spec()]
+
+    run = feed(build(bind, ms), call(30, faces_at))
+    states = [(at, o.state) for at, o in presences(run) if o.state.face != "unknown"]
+    assert all(st.face == "present" for _at, st in states)
+    # during the flicker both counts are published; afterwards the count is 2 within a second
+    counts = {st.faces for at, st in states if 10_000 <= at < 20_000}
+    assert counts == {1, 2}
+    assert run.pipe.presence.published == PresenceState("present", 2, "on", "ok")
+    assert any(st.faces == 2 for at, st in states if 20_000 <= at <= 21_000) or states[-1][1].faces == 2
+
+
+@pytest.mark.parametrize("bind,ms", [(OFF_BIND, None), (ON_BIND, 200)])
+def test_n6_a_0_1_flicker_around_the_absent_rule_never_says_absent(bind: Any, ms: int | None) -> None:
+    """A face found on every other frame for 10 s: step 1 needs two agreeing samples and the
+    presence rule needs every sample face-less, so neither ever says absent."""
+
+    def faces_at(rel: int) -> list[dict[str, Any]]:
+        if 10_000 <= rel < 20_000 and (rel // 100) % 2:
+            return []
+        return [face_spec()]
+
+    run = feed(build(bind, ms), call(30, faces_at))
+    assert not any(o.state.face == "absent" for _at, o in presences(run))
+    assert run.pipe.presence_episodes == 0
