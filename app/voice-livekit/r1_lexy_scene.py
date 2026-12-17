@@ -213,9 +213,9 @@ def parse_scene_packet(data: Any) -> tuple[ScenePacket | None, str]:
         obj = json.loads(bytes(data).decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None, "payload"
-    if not isinstance(obj, dict) or obj.get("v") != 1 or obj.get("kind") != "scene":
-        return None, "payload"
-    if isinstance(obj.get("v"), bool):
+    if not isinstance(obj, dict) or type(obj.get("v")) is not int or obj.get("v") != 1:
+        return None, "payload"  # D6: an int 1 only (not true, not 1.0)
+    if obj.get("kind") != "scene":
         return None, "payload"
     epoch = _whole(obj.get("epoch"), 0, 2**31 - 1)
     seq = _whole(obj.get("seq"), 0, 2**31 - 1)
@@ -223,12 +223,14 @@ def parse_scene_packet(data: Any) -> tuple[ScenePacket | None, str]:
     note_id, reason, machine = obj.get("note_id"), obj.get("reason"), obj.get("machine")
     if epoch is None or seq is None or age is None:
         return None, "payload"
-    if not isinstance(note_id, str) or not _ID_RE.match(note_id):
+    if not isinstance(note_id, str) or not _ID_RE.fullmatch(note_id):
         return None, "payload"
-    if reason not in REASONS or not isinstance(machine, str) or not _MACHINE_RE.match(machine):
+    if reason not in REASONS or not isinstance(machine, str) or not _MACHINE_RE.fullmatch(
+        machine
+    ):
         return None, "payload"
     look_id = obj.get("look_id")
-    if look_id is not None and (not isinstance(look_id, str) or not _LOOK_RE.match(look_id)):
+    if look_id is not None and (not isinstance(look_id, str) or not _LOOK_RE.fullmatch(look_id)):
         return None, "payload"
     has_note, has_failed = "note" in obj, "failed" in obj
     if has_note == has_failed:
@@ -245,7 +247,7 @@ def parse_scene_packet(data: Any) -> tuple[ScenePacket | None, str]:
             return None, "payload"
     second = obj.get("second_person")
     if second is not None and (
-        not isinstance(second, str) or not _ID_RE.match(second) or note is None
+        not isinstance(second, str) or not _ID_RE.fullmatch(second) or note is None
     ):
         return None, "payload"
     return ScenePacket(
@@ -386,6 +388,10 @@ class SceneGuard:
     previous: dict[str, Any] | None = None
     block: Callable[[], str | None] = lambda: None
     presence: Callable[[], str] = lambda: "present"
+    #: D7: told about a failure inside the step (the session counts it); never raises out
+    on_error: Callable[[BaseException], None] | None = None
+    #: D7: after a failure the rest of this reply gets the base rules only
+    failed: bool = False
     #: (the sentence as vetted, the subject) of every compliment the judge kept
     kept: list[tuple[str, str]] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
@@ -399,9 +405,18 @@ class SceneGuard:
     def vet(self, sentence: str) -> tuple[str, bool, bool]:
         """``(sentence or "", scene_kept, passed_noun_check)``.  A sentence seen before (the
         guard's re-vet of a praise- or summary-dropped one) gets the same answer."""
+        if self.failed:
+            return sentence, False, False
         if sentence in self._cache:
             return self._cache[sentence]
-        result = self._vet(sentence)
+        try:
+            result = self._vet(sentence)
+        except Exception as exc:  # noqa: BLE001 - D7: the base rules carry this reply
+            self.failed = True
+            with contextlib.suppress(Exception):
+                if self.on_error is not None:
+                    self.on_error(exc)
+            return sentence, False, False
         self._cache[sentence] = result
         if result[0]:
             self._cache.setdefault(result[0], result)
@@ -409,22 +424,23 @@ class SceneGuard:
 
     def _vet(self, sentence: str) -> tuple[str, bool, bool]:
         from r1_lexy_compliment import (
-            _CLAUSE_SPLIT, accuses, find, noun_subjects, reply_forbidden, strip_clauses, value_ok,
+            accuses, closed_world, find, reply_forbidden, sight_claim, strip_clauses,
         )
 
-        # 1. forbidden: the clause goes
+        # 1. the never-list (D2, every reply): the clause goes, a sentence still on it goes whole
         sentence, cut = strip_clauses(sentence, lambda c: bool(reply_forbidden(c)))
         if cut:
             self.reasons.append("forbidden")
         if not sentence:
             return "", False, False
-        # 2. accusing: on scene and second-person turns the sentence goes
+        # 2. accusing (D3): on scene and second-person turns the sentence goes
         if (self.scene_turn or self.second_person) and accuses(sentence):
             self.reasons.append("accuses")
             return "", False, False
         # 3. the judge, on compliment-shaped text only
         kept_subject = None
-        if find(sentence):
+        compliment = bool(find(sentence))
+        if compliment:
             blocked = self.block() if (self.scene_turn or self.offered) else "not_offered"
             offered = {} if blocked or self.second_person else self.offered
             sentence, kept_subject, why = self.compliments.judge(
@@ -435,22 +451,18 @@ class SceneGuard:
             self.reasons += [blocked] if (blocked and why) else why
             if not sentence:
                 return "", False, False
-        # 4. scene turns: a "you/your" value must be the note's
+        # 4. the closed world (D1): on a scene turn, and in any sentence with a compliment or a
+        # sight claim, every appearance word must be backed by the usable note
         passed = False
-        if self.scene_turn:
-            def wrong(clause: str) -> bool:
-                subjects = noun_subjects(clause)
-                return any(self.note is None or not value_ok(s, clause, self.note)
-                           for s in subjects)
-
-            pieces = _CLAUSE_SPLIT.split(sentence.strip())[0::2]
-            nouns = [c for c in pieces if noun_subjects(c)]
-            sentence, cut = strip_clauses(sentence, wrong)
-            if cut:
+        if self.scene_turn or compliment or sight_claim(sentence):
+            sentence, bad, backed = closed_world(sentence, self.note)
+            if bad:
                 self.reasons.append("wrong_value")
             if not sentence:
                 return "", False, False
-            passed = any(c in sentence for c in nouns if not wrong(c))
+            passed = backed and self.scene_turn
+        if kept_subject is not None and kept_subject not in find(sentence):
+            kept_subject = None
         kept = kept_subject is not None and self.marks_kept
         if kept_subject is not None:
             self.kept.append((sentence, kept_subject))
@@ -654,8 +666,9 @@ class SceneMixin:
     def _scene_fail(self, where: str, exc: BaseException) -> None:
         """One log line (the error's type only); after ``SCENE_MAX_FAILURES`` the scene is off."""
         self._scene_failures = int(getattr(self, "_scene_failures", 0) or 0) + 1
+        # D5: the type rides on a key the logger keeps (it keeps ``method`` for HTTP verbs only)
         self._scene_note(
-            "failed", warn=True, schema=where, method=type(exc).__name__[:64],
+            "failed", warn=True, schema=where, rejection_reason=type(exc).__name__[:64],
             option_count=self._scene_failures,
         )
         if self._scene_failures >= SCENE_MAX_FAILURES and self._scene is not None:
@@ -785,7 +798,7 @@ class SceneMixin:
         if len(text.split()) > HELD_MAX_WORDS:
             self._scene_note("window", schema="long_turn", turn_index=index)
             return
-        self._scene_note("window", schema="held", method=why, turn_index=index)
+        self._scene_note("window", schema="held", rejection_reason=why, turn_index=index)
         self._scene_record({
             "episode_id": episode, "flag_id": None, "transcript_turn_index": index,
             "spoken_at": self._scene_iso(rt.wall()), "speaker": "candidate",
@@ -1026,6 +1039,7 @@ class SceneMixin:
             previous=info.previous if info else None,
             block=lambda: self._scene_block(rt),
             presence=self._scene_presence_now,
+            on_error=lambda exc: self._scene_fail("guard", exc),
         )
         if info is not None:
             info.guard = guard
@@ -1128,7 +1142,7 @@ class SceneMixin:
             "session_id": session_id, "epoch": newest.epoch, "machine": newest.machine,
             "look_id": secrets.token_hex(6), "reason": "compliment",
         }
-        self._scene_note("look", schema="compliment", method=why,
+        self._scene_note("look", schema="compliment", rejection_reason=why,
                          option_count=rt.compliment_looks)
         task = asyncio.ensure_future(rt.looker(LOOK_PATH, body))
         rt.posts.add(task)
@@ -1260,7 +1274,7 @@ class SceneMixin:
             kind="second_person_ask", source=source, note_id=ask.note_id,
             episode_id=f"sp-{ask.appearance}",
         ))
-        self._scene_note("ask", schema="spoken", method=source, option_count=rt.asks)
+        self._scene_note("ask", schema="spoken", phase=source, option_count=rt.asks)
         try:
             await self._say_text(  # type: ignore[attr-defined]
                 line, interruptible=False, marker=ASK_MARKER, voice=INTERVIEWER
@@ -1330,6 +1344,8 @@ class SceneMixin:
     ) -> None:
         """After a bot row is written (and after the face hook: face kinds win): its vision row.
         Precedence: second_person_ask > step_out > compliment > scene_answer."""
+        from r1_lexy_compliment import subject_said
+
         rt = self._scene
         if rt is None or slot is None or not isinstance(index, int):
             return
@@ -1358,7 +1374,9 @@ class SceneMixin:
             info.counted = True  # an offer is used only when the reply carrying it is said
             rt.compliments.offers += 1
         guard = info.guard
-        spoken = [(s, subj) for s, subj in (guard.kept if guard else []) if s and s in said]
+        spoken = [  # D8: a barge-in after the subject word still counts the compliment as given
+            (s, subj) for s, subj in (guard.kept if guard else []) if subject_said(s, subj, said)
+        ]
         if guard is not None and guard.reasons:
             self._scene_note("compliment", schema="dropped", option_count=len(guard.reasons))
             guard.reasons = []
@@ -1367,7 +1385,7 @@ class SceneMixin:
             subject = subj
             rt.compliments.record(subj, info.unprompted, info.note_id)
             self._scene_note("compliment", schema="kept",
-                             method="unprompted" if info.unprompted else "prompted")
+                             phase="unprompted" if info.unprompted else "prompted")
         row = {**base, "source": "generated"}
         if info.second is not None:
             row.update(episode_id=f"sp-{info.second.appearance}", kind="second_person_ask",

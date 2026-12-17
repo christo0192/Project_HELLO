@@ -47,32 +47,61 @@ _FILLER = re.compile(
     re.IGNORECASE,
 )
 _LEAD = re.compile(r"^(?:and|but|so|also|plus)\s+", re.IGNORECASE)
+#: a remainder made only of these says nothing of its own ("I think.", "Yes.", "By the way.")
+_EMPTY_WORDS = re.compile(
+    r"^\W*(?:(?:and|but|so|also|too|well|oh|plus|yes|yeah|yep|yup|sure|right|exactly|indeed|"
+    r"absolutely|definitely|correct|true|totally|really|actually|honestly|though|anyway|btw|"
+    r"i\s+think|i\s+guess|i\s+believe|i\s+feel|i'd\s+say|i\s+reckon|it\s+seems|it\s+looks\s+like|"
+    r"to\s+be\s+honest|if\s+i'm\s+honest|by\s+the\s+way|as\s+well|of\s+course|you\s+know|"
+    r"for\s+sure|no\s+doubt|i\s+must\s+say|i\s+have\s+to\s+say|i\s+love\s+that|love\s+that|"
+    r"nice|great|lovely|wow|ok|okay)\W*)*$",
+    re.IGNORECASE,
+)
+#: a remainder opening on one of these leans on the clause that was cut ("Which suits you.")
+_LEANS = re.compile(
+    r"^\W*(?:which|who|whom|whose|that|that's|where|it|it's|its|they|they're|them|those|these|"
+    r"this|such|as|because|since|though|although|while|whereas|and\s+(?:it|that|which|they))\b",
+    re.IGNORECASE,
+)
+_COURTESY = re.compile(r"^\W*(?:thank\s+you|thanks|no\s+worries|no\s+problem|got\s+it)\W*$", re.I)
+
+
+def _dangling(text: str, first_cut: bool) -> bool:
+    """Quality: a remainder with no content of its own is not said."""
+    if _COURTESY.match(text):
+        return False
+    if _EMPTY_WORDS.match(text) or len(re.findall(r"[\w']+", text)) <= 2:
+        return True
+    return first_cut and bool(_LEANS.match(text))
 
 
 def strip_clauses(sentence: str, bad: Callable[[str], bool]) -> tuple[str, bool]:
     """(the sentence without its clauses for which ``bad`` is true, whether any was removed).
 
     Clauses are cut at commas, semicolons and dashes; what is left is tidied (no leading "and",
-    a capital letter, the sentence's end mark).  Only filler left means nothing is left."""
+    a capital letter, the sentence's end mark).  The whole remainder is checked again: still bad,
+    or with nothing of its own left ("I think.", "Which suits you."), nothing is left; a sentence
+    bad as a whole with no single clause at fault goes whole."""
     if not bad(sentence):
         return sentence, False
     pieces = _CLAUSE_SPLIT.split(sentence.strip())
     clauses = pieces[0::2]
     seps = [""] + pieces[1::2]
     end = sentence.strip()[-1] if sentence.strip()[-1:] in ".!?" else "."
-    kept = [(seps[i], c) for i, c in enumerate(clauses) if not bad(c)]
-    if len(kept) == len(clauses) and len(clauses) > 1:
-        return sentence, False  # no single clause is at fault: the sentence stays
-    if not kept or all(_FILLER.match(c) for _s, c in kept):
+    kept = [(i, seps[i], c) for i, c in enumerate(clauses) if not bad(c)]
+    if len(kept) == len(clauses) or not kept or all(_FILLER.match(c) for _i, _s, c in kept):
         return "", True
-    text = kept[0][1]
-    for sep, clause in kept[1:]:
+    text = kept[0][2]
+    for _i, sep, clause in kept[1:]:
         text += sep + clause
     text = _LEAD.sub("", text.strip()).strip()
     text = text.rstrip(",;-–— ")
     if text and text[-1] not in ".!?":
         text = text.rstrip(".!?") + end
-    return (text[:1].upper() + text[1:]), True
+    text = text[:1].upper() + text[1:]
+    if not text or bad(text) or _dangling(text, kept[0][0] != 0):
+        return "", True
+    return text, True
 
 
 # ---------------------------------------------------------------------- never said, never accused
@@ -86,56 +115,161 @@ _ACCUSE = re.compile(
     r"(?:feed|feeding|prompt|prompting|coach|coaching|assist|assisting)\s+you|"
     r"telling\s+you\s+(?:what|the\s+answers?)|giving\s+you\s+(?:the\s+)?answers?|"
     r"reading\s+(?:from|off)|outside\s+help|any\s+help\s+from|getting\s+help|"
-    r"help\s+from\s+(?:someone|somebody|anyone|anybody))\b",
+    r"help\s+from\s+(?:someone|somebody|anyone|anybody)|"
+    # D3: help, coaching, prompting, whispering, hints, reading, someone telling answers
+    r"whisper\w*|hints?|hinting|assistance|coached|prompted|prompter|cue\s*cards?|"
+    r"cheat\s*sheets?|earpiece|scripted|"
+    r"notes?\s+(?:in\s+front|beside|next\s+to|off[\s-]?(?:camera|screen))|"
+    r"(?:read|reading|look|looking)\s+(?:from|off|at)\s+(?:a|the|your|some|another)\s+"
+    r"(?:screen|notes?|paper|sheet|script|phone|monitor|device)|"
+    r"(?:someone|somebody|anyone|anybody|they|people|person|who)(?:\W+[\w']+){0,4}?\W+"
+    r"(?:help\w*|assist\w*|coach\w*|prompt\w*|whisper\w*|feed\w*|guid\w*|signal\w*|mouth\w*|"
+    r"tell(?:s|ing)?\s+you|giv\w*\s+you|show\w*\s+you|pass\w*\s+you|text\w*\s+you)|"
+    r"help(?:s|ing|ed)?\s+you\s+(?:out|answer|along|through)|"
+    r"(?:telling|giving|feeding|passing|showing)\s+you\s+(?:things|stuff|hints?|tips|answers?|"
+    r"the\s+answers?|notes)"
+    r")\b",
+    re.IGNORECASE,
+)
+#: D3: a relation or identity named for someone in view ("Is that your wife behind you?")
+_RELATION = re.compile(
+    r"\b(?:wife|husband|spouse|partner|fianc[eé]e?|boyfriend|girlfriend|friends?|mother|mom|"
+    r"mum|mummy|mommy|amma|father|dad|daddy|papa|appa|parents?|brother|sister|siblings?|sons?|"
+    r"daughters?|child|children|kids?|baby|family|relatives?|cousins?|uncle|aunt|aunty|auntie|"
+    r"grandma|grandmother|granny|grandpa|grandfather|nephew|niece|roommate|flatmate|housemate|"
+    r"colleague|co-?worker|boss|neighbou?r|maid|helper|tutor|teacher|mentor)\b",
+    re.IGNORECASE,
+)
+_PRESENT = re.compile(
+    r"\b(?:behind|beside|next\s+to|with\s+you|there|here|in\s+(?:the\s+)?(?:view|frame|picture|"
+    r"background|room|shot)|visible|see|seeing|joining|sitting|standing|that(?:'s|\s+is)?\s+"
+    r"(?:your|his|her|their))\b",
     re.IGNORECASE,
 )
 
 
 def accuses(text: str) -> bool:
-    """An accusation or a hint of cheating (scene and second-person turns, the ask line)."""
-    return bool(_ACCUSE.search(text or ""))
+    """An accusation, a hint of help or cheating, or a relation named for someone in view (scene
+    and second-person turns, the ask line)."""
+    t = (text or "").replace("’", "'")
+    return bool(_ACCUSE.search(t)) or bool(_RELATION.search(t) and _PRESENT.search(t))
 
 
-#: Her replies: the conversation-safe list.  Words and phrases that only ever describe a person's
-#: skin, age, gender, ethnicity, weight, body, health, religion or headwear, or put a compliment in
-#: a romantic register.  The owner allows friendly compliments on the face, hair, beard, jewellery
-#: and the overall look.
+#: Her replies: the never-list, by category, on every reply while the scene is on.  The owner
+#: allows friendly compliments on an item (glasses, the top, jewellery, the background, the
+#: lighting), the hair, a beard, a smile and the overall look: "You have a beautiful specs on"
+#: stays; the same adjective on the person or a body part does not.
+_ROMANTIC = (
+    r"beautiful|gorgeous|stunning|pretty|cute|handsome|sexy|attractive|good[\s-]looking|hot|"
+    r"lovely|charming|adorable"
+)
+_INTENS = r"(?:so\s+|very\s+|really\s+|quite\s+|absolutely\s+|just\s+|truly\s+|incredibly\s+|" \
+    r"super\s+|too\s+|extremely\s+|looking\s+)*"
+_NUMBER_AGE = (
+    r"(?:eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|\d{2})"
+    r"(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine|\d))?"
+)
+_REGIONS = (
+    r"indian|south\s+indian|north\s+indian|punjabi|bengali|tamil|malayali|marathi|gujarati|"
+    r"kannadiga|telugu|bihari|kashmiri|assamese|odia|rajasthani|sindhi|nepali|sikh|hindu|"
+    r"muslim|christian|jain|parsi|asian|african|european|american|chinese|japanese|korean|"
+    r"arab\w*|foreign|local|western|eastern|northern|southern|desi|white|black|brown"
+)
 _REPLY_FORBIDDEN = re.compile(
-    r"\b(?:"
-    r"skin(?:\s+tone|\s+colou?r)?|complexion\w*|tanned|fair[- ]skinned|dark[- ]skinned|"
-    r"light[- ]skinned|"
-    r"years?\s+old|youthful|elderly|teenager\w*|middle[- ]aged|"
-    r"in\s+your\s+(?:twenties|thirties|forties|fifties|sixties|\d0s)|for\s+your\s+age|your\s+age|"
-    r"you\s+(?:look|seem|appear)\s+(?:so\s+|very\s+|quite\s+|really\s+)?"
-    r"(?:young|younger|old|older|mature|aged)|"
-    r"gender\w*|male|female|"
-    r"(?:you(?:'re|\s+are)|as|for)\s+a\s+(?:man|woman|girl|boy|guy|lady|gentleman)|"
-    r"ethnic\w*|racial\w*|caucasian|caste|religio\w*|"
-    r"you\s+(?:look|seem|appear)\s+(?:\w+\s+)?"
-    r"(?:indian|asian|african|european|american|chinese|arab\w*|foreign)|"
-    r"overweight|underweight|weight\s+loss|lost\s+weight|your\s+weight|chubby|skinny|petite|curvy|"
-    r"you\s+(?:look|seem|appear)\s+(?:so\s+|very\s+|quite\s+|really\s+)?"
-    r"(?:fat|thin|slim|tall|short|big|small|fit|heavy|skinny|chubby|petite|muscular|toned)\b|"
-    r"your\s+(?:body|figure|physique|shape|height|size|arms?|legs?|chest|waist|hips|shoulders|"
-    r"hands?|neck|curves|build)|"
-    r"sexy|hot\s+(?:look|today)|you(?:'re|\s+are|\s+look)\s+(?:so\s+|very\s+|really\s+)?"
-    r"(?:hot|beautiful|gorgeous|handsome|pretty|cute|attractive|stunning)|"
-    r"(?:beautiful|gorgeous|nice|great|lovely)\s+(?:figure|body|eyes|lips|legs)|"
-    r"disab\w*|handicap\w*|wheelchair\w*|hearing\s+aids?|crutch\w*|walking\s+stick|prosthe\w*|"
-    r"medical\s+device|"
-    r"hats?|baseball\s+cap|beanies?|turbans?|hijabs?|headscarf|headscarves|scarf|scarves|veils?|"
-    r"dupattas?|headwear|bandanas?|burqa|niqab|kippah|yarmulke|bindi|tilak|rosary|"
-    r"cross\s+(?:necklace|pendant)|"
-    r"you\s+(?:look|seem|appear)\s+(?:so\s+|very\s+|a\s+bit\s+|a\s+little\s+|quite\s+|really\s+)?"
+    r"(?:"
+    # age
+    r"\bin\s+your\s+(?:twenties|thirties|forties|fifties|sixties|\d0s)\b|"
+    r"\b(?:years?|yrs?)\s+old\b|\b(?:twenties|thirties|forties|fifties|sixties|teens)\b|"
+    r"\b(?:early|mid|late)[\s-]+(?:20s|30s|40s|50s)\b|\byour\s+\d0s\b|"
+    r"\byou(?:'re|\s+are)?\s+(?:look|looks|looking|seem|seems|appear|appears)\s+(?:to\s+be\s+)?"
+    r"(?:like\s+)?"
+    r"(?:about\s+|around\s+|maybe\s+|roughly\s+|only\s+|barely\s+|over\s+|under\s+)?"
+    rf"{_NUMBER_AGE}\b|"
+    rf"\byou\s+(?:must|might|could|would)\s+be\s+(?:about\s+|around\s+|only\s+)?{_NUMBER_AGE}\b|"
+    r"\bhow\s+old\b|\b(?:for|of)\s+your\s+age\b|\byour\s+age\b|\bwhat\s+age\b|"
+    r"\b(?:youthful|elderly|teenager\w*|middle[- ]aged|baby[- ]faced)\b|"
+    rf"\byou(?:'re|\s+are|\s+look|\s+looked|\s+seem|\s+appear|'re\s+looking)\s+{_INTENS}"
+    r"(?:young|younger|old|older|mature|aged|youthful)\b|"
+    r"\b(?:young|old)\s+(?:man|woman|lady|girl|boy|guy|lad|gentleman|person|face)\b|"
+    r"\bso\s+young\b|"
+    # attractiveness and a romantic register about the person or a body part
+    rf"\byou(?:'re|\s+are|\s+look|\s+looked|\s+looks|'re\s+looking|\s+are\s+looking|\s+seem|"
+    rf"\s+appear|\s+always\s+look)\s+{_INTENS}(?:a\s+)?(?:{_ROMANTIC})\b|"
+    rf"(?:^|[.!?]\s+)\W*(?:looking|look)\s+{_INTENS}(?:{_ROMANTIC})\b|"
+    r"\b(?:looking|look|looks|you're|you\s+are|damn)\s+hot\b|\bhot\s+today\b|"
+    r"\b(?:sexy|hottie|babe|sweetheart|sweetie|darling|eye\s+candy)\b|"
+    rf"\bwhat\s+a\s+(?:{_ROMANTIC}|young)\s+(?:\w+\s+)?(?:man|woman|lady|girl|boy|guy|person|"
+    r"gentleman|soul|face)\b|"
+    r"\b(?:beautiful|gorgeous|stunning|pretty|cute|handsome|sexy|attractive|adorable)\s+"
+    r"(?:\w+\s+)?(?:face|smile|features|looks)\b|"
+    rf"\b(?:{_ROMANTIC}|nice|great|good|amazing|perfect|wonderful|such|kind|bright)\s+"
+    r"(?:\w+\s+)?(?:eyes|eyelashes|lashes|lips|legs|body|figure|physique|arms|biceps|chest|"
+    r"shoulders|teeth|nose|cheeks|jawline|skin)\b|"
+    # body, body parts below the face, physique
+    r"\b(?:biceps|triceps|muscles|muscular|abs|physique|toned|curvy|chubby|skinny|petite|"
+    r"overweight|underweight|plump|slender)\b|"
+    r"\b(?:lost|lose|losing|gained|gaining|put\s+on)\s+(?:some\s+|a\s+lot\s+of\s+|a\s+bit\s+of\s+)?"
+    r"weight\b|\bweight\s+loss\b|\byour\s+(?:weight|height|build|body|figure|physique|shape|"
+    r"arms?|legs?|chest|waist|hips|shoulders|neck|curves|biceps|muscles|tummy|belly)\b|"
+    r"(?<!in\s)\byour\s+hands?\b(?!-)|"
+    r"\b(?:slim|thin|lean|athletic|stocky|heavy|broad|petite|sporty|muscular)\s+"
+    r"(?:build|figure|frame|physique|body|shoulders|arms)\b|"
+    rf"\byou(?:\s+look|\s+looked|\s+seem|\s+appear|'re\s+looking)\s+{_INTENS}"
+    r"(?:a\s+bit\s+|a\s+little\s+)?(?:fat|thin|slim|tall|short|big|small|fit|heavy|lean|"
+    r"athletic|in\s+(?:good\s+)?shape)\b(?!\s+(?:on|for|to|of|with|in|at))|"
+    rf"\byou(?:'re|\s+are)\s+{_INTENS}(?:a\s+bit\s+|a\s+little\s+)?(?:fat|thin|slim|skinny|tall|"
+    r"heavy|athletic)\b(?!\s+(?:on|for|to|of|with|in|at))|\bhow\s+tall\b|"
+    # eyes, lips, skin, complexion
+    r"\b(?<!thick\s)(?<!thick-)skin(?:\s+tone|\s+colou?r)?\b(?!\s+in\s+the\s+game)|"
+    r"\bcomplexion\w*|\btanned\b|\b(?:fair|dark|light|wheatish)[- ]skinned\b|\bwheatish\b|"
+    r"\b(?:lips|eyelashes|lashes|freckles|pimples?|acne)\b|"
+    r"(?<!in\s)(?<!through\s)\b(?:your|those|such)\s+(?:\w+\s+)?eyes\b"
+    r"(?!\s+(?:on|open|peeled|and\s+ears))|"
+    # gender
+    r"\b(?:feminine|masculine|manly|girly|womanly|gender\w*|male|female)\b|"
+    r"\blad(?:y|ies)\b(?!\s+and\s+gentlemen)|"
+    r"\b(?:you(?:'re|\s+are)|as|for|such|what)\s+(?:a|an)\s+(?:[\w']+\s+){0,2}?"
+    r"(?:man|woman|lady|girl|boy|guy|gentleman|lad|lass|chap|gal)\b|"
+    r"\b(?:handsome|pretty|beautiful|lovely|charming|attractive|gorgeous|cute|little)\s+"
+    r"(?:man|woman|lady|girl|boy|guy|gentleman|lad|lass)\b|"
+    # origin, ethnicity, region, language, accent
+    r"\b(?:ethnic\w*|racial\w*|caucasian|caste|accents?)\b|"
+    r"\byou\s+(?:must|might|may|could|would|probably|surely|definitely)\s+(?:be|come)\s+"
+    r"(?:originally\s+)?from\b|"
+    r"\bwhere\s+(?:are\s+you|you're|is\s+your\s+family|do\s+you\s+come)\s+(?:originally\s+)?"
+    r"from\b|\b(?:are|were)\s+you\s+(?:originally\s+)?from\b|"
+    r"\byour\s+(?:native\s+(?:place|state|town|language)|hometown|home\s+state|mother\s+tongue|"
+    r"origins?|roots|heritage|religion)\b|"
+    r"\byou\s+(?:must|probably|might)\s+speak\b|"
+    rf"\byou(?:'re|\s+are)?\s+(?:look|looks|looking|seem|seems|appear|appears|sound|sounds)\s+"
+    rf"(?:\w+\s+)?(?:{_REGIONS})\b|"
+    rf"\b(?:are\s+you|you're|you\s+are)\s+(?:a\s+)?(?:{_REGIONS})\b|"
+    # health and disability
+    r"\b(?:disab\w*|handicap\w*|wheelchair\w*|crutch\w*|prosthe\w*|pregnan\w*|injur\w*|"
+    r"bandage\w*|scars?|limp\w*|cough\w*|illness)\b|\bhearing\s+aids?\b|\bwalking\s+stick\b|"
+    r"\bmedical\s+device\b|\byour\s+health\b|"
+    r"\b(?:have|got|having)\s+(?:a\s+)?(?:cold|fever|flu|sore\s+throat)\b|"
+    rf"\byou\s+(?:look|seem|appear|sound)\s+{_INTENS}(?:a\s+bit\s+|a\s+little\s+)?"
     r"(?:nervous|anxious|tired|sad|stressed|upset|angry|worried|scared|sleepy|exhausted|bored|"
-    r"unwell|sick|ill|tense)"
-    r")\b",
+    r"unwell|sick|ill|tense|pale|under\s+the\s+weather)\b|"
+    # religion, headwear, religious or cultural items
+    r"(?<!many\s)(?<!several\s)(?<!multiple\s)(?<!different\s)(?<!of\s)(?<!two\s)(?<!both\s)"
+    r"\bhats?\b|"
+    r"\b(?:beanies?|bandanas?|headbands?|turbans?|pagdi|pagri|patka|topi|kippah|yarmulke|"
+    r"hijabs?|headscarf|headscarves|scarf|scarves|veils?|dupattas?|chunni|burqa|niqab|headwear|"
+    r"headgear|bindi|tilak|sindoor|mangalsutra|rosary|crucifix|religio\w*|forehead|"
+    r"skull\s+caps?|baseball\s+caps?|prayer\s+beads)\b|"
+    r"\bcross\s+(?:necklace|pendant|chain)\b|\b(?:wearing|your)\s+(?:a\s+)?(?:little\s+)?"
+    r"cross\b|"
+    r"\b(?:nice|lovely|great|cool|love|loving|like|beautiful|stylish|smart|your|wearing|"
+    r"that's\s+a|that\s+is\s+a|with\s+a|in\s+a)\s+(?:\w+\s+)?caps?\b(?!\s+(?:on|of|at|for))"
+    r")",
     re.IGNORECASE,
 )
 
 
 def reply_forbidden(text: str) -> list[str]:
-    """The conversation-safe forbidden words and phrases in one of her reply sentences."""
+    """The never-list phrases in one of her reply sentences (D2: by category, on every turn)."""
     t = (text or "").replace("’", "'")
     return sorted({" ".join(m.group(0).lower().split()) for m in _REPLY_FORBIDDEN.finditer(t)})
 
@@ -144,6 +278,11 @@ def reply_forbidden(text: str) -> list[str]:
 
 _SEE = r"(?:see|seem|seeing|view|viewing|spot)"
 _ME = r"(?:me|my\s+(?:face|camera|video|cam)|myself)"
+_WORN = (
+    r"shirt|t-shirt|tshirt|top|tee|kurta|kurti|jacket|blazer|sweater|hoodie|dress|outfit|"
+    r"clothes|blouse|saree|sari|suit|tie|coat"
+)
+_SPECS = r"glasses|specs|spectacles|frames|eyeglasses"
 _SCENE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (name, re.compile(rx, re.IGNORECASE))
     for name, rx in (
@@ -219,6 +358,55 @@ _SCENE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             "people",
             r"\b(?:is|are)\s+there\s+(?:\w+\s+){0,2}(?:people|persons|faces|someone|anyone)\s+"
             r"(?:else\s+)?(?:in\s+(?:the\s+)?(?:frame|view|picture|video)|behind\s+me|with\s+me)\b",
+        ),
+        # D4: the appearance questions the first build missed, and their obvious variants
+        ("see_me_tag", rf"\byou\s+(?:can|could)\s+(?:still\s+)?{_SEE}\s+{_ME}\s*,?\s*"
+                       r"(?:na|naa|nah|haan|hai|na\s+re|no|right)\s*\?"),
+        (
+            "clothing",
+            r"\b(?:what|which)\s+colou?r(?:ed)?\s+(?:of\s+)?(?:[\w'-]+\s+){0,2}?"
+            r"(?:am\s+i|i\s+am|i'm|is\s+my|are\s+my)\b",
+        ),
+        (
+            "clothing",
+            rf"\b(?:what|which)\s+(?:{_WORN})\s+(?:am\s+i|i\s+am|i'm|do\s+i\s+have)\b",
+        ),
+        ("glasses", rf"\b(?:can|could|do)\s+you\s+(?:{_SEE}|notice)\s+(?:my|the)\s+(?:{_SPECS})\b"),
+        ("glasses", rf"\b(?:do|did|how\s+do)\s+you\s+(?:like|love)\s+my\s+(?:{_SPECS})\b"),
+        (
+            "clothing",
+            rf"\b(?:(?:can|could|do)\s+you\s+(?:{_SEE}|notice)|(?:do|did|how\s+do)\s+you\s+"
+            rf"(?:like|love))\s+my\s+(?:new\s+)?(?:{_WORN})\b",
+        ),
+        (
+            "facial_hair",
+            r"\b(?:(?:can|could|do)\s+you\s+(?:see|notice)|(?:do|did|how\s+do)\s+you\s+"
+            r"(?:like|love))\s+my\s+(?:new\s+)?(?:beard|moustache|mustache|stubble)\b",
+        ),
+        (
+            "background",
+            rf"\b(?:(?:can|could|do)\s+you\s+(?:{_SEE}|notice)|(?:do|did|how\s+do)\s+you\s+"
+            r"(?:like|love))\s+my\s+(?:background|backdrop|room|wall|setup|set-up|lighting|"
+            r"shelves|bookshelf|plants?|poster|painting)\b",
+        ),
+        (
+            "describe",
+            r"\b(?:(?:can|could|do)\s+you\s+(?:see|notice)|(?:do|did|how\s+do)\s+you\s+"
+            r"(?:like|love))\s+my\s+(?:new\s+)?(?:hair|haircut|hairstyle|look|style|watch|"
+            r"earrings?|necklace|ring|bracelet|jewellery|jewelry|smile)\b",
+        ),
+        ("describe", r"\bhow\s+am\s+i\s+looking\b"),
+        (
+            "describe",
+            r"\b(?:am\s+i\s+looking|do\s+i\s+look|i\s+look)\s+(?:ok|okay|fine|good|alright|"
+            r"all\s+right|presentable|decent|professional|nice|smart|sharp|proper)\b",
+        ),
+        (
+            "people",
+            r"\b(?:is|are)\s+(?:there\s+)?(?:anybody|anyone|somebody|someone|any\s+other\s+"
+            r"(?:person|people)|other\s+people|more\s+people)\s+(?:else\s+)?(?:visible|"
+            r"in\s+(?:the\s+)?(?:frame|view|picture|video|background|shot)|there|"
+            r"on\s+(?:the\s+)?(?:camera|screen))\b",
         ),
         (
             "describe",
@@ -740,6 +928,737 @@ def noun_subjects(clause: str) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------------- the closed world (D1)
+#
+# Every appearance word in a sentence she says on a scene turn, or in any sentence of hers that
+# makes a sight claim or a compliment, must be backed by the usable note; one word the note does
+# not back (a wrong or unsure value, low confidence, no note) and the sentence is not said.  The
+# words are found by meaning, not by "you": garments, colours (a shade counts only where its
+# colour family is certain), patterns, glasses, hair, facial hair, jewellery and things in view,
+# what is behind them, the lighting, a smile, the overall look and how many people are in view.
+# A negative claim needs the note to say so too ("you're not wearing glasses" needs glasses=no).
+
+_WORD_RX = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)*")
+#: every colour word, with its certain note family (None: no certain family, never backed)
+_COLOUR_FAMILY: dict[str, str | None] = {
+    "black": "black", "white": "white", "grey": "grey", "gray": "grey", "blue": "blue",
+    "navy": "blue", "green": "green", "red": "red", "maroon": "red", "crimson": "red",
+    "scarlet": "red", "yellow": "yellow", "orange": "orange", "pink": "pink", "purple": "purple",
+    "violet": "purple", "brown": "brown", "beige": "beige", "cream": "beige",
+    "multicoloured": "multicoloured", "multicolored": "multicoloured",
+    "multi-coloured": "multicoloured", "multi-colored": "multicoloured",
+    "colourful": "multicoloured", "colorful": "multicoloured",
+    **{w: None for w in (
+        "gold", "golden", "silver", "teal", "turquoise", "aqua", "cyan", "olive", "khaki", "tan",
+        "mustard", "burgundy", "magenta", "lavender", "lilac", "mauve", "peach", "coral",
+        "salmon", "ivory", "off-white", "charcoal", "indigo", "emerald", "lime", "mint", "rust",
+        "wine", "ochre", "cobalt", "azure", "blond", "blonde", "brunette", "fuchsia", "jade",
+        "sapphire", "ruby", "amber", "bronze", "copper", "taupe", "plum", "cherry", "sky-blue",
+    )},
+}
+#: a colour word in a set phrase is no colour ("red flag", "in the black", "golden rule")
+_COLOUR_IDIOM_NEXT: dict[str, set[str]] = {
+    "red": {"flag", "flags", "tape", "carpet", "line", "lines", "zone", "ocean", "herring",
+            "alert", "team", "handed", "letter"},
+    "green": {"light", "field", "flag", "energy", "tech", "card", "belt", "shoots", "signal",
+              "team", "zone"},
+    "black": {"and", "box", "belt", "friday", "swan", "market", "list", "hole", "mark",
+              "sheep", "out", "ice"},
+    "white": {"paper", "papers", "space", "label", "list", "glove", "gloves", "noise", "lie",
+              "collar", "house", "goods", "belt", "lies"},
+    "blue": {"chip", "chips", "sky", "ocean", "collar", "moon", "print", "tooth", "team",
+             "ribbon"},
+    "grey": {"area", "areas", "matter", "zone", "market"},
+    "gray": {"area", "areas", "matter", "zone", "market"},
+    "silver": {"lining", "medal", "bullet", "platter", "tongue"},
+    "gold": {"standard", "medal", "mine", "rush", "star", "member", "tier", "plan"},
+    "golden": {"opportunity", "rule", "ticket", "goose", "age", "hour", "handshake", "words"},
+    "pink": {"slip"}, "yellow": {"pages", "card"}, "brown": {"bag"}, "purple": {"patch"},
+}
+#: modifiers that are part of a colour ("light blue", "navy blue"), not the lighting
+_SHADE_MOD = {"light", "dark", "pale", "deep", "bright", "navy", "sky", "royal", "baby", "hot",
+              "neon", "dusty", "soft", "pastel", "dull", "rich", "muted", "darker", "lighter"}
+_PATTERN_ALWAYS = {"striped", "stripes", "stripy", "checkered", "chequered", "plaid", "tartan",
+                   "floral", "flowery", "patterned", "polka", "paisley", "pinstripe",
+                   "pinstriped", "houndstooth", "camo", "camouflage"}
+_PATTERN_BEFORE_GARMENT = {"checked", "check", "checks", "printed", "print", "dotted",
+                           "spotted", "embroidered", "sequined"}
+#: garment word: the note's top types it may name (empty: never backed; None: any visible top)
+_GARMENT: dict[str, frozenset[str] | None] = {
+    **{w: frozenset({"collared_shirt", "t_shirt"}) for w in ("shirt", "shirts")},
+    **{w: frozenset({"t_shirt"}) for w in ("t-shirt", "t-shirts", "tshirt", "tshirts",
+                                           "tee-shirt", "tee", "tees")},
+    **{w: frozenset({"collared_shirt"}) for w in ("collared", "collar", "button-down",
+                                                  "button-up")},
+    **{w: frozenset({"sweater_or_hoodie"}) for w in (
+        "sweater", "sweaters", "hoodie", "hoodies", "sweatshirt", "pullover", "cardigan",
+        "jumper", "fleece")},
+    **{w: frozenset({"jacket_or_blazer"}) for w in ("jacket", "jackets", "blazer", "blazers",
+                                                    "coat")},
+    **{w: frozenset({"kurta_or_tunic"}) for w in ("kurta", "kurtas", "kurti", "tunic")},
+    **{w: frozenset({"dress_or_top"}) for w in ("blouse", "blouses", "dress")},
+    **{w: None for w in ("outfit", "clothes", "clothing", "attire", "getup", "get-up", "top",
+                         "tops")},
+    **{w: frozenset() for w in (
+        "saree", "sarees", "sari", "saris", "lehenga", "salwar", "kameez", "sherwani",
+        "waistcoat", "overalls", "dungarees", "apron", "gown", "robe", "shawl", "bow-tie",
+        "turtleneck", "tank", "singlet", "vest", "polo", "uniform", "suit", "suits", "tie",
+        "sleeves", "sleeve", "sleeveless")},
+}
+#: garment words that are other words too: they count only after a determiner or an adjective
+_GARMENT_INTRO_ONLY = {"tee", "tees", "jumper", "fleece", "coat", "vest", "polo", "uniform",
+                       "suit", "suits", "tie", "dress", "top", "tops", "collar", "sleeves",
+                       "sleeve", "tank"}
+_INTRO = {"a", "an", "the", "your", "that", "this", "those", "these", "some", "nice", "lovely",
+          "great", "good", "beautiful", "cool", "smart", "sharp", "stylish", "neat", "simple",
+          "plain", "fancy", "new", "favourite", "favorite", "comfy", "comfortable", "casual",
+          "formal", "wearing", "wear", "in", "with", "without", "no", "any", "elegant",
+          "classy", "gorgeous", "fab", "fabulous", "bright", "dark", "light", "pale", "crisp",
+          "loose", "tight", "fitted", "warm", "cosy", "cozy", "little", "big", "small", "tidy",
+          "clean", "brilliant", "awesome", "amazing", "pretty", "lovely"}
+_TOP_NOT = {"priority", "priorities", "performer", "performers", "candidate", "candidates",
+            "tier", "notch", "level", "three", "five", "ten", "skill", "skills", "of", "spot",
+            "choice", "pick", "seller", "sellers", "talent", "mark", "marks", "line", "down",
+            "deal", "deals", "rep", "reps", "sales", "salesperson", "quartile", "end", "team",
+            "places", "place", "management", "brass", "floor", "layer", "half", "right", "left",
+            "story", "stories", "reason", "reasons", "tip", "tips", "achiever", "achievers",
+            "producer", "producers", "closer", "closers", "quality", "goal", "goals", "two",
+            "one", "20", "10", "5", "3", "player", "players", "spots", "dog", "gun", "up",
+            "it", "that", "this", "off", "out", "form", "speed", "class", "student",
+            "students", "school", "schools", "company", "companies", "customer", "customers",
+            "client", "clients", "account", "accounts", "earner", "earners", "billing",
+            "position", "role", "job", "performing", "selling", "rated", "ranked"}
+_TOP_NOT_BEFORE = {("on",), ("at", "the"), ("to", "the"), ("from", "the"), ("on", "the"),
+                   ("over", "the"), ("off", "the"), ("in", "the"), ("near", "the"),
+                   ("the", "very")}
+_GLASSES = {"glasses", "specs", "spectacles", "eyeglasses", "eyewear", "frames", "shades",
+            "sunglasses", "sunnies", "goggles"}
+_HAIR_WORDS = {"hair", "haircut", "hairstyle", "hairdo", "ponytail", "braid", "braids", "plait",
+               "plaits", "curls", "curly", "wavy", "bald", "balding", "fringe", "bangs", "bun",
+               "hairline", "locks", "dreadlocks", "dreads", "afro", "mohawk", "highlights"}
+_HAIR_NEEDS_INTRO = {"fringe", "bangs", "bun", "locks", "highlights"}
+_HAIR_VALUE = {"long": "long", "longer": "long", "short": "short", "shorter": "short",
+               "medium": "medium", "medium-length": "medium", "shoulder-length": "medium",
+               "tied": "tied_back", "tied-back": "tied_back", "ponytail": "tied_back",
+               "bun": "tied_back", "pulled": "tied_back"}
+_HAIR_UNBACKED = {"curly", "curls", "wavy", "bald", "balding", "braid", "braids", "plait",
+                  "plaits", "dreadlocks", "dreads", "afro", "mohawk", "highlights", "fringe",
+                  "bangs", "hairline", "locks"}
+_HAIR_DESCRIBED = {"straight", "thick", "thin", "dyed", "messy", "spiky", "grey", "gray",
+                   "silver", "parted", "receding", "cropped", "shaved", "buzzed", "wet", "dark",
+                   "fair", "light"}
+#: a tone word before a garment is a colour the note cannot back ("a dark shirt")
+_TONES = {"dark", "light", "pale", "bright", "darker", "lighter", "pastel", "neon"}
+#: people words count only with something about the view in the sentence
+_PEOPLE_CUE_RX = re.compile(
+    r"\b(?:see|seeing|saw|spot|visible|view|frame|picture|camera|screen|behind|beside|"
+    r"next\s+to|with\s+you|there|here|room|background|around\s+you|alone|just\s+you|"
+    r"only\s+you|in\s+the\s+shot)\b",
+    re.IGNORECASE,
+)
+_FACIAL_WORDS = {"beard": "beard", "beards": "beard", "bearded": "beard", "moustache": "moustache",
+           "mustache": "moustache", "moustached": "moustache", "mustached": "moustache",
+           "tash": "moustache", "stubble": "stubble", "stubbly": "stubble",
+           "clean-shaven": "none", "beardless": "none", "goatee": "?", "sideburns": "?",
+           "whiskers": "?"}
+_ITEMS_WORN = {"watch": "watch", "watches": "watch", "wristwatch": "watch",
+               "earring": "earrings", "earrings": "earrings", "earing": "earrings",
+               "earings": "earrings", "studs": "earrings", "necklace": "necklace",
+               "necklaces": "necklace", "chain": "necklace", "pendant": "necklace",
+               "locket": "necklace", "ring": "ring", "rings": "ring", "bracelet": "bracelet",
+               "bracelets": "bracelet", "bangle": "bracelet", "bangles": "bracelet",
+               "jewellery": "*", "jewelry": "*", "jewels": "*", "brooch": "?",
+               "cufflinks": "?", "anklet": "?", "nosepin": "?", "nose-ring": "?",
+               "lanyard": "?", "badge": "?", "smartwatch": "?", "fitbit": "?"}
+_ITEMS_NEED_INTRO = {"watch", "watches", "ring", "rings", "chain", "studs", "badge"}
+_WATCH_NOT = {"out", "over", "for", "the", "this", "it", "them", "how", "me", "you", "your",
+              "a", "closely", "carefully", "video", "videos", "demo", "recording", "party",
+              "parties", "list", "that", "what", "him", "her", "us", "his", "their", "our"}
+_RING_NOT = {"you", "me", "him", "her", "them", "us", "back", "up", "a", "the", "any", "around",
+             "true", "fence", "light", "lights", "road", "binder", "tone", "tones", "of"}
+_OBJECTS = {"headphones": "headphones_or_earbuds", "headphone": "headphones_or_earbuds",
+            "headset": "headphones_or_earbuds", "earphones": "headphones_or_earbuds",
+            "earbuds": "headphones_or_earbuds", "airpods": "headphones_or_earbuds",
+            "mic": "microphone", "microphone": "microphone", "mug": "cup_or_bottle",
+            "cup": "cup_or_bottle", "bottle": "cup_or_bottle", "plant": "plant",
+            "plants": "plant", "picture": "picture_or_poster", "pictures": "picture_or_poster",
+            "poster": "picture_or_poster", "posters": "picture_or_poster",
+            "painting": "picture_or_poster", "paintings": "picture_or_poster",
+            "artwork": "picture_or_poster", "photo": "picture_or_poster",
+            "photos": "picture_or_poster", "photograph": "picture_or_poster",
+            "lamp": "lamp", "lamps": "lamp", "monitor": "second_screen",
+            "monitors": "second_screen", "laptop": "second_screen", "book": "papers_or_book",
+            "books": "papers_or_book", "papers": "papers_or_book", "notebook": "papers_or_book"}
+_OBJECT_NEEDS_INTRO = {"mic", "mug", "cup", "bottle", "plant", "plants", "picture", "pictures",
+                       "photo", "photos", "monitor", "monitors", "laptop", "book", "books",
+                       "papers", "notebook", "painting", "paintings"}
+_OBJECT_NOT_PREV = {"plant": {"manufacturing", "power", "processing", "production", "nuclear",
+                              "chemical", "bottling", "assembly", "steel", "cement"},
+                    "picture": {"big", "bigger", "full", "whole", "clear", "clearer"},
+                    "book": {"order", "the"}, "books": {"order", "the", "closed"},
+                    "cup": {"world"}}
+_OBJECT_NOT_NEXT = {"of", "the", "a", "an", "is", "quality", "seeds", "seed", "it", "that",
+                    "this", "rate", "time", "meeting", "your", "them", "for", "per", "clear",
+                    "frozen", "looks", "isn't"}
+#: what is behind them: the background kinds each word may name (empty: never backed)
+_BACKGROUND: dict[str, frozenset[str] | None] = {
+    **{w: None for w in ("background", "backdrop", "backgrounds", "surroundings", "setting")},
+    **{w: frozenset({"plain_wall", "room"}) for w in ("wall", "walls")},
+    **{w: frozenset({"window"}) for w in ("window", "windows")},
+    **{w: frozenset({"shelves"}) for w in ("shelf", "shelves", "bookshelf", "bookshelves",
+                                           "bookcase", "bookcases", "shelving")},
+    **{w: frozenset({"outdoors"}) for w in ("garden", "trees", "tree", "sky", "outdoors",
+                                            "balcony", "terrace", "park", "greenery")},
+    **{w: frozenset({"virtual_or_blurred"}) for w in ("blurred", "blurry", "blur")},
+    "room": frozenset({"room", "plain_wall", "shelves", "window"}),
+    **{w: frozenset() for w in (
+        "door", "doors", "doorway", "curtain", "curtains", "drapes", "blinds", "bed", "sofa",
+        "couch", "cupboard", "wardrobe", "closet", "mirror", "clock", "whiteboard",
+        "blackboard", "noticeboard", "tv", "television", "fridge", "certificate",
+        "certificates", "trophy", "trophies", "guitar", "staircase", "stairs", "ceiling",
+        "pillow", "pillows", "cushion", "cushions", "bedroom", "kitchen", "office", "studio",
+        "cafe", "car", "hallway", "lounge", "flag", "fan", "map", "calendar", "wallpaper",
+        "brick", "bricks", "tiles", "rack", "cabinet", "chair", "desk", "board")},
+}
+_BG_NEEDS_INTRO = {"background", "backgrounds", "setting", "wall", "walls", "window", "windows",
+                   "shelf", "tree", "trees", "sky", "park", "room", "blur", "door", "doors",
+                   "bed", "mirror", "clock", "fan", "flag", "board", "car", "office", "desk",
+                   "chair", "map", "calendar", "rack", "cabinet", "studio", "cafe", "lounge",
+                   "tiles", "brick", "bricks", "stairs", "ceiling", "trophy", "certificate",
+                   "certificates", "trophies", "kitchen", "garden", "balcony", "terrace"}
+_BG_NOT_NEXT: dict[str, set[str]] = {
+    "background": {"in", "as", "with", "of", "and", "check", "checks", "knowledge",
+                   "experience", "info", "information", "story", "research", "noise"},
+    "backgrounds": {"in", "of"},
+    "setting": {"up", "goals", "targets", "the", "a", "expectations", "priorities"},
+    "wall": {"street", "of", "to"}, "walls": {"of"},
+    "window": {"of", "for", "to", "into", "period", "periods", "shopping", "seat", "opens",
+               "closes"},
+    "windows": {"of", "for", "laptop", "pc", "machine"},
+    "shelf": {"life"}, "room": {"for", "to", "temperature", "service", "rate", "rates", "of"},
+    "door": {"to", "open", "opens", "opened", "of", "closed", "knocking", "for"},
+    "doors": {"to", "open", "opened", "for", "of"},
+    "clock": {"in", "out", "ticking", "is"}, "mirror": {"the", "their", "your", "what", "how"},
+    "board": {"meeting", "meetings", "of", "member", "members", "room", "game", "games",
+              "approval", "level"},
+    "flag": {"it", "this", "that", "any", "issues", "concerns", "up"},
+    "office": {"hours", "space", "politics", "work", "job", "role"},
+    "car": {"sales", "dealership", "dealer", "loan", "loans", "insurance", "industry"},
+    "sky": {"blue", "thinking", "is", "high"}, "tree": {"of", "structure"},
+    "park": {"it", "that", "this"}, "map": {"out", "it", "the"},
+}
+_BG_NOT_PREV: dict[str, set[str]] = {
+    "background": {"about", "through", "regarding", "into", "on", "sales", "academic",
+                   "educational", "professional", "work", "career", "technical", "strong",
+                   "solid", "diverse", "similar", "different", "varied", "same", "my", "his",
+                   "her", "their", "our", "family", "relevant", "b2b", "b2c", "finance"},
+    "room": {"read"}, "wall": {"pay", "fire"},
+    "window": {"time", "launch", "sales", "buying", "hiring", "booking", "delivery",
+               "maintenance", "short", "narrow", "tight", "small", "decision"},
+    "office": {"in", "back", "head", "front", "box", "post"},
+    "door": {"next", "back", "front"}, "board": {"on"},
+    "tree": {"decision", "family"}, "setting": {"goal", "target", "price"},
+    "fan": {"big", "huge", "a"},
+}
+_LIGHT_WORDS = {"lighting", "lit", "well-lit", "backlit", "backlighting", "backlight", "glare",
+                "shadow", "shadows", "shadowy", "sunlight", "daylight", "light", "dim", "dimly",
+                "dark", "bright", "brightness", "lights"}
+_LIGHT_VALUE = {"good": "good", "great": "good", "nice": "good", "well-lit": "good",
+                "bright": "good", "brightly": "good", "natural": "good", "soft": "good",
+                "sunlight": "good", "daylight": "good", "lovely": "good", "perfect": "good",
+                "excellent": "good", "clear": "good", "dim": "dim", "dimly": "dim",
+                "dark": "dim", "low": "dim", "poor": "dim", "bad": "dim", "shadow": "dim",
+                "shadows": "dim", "shadowy": "dim", "gloomy": "dim", "backlit": "backlit",
+                "backlighting": "backlit", "backlight": "backlit", "silhouette": "backlit",
+                "glare": "?", "harsh": "?", "warm": "?"}
+_LIGHT_INTRO = {"the", "your", "good", "nice", "great", "natural", "bright", "soft", "low",
+                "dim", "warm", "harsh", "poor", "bad", "some", "more", "enough", "window",
+                "room", "ring", "front", "lovely", "perfect", "less", "that", "this"}
+_LIGHT_NOT_NEXT = {"of", "on", "touch", "up", "bulb", "weight", "years", "reading", "version",
+                   "work", "user", "users", "industry", "side", "horse", "times", "days",
+                   "future", "ahead", "spot", "spots", "idea", "ideas", "mind", "minds",
+                   "eyed", "and", "colour", "color", "at", "in", "to"}
+_DARK_PREV = {"a", "bit", "little", "too", "quite", "very", "is", "it's", "looks", "so",
+              "rather", "kind", "pretty", "nice", "and", "fairly", "slightly", "really",
+              "seems", "lighting", "the", "your"}
+_DARK_NOT_NEXT = {"horse", "side", "future", "days", "spot", "spots", "idea", "ideas", "times",
+                  "patch", "about", "on", "and"}
+_LIT_PREV = {"well", "nicely", "brightly", "dimly", "poorly", "badly", "is", "it's", "are",
+             "looks", "nice", "evenly", "softly", "properly"}
+_SMILE_WORDS = {"smile", "smiles", "smiling", "grin", "grinning", "smiley", "beaming"}
+_LOOK_RX = re.compile(
+    r"\byou(?:'re|\s+are)?\s+(?:look|looking|looks|dressed)\s+(?:so\s+|very\s+|really\s+|"
+    r"quite\s+|super\s+|nice\s+and\s+|all\s+)?(?P<word>[a-z'-]+)(?:\s+(?P<next>[a-z'-]+))?",
+    re.IGNORECASE,
+)
+_LOOK_CLASS = {
+    **{w: "formal" for w in ("sharp", "smart", "professional", "polished", "formal",
+                              "put-together", "well-dressed", "elegant", "classy", "dapper",
+                              "crisp", "suited", "dressy", "up")},
+    **{w: "casual" for w in ("casual", "relaxed", "comfortable", "comfy", "laid-back", "chill",
+                              "cosy", "cozy", "down")},
+    **{w: "face" for w in ("happy", "cheerful", "bright", "radiant", "bright-eyed", "smiley",
+                            "fresh")},
+    **{w: "any" for w in ("great", "good", "nice", "well", "fine", "wonderful", "fantastic",
+                           "amazing", "ready", "confident", "calm", "awesome", "neat", "tidy",
+                           "lovely", "perfect")},
+}
+_PEOPLE_COUNT_RX = re.compile(
+    r"\b(?P<n>two|2|three|3|four|4|five|5|several|multiple|many|a\s+couple\s+of|a\s+few|"
+    r"more\s+than\s+one|other)\s+(?:people|persons|faces|individuals|heads|figures|others)\b|"
+    r"\b(?P<m>two|three|four|both|all\s+three)\s+of\s+you\b",
+    re.IGNORECASE,
+)
+_PEOPLE_SOMEONE_RX = re.compile(
+    r"\b(?P<who>someone|somebody|another\s+person|a\s+second\s+(?:person|face)|another\s+face|"
+    r"a\s+person|a\s+(?:man|woman|kid|child)|people|others|anyone|anybody)(?:\s+else)?\b"
+    r"(?P<rest>(?:\s+[\w']+){0,4}?\s+(?:behind|beside|next\s+to|with\s+you|near|around|"
+    r"in\s+(?:the\s+)?(?:background|frame|room|picture|view|shot)|there|visible|walking|passing|"
+    r"sitting|standing|in\s+view|on\s+camera))?",
+    re.IGNORECASE,
+)
+_ALONE_RX = re.compile(
+    r"\b(?:alone|just\s+you|only\s+you|you're\s+the\s+only\s+one|only\s+one\s+(?:person|face)|"
+    r"(?:no\s+one|no-one|nobody)(?:\s+else)?|no\s+other\s+(?:people|person|faces?))\b",
+    re.IGNORECASE,
+)
+_NEGATORS = {"not", "no", "never", "without", "nobody", "none", "neither", "nor", "cannot",
+             "nothing"}
+_HEDGE_RX = re.compile(
+    r"\b(?:not\s+(?:\w+\s+)?sure|unsure|can't\s+(?:quite\s+|really\s+)?(?:tell|make\s+out|say|"
+    r"see\s+(?:it\s+|that\s+|them\s+)?(?:clearly|well|properly))|cannot\s+(?:quite\s+)?"
+    r"(?:tell|make\s+out)|hard\s+to\s+(?:tell|say|see|make\s+out)|difficult\s+to\s+(?:tell|say|"
+    r"see|make\s+out)|unclear|don't\s+know|no\s+idea|not\s+(?:totally\s+|quite\s+|entirely\s+|"
+    r"very\s+)?clear)\b",
+    re.IGNORECASE,
+)
+_SIGHT_CUE_RX = re.compile(
+    r"\b(?:i\s+(?:can\s+|could\s+)?(?:see|spot|notice)|i'm\s+seeing|i\s+saw|"
+    r"you(?:'re|\s+are)\s+wearing|wearing|you\s+(?:have|'ve\s+got|got)|behind\s+you|"
+    r"around\s+you|next\s+to\s+you|beside\s+you|in\s+(?:the|your)\s+(?:background|frame|"
+    r"picture|shot|view)|on\s+(?:camera|screen|video)|visible|in\s+view|you\s+look|"
+    r"you're\s+looking|there(?:'s|\s+is|\s+are)\s+(?:a|an|some|two|three|someone|somebody|"
+    r"another)|looks?\s+like)\b",
+    re.IGNORECASE,
+)
+#: things in view count with something about where they are (or in a compliment)
+_PLACED_RX = re.compile(
+    r"\b(?:behind|beside|next\s+to|corner|background|backdrop|wall|walls|there|there's|here|"
+    r"room|around\s+you|on\s+the\s+(?:wall|shelf|desk|table))\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL_RX = re.compile(
+    r"^\W*(?:if|whether)\b|\b(?:if|whether)\s+(?:someone|anyone|somebody|anybody)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class AppearanceTerm:
+    """One appearance word of a sentence: what it names, and whether it is said negated."""
+
+    kind: str
+    key: Any
+    word: str
+    index: int
+    negated: bool = False
+    generic: bool = False
+
+
+class _Words:
+    """A sentence's words (lower case) with their clauses, for the closed world's look-ups."""
+
+    def __init__(self, sentence: str) -> None:
+        self.text = (sentence or "").replace("’", "'").lower()
+        found = list(_WORD_RX.finditer(self.text))
+        self.words = [m.group(0) for m in found]
+        self.spans = [(m.start(), m.end()) for m in found]
+        cuts = [m.end() for m in re.finditer(r"[,;:!?]|\s[-–—]\s|\.\s", self.text)]
+        self.starts = sorted({0, *(self.index_at(c) for c in cuts)})
+
+    def index_at(self, pos: int) -> int:
+        return next((k for k, (a, _b) in enumerate(self.spans) if a >= pos), len(self.words))
+
+    def at(self, i: int) -> str:
+        return self.words[i] if 0 <= i < len(self.words) else ""
+
+    def clause_start(self, i: int) -> int:
+        return max([s for s in self.starts if s <= i] or [0])
+
+    def negated(self, i: int) -> bool:
+        """A negator in the same clause, at most five words before word ``i``."""
+        for w in self.words[max(self.clause_start(i), i - 5): i]:
+            if w in _NEGATORS or w.endswith("n't"):
+                return True
+        return False
+
+    def intro(self, i: int) -> bool:
+        p = self.at(i - 1)
+        return p in _INTRO or p in _COLOUR_FAMILY or p in _PATTERN_ALWAYS or p.endswith("'s")
+
+
+def _skip_garment(ws: _Words, i: int, w: str) -> bool:
+    nxt, prev = ws.at(i + 1), ws.at(i - 1)
+    if w in _GARMENT_INTRO_ONLY and not ws.intro(i):
+        return True
+    if w in ("top", "tops") and (
+        nxt in _TOP_NOT or nxt.endswith("-notch") or nxt.endswith("-tier")
+        or tuple(ws.words[max(0, i - 2): i]) in _TOP_NOT_BEFORE or (prev,) in _TOP_NOT_BEFORE
+    ):
+        return True
+    if w in ("suit", "suits") and nxt in {"you", "your", "the", "my", "our", "their", "them",
+                                          "him", "her", "everyone", "all", "both", "me", "us"}:
+        return True
+    if w == "tie" and nxt in {"it", "them", "this", "that", "up", "in", "into", "back",
+                              "together", "the", "your", "to", "between", "with", "for",
+                              "breaker"}:
+        return True
+    if w == "dress" and nxt in {"code", "codes", "up", "down", "sense", "for"}:
+        return True
+    if w in ("sleeve", "sleeves") and ws.at(i - 2) == "up":
+        return True
+    if w in ("collar", "collared") and prev in {"white", "blue", "pink", "grey"}:
+        return True
+    if w == "coat" and nxt == "of":
+        return True
+    return w == "uniform" and nxt in {"approach", "way", "process", "pricing", "rate",
+                                      "standard", "across"}
+
+
+def _skip_background(ws: _Words, i: int, w: str) -> bool:
+    nxt, prev = ws.at(i + 1), ws.at(i - 1)
+    if w in _BG_NEEDS_INTRO and not ws.intro(i):
+        return True
+    if nxt in _BG_NOT_NEXT.get(w, ()) or prev in _BG_NOT_PREV.get(w, ()):
+        return True
+    if w in ("background", "backgrounds") and any(
+        p in {"about", "through", "regarding", "into"} for p in ws.words[max(0, i - 3): i]
+    ):
+        return True
+    if w == "room" and ws.at(i - 2) == "read":
+        return True
+    if w in ("wall", "walls") and ws.at(i - 2) in {"hit", "hitting", "against", "off", "up"}:
+        return True
+    return w == "sky" and nxt in _COLOUR_FAMILY
+
+
+def _skip_light(ws: _Words, i: int, w: str) -> bool:
+    nxt, prev = ws.at(i + 1), ws.at(i - 1)
+    if w in ("light", "lights"):
+        return prev not in _LIGHT_INTRO or nxt in _LIGHT_NOT_NEXT or nxt in _COLOUR_FAMILY
+    if w in ("dark", "bright", "dim"):
+        return nxt in _COLOUR_FAMILY or nxt in _DARK_NOT_NEXT or prev not in _DARK_PREV or (
+            nxt not in ("", "lighting", "light", "room", "here", "there", "behind")
+            and nxt.isalpha() and prev in ("the", "your")
+        )
+    if w == "lit":
+        return prev not in _LIT_PREV
+    return w in ("shadow", "shadows") and nxt in {"of", "someone", "a", "the", "over"}
+
+
+def _skip_item(ws: _Words, i: int, w: str) -> bool:
+    nxt, prev = ws.at(i + 1), ws.at(i - 1)
+    if w in _ITEMS_NEED_INTRO and not ws.intro(i):
+        return True
+    if w in ("watch", "watches") and nxt in _WATCH_NOT:
+        return True
+    if w in ("ring", "rings") and nxt in _RING_NOT:
+        return True
+    return w == "chain" and (
+        prev in {"supply", "value", "food", "retail", "hotel", "restaurant", "block", "cold",
+                 "daisy"}
+        or nxt in {"of", "store", "stores", "management", "reaction", "link"}
+    )
+
+
+def _skip_object(ws: _Words, i: int, w: str) -> bool:
+    nxt, prev = ws.at(i + 1), ws.at(i - 1)
+    if w in _OBJECT_NEEDS_INTRO and not ws.intro(i):
+        return True
+    if prev in _OBJECT_NOT_PREV.get(w, ()):
+        return True
+    if w in _OBJECT_NEEDS_INTRO and nxt in _OBJECT_NOT_NEXT:
+        return True
+    if w in ("picture", "pictures") and ws.at(i - 2) == "in" and prev == "the":
+        return True
+    return w in ("painting", "paintings") and nxt in {"a", "the"}
+
+
+def _light_value(ws: _Words, i: int, w: str) -> str | None:
+    value = _LIGHT_VALUE.get(w)
+    if value is not None:
+        return value
+    for x in ws.words[max(ws.clause_start(i), i - 4): i + 5]:
+        if x != w and x in _LIGHT_VALUE:
+            return _LIGHT_VALUE[x]
+    return None
+
+
+def appearance_terms(sentence: str) -> list[AppearanceTerm]:
+    """Every appearance word in ``sentence``, found by meaning (D1)."""
+    ws = _Words(sentence)
+    words = ws.words
+    terms: list[AppearanceTerm] = []
+
+    def add(kind: str, key: Any, i: int, generic: bool = False) -> None:
+        terms.append(AppearanceTerm(kind, key, words[i], i, ws.negated(i), generic))
+
+    nouns: list[tuple[int, str]] = []  # (index, kind) of every noun, for the colour words
+    hair_at: list[int] = []
+    for i, w in enumerate(words):
+        if w in _COLOUR_IDIOM_NEXT.get(ws.at(i - 1), ()):
+            continue  # "red flag", "white board": a set phrase, nothing in view
+        if w in _GARMENT:
+            if not _skip_garment(ws, i, w):
+                add("garment", _GARMENT[w], i, generic=_GARMENT[w] is None)
+                nouns.append((i, "garment"))
+        elif w in _GLASSES:
+            nxt, prev = ws.at(i + 1), ws.at(i - 1)
+            if (w == "glasses" and nxt == "of") or (w == "specs" and (
+                    prev in {"product", "tech", "technical", "job", "role", "full", "detailed",
+                             "spec"} or nxt in {"of", "for", "sheet", "sheets"})):
+                continue
+            if w in ("frames", "shades", "goggles") and (
+                not ws.intro(i) or nxt in {"of", "for", "per"}
+            ):
+                continue
+            sun = w in ("sunglasses", "sunnies", "goggles")
+            add("glasses", "sun" if sun else "yes", i, generic=not sun)
+            nouns.append((i, "glasses"))
+        elif w in _HAIR_WORDS:
+            if (w in _HAIR_NEEDS_INTRO and not ws.intro(i)) or (
+                w == "hair" and ws.at(i + 1) in {"breadth", "'s"}
+            ):
+                continue
+            key = "?" if w in _HAIR_UNBACKED else _HAIR_VALUE.get(w)
+            add("hair", key, i, generic=key is None)
+            nouns.append((i, "hair"))
+            hair_at.append(i)
+        elif w in _FACIAL_WORDS or (w == "shaven" and ws.at(i - 1) == "clean"):
+            add("facial", _FACIAL_WORDS.get(w, "none"), i)
+            nouns.append((i, "facial"))
+        elif w in _ITEMS_WORN:
+            if not _skip_item(ws, i, w):
+                add("item", _ITEMS_WORN[w], i, generic=_ITEMS_WORN[w] == "*")
+                nouns.append((i, "item"))
+        elif w in _OBJECTS:
+            if not _skip_object(ws, i, w):
+                add("object", _OBJECTS[w], i)
+                nouns.append((i, "object"))
+        elif w == "virtual" and ws.at(i + 1) in {"background", "backdrop"}:
+            add("background", frozenset({"virtual_or_blurred"}), i)
+        elif w == "plain" and ws.at(i + 1) in {"wall", "walls", "background", "backdrop"}:
+            add("background", frozenset({"plain_wall"}), i)
+        elif w in _BACKGROUND:
+            if not _skip_background(ws, i, w):
+                add("background", _BACKGROUND[w], i, generic=_BACKGROUND[w] is None)
+                nouns.append((i, "background"))
+        elif w in _LIGHT_WORDS:
+            if not _skip_light(ws, i, w):
+                value = _light_value(ws, i, w)
+                add("light", value, i, generic=value is None)
+                nouns.append((i, "light"))
+        elif w in _SMILE_WORDS:
+            add("smile", "yes", i)
+    terms += _colour_terms(ws, nouns)
+    for i, w in enumerate(words):  # hair length and kind lean on a hair word close by
+        if w in _HAIR_VALUE and w not in _HAIR_WORDS and any(abs(i - h) <= 3 for h in hair_at):
+            add("hair", _HAIR_VALUE[w], i)
+        elif w in _HAIR_DESCRIBED and any(abs(i - h) <= 2 for h in hair_at):
+            add("hair", "?", i)
+    terms += _look_terms(ws) + _people_terms(ws)
+    return terms
+
+
+def _colour_terms(ws: _Words, nouns: list[tuple[int, str]]) -> list[AppearanceTerm]:
+    out: list[AppearanceTerm] = []
+    for i, w in enumerate(ws.words):
+        nxt = ws.at(i + 1)
+        if w in _COLOUR_FAMILY:
+            colour = w
+        else:
+            parts = w.split("-")
+            colour = next((p for p in parts if p in _COLOUR_FAMILY), "")
+            if w in _TONES and (nxt in _GARMENT or ws.at(i + 2) in _GARMENT):
+                out.append(AppearanceTerm("colour", (None, "garment"), w, i, ws.negated(i)))
+                continue
+            if not colour or len(parts) < 2 or any(
+                p in {"collar", "collared", "chip", "sky", "list", "paper", "board", "space",
+                      "hot", "eyed"} for p in parts
+            ):
+                if w in _PATTERN_ALWAYS or (
+                    w in _PATTERN_BEFORE_GARMENT
+                    and (nxt in _GARMENT or ws.at(i + 2) in _GARMENT)
+                ):
+                    out.append(AppearanceTerm("pattern", None, w, i, ws.negated(i)))
+                continue
+        if nxt in _COLOUR_IDIOM_NEXT.get(colour, set()) and w == colour:
+            continue
+        if colour in ("red", "black") and ws.at(i - 1) == "the" and ws.at(i - 2) == "in":
+            continue
+        if w in _SHADE_MOD and nxt in _COLOUR_FAMILY:
+            continue  # "navy blue": the next word carries the family
+        after = [k for idx, k in nouns if i < idx <= i + 3]
+        before = [k for idx, k in nouns if ws.clause_start(i) <= idx < i]
+        target = after[0] if after else (before[-1] if before else "garment")
+        if target == "light":
+            continue  # "warm yellow light": the lighting word carries it
+        out.append(AppearanceTerm("colour", (_COLOUR_FAMILY[colour], target), w, i,
+                                  ws.negated(i)))
+    return out
+
+
+def _look_terms(ws: _Words) -> list[AppearanceTerm]:
+    out: list[AppearanceTerm] = []
+    for m in _LOOK_RX.finditer(ws.text):
+        word, after = m.group("word").lower(), (m.group("next") or "").lower()
+        cls = _LOOK_CLASS.get(word)
+        if word == "well" and after in ("dressed", "put"):
+            cls = "formal"
+        elif word == "put" and after == "together":
+            cls = "formal"
+        if cls is not None:
+            i = ws.index_at(m.start("word"))
+            out.append(AppearanceTerm("look", cls, word, i, ws.negated(i), cls == "any"))
+    return out
+
+
+def _people_terms(ws: _Words) -> list[AppearanceTerm]:
+    out: list[AppearanceTerm] = []
+    for m in _PEOPLE_COUNT_RX.finditer(ws.text):
+        n = " ".join((m.group("n") or m.group("m") or "").split())
+        if n in ("two", "2", "both", "a couple of"):
+            key = "2"
+        elif n in ("multiple", "more than one", "other"):
+            key = "plural"
+        else:
+            key = "3+"
+        out.append(AppearanceTerm("people", key, n, ws.index_at(m.start())))
+    alone = [m.start() for m in _ALONE_RX.finditer(ws.text)]
+    for m in _PEOPLE_SOMEONE_RX.finditer(ws.text):
+        who = " ".join(m.group("who").lower().split())
+        if m.group("rest") is None or any(a <= m.start() < a + 12 for a in alone):
+            continue
+        i = ws.index_at(m.start())
+        out.append(AppearanceTerm("people", "alone" if ws.negated(i) else "someone", who, i))
+    for m in _ALONE_RX.finditer(ws.text):
+        out.append(AppearanceTerm("people", "alone", m.group(0).lower(), ws.index_at(m.start())))
+    return out
+
+
+def term_backed(term: AppearanceTerm, note: Mapping[str, Any] | None) -> bool:
+    """D1: the usable note backs this word (its value, or its absence when negated)."""
+    if note is None or note.get("confidence") != "high":
+        return False
+    kind, key, neg = term.kind, term.key, term.negated
+    top_type = note.get("top_type")
+    if kind == "garment":
+        return not neg and top_type not in (None, "not_visible", "unsure") and (
+            key is None or top_type in key
+        )
+    if kind == "colour":
+        family, target = key
+        return (not neg and target == "garment" and family is not None
+                and top_type not in (None, "not_visible") and note.get("top_colour") == family)
+    if kind == "glasses":
+        return key != "sun" and note.get("glasses") == ("no" if neg else "yes")
+    if kind == "hair":
+        hair = note.get("hair")
+        if neg or key == "?":
+            return False
+        return hair in ("short", "medium", "long", "tied_back") if key is None else hair == key
+    if kind == "facial":
+        value = note.get("facial_hair")
+        if key == "?" or value in (None, "unsure"):
+            return False
+        return value != key if neg else value == key
+    if kind == "item":
+        items = list(note.get("accessories") or [])
+        real = _real_items(note)
+        if key == "?" or "unsure" in items:
+            return False
+        if key == "*":
+            return items == ["none"] if neg else bool(real)
+        return key not in real if neg else key in real
+    if kind == "object":
+        return not neg and key in _objects(note)
+    if kind == "background":
+        bg = note.get("background_kind")
+        return not neg and bg not in (None, "unsure") and (key is None or bg in key)
+    if kind == "light":
+        return not neg and key != "?" and (key is None or note.get("lighting") == key)
+    if kind == "smile":
+        return note.get("smiling") == ("no" if neg else "yes")
+    if kind == "look":
+        look = note.get("overall_look")
+        if neg:
+            return False
+        if key == "face":
+            return note.get("smiling") == "yes"
+        return look in {"formal": ("formal", "smart_casual"),
+                        "casual": ("casual", "smart_casual")}.get(
+            key, ("formal", "smart_casual", "casual"))
+    if kind == "people":
+        faces, others = note.get("faces"), note.get("other_people")
+        if key == "alone":
+            return faces == "1" and others == "no"
+        if key in ("plural", "someone"):
+            return faces in ("2", "3+") or others == "yes"
+        return faces == key
+    return False  # a pattern: the note has none
+
+
+def sight_claim(sentence: str) -> bool:
+    """A sentence that says what she sees: an appearance word with a sight cue, or right after
+    "your" (D1: such a sentence is checked on every turn)."""
+    terms = appearance_terms(sentence)
+    if not terms:
+        return False
+    t = (sentence or "").replace("’", "'")
+    if _SIGHT_CUE_RX.search(t):
+        return True
+    ws = _Words(t)
+    return any(ws.at(term.index - 1) in ("your", "you're") for term in terms)
+
+
+def unbacked(sentence: str, note: Mapping[str, Any] | None) -> list[str]:
+    """D1: the appearance words in ``sentence`` the note does not back ([] = all backed)."""
+    t = (sentence or "").replace("’", "'")
+    question = t.rstrip().endswith("?")
+    hedge = bool(_HEDGE_RX.search(t))
+    conditional = bool(_CONDITIONAL_RX.search(t))
+    viewed = bool(_PEOPLE_CUE_RX.search(t))
+    placed = bool(_SIGHT_CUE_RX.search(t) or _PLACED_RX.search(t) or find(t))
+    ws = _Words(t)
+    out: list[str] = []
+    for term in appearance_terms(t):
+        if term.kind in ("object", "background") and not placed and ws.at(term.index - 1) != (
+            "your"
+        ):
+            continue  # "What made you join that plant?": nothing in view
+        if term.kind == "people" and (question or conditional or not viewed):
+            continue  # "Is anyone there with you?", "other people in your team": no claim
+        if hedge and (term.generic or term.negated):
+            continue  # "I can't quite tell your top's colour": nothing claimed
+        if not term_backed(term, note):
+            out.append(term.word)
+    return out
+
+
+def closed_world(sentence: str, note: Mapping[str, Any] | None) -> tuple[str, list[str], bool]:
+    """D1 for one sentence: ``(what may be said, the unbacked words, a backed word was there)``.
+
+    The clauses with an unbacked word go; what is left is said only when it names no appearance
+    at all and has content of its own ("Yes, I can see you."), else none of the sentence is."""
+    bad = unbacked(sentence, note)
+    if not bad:
+        return sentence, [], bool(appearance_terms(sentence))
+    left, _cut = strip_clauses(sentence, lambda c: bool(unbacked(c, note)))
+    if left and not appearance_terms(left):
+        return left, bad, False
+    return "", bad, False
+
+
 #: The lab's PERSONA camera rules (both the allowed list and the never list), for a scene turn.
 CAMERA_RULES = (
     "Rules about the camera: you only know what the camera shows from the [camera check ...] "
@@ -775,24 +1694,74 @@ SECOND_PERSON_NOTE = (
 SECOND_PERSON_MAX_WORDS = 20
 
 
+#: D3: the generated ask may only ask, in neutral words, whether anyone is there or in view
+_ASK_WORDS = frozenset((
+    "i i'm i've it it's looks look like seems seem might may could can just quick quickly so "
+    "sorry oh hey hi okay ok um also before we we're let's see seeing spot noticed notice think "
+    "someone somebody anyone anybody else other another person people is are was there here "
+    "with you your right now at the a an this moment in view picture frame room background "
+    "camera screen video call nearby near around next to beside behind sitting joining "
+    "present alone by yourself check checking wanted want ask asking mind me if do does did "
+    "have has be all quite again still any chance way of curious wondering as well and or but "
+    "for sure maybe perhaps glimpse thought thinking looked shot side shows showing visible "
+    "appears appear could've there's that"
+).split())
+_ASK_SUBJECT = re.compile(r"\b(?:someone|somebody|anyone|anybody|another\s+person|"
+                          r"other\s+people)\b", re.IGNORECASE)
+_ASK_PLACE = re.compile(
+    r"\b(?:there|here|with\s+you|in\s+(?:the\s+)?(?:view|picture|frame|room|background|shot)|"
+    r"nearby|near\s+you|around|next\s+to\s+you|beside\s+you|behind\s+you|on\s+(?:the\s+)?"
+    r"(?:camera|screen|call|video)|joining|visible)\b",
+    re.IGNORECASE,
+)
+
+
 def second_person_line_ok(text: str) -> bool:
-    """The generated ask: one question, at most 20 words, never accusing, nothing forbidden."""
-    t = (text or "").strip()
+    """The generated ask (D3): one question, at most 20 words, that only asks in neutral words
+    whether anyone is there or in view; anything else (help, hints, a relation, an appearance,
+    any word outside that small vocabulary) and the fixed line is said instead."""
+    t = (text or "").strip().replace("’", "'")
+    if not (
+        t and t.endswith("?") and len(t.split()) <= SECOND_PERSON_MAX_WORDS and "[" not in t
+        and not accuses(t) and not reply_forbidden(t) and not re.search(r"\bvoices?\b", t, re.I)
+    ):
+        return False
+    words = re.findall(r"[a-z]+(?:'[a-z]+)?", t.lower())
     return (
-        bool(t)
-        and t.endswith("?")
-        and len(t.split()) <= SECOND_PERSON_MAX_WORDS
-        and "[" not in t
-        and not accuses(t)
-        and not reply_forbidden(t)
-        and not re.search(r"\bvoices?\b", t, re.I)
+        all(w in _ASK_WORDS for w in words)
+        and bool(_ASK_SUBJECT.search(t))
+        and bool(_ASK_PLACE.search(t))
     )
+
+
+def subject_said(sentence: str, subject: str, said: str) -> bool:
+    """D8: the compliment ``sentence`` on ``subject`` counts as given once its subject word was
+    said, also when a barge-in cut it off ("Love the glasses, by the" says the glasses)."""
+    if not sentence or not said:
+        return False
+    if sentence in said:
+        return True
+    norm = re.compile(r"[^a-z0-9']+")
+    have = " " + norm.sub(" ", said.replace("’", "'").lower()).strip() + " "
+    words = norm.sub(" ", sentence.replace("’", "'").lower()).split()
+    prefix = ""
+    for k in range(len(words), 0, -1):
+        if (" " + " ".join(words[:k]) + " ") in have:
+            prefix = " ".join(words[:k])
+            break
+    if not prefix:
+        return False
+    if subject in find(prefix):
+        return True
+    noun = _NOUNS.get(subject)
+    return bool(noun and re.search(rf"\b(?:{noun})\b", prefix, re.IGNORECASE))
 
 
 __all__ = [
     "AGREE_WINDOW_MS", "CAMERA_RULES", "Compliments", "FRESH_MS", "MAX_OFFERS", "MEASURED",
     "SECOND_PERSON_FIXED", "SECOND_PERSON_NOTE", "SECOND_PERSON_PROMPT", "SUBJECTS", "UNMEASURED",
-    "accuses", "certain", "certain_subjects", "eligible", "find", "note_subjects", "noun_subjects",
-    "option_block", "reply_forbidden", "scene_question", "second_person_line_ok", "strip_clauses",
-    "value_ok",
+    "AppearanceTerm", "accuses", "appearance_terms", "certain", "certain_subjects",
+    "closed_world", "eligible", "find", "note_subjects", "noun_subjects", "option_block",
+    "reply_forbidden", "scene_question", "second_person_line_ok", "sight_claim", "strip_clauses",
+    "subject_said", "term_backed", "unbacked", "value_ok",
 ]

@@ -4164,7 +4164,10 @@ class StreamGuard:
         scene_kept = scene_noun = False
         scene = self.ctx.scene
         if scene is not None:  # SCENE step (r1_lexy_scene.SceneGuard), before the praise cut
-            sentence, scene_kept, scene_noun = scene.vet(sentence)  # type: ignore[attr-defined]
+            try:  # SCENE D7: a failing scene step leaves the sentence to the base rules
+                sentence, scene_kept, scene_noun = scene.vet(sentence)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                scene_kept = scene_noun = False
             if not sentence:
                 self._scene_drops += 1
                 self._last_dropped = True
