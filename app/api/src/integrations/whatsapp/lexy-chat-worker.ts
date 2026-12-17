@@ -87,7 +87,12 @@ export interface LexySettleArgs {
   fixed?: boolean;
   /** 0222 v7, kind unknown: which fixed line. */
   fixedCode?: string;
+  /** 0222 v8, kind send_link: the candidate says the link does not open, so a new one goes anyway. */
+  newLink?: boolean;
 }
+
+/** "The link does not open" in English, Hinglish or Hindi. */
+const LINK_BROKEN = /\b(?:link|page|button)\b[^.?!\n]{0,30}\b(?:not|nahi|nhi|doesn'?t|isn'?t|won'?t|didn'?t|can'?t)\s*(?:be\s+)?(?:open|opening|opens|work|working|load|loading|khul|chal)|\b(?:not|nahi|nhi)\s+(?:opening|khul|khulta|chal raha)\b|\u0932\u093f\u0902\u0915[^\u0964?!\n]{0,20}(?:\u0928\u0939\u0940\u0902\s*\u0916\u0941\u0932|\u0915\u093e\u092e\s*\u0928\u0939\u0940\u0902)/i;
 
 /**
  * A no-detail answer that never repeats the previous bot message (simulation round S2) and is in the
@@ -114,7 +119,10 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettle
       if (same(p.text)) return noDetail('other', last, latest, true);
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
     case 'send_link':
-      return { kind: 'send_link', text: p.text === null || same(p.text) ? null : p.text.slice(0, 1000), action: null, topic: null };
+      return {
+        kind: 'send_link', text: p.text === null || same(p.text) ? null : p.text.slice(0, 1000), action: null, topic: null,
+        newLink: latest !== null && LINK_BROKEN.test(latest),
+      };
     case 'unknown': {
       const words = p.text ? p.text.slice(0, 1000) : null;
       if (words === null) return noDetail(p.topic, last, latest, false);
@@ -162,7 +170,7 @@ export async function runLexyChatTick(deps: {
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_lexy_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'unknown' && proposal.code) deps.log?.('whatsapp_lexy_chat_filtered', { code: proposal.code });
     let a = settleArgs(proposal, input);
-    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode);
+    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode, a.newLink);
     if (settled.status === 'invalid_request' && a.kind !== 'fallback') {
       a = settleArgs({ kind: 'fallback', code: 'settle_refused' });
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, null, null, null, clock().toISOString());

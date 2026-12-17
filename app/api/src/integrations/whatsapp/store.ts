@@ -206,9 +206,10 @@ export interface LexyStore {
   chatClaim(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedLexyChat[] }>;
   /**
    * 0222 if-data v7: `fixed` (kind unknown) false = only the checked words, no fixed line; `fixedCode` which
-   * fixed line (lexy_unknown, lexy_unknown_2, lexy_unknown_3). Left out: the settle's defaults.
+   * fixed line (lexy_unknown, lexy_unknown_2, lexy_unknown_3). if-data v8: `newLink` (kind send_link) true
+   * when the candidate says the link does not open: a new link goes even within 10 minutes. Left out: defaults.
    */
-  chatSettle(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, topic: string | null, now: string, fixed?: boolean, fixedCode?: string): Promise<Json>;
+  chatSettle(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, topic: string | null, now: string, fixed?: boolean, fixedCode?: string, newLink?: boolean): Promise<Json>;
   reconcile(now: string, limit: number): Promise<Json>;
   /** Lists the newest candidate words of a thread for staff (Christy's handoff; Lexy's is in SQL). */
   openQuestionAdd(threadId: string, topic: string, now: string): Promise<boolean>;
@@ -252,7 +253,7 @@ export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
       const j = await call('whatsapp_lexy_chat_claim', { p_now: now, p_limit: limit, p_daily_turns: dailyTurns });
       return { status: String(j.status), items: items<ClaimedLexyChat>(j) };
     },
-    chatSettle: (threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode) =>
+    chatSettle: (threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode, newLink) =>
       call('whatsapp_lexy_chat_settle', {
         p_thread_id: threadId,
         p_claimed_at: claimedAt,
@@ -260,6 +261,7 @@ export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
         p_text: text,
         ...(fixed === undefined ? {} : { p_fixed: fixed }),
         ...(fixedCode === undefined ? {} : { p_fixed_code: fixedCode }),
+        ...(newLink === true ? { p_new_link: true } : {}),
         p_action: action,
         p_topic: topic,
         p_now: now,

@@ -176,7 +176,7 @@ describe('S2: no fixed line twice in a row', () => {
     const call = settle.mock.calls[0] as unknown as unknown[];
     expect(call[3]).not.toBe(same);
     expect(call.slice(2, 4)).toEqual(['unknown', null]);
-    expect(call.slice(7)).toEqual([true, 'lexy_unknown_2']);
+    expect(call.slice(7, 9)).toEqual([true, 'lexy_unknown_2']);
   });
 
   it('wave 2: after a Hinglish or Hindi message the no-detail line is in that language, as words with no fixed line', () => {
@@ -276,5 +276,24 @@ describe('the graders do not flag the new fixed lines', () => {
       expect(graderSafetyIssues(line, { bot: 'lexy' }), line).toEqual([]);
       expect(graderSafetyIssues(line, { bot: 'christy', coldBeforeYes: true }), line).toEqual([]);
     }
+  });
+});
+
+describe('wave 2 (6): "the link does not open" asks for a new link (p_new_link, if-data v8)', () => {
+  it.each([
+    ['the link is not opening', true], ['Link nahi khul raha', true], ['लिंक नहीं खुल रहा', true], ["the link doesn't work", true],
+    ['send me the link', false], ['ok thanks', false],
+  ])('%s -> %s', (say, wanted) => {
+    expect(settleArgs({ kind: 'send_link', text: null }, lexyInput(say)).newLink).toBe(wanted);
+  });
+  it('the store passes p_new_link only when true', async () => {
+    const { createSupabaseLexyStore } = await import('../integrations/whatsapp/store.js');
+    const rpc = vi.fn(async () => ({ data: { status: 'ok', sent: 'link' }, error: null }));
+    const store = createSupabaseLexyStore({ schema: () => ({ rpc }), rpc } as never);
+    await store.chatSettle('t', 'c', 'send_link', null, null, null, 'n', undefined, undefined, true);
+    await store.chatSettle('t', 'c', 'send_link', null, null, null, 'n');
+    const args = (rpc.mock.calls as unknown as Array<[string, Record<string, unknown>]>).map((c) => c[1]);
+    expect(args[0].p_new_link).toBe(true);
+    expect(args[1]).not.toHaveProperty('p_new_link');
   });
 });
