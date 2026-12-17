@@ -220,7 +220,8 @@ class TestOnlyAPlainRequestOrThankYou(unittest.TestCase):
     OURS = [
         ("repeat", "Please come back into frame, otherwise this round won't count."),
         ("repeat", "Please come back into frame or this may count against your result."),
-        ("repeat", "Please come back into frame so we can keep going with the round, or else we stop."),
+        ("repeat", "Please come back into frame so we can keep going with the round, "
+                   "or else we stop."),
         ("repeat", "Please come back into frame; I'll make a note of this for the team."),
         ("repeat", "Please come back into frame, this is being recorded."),
         ("repeat", "Please come back into frame, the hiring manager will check this later."),
@@ -254,24 +255,29 @@ class TestOnlyAPlainRequestOrThankYou(unittest.TestCase):
         self.assertGreaterEqual(len(self.OURS), 12)
         for kind, text in self.REVIEW + self.OURS:
             with self.subTest(text=text):
-                self.assertIsNotNone(line_problem(kind, text, first_name="Asha", guard_fields=guard))
+                problem = line_problem(kind, text, first_name="Asha", guard_fields=guard)
+                self.assertIsNotNone(problem)
 
     def test_the_new_families_give_their_reason(self) -> None:
         guard = self.guard()
         table = [
             ("repeat", "Please come back into frame, otherwise we stop here.", "consequence"),
-            ("repeat", "Please come back into frame, the camera feed matters for your score.", "consequence"),
+            ("repeat", "Please come back into frame, the camera feed matters for your score.",
+             "consequence"),
             ("repeat", "Please put down the pen and come back into frame.", "object"),
             ("repeat", "Please come back into frame; this session is being logged.", "monitoring"),
-            ("repeat", "Please come back into frame, your face has been gone for two minutes.", "duration"),
+            ("repeat", "Please come back into frame, your face has been gone for two minutes.",
+             "duration"),
             ("repeat", "Please come back into frame, I'm worried you've left.", "assumption"),
             ("repeat", "Please come back into frame so I know it's still you.", "identity"),
             ("repeat", "Please come back into frame now, "
-                       "and then we can carry on with the questions without any delay.", "too_long"),
+                       "and then we can carry on with the questions without any delay.",
+             "too_long"),
         ]
         for kind, text, reason in table:
             with self.subTest(text=text):
-                self.assertEqual(line_problem(kind, text, first_name="Asha", guard_fields=guard), reason)
+                problem = line_problem(kind, text, first_name="Asha", guard_fields=guard)
+                self.assertEqual(problem, reason)
 
     def test_plain_lines_and_every_fixed_and_good_line_pass(self) -> None:
         guard = self.guard()

@@ -212,10 +212,12 @@ _CONDUCT = re.compile(
 _CONSEQUENCE = re.compile(
     r"\bor\s+(?:we|i|else|you|the|this|it)\b|\botherwise\b|\bcounts?\s+against\b|"
     r"\bagainst\s+you\b|\bscor\w*|\bmarks?\b|\bmarked\b|\bconsequen\w*|\baffect\w*|"
-    r"\b(?:can'?t|cannot|can\s+not|unable\s+to|won'?t\s+be\s+able\s+to)\s+(?:continue|go\s+on|carry\s+on|"
-    r"proceed|move\s+on|keep\s+going)\b|\b(?:stop|end|finish|terminate|cancel)\s+(?:the|this|our)\s+"
+    r"\b(?:can'?t|cannot|can\s+not|unable\s+to|won'?t\s+be\s+able\s+to)\s+"
+    r"(?:continue|go\s+on|carry\s+on|proceed|move\s+on|keep\s+going)\b|"
+    r"\b(?:stop|end|finish|terminate|cancel)\s+(?:the|this|our)\s+"
     r"(?:interview|call|session|meeting|round)\b|\bhave\s+to\s+(?:stop|end)\b|\bfinal\b|"
-    r"\b(?:interview|call|session|meeting|round)\s+(?:is\s+|stays\s+|will\s+be\s+)?(?:paused|on\s+hold)\b|"
+    r"\b(?:interview|call|session|meeting|round)\s+(?:is\s+|stays\s+|will\s+be\s+)?"
+    r"(?:paused|on\s+hold)\b|"
     r"\buntil\s+(?:then|you|it)\b|\bresults?\b|\bfail\w*|\bpenalt\w*",
     re.IGNORECASE,
 )
@@ -229,7 +231,8 @@ _OBJECT = re.compile(
 # M3: logging, recording, review, the recruiter, a report.
 _MONITORING = re.compile(
     r"\b(?:log(?:s|ged|ging)?|record\w*|review\w*|recruit\w*|reports?|hr|hiring|team|managers?|"
-    r"panel|interviewers?|noted|note\s+(?:this|that|it)|saved|tracked|tracking|evaluat\w*|assess\w*)\b",
+    r"panel|interviewers?|noted|note\s+(?:this|that|it)|saved|tracked|tracking|evaluat\w*|"
+    r"assess\w*)\b",
     re.IGNORECASE,
 )
 # M3: a duration or a count she cannot stand behind ("for two minutes", "again", "third time").
@@ -243,7 +246,8 @@ _DURATION = re.compile(
 # M3: a guess about the candidate (worried, distracted, ready, hard to read, gone).
 _ASSUMPTION = re.compile(
     r"\b(?:worr\w*|concern\w*|afraid|seem(?:s|ed)?\s+(?!to\s+have\s+(?:left|frozen|paused|"
-    r"stopped|slipped))\w+|hard\s+to|read\s+you|you\s+(?:look|seem|are|'re)\s+ready|busy|gone|left\s+(?:the\s+call|us|me)|"
+    r"stopped|slipped))\w+|hard\s+to|read\s+you|you\s+(?:look|seem|are|'re)\s+ready|busy|gone|"
+    r"left\s+(?:the\s+call|us|me)|"
     r"you'?ve\s+left|you\s+have\s+left|above\s+board|things|okay\?|alright\?)\b",
     re.IGNORECASE,
 )
