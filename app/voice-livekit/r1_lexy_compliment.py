@@ -61,6 +61,8 @@ def strip_clauses(sentence: str, bad: Callable[[str], bool]) -> tuple[str, bool]
     seps = [""] + pieces[1::2]
     end = sentence.strip()[-1] if sentence.strip()[-1:] in ".!?" else "."
     kept = [(seps[i], c) for i, c in enumerate(clauses) if not bad(c)]
+    if len(kept) == len(clauses) and len(clauses) > 1:
+        return sentence, False  # no single clause is at fault: the sentence stays
     if not kept or all(_FILLER.match(c) for _s, c in kept):
         return "", True
     text = kept[0][1]
@@ -83,7 +85,8 @@ _ACCUSE = re.compile(
     r"(?:answers?|questions?|interview|test)|"
     r"(?:feed|feeding|prompt|prompting|coach|coaching|assist|assisting)\s+you|"
     r"telling\s+you\s+(?:what|the\s+answers?)|giving\s+you\s+(?:the\s+)?answers?|"
-    r"reading\s+(?:from|off)|outside\s+help|any\s+help\s+from)\b",
+    r"reading\s+(?:from|off)|outside\s+help|any\s+help\s+from|getting\s+help|"
+    r"help\s+from\s+(?:someone|somebody|anyone|anybody))\b",
     re.IGNORECASE,
 )
 
@@ -209,7 +212,8 @@ _SCENE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"(?:(?:two|three|multiple|many|more|other|another)\s+){1,2}"
             r"(?:people|peoples|persons|faces|person|face)\b"
             r"(?=\s*(?:[?.!,]|$|now|here|there|right|"
-            r"on\s+(?:the\s+)?(?:camera|screen|video)|in\s+(?:the\s+)?(?:frame|view|picture|video)))",
+            r"on\s+(?:the\s+)?(?:camera|screen|video)|"
+            r"in\s+(?:the\s+)?(?:frame|view|picture|video)))",
         ),
         (
             "people",
@@ -218,7 +222,8 @@ _SCENE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ),
         (
             "describe",
-            r"\bdescribe\s+(?:me|what\s+you\s+(?:can\s+)?see|my\s+(?:background|room|surroundings))\b",
+            r"\bdescribe\s+(?:me|what\s+you\s+(?:can\s+)?see|"
+            r"my\s+(?:background|room|surroundings))\b",
         ),
         (
             "describe",
@@ -717,9 +722,10 @@ _YOU = re.compile(r"\b(?:you|your|you're|yours)\b", re.IGNORECASE)
 
 def noun_subjects(clause: str) -> list[str]:
     """Step 4: the subjects a "you/your" clause names a value of (colour, top type, hair length,
-    facial-hair word, jewellery item), or [] (no noun check)."""
+    facial-hair word, jewellery item), or [] (no noun check).  A clause that names a top type
+    ("looks like a red shirt to me") is checked as the top even without "you"."""
     if not _YOU.search(clause.replace("’", "'")):
-        return []
+        return ["top"] if _TYPE_RX.search(clause) else []
     out: list[str] = []
     if _COLOUR_RX.search(clause) or _TYPE_RX.search(clause):
         out.append("top")
@@ -736,9 +742,9 @@ def noun_subjects(clause: str) -> list[str]:
 
 #: The lab's PERSONA camera rules (both the allowed list and the never list), for a scene turn.
 CAMERA_RULES = (
-    "Rules about the camera: you only know what the camera shows from the [camera check: ...] "
-    "block. Answer only from it, in your own warm words. You may mention only what the block "
-    "says: glasses, their top, facial hair, hair style, a smile, accessories, how they come "
+    "Rules about the camera: you only know what the camera shows from the [camera check ...] "
+    "blocks. Answer only from them, in your own warm words. You may mention only what they "
+    "say: glasses, their top, facial hair, hair style, a smile, accessories, how they come "
     "across overall, the background, the lighting and how many people are in view. Never mention "
     "skin or complexion, age, gender, ethnicity, weight, body shape, height, any body part below "
     "the face, health, headwear or anything religious, and never identify anyone. If the block "

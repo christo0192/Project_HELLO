@@ -4183,7 +4183,9 @@ def _epoch_ms(seconds: Any) -> int | None:
     return millis if 0 < millis < _EPOCH_MS_LIMIT else None
 
 
-class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMixin, SceneMixin):  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
+class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
+    MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMixin, SceneMixin
+):
     """Drive one interview with prompt stop handling and one ordered exit invariant.
 
     Candidate identity is the Meet bridge identity (a Google Meet round, ``meet``: the one

@@ -1029,9 +1029,6 @@ class SceneMixin:
         )
         if info is not None:
             info.guard = guard
-            if info.unprompted and info.offered and not info.counted:
-                info.counted = True  # the offer is used when the reply carrying it is generated
-                rt.compliments.offers += 1
         return guard
 
     def _scene_step_out_facts(self) -> str | None:
@@ -1357,6 +1354,9 @@ class SceneMixin:
         info = getattr(getattr(slot, "reply", None), "scene", None)
         if not isinstance(info, _ReplyScene):
             return
+        if info.unprompted and info.offered and not info.counted:
+            info.counted = True  # an offer is used only when the reply carrying it is said
+            rt.compliments.offers += 1
         guard = info.guard
         spoken = [(s, subj) for s, subj in (guard.kept if guard else []) if s and s in said]
         if guard is not None and guard.reasons:
@@ -1420,7 +1420,7 @@ class SceneMixin:
     async def _scene_deliver(
         self, rt: _SceneRuntime, body: Mapping[str, Any], note_id: Any
     ) -> None:
-        from r1_face_episode import retry_post
+        from r1_face_episode import retry_post, stored_rows
 
         status: int | None = None
         word = "network"
@@ -1432,7 +1432,7 @@ class SceneMixin:
                 except Exception:  # noqa: BLE001 - a record never reaches the interview
                     status, word = None, "network"
                 if status == 200:
-                    stored = body.get("rows") or ()
+                    stored = stored_rows(body.get("rows"), word)  # "partial": older kinds only
                     self._note_integrity_stored(stored)  # type: ignore[attr-defined]
                     self._scene_note("row", schema="posted", option_count=attempt + 1)
                     break
@@ -1476,9 +1476,8 @@ class SceneMixin:
         if rt.look_event is not None:
             rt.look_event.set()
         comp = rt.compliments
-        self._scene_note(
-            "summary", option_count=rt.receiver.accepted, method=f"r{rt.receiver.rejected}"[:8],
-        )
+        self._scene_note("summary", schema="packets", option_count=rt.receiver.accepted)
+        self._scene_note("summary", schema="rejected", option_count=rt.receiver.rejected)
         self._scene_note("summary", schema="compliments", option_count=len(comp.given))
         self._scene_note("summary", schema="asks", option_count=rt.asks)
 
