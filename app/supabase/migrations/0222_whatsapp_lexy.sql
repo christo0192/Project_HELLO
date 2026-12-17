@@ -158,6 +158,7 @@ create table if not exists screening_v2.whatsapp_lexy_invites (
   chat_turns_day       integer not null default 0,
   chat_turns_total     integer not null default 0,
   chat_limited_day     date null,
+  christy_wait_at      timestamptz null,
   version              integer not null default 1,
   created_at           timestamptz not null,
   updated_at           timestamptz not null,
@@ -242,6 +243,8 @@ create table if not exists screening_v2.whatsapp_staff_events (
   action    text not null,
   invite_id uuid null,
   answer_id uuid null,
+  thread_id   uuid null,
+  question_id uuid null,
   count     integer null,
   constraint chk_whatsapp_staff_events_action check (action in (
     'invite', 'invite_bulk', 'invite_again', 'invite_stop', 'answer_add', 'answer_edit', 'answer_archive',
@@ -269,7 +272,8 @@ comment on table screening_v2.whatsapp_answers is
 comment on table screening_v2.whatsapp_open_questions is
   '0222: questions a bot could not answer. No text column: the words stay in whatsapp_chat_messages.';
 comment on table screening_v2.whatsapp_staff_events is
-  '0222: audit of staff WhatsApp actions, codes and counts only.';
+  '0222: audit of staff WhatsApp actions: codes, counts and the object ids (invite, thread, question, '
+  'answer). No text, no number.';
 comment on table screening_v2.whatsapp_lexy_job_plans is
   '0222: the Ashby interview plan of each mapped job, noted by the stage catalogue refresh, so HIKU can '
   'list the jobs whose plan has no stage labelled R1.';
@@ -374,6 +378,57 @@ as $$
    where l.id = p_link_id;
 $$;
 
+-- Christy is busy with this person (fix round, minor 2, F6): any phone engagement not terminal of the
+-- candidate or of any candidate with the same mobile (another application of the same person), or any
+-- open Christy thread (warm, cold) on the number. Lexy then WAITS: the invite stays requested and is
+-- re-checked by every plan until it goes out or expires after 3 IST days. (An Ashby move to R1 does not
+-- end a Christy cycle by itself; see fix-notes-a.md, F6.)
+create or replace function screening_v2.whatsapp_lexy_christy_busy(p_candidate_id uuid, p_digest text, p_now timestamptz)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+begin
+  -- plpgsql (not sql): whatsapp_thread_open is declared further down this file.
+  return exists (
+           select 1 from screening_v2.phone_engagements e
+            where e.terminal_at is null
+              and (e.candidate_id = p_candidate_id
+                   or e.candidate_id in (select k2.id from screening_v2.candidates k1
+                                           join screening_v2.candidates k2 on k2.phone_e164 = k1.phone_e164
+                                          where k1.id = p_candidate_id and k1.phone_e164 is not null)))
+      or (p_digest is not null and exists (
+           select 1 from screening_v2.whatsapp_threads t
+            where t.recipient_sha256 = p_digest and t.lane in ('warm', 'cold')
+              and screening_v2.whatsapp_thread_open(t.id, p_now)));
+end;
+$$;
+
+-- One person at a time (fix round, minor 1): the check "an open invite for the same candidate or
+-- number" and the insert after it run under a transaction advisory lock on the person's number digest
+-- (the candidate id when there is no usable number), so two machines handling two applications of one
+-- person cannot both pass the check.
+create or replace function screening_v2.whatsapp_lexy_lock_person(p_link_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_key text;
+begin
+  select coalesce(case when k.phone_e164 ~ '^\+91[6-9][0-9]{9}$' then screening_v2.sha256_hex(k.phone_e164) end,
+                  k.id::text, p_link_id::text)
+    into v_key
+    from screening_v2.ashby_application_links l
+    left join screening_v2.candidates k on k.id = l.candidate_id
+   where l.id = p_link_id;
+  perform pg_advisory_xact_lock(hashtext('wa_lexy_person'), hashtext(coalesce(v_key, p_link_id::text)));
+end;
+$$;
+
 -- The refusal a Lexy invite gets now for this link, or null. p_source: manual | bulk | auto_r1.
 -- p_public_booking_on null = not checked here (the claim; the planner checked it). p_self: the invite
 -- being checked, left out of invite_exists. Read only.
@@ -443,10 +498,6 @@ begin
                           and m2.status = 'enabled' and m2.archived_at is null))) then
     return 'job_not_mapped';
   end if;
-  if exists (select 1 from screening_v2.phone_engagements e
-              where e.application_link_id = v_link.id and e.terminal_at is null) then
-    return 'christy_in_progress';
-  end if;
   if exists (select 1 from screening_v2.whatsapp_lexy_invites i
                left join screening_v2.whatsapp_threads t on t.id = i.thread_id
               where i.closed_at is null and i.id is distinct from p_self
@@ -454,13 +505,17 @@ begin
                      or lower(i.ashby_application_id) = lower(v_link.external_application_id))) then
     return 'invite_exists';
   end if;
+  -- Last: a passing state (the invite waits), never a refusal for good (F6).
+  if screening_v2.whatsapp_lexy_christy_busy(v_cand.id, v_digest, p_now) then
+    return 'christy_in_progress';
+  end if;
   return null;
 end;
 $$;
 
 -- What a refusal does to an open invite: a person-state answer closes it with its own reason; a
--- passing state (switch off, paused, public booking off) leaves it open; anything else closes it
--- `refused` with the code.
+-- passing state (switch off, paused, public booking off, Christy busy) leaves it open (Christy busy
+-- also marks it waiting); anything else closes it `refused` with the code.
 create or replace function screening_v2.whatsapp_lexy_close_for(p_invite_id uuid, p_code text, p_now timestamptz)
 returns void
 language plpgsql
@@ -468,7 +523,12 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
 begin
-  if p_code is null or p_code in ('lexy_off', 'paused', 'public_booking_off', 'window', 'expired') then
+  if p_code is null or p_code in ('lexy_off', 'paused', 'public_booking_off', 'window', 'expired',
+                                  'christy_in_progress') then
+    if p_code = 'christy_in_progress' then
+      update screening_v2.whatsapp_lexy_invites set christy_wait_at = p_now, updated_at = p_now
+       where id = p_invite_id and closed_at is null and invite_sent_at is null;
+    end if;
     return;
   end if;
   update screening_v2.whatsapp_lexy_invites
@@ -519,7 +579,8 @@ end;
 $$;
 
 -- The state of an invite, first match: stopped > interviewed > booked > not_interested > undeliverable
--- > application_closed > refused > expired > talking > reminded > link_sent > invited > requested.
+-- > application_closed > refused > expired > waiting_christy > talking > reminded > link_sent > invited
+-- > requested. waiting_christy: not sent yet, Christy busy at the last request, plan or auto check (F6).
 create or replace function screening_v2.whatsapp_lexy_state(p_invite_id uuid, p_now timestamptz)
 returns text
 language sql
@@ -531,6 +592,7 @@ as $$
     when i.closed_reason = 'stopped' or t.opted_out_at is not null or t.closed_reason = 'whatsapp_opt_out' then 'stopped'
     when i.closed_reason in ('interviewed', 'booked', 'not_interested', 'undeliverable', 'application_closed',
                              'refused', 'expired') then i.closed_reason
+    when i.invite_sent_at is null and i.christy_wait_at is not null then 'waiting_christy'
     when t.last_inbound_at > p_now - interval '24 hours' then 'talking'
     when i.reminder_sent_at is not null then 'reminded'
     when i.link_sent_at is not null then 'link_sent'
@@ -567,7 +629,8 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
 declare
-  v_app text;
+  v_app  text;
+  v_code text;
 begin
   if p_application_link_id is null or p_now is null or not isfinite(p_now) then
     return 'invalid_request';
@@ -578,8 +641,10 @@ begin
                                     where i.ashby_application_id = v_app) then
     return 'invite_exists';
   end if;
-  return screening_v2.whatsapp_lexy_refusal(p_application_link_id, 'manual', coalesce(p_public_booking_on, false),
-                                            null, p_now);
+  v_code := screening_v2.whatsapp_lexy_refusal(p_application_link_id, 'manual', coalesce(p_public_booking_on, false),
+                                               null, p_now);
+  -- Christy busy is no refusal: the request is accepted and waits (F6).
+  return case when v_code = 'christy_in_progress' then null else v_code end;
 end;
 $$;
 
@@ -633,21 +698,24 @@ begin
       v_out := v_out || jsonb_build_array(jsonb_build_object('ref', v_ref, 'result', 'refused', 'code', 'not_found'));
       continue;
     end if;
+    -- One person at a time across machines (minor 1): the open-invite check and the insert below.
+    perform screening_v2.whatsapp_lexy_lock_person(v_link.id);
     select i.id into v_inv from screening_v2.whatsapp_lexy_invites i where i.ashby_application_id = v_app;
     if v_inv is not null then
       v_out := v_out || jsonb_build_array(jsonb_build_object('ref', v_ref, 'result', 'exists', 'invite_id', v_inv));
       continue;
     end if;
     v_code := screening_v2.whatsapp_lexy_refusal(v_link.id, p_source, coalesce(p_public_booking_on, false), null, p_now);
-    if v_code is not null then
+    if v_code is not null and v_code <> 'christy_in_progress' then
       v_out := v_out || jsonb_build_array(jsonb_build_object('ref', v_ref, 'result', 'refused', 'code', v_code));
       continue;
     end if;
     insert into screening_v2.whatsapp_lexy_invites
       (ashby_application_id, application_link_id, candidate_id, source, requested_by, requested_at,
-       job_title, job_mapping_id, created_at, updated_at)
+       job_title, job_mapping_id, christy_wait_at, created_at, updated_at)
     values (v_app, v_link.id, v_link.candidate_id, p_source, p_actor, p_now,
-            screening_v2.whatsapp_lexy_link_title(v_link.id), v_link.job_mapping_id, p_now, p_now)
+            screening_v2.whatsapp_lexy_link_title(v_link.id), v_link.job_mapping_id,
+            case when v_code = 'christy_in_progress' then p_now end, p_now, p_now)
     on conflict (ashby_application_id) do nothing
     returning id into v_inv;
     if v_inv is null then
@@ -657,15 +725,24 @@ begin
     end if;
     perform screening_v2.whatsapp_lexy_open_thread(v_inv, p_now);
     v_n := v_n + 1;
-    v_out := v_out || jsonb_build_array(jsonb_build_object('ref', v_ref, 'result', 'queued', 'invite_id', v_inv));
+    -- Audit with the object (minor 9): one row per invite.
+    insert into screening_v2.whatsapp_staff_events (at, actor_id, action, invite_id, count)
+    values (p_now, p_actor, case when p_source = 'bulk' then 'invite_bulk' else 'invite' end, v_inv, 1);
+    -- Christy busy on the number: stored and waiting, planned when she is done (F6).
+    v_out := v_out || jsonb_build_array(case when v_code = 'christy_in_progress'
+      then jsonb_build_object('ref', v_ref, 'result', 'waiting', 'code', v_code, 'invite_id', v_inv)
+      else jsonb_build_object('ref', v_ref, 'result', 'queued', 'invite_id', v_inv) end);
   end loop;
-  insert into screening_v2.whatsapp_staff_events (at, actor_id, action, count)
-  values (p_now, p_actor, case when p_source = 'bulk' then 'invite_bulk' else 'invite' end, v_n);
+  if v_n = 0 then
+    insert into screening_v2.whatsapp_staff_events (at, actor_id, action, count)
+    values (p_now, p_actor, case when p_source = 'bulk' then 'invite_bulk' else 'invite' end, 0);
+  end if;
   return jsonb_build_object('status', 'ok', 'items', v_out);
 end;
 $$;
 
--- "Invite again": only an expired invite, or one refused daily_cap, and only once. Reopens the row.
+-- "Invite again": only an expired invite, and only once. Reopens the row. (Nothing stores a refused
+-- `daily_cap`: the planner only skips over the cap, so that branch was dead; minor 7.)
 create or replace function screening_v2.whatsapp_lexy_invite_again(p_invite_id uuid, p_actor uuid, p_now timestamptz)
 returns jsonb
 language plpgsql
@@ -685,8 +762,7 @@ begin
   if v_inv.again_at is not null then
     return jsonb_build_object('status', 'already_again');
   end if;
-  if not (v_inv.closed_reason = 'expired' or (v_inv.closed_reason = 'refused' and v_inv.refused_code = 'daily_cap'))
-     or v_inv.thread_id is null then
+  if v_inv.closed_reason is distinct from 'expired' or v_inv.thread_id is null then
     return jsonb_build_object('status', 'not_allowed');
   end if;
   update screening_v2.whatsapp_lexy_invites
@@ -707,7 +783,8 @@ $$;
 -- whatsapp_plan takes the same one). 09:00 to 20:00 IST. The total cap is shared by both bots; while a
 -- Christy lane is on, Lexy leaves p_christy_reserve of it for Christy. Reminders first (only with
 -- p_reminders_on: the reminder template is configured), then invites, manual and bulk before auto,
--- oldest request first. A number with any live first message today (warm, cold or Lexy) is skipped.
+-- oldest request first (invites waiting for Christy after the rest). A number with any live first
+-- message today (warm, cold or Lexy) is skipped; so is a person Christy is busy with (they wait).
 create or replace function screening_v2.whatsapp_lexy_plan(
   p_now               timestamptz,
   p_total_cap         integer,
@@ -765,9 +842,12 @@ begin
                  then greatest(0, v_reserve - (v_all - v_lexy)) else 0 end;
   v_allowed := greatest(0, least(v_lexy_cap - v_lexy, v_total - v_all - v_left, v_lim));
 
+  -- Only rows whose switch is on (or a test number) are scanned (minor 8: rows skipped for a switch that
+  -- is off took the scan's slots and starved the auto invites). Invites waiting for Christy go after the
+  -- others, so they cannot starve them either.
   for r in
-    select i.id as invite_id, i.source, i.thread_id, t.recipient_sha256 as digest, 'lexy_reminder' as purpose,
-           0 as prio, i.invite_sent_at as at
+    select i.id as invite_id, i.source, i.thread_id, i.candidate_id, t.recipient_sha256 as digest,
+           'lexy_reminder' as purpose, 0 as prio, i.invite_sent_at as at, false as waiting
       from screening_v2.whatsapp_lexy_invites i
       join screening_v2.whatsapp_threads t on t.id = i.thread_id
      where coalesce(p_reminders_on, false)
@@ -777,34 +857,31 @@ begin
        and i.invite_sent_at <= p_now - make_interval(hours => screening_v2.whatsapp_lexy_reminder_hours())
        and i.invite_sent_at > p_now - make_interval(hours => screening_v2.whatsapp_lexy_expire_hours())
        and t.opted_out_at is null and t.closed_reason is null and t.pending_confirm is null
+       and (t.recipient_sha256 = any (coalesce(v_ctl.lexy_test_digests, '{}'::text[]))
+            or (i.source = 'auto_r1' and v_ctl.lexy_auto_on) or (i.source <> 'auto_r1' and v_ctl.lexy_manual_on))
        and not exists (select 1 from screening_v2.whatsapp_messages m
                         where m.thread_id = t.id and m.purpose = 'lexy_reminder'
                           and (m.status in ('queued', 'sending', 'sent', 'delivered', 'read', 'unknown')
                                or m.ist_date = v_today))
     union all
-    select i.id, i.source, i.thread_id, t.recipient_sha256, 'lexy_invite',
-           case when i.source = 'auto_r1' then 2 else 1 end, i.requested_at
+    select i.id, i.source, i.thread_id, i.candidate_id, t.recipient_sha256, 'lexy_invite',
+           case when i.source = 'auto_r1' then 2 else 1 end, i.requested_at, i.christy_wait_at is not null
       from screening_v2.whatsapp_lexy_invites i
       join screening_v2.whatsapp_threads t on t.id = i.thread_id
      where i.closed_at is null
        and i.invite_sent_at is null
        and t.opted_out_at is null and t.closed_reason is null
+       and (t.recipient_sha256 = any (coalesce(v_ctl.lexy_test_digests, '{}'::text[]))
+            or (i.source = 'auto_r1' and v_ctl.lexy_auto_on) or (i.source <> 'auto_r1' and v_ctl.lexy_manual_on))
        and not exists (select 1 from screening_v2.whatsapp_messages m
                         where m.thread_id = t.id and m.purpose = 'lexy_invite' and m.created_at >= i.requested_at
                           and (m.status in ('queued', 'sending', 'sent', 'delivered', 'read', 'unknown')
                                or m.ist_date = v_today))
-    order by 6, 7, 1
+    order by 9, 7, 8, 1
     limit v_lim * 4
   loop
     if v_allowed <= 0 then
       v_skipped := v_skipped || jsonb_build_object('daily_cap', coalesce((v_skipped ->> 'daily_cap')::integer, 0) + 1);
-      continue;
-    end if;
-    -- The switch of the invite's trigger, or the test mode for this number.
-    if not (r.digest = any (coalesce(v_ctl.lexy_test_digests, '{}'::text[]))
-            or (r.source = 'auto_r1' and v_ctl.lexy_auto_on)
-            or (r.source <> 'auto_r1' and v_ctl.lexy_manual_on)) then
-      v_skipped := v_skipped || jsonb_build_object('lexy_off', coalesce((v_skipped ->> 'lexy_off')::integer, 0) + 1);
       continue;
     end if;
     if exists (select 1 from screening_v2.whatsapp_messages m
@@ -814,6 +891,16 @@ begin
       v_skipped := v_skipped || jsonb_build_object('person_day', coalesce((v_skipped ->> 'person_day')::integer, 0) + 1);
       continue;
     end if;
+    -- Christy busy with the person: wait, re-checked on every plan (F6).
+    if screening_v2.whatsapp_lexy_christy_busy(r.candidate_id, r.digest, p_now) then
+      if r.purpose = 'lexy_invite' then
+        update screening_v2.whatsapp_lexy_invites set christy_wait_at = coalesce(christy_wait_at, p_now)
+         where id = r.invite_id;
+      end if;
+      v_skipped := v_skipped || jsonb_build_object('christy_in_progress',
+                                                   coalesce((v_skipped ->> 'christy_in_progress')::integer, 0) + 1);
+      continue;
+    end if;
     insert into screening_v2.whatsapp_messages
       (thread_id, purpose, status, recipient_sha256, ist_date, created_at, status_at)
     values (r.thread_id, r.purpose, 'queued', r.digest, v_today, p_now, p_now)
@@ -821,7 +908,13 @@ begin
     get diagnostics v_rows = row_count;
     if v_rows = 1 then
       v_allowed := v_allowed - 1;
-      if r.purpose = 'lexy_reminder' then v_rem_q := v_rem_q + 1; else v_inv_q := v_inv_q + 1; end if;
+      if r.purpose = 'lexy_reminder' then
+        v_rem_q := v_rem_q + 1;
+      else
+        v_inv_q := v_inv_q + 1;
+        update screening_v2.whatsapp_lexy_invites set christy_wait_at = null
+         where id = r.invite_id and christy_wait_at is not null;
+      end if;
     end if;
   end loop;
   return jsonb_build_object('status', 'ok', 'paused', false, 'reminders_queued', v_rem_q,
@@ -1041,6 +1134,11 @@ $$;
 -- p_action: yes | no | keep | later | tomorrow | stop_maybe | other | media | ambiguous.
 -- While paused (W3): Not interested, the confirmations and the link still act and get their fixed
 -- reply; anything else is kept with no reply. Answers a code.
+-- Fix round: a BOOKED person's no gets how to cancel (lexy_cancel_how), never a confirmation; an
+-- INTERVIEWED person's yes, keep or no is answered by the chat, or with the approved no-detail line
+-- (lexy_unknown) when the chat is off, never "already booked" (F7, minor 3). A TYPED yes or "later"
+-- sends the link only when none went in the last 6 hours, else it goes the "anything else" way (F8,
+-- minor 4); the Keep button always sends it.
 create or replace function screening_v2.whatsapp_lexy_apply_action(
   p_thread_id    uuid,
   p_action       text,
@@ -1070,6 +1168,9 @@ begin
   end if;
   select * into v_ctl from screening_v2.whatsapp_control where control_key = 'default';
   update screening_v2.whatsapp_threads set last_activity_at = p_now, updated_at = p_now where id = v_thr.id;
+  v_chat := coalesce(p_chat_enabled, false)
+            and (v_ctl.lexy_manual_on or v_ctl.lexy_auto_on
+                 or v_thr.recipient_sha256 = any (coalesce(v_ctl.lexy_test_digests, '{}'::text[])));
   if v_action in ('later', 'tomorrow') then
     v_action := case when v_action = 'later' then 'keep' else 'other' end;
   end if;
@@ -1085,6 +1186,41 @@ begin
     return 'stale';
   end if;
 
+  if v_action in ('no', 'yes', 'keep') then
+    -- Booked or interviewed: the live /book person gate, or what reconcile already recorded.
+    v_status := screening_v2.whatsapp_lexy_invite_status(v_inv.id, p_now);
+    if v_status = 'interviewed' or v_inv.closed_reason = 'interviewed' then
+      v_status := 'interviewed';
+    elsif v_status = 'booked' or v_inv.closed_reason = 'booked' then
+      v_status := 'booked';
+    end if;
+    if v_status in ('booked', 'interviewed') then
+      update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null where id = v_thr.id;
+    end if;
+    if v_status = 'interviewed' then
+      -- Never "already booked" after the interview: the chat answers, else the approved line.
+      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+      if coalesce(p_paused, false) then
+        return 'kept';
+      end if;
+      if v_chat and v_inv.chat_limited_day is distinct from v_today then
+        update screening_v2.whatsapp_lexy_invites set chat_pending_at = p_now, updated_at = p_now where id = v_inv.id;
+        return 'interviewed_chat';
+      end if;
+      if v_chat then
+        return 'quiet';
+      end if;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_unknown', p_now);
+      return 'interviewed_unknown';
+    end if;
+    if v_status = 'booked' and v_action = 'no' then
+      -- Booked and not interested: how to move, cancel or withdraw; nothing changes here.
+      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_cancel_how', p_now);
+      return 'cancel_how';
+    end if;
+  end if;
+
   if v_action = 'no' then
     if p_source is distinct from 'button' then
       -- A typed "no" asks first (F6): nothing changes until the tap.
@@ -1093,11 +1229,6 @@ begin
       return 'confirm_no';
     end if;
     update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null where id = v_thr.id;
-    if v_inv.closed_reason in ('booked', 'interviewed') then
-      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
-      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_booked_info', p_now);
-      return 'booked_no';
-    end if;
     update screening_v2.whatsapp_lexy_invites
        set declined_at = coalesce(p_at, p_now), closed_reason = 'not_interested', closed_at = p_now,
            refused_code = null, chat_pending_at = null, version = version + 1, updated_at = p_now
@@ -1108,14 +1239,18 @@ begin
 
   if v_action in ('yes', 'keep') then
     update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null where id = v_thr.id;
-    v_status := screening_v2.whatsapp_lexy_invite_status(v_inv.id, p_now);
-    if v_status <> 'not_booked' then
+    if v_status = 'booked' then
       perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_booked_info', p_now);
       return 'booked_info';
     end if;
-    update screening_v2.whatsapp_lexy_invites set link_sent_at = p_now, updated_at = p_now where id = v_inv.id;
-    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_link', p_now);
-    return 'link';
+    if p_source is distinct from 'button' and v_inv.link_sent_at > p_now - interval '6 hours' then
+      -- "ok", "theek hai" after the link: not a request for it again; the chat answers (F8).
+      v_action := 'other';
+    else
+      update screening_v2.whatsapp_lexy_invites set link_sent_at = p_now, updated_at = p_now where id = v_inv.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_link', p_now);
+      return 'link';
+    end if;
   end if;
 
   -- Anything else.
@@ -1132,9 +1267,6 @@ begin
     end if;
     return 'media';
   end if;
-  v_chat := coalesce(p_chat_enabled, false)
-            and (v_ctl.lexy_manual_on or v_ctl.lexy_auto_on
-                 or v_thr.recipient_sha256 = any (coalesce(v_ctl.lexy_test_digests, '{}'::text[])));
   if v_action = 'other' and v_chat then
     if v_inv.chat_limited_day is not distinct from v_today then
       update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
@@ -1402,6 +1534,7 @@ declare
   v_closed   integer := 0;
   v_expired  integer := 0;
   v_deleted  integer := 0;
+  v_rows     integer;
   v_code     text;
   r          record;
 begin
@@ -1449,6 +1582,8 @@ begin
        and i.closed_reason is distinct from 'stopped'
        and (t.opted_out_at is not null or t.closed_reason = 'whatsapp_opt_out')
      limit v_lim
+     -- Another machine's reconcile holds these rows: skip them (M1).
+     for update of i skip locked
   loop
     -- An interview the person booked is not cancelled: staff see it and decide.
     if screening_v2.whatsapp_lexy_person_code(r.candidate_id, p_now) = 'already_booked' then
@@ -1457,8 +1592,9 @@ begin
     update screening_v2.whatsapp_lexy_invites
        set closed_reason = 'stopped', closed_at = p_now, refused_code = null, chat_pending_at = null,
            version = version + 1, updated_at = p_now
-     where id = r.id;
-    v_stopped := v_stopped + 1;
+     where id = r.id and closed_reason is distinct from 'stopped';
+    get diagnostics v_rows = row_count;
+    v_stopped := v_stopped + v_rows;
   end loop;
 
   -- 4.
@@ -1485,28 +1621,37 @@ begin
             or (i.closed_reason = 'booked' and i.closed_at > p_now - interval '30 days'))
      order by i.booking_checked_at nulls first, i.id
      limit v_lim
+     -- Two API machines reconcile at once and walk the same rows in the same order: each row is taken by
+     -- one of them only (M1), and every update below re-checks the state it read, so the "booked"
+     -- message is queued once.
+     for update of i skip locked
   loop
     v_code := screening_v2.whatsapp_lexy_person_code(r.candidate_id, p_now);
     update screening_v2.whatsapp_lexy_invites set booking_checked_at = p_now where id = r.id;
     if v_code = 'already_booked' and r.closed_reason is null then
       update screening_v2.whatsapp_lexy_invites
          set booked_at = p_now, closed_reason = 'booked', closed_at = p_now, version = version + 1, updated_at = p_now
-       where id = r.id;
-      v_booked := v_booked + 1;
-      if r.thread_id is not null and r.last_inbound_at > p_now - interval '24 hours' then
-        perform screening_v2.whatsapp_queue_reply(r.thread_id, 'lexy_booked', p_now);
-        v_bmsg := v_bmsg + 1;
+       where id = r.id and closed_reason is null;
+      get diagnostics v_rows = row_count;
+      if v_rows = 1 then
+        v_booked := v_booked + 1;
+        if r.thread_id is not null and r.last_inbound_at > p_now - interval '24 hours' then
+          perform screening_v2.whatsapp_queue_reply(r.thread_id, 'lexy_booked', p_now);
+          v_bmsg := v_bmsg + 1;
+        end if;
       end if;
     elsif v_code = 'r1_completed' then
       update screening_v2.whatsapp_lexy_invites
          set closed_reason = 'interviewed', closed_at = p_now, version = version + 1, updated_at = p_now
-       where id = r.id;
-      v_done := v_done + 1;
+       where id = r.id and (closed_reason is null or closed_reason = 'booked');
+      get diagnostics v_rows = row_count;
+      v_done := v_done + v_rows;
     elsif r.closed_reason = 'booked' and v_code = 'eligible' then
       update screening_v2.whatsapp_lexy_invites
          set closed_reason = null, closed_at = null, version = version + 1, updated_at = p_now
-       where id = r.id;
-      v_reopen := v_reopen + 1;
+       where id = r.id and closed_reason = 'booked';
+      get diagnostics v_rows = row_count;
+      v_reopen := v_reopen + v_rows;
     end if;
   end loop;
 
@@ -1689,9 +1834,12 @@ $$;
 -- The auto worker's verdict on one invite. p_outcome:
 --   linked  (p_application_link_id: the application's HIKU link, imported if it was not there): the
 --           local checks run (switch lexy_auto) and the thread is opened, or the invite is closed;
---   refused (p_code): Ashby said no (not Active, not in an R1 stage, job not mapped, no mobile, ...);
---   retry   (Ashby down): backoff 1, 2, 4 ... 60 minutes; after 10 tries refused ashby_unavailable.
--- Answers {status, result: queued | refused | retry, code?}.
+--   refused (p_code): Ashby said no (not Active, not in an R1 stage, job not mapped, no mobile, the
+--           application is gone (Ashby 404), ...);
+--   retry   (Ashby down): backoff 1, 2, 4 ... 60 minutes, then once an hour, never refused for that;
+--           reconcile step 7 expires the request after 3 IST days (minor 13, F10).
+-- Christy busy with the person: the thread is opened and the invite waits (F6).
+-- Answers {status, result: queued | waiting | refused | retry, code?}.
 create or replace function screening_v2.whatsapp_lexy_auto_settle(
   p_invite_id uuid, p_outcome text, p_application_link_id uuid, p_code text, p_now timestamptz)
 returns jsonb
@@ -1718,16 +1866,9 @@ begin
     return jsonb_build_object('status', 'ignored');
   end if;
   if p_outcome = 'retry' then
-    if v_inv.auto_attempts >= 10 then
-      update screening_v2.whatsapp_lexy_invites
-         set closed_reason = 'refused', refused_code = 'ashby_unavailable', closed_at = p_now,
-             auto_lease_until = null, version = version + 1, updated_at = p_now
-       where id = v_inv.id;
-      return jsonb_build_object('status', 'ok', 'result', 'refused', 'code', 'ashby_unavailable');
-    end if;
     update screening_v2.whatsapp_lexy_invites
        set auto_lease_until = null,
-           auto_next_at = p_now + make_interval(mins => least(60, (2 ^ greatest(v_inv.auto_attempts - 1, 0))::integer)),
+           auto_next_at = p_now + make_interval(mins => least(60.0, 2 ^ greatest(v_inv.auto_attempts - 1, 0))::integer),
            updated_at = p_now
      where id = v_inv.id;
     return jsonb_build_object('status', 'ok', 'result', 'retry');
@@ -1748,9 +1889,16 @@ begin
      set application_link_id = v_link.id, candidate_id = v_link.candidate_id, job_mapping_id = v_link.job_mapping_id,
          job_title = screening_v2.whatsapp_lexy_link_title(v_link.id), auto_lease_until = null, updated_at = p_now
    where id = v_inv.id;
+  -- One person at a time across machines (minor 1), as a manual request.
+  perform screening_v2.whatsapp_lexy_lock_person(v_link.id);
   v_code := screening_v2.whatsapp_lexy_refusal(v_link.id, 'auto_r1', null, v_inv.id, p_now);
-  if v_code is null and screening_v2.whatsapp_lexy_open_thread(v_inv.id, p_now) is null then
+  if (v_code is null or v_code = 'christy_in_progress')
+     and screening_v2.whatsapp_lexy_open_thread(v_inv.id, p_now) is null then
     v_code := 'no_mobile';
+  end if;
+  if v_code = 'christy_in_progress' then
+    update screening_v2.whatsapp_lexy_invites set christy_wait_at = p_now where id = v_inv.id;
+    return jsonb_build_object('status', 'ok', 'result', 'waiting', 'code', v_code);
   end if;
   if v_code is not null then
     -- A passing state (auto switched off meanwhile, paused) still closes an auto request: it is not
@@ -1763,6 +1911,24 @@ begin
   end if;
   return jsonb_build_object('status', 'ok', 'result', 'queued');
 end;
+$$;
+
+-- The sweep's filter (minor 11): which of these Ashby application ids already have an invite row
+-- (any state), so the sweep skips them before reading their stage history. At most 100 ids.
+create or replace function screening_v2.whatsapp_lexy_invites_known(p_ids text[])
+returns jsonb
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select case
+    when p_ids is null or cardinality(p_ids) > 100 then jsonb_build_object('status', 'invalid_request')
+    else jsonb_build_object('status', 'ok', 'known', coalesce((
+      select jsonb_agg(i.ashby_application_id order by i.ashby_application_id)
+        from screening_v2.whatsapp_lexy_invites i
+       where i.ashby_application_id = any (array(select lower(x) from unnest(p_ids) x))), '[]'::jsonb))
+  end;
 $$;
 
 -- The stage catalogue refresh notes each mapped job's interview plan (best effort, codes only).
@@ -2079,6 +2245,8 @@ language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
+declare
+  v_thread uuid;
 begin
   if p_id is null or p_op is null or p_op not in ('dismiss', 'answered') or p_now is null or not isfinite(p_now)
      or (p_op = 'answered' and p_answer_id is null) then
@@ -2088,12 +2256,15 @@ begin
      set resolved_at = p_now, resolved_by = p_actor,
          resolution = case when p_op = 'dismiss' then 'dismissed' else 'answered' end,
          resolved_answer_id = case when p_op = 'answered' then p_answer_id end
-   where id = p_id and resolved_at is null;
+   where id = p_id and resolved_at is null
+  returning thread_id into v_thread;
   if not found then
     return jsonb_build_object('status', 'not_found');
   end if;
-  insert into screening_v2.whatsapp_staff_events (at, actor_id, action, answer_id)
-  values (p_now, p_actor, case when p_op = 'dismiss' then 'question_dismiss' else 'question_answered' end, p_answer_id);
+  -- With the object (minor 9): which question of which conversation.
+  insert into screening_v2.whatsapp_staff_events (at, actor_id, action, answer_id, question_id, thread_id)
+  values (p_now, p_actor, case when p_op = 'dismiss' then 'question_dismiss' else 'question_answered' end, p_answer_id,
+          p_id, v_thread);
   return jsonb_build_object('status', 'ok');
 end;
 $$;
@@ -2112,7 +2283,8 @@ begin
   if not found then
     return jsonb_build_object('status', 'not_found');
   end if;
-  insert into screening_v2.whatsapp_staff_events (at, actor_id, action, count) values (p_now, p_actor, 'conversation_done', 1);
+  insert into screening_v2.whatsapp_staff_events (at, actor_id, action, thread_id, count)
+  values (p_now, p_actor, 'conversation_done', p_thread_id, 1);
   return jsonb_build_object('status', 'ok');
 end;
 $$;
@@ -2328,7 +2500,11 @@ begin
                 'requested_at', v_inv.requested_at, 'invite_sent_at', v_inv.invite_sent_at,
                 'reminder_sent_at', v_inv.reminder_sent_at, 'link_sent_at', v_inv.link_sent_at,
                 'booked_at', v_inv.booked_at, 'closed_reason', v_inv.closed_reason, 'closed_at', v_inv.closed_at,
-                'refused_code', v_inv.refused_code) end,
+                'refused_code', v_inv.refused_code,
+                -- "Send again" (minor 7): exactly what whatsapp_lexy_invite_again accepts.
+                'again_at', v_inv.again_at,
+                'can_invite_again', v_inv.closed_reason is not distinct from 'expired' and v_inv.again_at is null
+                                    and v_inv.thread_id is not null) end,
     'messages', screening_v2.whatsapp_thread_messages(v_thr.id),
     'window_open_until', v_thr.last_inbound_at + interval '24 hours');
 end;
@@ -2457,10 +2633,15 @@ begin
     v_title := null;
     v_chat := null;
     -- ▼ 0222 lexy claim
-    -- A Lexy first message: left queued while paused; else re-checked by Lexy's rules, refused
-    -- rows fail with the code, the rest are claimed (without this the reply branch would fail them).
+    -- A Lexy first message: failed `paused` while paused (left queued, 20 of them filled every claim
+    -- and starved the replies, STOP acknowledgements included; the planner tries again the next IST
+    -- day); else re-checked by Lexy's rules, refused rows fail with the code, the rest are claimed
+    -- (without this the reply branch would fail them).
     if r.purpose in ('lexy_invite', 'lexy_reminder') then
       if v_ctl.paused_at is not null then
+        update screening_v2.whatsapp_messages
+           set status = 'failed', failure_code = 'paused', status_at = p_now
+         where id = r.id;
         continue;
       end if;
       v_why := screening_v2.whatsapp_lexy_send_check(r.id, p_now);
@@ -2477,6 +2658,17 @@ begin
       continue;
     end if;
     -- ▲ 0222 lexy claim
+    -- ▼ 0222 lexy cold pause
+    -- The same starvation from Christy's cold questions (0216 left them queued while paused, so 20 of
+    -- them filled every claim): failed `paused`, never claimed; 0216's planner asks again the next IST
+    -- day (a failed question of today blocks today only, and one never claimed counts no try).
+    if r.purpose = 'cold_question' and v_ctl.paused_at is not null then
+      update screening_v2.whatsapp_messages
+         set status = 'failed', failure_code = 'paused', status_at = p_now
+       where id = r.id;
+      continue;
+    end if;
+    -- ▲ 0222 lexy cold pause
     if r.purpose in ('warm_notice', 'cold_question') then
       if v_ctl.paused_at is not null then
         if r.purpose = 'cold_question' then

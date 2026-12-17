@@ -53,7 +53,7 @@ describe('0222 placement', () => {
 
 describe('the four re-declared 0216 functions: 0216 byte for byte plus marked hunks', () => {
   const cases: [string, string[]][] = [
-    ['whatsapp_claim', ['claim']],
+    ['whatsapp_claim', ['claim', 'cold pause']],
     ['whatsapp_settle', ['settle']],
     ['whatsapp_apply_action', ['dispatch']],
     ['whatsapp_record_inbound', ['route declare', 'route']],
@@ -73,13 +73,52 @@ describe('the four re-declared 0216 functions: 0216 byte for byte plus marked hu
     expect(SQL).not.toMatch(/function screening_v2\.(phone_|admit_|apply_phone_event|ensure_ashby|partner_)/);
   });
 
-  it('every hunk acts only on Lexy rows', () => {
+  it('every hunk acts only on Lexy rows, but the cold pause hunk (F4)', () => {
     expect(bodyIn(SQL, 'whatsapp_apply_action')).toContain("if v_thr.lane = 'lexy' and v_action <> 'stop' then");
     expect(bodyIn(SQL, 'whatsapp_claim')).toContain("if r.purpose in ('lexy_invite', 'lexy_reminder') then");
     expect(bodyIn(SQL, 'whatsapp_settle')).toContain("if v_m.purpose in ('lexy_invite', 'lexy_reminder') then");
     expect(bodyIn(SQL, 'whatsapp_record_inbound')).toContain("if v_n > 1 and v_action = 'ambiguous' then");
     // The routing helper does nothing for a number with no Lexy thread.
     expect(bodyIn(SQL, 'whatsapp_route_open_thread')).toContain("and t.lane = 'lexy'");
+  });
+
+  it('while paused no first message of either bot is left queued (M4, F4): failed `paused` instead', () => {
+    const claim = bodyIn(SQL, 'whatsapp_claim');
+    const lexy = claim.slice(claim.indexOf('-- ▼ 0222 lexy claim'), claim.indexOf('-- ▲ 0222 lexy claim'));
+    const lexyPaused = lexy.slice(lexy.indexOf('if v_ctl.paused_at is not null then'), lexy.indexOf('v_why := screening_v2.whatsapp_lexy_send_check'));
+    expect(lexyPaused).toContain("set status = 'failed', failure_code = 'paused'");
+    const cold = claim.slice(claim.indexOf('-- ▼ 0222 lexy cold pause'), claim.indexOf('-- ▲ 0222 lexy cold pause'));
+    // The cold pause hunk acts on a queued cold question while paused, and on nothing else.
+    expect(cold).toContain("if r.purpose = 'cold_question' and v_ctl.paused_at is not null then");
+    expect(cold).toContain("set status = 'failed', failure_code = 'paused'");
+    expect(cold.match(/\bif\b/g)).toHaveLength(2); // the one `if` and its `end if`
+    // It comes before 0216's own paused branch, which would `continue` (leave it queued).
+    expect(claim.indexOf('-- ▲ 0222 lexy cold pause')).toBeLessThan(claim.indexOf("if r.purpose in ('warm_notice', 'cold_question') then"));
+  });
+});
+
+describe('two API machines at once (M1, minor 1): what only real connections could race', () => {
+  it('reconcile steps 3 and 5 lock the invites they take and skip those another machine holds', () => {
+    const rec = bodyIn(SQL, 'whatsapp_lexy_reconcile');
+    expect(rec.match(/for update of i skip locked/g)).toHaveLength(2);
+    const step5 = rec.slice(rec.indexOf('-- 5.'), rec.indexOf('-- 6.'));
+    expect(step5).toContain('for update of i skip locked');
+    // Every write re-checks the state it read, and "booked" is queued only when this machine wrote it.
+    expect(step5).toContain("where id = r.id and closed_reason is null;\n      get diagnostics v_rows = row_count;\n      if v_rows = 1 then");
+    expect(step5).toContain("where id = r.id and closed_reason = 'booked';");
+    const step3 = rec.slice(rec.indexOf('-- 3.'), rec.indexOf('-- 4.'));
+    expect(step3).toContain('for update of i skip locked');
+    expect(step3).toContain("where id = r.id and closed_reason is distinct from 'stopped';");
+  });
+
+  it('a request and an auto settle take the person lock before the open-invite check', () => {
+    expect(bodyIn(SQL, 'whatsapp_lexy_lock_person')).toContain("pg_advisory_xact_lock(hashtext('wa_lexy_person')");
+    const req = bodyIn(SQL, 'whatsapp_lexy_request');
+    expect(req.indexOf('whatsapp_lexy_lock_person(v_link.id)')).toBeGreaterThan(-1);
+    expect(req.indexOf('whatsapp_lexy_lock_person(v_link.id)')).toBeLessThan(req.indexOf('whatsapp_lexy_refusal('));
+    const auto = bodyIn(SQL, 'whatsapp_lexy_auto_settle');
+    expect(auto.indexOf('whatsapp_lexy_lock_person(v_link.id)')).toBeGreaterThan(-1);
+    expect(auto.indexOf('whatsapp_lexy_lock_person(v_link.id)')).toBeLessThan(auto.indexOf('whatsapp_lexy_refusal('));
   });
 });
 

@@ -304,9 +304,9 @@ begin
   l := _wl.person(13);
   insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number, updated_at)
   values (l, _wl.cand(l), _wl.k('role'), 'eligible', 1, _wl.at(-1));
-  perform _wl.ok(s, 'christy_in_progress', _wl.req(l, _wl.at(0)) = 'refused:christy_in_progress');
+  -- Christy busy: the request is kept and waits (F6; L12b has the rest).
+  perform _wl.ok(s, 'christy_in_progress_waits', _wl.req(l, _wl.at(0)) = 'waiting:christy_in_progress');
   update screening_v2.phone_engagements set state = 'completed', terminal_at = _wl.at(0) where application_link_id = l;
-  perform _wl.ok(s, 'christy_done_then_queued', _wl.req(l, _wl.at(0)) = 'queued');
   -- One invite per application; one open invite per person.
   perform _wl.ok(s, 'same_application_exists', _wl.req(l, _wl.at(0)) = 'exists');
   l2 := _wl.app(13, 2, _wl.cand(l));
@@ -329,7 +329,8 @@ begin
          jsonb_build_object('x', 1)), 'bulk', _wl.actor(), true, _wl.at(0));
   perform _wl.ok(s, 'bulk_items', v -> 'items' -> 0 ->> 'result' = 'queued' and v -> 'items' -> 1 ->> 'result' = 'queued'
                  and v -> 'items' -> 2 ->> 'code' = 'invalid_item', v::text);
-  perform _wl.ok(s, 'bulk_audit', exists (select 1 from screening_v2.whatsapp_staff_events where action = 'invite_bulk' and count = 2));
+  perform _wl.ok(s, 'bulk_audit', (select count(*) from screening_v2.whatsapp_staff_events
+                                     where action = 'invite_bulk' and count = 1 and invite_id is not null) = 2);
   perform _wl.ok(s, 'thread_keyed_by_invite', (select t.application_link_id = i.id and t.lane = 'lexy'
                                                from screening_v2.whatsapp_lexy_invites i
                                                join screening_v2.whatsapp_threads t on t.id = i.thread_id
@@ -374,7 +375,8 @@ begin
   update screening_v2.whatsapp_control set warm_on = false where control_key = 'default';
   -- Auto invite: only with lexy_auto on.
   v := _wl.plan(_wl.at(1, 13));
-  perform _wl.ok(s, 'auto_needs_auto_switch', _wl.firsts(c) = 0 and v -> 'skipped' ? 'lexy_off', v::text);
+  -- (Rows whose switch is off are not even scanned: minor 8, L12e.)
+  perform _wl.ok(s, 'auto_needs_auto_switch', _wl.firsts(c) = 0 and not (v -> 'skipped' ? 'lexy_off'), v::text);
   update screening_v2.whatsapp_control set lexy_auto_on = true, lexy_auto_on_at = _wl.at(0) where control_key = 'default';
   -- One first message per number per IST day across both bots: a Christy notice today blocks it.
   insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, last_activity_at, created_at, updated_at)
@@ -413,11 +415,7 @@ begin
   a := _wl.person(40); b := _wl.person(41); c := _wl.person(42); d := _wl.person(43);
   perform _wl.req(a, _wl.at(3)); perform _wl.req(b, _wl.at(3)); perform _wl.req(c, _wl.at(3)); perform _wl.req(d, _wl.at(3));
   perform _wl.plan(_wl.at(3, 1));
-  -- Paused: a Lexy first message stays queued.
-  update screening_v2.whatsapp_control set paused_at = _wl.at(3), pause_reason = 'operator' where control_key = 'default';
-  v := screening_v2.whatsapp_claim(_wl.at(3, 2), 50);
-  perform _wl.ok(s, 'paused_left_queued', jsonb_array_length(v -> 'items') = 0 and _wl.firsts(a, 'queued') = 1, v::text);
-  update screening_v2.whatsapp_control set paused_at = null, pause_reason = null where control_key = 'default';
+  -- (Paused: a Lexy first message is failed `paused`, never left queued: L12a.)
   -- d's application closed in the meantime: refused at claim and the invite closed.
   update screening_v2.ashby_application_links set terminal_state = 'withdrawn' where id = d;
   v := screening_v2.whatsapp_claim(_wl.at(3, 3), 50);
@@ -568,8 +566,9 @@ begin
   v := _wl.inbound(l, 'button', null, null, _wl.at(13, 4), 'keep', t);
   perform _wl.ok(s, 'keep_sends_link', v -> 'actions' ? 'link' and (_wl.inv(l)).link_sent_at is not null
                  and (select pending_confirm is null from screening_v2.whatsapp_threads where id = t), v::text);
+  -- A typed yes one minute after the link: the chat answers, the link is not sent again (F8; L12c).
   v := _wl.inbound(l, 'text', 'yes', 'yes', _wl.at(13, 5));
-  perform _wl.ok(s, 'yes_sends_link', v -> 'actions' ? 'link', v::text);
+  perform _wl.ok(s, 'yes_after_link_chat', v -> 'actions' ? 'chat', v::text);
   v := _wl.inbound(l, 'media', null, null, _wl.at(13, 6));
   v := _wl.inbound(l, 'media', null, null, _wl.at(13, 7));
   perform _wl.ok(s, 'media_once_a_day', (select count(*) from unnest(_wl.replies(l)) r where r = 'media') = 1);
@@ -946,6 +945,279 @@ begin
   perform _wl.ok(s, 'candidate_view_no_link', v -> 'lexy' ->> 'code' = 'no_application' and v -> 'lexy' -> 'job_title' = 'null'::jsonb, v::text);
   v := screening_v2.whatsapp_lexy_eligible(_wl.k('map'), null, null, true);
   perform _wl.ok(s, 'eligible', jsonb_array_length(v -> 'items') >= 1 and v -> 'items' -> 0 ? 'can_invite', v::text);
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- L12 the review fixes (M052 fix round, fix-rulings.md).
+-- ═════════════════════════════════════════════════════════════════════
+-- L12a (M4, F4): first messages queued before a pause never starve the replies: 21 Lexy invites and
+-- 21 Christy cold questions are failed `paused` (planned again the next IST day) and the STOP
+-- acknowledgement queued after them goes out within a few claims (SENDER_BOUNDS.claimLimit = 20).
+do $$
+declare s constant text := 'L12a_pause'; x uuid; l1 uuid; i integer; v jsonb; th uuid; got boolean := false;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(150) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(150));
+  x := _wl.person(200);
+  perform _wl.req(x, _wl.at(150)); perform _wl.plan(_wl.at(150, 1)); perform _wl.send(_wl.at(150, 2));
+  for i in 1..21 loop
+    perform _wl.req(_wl.person(200 + i), _wl.at(151));
+  end loop;
+  l1 := (select application_link_id from screening_v2.whatsapp_lexy_invites
+          where ashby_application_id = lower(_wl.uid(11, 201)::text));
+  perform _wl.plan(_wl.at(151, 1)); perform _wl.plan(_wl.at(151, 2));
+  perform _wl.ok(s, 'twenty_one_queued', (select count(*) from screening_v2.whatsapp_messages
+                                            where purpose = 'lexy_invite' and status = 'queued') = 21);
+  for i in 1..21 loop
+    insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, last_activity_at, created_at, updated_at)
+    values (gen_random_uuid(), _wl.cand(x), 'cold', screening_v2.sha256_hex('wl-cold-' || i), _wl.at(151), _wl.at(151), _wl.at(151))
+    returning id into th;
+    insert into screening_v2.whatsapp_messages (thread_id, engagement_id, cycle_number, purpose, status, recipient_sha256, ist_date, created_at, status_at)
+    values (th, gen_random_uuid(), 1, 'cold_question', 'queued', screening_v2.sha256_hex('wl-cold-' || i),
+            screening_v2.phone_ist_date(_wl.at(151)), _wl.at(151, 3), _wl.at(151, 3));
+  end loop;
+  update screening_v2.whatsapp_control set paused_at = _wl.at(151, 4), pause_reason = 'operator' where control_key = 'default';
+  v := _wl.inbound(x, 'text', 'stop', 'STOP', _wl.at(151, 5));
+  for i in 1..5 loop
+    v := screening_v2.whatsapp_claim(_wl.at(151, 5 + i), 20);
+    if exists (select 1 from jsonb_array_elements(v -> 'items') it where it ->> 'reply_code' = 'stop') then
+      got := true;
+      exit;
+    end if;
+  end loop;
+  perform _wl.ok(s, 'stop_ack_goes_while_paused', got, (select string_agg(purpose || ':' || status || ':' || coalesce(failure_code, '-'), ',')
+                   from screening_v2.whatsapp_messages where created_at >= _wl.at(151)));
+  perform _wl.ok(s, 'lexy_failed_paused', (select count(*) from screening_v2.whatsapp_messages
+                   where purpose = 'lexy_invite' and status = 'failed' and failure_code = 'paused') = 21);
+  perform _wl.ok(s, 'cold_failed_paused', (select count(*) from screening_v2.whatsapp_messages
+                   where purpose = 'cold_question' and status = 'failed' and failure_code = 'paused') = 21);
+  perform _wl.ok(s, 'invite_stays_open', (_wl.inv(l1)).closed_at is null and _wl.state(l1, _wl.at(151, 20)) = 'requested');
+  update screening_v2.whatsapp_control set paused_at = null, pause_reason = null where control_key = 'default';
+  perform _wl.plan(_wl.at(151, 30));
+  perform _wl.ok(s, 'not_again_same_day', _wl.firsts(l1, 'queued') = 0);
+  -- (Two plans: 20 a plan, and the order among equal request times is by invite id.)
+  perform _wl.plan(_wl.at(152, 0)); perform _wl.plan(_wl.at(152, 1));
+  perform _wl.ok(s, 'again_next_day', _wl.firsts(l1, 'queued') = 1);
+end;
+$$;
+
+-- L12b (minor 2, F6): Lexy waits while Christy is busy on the same number, then goes, or expires.
+do $$
+declare s constant text := 'L12b_christy_wait'; a uuid; a2 uuid; b uuid; c uuid; d uuid; e uuid; f uuid; f2 uuid;
+        r text; v jsonb; inv uuid;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(153) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(153));
+  -- a: Christy's cycle is open on application 1; Lexy is asked for application 2 of the same person.
+  a := _wl.person(230);
+  insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number, updated_at)
+  values (a, _wl.cand(a), _wl.k('role'), 'eligible', 1, _wl.at(152)) returning id into e;
+  a2 := _wl.app(230, 2, _wl.cand(a));
+  perform _wl.ok(s, 'check_can_invite', screening_v2.whatsapp_lexy_check(a2, true, _wl.at(153)) is null,
+                 screening_v2.whatsapp_lexy_check(a2, true, _wl.at(153)));
+  r := _wl.req(a2, _wl.at(153));
+  perform _wl.ok(s, 'request_waits', r = 'waiting:christy_in_progress', r);
+  perform _wl.ok(s, 'waiting_row', (_wl.inv(a2)).closed_at is null and (_wl.inv(a2)).thread_id is not null
+                 and (_wl.inv(a2)).christy_wait_at is not null);
+  perform _wl.ok(s, 'state_waiting', _wl.state(a2, _wl.at(153, 1)) = 'waiting_christy', _wl.state(a2, _wl.at(153, 1)));
+  v := _wl.plan(_wl.at(153, 1));
+  perform _wl.ok(s, 'plan_holds', _wl.firsts(a2) = 0 and v -> 'skipped' ? 'christy_in_progress', v::text);
+  update screening_v2.phone_engagements set state = 'completed', terminal_at = _wl.at(153, 2) where id = e;
+  v := _wl.plan(_wl.at(153, 3));
+  perform _wl.ok(s, 'goes_when_christy_done', _wl.firsts(a2, 'queued') = 1 and (_wl.inv(a2)).christy_wait_at is null
+                 and _wl.state(a2, _wl.at(153, 3)) = 'requested', v::text);
+  -- b: another candidate row with the same mobile (another application of the same person) is in a cycle.
+  b := _wl.person(231);
+  insert into screening_v2.candidates (role_id, name, email, phone_e164, phone_valid)
+  values (_wl.k('role'), 'Rohan Dup231', 'dup231@example.test', '+919876500231', true) returning id into d;
+  insert into screening_v2.ashby_application_links (external_application_id, external_candidate_id, external_job_id,
+      job_mapping_id, external_resume_file_handle, candidate_id, submitted_at)
+  values (_wl.uid(19, 231)::text, _wl.uid(31, 231)::text, 'wl-job', _wl.k('map'), repeat('w', 64), d, '2026-10-30T00:00:00Z')
+  returning id into c;
+  insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number, updated_at)
+  values (c, d, _wl.k('role'), 'awaiting_retry', 1, _wl.at(152));
+  r := _wl.req(b, _wl.at(153, 4));
+  perform _wl.ok(s, 'same_number_cycle_waits', r = 'waiting:christy_in_progress', r);
+  -- c: an open Christy thread on the number (a confirmation waits), its cycle already over.
+  c := _wl.person(232);
+  insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, pending_confirm,
+      pending_confirm_at, last_outbound_at, last_activity_at, created_at, updated_at)
+  values (gen_random_uuid(), _wl.cand(c), 'warm', _wl.digest(c), 'no', _wl.at(153), _wl.at(153), _wl.at(153), _wl.at(153), _wl.at(153));
+  r := _wl.req(c, _wl.at(153, 5));
+  perform _wl.ok(s, 'open_christy_thread_waits', r = 'waiting:christy_in_progress', r);
+  -- Never sent while Christy holds it: expired after 3 IST days (wait, never refused for good).
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(155, 0), 200);
+  perform _wl.ok(s, 'still_waiting_day_2', _wl.state(b, _wl.at(155, 1)) = 'waiting_christy', _wl.state(b, _wl.at(155, 1)));
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(156, 0), 200);
+  perform _wl.ok(s, 'expired_day_3', _wl.state(b, _wl.at(156, 1)) = 'expired');
+  -- Auto: a linked auto invite Christy holds waits the same way.
+  perform _wl.switch('lexy_auto', true, _wl.at(156, 2));
+  f := _wl.person(233);
+  insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number, updated_at)
+  values (f, _wl.cand(f), _wl.k('role'), 'eligible', 1, _wl.at(156));
+  f2 := _wl.app(233, 2, _wl.cand(f));
+  perform _wl.ok(s, 'auto_nudged', screening_v2.whatsapp_lexy_stage_nudge(_wl.app_id(f2), 'wl-r1', _wl.at(156, 3)) ->> 'result' = 'queued');
+  v := screening_v2.whatsapp_lexy_auto_claim(_wl.at(156, 4), 10);
+  inv := (v -> 'items' -> 0 ->> 'invite_id')::uuid;
+  v := screening_v2.whatsapp_lexy_auto_settle(inv, 'linked', f2, null, _wl.at(156, 4));
+  perform _wl.ok(s, 'auto_waits', v ->> 'result' = 'waiting' and v ->> 'code' = 'christy_in_progress'
+                 and (_wl.inv(f2)).closed_at is null and (_wl.inv(f2)).thread_id is not null
+                 and _wl.state(f2, _wl.at(156, 5)) = 'waiting_christy', v::text);
+end;
+$$;
+
+-- L12c (minors 3 and 4, F7, F8): what a yes or a no answers after the link, after booking, after the interview.
+do $$
+declare s constant text := 'L12c_replies'; l uuid; t uuid; d uuid; td uuid; v jsonb; n integer;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(157) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(157));
+  l := _wl.person(240); d := _wl.person(241);
+  perform _wl.req(l, _wl.at(157)); perform _wl.req(d, _wl.at(157));
+  perform _wl.plan(_wl.at(157, 1)); perform _wl.send(_wl.at(157, 2));
+  t := (_wl.inv(l)).thread_id; td := (_wl.inv(d)).thread_id;
+  v := _wl.inbound(l, 'text', 'yes', 'yes', _wl.at(157, 3));
+  perform _wl.ok(s, 'first_yes_link', v -> 'actions' ? 'link', v::text);
+  v := _wl.inbound(l, 'text', 'yes', 'ok', _wl.at(157, 4));
+  select count(*) into n from unnest(_wl.replies(l)) r where r = 'lexy_link';
+  perform _wl.ok(s, 'ok_within_6h_chat', v -> 'actions' ? 'chat' and n = 1, v::text || ' links ' || n);
+  v := _wl.inbound(l, 'button', null, null, _wl.at(157, 5), 'keep', t);
+  perform _wl.ok(s, 'keep_button_link', v -> 'actions' ? 'link', v::text);
+  v := screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_build_object(
+         'mid_sha', screening_v2.sha256_hex('l12c-off'), 'from_sha', _wl.digest(l), 'kind', 'text', 'class', 'yes',
+         'text', 'yes', 'at', to_char(_wl.at(157, 6) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))), false, _wl.at(157, 6));
+  perform _wl.ok(s, 'yes_within_6h_chat_off_fallback', v -> 'actions' ? 'fallback', v::text);
+  v := _wl.inbound(l, 'text', 'yes', 'yes', _wl.at(157, 366));
+  perform _wl.ok(s, 'yes_after_6h_link', v -> 'actions' ? 'link', v::text);
+  -- Booked: Not interested (tap or typed) answers how to cancel, never "already booked"; still booked.
+  perform _wl.booking(_wl.cand(l), 240);
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(157, 370), 200);
+  perform _wl.ok(s, 'booked', _wl.state(l, _wl.at(157, 370)) = 'booked');
+  v := _wl.inbound(l, 'button', null, null, _wl.at(157, 371), 'no', t);
+  perform _wl.ok(s, 'booked_no_tap_cancel_how', v -> 'actions' ? 'cancel_how'
+                 and (_wl.replies(l))[array_length(_wl.replies(l), 1)] = 'lexy_cancel_how'
+                 and _wl.state(l, _wl.at(157, 371)) = 'booked'
+                 and (select needs_team from screening_v2.whatsapp_threads where id = t), v::text || (_wl.replies(l))::text);
+  v := _wl.inbound(l, 'text', 'no', 'no', _wl.at(157, 372));
+  perform _wl.ok(s, 'booked_typed_no_cancel_how', v -> 'actions' ? 'cancel_how' and not ('lexy_confirm_no' = any (_wl.replies(l))), v::text);
+  v := _wl.inbound(l, 'text', 'yes', 'yes', _wl.at(157, 373));
+  perform _wl.ok(s, 'booked_yes_info', v -> 'actions' ? 'booked_info', v::text);
+  -- Interviewed: never "already booked"; the chat answers, or with the chat off the approved no-detail line.
+  perform _wl.round(_wl.cand(d), 'completed', _wl.at(157, 300));
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(157, 374), 200);
+  perform _wl.ok(s, 'interviewed', _wl.state(d, _wl.at(157, 374)) = 'interviewed');
+  v := _wl.inbound(d, 'text', 'yes', 'yes', _wl.at(157, 375));
+  perform _wl.ok(s, 'interviewed_yes_chat', v -> 'actions' ? 'interviewed_chat' and (_wl.inv(d)).chat_pending_at is not null, v::text);
+  v := screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_build_object(
+         'mid_sha', screening_v2.sha256_hex('l12c-off-d'), 'from_sha', _wl.digest(d), 'kind', 'text', 'class', 'yes',
+         'text', 'ok', 'at', to_char(_wl.at(157, 376) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))), false, _wl.at(157, 376));
+  perform _wl.ok(s, 'interviewed_chat_off_unknown', v -> 'actions' ? 'interviewed_unknown'
+                 and (_wl.replies(d))[array_length(_wl.replies(d), 1)] = 'lexy_unknown', v::text);
+  v := _wl.inbound(d, 'button', null, null, _wl.at(157, 377), 'no', td);
+  perform _wl.ok(s, 'interviewed_never_booked_info', not ('lexy_booked_info' = any (_wl.replies(d)))
+                 and _wl.state(d, _wl.at(157, 377)) = 'interviewed', v::text || (_wl.replies(d))::text);
+end;
+$$;
+
+-- L12d (minors 1, 7, 9, 11): the person lock, "Send again", audit objects, the sweep's known list.
+do $$
+declare s constant text := 'L12d_staff'; l uuid; l2 uuid; l3 uuid; t uuid; q uuid; v jsonb; inv uuid; n integer;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(160) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(160));
+  select count(*) into n from pg_locks where locktype = 'advisory';
+  l := _wl.person(250);
+  v := screening_v2.whatsapp_lexy_request(jsonb_build_array(jsonb_build_object('application_link_id', l)), 'manual',
+                                          _wl.actor(), true, _wl.at(160));
+  inv := (v -> 'items' -> 0 ->> 'invite_id')::uuid;
+  perform _wl.ok(s, 'person_lock_taken', (select count(*) from pg_locks where locktype = 'advisory') > n, n::text);
+  perform _wl.ok(s, 'invite_audit_object', exists (select 1 from screening_v2.whatsapp_staff_events
+                                                    where action = 'invite' and invite_id = inv and count = 1));
+  l2 := _wl.person(251); l3 := _wl.person(252);
+  v := screening_v2.whatsapp_lexy_request(jsonb_build_array(jsonb_build_object('application_link_id', l2),
+         jsonb_build_object('application_link_id', l3)), 'bulk', _wl.actor(), true, _wl.at(160));
+  perform _wl.ok(s, 'bulk_audit_objects', (select count(*) from screening_v2.whatsapp_staff_events
+                   where action = 'invite_bulk' and invite_id in ((_wl.inv(l2)).id, (_wl.inv(l3)).id) and count = 1) = 2, v::text);
+  perform _wl.plan(_wl.at(160, 1)); perform _wl.send(_wl.at(160, 2));
+  t := (_wl.inv(l)).thread_id;
+  perform _wl.inbound(l, 'text', 'other', 'what is the pay?', _wl.at(160, 3));
+  q := screening_v2.whatsapp_open_question_add(t, 'salary', _wl.at(160, 4));
+  perform screening_v2.whatsapp_open_question_resolve(q, 'dismiss', null, _wl.actor(), _wl.at(160, 5));
+  perform _wl.ok(s, 'dismiss_audit_object', exists (select 1 from screening_v2.whatsapp_staff_events
+                   where action = 'question_dismiss' and question_id = q and thread_id = t));
+  perform screening_v2.whatsapp_conversation_done(t, _wl.actor(), _wl.at(160, 6));
+  perform _wl.ok(s, 'done_audit_object', exists (select 1 from screening_v2.whatsapp_staff_events
+                   where action = 'conversation_done' and thread_id = t));
+  v := screening_v2.whatsapp_conversation_view(t, null);
+  perform _wl.ok(s, 'view_again_fields', v -> 'invite' ? 'again_at' and v -> 'invite' ? 'can_invite_again'
+                 and not (v -> 'invite' ->> 'can_invite_again')::boolean, v::text);
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'refused', refused_code = 'daily_cap', closed_at = _wl.at(160, 7)
+   where id = inv;
+  perform _wl.ok(s, 'daily_cap_not_again', screening_v2.whatsapp_lexy_invite_again(inv, _wl.actor(), _wl.at(160, 8)) ->> 'status' = 'not_allowed');
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', refused_code = null where id = inv;
+  perform _wl.ok(s, 'expired_can_again', (screening_v2.whatsapp_conversation_view(t, null) -> 'invite' ->> 'can_invite_again')::boolean);
+  perform screening_v2.whatsapp_lexy_invite_again(inv, _wl.actor(), _wl.at(160, 9));
+  v := screening_v2.whatsapp_conversation_view(t, null);
+  perform _wl.ok(s, 'again_once_flag', not (v -> 'invite' ->> 'can_invite_again')::boolean and v -> 'invite' ->> 'again_at' is not null, v::text);
+  v := screening_v2.whatsapp_lexy_invites_known(array[upper(_wl.app_id(l)), _wl.uid(99, 1)::text]);
+  perform _wl.ok(s, 'known_ids', v ->> 'status' = 'ok' and jsonb_array_length(v -> 'known') = 1
+                 and v -> 'known' ->> 0 = lower(_wl.app_id(l)), v::text);
+end;
+$$;
+
+-- L12e (minor 8): open manual invites whose switch is off do not take the planner's slots from auto ones.
+do $$
+declare s constant text := 'L12e_plan_starve'; i integer; a uuid; v jsonb;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(161) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(161));
+  for i in 1..85 loop
+    perform _wl.req(_wl.person(260 + i), _wl.at(161));
+  end loop;
+  perform _wl.switch('lexy_manual', false, _wl.at(161));
+  a := _wl.person(350);
+  insert into screening_v2.whatsapp_lexy_invites (ashby_application_id, application_link_id, candidate_id, source,
+                                                  requested_at, job_title, job_mapping_id, created_at, updated_at)
+  values (_wl.app_id(a), a, _wl.cand(a), 'auto_r1', _wl.at(161), 'Inside Sales Associate', _wl.k('map'), _wl.at(161), _wl.at(161));
+  perform screening_v2.whatsapp_lexy_open_thread((_wl.inv(a)).id, _wl.at(161));
+  update screening_v2.whatsapp_control set lexy_auto_on = true, lexy_auto_on_at = _wl.at(160) where control_key = 'default';
+  v := _wl.plan(_wl.at(161, 1));
+  perform _wl.ok(s, 'auto_not_starved', _wl.firsts(a, 'queued') = 1, v::text);
+end;
+$$;
+
+-- L12f (minor 13, F10): Ashby down keeps the auto request alive, at most hourly, until the 3-day limit.
+do $$
+declare s constant text := 'L12f_auto_retry'; a uuid; inv uuid; i integer; v jsonb; t timestamptz; claimed integer := 0;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(170) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_auto', true, _wl.at(170));
+  a := _wl.person(360);
+  perform _wl.ok(s, 'nudged', screening_v2.whatsapp_lexy_stage_nudge(_wl.app_id(a), 'wl-r1', _wl.at(170, 1)) ->> 'result' = 'queued');
+  inv := (select id from screening_v2.whatsapp_lexy_invites where ashby_application_id = _wl.app_id(a));
+  t := _wl.at(170, 2);
+  for i in 1..15 loop
+    v := screening_v2.whatsapp_lexy_auto_claim(t, 10);
+    claimed := claimed + jsonb_array_length(v -> 'items');
+    perform screening_v2.whatsapp_lexy_auto_settle(inv, 'retry', null, null, t);
+    t := (select auto_next_at from screening_v2.whatsapp_lexy_invites where id = inv);
+  end loop;
+  perform _wl.ok(s, 'retry_never_gives_up', claimed = 15
+                 and (select closed_at is null and auto_attempts = 15 from screening_v2.whatsapp_lexy_invites where id = inv),
+                 claimed::text);
+  perform _wl.ok(s, 'retry_at_most_hourly', (select auto_next_at - updated_at <= interval '60 minutes'
+                                               from screening_v2.whatsapp_lexy_invites where id = inv));
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(172, 0), 200);
+  perform _wl.ok(s, 'alive_day_2', (select closed_at is null from screening_v2.whatsapp_lexy_invites where id = inv));
+  perform screening_v2.whatsapp_lexy_reconcile(_wl.at(173, 0), 200);
+  perform _wl.ok(s, 'expired_day_3', (select closed_reason = 'expired' from screening_v2.whatsapp_lexy_invites where id = inv));
 end;
 $$;
 
