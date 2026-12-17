@@ -88,7 +88,13 @@ export function r1MeetRecallVariantSwitch(source: NodeJS.ProcessEnv | undefined)
   readonly variant: RecallGoogleMeetVariant;
   readonly invalid: boolean;
 } {
-  const raw: unknown = source?.R1_MEET_RECALL_VARIANT;
+  let raw: unknown;
+  try {
+    raw = source?.R1_MEET_RECALL_VARIANT;
+  } catch {
+    // A read that throws (an env object with a getter) is a malformed value: the default plus the alert.
+    raw = Number.NaN;
+  }
   if (raw === undefined || raw === null) return Object.freeze({ variant: R1_MEET_RECALL_VARIANT, invalid: false });
   if (typeof raw !== 'string') return Object.freeze({ variant: R1_MEET_RECALL_VARIANT, invalid: true });
   const value = raw.trim().toLowerCase();

@@ -73,8 +73,21 @@ function switchText(raw: unknown): string | null {
 
 /** The two tuning switches as read now (see above). Never throws. */
 export function r1MeetTileTuning(source: NodeJS.ProcessEnv = process.env): R1MeetTileTuning {
-  const governorText = switchText(source?.R1_MEET_TILE_GOVERNOR);
-  const maxText = switchText(source?.R1_MEET_TILE_MAX_QUALITY);
+  // A read that throws (an env object with a getter) is a malformed value: the default plus the alert.
+  let governorRaw: unknown;
+  let maxRaw: unknown;
+  try {
+    governorRaw = source?.R1_MEET_TILE_GOVERNOR;
+  } catch {
+    governorRaw = Number.NaN;
+  }
+  try {
+    maxRaw = source?.R1_MEET_TILE_MAX_QUALITY;
+  } catch {
+    maxRaw = Number.NaN;
+  }
+  const governorText = switchText(governorRaw);
+  const maxText = switchText(maxRaw);
   const governorOk = governorText === '' || governorText === 'hold' || governorText === 'gentle';
   const maxOk = maxText === '' || (maxText !== null && /^[1-4]$/.test(maxText));
   return Object.freeze({
