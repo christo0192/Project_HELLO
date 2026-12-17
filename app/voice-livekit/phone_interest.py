@@ -435,13 +435,14 @@ def warm_pitch_instruction(role_title: Any) -> str | None:
 
 
 def warm_pitch_text(role_title: Any) -> str | None:
-    """The FIXED fallback warm pitch (K2)."""
+    """The warm pitch, in the owner's exact words (2026-12-17): always spoken as written, never
+    model-worded (``phone_compose_pitch_line`` composes nothing for a warm call)."""
     role = _one_line(role_title)
     if not role:
         return None
     return (
-        f"Just to confirm, this is about the {role} role at Interview Kickstart. Thanks for applying for it. "
-        "Are you still interested in taking this further?"
+        f"Thanks for your interest in the {role} role at Interview Kickstart. I'm calling to take your "
+        "application forward. Is this still something you'd like to explore?"
     )
 
 

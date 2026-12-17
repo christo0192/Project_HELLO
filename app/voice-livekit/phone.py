@@ -11926,11 +11926,13 @@ async def phone_compose_pitch_line(
     *,
     infer: Callable[[str], Awaitable[Any]] | None = None,
 ) -> str | None:
-    """0169: compose the warm / reactivation pitch OUT OF BAND (the same shape
+    """0169: compose the reactivation pitch OUT OF BAND (the same shape
     as `phone_compose_interest_line`), or None on any miss (the gate then speaks
     that type's fixed line). Any other opener is the cold line's composer."""
     if opener not in (phone_interest.WARM, phone_interest.REACTIVATION):
         return await phone_compose_interest_line(role_title, infer=infer)
+    if opener == phone_interest.WARM:
+        return None  # the owner's exact words: the gate speaks warm_pitch_text
     texts = phone_interest.opener_texts(opener)
     role = str(role_title or "").strip()
     instruction = texts.pitch_instruction(role)
