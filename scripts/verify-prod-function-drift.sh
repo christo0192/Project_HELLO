@@ -164,6 +164,10 @@ CHECKS=(
   "screening_v2.phone_due_sibling_blocked(uuid,timestamptz,integer,boolean)|whatsapp_dialable_ungated"
   "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|wa_not_asked"
   "screening_v2.partner_phone_facts(uuid,timestamptz)|whatsapp_phone_facts"
+  "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_lexy_apply_action"
+  "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_route_open_thread"
+  "screening_v2.whatsapp_claim(timestamptz,integer)|whatsapp_lexy_send_check"
+  "screening_v2.whatsapp_settle(uuid,text,text,text,text,timestamptz)|whatsapp_lexy_settle_first"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

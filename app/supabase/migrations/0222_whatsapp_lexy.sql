@@ -254,9 +254,9 @@ create table if not exists screening_v2.whatsapp_lexy_job_plans (
   external_job_id   text primary key,
   interview_plan_id text null,
   read_at           timestamptz not null,
-  constraint chk_whatsapp_lexy_job_plans_job check (external_job_id ~ '^[A-Za-z0-9_.:-]{1,256}$'),
+  constraint chk_whatsapp_lexy_job_plans_job check (external_job_id ~ '^[A-Za-z0-9_.:-]+$' and length(external_job_id) <= 256),
   constraint chk_whatsapp_lexy_job_plans_plan check (
-    interview_plan_id is null or interview_plan_id ~ '^[A-Za-z0-9_.:-]{1,256}$')
+    interview_plan_id is null or (interview_plan_id ~ '^[A-Za-z0-9_.:-]+$' and length(interview_plan_id) <= 256))
 );
 
 comment on table screening_v2.whatsapp_lexy_invites is
@@ -1574,7 +1574,7 @@ declare
   v_id  uuid;
 begin
   if v_app is null or v_app !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-     or p_stage_id is null or p_stage_id !~ '^[A-Za-z0-9_.:-]{1,256}$'
+     or p_stage_id is null or p_stage_id !~ '^[A-Za-z0-9_.:-]+$' or length(p_stage_id) > 256
      or p_received_at is null or not isfinite(p_received_at) then
     return jsonb_build_object('status', 'ok', 'result', 'invalid');
   end if;
@@ -1781,8 +1781,9 @@ begin
     return jsonb_build_object('status', 'invalid_request');
   end if;
   for v_item in select * from jsonb_array_elements(p_items) loop
-    continue when coalesce(v_item ->> 'job_id', '') !~ '^[A-Za-z0-9_.:-]{1,256}$'
-               or (v_item ->> 'plan_id' is not null and v_item ->> 'plan_id' !~ '^[A-Za-z0-9_.:-]{1,256}$');
+    continue when coalesce(v_item ->> 'job_id', '') !~ '^[A-Za-z0-9_.:-]+$' or length(v_item ->> 'job_id') > 256
+               or (v_item ->> 'plan_id' is not null
+                   and (v_item ->> 'plan_id' !~ '^[A-Za-z0-9_.:-]+$' or length(v_item ->> 'plan_id') > 256));
     insert into screening_v2.whatsapp_lexy_job_plans (external_job_id, interview_plan_id, read_at)
     values (v_item ->> 'job_id', v_item ->> 'plan_id', p_now)
     on conflict (external_job_id) do update
@@ -2246,7 +2247,8 @@ declare
   v_now   timestamptz := now();
   v_items jsonb := '[]'::jsonb;
   v_n     integer := 0;
-  v_last  record;
+  v_lat   timestamptz;
+  v_lid   uuid;
   v_h     jsonb;
   r       record;
 begin
@@ -2283,12 +2285,13 @@ begin
     continue when v_state is not null and v_h ->> 'state' is distinct from v_state;
     v_items := v_items || jsonb_build_array(v_h - 'lane' - 'opted_out');
     v_n := v_n + 1;
-    v_last := r;
+    v_lat := r.last_activity_at;
+    v_lid := r.id;
     exit when v_n >= v_lim;
   end loop;
   return jsonb_build_object('status', 'ok', 'items', v_items,
     'next_cursor', case when v_n >= v_lim then
-      floor(extract(epoch from v_last.last_activity_at) * 1000000)::bigint::text || ':' || v_last.id::text end);
+      floor(extract(epoch from v_lat) * 1000000)::bigint::text || ':' || v_lid::text end);
 end;
 $$;
 

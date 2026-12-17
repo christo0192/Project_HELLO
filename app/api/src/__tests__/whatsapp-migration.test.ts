@@ -73,10 +73,16 @@ describe('0216 / 0217 placement', () => {
   it('no later migration re-declares a function 0216 or 0217 declares', () => {
     const declared = (sql: string) => [...sql.matchAll(/create or replace function screening_v2\.(\w+)\(/g)].map((m) => m[1]!);
     const own = new Set([...declared(M0216), ...declared(M0217)]);
+    // 0222 (M052, Lexy on WhatsApp) re-declares exactly these four, each 0216's body byte for byte plus
+    // marked hunks; whatsapp-lexy-migration.test.ts pins that.
+    const lexy = new Set(['whatsapp_apply_action', 'whatsapp_record_inbound', 'whatsapp_claim', 'whatsapp_settle']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
-      for (const name of own) expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
+      for (const name of own) {
+        if (later === '0222_whatsapp_lexy.sql' && lexy.has(name)) continue;
+        expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
+      }
     }
   });
 });

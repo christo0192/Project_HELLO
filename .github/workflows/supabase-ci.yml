@@ -22,6 +22,7 @@ on:
       - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-phone-routing.sh'
       - 'scripts/test-whatsapp.sh'
+      - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -87,6 +88,7 @@ on:
       - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-phone-routing.sh'
       - 'scripts/test-whatsapp.sh'
+      - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
       - 'scripts/test-r1-concurrency.sh'
@@ -317,6 +319,18 @@ jobs:
       # Christy call is never lost to a message that could not go, and that a STOP always acts.
       - name: WhatsApp before the call 0216 and 0217 (isolated real Postgres)
         run: bash scripts/test-whatsapp.sh
+
+  whatsapp-lexy-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # 0222 (M052) re-declares four 0216 WhatsApp functions and adds Lexy's invites, chat and
+      # automatic trigger. Only a real Postgres running the production RPCs proves that Christy's
+      # answers are unchanged with it applied, that nothing goes out while the Lexy switches are off,
+      # and that every Lexy rule holds on real rows.
+      - name: Lexy on WhatsApp 0222 (isolated real Postgres)
+        run: bash scripts/test-whatsapp-lexy.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest
