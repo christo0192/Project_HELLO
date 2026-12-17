@@ -163,22 +163,54 @@ class Endpointer:
 # ── microphone ──────────────────────────────────────────────────────────────
 
 
+#: a device latency above this is not believed (some drivers report nonsense); 0 is used instead
+MAX_DEVICE_DELAY_S = 1.0
+
+
+def _clamp_delay(seconds: float) -> float:
+    return seconds if 0.0 <= seconds <= MAX_DEVICE_DELAY_S else 0.0
+
+
+def input_delay_s(time_info: Any, frames: int, rate: int) -> float:
+    """How long ago the END of this input block reached the converter (PortAudio's
+    ``inputBufferAdcTime`` is the block's first sample), or 0 when the driver gives no time."""
+    try:
+        return _clamp_delay(float(time_info.currentTime) - float(time_info.inputBufferAdcTime) - frames / rate)
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+def output_delay_s(time_info: Any) -> float:
+    """How long until this output block is HEARD (``outputBufferDacTime``), or 0 without a time."""
+    try:
+        return _clamp_delay(float(time_info.outputBufferDacTime) - float(time_info.currentTime))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
 class Microphone:
-    """16 kHz mono input in 512-sample blocks; ``on_frame(samples, monotonic_s)`` on the audio thread."""
+    """16 kHz mono input in 512-sample blocks; ``on_frame(samples, monotonic_s)`` on the audio thread,
+    stamped when the block's last sample was CAPTURED (the driver's input latency taken off)."""
 
     def __init__(self, on_frame: Callable[[np.ndarray, float], None], device: Any = None) -> None:
         self._on_frame = on_frame
         self._device = device
         self._stream: Any = None
         self.name = "?"
+        self.delay_ms: int | None = None  # the last input latency the driver reported
+
+    def _on_block(self, indata: Any, frames: int, time_info: Any) -> None:
+        import time
+
+        delay = input_delay_s(time_info, frames, SAMPLE_RATE)
+        self.delay_ms = int(delay * 1000)
+        self._on_frame(indata[:, 0].copy(), time.monotonic() - delay)
 
     def start(self) -> None:
         import sounddevice as sd
 
-        def callback(indata: Any, _frames: int, time_info: Any, _status: Any) -> None:
-            import time
-
-            self._on_frame(indata[:, 0].copy(), time.monotonic())
+        def callback(indata: Any, frames: int, time_info: Any, _status: Any) -> None:
+            self._on_block(indata, frames, time_info)
 
         info = sd.query_devices(self._device, kind="input")
         self.name = str(info.get("name", "?"))
@@ -227,6 +259,7 @@ class SoundPlayer:
         self._stream: Any = None
         self.rate = 48_000
         self.name = "?"
+        self.delay_ms: int | None = None  # the last output latency the driver reported
 
     def start(self) -> None:
         import sounddevice as sd
@@ -272,10 +305,24 @@ class SoundPlayer:
             self._on_event("cut", seg, now)
         return cut
 
-    def _mix(self, frames: int) -> tuple[np.ndarray, list[tuple[str, Segment]]]:
+    def drop_queued(self) -> list[Segment]:
+        """Drop the interruptible segments that have not started yet (her reply sentences, a
+        re-entry): the face went away and they would be said to an empty chair."""
+        import time
+
+        with self._lock:
+            dropped = [s for s, _ in self._queue if s.interruptible]
+            self._queue = deque((s, d) for s, d in self._queue if not s.interruptible)
+        now = time.monotonic()
+        for seg in dropped:
+            self._on_event("cut", seg, now)
+        return dropped
+
+    def _mix(self, frames: int) -> tuple[np.ndarray, list[tuple[str, Segment, int]]]:
+        """The next ``frames`` samples and the (start | done, segment, sample offset in the block) events."""
         out = np.zeros(frames, dtype=np.float32)
         filled = 0
-        events: list[tuple[str, Segment]] = []
+        events: list[tuple[str, Segment, int]] = []
         with self._lock:
             while filled < frames:
                 if self._current is None:
@@ -283,14 +330,14 @@ class SoundPlayer:
                         break
                     self._current = self._queue.popleft()
                     self._pos = 0
-                    events.append(("start", self._current[0]))
+                    events.append(("start", self._current[0], filled))
                 seg, data = self._current
                 take = min(frames - filled, data.size - self._pos)
                 out[filled : filled + take] = data[self._pos : self._pos + take]
                 filled += take
                 self._pos += take
                 if self._pos >= data.size:
-                    events.append(("done", seg))
+                    events.append(("done", seg, filled))
                     self._current = None
         return out, events
 
@@ -299,9 +346,12 @@ class SoundPlayer:
 
         out, events = self._mix(frames)
         outdata[:, 0] = out
-        now = time.monotonic()
-        for kind, seg in events:
-            self._on_event(kind, seg, now)
+        # an event's time is when it is HEARD: the driver's output latency plus its place in the block
+        delay = output_delay_s(time_info)
+        self.delay_ms = int(delay * 1000)
+        now = time.monotonic() + delay
+        for kind, seg, offset in events:
+            self._on_event(kind, seg, now + offset / self.rate)
 
 
 class SilentPlayer(SoundPlayer):
@@ -330,8 +380,8 @@ class SilentPlayer(SoundPlayer):
         while not self._stop_evt.is_set():
             _out, events = self._mix(self.BLOCK)
             now = time.monotonic()
-            for kind, seg in events:
-                self._on_event(kind, seg, now)
+            for kind, seg, offset in events:
+                self._on_event(kind, seg, now + offset / self.rate)
             next_t += block_s
             time.sleep(max(0.0, next_t - time.monotonic()))
 

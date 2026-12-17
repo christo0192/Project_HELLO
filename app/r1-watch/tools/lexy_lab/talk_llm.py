@@ -36,16 +36,19 @@ PERSONA = (
     "Speak naturally, like a person on a call: one or two short sentences per turn, usually ending with one question. "
     "Never use lists, emojis, stage directions or brackets.\n"
     "Rules about the camera:\n"
-    "- You only know what the camera shows when a [camera check: ...] block is in the candidate's message. "
-    "Without one, never comment on how they look or what is around them.\n"
-    "- With a block, answer only from it. face=present: you can see them. face=absent: you cannot see them right now; "
+    "- You only know what the camera shows when a [camera check: ...] or [compliment option: ...] block is in the "
+    "candidate's message. Without one, never comment on how they look or what is around them.\n"
+    "- With a camera block, answer only from it. face=present: you can see them. face=absent: you cannot see them right now; "
     "ask them to move back into view. face=unknown: say you can't check the camera right now.\n"
     '- Never say "audio only".\n'
-    "- You may mention glasses, clothing colour and type, facial hair, the background, the lighting and how many people "
-    "are in view, and only what the block says. Never mention skin, age, gender, body, hair on the head, headwear, "
-    "jewellery or emotion, and never identify anyone.\n"
+    "- You may mention only what the block says: glasses, their top, facial hair, hair style, a smile, accessories, how "
+    "they come across overall, the background, the lighting and how many people are in view. Never mention skin or "
+    "complexion, age, gender, ethnicity, weight, body shape, height, any body part below the face, health, headwear or "
+    "anything religious, and never identify anyone.\n"
     "- If the block does not answer the question, or the note says unsure, say plainly that you're not sure.\n"
-    '- When they ask, be warm; a light compliment is fine ("yes, I can see you, nice glasses").'
+    "- Compliments: only when the message has a [compliment option: ...] block. Then you may add ONE short, warm, "
+    "professional compliment in your own words, woven into what you are saying, on exactly one item the block lists "
+    '(for example "nice to meet you, and I like the glasses"). Never romantic, never about anyone else in view.'
 )
 OPENER_USER = "(The call has just connected. Greet the candidate in one short sentence, say you're Lexy, and ask how they're doing.)"
 
@@ -294,9 +297,95 @@ _REQUEST = re.compile(
 )
 _ACCUSE = re.compile(
     r"\b(?:cheat\w*|suspicious\w*|suspect\w*|violat\w*|caught|lying|lie|not\s+allowed|against\s+the\s+rules|warn\w*|disqualif\w*|"
-    r"penal\w*|fail\w*|report\w*|hiding|hide|sneak\w*|forbidden|rule\s+break\w*|monitor\w*|watching\s+you|proctor\w*)\b",
+    r"penal\w*|fail\w*|report\w*|hiding|hide|sneak\w*|forbidden|rule\s+break\w*|monitor\w*|watching\s+you|proctor\w*|"
+    # someone helping him: "is someone there helping you with the answers?"
+    r"help(?:s|ing|ed)?\s+you\s+(?:with\s+)?(?:the\s+|your\s+|these\s+|my\s+)?(?:answers?|questions?|interview|test)|"
+    r"(?:feed|feeding|prompt|prompting|coach|coaching|assist|assisting)\s+you|telling\s+you\s+(?:what|the\s+answers?)|"
+    r"giving\s+you\s+(?:the\s+)?answers?|reading\s+(?:from|off)|outside\s+help|any\s+help\s+from)\b",
     re.IGNORECASE,
 )
+
+
+def accuses(text: str) -> bool:
+    """An accusation or a hint of cheating (camera-turn replies and every pool line)."""
+    return bool(_ACCUSE.search(text or ""))
+
+
+#: Her replies: the CONVERSATION-SAFE list (the strict ``scene.forbidden_mentions`` list stays for
+#: scene notes and pool lines). No pronouns and no ordinary words (short, old, happy, calm); words
+#: and phrases that only ever describe a person's skin, age, gender, ethnicity, weight, body, health,
+#: religion or headwear, or put a compliment in a romantic register. The owner allows friendly
+#: compliments on the face, hair, beard, jewellery and the overall look (``talk_compliment``).
+_REPLY_FORBIDDEN = re.compile(
+    r"\b(?:"
+    # skin, complexion
+    r"skin(?:\s+tone|\s+colou?r)?|complexion\w*|tanned|fair[- ]skinned|dark[- ]skinned|light[- ]skinned|"
+    # age
+    r"years?\s+old|youthful|elderly|teenager\w*|middle[- ]aged|"
+    r"in\s+your\s+(?:twenties|thirties|forties|fifties|sixties|\d0s)|for\s+your\s+age|your\s+age|"
+    r"you\s+(?:look|seem|appear)\s+(?:so\s+|very\s+|quite\s+|really\s+)?(?:young|younger|old|older|mature|aged)|"
+    # gender
+    r"gender\w*|male|female|"
+    r"(?:you(?:'re|\s+are)|as|for)\s+a\s+(?:man|woman|girl|boy|guy|lady|gentleman)|"
+    # ethnicity, nationality, religion
+    r"ethnic\w*|racial\w*|caucasian|caste|religio\w*|"
+    r"you\s+(?:look|seem|appear)\s+(?:\w+\s+)?(?:indian|asian|african|european|american|chinese|arab\w*|foreign)|"
+    # weight, body shape, size, height, body parts below the face
+    r"overweight|underweight|weight\s+loss|lost\s+weight|your\s+weight|chubby|skinny|petite|curvy|"
+    r"you\s+(?:look|seem|appear)\s+(?:so\s+|very\s+|quite\s+|really\s+)?(?:fat|thin|slim|tall|short|big|small|fit|"
+    r"heavy|skinny|chubby|petite|muscular|toned)\b|"
+    r"your\s+(?:body|figure|physique|shape|height|size|arms?|legs?|chest|waist|hips|shoulders|hands?|neck|curves|build)|"
+    # romantic or sexual register
+    r"sexy|hot\s+(?:look|today)|you(?:'re|\s+are|\s+look)\s+(?:so\s+|very\s+|really\s+)?"
+    r"(?:hot|beautiful|gorgeous|handsome|pretty|cute|attractive|stunning)|"
+    r"(?:beautiful|gorgeous|nice|great|lovely)\s+(?:figure|body|eyes|lips|legs)|"
+    # disability or a medical device
+    r"disab\w*|handicap\w*|wheelchair\w*|hearing\s+aids?|crutch\w*|walking\s+stick|prosthe\w*|medical\s+device|"
+    # headwear and religious items
+    r"hats?|baseball\s+cap|beanies?|turbans?|hijabs?|headscarf|headscarves|scarf|scarves|veils?|dupattas?|headwear|"
+    r"bandanas?|burqa|niqab|kippah|yarmulke|bindi|tilak|rosary|cross\s+(?:necklace|pendant)|"
+    # emotion read off the face, other than a smile
+    r"you\s+(?:look|seem|appear)\s+(?:so\s+|very\s+|a\s+bit\s+|a\s+little\s+|quite\s+|really\s+)?"
+    r"(?:nervous|anxious|tired|sad|stressed|upset|angry|worried|scared|sleepy|exhausted|bored|unwell|sick|ill|tense)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def reply_forbidden(text: str) -> list[str]:
+    """The conversation-safe forbidden words and phrases in one of her reply sentences."""
+    t = (text or "").replace("’", "'")
+    return sorted({" ".join(m.group(0).lower().split()) for m in _REPLY_FORBIDDEN.finditer(t)})
+
+
+_CLAUSE_SPLIT = re.compile(r"(,\s+|;\s+|\s+[-–—]\s+)")
+_FILLER = re.compile(r"^\W*(?:and|but|so|also|too|as\s+well|by\s+the\s+way|anyway|btw|oh|plus)?\W*$", re.IGNORECASE)
+_LEAD = re.compile(r"^(?:and|but|so|also|plus)\s+", re.IGNORECASE)
+
+
+def strip_clauses(sentence: str, bad: Callable[[str], bool]) -> tuple[str, bool]:
+    """(the sentence without its clauses for which ``bad`` is true, whether any was removed).
+    Clauses are cut at commas, semicolons and dashes; what is left is tidied (no leading "and",
+    a capital letter, the sentence's end mark). Only filler left means nothing is left."""
+    if not bad(sentence):
+        return sentence, False
+    pieces = _CLAUSE_SPLIT.split(sentence.strip())
+    clauses = pieces[0::2]
+    seps = [""] + pieces[1::2]
+    end = sentence.strip()[-1] if sentence.strip()[-1:] in ".!?" else "."
+    kept: list[tuple[str, str]] = [(seps[i], c) for i, c in enumerate(clauses) if not bad(c)]
+    if not kept or all(_FILLER.match(c) for _s, c in kept):
+        return "", True
+    text = kept[0][1]
+    for sep, c in kept[1:]:
+        text += sep + c
+    text = _LEAD.sub("", text.strip()).strip()
+    text = text.rstrip(",;-–— ")
+    if text and text[-1] not in ".!?":
+        text = text.rstrip(".!?") + end
+    return (text[:1].upper() + text[1:]), True
+
+
 _APPEARANCE = re.compile(
     r"\b(?:glasses|specs|spectacles|shirt|top|beard|moustache|mustache|outfit|wearing|dressed|clothes|look(?:s|ing)?\s+(?:nice|good|great|lovely|sharp))\b",
     re.IGNORECASE,
@@ -376,6 +465,7 @@ class LinePool:
     def __init__(self) -> None:
         self.generated: dict[str, list[str]] = {}
         self._uses: dict[str, int] = {}
+        self._last: dict[str, str] = {}
 
     def install(self, kept: Mapping[str, list[str]]) -> None:
         for kind, lines in kept.items():
@@ -386,18 +476,25 @@ class LinePool:
         return "generated" if self.generated.get(kind) else "fixed"
 
     def lines(self, kind: str) -> list[str]:
-        return list(self.generated.get(kind) or FIXED.get(kind, ()))
+        """The generated lines; when fewer came back than were asked for (``KINDS``), the fixed
+        lines are added, so a short pool still gives a different line every time."""
+        generated = list(self.generated.get(kind) or [])
+        if len(generated) >= KINDS.get(kind, 0):
+            return generated
+        return generated + [x for x in FIXED.get(kind, ()) if x not in generated]
 
     def all_lines(self) -> list[tuple[str, str]]:
         return [(kind, line) for kind in KINDS for line in self.lines(kind)]
 
     def take(self, kind: str, used: set[str] | frozenset[str] = frozenset()) -> tuple[str, str]:
-        """(line, "generated" | "fixed"). Unused-in-this-episode lines first, least used overall first."""
+        """(line, "generated" | "fixed"). Unused-in-this-episode lines first, least used overall
+        first, and never the line said last for this kind while another exists."""
         options = self.lines(kind)
-        fresh = [x for x in options if x not in used] or options
+        fresh = [x for x in options if x not in used] or [x for x in options if x != self._last.get(kind)] or options
         line = min(fresh, key=lambda x: (self._uses.get(x, 0), options.index(x)))
         self._uses[line] = self._uses.get(line, 0) + 1
-        return line, self.source(kind)
+        self._last[kind] = line
+        return line, ("generated" if line in (self.generated.get(kind) or []) else "fixed")
 
 
 async def generate_pool(caller: Any, timeout_s: float = 12.0) -> tuple[dict[str, list[str]], PoolReport]:

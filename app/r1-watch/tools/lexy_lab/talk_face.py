@@ -160,7 +160,7 @@ class FaceTalk:
         self.rule = FaceAbsentRule(
             cfg.thresholds(), None, lambda: "candidate", lambda: f"talk-{next(counter)}", interval_ms=cfg.interval_ms
         )
-        self.recent: deque[bool] = deque(maxlen=cfg.end_window)
+        self.recent: deque[tuple[int, bool]] = deque(maxlen=cfg.end_window)  # (t, a face in the sample)
         self.episodes: list[TalkEpisode] = []
         self.current: TalkEpisode | None = None
         self.rule_open = False
@@ -199,7 +199,7 @@ class FaceTalk:
                 self.present_since = t_ms
         else:
             self.present_since = None
-        self.recent.append(has)
+        self.recent.append((t_ms, has))
         for ev in self.rule.on_sample(TimedSample(sample, n)):
             if ev.kind == "start":
                 self._on_rule_start(ev.episode.started_ms, t_ms)
@@ -211,11 +211,12 @@ class FaceTalk:
             and ep.state == "absent"
             and not self.rule_open
             and len(self.recent) == self.cfg.end_window
-            and sum(self.recent) >= self.cfg.end_hits
+            and sum(1 for _t, h in self.recent if h) >= self.cfg.end_hits
         ):
             ep.state = "back"
             ep.end_ms = t_ms
-            ep.back_ms = self.present_since
+            # the first face of the stretch that ended it (a one-sample gap does not restart it)
+            ep.back_ms = next(t for t, h in self.recent if h)
             ep.wait_since = None
             ep.answer_pending = False
             ep.stalled_since = None
@@ -228,7 +229,16 @@ class FaceTalk:
         if self.current is not None and self.current.state == "absent":
             return  # the rule ended (4 of 5) and restarted inside one open episode
         last = self.episodes[-1] if self.episodes else None
-        if last is not None and last.end_ms is not None and started_ms - last.end_ms <= self.cfg.merge_ms:
+        closed_by_stall = last is not None and bool(last.lines) and last.lines[-1]["kind"] == "close"
+        if last is not None and last.end_ms is not None and started_ms < last.end_ms:
+            # the rule counts the face-less samples from before a stall; this episode starts now
+            started_ms = last.end_ms if closed_by_stall else started_ms
+        if (
+            last is not None
+            and last.end_ms is not None
+            and not closed_by_stall  # after the stall closed it, the video came back: a new episode
+            and started_ms - last.end_ms <= self.cfg.merge_ms
+        ):
             # lost again within 3 s of the end: the same episode goes on
             last.state = "absent"
             last.merges += 1
@@ -238,8 +248,12 @@ class FaceTalk:
             self.current = last
             if last.lines or last.in_flight:
                 last.pending = "repeat"
-                base = last.last_line_end_ms if last.last_line_end_ms is not None else t_ms
-                last.due_ms = max(t_ms, base + self.cfg.repeat_ms)
+                if last.lines and last.lines[-1]["kind"] in ("ack", "past"):
+                    # it closed with her thank-you (or the past-tense line): he is gone again, say so now
+                    last.due_ms = t_ms
+                else:
+                    base = last.last_line_end_ms if last.last_line_end_ms is not None else t_ms
+                    last.due_ms = max(t_ms, base + self.cfg.repeat_ms)
             else:
                 last.pending, last.due_ms = "first", t_ms
             return
@@ -250,6 +264,12 @@ class FaceTalk:
     # ── her lines ───────────────────────────────────────────────────────────
 
     def tick(self, t_ms: int, lexy_speaking: bool, candidate_speaking: bool, video_ok: bool = True) -> list[Say]:
+        if not video_ok and self.rule_open:
+            # as production does: a stalled camera ends the rule's episode, so when the video comes
+            # back with the face still away the rule starts again and she speaks again
+            for ev in self.rule.on_tick(t_ms, camera_on=False):
+                if ev.kind == "end":
+                    self.rule_open = False
         ep = self.current
         if ep is None or ep.in_flight:
             return []
@@ -358,7 +378,14 @@ class FaceTalk:
         ep.last_line_end_ms = t_ms
         if ep.state == "absent":
             ep.pending = "repeat"
-            ep.due_ms = t_ms + self.cfg.repeat_ms
+            # the line that just ended was her thank-you and he went away again meanwhile: no 10 s wait
+            closing = bool(ep.lines) and ep.lines[-1]["kind"] in ("ack", "past")
+            ep.due_ms = t_ms if closing else t_ms + self.cfg.repeat_ms
+
+    def release_answer(self) -> None:
+        """The answer to his question never came (an error or a stop): the repeats go on."""
+        for ep in self.episodes:
+            ep.answer_pending = False
 
     # ── marks and results ───────────────────────────────────────────────────
 

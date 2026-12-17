@@ -43,9 +43,40 @@ def provider_lines(stt: str, tts: str) -> list[str]:
     }[tts]
     return [
         "Outside providers: camera frames go to DeepSeek (api.deepseek.com), deepseek-flash, one frame every 10 s, at each"
-        f" face-missing start and end, and on a camera question; microphone audio goes to {mic}.",
+        " face-missing start and end, when a second face has been in view for 2 s, and on a camera question; microphone"
+        f" audio goes to {mic}.",
         f"Text only: what you said (as text) and the camera facts go to DeepSeek for her replies; {voice}.",
     ]
+
+
+def next_frame(cap: Any, stop: Any, read: Any = None, wait_s: float = 0.01) -> Any:
+    """The next camera picture, or None after a short wait (no busy loop when the camera gives none)."""
+    got = (read or read_rgb)(cap)
+    if got is None:
+        stop.wait(wait_s)
+    return got
+
+
+class Helpers:
+    """The Windows speech helpers of one run; every helper started is closed, even one whose
+    start-up check failed."""
+
+    def __init__(self, factory: Any = None) -> None:
+        self.factory = factory or WindowsHelper
+        self.started: list[Any] = []
+
+    def get(self) -> Any:
+        h = self.factory()
+        self.started.append(h)  # kept before start(): a failed PING still gets closed
+        h.start()
+        return h
+
+    def close_all(self) -> None:
+        for h in self.started:
+            try:
+                h.close()
+            except Exception:  # noqa: BLE001, S110 - closing is best effort
+                pass
 
 
 class CameraWorker(threading.Thread):
@@ -92,7 +123,7 @@ class CameraWorker(threading.Thread):
         self.ready.set()
         try:
             while not self.stop.is_set():
-                got = read_rgb(cap)
+                got = next_frame(cap, self.stop)
                 if got is None:
                     continue
                 t = self.clock()
@@ -210,30 +241,32 @@ def _play_once(res: TtsResult, mute: bool, timeout_s: float = 15.0) -> None:
         player.stop_stream()
 
 
+def run_talk(args: Any) -> int:
+    """The command: Ctrl+C ends a run quietly (the summary is written first), exit code 130."""
+    try:
+        return asyncio.run(run_talk_async(args))
+    except KeyboardInterrupt:
+        print("Stopped (Ctrl+C).")
+        return 130
+
+
 async def run_talk_async(args: Any) -> int:
     if args.dry_run:
         return await run_dry(args)
     import aiohttp
 
     stt_name, tts_name = choose(args.stt, args.tts)
-    helpers: list[WindowsHelper] = []
-
-    def helper() -> WindowsHelper:
-        h = WindowsHelper()
-        h.start()
-        helpers.append(h)
-        return h
+    helpers = Helpers()
 
     async with aiohttp.ClientSession() as http:
         try:
             if args.say:
-                return await _say_once(args, tts_name, http, helper)
+                return await _say_once(args, tts_name, http, helpers.get)
             if args.check_stt:
-                return await _check_stt(args, stt_name, http, helper)
-            return await _run_live(args, stt_name, tts_name, http, helper)
+                return await _check_stt(args, stt_name, http, helpers.get)
+            return await _run_live(args, stt_name, tts_name, http, helpers.get)
         finally:
-            for h in helpers:
-                h.close()
+            helpers.close_all()
 
 
 async def _say_once(args: Any, tts_name: str, http: Any, helper: Any) -> int:
@@ -432,7 +465,9 @@ async def _run_live(args: Any, stt_name: str, tts_name: str, http: Any, helper: 
 
     player = SilentPlayer(on_play) if args.mute else SoundPlayer(on_play)
     session = TalkSession(
-        TalkConfig(headphones=args.headphones, note_every_ms=int(args.note_every * 1000)),
+        TalkConfig(
+            headphones=args.headphones, note_every_ms=int(args.note_every * 1000), compliments=not getattr(args, "no_compliments", False)
+        ),
         clock=clock,
         endpointer=Endpointer(vad.new_stream),
         stt=stt,
@@ -481,6 +516,7 @@ async def _run_live(args: Any, stt_name: str, tts_name: str, http: Any, helper: 
         "Camera": camera.name_,
         **info_lines(args, stt.provider_line, tts.provider_line),
         "Face lines": "generated" if report.ok else "fixed (generation failed)",
+        "Device latency the driver reported (output / input)": f"{_ms_or_dash(player.delay_ms)} / {_ms_or_dash(mic.delay_ms)}",
     }
     md = write_outputs(out, session, info)
     log.close()
@@ -488,6 +524,10 @@ async def _run_live(args: Any, stt_name: str, tts_name: str, http: Any, helper: 
     print(md)
     print(f"Saved: {out / 'transcript.jsonl'} and {out / 'summary.md'}")
     return 0
+
+
+def _ms_or_dash(v: int | None) -> str:
+    return "-" if v is None else f"{v} ms"
 
 
 async def run_dry(args: Any) -> int:
@@ -501,7 +541,7 @@ async def run_dry(args: Any) -> int:
     out = run_dir(Path(args.out), "talk-dry")
     log = JsonlWriter(out / "transcript.jsonl")
     print("Lexy lab: talk --dry-run. A scripted conversation with fakes: no camera, microphone, speakers, key or network.")
-    session, clock, player, _fakes = virtual_session(speech, log=log, say=print)
+    session, clock, player, _fakes = virtual_session(speech, log=log, say=print, compliments=not getattr(args, "no_compliments", False))
     await run_virtual(session, clock, player, until_ms=60_000, speech=speech, faces_at=lambda t: 0 if 20_000 <= t < 42_000 else 1)
     md = write_outputs(out, session, {"Run": "DRY RUN (fakes, virtual clock)", **info_lines(args, "fake", "fake")})
     log.close()

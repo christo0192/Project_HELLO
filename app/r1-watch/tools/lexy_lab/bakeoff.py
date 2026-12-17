@@ -34,7 +34,7 @@ from typing import Any
 
 from .common import median, pct
 from .models import PRICES_SOURCE, Caller, CallResult, Provider, vision_messages
-from .scene import PROMPT, SCORED, forbidden_mentions, validate_note
+from .scene import PROMPT, REPORTED, SCORED, forbidden_mentions, validate_note
 
 CALLS_PER_INTERVIEW = 200
 MAX_JPEG = 150 * 1024
@@ -303,7 +303,7 @@ CSV_FIELDS = (
 
 
 def write_csv(rows: Sequence[Row], path: Path) -> None:
-    keys = (*SCORED, "objects")
+    keys = (*SCORED, "objects", *REPORTED)  # the REPORTED fields are written, never scored
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow([*CSV_FIELDS, *(f"pred_{k}" for k in keys), *(f"mark_{k}" for k in (*SCORED, "people", "objects"))])
@@ -326,7 +326,7 @@ def write_csv(rows: Sequence[Row], path: Path) -> None:
                     r.invalid_reason,
                     "+".join(r.forbidden),
                     note.get("confidence", ""),
-                    *("+".join(note[k]) if k == "objects" and k in note else note.get(k, "") for k in keys),
+                    *("+".join(note[k]) if isinstance(note.get(k), list) else note.get(k, "") for k in keys),
                     *(r.marks.get(k, "") for k in (*SCORED, "people", "objects")),
                 ]
             )

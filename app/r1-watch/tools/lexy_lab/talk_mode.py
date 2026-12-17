@@ -7,10 +7,14 @@ laptop and in a virtual-time test:
 - his speech: 32 ms microphone frames -> ``Endpointer`` (Silero VAD) -> an utterance -> text.
   Without ``headphones`` the microphone is ignored while she speaks and for 250 ms after (her own
   voice from the speakers); with headphones he may talk over her and an interruptible reply stops;
-- her reply: streamed from her model, cut into sentences, each sentence checked
-  (``ask.check_reply``; on camera turns also the forbidden-word check) and spoken as soon as it is
-  ready. A camera question adds the camera facts (presence AND the newest scene note; a note older
-  than 3 s is refreshed first and the added delay logged);
+- her reply: streamed from her model, cut into sentences, each sentence checked against the
+  presence AT THAT MOMENT (``ask.check_reply``), the conversation-safe forbidden list
+  (``talk_llm.reply_forbidden``; only the offending clause goes), on camera turns the accusation
+  check, and the compliment check (``talk_compliment``), then spoken as soon as it is ready. Once
+  the face goes away nothing more of the reply is said. A camera question adds the camera facts
+  (presence AND the scene note, only when it is fresh: a note older than 3 s is refreshed first and
+  a failed refresh means no note); the facts go with that one message, never into the history. A
+  camera answer that the checks empty becomes the true line for the presence;
 - her eyes: ``talk_face.FaceTalk`` (the real ``FaceAbsentRule`` plus the challenge's M-E
   hysteresis) decides every face line; ``SecondPerson`` decides the once-per-appearance question;
 - everything is logged in ``transcript.jsonl``; ``summary.md`` gives medians and counts.
@@ -33,6 +37,7 @@ from . import scene
 from .ask import check_reply, facts_block, offline_answer
 from .common import JsonlWriter, median, redact
 from .talk_audio import FRAME_MS, Endpointer, Segment, Utterance
+from .talk_compliment import Compliments, option_block
 from .talk_face import FaceTalk, Say, SecondPerson, TalkFaceConfig
 from .talk_llm import (
     ANSWER_PROMPT,
@@ -40,15 +45,33 @@ from .talk_llm import (
     PERSONA,
     LinePool,
     SentenceSplitter,
+    accuses,
     answer_ok,
     camera_question,
     is_question,
     last_question,
+    reply_forbidden,
+    strip_clauses,
 )
 from .talk_speech import SttResult, TtsResult
 
 REPLY_FALLBACK = "Sorry, I didn't catch that. Could you say it again?"
+REPLY_CONTINUE = "Thanks for that. Could you tell me a little more?"
 GO_ON = "You were saying something, please go on."
+FACE_KINDS = ("first", "repeat", "past", "ack", "stalled", "close", "answer", "second_person", "reentry")
+#: the facts the talk camera block carries (``ask.NOTE_ITEMS`` plus the fields for compliments)
+TALK_NOTE_ITEMS = (
+    "glasses",
+    "top_colour",
+    "top_type",
+    "facial_hair",
+    "hair",
+    "smiling",
+    "accessories",
+    "overall_look",
+    "background_kind",
+    "lighting",
+)
 
 
 @dataclass
@@ -62,11 +85,12 @@ class TalkConfig:
     video_stall_ms: int = 2_000
     pause_ms: int = 200  # his "pause": no voiced frame for this long
     history_turns: int = 12
+    compliments: bool = True
 
 
 def talk_facts(presence: str, faces: int | None, video: str, note_id: str | None, note: dict[str, Any] | None) -> str:
     """``ask.facts_block`` plus the people count from a confident note (``others_in_view``)."""
-    block = facts_block(presence, faces, video, note_id, note)
+    block = facts_block(presence, faces, video, note_id, note, TALK_NOTE_ITEMS)
     if presence == "present" and note and note.get("confidence") == "high" and note.get("other_people") in ("yes", "no"):
         block = block[:-1] + f"; others_in_view={note['other_people']}]"
     return block
@@ -132,8 +156,16 @@ class TalkSession:
         self.last_said = ""
         self.marks = {"false": 0, "miss": 0}
         self.stopped = False
+        self.compliments = Compliments(enabled=cfg.compliments)
 
     # ── small helpers ───────────────────────────────────────────────────────
+
+    def note_age(self) -> int | None:
+        return None if self.note_t is None else self.now() - self.note_t
+
+    def other_line_playing(self) -> bool:
+        current = self.player.current
+        return current is not None and current.kind in FACE_KINDS
 
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task[Any]:
         task = asyncio.ensure_future(coro)
@@ -182,7 +214,7 @@ class TalkSession:
 
     async def start(self) -> None:
         self._write({"kind": "start", "headphones": self.cfg.headphones})
-        self.reply_task = self._spawn(self._reply([{"role": "user", "content": OPENER_USER}], turn=None, camera=None, presence="unknown"))
+        self.reply_task = self._spawn(self._reply([{"role": "user", "content": OPENER_USER}], turn=None, camera=None))
 
     # ── inputs ──────────────────────────────────────────────────────────────
 
@@ -222,10 +254,15 @@ class TalkSession:
             self.known_episode = state
 
     def _on_episode_start(self) -> None:
-        # a reply still being written (not yet heard) is wrong now: drop it
-        if self.reply_task is not None and not self.reply_task.done() and not self.player.busy:
+        # the rest of her reply is wrong now, even while its first sentence is still playing: stop
+        # writing it, and drop the sentences (and a re-entry) queued but not yet started. What is
+        # playing now ends, or is cut by the face line after the 1 s wait.
+        if self.reply_task is not None and not self.reply_task.done():
             self.reply_task.cancel()
             self._write({"kind": "reply_dropped", "why": "face_missing"})
+        dropped = self.player.drop_queued()
+        if dropped:
+            self._write({"kind": "cut", "why": "face_missing", "segments": [s.text for s in dropped]})
         self._spawn(self._take_note("episode_start"))
 
     def on_key(self, key: str) -> None:
@@ -343,9 +380,19 @@ class TalkSession:
                 )
             if text and text != say.text:
                 res = await self._synth(text)
-                if res.ok:
+                gone = self.face.current is not None  # he went away again while it was being made
+                if res.ok and not gone:
                     self.player.enqueue(self._segment(text, "reentry", True, res, {}))
-                self._write({"kind": "reentry", "episode": say.episode, "text": text, "mid_answer": ep.mid_answer, "lexy_cut": ep.lexy_cut})
+                self._write(
+                    {
+                        "kind": "reentry",
+                        "episode": say.episode,
+                        "text": text,
+                        "mid_answer": ep.mid_answer,
+                        "lexy_cut": ep.lexy_cut,
+                        **({"dropped": "face_missing"} if gone else {}),
+                    }
+                )
 
     async def _speak_plain(self, kind: str) -> None:
         text, source = self.pool.take(kind)
@@ -408,16 +455,26 @@ class TalkSession:
         text = await self._hear(utt, rec)
         rec["question"] = bool(text) and is_question(text)
         if rec["question"] and self.face.answer_slot():
-            ep_n = self.face.current.n if self.face.current else None
-            t0 = self.now()
-            answer = await self._episode_answer(text)
-            rec["answer_ms"] = self.now() - t0
-            rec["answer"] = answer
-            for say in self.face.say_answer(self.now(), answer):
-                rec["said"] = say.text
-                rec["said_kind"] = say.kind
-                rec["episode"] = ep_n
-                self._spawn(self._speak_face(say))
+            resolved = False
+            try:
+                ep_n = self.face.current.n if self.face.current else None
+                t0 = self.now()
+                try:
+                    answer = await self._episode_answer(text)
+                except Exception as exc:  # noqa: BLE001 - no answer: the next repeat is said instead
+                    answer = None
+                    rec["answer_error"] = type(exc).__name__
+                rec["answer_ms"] = self.now() - t0
+                rec["answer"] = answer
+                for say in self.face.say_answer(self.now(), answer):
+                    rec["said"] = say.text
+                    rec["said_kind"] = say.kind
+                    rec["episode"] = ep_n
+                    self._spawn(self._speak_face(say))
+                resolved = True
+            finally:
+                if not resolved:  # cancelled while waiting: the repeats must not stay paused
+                    self.face.release_answer()
         self._close_turn(rec)
 
     async def _episode_answer(self, text: str) -> str | None:
@@ -439,6 +496,7 @@ class TalkSession:
 
     async def _turn(self, utt: Utterance) -> None:
         rec = self._new_turn(utt, "reply")
+        entry: dict[str, str] | None = None
         try:
             text = await self._hear(utt, rec)
             if not text:
@@ -455,26 +513,74 @@ class TalkSession:
             cam = camera_question(heard)
             rec["camera"] = cam
             content = heard
-            presence = self.presence()
+            note: dict[str, Any] | None = None
+            note_age: int | None = None
             if cam:
-                age = None if self.note_t is None else self.now() - self.note_t
+                age = self.note_age()
+                n_before = self.note_n
                 if age is None or age > self.cfg.note_fresh_ms:
                     t0 = self.now()
                     await self._take_note("question")
                     rec["fresh_note_ms"] = self.now() - t0
-                presence = self.presence()
-                facts = talk_facts(presence, self.faces, self.video(), f"n{self.note_n}" if self.note else None, self.note)
+                    # only a note taken for THIS question counts; a failed refresh means no note
+                    note = self.note if self.note_n > n_before else None
+                else:
+                    note = self.note
+                note_age = self.note_age() if note is not None else None
+                if note is None and self.note is not None:
+                    rec["note_stale"] = True
+                facts = talk_facts(self.presence(), self.faces, self.video(), f"n{self.note_n}" if note else None, note)
                 rec["facts"] = facts
-                content = f"{facts}\nCandidate: {heard}"
-            self.history.append({"role": "user", "content": content})
-            await self._reply(self.history[-self.cfg.history_turns * 2 :], turn=rec["turn"], camera=cam, presence=presence)
+            else:
+                age = self.note_age()
+                note, note_age = (self.note, age) if age is not None and age <= 10_000 else (None, None)
+            offered, why_not = self.compliments.options(
+                camera=cam,
+                note=note,
+                note_age_ms=note_age,
+                presence=self.presence(),
+                faces=self.faces,
+                episode_open=self.face.current is not None,
+                other_line=self.other_line_playing(),
+            )
+            if offered:
+                rec["compliment_offer"] = sorted(offered)
+            elif self.compliments.enabled and why_not not in ("done", "prompted_done", "offers_used", "off"):
+                rec["compliment_skip"] = why_not
+            blocks = ([rec["facts"]] if cam else []) + ([option_block(offered)] if offered else [])
+            if blocks:
+                content = "\n".join(blocks) + f"\nCandidate: {heard}"
+            # the history keeps only what he said; the facts and the option go with this message alone
+            entry = {"role": "user", "content": heard}
+            self.history.append(entry)
+            window = self.history[-self.cfg.history_turns * 2 :]
+            messages = [*window[:-1], {"role": "user", "content": content}]
+            await self._reply(
+                messages, turn=rec["turn"], camera=cam, offered=offered, note=note, note_id=f"n{self.note_n}" if note else None
+            )
             self.carry = ""
         except asyncio.CancelledError:
             rec["cancelled"] = True
+            if rec.get("said"):
+                # part of her reply was said: keep the exchange, start afresh
+                self.history.append({"role": "assistant", "content": " ".join(rec["said"])})
+                self.carry = ""
+            else:
+                # nothing was said: his words wait in ``carry`` for the next turn, so they leave the history
+                self.history = [m for m in self.history if m is not entry]
             self._close_turn(rec, force=True)
             raise
 
-    async def _reply(self, messages: list[dict[str, Any]], *, turn: int | None, camera: str | None, presence: str) -> None:
+    async def _reply(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        turn: int | None,
+        camera: str | None,
+        offered: dict[str, str] | None = None,
+        note: dict[str, Any] | None = None,
+        note_id: str | None = None,
+    ) -> None:
         rec = self.turns.get(turn) if turn is not None else {"kind": "opener", "turn": 0}
         assert rec is not None
         t_start = self.now()
@@ -482,6 +588,45 @@ class TalkSession:
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         said: list[str] = []
         replaced: list[str] = []
+        rec["said"] = said  # the same list: a cancelled turn knows what was already queued
+
+        def check(sentence: str) -> str:
+            """The sentence as she may say it now, or "" (each reason goes to ``replaced``)."""
+            if self.face.current is not None:  # the face went away: nothing more of this reply
+                replaced.append("face_missing")
+                return ""
+            final, reason = check_reply(sentence, self.presence())  # the presence NOW, not at the turn's start
+            if reason:
+                replaced.append(reason)
+            final, cut = strip_clauses(final, lambda c: bool(reply_forbidden(c)))
+            if cut:
+                replaced.append("forbidden:" + ",".join(reply_forbidden(sentence)))
+            if final and camera and accuses(final):
+                replaced.append("accusation")
+                final = ""
+            if final:
+                final, subject, why = self.compliments.judge(
+                    final,
+                    offered=offered or {},
+                    note=note,
+                    unprompted=not camera,
+                    presence=self.presence(),
+                    episode_open=self.face.current is not None,
+                    taken="compliment" in rec,
+                )
+                replaced.extend(f"compliment:{w}" for w in why)
+                if subject is not None and final:
+                    rec["compliment"] = self.compliments.record(subject, not camera, self.now(), note_id)
+            return final
+
+        async def say(final: str) -> None:
+            said.append(final)
+            tts = await self._synth(final)
+            if not tts.ok:
+                rec["tts_error"] = tts.error
+                return
+            rec.setdefault("tts_first_ms", tts.first_audio_ms)
+            self.player.enqueue(self._segment(final, "reply", True, tts, {"turn": turn} if turn is not None else {}))
 
         def on_delta(delta: str) -> None:
             if rec.get("first_token_t") is None:
@@ -493,23 +638,9 @@ class TalkSession:
 
         async def speaker() -> None:
             while (sentence := await queue.get()) is not None:
-                final, reason = check_reply(sentence, presence)
-                if camera:
-                    bad = scene.forbidden_mentions(final)
-                    if bad:
-                        replaced.append("forbidden:" + ",".join(bad))
-                        continue
-                if reason:
-                    replaced.append(reason)
-                if final in said:
-                    continue
-                said.append(final)
-                tts = await self._synth(final)
-                if not tts.ok:
-                    rec["tts_error"] = tts.error
-                    continue
-                rec.setdefault("tts_first_ms", tts.first_audio_ms)
-                self.player.enqueue(self._segment(final, "reply", True, tts, {"turn": turn} if turn is not None else {}))
+                final = check(sentence)
+                if final and final not in said:
+                    await say(final)
 
         consumer = asyncio.ensure_future(speaker())
         try:
@@ -522,16 +653,23 @@ class TalkSession:
             rec["first_token_ms"] = res.first_token_ms
             if not res.ok:
                 rec["llm_error"] = res.error
-                if not said and queue.empty():
-                    queue.put_nowait(offline_answer(presence) if camera else REPLY_FALLBACK)
             queue.put_nowait(None)
             await consumer
+            if not said and self.face.current is None:
+                # never silence: a camera answer the checks emptied (or a failed call) gets the true
+                # line for the presence now; an ordinary turn gets a neutral prompt to go on
+                fallback = (
+                    offline_answer(self.presence())
+                    if camera
+                    else (REPLY_FALLBACK if not res.ok else (REPLY_CONTINUE if replaced else None))
+                )
+                if fallback:
+                    rec["fallback"] = True
+                    await say(fallback)
         except asyncio.CancelledError:
             consumer.cancel()
-            rec["said"] = said
             rec["replaced"] = replaced
             raise
-        rec["said"] = said
         rec["replaced"] = replaced
         rec["reply_ms"] = self.now() - t_start
         spoken = " ".join(said)
@@ -593,8 +731,13 @@ class TalkSession:
 
 def summarise(records: list[dict[str, Any]], episodes: list[dict[str, Any]], marks: dict[str, int], info: dict[str, str]) -> str:
     replies = [r for r in records if r.get("kind") == "reply" and r.get("heard")]
+    plain = [r for r in replies if not r.get("camera")]
+    camera = [r for r in replies if r.get("camera")]
     held = [r for r in records if r.get("kind") == "held"]
     lines = [r for r in records if r.get("kind") == "face_line"]
+    real = [e for e in episodes if not e.get("false_mark")]  # the ones he marked false (f) are left out
+    given = [r["compliment"] for r in records if isinstance(r.get("compliment"), dict)]
+    removed = sum(1 for r in records for x in (r.get("replaced") or []) if str(x).startswith("compliment:"))
 
     def med(key: str, rows: list[dict[str, Any]]) -> str:
         vals = [float(r[key]) for r in rows if isinstance(r.get(key), int | float)]
@@ -612,13 +755,19 @@ def summarise(records: list[dict[str, Any]], episodes: list[dict[str, Any]], mar
         ("Fresh notes taken for a camera question", str(sum(1 for r in replies if "fresh_note_ms" in r))),
         ("Added delay of a fresh note, median", med("fresh_note_ms", replies)),
         ("End of his speech -> text ready, median", med("end_to_text_ms", replies)),
-        ("End of his speech -> her first token, median", med("end_to_first_token_ms", replies)),
-        ("End of his speech -> her first audio, median", med("end_to_first_audio_ms", replies)),
+        ("End of his speech -> her first token, ordinary turns, median", med("end_to_first_token_ms", plain)),
+        ("End of his speech -> her first audio, ordinary turns, median", med("end_to_first_audio_ms", plain)),
+        ("End of his speech -> her first audio, camera turns (incl. a fresh note), median", med("end_to_first_audio_ms", camera)),
         ("Speech-to-text call alone, median", med("stt_ms", replies)),
         ("Replies with a sentence replaced or dropped by the check", str(sum(1 for r in replies if r.get("replaced")))),
-        ("Face-missing episodes", str(len(episodes))),
-        ("Face left -> her voice, median", med("leave_to_voice_ms", episodes)),
-        ("Face back -> her acknowledgement, median", med("back_to_ack_ms", episodes)),
+        (
+            "Compliments: unprompted / on a camera question (removed by the check)",
+            f"{sum(1 for g in given if g.get('unprompted'))} / {sum(1 for g in given if not g.get('unprompted'))} ({removed})",
+        ),
+        ("Compliment subjects", ", ".join(str(g.get("subject")) for g in given) or "-"),
+        ("Face-missing episodes (marked false)", f"{len(episodes)} ({len(episodes) - len(real)})"),
+        ("Face left -> her voice, median (episodes not marked false)", med("leave_to_voice_ms", real)),
+        ("Face back -> her acknowledgement, median (episodes not marked false)", med("back_to_ack_ms", real)),
         ("Face lines (by kind)", ", ".join(f"{k} {v}" for k, v in sorted(kinds.items())) or "0"),
         ("Face lines generated / fixed", f"{sources.get('generated', 0)} / {sources.get('fixed', 0)}"),
         (
@@ -633,8 +782,10 @@ def summarise(records: list[dict[str, Any]], episodes: list[dict[str, Any]], mar
     out += ["", "| Measure | Value |", "|---|---|"] + [f"| {k} | {v} |" for k, v in rows]
     out += [
         "",
-        "End of speech is the last voiced microphone frame; the 0.7 s silence wait before the turn is decided is inside every"
-        " 'end of his speech' number. 'Face left' is the first face-less sample the rule counted.",
+        "End of speech is the last voiced microphone frame, stamped when it was captured; the 0.7 s silence wait before the"
+        " turn is decided is inside every 'end of his speech' number. Her audio is stamped when it is heard (the output"
+        " latency the audio driver reports is added; a driver that reports none adds nothing). 'Face left' is the first"
+        " face-less sample the rule counted.",
     ]
     return "\n".join(out) + "\n"
 
@@ -679,6 +830,13 @@ class VirtualPlayer:
         for seg in cut:
             self.on_event("cut", seg, self.clock.t)
         return cut
+
+    def drop_queued(self) -> list[Segment]:
+        dropped = [s for s in self.queue if s.interruptible]
+        self.queue = deque(s for s in self.queue if not s.interruptible)
+        for seg in dropped:
+            self.on_event("cut", seg, self.clock.t)
+        return dropped
 
     def advance(self) -> None:
         t = self.clock.t
@@ -753,6 +911,11 @@ class FakeLlm:
                 text = "I can't see you right now. Could you move back into view?"
             else:
                 text = "I can't check the camera right now, but I can hear you fine."
+        elif "[compliment option:" in last:
+            first = last.split("[compliment option:", 1)[1].split(":", 1)[1].split(";")[0].split("]")[0]
+            subject, phrase = (x.strip() for x in first.split("=", 1))
+            nice = "you look sharp" if subject == "overall_look" else "I like " + phrase.replace("their ", "your ").replace("them", "you")
+            text = f"That sounds great, and {nice}. What did you enjoy most about it?"
         else:
             text = "That sounds great. What did you enjoy most about it?"
         for i, word in enumerate(text.split(" ")):
@@ -769,11 +932,15 @@ def fake_noter(script: Callable[[], dict[str, Any]] | None = None) -> Callable[[
             "glasses": "yes",
             "facial_hair": "unsure",
             "top_colour": "blue",
-            "top_type": "shirt",
+            "top_type": "collared_shirt",
             "background_kind": "room",
             "objects": [],
             "lighting": "good",
             "other_people": "no",
+            "smiling": "yes",
+            "hair": "short",
+            "accessories": ["watch"],
+            "overall_look": "smart_casual",
             "confidence": "high",
         }
         if script is not None:
@@ -832,22 +999,25 @@ def virtual_session(
     say: Callable[[str], None] = lambda _s: None,
     note_script: Callable[[], dict[str, Any]] | None = None,
     pool: LinePool | None = None,
+    compliments: bool = True,
+    noter: Callable[[], Awaitable[tuple[dict[str, Any] | None, str]]] | None = None,
+    llm: Any = None,
 ) -> tuple[TalkSession, FakeClock, VirtualPlayer, dict[str, Any]]:
     from r1_watch.vad import EnergyVad
 
     clock = FakeClock()
     player = VirtualPlayer(clock)
     pool = pool or LinePool()
-    fakes = {"stt": FakeStt(speech), "tts": FakeTts(), "llm": FakeLlm()}
+    fakes = {"stt": FakeStt(speech), "tts": FakeTts(), "llm": llm or FakeLlm()}
     vad = EnergyVad()
     session = TalkSession(
-        TalkConfig(headphones=headphones),
+        TalkConfig(headphones=headphones, compliments=compliments),
         clock=clock,
         endpointer=Endpointer(vad.new_stream),
         stt=fakes["stt"],
         tts=fakes["tts"],
         llm=fakes["llm"],
-        noter=fake_noter(note_script),
+        noter=noter or fake_noter(note_script),
         player=player,
         face=FaceTalk(TalkFaceConfig(), pool),
         pool=pool,
@@ -869,6 +1039,7 @@ def info_lines(args: Any, stt: str, tts: str) -> dict[str, str]:
         "Face check": f"absent_s {args.absent_s}, fps {args.fps}, coverage {args.coverage}, ratio {args.ratio}, repeat {args.repeat_s} s",
         "Camera picture": f"meet-like 640x360 {args.meet_kbps} kbps" if getattr(args, "meet_like", True) else "raw camera picture",
         "Media saved": "yes" if getattr(args, "save_media", False) else "no",
+        "Compliments": "off (--no-compliments)" if getattr(args, "no_compliments", False) else "on",
     }
 
 

@@ -110,6 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--check-stt", action="store_true", help="transcribe one utterance with the chosen recogniser and report the timing, exit"
     )
     p.add_argument("--dry-run", action="store_true", help="a scripted conversation with fakes; no camera, microphone, key or network")
+    p.add_argument("--no-compliments", action="store_true", help="she gives no compliment at all (default: at most one unprompted)")
 
     sub.add_parser("voice", help="not built yet (explains why)")
     for p in sub.choices.values():
@@ -138,7 +139,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.mode == "ask":
         return asyncio.run(modes.run_ask_async(args))
     if args.mode == "talk":
-        from .talk_run import run_talk_async
+        from .talk_run import run_talk
 
-        return asyncio.run(run_talk_async(args))
+        return run_talk(args)
     return modes.run_voice(args)

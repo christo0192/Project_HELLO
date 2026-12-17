@@ -132,8 +132,41 @@ GOOD = {
     "objects": ["phone"],
     "lighting": "good",
     "other_people": "no",
+    "smiling": "yes",
+    "hair": "short",
+    "accessories": ["watch"],
+    "overall_look": "smart_casual",
     "confidence": "high",
 }
+
+
+def test_the_note_has_the_compliment_fields_closed_and_reported_not_scored() -> None:
+    note, why = scene.validate_note(json.dumps({**GOOD, "accessories": ["watch", "earrings"], "smiling": True}))
+    assert why == "ok" and note is not None and note["accessories"] == ["earrings", "watch"] and note["smiling"] == "yes"
+    empty, _ = scene.validate_note(json.dumps({**GOOD, "accessories": []}))
+    assert empty is not None and empty["accessories"] == ["none"]
+    for bad, why in (
+        ({"hair": "curly blond"}, "bad_hair"),
+        ({"overall_look": "sexy"}, "bad_overall_look"),
+        ({"accessories": ["watch", "none"]}, "bad_accessories"),
+        ({"accessories": ["tattoo"]}, "bad_accessories"),
+        ({"smiling": "a bit"}, "bad_smiling"),
+    ):
+        assert scene.validate_note(json.dumps({**GOOD, **bad})) == (None, why)
+    # the new values are allowed words in a note; the same words as free text still count
+    assert scene.forbidden_mentions(json.dumps({**GOOD, "hair": "long", "accessories": ["earrings", "necklace"]})) == []
+    assert "hair" in scene.forbidden_mentions('{"faces": "1"} long hair and earrings')
+    assert set(scene.REPORTED) == {"smiling", "hair", "accessories", "overall_look"} and not set(scene.REPORTED) & set(scene.SCORED)
+    for word in ("smiling", "accessories", "overall_look", "ethnicity", "religion", "weight"):
+        assert word in scene.PROMPT
+
+
+def test_the_bakeoff_csv_reports_the_new_fields(tmp_path: Path) -> None:
+    row = bakeoff.score_row("m", _frame(LABELS_ONE), 1, _ok(GOOD, 500))
+    bakeoff.write_csv([row], tmp_path / "r.csv")
+    head, line = (tmp_path / "r.csv").read_text(encoding="utf-8").splitlines()[:2]
+    cols = dict(zip(head.split(","), line.split(","), strict=False))
+    assert cols["pred_hair"] == "short" and cols["pred_accessories"] == "watch" and "mark_hair" not in cols
 
 
 def test_a_valid_note_passes_and_closed_normalisations_apply() -> None:

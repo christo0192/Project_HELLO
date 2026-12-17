@@ -259,6 +259,10 @@ class FakeCaller:
             "objects": list(labels.get("objects", [])),
             "lighting": labels.get("lighting", "good"),
             "other_people": labels.get("other_people", "no"),
+            "smiling": labels.get("smiling", "unsure"),
+            "hair": labels.get("hair", "unsure"),
+            "accessories": list(labels.get("accessories", ["unsure"])),
+            "overall_look": labels.get("overall_look", "unsure"),
             "confidence": "high",
         }
         if self.wrong_glasses_every and n % self.wrong_glasses_every == 0 and note["glasses"] in ("yes", "no"):
