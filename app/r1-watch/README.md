@@ -529,6 +529,89 @@ probe.
   gate (needs `requirements-export.txt`: PyTorch CPU; the Dockerfile's `voice-export` stage and CI).
 - `tools/replay.py --voice-engine ecapa|redimnet2`: the same capture folder once per voice engine,
   for the engine comparison of section 12.
+- `tools/lexy_lab/` with `tools/lexy-lab.ps1`: Lexy lab, local camera tests on a laptop (below).
+
+## Lexy lab: local camera tests
+
+A test tool for the owner's own Windows laptop and webcam. It calibrates the face-missing check
+and compares the vision models without booking a Google Meet interview. It runs the watcher's REAL
+code where it matters: the `pb_face` analyser (MediaPipe BlazeFace + Face Landmarker), the real
+`FaceAbsentRule`, and the vision JPEG encoder of `engines/vlm.py`. Nothing here touches
+production, the database or Fly.
+
+**Start.** In Windows PowerShell (a launcher outside the repository calls
+`tools/lexy-lab.ps1`, which picks `C:\tmp\m044\wv\Scripts\python.exe` unless
+`$env:LEXY_LAB_PYTHON` is set, and sets `R1_WATCH_MODEL_DIR` to `C:\tmp\m044\models` when unset):
+
+```powershell
+C:\tmp\lexy-vision\lab.ps1 check
+# if Windows refuses to run scripts:
+powershell -ExecutionPolicy Bypass -File C:\tmp\lexy-vision\lab.ps1 check
+```
+
+**Keys** (only for `see`, `bakeoff` and `ask`): set them in your own PowerShell window, never in
+a chat or a file. They last until the window closes. The lab prints only which key NAMES are set,
+never a value.
+
+```powershell
+$env:DEEPSEEK_API_KEY = '...'
+$env:GEMINI_API_KEY = '...'
+```
+
+(`R1_WATCH_DEEPSEEK_API_KEY` and `R1_WATCH_GEMINI_API_KEY` work too.) Every mode that sends a
+camera frame out prints one line first naming the company that receives it.
+
+| Command | What it does |
+|---|---|
+| `lab.ps1 check` | Packages, model files, the colour camera (frame size, frames per second), a face on the last frame, microphone, key names, free disk. PASS / WARN / FAIL lines with the next step. |
+| `lab.ps1 face` | Live calibration of the face-missing check with a preview window. Leave the view and come back; keys `f` = that trigger was false (you were in view), `m` = a miss (you were out and nothing fired), `q` = quit. Beeps when she would speak. |
+| `lab.ps1 face --no-meet-like` | The same on the raw camera picture instead of the Meet-like one. |
+| `lab.ps1 face --absent-s 1.0 --fps 10` | Other settings (defaults: `--absent-s 1.4 --fps 5 --coverage 0.75 --ratio 1.0 --repeat-s 10 --legs-ms 400`). |
+| `lab.ps1 face --seconds 60 --no-window` | Unattended run that stops by itself. `--save-frames` keeps the frame at each trigger and line. |
+| `lab.ps1 see` | One frame now to DeepSeek and Gemini; scene notes side by side with latency, tokens and cost. `--models deepseek`, `--image C:\path\photo.jpg`, `--dry-run` (no key, fake answers). |
+| `lab.ps1 capture` | Asks a short scene card (people, glasses, top colour and type, facial hair, background, lighting, objects, a scene name), then saves 8 frames, one every 0.5 s, with `labels.json` under `C:\tmp\lexy-vision\lab-runs\labelled\<scene>`. Capture one scene per look: with and without glasses, different tops, out of view (people 0), a second person, dim light, backlit. |
+| `lab.ps1 bakeoff` | Every labelled frame through `deepseek-flash` and `gemini-3.1-flash-lite`, 3 repeats each, identical settings (same prompt, 640 px and at most 150 KB JPEG, temperature 0, JSON output, 200 max tokens, 4 s timeout, no retries). Writes `report.md` and `results.csv`. `--px 960`, `--models deepseek,gemini,gemini35`, `--dry-run`. |
+| `lab.ps1 ask` | Type "can you see me?" and similar; she answers from the camera facts. `--vision gemini` or `--vision none`; `--no-model` shows the facts and the true fallback line without any key. This previews the wording only: it is not the production prompt or guard. |
+| `lab.ps1 voice` | Not built: same-microphone calibration needs the voice model, which is not on the laptop. |
+
+Outputs go to `C:\tmp\lexy-vision\lab-runs\<yyyyMMdd-HHmmss>-<mode>\` (`--out` to change). No frame
+is saved unless asked, and never with less than 150 MB free on the disk.
+
+**What the `face` numbers mean.** Every camera frame is analysed on the raw picture (the ground
+truth); five times a second the picture the rule sees goes to the real `FaceAbsentRule`.
+
+- *Detection delay*: from the first raw frame with no face to the moment the rule fires. With
+  `absent_s` 1.4 at 5 samples a second it is about 1.4 to 1.6 s.
+- *Estimated time to her voice*: the detection delay plus `--legs-ms` (watcher to API to voice,
+  400 ms assumed) plus 100 ms for a prepared clip. Target: median at most 2.5 s, and no misses.
+  Recall's own video lag (unmeasured, design-v2 section C step b) comes on top in a real call.
+- *Repeats*: a new line every `--repeat-s` after the previous one while the face stays away. A
+  line due after the face is back is said in the past tense.
+- *Rule end after the face is back*: how long the rule needs to see the face again (4 of 5 samples).
+- *False triggers*: your `f` presses; *triggers while the raw picture still had a face* is the
+  lab's own hint of the same.
+- *Misses*: your `m` presses, plus *possible misses*: the raw picture had no face for about 2 s and
+  nothing fired.
+- *Flicker*: an episode that ended and restarted within 3 s.
+- An episode with no face since the start of the run is not measured (nobody left).
+
+**What the bake-off numbers mean.** Accuracy per field over valid notes where the label is known
+("unsure" is not counted as right, and not as wrong); *confident-wrong* = a wrong answer in a note
+marked `confidence: high`; valid-JSON rate over answered calls; errors include timeouts; latency
+p50 and p95 over answered calls; cost per call and per 30-minute interview (200 calls) from the
+price constants in `tools/lexy_lab/models.py` (DeepSeek at its peak price, off-peak shown too). The
+bar: glasses at least 95%, top colour family at least 90%, facial hair at least 85%, one versus
+two-or-more people at least 98%, face visible at least 97%, confident-wrong at most 3%, zero
+forbidden-attribute mentions, valid JSON at least 99%, p50 at most 1.2 s, p95 at most 3 s, errors
+at most 1%. A check with no labelled frames reads "n/a" and the model is INCOMPLETE. The last line
+recommends DeepSeek if it passes, else Gemini if it passes, else neither.
+
+**Honest limits.** A laptop camera is not Meet: the Meet-like mode only approximates Meet's
+640x360 low-bitrate picture, the lab has no Recall lag, and the laptop's light and angle are not a
+candidate's. The lab's numbers choose the model and the starting thresholds; one real staff-trial
+call still confirms them before anything is switched on. Gemini 3 models cannot switch thinking off;
+the bake-off runs them at `reasoning_effort: "minimal"` and says so in the report. The
+`detail: low` image field is sent to both models; if one refuses it, run with `--detail none`.
 
 ## Models and licences
 
