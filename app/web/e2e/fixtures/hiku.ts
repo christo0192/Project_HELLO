@@ -63,6 +63,10 @@ export interface HikuFixtureState {
   events: HikuEventsResponse[];
   /** Answer every send with this refusal (status, code) instead of 202. */
   sendRefusal: { status: number; code: string } | null;
+  /** Calibration slice 1: answer the next choices answer with this refusal (the API's 409 `choices_settled`). */
+  choicesRefusal: { status: number; code: string; message: string } | null;
+  /** Calibration slice 1: the choices answers the page sent, in order. */
+  answered: Array<{ conversationId: string; message_id: string; answers: unknown }>;
   /** What the page sent, in order (assertions). */
   sent: Array<{ conversationId: string; client_message_id: string; text: string }>;
   /** Client ids the API stored, with the stored message (a repeat is answered as a duplicate). */
@@ -251,6 +255,8 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
     },
     events: [],
     sendRefusal: null,
+    choicesRefusal: null,
+    answered: [],
     sent: [],
     stored: {},
     decided: [],
@@ -284,6 +290,30 @@ const missing: Res = { status: 404, json: { error: { code: 'not_found' } } };
 
 function nextSeq(detail: HikuConversationDetailResponse): number {
   return detail.messages.reduce((max, m) => Math.max(max, m.seq), 0) + 1;
+}
+
+/**
+ * Calibration slice 1: the API's `choices_answer` (lib/hiku/choices.ts resolveChoicesAnswer): the answer to the
+ * newest open choices card, in plain words, with its tie card; null when that card is answered or settled.
+ */
+function choicesAnswer(detail: HikuConversationDetailResponse, raw: unknown): { body: string; card: Record<string, unknown> } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { message_id: messageId, answers } = raw as { message_id?: unknown; answers?: Array<{ picked: number[]; other?: string }> };
+  const at = detail.messages.findIndex((m) => m.id === messageId);
+  const target = at >= 0 ? detail.messages[at] : null;
+  const card = target?.card as { type?: string; questions?: Array<{ header: string; options: Array<{ label: string }> }> } | null;
+  if (!target || card?.type !== 'choices' || !card.questions || !Array.isArray(answers)) return null;
+  if (detail.messages.slice(at + 1).some((m) => m.author === 'user')) return null;
+  const lines = card.questions.map((q, i) => {
+    const a = answers[i] ?? { picked: [] };
+    const parts = [...a.picked].sort((x, y) => x - y).map((p) => q.options[p].label);
+    if (a.other) parts.push(`something else: ${a.other}`);
+    return { header: q.header, picked: [...a.picked].sort((x, y) => x - y).map((p) => q.options[p].label), other: a.other ?? null, line: `${q.header}: ${parts.join(', ')}` };
+  });
+  return {
+    body: lines.map((l) => l.line).join('\n'),
+    card: { type: 'choices_answer', message_id: target.id, seq: target.seq, answers: lines.map(({ line: _line, ...rest }) => rest) },
+  };
 }
 
 /** The API's confirm / decline contract (M047 S4). */
@@ -378,8 +408,19 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
       ({ params, body }, db) => {
         const detail = db.hiku.details[params.id];
         if (!detail) return missing;
-        const text = String(body?.text ?? '');
         const clientId = String(body?.client_message_id ?? '');
+        // Calibration slice 1: an answer to the chat's choices, written in plain words as the API writes it.
+        const answer = choicesAnswer(detail, body?.choices_answer);
+        if (body?.choices_answer !== undefined) {
+          db.hiku.answered.push({ conversationId: params.id, message_id: String((body.choices_answer as { message_id?: unknown }).message_id ?? ''), answers: (body.choices_answer as { answers?: unknown }).answers });
+          if (db.hiku.choicesRefusal) {
+            const r = db.hiku.choicesRefusal;
+            db.hiku.choicesRefusal = null;
+            return { status: r.status, json: { error: { code: r.code, message: r.message } } };
+          }
+          if (!answer) return { status: 409, json: { error: { code: 'choices_settled', message: 'Those choices were already answered. Type your answer instead.' } } };
+        }
+        const text = answer ? answer.body : String(body?.text ?? '');
         db.hiku.sent.push({ conversationId: params.id, client_message_id: clientId, text });
         if (db.hiku.sendRefusal) return { status: db.hiku.sendRefusal.status, json: { error: { code: db.hiku.sendRefusal.code } } };
         const earlier = db.hiku.stored[clientId];
@@ -391,10 +432,10 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
           author: 'user',
           kind: 'text',
           body: text,
-          card: null,
+          card: answer ? answer.card : null,
           turn_id: 'turn-sent',
           created_at: new Date(FROZEN_NOW_MS).toISOString(),
-        };
+        } as HikuMessage;
         detail.messages.push(stored);
         detail.last_seq = seq;
         db.hiku.stored[clientId] = { id: stored.id, seq };
@@ -406,7 +447,7 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         }
         db.hiku.events.push(...db.hiku.afterSend.splice(0));
         detail.turn = { id: 'turn-sent', state: 'queued', created_at: stored.created_at, started_at: null, status: null };
-        return { status: 202, json: { status: 'queued', duplicate: false, turn_id: 'turn-sent', message: { id: stored.id, seq } } };
+        return { status: 202, json: { status: 'queued', duplicate: false, turn_id: 'turn-sent', message: answer ? { id: stored.id, seq, body: text, card: answer.card } : { id: stored.id, seq } } };
       },
     ],
     [
