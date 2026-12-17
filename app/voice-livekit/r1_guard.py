@@ -1969,6 +1969,10 @@ class GuardContext:
     # None (always, unless the session set it for one of her replies after the first presence
     # packet) leaves every rule exactly as it was.
     sight: object | None = None
+    # SCENE (R1_LEXY_SCENE, r1_lexy_scene.SceneGuard): the scene step of ``_vet``; None (always,
+    # unless the session set it for one of her replies after the first scene packet) changes
+    # nothing.
+    scene: object | None = None
 
     @property
     def is_learner(self) -> bool:
@@ -3547,6 +3551,7 @@ class StreamGuard:
         # reach the ledger, the posted guard rows or the three-hit limit; logged on their own.
         self.sight_hits: list[Hit] = []
         self._sight_truth_said = False
+        self._scene_drops = 0  # SCENE: sentences the scene step emptied
         self._used = 0
         self._truncated = False
         self._replaced = False
@@ -4117,14 +4122,20 @@ class StreamGuard:
         self._deflection_dropped.append(sentence)
         return ""
 
-    def _vet_sight(self, sentence: str) -> str:
+    def _vet_sight(self, sentence: str, scene_kept: bool = False, scene_noun: bool = False) -> str:
         """Slice 1: a camera claim against the live check is replaced by the true sentence (once
-        per reply; a second one goes), an appearance remark goes, "audio only" never stays."""
+        per reply; a second one goes), an appearance remark goes, "audio only" never stays.
+        SCENE: a kept compliment skips ``appearance`` and ``claim_unprompted``; a scene answer
+        whose values the scene step checked skips ``appearance``."""
         # lazy: only a session with R1_LEXY_SIGHT on gets here
         from r1_lexy_sight import sight_check
 
         action, rule = sight_check(sentence, self.ctx.sight)  # type: ignore[arg-type]
         if action == "keep":
+            return sentence
+        if rule == "appearance" and (scene_kept or scene_noun):
+            return sentence
+        if rule == "claim_unprompted" and scene_kept:
             return sentence
         self.sight_hits.append(_hit("sight", rule, sentence))
         if action == "replace" and not self._sight_truth_said:
@@ -4150,7 +4161,16 @@ class StreamGuard:
             if trimmed != sentence:
                 self._style_edits += 1
                 sentence = trimmed
-        sentence = self._cut_praise(sentence)
+        scene_kept = scene_noun = False
+        scene = self.ctx.scene
+        if scene is not None:  # SCENE step (r1_lexy_scene.SceneGuard), before the praise cut
+            sentence, scene_kept, scene_noun = scene.vet(sentence)  # type: ignore[attr-defined]
+            if not sentence:
+                self._scene_drops += 1
+                self._last_dropped = True
+                return []
+        if not scene_kept:
+            sentence = self._cut_praise(sentence)
         if sentence:
             sentence = self._cut_summary(sentence)
         if sentence:
@@ -4161,7 +4181,7 @@ class StreamGuard:
             self._last_dropped = True
             return []
         if self.ctx.sight is not None:
-            sentence = self._vet_sight(sentence)
+            sentence = self._vet_sight(sentence, scene_kept, scene_noun)
             if not sentence:
                 self._last_dropped = True
                 return []
@@ -4524,7 +4544,14 @@ class StreamGuard:
             self._fallback_used = True
             only_repeats = self._repeat_drops > 0 and self._other_drops == 0
             ctx = self.ctx
-            if self._topic_held and ctx.is_learner:
+            if (
+                ctx.scene is not None
+                and getattr(ctx.scene, "scene_turn", False)
+                and ctx.sight is not None
+            ):
+                # SCENE: an emptied camera answer is the true sentence about the camera.
+                self._emitted.append(ctx.sight.truth)  # type: ignore[attr-defined]
+            elif self._topic_held and ctx.is_learner:
                 # D5-LRN-TOPICREP1: everything else went too, so the held sentence is the reply.
                 self._emitted.append(self._topic_held)
             elif (

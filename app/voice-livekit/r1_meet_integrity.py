@@ -856,6 +856,8 @@ class MeetIntegrityMixin:
                 "unknown_event", error_type="r1_meet_integrity_line", error_category=ask.rule,
                 option_count=state.spoken, phase=machine.transcript_phase(),
             )
+            if getattr(self, "_scene", None) is not None:  # SCENE hook: the ask waits 60 s after
+                self._scene_integrity_line(ask.rule)  # type: ignore[attr-defined]
             if await self._integrity_say(line_for(ask.rule), marker_for(ask.rule), "line"):
                 ended = await self._integrity_window(active)
                 # A row the window heard but the SDK never committed is closed with the window.

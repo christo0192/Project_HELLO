@@ -1216,6 +1216,8 @@ class FaceEpisodeMixin:
         if session_id is None:
             self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", error_category="no_session")
             return
+        if not self._claim_utterance_key(row):  # SCENE: one row per (speaker, turn), any poster
+            return
         face.utterances += 1
         body = {"session_id": session_id, "rows": [row]}
         try:
@@ -1259,6 +1261,16 @@ class FaceEpisodeMixin:
         if status is not None:
             fields["http_status"] = status
         self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", **fields)
+
+    def _claim_utterance_key(self, row: Mapping[str, Any]) -> bool:
+        """M4: the session-wide ``_utterance_keys`` (speaker, transcript index), shared by the face
+        and scene posters: False when the key was posted already (it never is again)."""
+        keys = self.__dict__.setdefault("_utterance_keys", set())
+        key = (str(row.get("speaker")), row.get("transcript_turn_index"))
+        if key in keys:
+            return False
+        keys.add(key)
+        return True
 
     def _note_integrity_stored(self, rows: Any) -> None:
         """Rows the utterances route answered 200 for (any poster, any face mode).  Counted once per

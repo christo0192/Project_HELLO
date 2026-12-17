@@ -297,6 +297,7 @@ from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
 from r1_lexy_sight import SIGHT_TOPIC, SightMixin  # SIGHT hook (r1_lexy_sight, slice 1)
 # FACE hook (r1_face_episode): None unless switched on
 from r1_face_episode import FACE_PAUSE_PHASE, FaceEpisodeMixin
+from r1_lexy_scene import SCENE_TOPIC, SceneMixin  # SCENE hook: None unless R1_LEXY_SCENE=on
 from r1_persistence import R1TurnWriter
 from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
 from r1_replies import (
@@ -4182,7 +4183,7 @@ def _epoch_ms(seconds: Any) -> int | None:
     return millis if 0 < millis < _EPOCH_MS_LIMIT else None
 
 
-class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMixin):  # M-MEDIA, M-INTEGRITY, SIGHT, FACE hooks
+class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMixin, SceneMixin):  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
     """Drive one interview with prompt stop handling and one ordered exit invariant.
 
     Candidate identity is the Meet bridge identity (a Google Meet round, ``meet``: the one
@@ -4243,6 +4244,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         self._integrity_init(meet, _log)  # M-INTEGRITY hook (r1_meet_integrity)
         self._sight_init(meet, _log)  # SIGHT hook (r1_lexy_sight): None unless R1_LEXY_SIGHT=on
         self._face_init(meet, _log)  # FACE hook (r1_face_episode): None unless R1_LEXY_FACE_EVERY_TIME
+        self._scene_init(meet, _log)  # SCENE hook (r1_lexy_scene): None unless R1_LEXY_SCENE=on
         self._candidate_identity = (
             meet.candidate_identity if meet is not None else self._context_candidate_identity()
         )
@@ -4977,6 +4979,9 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         if topic == SIGHT_TOPIC and self._sight is not None:  # SIGHT hook (r1_lexy_sight)
             self._sight_packet(packet)
             return
+        if topic == SCENE_TOPIC and self._scene is not None:  # SCENE hook (r1_lexy_scene)
+            self._scene_packet(packet)
+            return
         if topic != READY_TOPIC:
             if self._awaiting_ready and not self._foreign_data_logged:
                 self._foreign_data_logged = True
@@ -5239,6 +5244,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
             self._integrity_close()
         if self._face is not None:  # FACE hook (r1_face_episode)
             self._face_close()
+        if self._scene is not None:  # SCENE hook (r1_lexy_scene)
+            self._scene_close()
         self._cancel_deadlines()
         self._sync_rpleft_heartbeat()
         self._stop_recorder(outcome)
@@ -5703,6 +5710,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
             self._latency.say_created(str(handle_id), marker, self.machine.transcript_phase())
         if self._face_switch != "off":  # FACE hook (r1_face_episode): queued lines are re-queued after a hold
             self._face_note_queued(handle, text, voice, marker, interruptible)
+        if self._scene is not None:  # SCENE hook (r1_lexy_scene): her ask and step-out rows
+            self._scene_note_queued(handle, marker)
         return handle
 
     async def _await_playout(self, handle: Any, marker: str, timeout: float) -> None:
@@ -7101,6 +7110,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         if self._face is not None and self._face_turn_held(turn):  # FACE hook (B3): a hold began in the waits
             self._cancel_spec("discarded_mode", live=False)
             raise StopResponse()
+        if self._scene is not None and await self._scene_turn_wait(turn):  # SCENE hook: look now
+            if self._scene_turn_held(turn):  # a hold or a stop began in the look wait
+                self._cancel_spec("discarded_mode", live=False)
+                raise StopResponse()
         self._finish_turn(turn, message_id, end_intent=verdict, confirmed_yes=confirmed)
 
     def _open_turn(self, text: str) -> _OpenTurn:
@@ -7347,6 +7360,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
                 reply.tail_id = "L-WRAP-MORE"
         if self._sight is not None and reply.plan is None:  # SIGHT hook: facts on a camera turn only
             self._sight_note(reply, text, lambda phase: interviewer_reminder(phase, rider=False))
+        if self._scene is not None and reply.plan is None:  # SCENE hook: facts, offer, 2nd person
+            self._scene_reply_note(
+                reply, text, lambda phase: interviewer_reminder(phase, rider=False)
+            )
         self._last_reply = self._latest_reply = reply
         if self.machine.phase is R1Phase.WRAPUP:
             self._wrapup_answer_owed = reply
@@ -9356,6 +9373,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
             sight = self._sight_guard_for(reply)
             if sight is not None:
                 changes["sight"] = sight
+        if self._scene is not None:  # SCENE hook: the scene step, once the first scene packet came
+            scene = self._scene_guard_for(reply)
+            if scene is not None:
+                changes["scene"] = scene
         return _dataclass_replace(ctx, **changes) if changes else ctx
 
     def _offer_phrase_said(self) -> bool:
@@ -10725,6 +10746,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         )
         if self._face is not None:  # FACE hook: a face line's utterance row, once it has ended
             self._face_after_bot_turn(index, slot, interrupted)
+        if self._scene is not None:  # SCENE hook: a vision row, after the face's (face kinds win)
+            self._scene_after_bot_turn(index, slot, interrupted, text)
         self._record_learner_speech(slot, text, interrupted, index=index)
 
     def _note_wrapup_answer(
@@ -10937,6 +10960,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
             self._dropped_turn_start = None  # new speech: what a fragment dropped stays dropped
             if self._user_turn_started is None:
                 self._user_turn_started = self._clock()
+            if self._scene is not None:  # SCENE hook: a fresh note for the opening compliment
+                self._scene_user_speaking()
         else:
             if stopped_speaking:
                 self._user_stopped_at = getattr(event, "created_at", None)
@@ -11418,6 +11443,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
             or self._aside_needs_restore()
             or self._media_pause_due()  # M-MEDIA hook (r1_meet_media)
             or (self._integrity is not None and self._integrity_due())  # M-INTEGRITY hook
+            or (self._scene is not None and self._scene_ask_due())  # SCENE hook (r1_lexy_scene)
         )
 
     async def _await_turn(
@@ -11478,6 +11504,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
                 integrity_wake = self._integrity_wake_in()
                 if integrity_wake is not None:
                     wait = integrity_wake if wait is None else min(wait, integrity_wake)
+            if self._scene is not None:  # SCENE hook (r1_lexy_scene): a waiting second-person ask
+                scene_wake = self._scene_wake_in()
+                if scene_wake is not None:
+                    wait = scene_wake if wait is None else min(wait, scene_wake)
             kind, text = await self._wait_for_turn_or_attention(wait)
             if kind == "turn" and text:
                 return (TURN, text)
@@ -11551,6 +11581,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMix
         media_stop = await self._media_handle_attention()  # M-MEDIA hook (r1_meet_media)
         if media_stop is not None:
             return media_stop
+        if self._scene is not None:  # SCENE hook (r1_lexy_scene): the second-person ask, only here
+            await self._scene_handle_attention()
         if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
             return await self._integrity_handle_attention()
         return None
