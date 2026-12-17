@@ -67,6 +67,12 @@ function chain(table: string): any {
       q.filters.push(['is', col, val]);
       return self;
     },
+    /** Only the lane read uses it: rows naming a cold or a warm agent. */
+    or(expr: string) {
+      expect(expr).toBe('cold_role_id.not.is.null,warm_role_id.not.is.null');
+      q.filters.push(['lanes', '', null]);
+      return self;
+    },
     in(col: string, vals: unknown[]) {
       q.filters.push(['in', col, vals]);
       return self;
@@ -77,7 +83,9 @@ function chain(table: string): any {
       }
       const rows = tables[table].filter((row) =>
         q.filters.every(([op, col, val]) =>
-          op === 'eq'
+          op === 'lanes'
+            ? row.cold_role_id != null || row.warm_role_id != null
+            : op === 'eq'
             ? row[col] === val
             : op === 'is'
               ? row[col] === val
@@ -187,10 +195,21 @@ describe('GET /api/roles — has_ashby_mapping', () => {
     expect(inFilter?.[2]).not.toContain(R_OTHERS);
   });
 
+  it('flags a job’s cold and warm agents, and no agent outside the list', async () => {
+    tables.ashby_job_mappings.push({ ...mapping(R_LIVE, 'enabled'), cold_role_id: R_NONE, warm_role_id: R_ARCHIVED_ONLY });
+    const res = await list();
+    const by = Object.fromEntries(res.body.map((r: { id: string }) => [r.id, r]));
+    expect(by[R_NONE]).toMatchObject({ has_ashby_mapping: true, ashby_mapping_statuses: ['enabled'] });
+    expect(by[R_ARCHIVED_ONLY]).toMatchObject({ has_ashby_mapping: true, ashby_mapping_statuses: ['enabled'] });
+    expect(res.body).toHaveLength(6);
+  });
+
   it('reads mappings ONCE for the page, scoped to the listed roles and to non-archived rows', async () => {
     await list();
-    const mappingQueries = queries.filter((q) => q.table === 'ashby_job_mappings');
+    const all = queries.filter((q) => q.table === 'ashby_job_mappings');
+    const mappingQueries = all.filter((q) => q.filters.some(([op]) => op === 'in'));
     expect(mappingQueries).toHaveLength(1);
+    expect(all).toHaveLength(2); // plus the one lane read
     expect(mappingQueries[0].filters).toContainEqual(['is', 'archived_at', null]);
     const inFilter = mappingQueries[0].filters.find(([op]) => op === 'in');
     expect([...(inFilter?.[2] as string[])].sort()).toEqual(

@@ -365,7 +365,12 @@ test.describe('key states', () => {
     const screeningCount = app.db.ashby.mappings.length;
     await page.getByRole('button', { name: 'AI Screening · Lexy' }).click();
     await expect(page.getByRole('heading', { name: 'AI screening jobs' })).toBeVisible();
-    await expect(page.getByText('No jobs are open for AI screening yet.')).toBeVisible();
+    // A job live in TA Screening is open for Lexy already: listed live, with nothing to press here.
+    const list = page.getByRole('list', { name: 'AI screening jobs' });
+    const shared = list.getByRole('listitem').filter({ hasText: 'Pause it in TA Screening to stop both' });
+    await expect(shared).toHaveCount(app.db.ashby.mappings.filter((m) => m.status === 'enabled').length);
+    await expect(shared.getByText('Live', { exact: true }).first()).toBeVisible();
+    await expect(shared.getByRole('button')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Job mappings' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Add mapping', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Add AI screening job' });
@@ -374,14 +379,14 @@ test.describe('key states', () => {
     await app.settle();
     await dialog.getByLabel('Ashby job').first().click();
     const listbox = page.getByRole('listbox').first();
-    await expect(listbox.getByRole('group', { name: 'Already in TA Screening' })).toBeVisible();
+    await expect(listbox.getByRole('group', { name: 'Already live for Lexy, through TA Screening' })).toBeVisible();
     const free = listbox.getByRole('option').and(page.locator(':not([aria-disabled="true"])')).first();
     const title = ((await free.textContent()) ?? '').trim();
     await free.click();
     await dialog.getByRole('button', { name: 'Make it live' }).click();
     await expect(dialog).toHaveCount(0);
-    const list = page.getByRole('list', { name: 'AI screening jobs' });
-    await expect(list.getByText('Live', { exact: true })).toBeVisible();
+    const added = list.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Pause' }) });
+    await expect(added.getByText('Live', { exact: true })).toBeVisible();
     expect(app.db.ashby.mappings.filter((m) => (m as { kind?: string }).kind === 'r1_interview')).toHaveLength(1);
     expect(title.length).toBeGreaterThan(0);
     await auditA11y(page, testInfo, 'ashby-ai-interview', { strict: true });
@@ -415,7 +420,7 @@ test.describe('key states', () => {
     await page.getByRole('menuitem', { name: /Delete/ }).click();
     const confirm = page.getByRole('dialog', { name: 'Delete this AI screening job?' });
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(page.getByText('No jobs are open for AI screening yet.')).toBeVisible();
+    await expect(list.getByRole('button', { name: /^More actions for / })).toHaveCount(0);
     expect(app.db.ashby.mappings.some((m) => m.id === 'e2e-interview-1')).toBe(false);
     app.expectHealthy();
   });

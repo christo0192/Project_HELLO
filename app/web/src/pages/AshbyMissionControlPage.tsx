@@ -727,10 +727,12 @@ export function AshbyMissionControlPage() {
   const jobOptions = useMemo(() => {
     const open = (jobs ?? []).filter((job) => job.status === 'Open');
     const mapped = new Set([...mappings.map((m) => m.externalJobId), ...mappedJobIds]);
+    const lexyOnly = new Set(mappings.filter((m) => m.kind === 'r1_interview').map((m) => m.externalJobId));
     return open.map((job) => ({
       job,
       label: jobNames?.get(job.id)?.name ?? 'Untitled job',
       mapped: mapped.has(job.id),
+      lexyOnly: lexyOnly.has(job.id),
     }));
   }, [jobs, jobNames, mappings, mappedJobIds]);
 
@@ -761,7 +763,8 @@ export function AshbyMissionControlPage() {
         description: line ? line.charAt(0).toUpperCase() + line.slice(1) : undefined,
         disabled: o.mapped,
         tag: o.mapped ? 'Mapped' : undefined,
-        group: o.mapped ? 'Already mapped' : undefined,
+        // Once the mapping added here is live, it covers Lexy's bookings too.
+        group: o.lexyOnly ? 'In AI Screening only: delete it there, then add it here' : o.mapped ? 'Already mapped' : undefined,
       };
     });
   }, [jobOptions]);

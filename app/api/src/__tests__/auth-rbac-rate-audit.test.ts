@@ -107,6 +107,7 @@ function chainable(value: any): any {
   fn.is = () => chainable(value);
   fn.in = () => chainable(value);
   fn.order = () => chainable(value);
+  fn.or = () => chainable(value);
   fn.limit = () => chainable(value);
   fn.range = () => chainable(value); // the candidates reads page past PostgREST's row cap (M026)
   fn.select = () => chainable(value);

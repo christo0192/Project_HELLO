@@ -1013,6 +1013,13 @@ const RESCREEN_REASONS: Array<{ value: PhoneRescreenReason; label: string }> = [
   { value: "quality_review", label: "Quality review" },
 ];
 
+/** "63807 29078", "063807…" or "+91 63807…" as the "+91…" form the server takes; anything else as typed. */
+function indianMobile(typed: string): string {
+  const digits = typed.replace(/[\s().-]/g, "");
+  const local = /^(?:\+?91|0)?([6-9]\d{9})$/.exec(digits);
+  return local ? `+91${local[1]}` : typed.trim();
+}
+
 function PhoneCycleCard({
   candidateId,
   admin,
@@ -1140,6 +1147,13 @@ function PhoneCycleCard({
   // Re-screen stays available, with the verify box above it.
   const identityUnconfirmed = current?.state === "cancelled"
     && current.state_reason === "identity_unconfirmed";
+  // A first call that cannot start because there is no usable number (none in
+  // Ashby, or another candidate already has it). No reason at all means a saved
+  // number is still being checked; the box stays, so a check that failed can be
+  // asked for again.
+  const numberMissing = current?.state === "pending_prereqs" && current.terminal_at === null
+    && (current.state_reason === "phone_invalid" || current.state_reason === null);
+  const numberBeingChecked = numberMissing && current?.state_reason === null;
   // C8 (0114): held as a same-role duplicate application; never dialled
   // until a recruiter releases it.
   const duplicateHold = isDuplicateApplicationHold(current);
@@ -1306,12 +1320,16 @@ function PhoneCycleCard({
     setVerifying(true);
     setMessage(null);
     try {
-      await api.verifyCandidatePhone(candidateId, { phone_e164: phone.trim() });
+      const result = await api.verifyCandidatePhone(candidateId, { phone_e164: indianMobile(phone) });
       setPhone("");
-      setMessage("Replacement number verified. Request a re-screen when ready.");
+      setMessage(result.rechecking
+        ? "Number saved. HIKU is checking the application in Ashby again. Christy calls only if every calling rule allows it. Refresh in a minute to see the result."
+        : "Replacement number verified. Request a re-screen when ready.");
       reloadAfterWrite();
     } catch (e) {
-      setMessage(e instanceof ApiError ? e.message : "The number could not be verified.");
+      setMessage(e instanceof ApiError && e.message === "candidate_name_missing"
+        ? "This candidate has no name yet, and Christy confirms the name first. Add the name in Ashby, then save the number."
+        : e instanceof ApiError ? e.message : "The number could not be verified.");
     } finally {
       setVerifying(false);
     }
@@ -1327,10 +1345,19 @@ function PhoneCycleCard({
           The Ashby number reached the wrong person twice and was cleared. Verify the right number, then request a re-screen.
         </p>
       )}
+      {numberMissing && (
+        <p className="mb-2 text-sm text-ink-secondary">
+          {numberBeingChecked
+            ? "A saved number is being checked. If this does not change in a few minutes, see whether the person has moved on in Ashby, or save the number again."
+            : "Christy can’t call yet: the Ashby profile has no usable number, or another candidate already has it. Save a number only if you are sure it is this person’s."}
+        </p>
+      )}
       <div className="grid gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
         <div className="min-w-0">
           <label htmlFor={`${headingId}-phone`} className="block text-label font-medium text-ink-secondary">
-            {identityUnconfirmed ? "Verify the candidate’s Indian mobile" : "Verify replacement Indian mobile"}
+            {numberMissing
+              ? "Candidate’s Indian mobile"
+              : identityUnconfirmed ? "Verify the candidate’s Indian mobile" : "Verify replacement Indian mobile"}
           </label>
           <CandidateInput
             id={`${headingId}-phone`}
@@ -1343,7 +1370,7 @@ function PhoneCycleCard({
           />
         </div>
         <CandidateButton variant="secondary" onClick={() => void verifyNumber()} loading={verifying} disabled={!phone.trim()}>
-          Verify number
+          {numberMissing ? "Save number" : "Verify number"}
         </CandidateButton>
       </div>
     </SurfaceCard>
@@ -1453,6 +1480,9 @@ function PhoneCycleCard({
             ))}
           </ul>
 
+          {numberMissing && (admin ? verifyNumberCard : !numberBeingChecked && (
+            <p className="mt-3 text-sm text-warning-text">No usable number yet. An administrator must add one before Christy can call.</p>
+          ))}
           {duplicateHold && (
             // C8 (0114): a same-role duplicate application. The other record
             // is never named. Releasing is a deliberate, audited action.

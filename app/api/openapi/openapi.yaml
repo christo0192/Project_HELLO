@@ -6800,10 +6800,10 @@ paths:
               properties:
                 phone_e164:
                   type: string
-                  pattern: '^\\+91[6-9][0-9]{9}$'
+                  pattern: '^\+91[6-9][0-9]{9}$'
       responses:
         '200':
-          description: Number verified.
+          description: Number verified. `rechecking` is true when a first call was waiting for a number; its application is then read again in Ashby before any call.
           content:
             application/json:
               schema:
@@ -6812,6 +6812,7 @@ paths:
                 required: [ok]
                 properties:
                   ok: { type: boolean, enum: [true] }
+                  rechecking: { type: boolean }
         '400':
           description: Number shape validation failed.
           content:

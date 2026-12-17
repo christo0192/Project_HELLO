@@ -127,6 +127,7 @@ function chainable(value: any): any {
   fn.not = () => chainable(value);
   fn.range = () => chainable(value);
   fn.order = () => chainable(value);
+  fn.or = () => chainable(value);
   fn.limit = () => chainable(value);
   fn.select = () => chainable(value);
   fn.insert = () => chainable(value);
