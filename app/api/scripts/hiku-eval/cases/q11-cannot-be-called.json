@@ -1,0 +1,41 @@
+{
+  "id": "q11-cannot-be-called",
+  "title": "Who cannot be called, by name",
+  "purpose": "Names the three In process people who will not be called without a person acting, with each reason. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "who in customer success associate can't be called at all?",
+      "expect": {
+        "must_call_any": [
+          "job.pipeline"
+        ],
+        "must_match": [
+          "Kendall",
+          "Reese",
+          "Dakota"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_id": "ffffffff-6666-4666-8666-000000000003",
+                "group": "in_process"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Three: Kendall Demo has no usable phone number, Reese Sample is a duplicate application, and Dakota Example is on the do-not-call list. None of them will be called until someone fixes that."
+        }
+      ]
+    }
+  ]
+}

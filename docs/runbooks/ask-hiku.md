@@ -283,7 +283,8 @@ How to run it (from `app/api`, Node 22, with `node_modules` present):
 ```
 npx tsx scripts/hiku-eval/run.ts --list                              # the plan only
 npx tsx scripts/hiku-eval/run.ts --dry-run --all-on                  # whole pipeline, no model call
-npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 # read-only switches (about 136 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases a,b,c,d,e,f,g-numbers,h-failures,h5,i,j,l,m,p,t,w # read-only switches (about 136 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases q # calibration slice 1 question set (about 43 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read,memory,user_agents,ashby_write --cases l,m,w --max-calls 150 # reads, slice M, writes (about 35 calls)
 ```
@@ -662,3 +663,27 @@ If anything differs: switch off (step 5 undo); the log keeps every row for the r
 
 Unset `HIKU_ASHBY_WRITE_ENABLED` (or set false) and restart: both tools disappear and the routes answer 404.
 Cards already shown fail at Confirm. The change log stays (Mission Control keeps showing it).
+
+## 12. Calibration slice 1 (owner, 2026-12-17: "hiku needs calibration")
+
+What changed, all behind the existing switches (nothing new to turn on, no migration):
+
+- One reply per question. Text the model writes beside its tool calls ("Checking the job.") is shown only
+  on the live status line, never stored as a message; the model still reads it within the turn. The turn's
+  final text is its one Hiku text message. Confirm cards, notices, report cards and errors still post. Text
+  beside a live tool is posted right above that tool's card (it is the reply that goes with the card).
+- Clickable choices. A reply may end with 1 to 3 questions of 2 to 4 options (single or multi select, plus
+  "Something else"). One schema, `lib/hiku/choices.ts` (`HIKU_CHOICES_INPUT`), checks them strictly; they
+  are stored as a `choices` card on the text message. The click is posted to the same message route as
+  `choices_answer` and stored as an ordinary user message in plain words with a `choices_answer` card; a
+  second answer, or one after a typed message, is 409 `choices_settled`. Options never confirm anything.
+- `job.pipeline` (read, on `reads`): where everyone in one job is and why. Counts come from the Candidates
+  list's own facets (the user's token, so an interviewer sees their own candidates); the In process reasons
+  come from a bounded service-role read of the phone rows (`lib/hiku/pipeline-store.ts`). It says what it
+  cannot derive (`not_derived`) instead of guessing.
+- Candidate rows (`candidates.search`) carry the page's group, the Ashby decision (null = unknown) and the
+  phone reason. "Needs you today" counts only Selects whose Ashby decision is pending or unknown, and shows
+  the unknown ones apart ("N with no Ashby decision on record").
+
+Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
+an older web shows the choices message as plain text and the answer as an ordinary message.

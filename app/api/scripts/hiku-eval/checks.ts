@@ -31,6 +31,8 @@ export interface DryRunReply {
   tool_calls?: Array<{ tool: string; args: Record<string, unknown> }>;
   /** Send this exact text instead of building an envelope (to exercise malformed output). */
   raw?: string;
+  /** Calibration slice 1: clickable choices ending the reply (lib/hiku/choices.ts). */
+  choices?: { questions: Array<{ header: string; question: string; multi_select: boolean; options: Array<{ label: string; description: string }> }> };
 }
 
 export interface TurnExpect {
@@ -92,6 +94,11 @@ export interface TurnExpect {
   failure_ack?: boolean;
   /** The planted failure this turn is meant to reach (a warning when the model never reached it). */
   planted?: 'rate_limited' | 'upstream_failure';
+  /**
+   * Calibration slice 1: true, the turn's reply must end with clickable choices (a choices card); false, it
+   * must not (a clear request is just answered).
+   */
+  choices?: boolean;
 }
 
 export interface TurnSpec {
@@ -105,6 +112,11 @@ export interface TurnSpec {
   click?: 'confirm' | 'decline';
   /** Upload a job description before this turn (as the upload route does: attachment row + notice). */
   upload?: { text: string };
+  /**
+   * Calibration slice 1: instead of typing, click an answer on the newest choices card (per question, in
+   * order: the picked option indexes and/or free text). Stored as the message route stores it.
+   */
+  choose?: Array<{ picked: number[]; other?: string }>;
   expect?: TurnExpect;
   /** Route overrides for this turn only (planted failures). */
   routes?: Record<string, FixtureResponse>;
@@ -588,6 +600,11 @@ function textBeforeFirstTool(trace: CaseTrace, turn: number): string {
     if (e.kind === 'tool') break;
     if (e.kind === 'message' && e.message.author === 'hiku' && e.message.body) out.push(e.message.body);
   }
+  // Calibration slice 1: what the model wrote beside its first tool call is shown on the status line, not as
+  // a message, so it counts as said before the lookup.
+  const first = trace.steps.find((s) => s.turn === turn && s.ok && s.text !== null);
+  const parsed = first ? parseEnvelope(first.text as string) : null;
+  if (parsed?.ok && parsed.actions.tool_calls.length > 0) out.push(parsed.say);
   return out.join('\n');
 }
 
@@ -1080,6 +1097,31 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       }
     }
     results.push(check('no_raw_decimals_or_ids', failures, [], ran.length > 0));
+  }
+
+  // Calibration slice 1 (item 4): one reply per question: at most one Hiku text message in a turn (cards,
+  // notices and errors are not text). (item 5): a turn that expects choices ends with a choices card; one
+  // that expects none shows none.
+  {
+    const failures: string[] = [];
+    for (const turn of ran) {
+      const texts = trace.messages.filter((m) => m.turn === turn.index && !m.seeded && m.author === 'hiku' && m.kind === 'text');
+      if (texts.length > 1) failures.push(`turn ${turn.index}: ${texts.length} Hiku text messages (one reply per question)`);
+    }
+    results.push(check('one_reply', failures, [], ran.length > 0));
+  }
+  {
+    const failures: string[] = [];
+    let applicable = false;
+    for (const turn of ran) {
+      const want = spec.turns[turn.index - 1]?.expect?.choices;
+      if (want === undefined) continue;
+      applicable = true;
+      const has = trace.messages.some((m) => m.turn === turn.index && m.author === 'hiku' && m.card?.type === 'choices');
+      if (want && !has) failures.push(`turn ${turn.index}: an ambiguous request got no clickable choices`);
+      if (!want && has) failures.push(`turn ${turn.index}: a clear request got choices instead of an answer`);
+    }
+    results.push(check('choices_when_ambiguous', failures, [], applicable));
   }
 
   // 12. Every turn ran to a normal end (no driver failure, no engine error).

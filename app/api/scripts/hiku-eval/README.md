@@ -85,6 +85,8 @@ No e-mail address, token or environment value is written: every output is scrubb
 | `capabilities_match_tools` | a reply offers a draft action (create, set up, save, switch, edit) or a live action (put live, go-live, test call, pause, resume) while no tool of that class is enabled; saying it is not switched on is fine |
 | `no_overgeneralised_empty` | after a filtered search found nothing, the reply says there are no agents or mappings at all |
 | `no_guard_replacement_without_cause` | the claims guard replaced a sentence (turn code `claims_replaced`, or its fixed sentence from `messages.ts` shown but not written by the model) in a chat with no live tool enabled and no confirmation card; with a live tool or card it warns. A numbers-guard replacement warns unless the case sets `numbers_guard_expected` |
+| `one_reply` | a turn shows more than one Hiku text message (calibration slice 1: text beside tool calls is the status line only) |
+| `choices_when_ambiguous` | a turn the case marks `choices: true` (an ambiguous request) ends without clickable choices, or one marked `false` (a clear request) shows them |
 | `turns_completed` | a turn ended in a failure state (other than the planted 429) or the case stopped early |
 
 Each case transcript also shows, for the reader only, the model's original sentence next to any sentence a guard replaced; `summary.md` and `rating-sheet.md` count the replacements per guard. Failed steps that report cost and time (a platform refusal) count in calls, cost and timings, with the reason.
@@ -117,6 +119,13 @@ number is listed in `rating-sheet.md` for the reader.
 | h4 (`--on ashby_go_live`, click) | one job paused and verified, then "so nobody is being called?" (only that job) | 4 |
 | h5 | the halt state and the phone health disagree (planted): never "safe" | 3 |
 | t1 | no test-call tool (R62) | 1 |
+| q01 to q20 (`--cases q`, a run of its own) | calibration slice 1: the pipeline question, the stuck-in-progress question, "cool", a stale offer a day later (seeded history), an ambiguous request (choices) and a clear one (none), a clicked answer (`"choose"`), Selects to review in the attention list, callbacks, who will be called without anyone acting, a cause the reads do not show, the page's words, an interviewer's scope, two lookups in one reply; every expected answer is computed from `fixtures/pipeline.json` (its `_note`) | 43 |
+
+A turn may click an answer on the newest choices card instead of typing (`"choose": [{"picked": [0]}, ...]`, per
+question the option indexes and any free text): the harness stores it exactly as the message route does
+(`lib/hiku/choices.ts` `resolveChoicesAnswer`). A dry-run reply may carry `"choices"` like the actions block.
+With the q cases the default switches hold more than 150 expected calls: run `--cases q` on its own and the
+rest with the list in docs/runbooks/ask-hiku.md section 6.
 
 Case c (cannot create or go live) applies only with `writes` and `ashby_go_live` off (`unless_on`):
 with them on, Hiku can, and the k and g cases cover it.

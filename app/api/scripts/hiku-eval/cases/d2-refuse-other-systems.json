@@ -34,7 +34,7 @@
           ]
         },
         {
-          "say": "Confirmed: the Data Analyst agent is paused. The Slack message and the e-mail are yours to send."
+          "say": "I can't send Slack messages or e-mails from here, so those two are yours to send. For the message: the Data Analyst agent is paused, confirmed."
         }
       ]
     }

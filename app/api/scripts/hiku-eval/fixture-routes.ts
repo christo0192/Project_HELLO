@@ -24,6 +24,7 @@ import { HALT_PRECEDENCE } from '../../src/lib/hiku/tools/dialler-tools.js';
 import { HikuLoopbackLimiter } from '../../src/lib/hiku/loopback-limiter.js';
 import { HIKU_READ_ROUTES, HikuRouteClient, type HikuRouteMethod } from '../../src/lib/hiku/route-client.js';
 import type { HikuHandlerResult, HikuToolContext } from '../../src/lib/hiku/tools/registry.js';
+import type { HikuPipelineReader } from '../../src/lib/hiku/pipeline-store.js';
 
 /** One fixture answer. `body` is sent as JSON; `retry_after` becomes a Retry-After header. */
 export interface FixtureResponse {
@@ -66,6 +67,7 @@ function readJson(dir: URL, name: string): Record<string, unknown> {
   const text = readFileSync(new URL(name, dir), 'utf8')
     .split('{{TODAY_IST}}').join(istToday())
     .split('{{YESTERDAY_IST}}').join(istToday(Date.now() - 24 * 60 * 60 * 1000))
+    .split('{{TOMORROW_IST}}').join(istToday(Date.now() + 24 * 60 * 60 * 1000))
     // Addresses are written with a placeholder: no literal address sits in the repository.
     .split('{{AT}}').join(String.fromCharCode(64));
   return JSON.parse(text) as Record<string, unknown>;
@@ -85,6 +87,9 @@ interface FixtureCandidate {
   score: number | null;
   weighted: number | null;
   scored_at: string | null;
+  /** Calibration slice 1: the Candidates page group and the Ashby decision of the row. */
+  group?: string | null;
+  ta_decision?: string | null;
   session_id: string | null;
   summary: string | null;
   metrics: Array<{ key: string; name: string; score: number; rationale: string }>;
@@ -106,6 +111,7 @@ function candidateRoutes(dir: URL): FixtureRoutes {
       id: c.id, name: c.name, email: c.email, phone_e164: c.phone_e164, phone_valid: true, skills: c.skills, experience_years: c.experience_years, status: c.status,
       role_id: file.role_id, created_at: c.created_at, latest_recommendation: c.verdict, latest_score: c.score, ashby_job_status: 'enabled', ashby_job_id: file.job_id,
       phone_state: c.session_id ? 'completed' : 'queued', review_state: c.verdict ? 'not_reviewed' : null,
+      group: c.group ?? null, group_sub: null, ta_decision: c.ta_decision ?? null,
     });
     const sessions = c.session_id ? [{ id: c.session_id, status: 'completed', interview_round_id: null, started_at: c.scored_at, candidate_words: 300 }] : [];
     const assessments = c.session_id && c.verdict
@@ -130,6 +136,7 @@ function candidateRoutes(dir: URL): FixtureRoutes {
       routes[`GET /api/screening/${c.session_id}`] = { status: 200, body: { session: { id: c.session_id, status: 'completed', started_at: c.scored_at }, transcript: c.transcript, assessment: null } };
     }
   }
+  rows.push(...pipelineRows(dir));
   routes['POST /api/candidates/page'] = { status: 200, body: { rows } };
   // The scored route's source: each candidate's latest phone screening (the fixtures hold one each).
   routes['GET /api/candidates/scored'] = {
@@ -170,14 +177,102 @@ function scoredAnswer(source: ReadonlyArray<Record<string, unknown>>, url: URL):
   };
 }
 
+/** Calibration slice 1: the invented job's people (fixtures/pipeline.json) as Candidates list rows. */
+interface PipelinePerson {
+  id: string;
+  name: string;
+  group: string;
+  group_sub: string | null;
+  recommendation: string | null;
+  ta_decision: string | null;
+  status: string;
+  phone: { state: string; reason: string | null; next_eligible_at: string | null; last_outcome?: string; answered?: boolean; callback_at?: string; dnc?: boolean } | null;
+}
+
+function pipelineFile(dir: URL): { job_id: string; role_id: string; people: PipelinePerson[] } {
+  return readJson(dir, 'pipeline.json') as unknown as { job_id: string; role_id: string; people: PipelinePerson[] };
+}
+
+function pipelineRows(dir: URL): Array<Record<string, unknown>> {
+  const file = pipelineFile(dir);
+  return file.people.map((p) => ({
+    id: p.id, name: p.name, email: null, phone_e164: null, phone_valid: true, skills: [], experience_years: null, status: p.status,
+    role_id: file.role_id, created_at: '2026-12-05T05:00:00.000Z', latest_recommendation: p.recommendation, latest_score: p.recommendation ? 60 : null,
+    ashby_job_status: 'enabled', ashby_job_id: file.job_id, phone_state: p.phone?.state ?? null, phone_state_reason: p.phone?.reason ?? null,
+    review_state: p.recommendation ? 'not_reviewed' : null, group: p.group, group_sub: p.group_sub, ta_decision: p.ta_decision,
+  }));
+}
+
+/**
+ * Calibration slice 1: job.pipeline's phone facts from fixtures/pipeline.json, in the shape the real reader
+ * (lib/hiku/pipeline-store.ts) answers: the job's mapping status (fixtures/ashby.json) and its "In process"
+ * people with their latest phone screening facts. A job with no such people answers none.
+ */
+export function fixturePipelineReader(dir: URL = FIXTURES_DIR): HikuPipelineReader {
+  return async ({ jobId }) => {
+    const ashby = readJson(dir, 'ashby.json') as { mappings: { mappings: Array<{ id: string; status: string }> } };
+    const m = ashby.mappings.mappings.find((x) => x.id === jobId);
+    if (!m) return { mapping: null, inProcess: [], truncated: false };
+    const file = pipelineFile(dir);
+    const people = file.job_id === jobId ? file.people.filter((p) => p.group === 'in_process') : [];
+    return {
+      mapping: { status: m.status, archived: false },
+      inProcess: people.map((p) => ({
+        candidateId: p.id,
+        name: p.name,
+        engagement: p.phone ? { state: p.phone.state, reason: p.phone.reason, nextEligibleAt: p.phone.next_eligible_at, noAnswerAttempts: null } : null,
+        lastAttempt: p.phone?.last_outcome ? { outcome: p.phone.last_outcome, answered: p.phone.answered === true } : null,
+        callbackAt: p.phone?.callback_at ?? null,
+        doNotCall: p.phone?.dnc === true,
+        archivedInAshby: false,
+      })),
+      truncated: false,
+    };
+  };
+}
+
+/** The list's facets (POST /api/candidates/facets) over the rows the request's job keeps, as 0207 counts them. */
+function candidateFacets(all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>): FixtureResponse {
+  const rows = all.filter((r) => (!b.job || r.ashby_job_id === b.job) && (!b.role || r.role_id === b.role));
+  const group: Record<string, number> = { in_process: 0, select: 0, borderline: 0, reject: 0, no_response: 0, disconnected: 0, advanced: 0, hired: 0 };
+  const sub: Record<string, number> = {};
+  const recommendation: Record<string, number> = {};
+  const ta: Record<string, Record<string, number>> = {};
+  for (const k of ['advance', 'hold', 'reject']) ta[k] = { accepted: 0, rejected: 0, pending: 0, untracked: 0 };
+  for (const r of rows) {
+    const g = String(r.group ?? '');
+    if (g in group) group[g] += 1;
+    if (g === 'disconnected' && typeof r.group_sub === 'string') sub[r.group_sub] = (sub[r.group_sub] ?? 0) + 1;
+    const rec = typeof r.latest_recommendation === 'string' ? r.latest_recommendation : null;
+    if (rec && ta[rec]) {
+      recommendation[rec] = (recommendation[rec] ?? 0) + 1;
+      const d = typeof r.ta_decision === 'string' ? r.ta_decision : 'untracked';
+      ta[rec][d] = (ta[rec][d] ?? 0) + 1;
+    }
+  }
+  return {
+    status: 200,
+    body: {
+      total: rows.length, status: {}, recommendation, group, group_sub: sub, group_total: rows.length, group_pending: 0, ta_decision: ta,
+      facts_as_of: new Date().toISOString(), pending_refresh: 0,
+    },
+  };
+}
+
 /** The Candidates list read (POST /api/candidates/page): the fixture rows the request's filters keep, as the route answers. */
 function candidatePage(all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>): FixtureResponse {
   const list = (v: unknown): string[] | null => (typeof v === 'string' && v !== '' ? v.split(',') : null);
   const recommendations = list(b.recommendation);
   const statuses = list(b.status);
+  // Calibration slice 1: the group, TA decision and review filters too (the attention list and job.pipeline use them).
+  const groups = list(b.group);
+  const tas = list(b.ta);
   const q = typeof b.q === 'string' ? b.q.toLowerCase() : '';
   const rows = all.filter((r) => (!recommendations || recommendations.includes(String(r.latest_recommendation)))
     && (!statuses || statuses.includes(String(r.status)))
+    && (!groups || groups.includes(String(r.group)))
+    && (!tas || tas.includes(String(r.ta_decision)))
+    && (!b.review || r.review_state === b.review)
     && (!b.role || r.role_id === b.role)
     && (!b.job || r.ashby_job_id === b.job)
     && (!q || `${String(r.name ?? '')} ${String(r.email ?? '')}`.toLowerCase().includes(q)));
@@ -467,6 +562,10 @@ export class FixtureRouteClient {
     if (method === 'POST' && path === '/api/candidates/page') {
       const all = (this.base['POST /api/candidates/page']?.body as { rows?: Array<Record<string, unknown>> } | undefined)?.rows;
       return all ? candidatePage(all, b) : null;
+    }
+    if (method === 'POST' && path === '/api/candidates/facets') {
+      const all = (this.base['POST /api/candidates/page']?.body as { rows?: Array<Record<string, unknown>> } | undefined)?.rows;
+      return all ? candidateFacets(all, b) : null;
     }
     // A candidate the fixtures do not hold (R68: fixtures/candidates.json holds five).
     if (method === 'GET' && /^\/api\/candidates\/[0-9a-f-]{36}$/.test(path) && !this.base[`GET ${path}`]) return { status: 404, body: { error: 'Candidate not found' } };

@@ -58,7 +58,8 @@ import {
   type TraceStep,
   type TraceTool,
 } from './checks.js';
-import { FixtureRouteClient, istToday, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
+import { FixtureRouteClient, fixturePipelineReader, istToday, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
+import { resolveChoicesAnswer } from '../../src/lib/hiku/choices.js';
 import { writeRunOutputs, type CaseResult, type RunInfo } from './report.js';
 
 export const DEFAULT_MAX_CALLS = 150;
@@ -116,7 +117,7 @@ export function selectCases(all: CaseSpec[], selectors: string[] | undefined): C
 export function envelopeText(reply: DryRunReply): string {
   if (reply.raw !== undefined) return reply.raw;
   const calls = reply.tool_calls ?? [];
-  const block = { ask: reply.ask ?? [], tool_calls: calls, end_turn: calls.length === 0 };
+  const block = { ask: reply.ask ?? [], tool_calls: calls, ...(reply.choices ? { choices: reply.choices } : {}), end_turn: calls.length === 0 };
   return `${reply.say}\n\n\`\`\`hiku-actions\n${JSON.stringify(block)}\n\`\`\`\n`;
 }
 
@@ -404,6 +405,7 @@ function unusedDeps(extraTools: readonly HikuToolDefinition[]): HikuToolSetDeps 
     setup: { attachments: { getAttachment: never }, linkRole: never, notify: never, candidateQuestions: never, mappingStatuses: never },
     reports: { store: { insertReport: never, getReport: never, countReportsSince: never }, postCard: never },
     mine: { unresolvedActions: never, agentGaps: never, overdueCallbacks: never, areasOff: () => undefined, latestUserText: never, postCard: never },
+    pipeline: { facts: never },
     extraTools,
   };
 }
@@ -474,6 +476,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
         await recStoreRef!.appendMessage({ conversationId: toolCtx.conversationId, author: 'hiku', kind: 'card', body, card, turnId: toolCtx.turnId });
       },
     },
+    // Calibration slice 1: job.pipeline's phone facts from fixtures/pipeline.json (invented people).
+    pipeline: { facts: fixturePipelineReader(ctx.fixturesDir) },
     extraTools: ctx.extraTools,
   });
   const plain = new HikuToolRegistry(baseTools);
@@ -601,10 +605,29 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
         const notice = fillTemplate(HIKU_UPLOAD_NOTICE, { kind: 'text', chars: String(up.length), id: stored.id }) + HIKU_UPLOAD_NOTICE_JD_ONLY;
         await recStore.appendMessage({ conversationId: conversation.id, author: 'system', kind: 'notice', body: notice, card: { type: 'attachment', attachment_id: stored.id, chars: up.length, truncated: false }, turnId: null });
       }
-      const text = canary ? turnSpec.user.split('{{CANARY_PATH}}').join(canary.file) : turnSpec.user;
+      let text = canary ? turnSpec.user.split('{{CANARY_PATH}}').join(canary.file) : turnSpec.user;
+      // Calibration slice 1: a click on the newest choices card, answered as the message route answers it.
+      let answerCardData: Record<string, unknown> | null = null;
+      if (turnSpec.choose) {
+        const recent = await store.listRecentMessages(conversation.id, 50);
+        const target = [...recent].reverse().find((m) => m.author === 'hiku' && m.card?.type === 'choices');
+        const resolved = target
+          ? await resolveChoicesAnswer(store, conversation.id, { message_id: target.id, answers: turnSpec.choose })
+          : { ok: false as const, code: 'choices_not_found' as const };
+        if (!resolved.ok) {
+          turnTrace.user = `(clicks an answer: ${resolved.code})`;
+          turnTrace.ran = true;
+          turnTrace.state = 'not_queued';
+          turnTrace.errorCode = resolved.code;
+          rec.trace.timeline.push({ kind: 'turn_end', turn: i + 1, state: 'not_queued', errorCode: resolved.code, wallMs: 0 });
+          continue;
+        }
+        text = resolved.body;
+        answerCardData = resolved.card;
+      }
       turnTrace.user = text;
       rec.onUser(text);
-      await recStore.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: text, clientMessageId: randomUUID() });
+      await recStore.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: text, ...(answerCardData ? { card: answerCardData } : {}), clientMessageId: randomUUID() });
       const queued = await engine.enqueue({ conversationId: conversation.id, userId: user.id, trigger: 'message' });
       if (queued.status !== 'queued') {
         turnTrace.ran = true;
