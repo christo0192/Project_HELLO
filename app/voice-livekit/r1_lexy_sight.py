@@ -1,0 +1,576 @@
+"""Slice 1, "Lexy tells the truth about the camera" (R1 Google Meet rounds only).
+
+The integrity watcher sees the candidate's camera; the API relays its presence state to this worker
+as a server data packet on topic ``r1presence`` (no sending participant). With it Lexy answers
+"can you see me?" from the live check in every phase, the mock call included, and never says
+"audio only" or claims to see (or not see) the candidate against the check.
+
+Master switch ``R1_LEXY_SIGHT``: unset, blank, ``off`` or anything else = OFF (the default), and the
+interview is byte-for-byte what it was; ``on`` = this module runs. Even then nothing changes until
+the first valid packet arrives (a booking outside ``R1_LEXY_CAMERA_TRUTH`` never sends one).
+
+Nothing here speaks on its own: no face-missing lines, no change to integrity interventions, caps,
+clocks or scoring. Lexy speaks about the camera only when the candidate asks.
+
+The phone flow never imports this module (it is loaded by ``r1_session`` and ``r1_guard``, which
+only R1 rooms load).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+SIGHT_TOPIC = "r1presence"
+#: no packet for this long = the state is unknown (the watcher heartbeats every 5 s)
+SIGHT_STALE_SECONDS = 12.0
+#: a heartbeat later than this is logged as a gap (closed label, the number in seconds)
+SIGHT_GAP_LOG_SECONDS = 7.0
+#: the step-out sentence must be generated within this, else a fixed line is spoken
+SIGHT_STEP_OUT_DEADLINE_SECONDS = 2.5
+SIGHT_MAX_PACKET_BYTES = 512
+SIGHT_CLAUSE_MAX_WORDS = 15
+SIGHT_STEP_OUT_MAX_WORDS = 30
+
+FACES = ("present", "absent", "unknown")
+VIDEOS = ("on", "stalled", "unknown")
+WHYS = ("ok", "speaker_view", "lag", "stalled")
+
+
+def sight_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """``R1_LEXY_SIGHT`` is exactly ``on`` (trimmed, any case); anything else is off."""
+    source = os.environ if environ is None else environ
+    raw = source.get("R1_LEXY_SIGHT")
+    return isinstance(raw, str) and raw.strip().lower() == "on"
+
+
+# ----------------------------------------------------------------------------- the state
+
+
+@dataclass(frozen=True)
+class SightState:
+    face: str
+    faces: int
+    video: str
+    why: str
+
+    @property
+    def key(self) -> str:
+        """present | absent | stalled | unknown: the one word every answer is chosen by."""
+        if self.face == "present":
+            return "present"
+        if self.face == "absent":
+            return "absent"
+        if self.video == "stalled":
+            return "stalled"
+        return "unknown"
+
+
+UNKNOWN_STATE = SightState("unknown", 0, "unknown", "ok")
+
+
+def parse_presence(data: Any) -> tuple[int, int, SightState] | None:
+    """``(epoch, seq, state)`` of a pinned ``{"v": 1, "kind": "presence", ...}`` payload, or None."""
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        raw = bytes(data)
+        if len(raw) > SIGHT_MAX_PACKET_BYTES:
+            return None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None
+    else:
+        return None
+    if not isinstance(body, dict) or body.get("v") != 1 or body.get("kind") != "presence":
+        return None
+    if set(body) != {"v", "kind", "epoch", "seq", "face", "faces", "video", "why", "absent_ms"}:
+        return None
+
+    def whole(value: Any, low: int, high: int) -> int | None:
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            return None
+        return value
+
+    epoch = whole(body.get("epoch"), 1, 1_000_000)
+    seq = whole(body.get("seq"), 1, 2_000_000_000)
+    faces = whole(body.get("faces"), 0, 32)
+    absent = whole(body.get("absent_ms"), 0, 86_400_000)
+    face, video, why = body.get("face"), body.get("video"), body.get("why")
+    if epoch is None or seq is None or faces is None or absent is None:
+        return None
+    if face not in FACES or video not in VIDEOS or why not in WHYS:
+        return None
+    return epoch, seq, SightState(face, faces, video, why)
+
+
+class PresenceReceiver:
+    """Ordered by ``(epoch, seq)``; stamped with THIS worker's receive time (never the sender's)."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._last: tuple[int, int] | None = None
+        self._state: SightState | None = None
+        self._received_at: float | None = None
+        self.accepted = 0
+        self.rejected = 0
+        self._stale_noted = False
+
+    @property
+    def active(self) -> bool:
+        """True from the first valid packet on (the feature does nothing before it)."""
+        return self._state is not None
+
+    def accept(self, data: Any) -> tuple[str, SightState | None, float | None]:
+        """``(outcome, previous state, receive gap in seconds)``; outcome ``first``, ``change``,
+        ``same``, ``payload`` or ``order``."""
+        parsed = parse_presence(data)
+        if parsed is None:
+            self.rejected += 1
+            return "payload", None, None
+        epoch, seq, state = parsed
+        if self._last is not None and (epoch, seq) <= self._last:
+            self.rejected += 1
+            return "order", None, None
+        now = self._clock()
+        gap = None if self._received_at is None else max(0.0, now - self._received_at)
+        previous = self.current()
+        self._last = (epoch, seq)
+        self._received_at = now
+        first = self._state is None
+        self._state = state
+        self._stale_noted = False
+        self.accepted += 1
+        if first:
+            return "first", None, None
+        return ("same" if previous == state else "change"), previous, gap
+
+    def current(self) -> SightState | None:
+        """None before the first packet; unknown once no packet came for 12 s."""
+        if self._state is None or self._received_at is None:
+            return None
+        if self._clock() - self._received_at > SIGHT_STALE_SECONDS:
+            return UNKNOWN_STATE
+        return self._state
+
+    def take_stale_note(self) -> bool:
+        """True once per silence: the state just went unknown for lack of packets."""
+        if self._state is None or self._received_at is None or self._stale_noted:
+            return False
+        if self._clock() - self._received_at > SIGHT_STALE_SECONDS:
+            self._stale_noted = True
+            return True
+        return False
+
+
+# ----------------------------------------------------------------------------- the question
+
+
+def _norm(text: str) -> str:
+    text = text.replace("’", "'").replace("‘", "'").lower()
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_OBJ = r"(?:me|my face|my camera|my video|my webcam|my cam)"
+_SEE = r"(?:see|seem|seeing|sea|c)"
+# "can / could / do / are you (able to) see(ing) me | my face | my camera | my video"
+_ASK_SEE = re.compile(
+    r"\b(?:can|could|do|are|can't|cant|cannot)\s+you\s+(?:actually\s+|still\s+|now\s+|even\s+|really\s+)?"
+    r"(?:(?:be\s+)?able\s+to\s+)?" + _SEE + r"\s+" + _OBJ + r"\b(?P<rest>.*)$"
+)
+# "you can see me, right?" (a tag or a question mark makes it a question)
+_TAG_SEE = re.compile(r"\byou\s+(?:can|could)\s+(?:still\s+)?" + _SEE + r"\s+" + _OBJ + r"\b(?P<rest>.*)$")
+_AS_YOU_CAN_SEE = re.compile(r"\bas\s+you\s+can\s+see\b")
+# "is my camera | video | face on | working | showing | visible"
+_IS_MY = re.compile(
+    r"\bis\s+my\s+(?:camera|video|face|webcam|cam)\s+(?:on|working|showing|visible|coming\s+through|"
+    r"clear|okay|ok|fine|turned\s+on|showing\s+up)\b"
+)
+# "am I visible | on camera | in frame | in view"
+_AM_I = re.compile(r"\bam\s+i\s+(?:visible|on\s+camera|on\s+video|on\s+screen|in\s+(?:the\s+)?frame|in\s+view|showing)\b")
+_LEXY_CAMERA = re.compile(r"\blexy\b")
+_CAMERA_WORDS = re.compile(r"\b(?:camera|webcam|video|" + _SEE + r"\s+" + _OBJ + r")\b")
+_TAGS = re.compile(r"(?:,\s*|\s+)(?:right|yeah|yes|correct|okay|ok|no|yeah\?)\s*\??\s*$")
+#: words that may follow "see me" and keep it a camera question ("can you see me now?")
+_FOLLOWERS = frozenset(
+    {
+        "lexy", "right", "now", "okay", "ok", "clearly", "properly", "well", "fine", "alright",
+        "yeah", "yes", "there", "at", "on", "in", "through", "ma'am", "sir", "please", "too",
+        "still", "or", "and", "is", "because", "i", "my",
+    }
+)
+
+
+def _clauses(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?<=[.?!;])\s+|\n", text) if part.strip()]
+
+
+def _words(clause: str) -> int:
+    return len(re.findall(r"[a-z0-9']+", clause))
+
+
+def _follower_ok(rest: str) -> bool:
+    """The words after "see me": nothing, punctuation, or a word that keeps it about the camera.
+    "can you see me, Meera?" (in role, to the learner) and "can you see me helping you" are not."""
+    words = re.findall(r"[a-z0-9']+", rest)
+    return not words or words[0] in _FOLLOWERS
+
+
+def is_camera_question(text: str) -> bool:
+    """A committed candidate turn that asks whether Lexy can see them (unit-tested both ways)."""
+    if not text or not text.strip():
+        return False
+    for clause in _clauses(_norm(text)):
+        if _words(clause) > SIGHT_CLAUSE_MAX_WORDS:
+            continue
+        asked = clause.endswith("?")
+        match = _ASK_SEE.search(clause)
+        if match is not None and _follower_ok(match.group("rest")):
+            return True
+        match = _TAG_SEE.search(clause)
+        if (
+            match is not None
+            and not _AS_YOU_CAN_SEE.search(clause)
+            and (asked or _TAGS.search(clause))
+            and _follower_ok(re.sub(r"^[\s,]*(?:right|yeah|yes|correct|okay|ok|no)\b", "", match.group("rest")))
+        ):
+            return True
+        if _IS_MY.search(clause) or _AM_I.search(clause):
+            return True
+        if _LEXY_CAMERA.search(clause) and _CAMERA_WORDS.search(clause) and (asked or clause.startswith(("lexy", "can", "is", "do", "are", "am"))):
+            return True
+    return False
+
+
+# ----------------------------------------------------------------------------- what she says
+
+
+def facts_block(state: SightState) -> str:
+    """The UNDATED facts added to the reply note of a camera turn (never to any other turn)."""
+    return (
+        f"[camera check: face={state.face}; faces={state.faces}; video={state.video}] "
+        "The candidate asked about the camera: answer only from this check, in one short sentence "
+        "(present = you can see them; absent = you can't see their face right now; video stalled = "
+        "their video isn't reaching you, but you can hear them; unknown = you can't check the "
+        "camera right now, but you can hear them). Never say the call is audio only."
+    )
+
+
+TRUTH = {
+    "present": "I can see you on camera.",
+    "absent": "I can't see your face on camera right now.",
+    "stalled": "Your video isn't reaching me right now, but I can hear you fine.",
+    "unknown": "I can't check the camera right now, but I can hear you fine.",
+}
+
+
+def truth_sentence(state: SightState | None) -> str:
+    return TRUTH[(state or UNKNOWN_STATE).key]
+
+
+#: the mock-call step-out when the generated sentence is late or fails: 3 variants per state
+STEP_OUT_FIXED = {
+    "present": (
+        "Stepping out of the call for a second: yes, I can see you on camera. Back to it.",
+        "Quick answer before we go on: I can see you fine on camera. Let's carry on.",
+        "Just to answer that: yes, you're on camera and I can see you. Back to the call.",
+    ),
+    "absent": (
+        "Stepping out of the call for a second: I can't see your face on camera right now. Back to it.",
+        "Quick answer before we go on: your face isn't showing on camera at the moment. Let's carry on.",
+        "Just to answer that: I can't see your face right now, so you may want to check your camera. Back to the call.",
+    ),
+    "stalled": (
+        "Stepping out of the call for a second: your video isn't reaching me right now, but I can hear you fine. Back to it.",
+        "Quick answer before we go on: your video seems stuck on my side, but I can hear you clearly. Let's carry on.",
+        "Just to answer that: your video isn't coming through right now, though your voice is. Back to the call.",
+    ),
+    "unknown": (
+        "Stepping out of the call for a second: I can't check the camera right now, but I can hear you fine. Back to it.",
+        "Quick answer before we go on: I can't check your camera at the moment, but I hear you clearly. Let's carry on.",
+        "Just to answer that: I can't check the camera right now, but your voice comes through fine. Back to the call.",
+    ),
+}
+
+
+def step_out_messages(state: SightState) -> list[dict[str, str]]:
+    """The prompt of the one step-out sentence (her own model, her own words)."""
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You are Lexy, the interviewer. The candidate is in a mock sales call with a learner "
+                "and has just asked you whether you can see them on camera. Step out of the mock call "
+                "for a moment and answer in ONE short sentence (at most 20 words), in your own warm, "
+                "plain words, using ONLY this camera check, then say you are going back to the call "
+                "in the same sentence.\n"
+                f"[camera check: face={state.face}; faces={state.faces}; video={state.video}]\n"
+                "present = you can see them. absent = you cannot see their face right now. video "
+                "stalled = their video is not reaching you, but you can hear them. unknown = you "
+                "cannot check the camera right now, but you can hear them. Never say audio only. "
+                "Say nothing about how they look. Reply with the sentence only."
+            ),
+        },
+        {"role": "user", "content": "Can you see me?"},
+    ]
+
+
+# ----------------------------------------------------------------------------- the output guard
+
+
+@dataclass(frozen=True)
+class SightGuard:
+    """What the output guard needs (``GuardContext.sight``; None = the rules are off)."""
+
+    state_key: str
+    camera_turn: bool
+
+    @property
+    def truth(self) -> str:
+        return TRUTH[self.state_key]
+
+
+_AUDIO_ONLY = re.compile(
+    r"\baudio[\s-]*only\b|\bonly\s+(?:have\s+|got\s+|get\s+|hear\s+)?(?:your\s+|the\s+)?audio\b|"
+    r"\bjust\s+(?:have\s+)?(?:the\s+|your\s+)?audio\b|\bvoice[\s-]*only\b|\baudio\s+call\b|"
+    r"\b(?:this|it)(?:'s|\s+is)\s+(?:just\s+)?(?:an?\s+)?audio\b"
+)
+_AFTER = r"(?=\s*(?:$|[.!?,;:]|\s*(?:now|clearly|fine|well|perfectly|just\s+fine|on\s+camera|on\s+video|on\s+screen|there|okay|ok|right\s+now)\b))"
+_SEES = re.compile(r"\bi\s+(?:can\s+)?see\s+(?:you|your\s+(?:face|camera|video))" + _AFTER)
+_SEES_NOT = re.compile(
+    r"\bi\s+(?:can't|cant|cannot|can\s+not|don't|dont|do\s+not|couldn't|am\s+not\s+able\s+to|'m\s+not\s+able\s+to|"
+    r"am\s+unable\s+to|'m\s+unable\s+to)\s+(?:see|seeing)\s+(?:you|your\s+(?:face|camera|video)|anything|any\s+video)\b"
+)
+_VISIBLE = re.compile(
+    r"\byou(?:'re|\s+are)\s+(?:visible|on\s+camera|on\s+video|in\s+(?:the\s+)?frame|on\s+screen|coming\s+through)\b"
+)
+_NOT_VISIBLE = re.compile(
+    r"\byou(?:'re|\s+are)\s+(?:not\s+(?:visible|on\s+camera|on\s+video|in\s+(?:the\s+)?frame|on\s+screen)|off\s+camera|out\s+of\s+(?:the\s+)?frame)\b"
+)
+_CAMERA_IS = re.compile(r"\byour\s+(?:camera|video|webcam|cam|face)(?:'s|\s+is|\s+seems|\s+looks)\s+(?P<what>not\s+\w+|\w+)")
+_CAMERA_GOOD = frozenset({"on", "working", "showing", "visible", "clear", "fine", "great", "good", "perfect", "okay", "ok"})
+_APPEARANCE = re.compile(
+    r"\byou\s+look\s+(?:great|good|nice|sharp|smart|tired|happy|lovely|well|professional|fresh|busy|young|"
+    r"beautiful|handsome|different|confident|nervous|amazing|fantastic|stressed)\b|"
+    r"\byou(?:'re|\s+are)\s+looking\s+(?:great|good|nice|sharp|smart|tired|happy|lovely|well|professional|fresh|"
+    r"amazing|fantastic|stressed|confident|nervous)\b|"
+    r"\b(?:nice|lovely|great|cool)\s+(?:shirt|background|room|setup|glasses|outfit|jacket|top|hair|smile|office|headphones)\b|"
+    r"\b(?:love|like)\s+(?:your|the)\s+(?:background|shirt|outfit|glasses|setup|jacket|headphones)\b"
+)
+
+
+def sight_check(sentence: str, guard: SightGuard) -> tuple[str, str]:
+    """``(action, rule)``: action ``keep``, ``replace`` (with the truth) or ``drop``."""
+    text = _norm(sentence)
+    if _APPEARANCE.search(text):
+        return "drop", "appearance"
+    if _AUDIO_ONLY.search(text):
+        return "replace", "audio_only"
+    positive = bool(_SEES.search(text) or _VISIBLE.search(text))
+    negative = bool(_SEES_NOT.search(text) or _NOT_VISIBLE.search(text))
+    camera = _CAMERA_IS.search(text)
+    if camera is not None:
+        what = camera.group("what")
+        if what.startswith("not ") or what in ("off", "frozen", "blank", "black", "down", "stuck", "broken", "dark"):
+            negative = True
+        elif what in _CAMERA_GOOD:
+            positive = True
+    if not positive and not negative:
+        return "keep", ""
+    if not guard.camera_turn:
+        return "replace", "claim_unprompted"
+    if positive and not negative and guard.state_key == "present":
+        return "keep", ""
+    if negative and not positive and guard.state_key in ("absent", "stalled"):
+        return "keep", ""
+    return "replace", "claim_contradicts"
+
+
+# ----------------------------------------------------------------------------- the session side
+
+
+class SightMixin:
+    """Mixed into ``r1_session.R1Interview`` (every hook there is marked ``SIGHT``). With
+    ``R1_LEXY_SIGHT`` off ``_sight`` is None and no hook does anything."""
+
+    def _sight_init(self, meet: Any, log: Any, runner: Callable[[list[dict[str, str]]], Awaitable[str]] | None = None) -> None:
+        self._sight: PresenceReceiver | None = None
+        self._sight_log = log
+        self._sight_runner = runner
+        self._sight_llm: Any = None
+        self._sight_fixed_turns = 0
+        if meet is None or not sight_enabled():
+            return
+        self._sight = PresenceReceiver(self._clock)  # type: ignore[attr-defined]
+
+    # -- the packets
+
+    def _sight_packet(self, packet: Any) -> None:
+        """One ``r1presence`` packet: server-sent only (no sending participant)."""
+        receiver = self._sight
+        if receiver is None:
+            return
+        if getattr(packet, "participant", None) is not None:
+            receiver.rejected += 1
+            self._sight_log.warn("unknown_event", error_type="r1_lexy_presence_rejected", error_category="sender")
+            return
+        outcome, previous, gap = receiver.accept(getattr(packet, "data", None))
+        if outcome in ("payload", "order"):
+            self._sight_log.warn("unknown_event", error_type="r1_lexy_presence_rejected", error_category=outcome)
+            return
+        state = receiver.current()
+        if outcome in ("first", "change"):
+            self._sight_log.info(
+                "unknown_event",
+                error_type="r1_lexy_presence",
+                error_category=outcome,
+                schema=(state or UNKNOWN_STATE).key,
+                method=(state or UNKNOWN_STATE).why,
+                option_count=(state or UNKNOWN_STATE).faces,
+                duration_sec=None if gap is None else round(min(gap, 1_000_000.0), 3),
+            )
+        elif gap is not None and gap > SIGHT_GAP_LOG_SECONDS:
+            self._sight_log.info(
+                "unknown_event", error_type="r1_lexy_presence_gap", error_category="late",
+                duration_sec=round(min(gap, 1_000_000.0), 3),
+            )
+
+    def _sight_state(self) -> SightState | None:
+        """The state now (None = the feature is not active for this session)."""
+        receiver = self._sight
+        if receiver is None or not receiver.active:
+            return None
+        if receiver.take_stale_note():
+            self._sight_log.info("unknown_event", error_type="r1_lexy_presence_gap", error_category="stale")
+        return receiver.current()
+
+    def _sight_camera_turn(self, text: str | None) -> SightState | None:
+        """The state when this committed turn asks about the camera and the feature is active."""
+        if self._sight is None or not text:
+            return None
+        state = self._sight_state()
+        if state is None or not is_camera_question(text):
+            return None
+        return state
+
+    # -- interviewer phases: the facts block
+
+    def _sight_note(self, reply: Any, text: str | None, reminder: Callable[[str], str | None]) -> None:
+        state = self._sight_camera_turn(text)
+        if state is None:
+            return
+        block = facts_block(state)
+        base = reply.note or reminder(reply.phase) or ""
+        reply.note = f"{base}\n{block}" if base else block
+        reply.sight_turn = True
+        self._sight_log.info(
+            "unknown_event", error_type="r1_lexy_camera_turn", error_category="facts",
+            schema=state.key, phase=reply.phase, turn_index=reply.candidate_index,
+        )
+
+    def _sight_guard_for(self, reply: Any) -> SightGuard | None:
+        """The guard's sight rules for one interviewer reply (None until the feature is active)."""
+        state = self._sight_state() if self._sight is not None else None
+        if state is None:
+            return None
+        return SightGuard(state.key, bool(getattr(reply, "sight_turn", False)))
+
+    # -- the mock call: the step-out
+
+    async def _sight_default_runner(self, messages: list[dict[str, str]]) -> str:
+        """Her own client (never the session LLM, whose errors can end the interview)."""
+        from r1_llm import build_r1_llm
+        from r1_replies import delta_text
+
+        from r1_session import _chat_context_from  # lazy: r1_session imports this module
+
+        if self._sight_llm is None:
+            self._sight_llm = build_r1_llm()
+        parts: list[str] = []
+        async with self._sight_llm.chat(chat_ctx=_chat_context_from(messages)) as stream:
+            async for chunk in stream:
+                parts.append(delta_text(chunk))
+                if sum(len(p) for p in parts) > 600:
+                    break
+        return "".join(parts)
+
+    def _sight_vet_generated(self, raw: Any, state: SightState, guard_ctx: Any) -> str | None:
+        """The generated sentence after the output guard, or None (the fixed line is spoken)."""
+        if not isinstance(raw, str):
+            return None
+        text = re.sub(r"\s+", " ", raw).strip().strip('"').strip()
+        if not text or len(re.findall(r"[A-Za-z0-9']+", text)) > SIGHT_STEP_OUT_MAX_WORDS or "[" in text:
+            return None
+        sight = SightGuard(state.key, True)
+        for sentence in re.split(r"(?<=[.?!])\s+", text):
+            if sight_check(sentence, sight)[0] != "keep":
+                return None
+        if guard_ctx is not None:
+            from r1_guard import StreamGuard
+
+            guard = StreamGuard(guard_ctx)
+            out = [*guard.feed(text), *guard.flush()]
+            if guard.result.hits or guard.sight_hits or not out:
+                return None
+            text = " ".join(out).strip()
+        return text or None
+
+    async def _sight_line(self, state: SightState, guard_ctx: Any) -> tuple[str, str]:
+        """``(text, source)``: generated in 2.5 s, else a fixed line (source names why)."""
+        runner = self._sight_runner or self._sight_default_runner
+        reason = "ok"
+        try:
+            raw = await asyncio.wait_for(runner(step_out_messages(state)), SIGHT_STEP_OUT_DEADLINE_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            raw, reason = None, "timeout"
+        except Exception:  # noqa: BLE001 - a failed generation speaks the fixed line
+            raw, reason = None, "error"
+        text = self._sight_vet_generated(raw, state, guard_ctx) if reason == "ok" else None
+        if text is not None:
+            return text, "generated"
+        if reason == "ok":
+            reason = "guard"
+        variants = STEP_OUT_FIXED[state.key]
+        line = variants[self._sight_fixed_turns % len(variants)]
+        self._sight_fixed_turns += 1
+        return line, f"fixed_{reason}"
+
+    async def _sight_play_step_out(self, state: SightState, index: int | None) -> None:
+        """The mock-call step-out: one interviewer sentence (generated in 2.5 s, else fixed), then
+        the learner's last line again in her voice (as the media pause does).  ASIDE stops R; the
+        way back is ``_close_coach_aside``, as for every aside.  Both lines are uninterruptible:
+        a cut answer to "can you see me?" would leave the question open."""
+        from r1_phases import R1Phase
+        from r1_tts import INTERVIEWER, LEARNER
+
+        machine = self.machine  # type: ignore[attr-defined]
+        resume = machine.phase is R1Phase.ROLEPLAY
+        if resume:
+            self._enter(R1Phase.ASIDE)  # type: ignore[attr-defined]
+        try:
+            try:
+                guard_ctx = self.engine.guard_context("transition", mode="reply", turn=index)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001 - the sight rules still run on the sentence
+                guard_ctx = None
+            started = self._clock()  # type: ignore[attr-defined]
+            text, source = await self._sight_line(state, guard_ctx)
+            self._sight_log.info(
+                "unknown_event", error_type="r1_lexy_step_out", error_category=source,
+                schema=state.key, turn_index=index,
+                duration_sec=round(max(0.0, self._clock() - started), 3),  # type: ignore[attr-defined]
+            )
+            await self._say_text(text, interruptible=False, marker="L-SIGHT-STEP-OUT", voice=INTERVIEWER)  # type: ignore[attr-defined]
+        finally:
+            if resume:
+                self._close_coach_aside()  # type: ignore[attr-defined]
+        if not resume or self._stop_outcome() is not None or machine.phase is not R1Phase.ROLEPLAY:  # type: ignore[attr-defined]
+            return
+        last = self._learner_last()  # type: ignore[attr-defined]
+        if last:
+            await self._say_text(last, interruptible=False, marker="L-SIGHT-REPLAY", voice=LEARNER)  # type: ignore[attr-defined]

@@ -293,6 +293,7 @@ from r1_linecache import (
 from r1_meet import MeetChannel, cap_recording_context, meet_voice_enabled, resolve_channel
 from r1_meet_integrity import MeetIntegrityMixin  # M-INTEGRITY hook (r1_meet_integrity)
 from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
+from r1_lexy_sight import SIGHT_TOPIC, SightMixin  # SIGHT hook (r1_lexy_sight, slice 1)
 from r1_persistence import R1TurnWriter
 from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
 from r1_replies import (
@@ -4176,7 +4177,7 @@ def _epoch_ms(seconds: Any) -> int | None:
     return millis if 0 < millis < _EPOCH_MS_LIMIT else None
 
 
-class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY hooks
+class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M-INTEGRITY, SIGHT hooks
     """Drive one interview with prompt stop handling and one ordered exit invariant.
 
     Candidate identity is the Meet bridge identity (a Google Meet round, ``meet``: the one
@@ -4235,6 +4236,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
         self._meet = meet
         self._media_init(meet, _log)  # M-MEDIA hook (r1_meet_media)
         self._integrity_init(meet, _log)  # M-INTEGRITY hook (r1_meet_integrity)
+        self._sight_init(meet, _log)  # SIGHT hook (r1_lexy_sight): None unless R1_LEXY_SIGHT=on
         self._candidate_identity = (
             meet.candidate_identity if meet is not None else self._context_candidate_identity()
         )
@@ -4963,6 +4965,9 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
         if self._exiting:
             return
         topic = getattr(packet, "topic", None)
+        if topic == SIGHT_TOPIC and self._sight is not None:  # SIGHT hook (r1_lexy_sight)
+            self._sight_packet(packet)
+            return
         if topic != READY_TOPIC:
             if self._awaiting_ready and not self._foreign_data_logged:
                 self._foreign_data_logged = True
@@ -7190,6 +7195,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
         if phase is R1Phase.ICEBREAKER and deferral == _DEFER_BARGE_IN:
             _log.info("unknown_event", error_type="r1_icebreaker_barge_in_answered")
         if self.machine.phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE):
+            if self._sight is not None:  # SIGHT hook: a camera question steps out of the mock call
+                self._sight_step_out(text, entry, index)
             reply = self._plan_learner_reply(
                 text, entry, index, seconds, end_intent=end_intent, confirmed_yes=confirmed_yes
             )
@@ -7255,6 +7262,8 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
                 # session (used up when it is spoken, ``_screened``).
                 reply.tail = self.render_line("L-WRAP-MORE")
                 reply.tail_id = "L-WRAP-MORE"
+        if self._sight is not None and reply.plan is None:  # SIGHT hook: facts on a camera turn only
+            self._sight_note(reply, text, lambda phase: interviewer_reminder(phase, rider=False))
         self._last_reply = self._latest_reply = reply
         if self.machine.phase is R1Phase.WRAPUP:
             self._wrapup_answer_owed = reply
@@ -8093,6 +8102,28 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
         if getattr(plan, "continuation", False):
             self._speak_continuation(getattr(plan, "turn", None))
 
+    def _sight_step_out(self, text: str, entry: dict[str, Any] | None, index: int | None) -> None:
+        """SIGHT (slice 1): "can you see me?" in the mock call is said to Lexy, not to the learner.
+
+        Like an aside: the candidate row and the history entry are aside (out of the learner's
+        context), R stops while she answers, then the learner says her last line again.  Raises
+        StopResponse when it steps out; returns (nothing changed) for any other turn.
+        """
+        if self.machine.phase is not R1Phase.ROLEPLAY:
+            return
+        state = self._sight_camera_turn(text)
+        if state is None:
+            return
+        if entry is not None:
+            entry["phase"] = "aside"
+        self._candidate_row_phase = "aside"
+        _log.info(
+            "unknown_event", error_type="r1_lexy_camera_turn", error_category="step_out",
+            schema=state.key, phase=self.machine.transcript_phase(), turn_index=index,
+        )
+        self._spawn(self._sight_play_step_out(state, index))  # r1_lexy_sight speaks it
+        raise StopResponse()
+
     def _speak_continuation(self, aside_turn: int | None = None) -> None:
         """M032 S3.3 and SWEEP-24: the learner carries on right after the aside (one reply).
 
@@ -8649,6 +8680,9 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
                 return
             if not key or self.reply_suppressed(text) or self._consent_echo(text, row.index):
                 return
+            if self._sight is not None and self._sight_camera_turn(text) is not None:  # SIGHT hook
+                self._spec_log("skipped_camera", row.index)  # it steps out: no learner reply
+                return
             if self._end_intent_wanted(text):
                 self._spec_log("skipped_end_intent", row.index)
                 return
@@ -9200,6 +9234,10 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
             changes["transition_quiet_drop"] = True
             changes["candidate_text"] = reply.candidate_text or ""
             changes["offer_phrase_used"] = self._offer_phrase_said()
+        if self._sight is not None:  # SIGHT hook: the camera rules, once the first packet came
+            sight = self._sight_guard_for(reply)
+            if sight is not None:
+                changes["sight"] = sight
         return _dataclass_replace(ctx, **changes) if changes else ctx
 
     def _offer_phrase_said(self) -> bool:
@@ -9528,6 +9566,14 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin):  # M-MEDIA, M-INTEGRITY h
                     "digest": hit.digest,
                 }
             )
+            _log.warn(
+                "unknown_event",
+                error_type=hit.log_key,
+                error_category=hit.rule,
+                phase=reply.phase,
+                turn_index=reply.candidate_index,
+            )
+        for hit in getattr(guard, "sight_hits", ()):  # SIGHT: logged only, never a guard row (empty when off)
             _log.warn(
                 "unknown_event",
                 error_type=hit.log_key,
