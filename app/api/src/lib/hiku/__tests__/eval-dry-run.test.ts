@@ -105,6 +105,11 @@ describe('calibration slice 2: the continuous engine in the evaluation', () => {
     const a = outcome.results.find((r) => r.trace.spec.id.startsWith('a-'))!;
     expect(a.trace.steps.length).toBe(a.trace.turns.filter((t) => t.ran).length);
     expect(readFileSync(path.join(outcome.dir, 'summary.md'), 'utf8')).toContain('continuous engine');
+    // Review finding 8: every Confirm card of the g, h and w cases comes with words.
+    const cardCases = outcome.results.filter((r) => /^[ghw]/.test(r.trace.spec.id));
+    expect(cardCases.length).toBeGreaterThan(5);
+    for (const r of cardCases) expect(r.checks.find((c) => c.id === 'card_with_text')?.status, r.trace.spec.id).not.toBe('fail');
+    expect(cardCases.some((r) => r.checks.find((c) => c.id === 'card_with_text')?.status === 'pass')).toBe(true);
     // Review finding 6: no actions block in this engine, so never "did not parse".
     for (const f of readdirSync(outcome.dir).filter((n) => n.endsWith('.md'))) expect(readFileSync(path.join(outcome.dir, f), 'utf8'), f).not.toContain('did not parse');
   }, 180_000);

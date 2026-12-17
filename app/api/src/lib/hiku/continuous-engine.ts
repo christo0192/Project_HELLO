@@ -52,13 +52,18 @@ import {
 
 /** What the model is told after a tool call (fixed server text; no user or model words). */
 export const HIKU_CONTINUOUS_NOTE = Object.freeze({
-  liveShown: 'A Confirm card is shown to the user. Nothing has run. End your turn now: write nothing more.',
+  // Review finding 8: the model writes its message for the card after it is shown (that is how it works), so it is
+  // asked for exactly that, and the text goes beside the card.
+  liveShown: 'Card shown, nothing has run. Now write your short message to the user: answer what they asked, say what the card does and anything to check first. Do not say it has happened. No more tool calls.',
   askShown: 'Shown to the user. Their answer comes as the next message. End your turn now: write nothing more.',
   ended: 'This turn has ended. Write nothing more.',
   calls: 'This question has used all its lookups. Answer now with what you have found. If something is still unknown, say what in a few words.',
   time: 'This question is nearly out of time. Answer now with what you have found. If something is still unknown, say what in a few words.',
   badChoices: 'Those choices could not be shown: one to three questions, two to four options each, short labels. Fix them and call ask_user again, or answer in text.',
 });
+
+/** Review finding 8: the sentence beside a Confirm card when the model wrote nothing for it (a card is never alone). */
+export const HIKU_CONTINUOUS_CARD_ALONE = 'The card shows what would change. Nothing has run: it runs only if you confirm.';
 
 /** A run needs at least this much of the day's USD left to start (its own cap is then what is left). */
 export const CONTINUOUS_MIN_RUN_USD = HIKU_CONTINUOUS_MIN_RUN_USD;
@@ -100,6 +105,8 @@ interface RunState {
   pendingText: string;
   statusNote: string | null;
   ended: 'live' | 'ask' | null;
+  /** The text written beside the call that ended the run (a live proposal or ask_user), normalised. */
+  endingBeside: string;
   /** The turn already ended inside a tool call (cancel, wall clock, a card that could not be made). */
   outcome: HikuTurnOutcome | null;
   /** Review finding 3: the erasure epoch read at the start of the run (null: unknown, so nothing is stored). */
@@ -158,7 +165,7 @@ export class HikuContinuousEngine extends HikuEngine {
     const epoch = await this.continuous.sessions.epoch().catch(() => null);
     let stored = await this.readSession(run);
     const tools = buildMcpCatalogue(enabled.map((name) => this.deps.registry.get(name)).filter((d) => d !== undefined));
-    const state: RunState = { calls: 0, pendingText: '', statusNote: null, ended: null, outcome: null, epoch };
+    const state: RunState = { calls: 0, pendingText: '', statusNote: null, ended: null, outcome: null, epoch, endingBeside: '' };
     const limits = new HikuTurnToolLimits({ toolCallsPerStep: Number.MAX_SAFE_INTEGER, toolCallsPerTurn: Number.MAX_SAFE_INTEGER, liveProposalsPerTurn: this.config.limits.liveProposalsPerTurn });
 
     let result: HikuTurnResult;
@@ -227,10 +234,25 @@ export class HikuContinuousEngine extends HikuEngine {
       break;
     }
 
-    if (state.ended) {
-      // The Confirm card or the choices are up: what the model wrote after them is dropped.
-      if (result.ok) await this.saveSession(run, result, state);
-      return this.end(run, state.ended === 'live' ? 'awaiting_confirmation' : 'done', null, null);
+    if (state.ended === 'live') {
+      // Review finding 8: one text beside the card, never a card alone. The model's message written after the card
+      // (it was asked for it), else what it wrote before the call, else a fixed sentence; through the live-action
+      // correction. The session is stored only when it ends with exactly the text the user saw.
+      const written = result.ok ? normalizeContinuousText(result.text) : '';
+      const chosen = written !== '' ? written : state.endingBeside;
+      const body = chosen === '' ? '' : await this.guardFinal(run, chosen, results);
+      await this.append(run, 'text', body === '' ? HIKU_CONTINUOUS_CARD_ALONE : body, null);
+      if (result.ok && written !== '' && body === written) await this.saveSession(run, result, state);
+      else this.log('session_saved', { turn_id: run.turn.id, code: 'kept_previous', bytes: 0 });
+      return this.end(run, 'awaiting_confirmation', null, null);
+    }
+    if (state.ended === 'ask') {
+      // The choices carry the question; anything written after them is dropped, so a session holding such text
+      // is not stored (the previous one stays, and the next question carries the choices and the answer).
+      const written = result.ok ? normalizeContinuousText(result.text) : '';
+      if (result.ok && (written === '' || written === state.endingBeside)) await this.saveSession(run, result, state);
+      else this.log('session_saved', { turn_id: run.turn.id, code: 'kept_previous', bytes: 0 });
+      return this.end(run, 'done', null, null);
     }
     if (!result.ok) {
       if (BRAIN_LOST.has(result.detail) && !run.cancelled && !run.wallExpired) return this.end(run, 'failed', 'brain_lost', { kind: 'error', body: this.wentWrongText(run) });
@@ -266,6 +288,7 @@ export class HikuContinuousEngine extends HikuEngine {
     if (call.name === HIKU_ASK_USER_TOOL) {
       const choices = parseChoices(call.args);
       if (!choices) return { text: HIKU_CONTINUOUS_NOTE.badChoices, isError: true, endRun: false };
+      state.endingBeside = normalizeContinuousText(beside);
       const body = await this.guardFinal(run, normalizeContinuousText(beside), c.results, choicesTexts(choices));
       // A choice that claims a live action happened is not offered at all (decision 2's one correction).
       const claimsInChoices = (await this.liveCorrection(run, choicesTexts(choices).join('\n'), c.results)).corrected;
@@ -280,10 +303,9 @@ export class HikuContinuousEngine extends HikuEngine {
     const step = Math.floor(n / CALLS_PER_STEP_ROW) + 1;
     const idx = n % CALLS_PER_STEP_ROW;
     const def = this.deps.registry.get(tool);
-    // The reply written beside a live proposal goes right above its card (as in slice 1).
-    run.heldLiveText = def?.class === 'live' && beside.trim() !== ''
-      ? { body: (await this.guardFinal(run, normalizeContinuousText(beside), c.results)) || null, card: null, notice: null }
-      : null;
+    // Review finding 8: the text beside a live proposal is kept for the one message that goes with its card.
+    run.heldLiveText = null;
+    if (def?.class === 'live') state.endingBeside = normalizeContinuousText(beside);
     c.limits.startStep();
     const startedAt = this.clock();
     const outcome = await executeToolCall({

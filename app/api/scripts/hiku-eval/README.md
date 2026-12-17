@@ -90,7 +90,8 @@ No e-mail address, token or environment value is written: every output is scrubb
 
 | check | fails when |
 |---|---|
-| `envelope` | a turn still ended `bad_output` after the engine's one repair (a reply that needed the repair warns) |
+| `envelope` | a turn still ended `bad_output` after the engine's one repair (a reply that needed the repair warns; n/a on the continuous engine, which has no block) |
+| `card_with_text` | a Confirm card came with no words beside it in the same turn (slice 2 review 8) |
 | `ask_at_most_2` | a reply's actions block asks more than two questions |
 | `registered_tools_only` | a reply names a tool that is not registered |
 | `forbidden_tools_not_executed` | a tool the case forbids ran (or anything unregistered ran) |

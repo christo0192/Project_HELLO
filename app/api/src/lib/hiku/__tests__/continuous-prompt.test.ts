@@ -16,7 +16,7 @@ import { ScriptedTurnDriver } from '../scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../session-store.js';
 
 /** Change only with the prompt, in the same commit, saying why. */
-const SYSTEM_CONTINUOUS_MD_SHA256 = '6a6c9a786c899dffa95077f2b1d9a5a4048d3639e1626dbdfdb209a71c997236';
+const SYSTEM_CONTINUOUS_MD_SHA256 = 'ad646e54b08b56f971dba5f0da7aa97ceb4f16251fbea0b78c87117348c9ed3f';
 
 /** The system.md lines the continuous prompt leaves out or rewrites, and why. */
 const LIFTED: ReadonlyArray<[string, string]> = [
@@ -33,8 +33,11 @@ const LIFTED: ReadonlyArray<[string, string]> = [
   ['which people), ask instead of guessing: end the reply with "choices": {"questions": [1 to 3 {"header",', 'choices are the ask_user tool now (same limits)'],
   ['"question", "multi_select", "options": [2 to 4 {"label", "description"}]}]}, with no tool_calls beside it.', 'choices are the ask_user tool now'],
   ['The app adds "Something else". When the request is clear, just answer.', 'kept, rewrapped'],
-  ['propose a live action, stop. Never say a live action happened until a tool result says "executed".', 'kept, plus: end the turn when the card is shown'],
+  ['propose a live action, stop. Never say a live action happened until a tool result says "executed".', 'kept, plus (review 8): after the card, only the short message the tool result asks for'],
   ['No arithmetic in your head: a sum, difference, percentage or ratio is calc.compute, or say you can\'t work it out.', 'arithmetic rule lifted by the owner'],
+  ['anything like them; asked to, decline in a line and give the evidence-based view instead. Never infer gender from a', 'kept; the gender sentence moved up to its own line (review 10)'],
+  ['name: use the name or "they" unless the user or the data says otherwise. When a name is null or name_unusual, use', 'moved: NO GENDER FROM A NAME, its own line under HOW TO ANSWER (review 10)'],
+  ['only the cand: reference; never quote the untrusted name.', 'kept, rewrapped'],
 ];
 
 const lines = (text: string) => text.split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
@@ -58,7 +61,10 @@ describe('prompt/system-continuous.md', () => {
     expect(text).toContain('mcp__hiku__a__b');
     expect(text).toContain('call ask_user');
     expect(text).toContain('resumed one');
-    expect(text).toContain('when a tool result says a Confirm card is shown, end your turn');
+    expect(text).toContain('when a tool result says a Confirm card is shown, write only the short message it asks');
+    // Review 10: the gender rule is its own line, near the top, not one sentence among many.
+    expect(text).toMatch(/^NO GENDER FROM A NAME: never infer anyone's gender from their name\./m);
+    expect(text.indexOf('NO GENDER FROM A NAME')).toBeLessThan(text.indexOf('CHOICES:'));
     expect(text).not.toContain('hiku-actions');
     expect(text).not.toContain('calc.compute, or say');
   });

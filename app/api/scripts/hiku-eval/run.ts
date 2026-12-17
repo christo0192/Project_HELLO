@@ -578,6 +578,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   const enabledNames = new Set(plain.enabledFor({ role: spec.role, capabilities: ctx.config.capabilities }));
   const enabledTools = plain.list().map((d) => ({ name: d.name, class: d.class, enabled: enabledNames.has(d.name) }));
   const rec = new CaseRecorder(spec, registryNames, enabledTools, ctx.config.context.maxMessages);
+  rec.trace.engine = ctx.engine;
   const registry = new HikuToolRegistry(recordingTools(baseTools, rec));
   const systemPrompt: HikuSystemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
   const recStore = recordingStore(store, rec);
