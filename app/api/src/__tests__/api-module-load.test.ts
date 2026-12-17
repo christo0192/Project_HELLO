@@ -1,0 +1,28 @@
+/**
+ * The API's modules load in real Node, whichever is entered first. On 2026-12-17 a new import made
+ * runtime-workers.ts load before runtime-health.ts, which import each other: the server crashed at
+ * startup ("Cannot access 'ASHBY_INGESTION_QUEUE' before initialization") while every test passed,
+ * because vitest's own module loader does not fail on such a cycle. So this one runs `node`.
+ */
+import { describe, it, expect } from 'vitest';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const API = fileURLToPath(new URL('../../', import.meta.url));
+const run = promisify(execFile);
+
+describe('the API loads in real Node', () => {
+  it.each([
+    'app.ts', // what index.ts imports first
+    'routes/candidates.ts',
+    'integrations/ashby/runtime-workers.ts',
+    'integrations/ashby/runtime-health.ts',
+    'integrations/ashby/runtime.ts',
+  ])('%s', async (entry) => {
+    const { stdout } = await run(process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', `await import('./src/${entry}'); console.log('loaded'); process.exit(0);`],
+      { cwd: API, timeout: 90_000, env: { ...process.env, SUPABASE_URL: 'http://127.0.0.1:9', SUPABASE_SERVICE_ROLE_KEY: 'x' } });
+    expect(stdout).toContain('loaded');
+  }, 100_000);
+});

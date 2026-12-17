@@ -159,18 +159,11 @@ import type {
 import { MAX_FILE_HANDLE_LEN } from './client.js';
 import { isAshbyError, type AshbyErrorCategory } from './errors.js';
 import type { AshbySignalPayload, EnabledMappingLoader } from './ports.js';
+import {
+  ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE, PROFILE_MAX_JOB_ATTEMPTS, profileDedupKey,
+} from './profile-queue.js';
 
-/** Queue name for the ephemeral resume ingestion of one application link. */
-export const ASHBY_INGESTION_QUEUE = 'ashby.ingestion';
-
-/**
- * Queue name for the Ashby profile job of one application link (M017,
- * ADR-0018): classify an application that arrived with no resume, or whose
- * resume could not be read (B3), as phone parsing, or fetch the Ashby number
- * for a resume whose own number was undialable (D3). Runs on the main Ashby
- * runner; the scanner gate there only ever holds `ashby.ingestion`.
- */
-export const ASHBY_PROFILE_QUEUE = 'ashby.profile';
+export { ASHBY_INGESTION_QUEUE, ASHBY_PROFILE_QUEUE, profileDedupKey } from './profile-queue.js';
 
 /**
  * How long after import an application with no resume waits before the
@@ -183,9 +176,6 @@ export const ASHBY_PROFILE_QUEUE = 'ashby.profile';
  * delay applies after a resume rests in `failed_review` (B3), for that reason.
  */
 export const PROFILE_CLASSIFY_DELAY_MS = 15 * 60_000;
-
-/** Bounded retry for one profile job. The sweep is the backstop, not this. */
-const PROFILE_MAX_JOB_ATTEMPTS = 3;
 
 /** Base cadence of the `profile_sweep` loop (see the loop for what it bounds). */
 const PROFILE_SWEEP_INTERVAL_MS = 600_000;
@@ -677,30 +667,6 @@ export { MATERIALIZE_FAILED_REASON } from './resume-ingestion.js';
 /** Deterministic dedup key for one link's ingestion. */
 export function ingestionDedupKey(applicationLinkId: string): string {
   return `ashby:ingestion:${applicationLinkId}`;
-}
-
-/**
- * Deterministic dedup key for one link's profile job. Shared by the import,
- * the D3 and `failed_review` (B3) triggers and the sweep, so all of them
- * collapse onto one live job.
- */
-export function profileDedupKey(applicationLinkId: string): string {
-  return `ashby-profile:${applicationLinkId}`;
-}
-
-/**
- * An administrator saved a number for a first call still waiting on its checks. Its own key: a
- * delayed classification job of the same link must not swallow it.
- */
-export async function enqueueNumberSavedCheck(
-  queue: { enqueue(name: string, payload: unknown, options: { dedupKey: string; maxAttempts: number }): Promise<unknown> },
-  applicationLinkId: string,
-): Promise<void> {
-  await queue.enqueue(ASHBY_PROFILE_QUEUE, { applicationLinkId, numberSaved: true }, {
-    dedupKey: `${profileDedupKey(applicationLinkId)}:number:${Date.now()}`,
-    maxAttempts: PROFILE_MAX_JOB_ATTEMPTS,
-  });
-  wake('queue:ashby.profile');
 }
 
 /**
