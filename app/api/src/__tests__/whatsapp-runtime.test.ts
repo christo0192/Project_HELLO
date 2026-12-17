@@ -919,17 +919,15 @@ describe('M052 Lexy: the chat worker', () => {
 });
 
 describe('M052 Lexy: the runtime and the CLI', () => {
-  it('reconcile runs Lexy\'s pass too; the auto loops run inside the same runtime; nothing is built when dark', async () => {
+  it('reconcile runs Lexy\'s pass too; nothing is built when dark', async () => {
     const store = fakeStore();
     const lexy = fakeLexyStore({ reconcile: () => ({ status: 'not_deployed' }) });
-    const auto = { workerTick: vi.fn(async () => true), sweepTick: vi.fn(async () => false) };
-    const rt = createWhatsappRuntime({ env: LIVE_ENV, store, lexyStore: lexy, lexyAuto: auto, lexyPreflight: null,
+    const rt = createWhatsappRuntime({ env: LIVE_ENV, store, lexyStore: lexy, lexyPreflight: null,
       lexyBooking: () => ({ publicOn: false, bookUrl: null, requireR1Stage: false }), client: { sendTemplate: vi.fn(), sendReply: vi.fn() } })!;
     await rt.tickAll();
     expect(lexy.calls.map((c) => c[0])).toEqual(expect.arrayContaining(['firstToday', 'plan', 'reconcile']));
-    expect(auto.workerTick).toHaveBeenCalledTimes(1);
     await rt.stop();
-    expect(createWhatsappRuntime({ env: {}, store, lexyStore: lexy, lexyAuto: auto })).toBeNull();
+    expect(createWhatsappRuntime({ env: {}, store, lexyStore: lexy })).toBeNull();
   });
 
   it('a Christy handoff lists its question for staff (both bots, design 4.7); other outcomes do not', async () => {

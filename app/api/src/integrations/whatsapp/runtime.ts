@@ -20,8 +20,8 @@
  *   - the reconcile loop also runs whatsapp_lexy_reconcile (booked, reminders due, expiry);
  *   - the chat loop also runs Lexy's chat (lexy-chat-worker.ts), and lists the question behind each of
  *     Christy's handoffs (the approved "no detail" line) for staff, as Lexy's are;
- *   - whatsapp-lexy-auto (15 s) and whatsapp-lexy-sweep (30 min): the automatic R1 trigger
- *     (lexy-auto.ts), which does nothing while the lexy_auto switch is off.
+ * The automatic R1 trigger (lexy-auto.ts) runs in the Ashby runtime (ashby/runtime-workers.ts), next to
+ * the signal worker and the Ashby client it needs, not here: one place, so it never runs twice.
  *
  * Every switch is read per tick. Logs: codes and counts only.
  */
@@ -54,15 +54,7 @@ export const WHATSAPP_RUNTIME_BOUNDS = Object.freeze({
   reconcilePollMs: 60_000,
   chatPollMs: 10_000,
   reconcileBatch: 200,
-  lexyAutoPollMs: 15_000,
-  lexySweepPollMs: 30 * 60_000,
 });
-
-/** The automatic R1 trigger's two loops (lexy-auto.ts, Builder 1). Each answers true when it did work. */
-export interface LexyAutoLoops {
-  workerTick(): Promise<boolean>;
-  sweepTick(): Promise<boolean>;
-}
 
 export interface WhatsappRuntimeHandle {
   scheduler: LoopSchedulerHandle;
@@ -80,7 +72,6 @@ export interface WhatsappRuntimeOptions {
   lexyStore?: LexyStore;
   lexyBooking?: () => LexyBooking;
   lexyPreflight?: ((ashbyApplicationId: string | null | undefined) => Promise<LexyPreflightResult>) | null;
-  lexyAuto?: LexyAutoLoops | null;
 }
 
 /**
@@ -123,7 +114,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     const requireR1Stage = lexyBooking().requireR1Stage;
     return (id) => runLexyPreflight({ ashby: client, facts: (views, req) => facts.facts(views, req), requireR1Stage }, id);
   };
-  const lexyAuto: LexyAutoLoops | null = options.lexyAuto === undefined ? null : options.lexyAuto;
+
   const logger = createLogger('whatsapp');
   const log = (event: string, fields: Record<string, string | number | boolean>): void => {
     const code = typeof fields.code === 'string' ? fields.code : typeof fields.kind === 'string' ? fields.kind : undefined;
@@ -199,25 +190,6 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     }
   };
 
-  const lexyAutoTick = async (): Promise<boolean> => {
-    if (lexyAuto === null) return false;
-    try {
-      return await lexyAuto.workerTick();
-    } catch {
-      log('whatsapp_lexy_auto_throw', {});
-      return false;
-    }
-  };
-
-  const lexySweepTick = async (): Promise<boolean> => {
-    if (lexyAuto === null) return false;
-    try {
-      return await lexyAuto.sweepTick();
-    } catch {
-      log('whatsapp_lexy_sweep_throw', {});
-      return false;
-    }
-  };
 
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
@@ -226,8 +198,6 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       { name: 'whatsapp-sender', intervalMs: WHATSAPP_RUNTIME_BOUNDS.senderPollMs, idleCeilingMs: 60_000, tick: senderTick },
       { name: 'whatsapp-reconcile', intervalMs: WHATSAPP_RUNTIME_BOUNDS.reconcilePollMs, idleCeilingMs: 60_000, tick: reconcileTick },
       { name: 'whatsapp-chat', intervalMs: WHATSAPP_RUNTIME_BOUNDS.chatPollMs, idleCeilingMs: 60_000, tick: chatTick },
-      { name: 'whatsapp-lexy-auto', intervalMs: WHATSAPP_RUNTIME_BOUNDS.lexyAutoPollMs, idleCeilingMs: 60_000, tick: lexyAutoTick },
-      { name: 'whatsapp-lexy-sweep', intervalMs: WHATSAPP_RUNTIME_BOUNDS.lexySweepPollMs, idleCeilingMs: WHATSAPP_RUNTIME_BOUNDS.lexySweepPollMs, tick: lexySweepTick },
     ],
   });
 
@@ -237,7 +207,6 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       await senderTick();
       await chatTick();
       await reconcileTick();
-      await lexyAutoTick();
     },
     async stop() {
       await scheduler.stop();
