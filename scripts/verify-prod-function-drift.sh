@@ -90,6 +90,8 @@
 # regprocedure cast), pinned on `phone_due_sibling_blocked`.
 # 0215 (Christy reads 1,500 characters of the job description) re-declares get_phone_assessment_state
 # (0070 plus one marked line), pinned on `left(v_role.jd, 1500)`, which no earlier body contains.
+# 0219 (R1 integrity utterances) re-declares erase_r1_integrity_rows (0173 plus one delete), pinned on
+# `r1_integrity_utterances`, which 0173's body does not contain.
 #
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
@@ -152,6 +154,7 @@ CHECKS=(
   "screening_v2.partner_cancel_phone_assessment(uuid,uuid,timestamptz)|partner_call_now_clear"
   "screening_v2.list_phone_call_now_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"
   "screening_v2.get_phone_assessment_state(uuid)|left(v_role.jd, 1500)"
+  "screening_v2.erase_r1_integrity_rows()|r1_integrity_utterances"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

@@ -26,7 +26,8 @@
 --   I11 behavioural privilege proof as anon, authenticated and service_role.
 --   I12 0219 r1_integrity_utterances: catalog posture, the CHECKs (closed kind, speaker and kind
 --       paired, text and source for her lines only, the turn range, 400 characters), the idempotency
---       key, append-only, the erase guard, the erase (no row of the session left in ANY
+--       key (and the API's ON CONFLICT DO NOTHING), append-only, the flag of the same session only,
+--       the erase guard, the erase (no row of the session left in ANY
 --       r1_integrity_* table that has a session_id), the cascades and the privileges.
 --
 -- Fixture ids live in 7d000000-0000-4000-8000-<kind:4><n:8>; candidate names are "integrity assert
@@ -825,6 +826,9 @@ $$;
 do $$
 declare
   s uuid := _r1_int_tests.attempt(13);
+  other uuid := _r1_int_tests.attempt(18);
+  own_flag uuid;
+  other_flag uuid;
   u uuid;
 begin
   u := _r1_int_tests.utterance(s);
@@ -871,6 +875,8 @@ begin
     format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":100001}'), '23514');
   perform _r1_int_tests.raises('I12 played_ms is never negative',
     format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":31,"played_ms":-1}'), '23514');
+  perform _r1_int_tests.raises('I12 played_ms is at most one hour (3600000)',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"transcript_turn_index":31,"played_ms":3600001}'), '23514');
   perform _r1_int_tests.raises('I12 an episode id is bounded (64 characters)',
     format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, jsonb_build_object('transcript_turn_index', 32, 'episode_id', repeat('e', 65))), '23514');
   perform _r1_int_tests.raises('I12 an episode id is never empty',
@@ -895,6 +901,21 @@ begin
     format('update screening_v2.r1_integrity_utterances set interrupted = true where id = %L', u), 'P0001', 'r1_integrity_append_only');
   perform _r1_int_tests.raises('I12 an utterance''s text is never rewritten',
     format('update screening_v2.r1_integrity_utterances set text = %L where id = %L', 'something else', u), 'P0001', 'r1_integrity_append_only');
+
+  -- The flag link: only a flag of the same session (another session's erase would cascade into this row).
+  own_flag := _r1_int_tests.flag(s);
+  other_flag := _r1_int_tests.flag(other);
+  perform _r1_int_tests.raises('I12 a flag of another session is refused',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, jsonb_build_object('transcript_turn_index', 36, 'flag_id', other_flag)),
+    'P0001', 'r1_integrity_flag_mismatch');
+  u := _r1_int_tests.utterance(s, jsonb_build_object('transcript_turn_index', 37, 'flag_id', own_flag));
+  perform _r1_int_tests.assert('I12 a flag of the same session is accepted',
+    (select x.flag_id = own_flag from screening_v2.r1_integrity_utterances x where x.id = u));
+  u := _r1_int_tests.utterance(s, '{"transcript_turn_index":38,"flag_id":null}');
+  perform _r1_int_tests.assert('I12 no flag is accepted',
+    (select x.flag_id is null from screening_v2.r1_integrity_utterances x where x.id = u));
+  perform _r1_int_tests.assert('I12 the other session''s flag link is accepted for its own session',
+    _r1_int_tests.utterance(other, jsonb_build_object('flag_id', other_flag)) is not null);
 end;
 $$;
 
@@ -984,6 +1005,25 @@ begin
     'select * from screening_v2.r1_integrity_utterances');
   perform _r1_int_tests.works_as('service_role', 'I12 the API stores an utterance',
     format('select _r1_int_tests.utterance(%L, %L::jsonb)', p, '{"transcript_turn_index":52}'));
+  -- The API's idempotent post: a retried row is a no-op, never an error and never a second row. The
+  -- check runs inside the role switch (works_as undoes everything after it).
+  perform _r1_int_tests.works_as('service_role', 'I12 a retried post (ON CONFLICT DO NOTHING) succeeds and leaves one row',
+    format($q$do $x$
+begin
+  insert into screening_v2.r1_integrity_utterances (session_id, round_id, episode_id, kind, speaker, transcript_turn_index, text, source)
+  values (%1$L, %2$L, 'ep-9', 'face_first', 'bot', 53, 'first post', 'generated')
+  on conflict (session_id, speaker, transcript_turn_index) do nothing;
+  insert into screening_v2.r1_integrity_utterances (session_id, round_id, episode_id, kind, speaker, transcript_turn_index, text, source)
+  values (%1$L, %2$L, 'ep-9', 'face_first', 'bot', 53, 'retried post', 'generated')
+  on conflict (session_id, speaker, transcript_turn_index) do nothing;
+  if (select count(*) from screening_v2.r1_integrity_utterances x
+       where x.session_id = %1$L and x.speaker = 'bot' and x.transcript_turn_index = 53) <> 1
+     or (select x.text from screening_v2.r1_integrity_utterances x
+          where x.session_id = %1$L and x.speaker = 'bot' and x.transcript_turn_index = 53) <> 'first post' then
+    raise exception 'the retried post did not leave exactly the first row';
+  end if;
+end
+$x$ $q$, p, (select a.round_id from screening_v2.interview_round_attempts a where a.session_id = p)));
 end;
 $$;
 

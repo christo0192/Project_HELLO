@@ -124,6 +124,12 @@ describe('0219: the guards', () => {
     expect(code).toContain('before insert on screening_v2.r1_integrity_utterances for each row execute function screening_v2.r1_integrity_utterance_guard_insert();');
   });
 
+  it('a flag of another session is refused (its erase would cascade into this row); an unknown one is left to the foreign key', () => {
+    const fn = functionText(code, 'r1_integrity_utterance_guard_insert');
+    expect(fn).toContain('if new.flag_id is not null then select f.session_id into v_flag_session from screening_v2.r1_integrity_flags f where f.id = new.flag_id;');
+    expect(fn).toContain("if found and v_flag_session is distinct from new.session_id then raise exception 'r1_integrity_flag_mismatch' using errcode = 'p0001';");
+  });
+
   it('append-only through 0173\'s r1_integrity_append_only', () => {
     expect(code).toContain('before update on screening_v2.r1_integrity_utterances for each row execute function screening_v2.r1_integrity_append_only();');
   });
@@ -169,7 +175,9 @@ describe('0219: the real-SQL proof stays wired into CI', () => {
     expect(sql).toContain('-- I12. 0219 r1_integrity_utterances');
     for (const label of ['I12 a candidate row carries no text', 'I12 an unknown kind', 'I12 a turn index above 100000',
       'I12 her text is at most 400 characters', 'I12 the same (session, speaker, turn index) twice',
-      'I12 the tombstone leaves no row of the session in ', 'I12 an erased attempt refuses an utterance']) {
+      'I12 the tombstone leaves no row of the session in ', 'I12 an erased attempt refuses an utterance',
+      'I12 a flag of another session is refused', 'I12 a flag of the same session is accepted', 'I12 no flag is accepted',
+      'I12 played_ms is at most one hour (3600000)', 'I12 a retried post (ON CONFLICT DO NOTHING) succeeds and leaves one row']) {
       expect(sql).toContain(`'${label}`);
     }
   });

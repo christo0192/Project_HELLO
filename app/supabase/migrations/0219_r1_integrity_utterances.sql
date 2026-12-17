@@ -18,8 +18,9 @@
 --      candidate rows carry neither (their words stay in the transcript).
 --   §2 the guards: BEFORE INSERT refuses a row for an attempt whose recording is erased or asked to be
 --      (`r1_integrity_erased`, under a FOR SHARE lock on the recording row, as 0173 and 0174), so an
---      erase and a write are serialised and the erase always wins; BEFORE UPDATE is 0173's
---      r1_integrity_append_only (no update at all).
+--      erase and a write are serialised and the erase always wins; it also refuses a flag_id of
+--      another session (`r1_integrity_flag_mismatch`), whose erase would otherwise cascade-delete
+--      this session's row; BEFORE UPDATE is 0173's r1_integrity_append_only (no update at all).
 --   §3 erase_r1_integrity_rows: 0173's body (the newest; no later migration replaced it), unchanged,
 --      plus the delete of this table. Same signature, same security definer and search_path.
 --   §90 RLS on with no policy; anon, authenticated and PUBLIC closed; service_role gets SELECT and
@@ -89,9 +90,10 @@ create index if not exists idx_r1_integrity_utterances_flag
 -- ---------------------------------------------------------------------------------------------
 -- §2. Guards
 -- ---------------------------------------------------------------------------------------------
--- BEFORE INSERT: never for an erased (or erase-requested) attempt. 0173's r1_integrity_guard_insert
--- checks only the tables it names, so this table has its own guard (as 0174's jobs do) and 0173's
--- function is left as it is.
+-- BEFORE INSERT: never for an erased (or erase-requested) attempt, and never with a flag of another
+-- session (the flag link cascades, so another session's erase would delete this session's row).
+-- 0173's r1_integrity_guard_insert checks only the tables it names, so this table has its own guard
+-- (as 0174's jobs do) and 0173's function is left as it is.
 create or replace function screening_v2.r1_integrity_utterance_guard_insert()
 returns trigger
 language plpgsql
@@ -101,6 +103,7 @@ as $$
 declare
   v_status text;
   v_requested timestamptz;
+  v_flag_session uuid;
 begin
   -- FOR SHARE: an erase (the tombstone UPDATE) waits for this write, or this write waits for the
   -- erase and then sees the tombstone. Either way no utterance of an erased attempt survives.
@@ -110,6 +113,16 @@ begin
      for share;
   if found and (v_status = 'deleted' or v_requested is not null) then
     raise exception 'r1_integrity_erased' using errcode = 'P0001';
+  end if;
+  -- The flag must be this session's (a flag's session never changes: 0173's update rule). An unknown
+  -- flag id is left to the foreign key.
+  if new.flag_id is not null then
+    select f.session_id into v_flag_session
+      from screening_v2.r1_integrity_flags f
+     where f.id = new.flag_id;
+    if found and v_flag_session is distinct from new.session_id then
+      raise exception 'r1_integrity_flag_mismatch' using errcode = 'P0001';
+    end if;
   end if;
   return new;
 end;
