@@ -357,6 +357,8 @@ export interface SwitchCopy {
   on: string;
   /** One line: what turning it OFF does. */
   off: string;
+  /** One line under the switch while it is off: how things are now, not what changed. */
+  whileOff: string;
 }
 
 /** Each switch in plain words: the confirmation says in one line what the change will do. */
@@ -366,42 +368,49 @@ export const SWITCH_COPY: Readonly<Record<WhatsappSwitchName, SwitchCopy>> = Obj
     bot: 'christy',
     on: "Christy will send a WhatsApp message about 10 minutes before her first call to each Hello Christy candidate.",
     off: 'Christy will call Hello Christy candidates without a WhatsApp message first.',
+    whileOff: "Christy calls Hello Christy candidates without a WhatsApp message first.",
   },
   cold: {
     title: 'New Lead question',
     bot: 'christy',
     on: 'Christy will ask New Lead candidates on WhatsApp first, and call only those who tap Yes.',
     off: 'Christy will stop asking new New Lead candidates on WhatsApp. Candidates already asked keep their answers.',
+    whileOff: "Christy does not ask New Lead candidates on WhatsApp.",
   },
   tests: {
     title: 'New Lead test mode',
     bot: 'christy',
     on: 'Christy will ask on WhatsApp only for New Lead applications in an active phone test.',
     off: 'The New Lead WhatsApp test ends.',
+    whileOff: "No New Lead test is running on WhatsApp.",
   },
   pause: {
     title: 'Pause all first messages',
     bot: 'both',
     on: 'No new first messages go out from Christy or Lexy. Replies, Stop and button taps keep working.',
     off: 'Christy and Lexy may send first messages again, within their switches and daily limits.',
+    whileOff: "Not paused. Christy and Lexy follow their own switches and daily limits.",
   },
   cold_rule: {
     title: 'New Lead rule',
     bot: 'christy',
     on: 'Switching the New Lead question on starts the rule again.',
     off: 'New Lead candidates who were never messaged will be called as before WhatsApp. Candidates already asked keep their answers.',
+    whileOff: "Not in force.",
   },
   lexy_manual: {
     title: 'Lexy invites by hand',
     bot: 'lexy',
     on: 'Staff can invite candidates to the AI interview on WhatsApp from HIKU.',
     off: 'Nobody can send new Lexy invites from HIKU. Chats already open carry on.',
+    whileOff: "Nobody can send Lexy invites from HIKU. Chats already open carry on.",
   },
   lexy_auto: {
     title: 'Lexy invites on R1',
     bot: 'lexy',
     on: 'From now on, each candidate who enters the R1 stage gets Lexy\'s WhatsApp invite. People already in R1 are not invited.',
     off: 'Candidates entering R1 no longer get Lexy\'s invite by themselves.',
+    whileOff: "Candidates who enter R1 do not get Lexy's invite by themselves.",
   },
 });
 

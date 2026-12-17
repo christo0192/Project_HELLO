@@ -228,7 +228,7 @@ function SwitchRow({
   onAsk: (name: WhatsappSwitchName, on: boolean, from: HTMLElement | null) => void;
 }) {
   const copy = SWITCH_COPY[name];
-  const line = checked ? copy.on : copy.off;
+  const line = checked ? copy.on : copy.whileOff;
   return (
     <div className="py-3 first:pt-0 last:pb-0" data-switch={name}>
       {canSwitch ? (

@@ -524,7 +524,7 @@ export function Layout() {
 
                 onIntent={intentFor("/whatsapp")}
                 label="WhatsApp"
-                icon={<WhatsAppIcon className="h-4 w-4" />}
+                icon={<WhatsAppIcon className="h-4 w-4" onAccent={/^\/whatsapp(?:\/|$)/.test(location.pathname)} />}
                 onNavigate={closeDrawer}
               />
             </NavGroup>

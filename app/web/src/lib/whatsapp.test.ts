@@ -147,7 +147,7 @@ describe('M052: Lexy on the staff screens', () => {
         'already_booked', 'r1_completed', 'application_closed', 'job_not_mapped', 'christy_in_progress', 'invite_exists',
         'do_not_contact', 'fraud_flag', 'no_on_file_email', 'not_active', 'stage_not_r1', 'daily_cap', 'window', 'something_new'].map(lexyRefusalLabel),
       ...QUESTION_TOPICS.map(topicLabel),
-      ...Object.values(SWITCH_COPY).flatMap((c) => [c.title, c.on, c.off]),
+      ...Object.values(SWITCH_COPY).flatMap((c) => [c.title, c.on, c.off, c.whileOff]),
       laneLabel('lexy'), fromLabel('lexy'), fromLabel('staff'),
     ];
     for (const line of lines) {
