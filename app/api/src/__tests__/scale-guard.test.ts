@@ -1294,6 +1294,7 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/hiku/change-log.ts', values: '[...actions]', sites: 1, why: 'the action names counted for the daily Ashby write cap: a constant list of two' },
   { file: 'lib/hiku/change-log.ts', values: 'from', sites: 1, why: 'the open outcomes a completion may come from: one or two constant states' },
   { file: 'integrations/ashby/stage-catalog.ts', values: 'christyIds', sites: 1, why: 'the Christy stage ids of the enabled mappings read, at most MAPPING_READ_CAP (50)' },
+  { file: 'integrations/ashby/stage-catalog.ts', values: 'jobIds', sites: 1, why: 'the AI Interview jobs of the enabled mappings read, at most MAPPING_READ_CAP (50)' },
   { file: 'integrations/ashby/stage-catalog.ts', values: 'planIds', sites: 1, why: 'the interview plans those Christy stages name, at most one per enabled mapping (50)' },
   { file: 'lib/attempt-consent-stage.ts', values: 'ids', sites: 2, why: "one candidate's call legs, and past the limit the read fails closed to unknown" },
   { file: 'lib/dsar.ts', values: 'sessionIds', sites: 1, why: "one data subject's sessions" },
