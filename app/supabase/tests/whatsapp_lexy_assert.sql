@@ -1123,6 +1123,50 @@ begin
 end;
 $$;
 
+-- L12g ("call me", FIXER B's call_ask flag): class yes + call_ask is a question for Lexy's chat, and
+-- changes nothing for Christy (her path never reads the flag).
+create function _wl.yes_call(p_link uuid, p_text text, p_at timestamptz, p_call_ask boolean)
+returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('callask-' || gen_random_uuid()::text), 'from_sha', _wl.digest(p_link),
+    'kind', 'text', 'class', 'yes', 'text', p_text, 'call_ask', case when p_call_ask then true end,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))), true, p_at);
+$$;
+do $$
+declare s constant text := 'L12g_call_ask'; l uuid; c1 uuid; c2 uuid; v jsonb; w jsonb; e uuid;
+begin
+  update screening_v2.whatsapp_lexy_invites set closed_reason = 'expired', closed_at = _wl.at(158) where closed_at is null;
+  perform _wl.reset();
+  perform _wl.switch('lexy_manual', true, _wl.at(158));
+  l := _wl.person(245);
+  perform _wl.req(l, _wl.at(158)); perform _wl.plan(_wl.at(158, 1)); perform _wl.send(_wl.at(158, 2));
+  v := _wl.yes_call(l, 'call me', _wl.at(158, 3), true);
+  perform _wl.ok(s, 'lexy_call_me_chat', v -> 'actions' ? 'chat' and not ('lexy_link' = any (_wl.replies(l)))
+                 and (_wl.inv(l)).chat_pending_at is not null, v::text);
+  v := _wl.yes_call(l, 'yes', _wl.at(158, 4), false);
+  perform _wl.ok(s, 'lexy_plain_yes_link', v -> 'actions' ? 'link', v::text);
+  -- Christy: two people, each with a warm thread written to today and a cycle waiting; one says
+  -- "call me" (flag on), the other "yes" (no flag): the same action, the same reply.
+  c1 := _wl.person(246); c2 := _wl.person(247);
+  for e in select x from unnest(array[c1, c2]) x loop
+    insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state, cycle_number, updated_at)
+    values (e, _wl.cand(e), _wl.k('role'), 'eligible', 1, _wl.at(158));
+    insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, last_outbound_at,
+                                               last_activity_at, created_at, updated_at)
+    values (e, _wl.cand(e), 'warm', _wl.digest(e), _wl.at(158, 1), _wl.at(158, 1), _wl.at(158, 1), _wl.at(158, 1));
+  end loop;
+  v := _wl.yes_call(c1, 'call me', _wl.at(158, 5), true);
+  w := _wl.yes_call(c2, 'yes', _wl.at(158, 5), false);
+  perform _wl.ok(s, 'christy_flag_ignored', v -> 'actions' = w -> 'actions' and not (v -> 'actions' ? 'chat')
+                 and (select array_agg(m.reply_code order by m.created_at) from screening_v2.whatsapp_messages m
+                       join screening_v2.whatsapp_threads t on t.id = m.thread_id where t.application_link_id = c1)
+                 is not distinct from
+                 (select array_agg(m.reply_code order by m.created_at) from screening_v2.whatsapp_messages m
+                       join screening_v2.whatsapp_threads t on t.id = m.thread_id where t.application_link_id = c2),
+                 v::text || ' / ' || w::text);
+end;
+$$;
+
 -- L12d (minors 1, 7, 9, 11): the person lock, "Send again", audit objects, the sweep's known list.
 do $$
 declare s constant text := 'L12d_staff'; l uuid; l2 uuid; l3 uuid; t uuid; q uuid; v jsonb; inv uuid; n integer;

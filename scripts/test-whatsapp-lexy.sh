@@ -10,7 +10,9 @@
 #
 # Order:
 #   1. apply every migration BEFORE 0222;
-#   2. apply 0222, then 0222 a SECOND time (idempotency), then every later one;
+#   2. hand screening_v2 to a role that is NOT a superuser (wa_migrator; Supabase's migration role is
+#      no superuser either, and a superuser hides what it would refuse), then apply 0222 under that
+#      role, then 0222 a SECOND time under it (idempotency), then every later one;
 #   3. load the Canary-0 fixture helpers (scripts/phone-canary/fixtures.sql);
 #   4. run app/supabase/tests/whatsapp_assert.sql (Christy, unchanged rules) and then
 #      app/supabase/tests/whatsapp_lexy_assert.sql (each one transaction, rolled back). A failed check
@@ -124,11 +126,58 @@ for f in "$MIG"/*.sql; do
   apply "$f"
 done
 
-log "applying $(basename "$TARGET")..."
-apply "$TARGET"
+# The migration role is no superuser (M052 fix round): screening_v2 and everything in it is handed to
+# wa_migrator, and 0222 runs under `set local role wa_migrator`, twice.
+log 'handing screening_v2 to a non-superuser migration role...'
+docker exec -i "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'wa_migrator') then
+    create role wa_migrator nologin nosuperuser nocreatedb nocreaterole;
+  end if;
+end $$;
+grant usage on schema extensions, auth, storage to wa_migrator;
+alter schema screening_v2 owner to wa_migrator;
+do $$
+declare r record;
+begin
+  for r in select c.oid::regclass as obj, c.relkind from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'screening_v2' and c.relkind in ('r', 'p', 'v', 'm') loop
+    execute format('alter %s %s owner to wa_migrator',
+                   case r.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end, r.obj);
+  end loop;
+  for r in select c.oid::regclass as obj from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'screening_v2' and c.relkind = 'S' and pg_get_userbyid(c.relowner) <> 'wa_migrator' loop
+    execute format('alter sequence %s owner to wa_migrator', r.obj);
+  end loop;
+  for r in select p.oid::regprocedure as f, p.prokind from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'screening_v2' loop
+    execute format('alter %s %s owner to wa_migrator',
+                   case r.prokind when 'p' then 'procedure' when 'a' then 'aggregate' else 'function' end, r.f);
+  end loop;
+end $$;
+SQL
+[ "$(docker exec "$CTR" psql -U postgres -tAc "select rolsuper from pg_roles where rolname = 'wa_migrator'")" = "f" ] \
+  || { log 'ERROR: wa_migrator must not be a superuser.'; exit 1; }
 
-log "applying $(basename "$TARGET") a second time (idempotency)..."
-apply "$TARGET"
+apply_as_migrator() {
+  local f="$1"
+  docker cp "$f" "$CTR:/tmp/$(basename "$f")" >/dev/null
+  if ! docker exec "$CTR" psql -U postgres -q -1 -v ON_ERROR_STOP=1 -c 'set local role wa_migrator' \
+        -f "/tmp/$(basename "$f")" >/tmp/whatsapp-lexy-migrate.log 2>&1; then
+    log "ERROR: $(basename "$f") failed as the non-superuser migration role:"
+    tail -30 /tmp/whatsapp-lexy-migrate.log
+    exit 1
+  fi
+}
+
+log "applying $(basename "$TARGET") as the non-superuser migration role..."
+apply_as_migrator "$TARGET"
+
+log "applying $(basename "$TARGET") a second time, as the same role (idempotency)..."
+apply_as_migrator "$TARGET"
+[ "$(docker exec "$CTR" psql -U postgres -tAc "select pg_get_userbyid(proowner) from pg_proc where proname = 'whatsapp_lexy_christy_busy'")" = "wa_migrator" ] \
+  || { log 'ERROR: 0222 did not run as wa_migrator.'; exit 1; }
 
 log "applying every migration after ${MIGRATION}..."
 for f in "$MIG"/*.sql; do

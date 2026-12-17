@@ -3212,6 +3212,16 @@ begin
       when v_kind = 'text' then coalesce(v_class, 'other')
       when v_kind = 'media' then 'media'
       else 'other' end);
+    -- ▼ 0222 lexy call ask
+    -- "call me" is a Yes for Christy (the class is decided before the thread is known, so the API marks
+    -- it `call_ask`); on a Lexy thread it is a question the chat answers. Only a Lexy thread reads the flag.
+    if v_action = 'yes' and v_kind = 'text'
+       and exists (select 1 from screening_v2.whatsapp_threads t where t.id = v_thr and t.lane = 'lexy') then
+      if v_item ->> 'call_ask' = 'true' then
+        v_action := 'other';
+      end if;
+    end if;
+    -- ▲ 0222 lexy call ask
     v_done := screening_v2.whatsapp_apply_action(
       v_thr, v_action, case when v_kind = 'button' then 'button' else 'text' end,
       v_at, v_paused, p_chat_enabled, p_now);

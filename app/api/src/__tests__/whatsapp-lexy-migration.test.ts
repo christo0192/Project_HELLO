@@ -56,7 +56,7 @@ describe('the four re-declared 0216 functions: 0216 byte for byte plus marked hu
     ['whatsapp_claim', ['claim', 'cold pause']],
     ['whatsapp_settle', ['settle']],
     ['whatsapp_apply_action', ['dispatch']],
-    ['whatsapp_record_inbound', ['route declare', 'route']],
+    ['whatsapp_record_inbound', ['route declare', 'route', 'call ask']],
   ];
   for (const [name, tags] of cases) {
     it(name, () => {
@@ -78,6 +78,12 @@ describe('the four re-declared 0216 functions: 0216 byte for byte plus marked hu
     expect(bodyIn(SQL, 'whatsapp_claim')).toContain("if r.purpose in ('lexy_invite', 'lexy_reminder') then");
     expect(bodyIn(SQL, 'whatsapp_settle')).toContain("if v_m.purpose in ('lexy_invite', 'lexy_reminder') then");
     expect(bodyIn(SQL, 'whatsapp_record_inbound')).toContain("if v_n > 1 and v_action = 'ambiguous' then");
+    // The call_ask flag (FIXER B, inbound.ts) is read only once the thread is known to be Lexy's.
+    const inbound = bodyIn(SQL, 'whatsapp_record_inbound');
+    const ask = inbound.slice(inbound.indexOf('-- ▼ 0222 lexy call ask'), inbound.indexOf('-- ▲ 0222 lexy call ask'));
+    expect(ask.indexOf("t.lane = 'lexy'")).toBeGreaterThan(-1);
+    expect(ask.indexOf("t.lane = 'lexy'")).toBeLessThan(ask.indexOf("v_item ->> 'call_ask'"));
+    expect(inbound.split("'call_ask'")).toHaveLength(2); // read in that hunk only
     // The routing helper does nothing for a number with no Lexy thread.
     expect(bodyIn(SQL, 'whatsapp_route_open_thread')).toContain("and t.lane = 'lexy'");
   });
