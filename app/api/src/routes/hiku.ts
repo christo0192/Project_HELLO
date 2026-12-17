@@ -18,7 +18,7 @@
  *   GET  /conversations                       my chats, most recent first
  *   GET  /conversations/:id                   one chat with its recent messages, active turn, card
  *   POST /conversations/:id/archive           archive my chat (never deletes)
- *   POST /conversations/:id/messages          store a message and queue a turn (202)
+ *   POST /conversations/:id/messages          store a message (or an answer to the chat's choices) and queue a turn (202)
  *   GET  /conversations/:id/events?after=N    long-poll (design 3.8)
  *   GET  /conversations/:id/progress          setup steps (from the database, S6) and the action log
  *   POST /turns/:id/cancel                    stop a turn
@@ -34,6 +34,7 @@ import { extractBearerToken } from '../lib/auth.js';
 import { recordAudit } from '../lib/audit.js';
 import { firstNameFromEmail } from '../lib/hiku/access.js';
 import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hiku/chat-store.js';
+import { hikuChoicesAnswerSchema, resolveChoicesAnswer } from '../lib/hiku/choices.js';
 import { declinePendingForNewMessage } from '../lib/hiku/confirm.js';
 import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
 import { hasBadText } from '../lib/hiku/pg-limits.js';
@@ -67,9 +68,17 @@ const createConversationSchema = z
 const postMessageSchema = z
   .object({
     client_message_id: z.string().regex(UUID_RE),
-    text: z.string().max(8_000),
+    // Calibration slice 1: with `choices_answer` the server writes the text itself (the answer in plain words).
+    text: z.string().max(8_000).optional(),
+    choices_answer: hikuChoicesAnswerSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((m) => (m.choices_answer === undefined) !== (m.text === undefined), 'text or choices_answer, not both');
+
+/** The fixed sentence when the choices were already answered (or a message was typed after them). */
+export const CHOICES_SETTLED_TEXT = 'Those choices were already answered. Type your answer instead.';
+
+
 
 function notFound(res: Response): void {
   res.status(404).json({ error: { code: 'not_found' } });
@@ -327,8 +336,9 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     try {
       const user = req.authUser!;
       const parsed = postMessageSchema.safeParse(req.body ?? {});
-      const text = parsed.success ? parsed.data.text.trim() : '';
-      if (!parsed.success || text === '' || hasBadText(text)) return fail(res, 400, 'invalid_request');
+      let text = parsed.success ? (parsed.data.text ?? '').trim() : '';
+      const answering = parsed.success ? parsed.data.choices_answer ?? null : null;
+      if (!parsed.success || (answering === null && text === '') || hasBadText(text) || (answering !== null && hasBadText(answering))) return fail(res, 400, 'invalid_request');
       const clientMessageId = parsed.data.client_message_id.toLowerCase();
       const c = await ownConversation(req, res);
       if (!c) return;
@@ -354,11 +364,23 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       const admission = await rt.engine.checkTurnAdmission(turnUser);
       if (!admission.ok) return fail(res, 409, admission.code, admission.message);
 
-      let message = repost ? { id: repost.id, seq: repost.seq } : null;
+      let message: { id: string; seq: number; body?: string; card?: Record<string, unknown> } | null = repost ? { id: repost.id, seq: repost.seq } : null;
       if (!message) {
+        // Calibration slice 1: an answer to choices is stored as an ordinary user message in plain words,
+        // with a card that ties it to the question. Refused once the choices are answered or settled.
+        let answerCardData: Record<string, unknown> | null = null;
+        if (answering) {
+          const resolved = await resolveChoicesAnswer(rt.store, c.id, answering, HIKU_MESSAGES_PAGE);
+          if (!resolved.ok) {
+            return resolved.code === 'choices_settled' ? fail(res, 409, 'choices_settled', CHOICES_SETTLED_TEXT) : fail(res, 400, resolved.code);
+          }
+          text = resolved.body;
+          answerCardData = resolved.card;
+        }
         // The message is stored FIRST, so a failed append never leaves a card declined for nothing.
-        const stored = await rt.store.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: text, clientMessageId });
-        message = { id: stored.messageId, seq: stored.seq };
+        const stored = await rt.store.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: text, ...(answerCardData ? { card: answerCardData } : {}), clientMessageId });
+        // An answer's words are the server's: the page shows them in place of its preview.
+        message = answerCardData ? { id: stored.messageId, seq: stored.seq, body: text, card: answerCardData } : { id: stored.messageId, seq: stored.seq };
         if (!stored.inserted) {
           // Lost a race with the same post: answer as a repost.
           const now = await rt.chats.activeTurn(c.id);

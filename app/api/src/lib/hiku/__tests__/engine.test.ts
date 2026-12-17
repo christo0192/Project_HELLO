@@ -53,13 +53,16 @@ describe('engine: ordinary turns', () => {
           expect(input.transcript).toContain('"steps_left_in_turn":4');
           expect(input.transcript).toContain('"tool_calls_left":5');
           expect(input.transcript).not.toContain('5550000000');
+          // Calibration slice 1: the model reads its own interim line again, just before the result.
+          expect(input.transcript).toContain('<hiku_interim>Let me look.</hiku_interim>\n<tool_result call="c1_0"');
           return reply('You have one agent: Data Analyst.');
         },
       ],
     });
     const outcome = await t.send('what agents do I have?');
     expect(outcome).toMatchObject({ state: 'done', steps: 2 });
-    expect(t.hikuMessages().map((m) => m.body)).toEqual(['Let me look.', 'You have one agent: Data Analyst.']);
+    // Calibration slice 1 (item 4): one reply per question: the interim line is not a message.
+    expect(t.hikuMessages().map((m) => m.body)).toEqual(['You have one agent: Data Analyst.']);
     expect(t.store.toolCalls).toHaveLength(1);
     expect(t.store.toolCalls[0]).toMatchObject({ tool: 'test.read_agents', class: 'read', state: 'ok', step: 1, idx: 0, turnId: outcome.turnId });
     expect(t.toolState.readCalls).toBe(1);

@@ -12,7 +12,11 @@
 export type HikuStatus =
   | { kind: 'queued'; position: number; text: string }
   | { kind: 'thinking' }
-  | { kind: 'tool'; label: string };
+  /**
+   * `label` is the tool's fixed label; `note` (calibration slice 1) is the model's interim line written beside
+   * the call, shown instead when present: it passed both guards (engine.ts interimStatus), one line, capped.
+   */
+  | { kind: 'tool'; label: string; note?: string };
 
 export type HikuEvent =
   | { type: 'message'; seq: number }

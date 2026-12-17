@@ -50,6 +50,7 @@ import { randomUUID } from 'node:crypto';
 import { checkAdmission, type HikuAdmission } from './budget.js';
 import type { HikuConfig } from './config.js';
 import type { HikuDriverCode, HikuModelDriver, HikuStepResult, HikuStepSuccess } from './driver.js';
+import { choicesCard, choicesTexts, type HikuChoices } from './choices.js';
 import { buildConfirmCard, reconcileConfirmedActions } from './confirm.js';
 import { ENVELOPE_REPAIR_HINT, parseEnvelope } from './envelope.js';
 import { HikuEventBus } from './events.js';
@@ -145,6 +146,8 @@ const GROUNDING_ALERT_COUNT = 3;
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MISMATCH_HALT_COUNT = 3;
+/** Calibration slice 1: the longest interim line the status line shows. */
+export const INTERIM_STATUS_MAX = 80;
 const FINAL_STATES = new Set(['awaiting_confirmation', 'done', 'failed', 'interrupted', 'cancelled']);
 
 /** R32: failed steps where the model may have run count at the step cap; the others cost nothing. */
@@ -205,6 +208,8 @@ class TurnRun {
   claimsReplaced = false;
   /** Posted as the turn's last message (a confirmation turn's outcome sentence, S4 review S1). */
   closingPosted = false;
+  /** Calibration slice 1: the reply written beside a live tool, posted only right above that tool's card. */
+  heldLiveText: { body: string | null; card: Record<string, unknown> | null; notice: string | null } | null = null;
 
   constructor(
     readonly turn: HikuTurn,
@@ -702,15 +707,18 @@ export class HikuEngine {
     results: readonly HikuRenderedToolResult[],
     repairUsed: boolean,
     proposedTools: readonly string[] = [],
-  ): Promise<{ repair: string } | { say: string; asks: string[]; notice: string | null }> {
+    choices: HikuChoices | null = null,
+  ): Promise<{ repair: string } | { say: string; asks: string[]; choices: HikuChoices | null; notice: string | null }> {
     const allowed = await this.groundingFor(run);
-    const parts = [say, ...asks];
+    // Calibration slice 1: the choices' words are checked as the reply's are (numbers, claims).
+    const prose = 1 + asks.length;
+    const parts = [say, ...asks, ...(choices ? choicesTexts(choices) : [])];
     const { unlocked, stateful, dataKinds } = await this.claimState(run, results, proposedTools);
     const grounding = parts.map((part) => checkGrounding(part, allowed));
     const claims = parts.map((part) => checkClaims(part, { unlocked, stateful, dataKinds }));
     const groundingBad = grounding.some((g) => !g.ok);
     const claimsBad = claims.some((c) => !c.ok);
-    if (!groundingBad && !claimsBad) return { say, asks, notice: null };
+    if (!groundingBad && !claimsBad) return { say, asks, choices, notice: null };
     if (!repairUsed) {
       const hints: string[] = [];
       if (groundingBad) hints.push(groundingRepairHint(grounding.flatMap((g) => g.unsupported)));
@@ -722,7 +730,9 @@ export class HikuEngine {
     }
     let removed = false;
     const removedChecks: ReturnType<typeof checkGrounding>[] = [];
-    const fixed = parts.map((part, i) => {
+    // Choices that still fail after the repair are dropped whole (a cut option would read as nonsense).
+    const choicesBad = grounding.slice(prose).some((g) => !g.ok) || claims.slice(prose).some((c) => !c.ok);
+    const fixed = parts.slice(0, prose).map((part, i) => {
       const withoutClaims = claims[i].ok ? part : replaceClaims(part, claims[i].claims);
       const again = checkGrounding(withoutClaims, allowed);
       if (again.ok) return withoutClaims;
@@ -738,7 +748,21 @@ export class HikuEngine {
       this.log('claims_replaced', { turn_id: run.turn.id, step: run.steps, code: ids.slice(0, 200) });
     }
     if (removed) run.groundingReplaced = true;
-    return { say: fixed[0], asks: fixed.slice(1).filter((a) => a.trim() !== ''), notice: removed ? HIKU_GUARD_TEXT.figuresRemoved : null };
+    return { say: fixed[0], asks: fixed.slice(1).filter((a) => a.trim() !== ''), choices: choicesBad ? null : choices, notice: removed ? HIKU_GUARD_TEXT.figuresRemoved : null };
+  }
+
+  /**
+   * Calibration slice 1 (item 4): what the status line shows for text the model wrote beside its tool
+   * calls. It is never stored as a message, so it is never repaired: shown only when both guards pass
+   * (numbers, claims), as one plain line of at most 80 characters (the status line's cap, R33); else nothing (the tool's label shows).
+   */
+  private async interimStatus(run: TurnRun, text: string, results: readonly HikuRenderedToolResult[], proposedTools: readonly string[]): Promise<string | null> {
+    const allowed = await this.groundingFor(run);
+    const state = await this.claimState(run, results, proposedTools);
+    if (!checkGrounding(text, allowed).ok || !checkClaims(text, state).ok) return null;
+    const line = text.replace(/\*\*|__/g, '').replace(/\s+/g, ' ').trim();
+    if (line === '') return null;
+    return line.length > INTERIM_STATUS_MAX ? `${line.slice(0, INTERIM_STATUS_MAX - 1).trimEnd()}…` : line;
   }
 
   private wentWrongText(run: TurnRun): string {
@@ -903,8 +927,9 @@ export class HikuEngine {
       let say = normalizeModelText(envelope.say, this.config.context.sayMaxChars);
       let asks = envelope.actions.ask.map((a) => normalizeModelText(a, 500)).filter((a) => a !== '');
       const calls = envelope.actions.tool_calls;
+      let choices = envelope.actions.choices;
 
-      if (calls.length === 0 && say === '' && asks.length === 0) {
+      if (calls.length === 0 && say === '' && asks.length === 0 && !choices) {
         if (!repairUsed) {
           repairUsed = true;
           repairHint = ENVELOPE_REPAIR_HINT.empty;
@@ -913,10 +938,21 @@ export class HikuEngine {
         return this.end(run, 'failed', 'bad_output', { kind: 'error', body: this.wentWrongText(run) });
       }
 
+      // Calibration slice 1 (item 4): one reply per question. Text written beside tool calls is interim: it
+      // goes to the live status line only (never a message) and the model sees it again within the turn
+      // (render.ts `<hiku_interim>`). The final text is the turn's one Hiku text message. Text beside a LIVE
+      // tool is held: if that tool puts up its card (which ends the turn) the text is posted right above the
+      // card, as the turn's reply; if no card comes (refused, failed) it was interim after all.
+      const withLive = calls.some((c) => this.deps.registry.get(c.tool)?.class === 'live');
+      const interimStep = calls.length > 0 && !withLive;
+      let interim: { model: string; status: string | null } | null = null;
       // The guards, before anything of this reply is stored (design 6.3, T9).
       let guardNotice: string | null = null;
-      if (say !== '' || asks.length > 0) {
-        const guarded = await this.guardReply(run, say, asks, results, repairUsed, calls.map((c) => c.tool));
+      if (interimStep) {
+        const text = [say, ...asks].filter((p) => p !== '').join('\n');
+        if (text !== '') interim = { model: text, status: await this.interimStatus(run, text, results, calls.map((c) => c.tool)) };
+      } else if (say !== '' || asks.length > 0 || choices) {
+        const guarded = await this.guardReply(run, say, asks, results, repairUsed, calls.map((c) => c.tool), choices);
         if ('repair' in guarded) {
           repairUsed = true;
           repairHint = guarded.repair;
@@ -924,13 +960,21 @@ export class HikuEngine {
         }
         say = guarded.say;
         asks = guarded.asks;
+        choices = guarded.choices;
         guardNotice = guarded.notice;
       }
       repairHint = null;
 
-      if (say !== '' || asks.length > 0) {
+      if (!interimStep && (say !== '' || asks.length > 0 || choices)) {
         const body = [say, ...asks].filter((p) => p !== '').join('\n\n');
-        await this.append(run, 'text', body, asks.length > 0 ? { type: 'asks', items: asks } : null);
+        // Calibration slice 1 (item 5): the choices are a card on this text message (choices.ts).
+        const card = choices ? choicesCard(choices) : asks.length > 0 ? { type: 'asks', items: asks } : null;
+        if (withLive) {
+          run.heldLiveText = { body: body === '' ? null : body, card, notice: guardNotice };
+          guardNotice = null;
+        } else {
+          await this.append(run, 'text', body === '' ? null : body, card);
+        }
       }
       if (guardNotice) await this.append(run, 'notice', guardNotice);
       if (calls.length === 0) return this.end(run, 'done', null, null);
@@ -938,6 +982,7 @@ export class HikuEngine {
       limits.startStep();
       let liveProposed = false;
       let limitHit = false;
+      const firstResult = results.length;
       for (let idx = 0; idx < calls.length; idx += 1) {
         const stopBetween = await this.stopReason(run);
         if (stopBetween) return stopBetween;
@@ -974,13 +1019,15 @@ export class HikuEngine {
             return run.cancelled || this.checkWall(run) ? 'stop' : null;
           },
           timeoutMs: Math.max(0, Math.min(this.toolTimeoutMs, run.wallDeadline - this.clock())),
-          onStart: (label) => this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'tool', label } }),
+          onStart: (label) => this.events.emit(run.turn.conversationId, { type: 'status', status: { kind: 'tool', label, ...(interim?.status ? { note: interim.status } : {}) } }),
           onDraftSaved: this.deps.changeLog ? (saved) => this.logDraft(run, saved) : undefined,
         });
         this.guard(run);
         const afterSeq = run.lastSeq;
         const ref = `c${step}_${idx}`;
         const handled = await this.handleOutcome(run, outcome, ref, afterSeq, results);
+        // The step's interim text goes with its first result, so the next step reads it in order.
+        if (interim && results.length > firstResult && results[firstResult].interim === undefined) results[firstResult] = { ...results[firstResult], interim: interim.model };
         if (handled === 'rate_limited') {
           return this.end(run, 'failed', 'rate_limited', { kind: 'notice', body: HIKU_TEXT.slowDown });
         }
@@ -993,6 +1040,12 @@ export class HikuEngine {
         if (handled === 'limit') limitHit = true;
       }
       if (liveProposed) return this.end(run, 'awaiting_confirmation', null, null);
+      // Text held for a live card that never came: it was interim (the model reads it again; nobody saw it).
+      if (run.heldLiveText) {
+        const held = (run.heldLiveText.body ?? '').trim();
+        run.heldLiveText = null;
+        if (held !== '' && results.length > firstResult && results[firstResult].interim === undefined) results[firstResult] = { ...results[firstResult], interim: held };
+      }
       if (limitHit) return this.end(run, 'done', 'turn_limit', { kind: 'notice', body: HIKU_TEXT.turnLimit });
     }
   }
@@ -1169,6 +1222,13 @@ export class HikuEngine {
           return this.end(run, 'done', 'pending_card_exists', { kind: 'notice', body: HIKU_TEXT.pendingCardExists });
         }
         await this.finishCall(run, { id: outcome.callId, state: 'pending_confirmation', resultSummary: { status: 'awaiting_confirmation' } });
+        // Calibration slice 1: the reply written beside this proposal goes right above its card.
+        if (run.heldLiveText) {
+          const held = run.heldLiveText;
+          run.heldLiveText = null;
+          if (held.body !== null || held.card !== null) await this.append(run, 'text', held.body, held.card);
+          if (held.notice) await this.append(run, 'notice', held.notice);
+        }
         // R33: the live tool's fixed action label, never a function of args (review F6); the body is
         // the server-computed preview only.
         await this.append(run, 'card', null, buildConfirmCard({
