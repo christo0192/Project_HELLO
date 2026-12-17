@@ -330,7 +330,7 @@ export const BUTTON_STOP_ALL_MESSAGES = 'Stop all messages';
 /** not yet confirmed: second button of Lexy's confirmations (keep this invite, no state change). */
 export const BUTTON_KEEP_THE_INVITE = 'Keep the invite';
 
-/** The path the URL button and the link message open: the public booking page (r1/meet/config.ts). */
+/** The path the URL button and the link message open: the public booking page. */
 export const LEXY_BOOK_PATH = '/book' as const;
 
 const LEXY_INVITE: WhatsappTemplateSpec = Object.freeze({
