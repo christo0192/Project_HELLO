@@ -16,7 +16,7 @@ import { type Page, type TestInfo } from '@playwright/test';
 import { auditA11y } from './fixtures/axe';
 import { expect, test, type AppHarness } from './fixtures/harness';
 import { horizontalOverflow } from './fixtures/layout';
-import { HIKU_SECOND_ID } from './fixtures/hiku';
+import { enableHiku, HIKU_SECOND_ID } from './fixtures/hiku';
 import { FROZEN_NOW_MS } from './fixtures/env';
 import type { HikuMessage } from '../src/lib/hiku/types';
 
@@ -88,7 +88,8 @@ async function attachCard(page: Page, testInfo: TestInfo, name: string) {
 
 for (const scheme of ['light', 'dark'] as const) {
   test.describe(`Ask Hiku choices (${scheme} OS setting)`, () => {
-    test.beforeEach(async ({ page }) => {
+    test.beforeEach(async ({ app, page }) => {
+      enableHiku(app.db);
       await page.emulateMedia({ colorScheme: scheme });
     });
 
