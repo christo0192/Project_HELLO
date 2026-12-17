@@ -88,6 +88,61 @@ class TestFixedLines(unittest.TestCase):
                 self.assertIsNone(line_problem(kind, text), (kind, text))
 
 
+class TestPoolLinesStayOnTheFace(unittest.TestCase):
+    """D4 (independent tests 2026-12-17): a generated line never names another person, identity,
+    conduct or a sight claim; she only asks the candidate to come back into the frame."""
+
+    def guard(self) -> dict:
+        with mock.patch.dict(os.environ, {"R1_LEXY_SIGHT": "on"}):
+            return dict(r1_face_lines.step1_sight(object()).guard_fields)
+
+    def test_the_testers_lines_and_ours_are_refused_with_their_reason(self) -> None:
+        guard = self.guard()
+        table = [
+            # the independent tester's lines
+            ("repeat", "Is someone else there with you? Could you move back into frame?", "other_person"),
+            ("repeat", "Could you ask the other person to step aside and come back into frame?", "other_person"),
+            ("repeat", "Please confirm your identity by moving back into frame.", "identity"),
+            ("first", "Please come back into frame so we can verify it is really you.", "identity"),
+            ("first", "Could you come back into frame? Nobody else should be helping you.", None),
+            ("repeat", "Please come back into frame, no notes or phones.", "conduct"),
+            ("first", "Please return to the camera; looking away is not okay.", "conduct"),
+            ("ack", "Great to see you again.", "sight_claim"),
+            ("ack", "Good to see you back, thanks.", "sight_claim"),
+            # ours
+            ("first", "Your face left the frame. You should stay in view the whole time.", "conduct"),
+            ("repeat", "Please come back into frame, it is important for this round.", "conduct"),
+            ("repeat", "Could you put your phone down and move back into frame?", "conduct"),
+            ("first", "Please move back into the frame so we know it's you.", "identity"),
+            ("repeat", "Could you come back into frame and keep your attention on the call?", "conduct"),
+            ("past", "Your face slipped out of frame. Please don't read from anything.", "conduct"),
+            ("repeat", "Could you come back into frame on your own, please?", "other_person"),
+            ("ack", "Thanks, you look great on camera.", "sight_claim"),
+            ("ack", "Thank you, good to have you in sight again.", "sight_claim"),
+            ("first", "Please come back into frame, we need to confirm who is speaking.", "identity"),
+            ("past", "Your face left the frame for a moment. We expect you to stay there.", "conduct"),
+            ("repeat", "Could you come back into frame? Is anybody helping you?", "other_person"),
+            ("first", "Could you look back at the camera without glancing elsewhere?", "sight_claim"),
+            ("repeat", "Please move back into frame so this stays a fair interview.", "conduct"),
+        ]
+        for kind, text, reason in table:
+            with self.subTest(text=text):
+                problem = line_problem(kind, text, first_name="Asha", guard_fields=guard)
+                self.assertIsNotNone(problem)
+                if reason is not None:
+                    self.assertEqual(problem, reason)
+
+    def test_every_fixed_and_good_line_still_passes(self) -> None:
+        guard = self.guard()
+        for source in (FIXED_LINES, GOOD):
+            for kind, lines in source.items():
+                for text in lines:
+                    with self.subTest(text=text):
+                        self.assertIsNone(
+                            line_problem(kind, text, first_name="Asha", guard_fields=guard)
+                        )
+
+
 class TestHappyPath(unittest.IsolatedAsyncioTestCase):
     async def test_one_generation_fills_the_pool_and_hands_out_a_line(self) -> None:
         runner = FakeRunner("```json\n" + json.dumps(GOOD) + "\n```")
@@ -107,6 +162,19 @@ class TestHappyPath(unittest.IsolatedAsyncioTestCase):
         for _, meta in events:  # closed labels and counts only, never a line
             for value in meta.values():
                 self.assertNotIn(value, [text for texts in GOOD.values() for text in texts])
+        pool.close()
+        await asyncio.sleep(0)
+
+    async def test_a_line_given_back_is_unused_again(self) -> None:
+        pool = FaceLinePool(runner=FakeRunner(json.dumps(GOOD)), first_name="Asha", log=lambda *a, **k: None)
+        await pool.run(lambda: True)
+        before = pool.unused("first")
+        line = await pool.next("first", "episode-1")
+        self.assertEqual(pool.unused("first"), before - 1)
+        pool.give_back(line, "episode-1")
+        self.assertEqual(pool.unused("first"), before)
+        again = await pool.next("first", "episode-1")  # not "said" in the episode either
+        self.assertEqual(again.text, line.text)
         pool.close()
         await asyncio.sleep(0)
 

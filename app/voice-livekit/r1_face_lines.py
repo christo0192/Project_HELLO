@@ -98,6 +98,9 @@ REASON_GUARD = "guard"
 REASON_SIGHT = "sight_claim"
 REASON_APPEARANCE = "appearance"
 REASON_ACCUSATION = "accusation"
+REASON_OTHER_PERSON = "other_person"
+REASON_IDENTITY = "identity"
+REASON_CONDUCT = "conduct"
 REASON_NO_REQUEST = "no_request"
 REASON_ASKS = "asks"
 REASON_DUPLICATE = "duplicate"
@@ -171,6 +174,37 @@ _ACCUSATION = re.compile(
     r"once\s+again|yet\s+again|still\s+(?:not|gone|away|missing)|careful|last\s+time|serious\w*|"
     r"unacceptable|must|have\s+to|has\s+to|required?|mandatory|insist\w*|supposed\s+to|"
     r"need\s+you\s+to|instruct\w*)\b",
+    re.IGNORECASE,
+)
+# Another person in the room, or someone helping: never hers to raise (it reads as an accusation).
+_OTHER_PERSON = re.compile(
+    r"\b(?:some(?:one|body)|any(?:one|body)|no(?:body|\s+one)|every(?:one|body)|else|others?|"
+    r"another|people|persons?|alone|by\s+yourself|on\s+your\s+own|help(?:s|ed|er|ers|ing)?|"
+    r"assist\w*|whisper\w*|friends?|family|colleagues?|partner)\b",
+    re.IGNORECASE,
+)
+# Who the candidate is: an identity check is not a face line.
+_IDENTITY = re.compile(
+    r"\b(?:identit\w*|identif\w*|verif\w*|confirm\w*|prove|proof|really\s+you|"
+    r"(?:is|was)\s+(?:that|it|this)\s+you|it'?s\s+(?:really\s+)?you|who\s+(?:is|are|was)|"
+    r"impersonat\w*|same\s+person|id)\b",
+    re.IGNORECASE,
+)
+# Conduct: notes, phones, looking away, rules, or a scolding "should / must / not okay".
+_CONDUCT = re.compile(
+    r"\b(?:notes?|notebooks?|papers?|books?|phones?|mobiles?|devices?|tablets?|tabs?|browsers?|"
+    r"search\w*|googl\w*|scripts?|answers?|read(?:s|ing)?\s+(?:from|off)|"
+    r"look(?:s|ed|ing)?\s+away|glanc\w*|away\s+from\s+(?:the|your)\s+\w+|focus\w*|"
+    r"attention|distract\w*|honest\w*|fair\w*|exam\w*|tests?|should(?:n'?t)?|ought|"
+    r"need(?:s|ed)?\s+to|got\s+to|gotta|important|expect\w*|allowed|permit\w*|"
+    r"not\s+(?:okay|ok|alright|all\s+right|acceptable|appropriate|fine|right)|"
+    r"no\s+(?:notes|phones|help|talking|looking))\b",
+    re.IGNORECASE,
+)
+# Any word about seeing, in any kind of line ("Great to see you again." claims she sees them).
+_SEE_WORD = re.compile(
+    r"\b(?:see|sees|seeing|seen|saw|sight|visible|invisible|"
+    r"look(?:s|ing)?\s+(?:good|great|fine|better|perfect))\b",
     re.IGNORECASE,
 )
 _MARKUP = re.compile(r"[*_#<>\[\]{}|\\/@0-9]")
@@ -318,12 +352,18 @@ def line_problem(
         return REASON_MARKUP
     if word_count(line) > MAX_WORDS:
         return REASON_TOO_LONG
-    if _SIGHT_CLAIM.search(line):
+    if _SIGHT_CLAIM.search(line) or _SEE_WORD.search(line):
         return REASON_SIGHT
     if _APPEARANCE.search(line):
         return REASON_APPEARANCE
     if _ACCUSATION.search(line):
         return REASON_ACCUSATION
+    if _OTHER_PERSON.search(line):
+        return REASON_OTHER_PERSON
+    if _IDENTITY.search(line):
+        return REASON_IDENTITY
+    if _CONDUCT.search(line):
+        return REASON_CONDUCT
     sentences = split_sentences(line)
     requests = any(_REQUEST.search(sentence) for sentence in sentences)
     if kind in REQUEST_KINDS and not requests:
@@ -793,6 +833,20 @@ class FaceLinePool:
                     have += 1
         if self._warm_queue and self._warm_wake is not None:
             self._warm_wake.set()
+
+    def give_back(self, line: FaceLine, episode_id: str) -> None:
+        """A line ``next`` handed out that was never said (it came too late, or was not used): it is
+        unused again, for this episode and the pool's order."""
+        norm = normalize(line.text)
+        said = self._episodes.get(str(episode_id))
+        if said is not None:
+            said.discard(norm)
+        if line.source != SOURCE_GENERATED:
+            return
+        for entry in self._lines.get(line.kind, ()):
+            if entry.norm == norm and entry.uses > 0:
+                entry.uses -= 1
+                break
 
     def note_used(self, kind: str) -> None:
         """A ``kind`` line was played: warm one replacement (keeps the buffer full)."""
