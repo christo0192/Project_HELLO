@@ -413,13 +413,10 @@ _KIND_BRIEFS: Mapping[str, str] = MappingProxyType({
 })
 
 
-def _system(first_name: str) -> str:
-    rule = (
-        f"You may use the first name {first_name} in a few lines, not in most."
-        if first_name
-        else "Use no name."
-    )
-    return _SYSTEM_PROMPT.format(name_rule=rule)
+def _system() -> str:
+    """The system prompt.  M2 (review of #649): the model request carries no candidate data, so
+    no name either; lines are generated without one."""
+    return _SYSTEM_PROMPT.format(name_rule="Use no name.")
 
 
 def _all_kinds_request() -> str:
@@ -572,7 +569,7 @@ class FaceLinePool:
 
     def _messages(self, request: str) -> list[dict[str, str]]:
         return [
-            {"role": "system", "content": _system(self._first_name)},
+            {"role": "system", "content": _system()},
             {"role": "user", "content": request},
         ]
 
@@ -1019,14 +1016,6 @@ def _session_runner(session: Any) -> Runner | None:
     return ModelRunner()
 
 
-def _session_first_name(session: Any) -> str:
-    reader = getattr(session, "_first_name", None)
-    try:
-        return clean_first_name(reader() if callable(reader) else "")
-    except Exception:  # noqa: BLE001 - no name is a valid input
-        return ""
-
-
 def face_pool_of(session: Any) -> FaceLinePool | None:
     """The session's pool, or None (switch off, sight off, or not started)."""
     pool = getattr(session, FACE_POOL_ATTR, None)
@@ -1036,7 +1025,10 @@ def face_pool_of(session: Any) -> FaceLinePool | None:
 def start_face_pool(session: Any, logger: Any = None) -> FaceLinePool | None:
     """Start the pool for an activated R1 session; returns at once (None) when the switch is off.
 
-    Never raises: anything that goes wrong is one log line and no pool.
+    M2 (review of #649): only for a session that can say face lines: the face switch is on here
+    and, before anything is generated, the booking's face mode is ``say`` (``_face_say``).  No
+    candidate data goes to the model (no name: ``_system``).  Never raises: anything that goes
+    wrong is one log line and no pool.
     """
     if not face_pool_enabled():
         return None
@@ -1045,13 +1037,16 @@ def start_face_pool(session: Any, logger: Any = None) -> FaceLinePool | None:
         if not sight.switch_on:
             _note(logger, "info", "r1_face_pool_inactive", error_category="sight_off")
             return None
+        say = getattr(session, "_face_say", None)
+        if getattr(session, "_face_switch", "off") != "on" or not callable(say):
+            _note(logger, "info", "r1_face_pool_inactive", error_category="face_off")
+            return None
         existing = face_pool_of(session)
         if existing is not None:
             return existing
         pool = FaceLinePool(
             runner=_session_runner(session),
             cache=getattr(session, "_line_cache", None),
-            first_name=_session_first_name(session),
             speaking=lambda: getattr(session, "_agent_state", None) == "speaking",
             name_warm=lambda: getattr(session, "_name_warm_task", None),
             spawn=getattr(session, "_spawn", None),
@@ -1059,7 +1054,7 @@ def start_face_pool(session: Any, logger: Any = None) -> FaceLinePool | None:
             logger=logger,
         )
         setattr(session, FACE_POOL_ATTR, pool)
-        pool.start(sight.active)
+        pool.start(lambda: bool(sight.active() and say()))
         return pool
     except Exception as exc:  # noqa: BLE001 - the pool must never disturb the interview
         _note(logger, "warn", "r1_face_pool_failed", error_category="start_error",

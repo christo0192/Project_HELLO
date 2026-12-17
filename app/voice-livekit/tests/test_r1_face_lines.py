@@ -80,6 +80,51 @@ class TestSwitchOff(unittest.TestCase):
         self.assertFalse(hasattr(session, r1_face_lines.FACE_POOL_ATTR))
 
 
+class TestThePoolOnlyForSayAndNoCandidateData(unittest.IsolatedAsyncioTestCase):
+    """Review of #649, M2."""
+
+    def session(self, switch: str, say: list[bool]) -> SimpleNamespace:
+        return SimpleNamespace(
+            session=SimpleNamespace(llm=object()), _face_switch=switch,
+            _face_say=lambda: say[0], _sight=SimpleNamespace(active=True),
+        )
+
+    def test_no_pool_unless_the_face_switch_is_on(self) -> None:
+        for switch in ("off", "log"):
+            session = self.session(switch, [True])
+            with mock.patch.dict(os.environ, {"R1_LEXY_FACE_POOL": "on", "R1_LEXY_SIGHT": "on"}):
+                self.assertIsNone(start_face_pool(session), switch)
+            self.assertFalse(hasattr(session, r1_face_lines.FACE_POOL_ATTR), switch)
+
+    def test_the_pool_waits_until_the_booking_says_say(self) -> None:
+        say = [False]
+        session = self.session("on", say)
+        probes: list = []
+        with mock.patch.dict(os.environ, {"R1_LEXY_FACE_POOL": "on", "R1_LEXY_SIGHT": "on"}), \
+                mock.patch.object(FaceLinePool, "start", lambda pool, active: probes.append(active)):
+            self.assertIsNotNone(start_face_pool(session))
+        (active,) = probes
+        self.assertFalse(active())  # sight is active, the face mode is not say: nothing generated
+        say[0] = True
+        self.assertTrue(active())
+
+    async def test_the_model_request_carries_no_name(self) -> None:
+        runner = FakeRunner(json.dumps(GOOD))
+        sent: list = []
+
+        async def spy(messages):
+            sent.append(messages)
+            return await runner(messages)
+
+        pool = FaceLinePool(runner=spy, first_name="Asha", log=lambda *a, **k: None)
+        await pool.run(lambda: True)
+        self.assertTrue(sent)
+        self.assertNotIn("Asha", json.dumps(sent))
+        self.assertIn("Use no name.", sent[0][0]["content"])
+        pool.close()
+        await asyncio.sleep(0)
+
+
 class TestFixedLines(unittest.TestCase):
     def test_every_fixed_line_passes_its_own_checks(self) -> None:
         for kind, lines in FIXED_LINES.items():
