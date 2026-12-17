@@ -148,6 +148,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MISMATCH_HALT_COUNT = 3;
 /** Calibration slice 1: the longest interim line the status line shows. */
 export const INTERIM_STATUS_MAX = 80;
+/** Slice 1 review: time kept for the request itself after a wait for the per-user limiter. */
+export const LIMITER_WAIT_MARGIN_MS = 3_000;
 
 /** Slice 1 review: what the one last step after a limit is told (fixed text, no model or user words). */
 export const HIKU_LIMIT_NOTE = Object.freeze({
@@ -1033,6 +1035,12 @@ export class HikuEngine {
               await this.append(run, 'notice', text);
             },
             guard: () => this.guard(run),
+            // Slice 1 review: a full per-user limiter is waited out within this call's time and the turn's.
+            limiterWaitMs: ((): (() => number) => {
+              const startedAt = this.clock();
+              const budget = Math.max(0, Math.min(this.toolTimeoutMs, run.wallDeadline - startedAt));
+              return () => (run.cancelled || run.leaseLost ? 0 : budget - (this.clock() - startedAt) - LIMITER_WAIT_MARGIN_MS);
+            })(),
           },
           newId: this.newId,
           forceRefusal,

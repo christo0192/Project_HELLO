@@ -1,10 +1,11 @@
 /**
  * Ask Hiku: the Hiku-side loopback limiter (design 3.5, threat T18).
  *
- * At most `limit` loopback requests per user in any rolling `windowMs` (default 30 per 60 s) across
- * every tool, so a Hiku turn can spend at most 30% of a user's default per-user bucket (100 per
- * 60 s) and the user's own clicks keep at least 70 tokens. A refused request is never sent; the
- * route client answers `rate_limited` and the engine ends the turn without another model step.
+ * At most `limit` loopback requests per user in any rolling `windowMs` (default 60 per 60 s since the
+ * slice 1 review; was 30) across every tool, so a Hiku turn can spend at most 60% of a user's default
+ * per-user bucket (100 per 60 s) and the user's own clicks keep at least 40 tokens. A refused request is
+ * never sent. Inside an engine turn the route client waits for a free slot while the turn's time allows
+ * (cancel still stops the wait); when it cannot, the engine's last answer step runs.
  *
  * Process memory, like lib/rate-limit.ts (the per-user buckets it protects live there too). The map
  * is bounded: users whose window is empty are dropped on the next take, and at most `maxUsers`
@@ -20,7 +21,7 @@ export interface LoopbackLimiterOptions {
 
 export type LoopbackTake = { ok: true; remaining: number } | { ok: false; retryAfterS: number };
 
-export const HIKU_LOOPBACK_PER_USER = 30;
+export const HIKU_LOOPBACK_PER_USER = 60;
 export const HIKU_LOOPBACK_WINDOW_MS = 60_000;
 
 export class HikuLoopbackLimiter {
