@@ -60,7 +60,7 @@ import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-
 import { candidateWordCountMode } from '../lib/read-paths-config.js';
 import { wake } from '../lib/wake-bus.js';
 import { isR1PublicBookingEngagementRefusal } from '../integrations/ashby/orchestration.js';
-import { enqueueNumberSavedCheck } from '../integrations/ashby/runtime-workers.js';
+import { enqueueNumberSavedCheck } from '../integrations/ashby/profile-queue.js';
 import { Queue } from '../lib/queue/index.js';
 import { PgAdapter } from '../lib/queue/pg-adapter.js';
 
