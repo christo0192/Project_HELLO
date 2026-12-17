@@ -290,6 +290,7 @@ from r1_linecache import (
     RateLimitCounter,
     build_line_cache,
 )
+from r1_face_lines import start_face_pool, stop_face_pool  # face-line pool (R1_LEXY_FACE_POOL)
 from r1_meet import MeetChannel, cap_recording_context, meet_voice_enabled, resolve_channel
 from r1_meet_integrity import MeetIntegrityMixin  # M-INTEGRITY hook (r1_meet_integrity)
 from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
@@ -5286,6 +5287,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
         leftovers = [*self._turn_writes, *self._background]
         if leftovers:
             await asyncio.gather(*leftovers, return_exceptions=True)
+        stop_face_pool(self)  # nothing to do unless the pool was started
         await self._close_line_cache()
 
     async def _close_line_cache(self) -> None:
@@ -12867,6 +12869,7 @@ class R1Interview(MeetMediaMixin, MeetIntegrityMixin, SightMixin):  # M-MEDIA, M
                 return await self._finish(outcome)
             self._record_pins()
             self._start_line_warmup(candidate_free=False)
+            start_face_pool(self)  # returns at once while R1_LEXY_FACE_POOL is off
             self._enter(R1Phase.OPENING)
             self._schedule_forced_close()
             await self._start()
