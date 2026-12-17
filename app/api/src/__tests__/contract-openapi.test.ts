@@ -2373,7 +2373,7 @@ describe('live handler shapes match documented schemas', () => {
     // 0203: then blanks the person in the Ask Hiku change log (fails closed too).
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'mark_ashby_application_links_erased'
       ? { data: { status: 'ok', listed: 0, added: 0 }, error: null }
-      : fn === 'hiku_change_log_erase_candidate'
+      : fn === 'hiku_change_log_erase_candidate' || fn === 'hiku_session_erase_candidate'
         ? { data: 0, error: null }
         : { data: null, error: { message: 'unknown rpc' } }));
     const app = createContractApp();

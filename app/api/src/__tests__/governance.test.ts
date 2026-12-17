@@ -122,6 +122,8 @@ let tables: TableStore;
  * filters a write carried and WHEN it ran relative to another table's write.
  */
 let queryLog: Array<{ table: string; method: string; args: unknown[] }> = [];
+/** 0219: when set, hiku_session_erase_candidate answers a database error with this code. */
+let sessionEraseFails: string | null = null;
 
 function makeFrom(tableName: string) {
   const source: any[] = (() => {
@@ -255,6 +257,8 @@ function makeFrom(tableName: string) {
 async function fakeRpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }> {
   queryLog.push({ table: 'rpc', method: fn, args: [args] });
   if (fn === 'hiku_change_log_erase_candidate') return { data: 0, error: null };
+  // 0219: the stored Ask Hiku sessions that name the person.
+  if (fn === 'hiku_session_erase_candidate') return { data: sessionEraseFails ? null : 0, error: sessionEraseFails ? { message: 'down', code: sessionEraseFails } : null };
   if (fn !== 'mark_ashby_application_links_erased') return { data: null, error: { message: `no function ${fn}` } };
   const candidateId = args.p_candidate_id;
   if (!candidateId) return { data: { status: 'invalid_request' }, error: null };
@@ -820,6 +824,8 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       { table: 'rpc', method: 'mark_ashby_application_links_erased', args: [{ p_candidate_id: bob }] },
       // 0203: then the Ask Hiku change log loses the person, also before the candidate goes.
       { table: 'rpc', method: 'hiku_change_log_erase_candidate', args: [{ p_candidate_id: bob, p_ashby_candidate_id: null }] },
+      // 0219: then every stored Ask Hiku session naming the person.
+      { table: 'rpc', method: 'hiku_session_erase_candidate', args: [{ p_candidate_id: bob }] },
     ]);
     const linkUpdate = queryLog.findIndex(e => e.table === 'ashby_application_links' && e.method === 'update');
     const listed = queryLog.findIndex(e => e.table === 'rpc');
@@ -827,6 +833,37 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
     expect(listed).toBeGreaterThan(linkUpdate);
     expect(candidateDelete).toBeGreaterThan(listed);
     expect(candidateDelete).toBeGreaterThan(queryLog.findIndex(e => e.table === 'rpc' && e.method === 'hiku_change_log_erase_candidate'));
+  });
+
+  it('0219: a failed session erasure keeps the candidate and the request in progress; a retry completes', async () => {
+    const bob = '33333333-3333-4333-8333-333333333333';
+    const { app, tables } = createGovApp(makeInterviewer());
+    const crate = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: bob, request_type: 'delete' });
+    expect(crate.status).toBe(201);
+    sessionEraseFails = 'XX000';
+    try {
+      const first = await request(app).post(`/api/dsar/${crate.body.data.id}/delete`).set('Authorization', VALID_TOKEN);
+      expect(first.status).toBe(500);
+      expect(tables.candidates.some((c: { id: string }) => c.id === bob)).toBe(true);
+    } finally {
+      sessionEraseFails = null;
+    }
+    const retry = await request(app).post(`/api/dsar/${crate.body.data.id}/delete`).set('Authorization', VALID_TOKEN);
+    expect(retry.status).toBe(200);
+    expect(retry.body.data.deleted_entities).toEqual(expect.arrayContaining(['hiku_sessions_erased:0']));
+  });
+
+  it('0219: before the migration is applied (no such function) there is no session to erase: the erasure completes', async () => {
+    const bob = '33333333-3333-4333-8333-333333333333';
+    const { app } = createGovApp(makeInterviewer());
+    const crate = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: bob, request_type: 'delete' });
+    sessionEraseFails = 'PGRST202';
+    try {
+      const res = await request(app).post(`/api/dsar/${crate.body.data.id}/delete`).set('Authorization', VALID_TOKEN);
+      expect(res.status).toBe(200);
+    } finally {
+      sessionEraseFails = null;
+    }
   });
 
   it('a failed or refused erasure listing keeps the candidate and the request in progress, and a retry completes (M031)', async () => {
