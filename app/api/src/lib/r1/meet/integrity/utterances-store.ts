@@ -19,7 +19,7 @@ import { R1IntegrityStoreError, R1_INTEGRITY_DB_ERROR } from './store.js';
 
 type Db = typeof supabase;
 
-/** Her kinds (0219's closed list, every kind but `candidate_held`). */
+/** Her kinds (0219's closed list, every kind but `candidate_held`, plus 0221's two scene kinds). */
 export const R1_INTEGRITY_UTTERANCE_BOT_KINDS = Object.freeze([
   'face_first',
   'face_repeat',
@@ -29,7 +29,14 @@ export const R1_INTEGRITY_UTTERANCE_BOT_KINDS = Object.freeze([
   'video_stopped',
   'second_person_ask',
   'step_out',
+  // Vision bundle (0221): her answer about what she sees, and her compliment.
+  'scene_answer',
+  'compliment',
 ] as const);
+/** 0221: the kinds that may carry `note_id` (the scene note behind the line). */
+export const R1_INTEGRITY_UTTERANCE_NOTE_KINDS = Object.freeze(['scene_answer', 'compliment', 'second_person_ask', 'step_out'] as const);
+/** 0221: the kinds that may carry `subject`; `compliment` needs both `note_id` and `subject`. */
+export const R1_INTEGRITY_UTTERANCE_SUBJECT_KINDS = Object.freeze(['scene_answer', 'compliment'] as const);
 /** The only candidate kind: a candidate turn held during an episode or ask window. */
 export const R1_INTEGRITY_UTTERANCE_CANDIDATE_KIND = 'candidate_held';
 export const R1_INTEGRITY_UTTERANCE_SOURCES = Object.freeze(['generated', 'fixed', 'frozen'] as const);
@@ -50,6 +57,10 @@ export type R1IntegrityUtterance =
     readonly spokenAt: string | null;
     readonly playedMs: number | null;
     readonly interrupted: boolean;
+    /** 0221, only on the note kinds; absent (never sent) on every other row. */
+    readonly noteId?: string;
+    /** 0221, only on `scene_answer` and `compliment`; absent (never sent) on every other row. */
+    readonly subject?: string;
   }
   | {
     readonly episodeId: string;
@@ -107,9 +118,19 @@ function rowsOf(answer: DbAnswer): Record<string, unknown>[] {
   return answer.data as Record<string, unknown>[];
 }
 
-function toDbRow(sessionId: string, roundId: string, row: R1IntegrityUtterance): Record<string, unknown> {
-  // Every column is named on every row, so a multi-row insert never sends a missing column as NULL.
-  return {
+/** True for a row that carries one of 0221's columns. */
+function hasSceneColumns(row: R1IntegrityUtterance): boolean {
+  return row.speaker === 'bot' && (row.noteId !== undefined || row.subject !== undefined);
+}
+
+/**
+ * One row as sent. 0219's twelve columns are named on every row. Rollout rule (M2): 0221's `note_id`
+ * and `subject` are sent ONLY when `withScene` is true, which the caller sets only when some row of the
+ * insert carries one of them; then every row of that insert names both (null where absent), so a
+ * multi-row insert has one column set. Rows without them insert exactly as before 0221 is applied.
+ */
+function toDbRow(sessionId: string, roundId: string, row: R1IntegrityUtterance, withScene: boolean): Record<string, unknown> {
+  const base: Record<string, unknown> = {
     session_id: sessionId,
     round_id: roundId,
     episode_id: row.episodeId,
@@ -122,6 +143,12 @@ function toDbRow(sessionId: string, roundId: string, row: R1IntegrityUtterance):
     spoken_at: row.spokenAt,
     played_ms: row.playedMs,
     interrupted: row.interrupted,
+  };
+  if (!withScene) return base;
+  return {
+    ...base,
+    note_id: row.speaker === 'bot' ? row.noteId ?? null : null,
+    subject: row.speaker === 'bot' ? row.subject ?? null : null,
   };
 }
 
@@ -137,9 +164,10 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
       // INSERT ... ON CONFLICT (session_id, speaker, transcript_turn_index) DO NOTHING: the table is
       // append-only (no UPDATE grant), so a duplicate is skipped, never updated. The answer lists only
       // the rows this call inserted.
+      const withScene = rows.some(hasSceneColumns);
       const answer = await run(
         db.from('r1_integrity_utterances')
-          .upsert(rows.map((row) => toDbRow(sessionId, roundId, row)), {
+          .upsert(rows.map((row) => toDbRow(sessionId, roundId, row, withScene)), {
             onConflict: R1_INTEGRITY_UTTERANCE_KEY,
             ignoreDuplicates: true,
           })
