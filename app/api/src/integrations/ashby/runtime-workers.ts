@@ -102,6 +102,16 @@ import { LEGACY_INVITE_SKIPPED_EVENT, runAshbyOperationPass } from './operation-
 import { createChristyTagResolver, recommendationTagsEnabled } from './recommendation-tags.js';
 import { runProgressPass, type ProgressPassResult } from './progress-worker.js';
 import { createProgressNudge } from './progress-nudge.js';
+import {
+  LEXY_AUTO_INTERVAL_MS,
+  LEXY_AUTO_LOOP,
+  createLexyAutoStore,
+  createLexyAutoTick,
+  createLexyImporter,
+  createLexyStageNudge,
+  createLexySwitchReader,
+  type LexyAutoStore,
+} from '../whatsapp/lexy-auto.js';
 import { loadAshbyDrainConfig, loadAshbyProgressConfig, loadAshbyTaFeedbackConfig } from './config.js';
 import { runTaFeedbackPass, type TaFeedbackPassResult } from './ta-feedback-worker.js';
 import { probeFeedbackFormDefinition, type FormDefinitionReader, type ProbeFeedbackForm } from './probe.js';
@@ -705,6 +715,13 @@ export interface AshbyWorkersOptions {
   scheduler?: Parameters<typeof createAshbyScheduler>[0] extends infer _T
     ? Partial<Pick<Parameters<typeof createAshbyScheduler>[0], 'setTimer' | 'clearTimer' | 'random' | 'now'>>
     : never;
+  /**
+   * Lexy on WhatsApp, the automatic trigger (M052, integrations/whatsapp/lexy-auto.ts). Default: the
+   * store over the service-role client. `false` leaves the signal nudge and the loop out (tests). The
+   * switch itself is `lexy_auto` in whatsapp_control, off at release: while it is off the nudge and
+   * the loop make no call beyond one cached read of that row every 30 seconds.
+   */
+  lexyAuto?: LexyAutoStore | false;
 }
 
 /**
@@ -868,6 +885,11 @@ export interface AshbyHandlerDeps {
    * way it is wired only while the progress switch is on.
    */
   progressNudge?: (input: { applicationId: string }) => Promise<unknown> | unknown;
+  /**
+   * The Lexy stage nudge handed to {@link processAshbySignal} (M052). Absent: no nudge, the signal
+   * path byte-identical to before. createAshbyWorkers passes the production one.
+   */
+  lexyStageNudge?: (input: { applicationId: string; hintedStageId: string; receivedAt?: string }) => Promise<unknown> | unknown;
 }
 
 /**
@@ -987,6 +1009,8 @@ export function buildAshbyHandlers(
         // Freshness for the progress worker, ahead of the pre-filter. Never a
         // decision: absent (switch off) the path is byte-identical.
         ...(nudgeProgress ? { nudgeProgress } : {}),
+        // M052: the Lexy stage nudge, the same rules as the progress nudge. Absent = today.
+        ...(deps.lexyStageNudge ? { lexyStageNudge: deps.lexyStageNudge } : {}),
         onImportEligible: async ({ applicationId, jobId, stageId, source, explicitImportRunId }) => {
           // Dedup by APPLICATION: a duplicate webhook, a redelivery, and a
           // reconciliation recovery all collapse onto one live import job.
@@ -2569,7 +2593,25 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
 
   // The ingestion handler needs the async ports factory, which `runIngestionJob`
   // cannot await for us — so build the ports first and pass a sync thunk.
-  const handlers = buildAshbyHandlers(runtime);
+  // ── Lexy on WhatsApp, the automatic trigger (M052) ─────────────────────
+  // One store, one cached switch read shared by the signal nudge and the loop. Off at release.
+  const lexyStore = options.lexyAuto === false ? null : (options.lexyAuto ?? createLexyAutoStore(supabase));
+  const lexyLog = { info: logger.info.bind(logger), warn: logger.warn.bind(logger) };
+  const lexySwitch = lexyStore ? createLexySwitchReader({ store: lexyStore }) : null;
+  const lexyStageNudge = lexyStore && lexySwitch
+    ? createLexyStageNudge({ store: lexyStore, readSwitch: lexySwitch, log: lexyLog })
+    : undefined;
+  const lexyTick = lexyStore && lexySwitch
+    ? createLexyAutoTick({
+        store: lexyStore,
+        ashby: runtime.client,
+        importer: createLexyImporter({ db: supabase, ashby: runtime.client, log: lexyLog }),
+        readSwitch: lexySwitch,
+        log: lexyLog,
+      })
+    : null;
+
+  const handlers = buildAshbyHandlers(runtime, lexyStageNudge ? { lexyStageNudge } : {});
 
   /**
    * Last completed (non-`locked`) reconciliation pass. In-process and
@@ -3188,6 +3230,15 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
           return r.checked > 0;
         },
       },
+      {
+        // ── Lexy on WhatsApp, the automatic trigger (M052) ───────────────
+        // Resolves the auto invite requests the signal nudge recorded (application.info, the public
+        // booking page's import when HIKU does not hold the application, the local checks) and runs
+        // the lost-webhook sweep every 30 minutes. Nothing while lexy_auto is off.
+        name: LEXY_AUTO_LOOP,
+        intervalMs: LEXY_AUTO_INTERVAL_MS,
+        tick: async () => (lexyTick ? lexyTick() : false),
+      },
     ])),
   });
   probeGate.bind(scheduler); // M045 S4 (a no-op with ASHBY_PROBE off)
@@ -3205,6 +3256,7 @@ export function createAshbyWorkers(options: AshbyWorkersOptions): AshbyWorkers {
       profile_sweep: PROFILE_SWEEP_INTERVAL_MS,
       [ASHBY_PROGRESS_LOOP]: progressConfig.intervalMs,
       [ASHBY_TA_FEEDBACK_LOOP]: taFeedbackConfig.intervalMs,
+      [LEXY_AUTO_LOOP]: LEXY_AUTO_INTERVAL_MS,
     },
     async tickAll() {
       await runner.tick();

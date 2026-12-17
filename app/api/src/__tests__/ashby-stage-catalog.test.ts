@@ -260,6 +260,22 @@ describe('reading a plan', () => {
 });
 
 describe('the refresh', () => {
+  it('M052: reads the AI Interview jobs after the screening ones and notes every job plan (best effort)', async () => {
+    const reader = fakeReader((jobId) => (jobId === 'job-ai'
+      ? { jobId, interviewPlanId: 'plan-ai-0001', stages: [{ id: 'stage-ai-r1', title: 'R1', type: 'Active', orderInInterviewPlan: 0 }] }
+      : planPayload()));
+    const { store, writes } = memoryStore({ ...TARGETS, interviewJobIds: ['job-ai', 'job-a'] });
+    const noted: unknown[] = [];
+    store.noteJobPlans = vi.fn(async (items) => { noted.push(...items); throw new Error('db down'); });
+    const result = await runStageCatalogRefresh(reader, store, { actorId: ADMIN });
+    expect(reader.jobInterviewPlanInfo.mock.calls.map((c) => c[0])).toEqual(['job-a', 'job-b', 'job-c', 'job-ai']);
+    expect(writes[0].find((st) => st.stageId === 'stage-ai-r1')?.defaultMilestone).toBe('r1');
+    // The screening counts are the same; a failed note never fails the refresh.
+    expect(result.mappings).toEqual({ enabled: 3, truncated: false });
+    expect(noted).toEqual([{ jobId: 'job-a', planId: PLAN }, { jobId: 'job-b', planId: PLAN },
+      { jobId: 'job-c', planId: PLAN }, { jobId: 'job-ai', planId: 'plan-ai-0001' }]);
+  });
+
   it('writes as the admin whose request ran it: the store audits the write in the same transaction (S2-3)', async () => {
     const { store } = memoryStore(TARGETS);
     await runStageCatalogRefresh(fakeReader(), store, { actorId: ADMIN });
@@ -479,13 +495,16 @@ describe('createStageCatalogStore', () => {
     const db = fakeDb((table, ops) => {
       expect(table).toBe('ashby_job_mappings');
       if (has(ops, 'eq', 'status', 'enabled')) {
-        return { data: [{ external_job_id: 'job-a', ai_screening_stage_id: CHRISTY }], error: null };
+        return { data: [{ external_job_id: 'job-a', ai_screening_stage_id: CHRISTY },
+          // M052: an AI Interview mapping is not counted, but its job's plan is read for Lexy.
+          { external_job_id: 'job-ai', ai_screening_stage_id: null, mapping_kind: 'r1_interview' }], error: null };
       }
       // The live read: enabled and paused mappings alike, never an archived one.
       return { data: [{ ai_screening_stage_id: CHRISTY }, { ai_screening_stage_id: 'stage-06-ta' }, { ai_screening_stage_id: null }, { ai_screening_stage_id: 'has space' }], error: null };
     });
     const targets = await createStageCatalogStore(db.client as never).readTargets();
-    expect(targets).toEqual({ enabledMappings: 1, jobIds: ['job-a'], christyStageIds: [CHRISTY, 'stage-06-ta'], truncated: false });
+    expect(targets).toEqual({ enabledMappings: 1, jobIds: ['job-a'], christyStageIds: [CHRISTY, 'stage-06-ta'], truncated: false,
+      interviewJobIds: ['job-ai'] });
     const live = db.calls.find((c) => !has(c.ops, 'eq', 'status', 'enabled'))!;
     expect(has(live.ops, 'eq', 'provider', 'ashby')).toBe(true);
     expect(has(live.ops, 'is', 'archived_at', null)).toBe(true);

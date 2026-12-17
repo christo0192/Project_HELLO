@@ -7,9 +7,9 @@
 -- ONE transaction, rolled back at the end. A failed check raises 'wl FAIL <scenario>/<check>'.
 -- On success the last statement raises a NOTICE starting 'REPORT >>' with the count.
 --
--- The /book person gate (0154 r1_meet_public_person_state) is swapped, inside this transaction only,
--- for a stub that reads _wl.person_codes: 0154's own answers are pinned by test-r1-meet-public*.sh;
--- here we prove which Ashby records Lexy asks about and what each answer does.
+-- Nothing is stubbed: "booked", "interviewed", the DSAR hold and the decision block are read through
+-- the real 0154 person gate (r1_meet_public_person_state) from invented rows in r1_meet_bookings,
+-- interview_rounds, data_subject_requests and candidates.
 --
 -- L1  never on; L2 every refusal code; L3 caps, reserve, priority, one per number per day, window;
 -- L4  claim and settle; L5 routing and STOP; L6 Lexy actions; L7 booked; L8 reminder and expiry;
@@ -43,17 +43,6 @@ create function _wl.actor() returns uuid language sql immutable as $$
 $$;
 create function _wl.uid(p_a integer, p_b integer) returns uuid language sql immutable as $$
   select ('00000000-0000-4000-80' || lpad(p_a::text, 2, '0') || '-' || lpad(p_b::text, 12, '0'))::uuid;
-$$;
-
--- ── The person-gate stub ───────────────────────────────────────────────
-create table _wl.person_codes (ashby_candidate_id text primary key, code text not null);
-create or replace function screening_v2.r1_meet_public_person_state(p_ashby_candidate_ids text[], p_now timestamptz default now())
-returns jsonb language sql stable security definer set search_path = pg_catalog, screening_v2 as $$
-  select coalesce((select jsonb_build_object('status', 'refused', 'code', p.code)
-                     from _wl.person_codes p where p.ashby_candidate_id = any (p_ashby_candidate_ids)
-                     order by case p.code when 'dsar_hold' then 1 when 'candidate_ineligible' then 2
-                                          when 'already_booked' then 3 else 4 end limit 1),
-                  jsonb_build_object('status', 'eligible'));
 $$;
 
 -- ── Fixtures ────────────────────────────────────────────────────────────
@@ -109,6 +98,35 @@ begin
           repeat('w', 64), p_cand, '2026-10-30T00:00:00Z')
   returning id into l;
   return l;
+end;
+$$;
+
+-- A sales R1 round of a candidate (0117 / 0142 shape), and a live Meet booking on it.
+create function _wl.round(p_cand uuid, p_status text, p_expires timestamptz)
+returns uuid language plpgsql as $$
+declare v uuid;
+begin
+  insert into screening_v2.interview_rounds
+    (candidate_id, role_id, link_token_digest, expires_at, created_by, status, channel)
+  values (p_cand, _wl.k('role'), screening_v2.sha256_hex('wl-round-' || gen_random_uuid()::text), p_expires,
+          _wl.actor(), p_status, 'meet')
+  returning id into v;
+  return v;
+end;
+$$;
+create function _wl.booking(p_cand uuid, p_n integer)
+returns uuid language plpgsql as $$
+declare v uuid; r uuid;
+begin
+  r := _wl.round(p_cand, 'invited', _wl.at(60));
+  insert into screening_v2.r1_meet_bookings
+    (ashby_interview_event_id, ashby_schedule_id, ashby_application_id, ashby_scheduled_by_user_id,
+     candidate_id, round_id, objective_profile, status, reason, meet_url, start_at, end_at)
+  values (_wl.uid(60, p_n), _wl.uid(61, p_n)::text, _wl.uid(62, p_n)::text, _wl.uid(63, 1)::text,
+          p_cand, r, 'r1_dex_sales', 'pending', 'eligible', 'https://meet.google.com/abc-defg-hij',
+          _wl.at(18), _wl.at(18, 45))
+  returning id into v;
+  return v;
 end;
 $$;
 
@@ -265,16 +283,17 @@ begin
   values (_wl.cand(l), _wl.digest(l), 'candidate_opt_out', 'candidate');
   perform _wl.ok(s, 'do_not_call', _wl.req(l, _wl.at(0)) = 'refused:do_not_call');
   l := _wl.person(7);
-  insert into _wl.person_codes values (_wl.uid(30, 7)::text, 'dsar_hold');
+  insert into screening_v2.data_subject_requests (candidate_id, request_type, request_status, requested_by)
+  values (_wl.cand(l), 'delete', 'pending', _wl.actor());
   perform _wl.ok(s, 'dsar_hold', _wl.req(l, _wl.at(0)) = 'refused:dsar_hold');
   l := _wl.person(8);
-  insert into _wl.person_codes values (_wl.uid(30, 8)::text, 'candidate_ineligible');
+  update screening_v2.candidates set decision_use_blocked_at = _wl.at(-1) where id = _wl.cand(l);
   perform _wl.ok(s, 'candidate_ineligible', _wl.req(l, _wl.at(0)) = 'refused:candidate_ineligible');
   l := _wl.person(9);
-  insert into _wl.person_codes values (_wl.uid(30, 9)::text, 'already_booked');
+  perform _wl.booking(_wl.cand(l), 9);
   perform _wl.ok(s, 'already_booked', _wl.req(l, _wl.at(0)) = 'refused:already_booked');
   l := _wl.person(10);
-  insert into _wl.person_codes values (_wl.uid(30, 10)::text, 'r1_completed');
+  perform _wl.round(_wl.cand(l), 'completed', _wl.at(-1));
   perform _wl.ok(s, 'r1_completed', _wl.req(l, _wl.at(0)) = 'refused:r1_completed');
   l := _wl.person(11);
   update screening_v2.ashby_application_links set terminal_state = 'withdrawn' where id = l;
@@ -634,7 +653,7 @@ $$;
 -- L7 booked.
 -- ═════════════════════════════════════════════════════════════════════
 do $$
-declare s constant text := 'L7_booked'; a uuid; b uuid; c uuid; d uuid; v jsonb;
+declare s constant text := 'L7_booked'; a uuid; b uuid; c uuid; d uuid; v jsonb; bk uuid;
 begin
   perform _wl.reset();
   perform _wl.switch('lexy_manual', true, _wl.at(15));
@@ -643,7 +662,9 @@ begin
   perform _wl.plan(_wl.at(15, 1)); perform _wl.send(_wl.at(15, 2));
   -- a books on /book (the same Ashby person), and wrote in the last 24 hours: booked + the booked message.
   perform _wl.inbound(a, 'text', 'yes', 'yes', _wl.at(15, 3));
-  insert into _wl.person_codes values (_wl.uid(30, 70)::text, 'already_booked');
+  perform _wl.booking(_wl.cand(a), 70);
+  perform _wl.ok(s, 'gate_says_booked', (screening_v2.r1_meet_public_person_state(array[_wl.uid(30, 70)::text], _wl.at(15, 4))
+                 ->> 'code') = 'already_booked');
   v := screening_v2.whatsapp_lexy_reconcile(_wl.at(15, 4), 200);
   perform _wl.ok(s, 'booked', _wl.state(a, _wl.at(15, 5)) = 'booked' and (v ->> 'booked')::integer >= 1, v::text);
   perform _wl.ok(s, 'booked_message', 'lexy_booked' = any (_wl.replies(a)));
@@ -655,16 +676,18 @@ begin
   insert into screening_v2.ashby_application_links (external_application_id, external_candidate_id, external_job_id,
       job_mapping_id, external_resume_file_handle, candidate_id, submitted_at)
   values (_wl.uid(19, 71)::text, _wl.uid(31, 71)::text, 'wl-job', _wl.k('map'), repeat('w', 64), c, '2026-10-30T00:00:00Z');
-  insert into _wl.person_codes values (_wl.uid(31, 71)::text, 'already_booked');
+  bk := _wl.booking(c, 71);
   perform screening_v2.whatsapp_lexy_reconcile(_wl.at(15, 7), 200);
   perform _wl.ok(s, 'booked_by_duplicate', _wl.state(b, _wl.at(15, 8)) = 'booked');
   perform _wl.ok(s, 'no_booked_message_window_closed', not ('lexy_booked' = any (_wl.replies(b))));
   -- The booking is cancelled with nothing live left: the invite reopens.
-  delete from _wl.person_codes where ashby_candidate_id = _wl.uid(31, 71)::text;
+  update screening_v2.r1_meet_bookings set status = 'cancelled', reason = 'cancelled' where id = bk;
+  update screening_v2.interview_rounds set status = 'cancelled'
+   where id = (select round_id from screening_v2.r1_meet_bookings where id = bk);
   perform screening_v2.whatsapp_lexy_reconcile(_wl.at(15, 9), 200);
   perform _wl.ok(s, 'reopened', _wl.state(b, _wl.at(15, 10)) = 'invited');
   -- d: R1 done.
-  insert into _wl.person_codes values (_wl.uid(30, 73)::text, 'r1_completed');
+  perform _wl.round(_wl.cand(d), 'completed', _wl.at(14));
   perform screening_v2.whatsapp_lexy_reconcile(_wl.at(15, 11), 200);
   perform _wl.ok(s, 'interviewed', _wl.state(d, _wl.at(15, 12)) = 'interviewed');
   -- No reminder after booked; a is booked, b reopened gets its reminder at 48 h.
