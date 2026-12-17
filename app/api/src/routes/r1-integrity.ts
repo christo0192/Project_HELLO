@@ -15,6 +15,10 @@
  *   GET  /live                 watcher bearer   bookings due within 10 minutes or in a call whose bot
  *                                               streams to the watcher (3.8)
  *   POST /intervention         WORKER bearer    what Lexy did about an ask (contracts 6)
+ *   POST /presence             watcher bearer   the camera state, relayed to Lexy (slice 1)
+ *   POST /presence/still-url   watcher bearer   a presigned PUT for ONE presence still per absence
+ *                                               episode (Lexy vision PR 3)
+ *   POST /presence/still-done  watcher bearer   that still is uploaded: verified (no database row)
  *
  * RULES THAT HOLD FOR EVERY ROUTE
  *  - `R1_MEET_INTEGRITY` off (unset, `off` or malformed): 404 `{"error":"not_found"}` BEFORE anything
@@ -78,6 +82,7 @@ import { r1IntegrityRecheckViaQueue } from '../lib/r1/meet/integrity/recheck.js'
 import {
   R1_INTEGRITY_RULESET_VERSION,
   R1_INTEGRITY_SETTINGS_INVALID,
+  R1_LEXY_PRESENCE_RULE,
   r1IntegrityRulesForWatcher,
   resolveR1IntegrityRules,
   type R1IntegrityRules,
@@ -93,6 +98,7 @@ import {
 import {
   R1_MEET_INTEGRITY_POSTCALL_INVALID,
   R1_LEXY_CAMERA_TRUTH_INVALID,
+  R1_LEXY_FACE_EVERY_TIME_INVALID,
   R1_MEET_INTEGRITY_SWITCH_INVALID,
   r1IntegrityCaptureAllowed,
   r1IntegrityEffectiveMode,
@@ -100,8 +106,12 @@ import {
   r1IntegritySwitch,
   r1LexyCameraTruthEffective,
   r1LexyCameraTruthSwitch,
+  r1LexyFaceEveryTimeSwitch,
+  r1LexyFaceMode,
   type R1IntegrityMode,
   type R1LexyCameraTruthSetting,
+  type R1LexyFaceEveryTimeSetting,
+  type R1LexyFaceMode,
 } from '../lib/r1/meet/integrity/switch.js';
 import {
   R1_INTEGRITY_MAX_STILL_BYTES,
@@ -116,6 +126,9 @@ import {
   r1IntegrityPresenceSchema,
   r1IntegrityStillDoneSchema,
   r1IntegrityStillUrlSchema,
+  r1LexyPresenceFaceFieldsSchema,
+  r1LexyPresenceStillDoneSchema,
+  r1LexyPresenceStillUrlSchema,
 } from '../lib/r1/meet/integrity/wire.js';
 import { createR1IntegrityJobsStore, type R1IntegrityJobsStore } from '../lib/r1/meet/integrity/jobs-store.js';
 import { acceptR1PostCallFlag } from '../lib/r1/meet/integrity/postcall.js';
@@ -180,6 +193,12 @@ export interface R1IntegrityRouteDeps {
 /** Slice 1: closed log categories of the presence route. */
 export const R1_LEXY_PRESENCE_RELAYED = 'r1_lexy_presence_relayed';
 export const R1_LEXY_PRESENCE_DROPPED = 'r1_lexy_presence_dropped';
+/**
+ * Lexy vision PR 3: at most this many presence stills (distinct episodes) per booking and socket
+ * epoch, counted on this machine (a bounded cache of `R1_LEXY_PRESENCE_STILL_CACHE_MAX` entries).
+ */
+export const R1_LEXY_PRESENCE_STILL_CAP = 200;
+export const R1_LEXY_PRESENCE_STILL_CACHE_MAX = 512;
 
 class Answered extends Error {}
 
@@ -262,6 +281,19 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     const value = r1LexyCameraTruthSwitch(env());
     if (value.invalid) log.error({ error_category: R1_LEXY_CAMERA_TRUTH_INVALID });
     return value.setting;
+  }
+
+  /** Lexy vision PR 3: `R1_LEXY_FACE_EVERY_TIME` now, with its alert. */
+  function faceEveryTime(): R1LexyFaceEveryTimeSetting {
+    const value = r1LexyFaceEveryTimeSwitch(env());
+    if (value.invalid) log.error({ error_category: R1_LEXY_FACE_EVERY_TIME_INVALID });
+    return value.setting;
+  }
+
+  /** One booking's camera truth and face mode (read once per request). */
+  function lexySight(staffTrial: boolean): { cameraTruth: boolean; faceMode: R1LexyFaceMode } {
+    const cameraTruthOn = r1LexyCameraTruthEffective(cameraTruth(), staffTrial);
+    return { cameraTruth: cameraTruthOn, faceMode: cameraTruthOn ? r1LexyFaceMode(faceEveryTime(), staffTrial, true) : 'off' };
   }
 
   /** The master switch's setting, with its alert. */
@@ -370,6 +402,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     ]);
     const postcall = r1IntegrityPostcallSwitch(env());
     if (postcall.invalid) log.error({ error_category: R1_MEET_INTEGRITY_POSTCALL_INVALID });
+    const sight = lexySight(booking.staffTrial);
     send(res, 200, {
       booking_id: booking.id,
       epoch: bound.epoch,
@@ -397,7 +430,15 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       })),
       ...(ruleCounts === null ? {} : { rule_counts: ruleCounts }),
       // Slice 1: the field exists only when R1_LEXY_CAMERA_TRUTH is effective for this booking.
-      ...(r1LexyCameraTruthEffective(cameraTruth(), booking.staffTrial) ? { presence: true } : {}),
+      ...(sight.cameraTruth ? { presence: true } : {}),
+      // Lexy vision PR 3: only while the face mode is not off (else the answer is byte-identical).
+      ...(sight.faceMode === 'off' ? {} : {
+        face_every_time: {
+          mode: sight.faceMode,
+          presence_ms: R1_LEXY_PRESENCE_RULE.interval_ms,
+          presence_rule: { ...R1_LEXY_PRESENCE_RULE },
+        },
+      }),
     });
   }));
 
@@ -662,14 +703,35 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     const { booking } = await bookingOf(body.booking_id, res);
     // Every 404 here is final for the socket (the bind refuses the same bookings); a booking whose
     // attempt has no session yet is "not yet": 409 no_session, as for flags, and the watcher holds.
-    if (!r1LexyCameraTruthEffective(cameraTruth(), booking.staffTrial)
+    const sight = lexySight(booking.staffTrial);
+    // PR 3: with the face mode on, `episode` and `machine` are checked and relayed; with it off they
+    // are accepted as anything and dropped (never a 400: a switch change races the 30 s re-bind).
+    let faceFields: { episode?: string; machine?: string } = {};
+    if (sight.faceMode !== 'off') {
+      faceFields = parse(r1LexyPresenceFaceFieldsSchema(), {
+        ...(body.episode === undefined ? {} : { episode: body.episode }),
+        ...(body.machine === undefined ? {} : { machine: body.machine }),
+      }, res);
+    }
+    if (!sight.cameraTruth
       || booking.recallBotId === null
       || !(R1_INTEGRITY_LIVE_STATUSES as readonly string[]).includes(booking.status)) {
       return notFound(res);
     }
     await fence(booking, body.epoch, res);
     if (booking.sessionId === null) return send(res, 409, { error: 'no_session' });
-    const outcome = await presenceRelay.relay(booking.id, booking.sessionId, body);
+    const outcome = await presenceRelay.relay(booking.id, booking.sessionId, {
+      epoch: body.epoch,
+      seq: body.seq,
+      face: body.face,
+      faces: body.faces,
+      video: body.video,
+      why: body.why,
+      absent_ms: body.absent_ms,
+      ...(sight.faceMode === 'off' ? {} : {
+        face_every_time: { face_mode: sight.faceMode, episode: faceFields.episode ?? null, machine: faceFields.machine ?? null },
+      }),
+    });
     if (outcome === 'relayed') {
       // The first packet of each socket epoch is the proof it reached the room (no per-beat line).
       if (body.seq === 1) log.info({ error_category: R1_LEXY_PRESENCE_RELAYED, error_type: body.face });
@@ -678,6 +740,124 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       log.warn({ error_category: R1_LEXY_PRESENCE_DROPPED, error_type: outcome });
     }
     send(res, 200, { relayed: outcome === 'relayed' });
+  }));
+
+  // ── Lexy vision PR 3: one presence still per absence episode ────────────────
+  // The 5 s flag may never fire for a short absence, so the watcher may keep ONE still of each face
+  // episode, under the attempt's recording prefix (the erase purges it). No database row: the key is
+  // derived from the episode (PR 8 joins it to the utterances' episode_id). Requires the face mode not
+  // off, the bind's `capture` permission and the live epoch; at most R1_LEXY_PRESENCE_STILL_CAP per
+  // booking and epoch. The URL is in the answer only, never logged.
+  const presenceStills = new Map<string, Set<string>>();
+
+  /** Counts one episode against the cap; false when the cap is reached (a known episode never is). */
+  function presenceStillAllowed(bookingId: string, epochValue: number, episode: string): boolean {
+    const key = `${bookingId}:${epochValue}`;
+    let episodes = presenceStills.get(key);
+    if (episodes === undefined) {
+      if (presenceStills.size >= R1_LEXY_PRESENCE_STILL_CACHE_MAX) {
+        const oldest = presenceStills.keys().next().value;
+        if (oldest !== undefined) presenceStills.delete(oldest);
+      }
+      episodes = new Set();
+      presenceStills.set(key, episodes);
+    }
+    if (episodes.has(episode)) return true;
+    if (episodes.size >= R1_LEXY_PRESENCE_STILL_CAP) return false;
+    episodes.add(episode);
+    return true;
+  }
+
+  /** The booking of a presence still, checked (face mode, capture, session, fence), or an answer. */
+  async function presenceStillBooking(bookingId: string, epochValue: number, res: Response): Promise<R1IntegrityBooking & { sessionId: string; roundId: string }> {
+    const { booking, mode } = await bookingOf(bookingId, res);
+    if (lexySight(booking.staffTrial).faceMode === 'off' || !r1IntegrityCaptureAllowed(mode, booking.staffTrial)) {
+      notFound(res);
+      throw new Answered();
+    }
+    // As /presence: the fence first, then a booking whose attempt has no session (or round) yet is
+    // "not yet", 409 no_session (never a 404, which the watcher reads as final for the socket).
+    await fence(booking, epochValue, res);
+    if (booking.sessionId === null || booking.roundId === null) {
+      send(res, 409, { error: 'no_session' });
+      throw new Answered();
+    }
+    return booking as R1IntegrityBooking & { sessionId: string; roundId: string };
+  }
+
+  /** The presence still's key inside the attempt's recording prefix, and the store, or an answer. */
+  async function presenceStillTarget(sessionId: string, roundId: string, episode: string, res: Response): Promise<{ key: string; objects: R1ObjectStore }> {
+    const recording = await store.recording(sessionId);
+    if (recording === null) {
+      send(res, 409, { error: 'no_recording' });
+      throw new Answered();
+    }
+    if (recording.status === 'deleted' || recording.deleteRequested) {
+      send(res, 409, { error: 'erased' });
+      throw new Answered();
+    }
+    const config = recordingConfig();
+    const prefix = recordingPrefix(roundId, sessionId);
+    if (!config.enabled || recording.bucket !== config.s3.bucket || recording.prefix !== prefix) {
+      send(res, 503, { error: 'storage_unavailable' });
+      throw new Answered();
+    }
+    const key = `${prefix}integrity/presence-${episode}.jpg`;
+    if (!isUnderPrefix(key, prefix)) {
+      send(res, 503, { error: 'storage_unavailable' });
+      throw new Answered();
+    }
+    return { key, objects: objectStoreFor(config) };
+  }
+
+  /** Before authentication, as /presence: 404 having read nothing while either Lexy switch is off. */
+  function presenceStillGate(_req: Request, res: Response, next: NextFunction): void {
+    if (cameraTruth() === 'off' || faceEveryTime() === 'off') return notFound(res);
+    next();
+  }
+
+  router.post('/presence/still-url', presenceStillGate, watcher, handle(async (req, res) => {
+    const body = parse(r1LexyPresenceStillUrlSchema(), req.body, res);
+    const booking = await presenceStillBooking(body.booking_id, body.epoch, res);
+    const { key, objects } = await presenceStillTarget(booking.sessionId, booking.roundId, body.episode, res);
+    if (!presenceStillAllowed(booking.id, body.epoch, body.episode)) return send(res, 409, { error: 'cap_reached' });
+    let url: string;
+    try {
+      url = await objects.presignPut(key, R1_INTEGRITY_STILL_URL_TTL_SEC, 'image/jpeg');
+    } catch {
+      log.error({ error_category: R1_INTEGRITY_ROUTE_ERROR, error_type: 'presence_still_presign' });
+      return send(res, 503, { error: 'storage_unavailable' });
+    }
+    // Secret-class: the URL is in this answer only, never logged.
+    send(res, 200, { put_url: url, headers: { 'content-type': 'image/jpeg' } });
+  }));
+
+  router.post('/presence/still-done', presenceStillGate, watcher, handle(async (req, res) => {
+    const body = parse(r1LexyPresenceStillDoneSchema(), req.body, res);
+    const booking = await presenceStillBooking(body.booking_id, body.epoch, res);
+    let target: { key: string; objects: R1ObjectStore };
+    try {
+      target = await presenceStillTarget(booking.sessionId, booking.roundId, body.episode, res);
+    } catch (error) {
+      // Erased meanwhile: the still may have landed after the prefix purge; remove it now.
+      if (error instanceof Answered && res.statusCode === 409) {
+        try {
+          const config = recordingConfig();
+          if (config.enabled) {
+            await objectStoreFor(config).remove([`${recordingPrefix(booking.roundId, booking.sessionId)}integrity/presence-${body.episode}.jpg`]);
+          }
+        } catch {
+          log.warn({ error_category: R1_INTEGRITY_ROUTE_ERROR, error_type: 'presence_still_remove' });
+        }
+      }
+      throw error;
+    }
+    const verdict = await verifyStill(target.objects, target.key);
+    if (verdict !== 'ok') {
+      if (verdict === 'bad') await target.objects.remove([target.key]).catch(() => undefined);
+      return invalid(res, 'episode');
+    }
+    send(res, 200, { ok: true });
   }));
 
   router.get('/live', watcher, handle(async (_req, res) => {

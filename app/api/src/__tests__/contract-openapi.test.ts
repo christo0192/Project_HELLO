@@ -837,7 +837,10 @@ describe('OpenAPI document integrity', () => {
     //   bodies, no new schema). 246 + 1 = 247.
     // Lexy vision (0219, dark) adds ONE internal worker path: POST
     //   /api/internal/r1/integrity-utterances/v1/utterances (inline bodies, no new schema). 247 + 1 = 248.
-    expect(Object.keys(paths).length).toBe(248);
+    // Lexy vision PR 3 (dark) adds TWO internal watcher paths: POST
+    //   /api/internal/r1/integrity/v1/presence/still-url and .../presence/still-done (one presence still
+    //   per absence episode; inline bodies, no new schema). 248 + 2 = 250.
+    expect(Object.keys(paths).length).toBe(250);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1327,6 +1330,9 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/internal/r1/integrity/v1/intervention',
     // Slice 1: same watcher bearer, and 404 while R1_LEXY_CAMERA_TRUTH or R1_MEET_INTEGRITY is off.
     'POST /api/internal/r1/integrity/v1/presence',
+    // Lexy vision PR 3: same watcher bearer; 404 while R1_LEXY_CAMERA_TRUTH or R1_LEXY_FACE_EVERY_TIME is off.
+    'POST /api/internal/r1/integrity/v1/presence/still-url',
+    'POST /api/internal/r1/integrity/v1/presence/still-done',
     // Lexy vision (0219): the worker's utterance report, same worker bearer as /intervention, 404
     // while R1_MEET_INTEGRITY is off; its own prefix, so never the recruiter envelope either.
     'POST /api/internal/r1/integrity-utterances/v1/utterances',

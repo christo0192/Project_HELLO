@@ -179,9 +179,21 @@ export interface R1LexyPresence {
   readonly video: 'on' | 'stalled' | 'unknown';
   readonly why: 'ok' | 'speaker_view' | 'lag' | 'stalled';
   readonly absent_ms: number;
+  /**
+   * Lexy vision PR 3, only while the booking's face mode is not off: the mode and the watcher's
+   * episode and machine (null when not sent). Absent: the packet is exactly slice 1's.
+   */
+  readonly face_every_time?: {
+    readonly face_mode: 'log' | 'say';
+    readonly episode: string | null;
+    readonly machine: string | null;
+  };
 }
 
-/** The pinned packet: version 1, the presence fields and nothing else (no ids, no times of day). */
+/**
+ * The pinned packet: version 1, the presence fields and nothing else (no ids, no times of day). With
+ * the face mode on it also carries `face_mode`, `episode` and `machine` (a fixed key set).
+ */
 export function r1LexyPresencePacket(presence: R1LexyPresence): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({
     v: 1,
@@ -193,6 +205,11 @@ export function r1LexyPresencePacket(presence: R1LexyPresence): Uint8Array {
     video: presence.video,
     why: presence.why,
     absent_ms: presence.absent_ms,
+    ...(presence.face_every_time === undefined ? {} : {
+      face_mode: presence.face_every_time.face_mode,
+      episode: presence.face_every_time.episode,
+      machine: presence.face_every_time.machine,
+    }),
   }));
 }
 
