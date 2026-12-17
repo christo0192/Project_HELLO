@@ -7823,7 +7823,7 @@ paths:
     post:
       tags: [whatsapp]
       operationId: inviteToLexy
-      summary: 'Invite applications to Lexy's interview on WhatsApp (1 to 50); per item queued, exists or refused with a code; only candidates the caller can see (interviewer and up).'
+      summary: 'Invite applications to Lexy's interview on WhatsApp (1 to 50); per item queued, exists, waiting (stored; sent once Christy is done on that number, code christy_in_progress) or refused with a code; only candidates the caller can see (interviewer and up).'
       security:
         - bearerAuth: []
       requestBody:
@@ -7847,7 +7847,7 @@ paths:
                 additionalProperties: false
                 required: [results]
                 properties:
-                  results: { type: array, items: { type: object, additionalProperties: false, required: [application_link_id, outcome, code, invite_id], properties: { application_link_id: { type: string, format: uuid }, outcome: { type: string, enum: [queued, exists, refused] }, code: { type: string, nullable: true }, invite_id: { type: string, nullable: true } } } }
+                  results: { type: array, items: { type: object, additionalProperties: false, required: [application_link_id, outcome, code, invite_id], properties: { application_link_id: { type: string, format: uuid }, outcome: { type: string, enum: [queued, exists, waiting, refused] }, code: { type: string, nullable: true }, invite_id: { type: string, nullable: true } } } }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:

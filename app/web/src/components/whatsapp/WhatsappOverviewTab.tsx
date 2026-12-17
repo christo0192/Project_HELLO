@@ -123,7 +123,11 @@ export function WhatsappOverviewTab({
         <SectionHeader id="wa-both-heading" level={2} title="Both bots" />
         <div className="mt-3">
           {switchRow('pause', s.christy.paused)}
-          {s.christy.paused && s.christy.pause_reason && (
+          {/* Review minor 6: an admin's pause stores the reason 'operator'; only another reason is a sending fault. */}
+          {s.christy.paused && s.christy.pause_reason === 'operator' && (
+            <p className="mt-1 text-meta text-ink-secondary">Paused by an admin.</p>
+          )}
+          {s.christy.paused && s.christy.pause_reason && s.christy.pause_reason !== 'operator' && (
             <p className="mt-1 text-meta text-ink-secondary">Paused by the system after a sending problem. Check the setup before switching it off.</p>
           )}
         </div>
@@ -159,7 +163,7 @@ export function WhatsappOverviewTab({
             id="wa-r1-heading"
             level={3}
             title="Jobs where Lexy cannot see R1"
-            description="Lexy's invites on R1 skip these jobs until their R1 stage is labelled in Ashby Live Jobs."
+            description="Lexy's invites on R1 skip these jobs until an admin labels their R1 stage as R1 in Ashby Live Jobs, under Stages. A stage named exactly R1 in Ashby is found by itself."
           />
           <ul className="mt-3 space-y-1 text-body text-ink">
             {overview.jobs_without_r1.map((j) => (

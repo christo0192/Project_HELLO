@@ -169,3 +169,21 @@ describe('M052: Lexy on the staff screens', () => {
     expect(answerTextProblem('Shift is 9 AM to 6 PM, 5 days')).toBeNull();
   });
 });
+
+describe('M052 fix round: words for the new state and every refusal code (F6, minor 10)', () => {
+  it('a request Christy holds reads "Waiting for Christy to finish"', () => {
+    expect(lexyStateLabel('waiting_christy')).toEqual({ label: 'Waiting for Christy to finish', tone: 'neutral' });
+    expect(LEXY_STATES).toContain('waiting_christy');
+    expect(lexyRefusalLabel('christy_in_progress')).toBe('Waiting for Christy to finish');
+  });
+
+  it.each([
+    'no_application', 'number_changed', 'not_found', 'candidate_flagged', 'ashby_unreadable', 'import_refused',
+    'ashby_unavailable', 'invalid_item', 'not_answered', 'application_not_found', 'before_baseline',
+  ])('%s has its own words, not the catch-all line', (code) => {
+    const line = lexyRefusalLabel(code);
+    expect(line).not.toBe('Cannot be invited right now');
+    expect(line).not.toMatch(/_/);
+    expect(line).not.toMatch(/[\u2013\u2014]/);
+  });
+});

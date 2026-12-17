@@ -14,6 +14,9 @@
  * Errors: every 4xx/5xx body is `WhatsappStaffError`. It never echoes input.
  *
  * Change log (newest first):
+ *   v4 2026-12-18 fix round: invite state `waiting_christy` (shown "Waiting for Christy to finish"); invite
+ *      outcome `waiting` (code christy_in_progress: stored, sent when Christy is done); refusal codes
+ *      application_not_found and before_baseline; can_invite_again comes from the SQL view (expired, once).
  *   v3 2026-12-17 CandidateWhatsappPanel.lexy carries job_title (the invite preview).
  *   v2 2026-12-17 aligned with Builder 1's if-data.md: overview has no jobs list (the Invite tab's job
  *      picker uses the existing GET /api/candidates/ashby-jobs); jobs_without_r1 is a list; questions are
@@ -45,7 +48,9 @@ export type LexyInviteState =
   | 'stopped'
   | 'expired'
   | 'undeliverable'
-  | 'application_closed';
+  | 'application_closed'
+  /** M052 fix F6: not sent yet because Christy is busy on the same number; sent when she is done. */
+  | 'waiting_christy';
 
 /** Why a person cannot be invited (design 2.4). `daily_cap` and `window` never refuse: they wait. */
 export type LexyRefusalCode =
@@ -61,6 +66,7 @@ export type LexyRefusalCode =
   | 'r1_completed'
   | 'application_closed'
   | 'job_not_mapped'
+  /** Not a refusal since the fix round: the outcome `waiting` carries it (F6). */
   | 'christy_in_progress'
   | 'invite_exists'
   // Ashby pre-flight at send (design 4.6)
@@ -69,6 +75,9 @@ export type LexyRefusalCode =
   | 'no_on_file_email'
   | 'not_active'
   | 'stage_not_r1'
+  // Automatic trigger (lexy-auto.ts)
+  | 'application_not_found'
+  | 'before_baseline'
   // Anything newer than this file: show the code as it is.
   | (string & {});
 
@@ -228,7 +237,7 @@ export interface LexyInviteDetail {
   booked_at: string | null;
   closed_reason: string | null;
   closed_at: string | null;
-  /** Admin may "invite again" (expired, or refused for the daily cap, once). */
+  /** Admin may "invite again": expired and not re-sent yet (once). From the SQL view; false for non-admins. */
   can_invite_again: boolean;
 }
 
@@ -327,8 +336,9 @@ export interface LexyInviteRequest {
 
 export interface LexyInviteItemResult {
   application_link_id: string;
-  outcome: 'queued' | 'exists' | 'refused';
-  /** The refusal code when refused; null otherwise. */
+  /** `waiting` (fix F6): stored, held while Christy is busy on the number, sent when she is done. */
+  outcome: 'queued' | 'exists' | 'waiting' | 'refused';
+  /** The refusal code when refused, `christy_in_progress` when waiting; null otherwise. */
   code: string | null;
   invite_id: string | null;
 }

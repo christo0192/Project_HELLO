@@ -374,6 +374,41 @@ describe('what the routes answer', () => {
     }
   });
 
+  it('fix round F6: a request Christy holds answers outcome waiting (the invite is stored and stays requested)', async () => {
+    const { store } = fakeStore({ lexyRequest: () => ({ status: 'ok', items: [{ ref: LINK_MINE, result: 'waiting', code: 'christy_in_progress', invite_id: INVITE }] }) });
+    const r = await request(appAs(AS.admin, store)).post('/api/whatsapp/lexy/invites').send({ application_link_ids: [LINK_MINE] });
+    expect(r.body.results).toEqual([{ application_link_id: LINK_MINE, outcome: 'waiting', code: 'christy_in_progress', invite_id: INVITE }]);
+  });
+
+  it('fix round F6: the OpenAPI entry lists the waiting outcome', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const yaml = readFileSync(resolve(__dirname, '../../openapi/openapi.yaml'), 'utf8');
+    const at = yaml.indexOf('operationId: inviteToLexy');
+    expect(at).toBeGreaterThan(0);
+    expect(yaml.slice(at, at + 3000)).toContain('outcome: { type: string, enum: [queued, exists, waiting, refused] }');
+  });
+
+  it('fix round minor 7: "Send again" follows the view\'s can_invite_again (expired, not re-sent yet), admins only', async () => {
+    const view = (inv: Record<string, unknown>) => fakeStore({ conversationView: () => ({
+      status: 'ok',
+      thread: { id: THREAD, bot: 'lexy', lane: 'lexy', state: 'talking', needs_team: false, candidate_id: CAND_MINE, name: 'Rohan Invented', job_title: 'Inside Sales Associate', opted_out: false },
+      invite: { id: INVITE, state: 'expired', source: 'manual', closed_reason: 'expired', refused_code: null, ...inv },
+      messages: [],
+      window_open_until: null,
+    }) }).store;
+    const get = async (who: Who, inv: Record<string, unknown>) => (await request(appAs(who, view(inv))).get(`/api/whatsapp/conversations/${THREAD}`)).body.invite;
+    expect((await get(AS.admin, { again_at: null, can_invite_again: true })).can_invite_again).toBe(true);
+    // Already sent again once: the SQL would answer 422, so the action is not offered.
+    expect((await get(AS.admin, { again_at: '2026-12-16T05:00:00Z', can_invite_again: false })).can_invite_again).toBe(false);
+    expect((await get(AS.viewer, { again_at: null, can_invite_again: true })).can_invite_again).toBe(false);
+    // The dead "refused daily_cap" branch is gone.
+    expect((await get(AS.admin, { state: 'refused', closed_reason: 'refused', refused_code: 'daily_cap', can_invite_again: false })).can_invite_again).toBe(false);
+    // An older view without the flag: expired and never re-sent still offers it, re-sent does not.
+    expect((await get(AS.admin, { again_at: null })).can_invite_again).toBe(true);
+    expect((await get(AS.admin, { again_at: '2026-12-16T05:00:00Z' })).can_invite_again).toBe(false);
+  });
+
   it('the candidate panel: every lane rendered, the Lexy button state, and the 0216 read before 0222 (F9)', async () => {
     db.rpc = (name) => name === 'whatsapp_candidate_view_v2'
       ? { data: { first_name: 'Rohan', threads: [{ id: THREAD, job_title: 'Inside Sales Associate', lane: 'lexy', state: 'invited', needs_team: false, messages: [{ id: 'm1', at: '2026-12-18T05:00:00Z', from: 'lexy', kind: 'template', code: 'lexy_invite', text: null, status: 'sent' }] }], lexy: { can_invite: false, code: 'invite_exists', application_link_id: LINK_MINE, job_title: 'Inside Sales Associate' } }, error: null }

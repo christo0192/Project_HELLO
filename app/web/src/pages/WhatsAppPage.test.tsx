@@ -237,7 +237,7 @@ describe('WhatsAppPage: access and loading', () => {
     renderPage('?tab=invite');
     const user = userEvent.setup();
     await user.selectOptions(await screen.findByLabelText(/^Job/), SALES_JOB);
-    expect(await screen.findByText("Christy's phone screening is still running")).toBeInTheDocument();
+    expect(await screen.findByText('Waiting for Christy to finish')).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/christy_in_progress|lexy_manual|auto_r1|_/);
   });
 });
@@ -327,9 +327,25 @@ describe('WhatsAppPage: switches', () => {
     expect(screen.getByText(/WhatsApp is not connected yet/)).toBeInTheDocument();
     expect(screen.getByText(/booking page is not open/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Jobs where Lexy cannot see R1' })).toBeInTheDocument();
+    // Fix round F11: where to fix it, exactly (the AI Interview plans are now in that stage list).
+    expect(screen.getByText(
+      'Lexy\'s invites on R1 skip these jobs until an admin labels their R1 stage as R1 in Ashby Live Jobs, under Stages. A stage named exactly R1 in Ashby is found by itself.',
+    )).toBeInTheDocument();
     expect(screen.getByText(LONG_NAME).className).toMatch(/overflow-wrap:anywhere/);
     expect(screen.getByRole('switch', { name: 'Lexy invites on R1' })).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByText(/2 of 10/)).toBeInTheDocument();
+  });
+
+  it('fix round minor 6: an admin\'s pause is not shown as a sending fault; the system\'s pause is', async () => {
+    const paused = (reason: string) => overview({ switches: { ...overview().switches, christy: { ...overview().switches.christy, paused: true, pause_reason: reason } } });
+    fns.getWhatsappOverview.mockResolvedValue(paused('operator'));
+    const first = renderPage();
+    expect(await screen.findByText('Paused by an admin.')).toBeInTheDocument();
+    expect(screen.queryByText(/Paused by the system after a sending problem/)).toBeNull();
+    first.unmount();
+    fns.getWhatsappOverview.mockResolvedValue(paused('account_error'));
+    renderPage();
+    expect(await screen.findByText(/Paused by the system after a sending problem/)).toBeInTheDocument();
   });
 
   it('test numbers: a wrong number is refused before the API; a right one is sent with the version', async () => {

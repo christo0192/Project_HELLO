@@ -1,7 +1,8 @@
 /**
  * The confirmation before Lexy's WhatsApp invite goes (M052 design 6.2): one line on what happens,
  * the exact message, and the result per person afterwards. The server decides who is invited and
- * answers per person: queued, already invited, or refused with a reason (shown in plain words).
+ * answers per person: queued, already invited, waiting for Christy to finish (M052 fix F6: stored, it goes
+ * when her phone screening on that number is done), or refused with a reason (shown in plain words).
  */
 import { useId, useState, type RefObject } from 'react';
 import { api } from '../../api';
@@ -17,6 +18,7 @@ export interface InvitePerson {
 function resultLine(r: LexyInviteItemResult): string {
   if (r.outcome === 'queued') return 'Invite on its way';
   if (r.outcome === 'exists') return 'Already invited';
+  if (r.outcome === 'waiting') return 'Waiting for Christy to finish';
   return lexyRefusalLabel(r.code);
 }
 
@@ -72,6 +74,7 @@ export function LexyInviteDialog({
 
   const sent = results !== null;
   const queued = results?.filter((r) => r.outcome === 'queued').length ?? 0;
+  const waiting = results?.filter((r) => r.outcome === 'waiting').length ?? 0;
 
   return (
     <Dialog
@@ -125,8 +128,12 @@ export function LexyInviteDialog({
                 ? 'The invite is on its way.'
                 : `All ${count} invites are on their way.`
               : one
-                ? 'The invite was not sent.'
-                : `${queued} of ${count} invites are on their way.`}
+                ? waiting === 1
+                  ? 'Waiting for Christy to finish. The invite goes when her phone screening is done.'
+                  : 'The invite was not sent.'
+                : waiting > 0
+                  ? `${queued} of ${count} invites are on their way, ${waiting} waiting for Christy to finish.`
+                  : `${queued} of ${count} invites are on their way.`}
           </p>
           {(!one || queued !== count) && results.length > 0 && (
             <ul className="max-h-64 space-y-1 overflow-y-auto text-label" aria-label="Result for each candidate">

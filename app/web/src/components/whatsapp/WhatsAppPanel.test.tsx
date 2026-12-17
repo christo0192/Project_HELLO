@@ -299,6 +299,17 @@ describe('WhatsAppPanel: Lexy (M052)', () => {
     expect(screen.getByText('No Indian mobile number on the application')).toBeInTheDocument();
   });
 
+  it('fix round F6: a send Christy holds says it waits for her, not that it failed', async () => {
+    readPanel.mockResolvedValue({ threads: [], lexy: { can_invite: true, code: null, application_link_id: LINK } });
+    invite.mockResolvedValue({ results: [{ application_link_id: LINK, outcome: 'waiting', code: 'christy_in_progress', invite_id: 'i-1' }] });
+    const user = userEvent.setup();
+    render(<WhatsAppPanel candidateId={CAND} />);
+    await user.click(await screen.findByRole('button', { name: 'Invite to the AI interview' }));
+    await user.click(screen.getByRole('button', { name: 'Send invite' }));
+    expect(await screen.findByText('Waiting for Christy to finish. The invite goes when her phone screening is done.')).toBeInTheDocument();
+    expect(screen.queryByText('The invite was not sent.')).toBeNull();
+  });
+
   it('a viewer never sees the button', async () => {
     role.value = 'viewer';
     readPanel.mockResolvedValue({ threads: [thread()], lexy: { can_invite: true, code: null, application_link_id: LINK } });
@@ -310,7 +321,7 @@ describe('WhatsAppPanel: Lexy (M052)', () => {
   it('refusal line only while invites by hand are on; nothing at all when off and no chat', async () => {
     readPanel.mockResolvedValue({ threads: [], lexy: { can_invite: false, code: 'christy_in_progress', application_link_id: null } });
     const { unmount } = render(<WhatsAppPanel candidateId={CAND} />);
-    expect(await screen.findByText("Lexy invite not available: Christy's phone screening is still running.")).toBeInTheDocument();
+    expect(await screen.findByText('Lexy invite not available: Waiting for Christy to finish.')).toBeInTheDocument();
     unmount();
     readPanel.mockResolvedValue({ threads: [], lexy: { can_invite: false, code: 'lexy_off', application_link_id: null } });
     const { container } = render(<WhatsAppPanel candidateId={CAND} />);

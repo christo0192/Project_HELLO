@@ -351,7 +351,11 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
         booked_at: str(inv.booked_at),
         closed_reason: asCode(inv.closed_reason),
         closed_at: str(inv.closed_at),
-        can_invite_again: actor.role === 'admin' && (inv.state === 'expired' || inv.refused_code === 'daily_cap'),
+        // Minor 7: the SQL view knows whether it was already sent again (again_at); an older view without the
+        // flag: expired and not re-sent. The dead "refused daily_cap" branch is gone.
+        can_invite_again: actor.role === 'admin' && (typeof inv.can_invite_again === 'boolean'
+          ? inv.can_invite_again
+          : inv.state === 'expired' && (inv.again_at === null || inv.again_at === undefined)),
       },
       messages: panelMessages(j.messages, lane, firstWord(name), jobTitle ?? '', c.handoffContact, { bookUrl: booking().bookUrl }),
       window_open_until: str(j.window_open_until),
@@ -488,11 +492,12 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
         const r = obj(x);
         const ref = typeof r.ref === 'string' ? r.ref.toLowerCase() : typeof r.application_link_id === 'string' ? r.application_link_id.toLowerCase() : null;
         if (ref === null || !allowed.includes(ref)) continue;
-        const outcome = r.result === 'queued' || r.result === 'exists' ? r.result : 'refused';
+        // `waiting` (fix F6): Christy is busy on the number; the invite is stored and goes when she is done.
+        const outcome = r.result === 'queued' || r.result === 'exists' || r.result === 'waiting' ? r.result : 'refused';
         results.set(ref, {
           application_link_id: ref,
           outcome,
-          code: outcome === 'refused' ? asCode(r.code) ?? 'refused' : null,
+          code: outcome === 'refused' ? asCode(r.code) ?? 'refused' : outcome === 'waiting' ? asCode(r.code) ?? 'christy_in_progress' : null,
           invite_id: str(r.invite_id),
         });
       }

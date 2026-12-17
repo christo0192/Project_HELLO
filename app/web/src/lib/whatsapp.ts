@@ -212,6 +212,9 @@ export function lexyStateLabel(state: string): { label: string; tone: WhatsappTo
       return { label: 'WhatsApp message not delivered', tone: 'warning' };
     case 'application_closed':
       return { label: 'Application closed', tone: 'closed' };
+    case 'waiting_christy':
+      // M052 fix F6: held, not refused; it goes when Christy's phone screening on the number is done.
+      return { label: 'Waiting for Christy to finish', tone: 'neutral' };
     default:
       return { label: 'Status not known', tone: 'neutral' };
   }
@@ -219,7 +222,7 @@ export function lexyStateLabel(state: string): { label: string; tone: WhatsappTo
 
 /** Every Lexy state a staff filter offers, in the order a recruiter thinks of them. */
 export const LEXY_STATES: readonly string[] = Object.freeze([
-  'requested', 'invited', 'talking', 'link_sent', 'reminded', 'booked', 'interviewed',
+  'requested', 'waiting_christy', 'invited', 'talking', 'link_sent', 'reminded', 'booked', 'interviewed',
   'not_interested', 'stopped', 'expired', 'undeliverable', 'application_closed', 'refused',
 ]);
 
@@ -251,7 +254,8 @@ export function lexyRefusalLabel(code: string | null | undefined): string {
     case 'job_not_mapped':
       return 'The job is not set up in HIKU';
     case 'christy_in_progress':
-      return "Christy's phone screening is still running";
+      // M052 fix F6: a wait, not a refusal: the invite goes when Christy is done.
+      return 'Waiting for Christy to finish';
     case 'invite_exists':
       return 'Already invited';
     case 'do_not_contact':
@@ -268,6 +272,29 @@ export function lexyRefusalLabel(code: string | null | undefined): string {
       return "Today's message limit is reached, it goes tomorrow";
     case 'window':
       return 'Waits for sending hours';
+    // M052 fix round (review minor 10): every code the database and the automatic trigger produce.
+    case 'no_application':
+      return 'No open application in HIKU';
+    case 'number_changed':
+      return 'The mobile number changed after the invite was asked for';
+    case 'not_found':
+      return 'Not found, or not one of your candidates';
+    case 'candidate_flagged':
+      return 'The candidate is flagged in HIKU';
+    case 'ashby_unreadable':
+      return 'Ashby could not be read for this application';
+    case 'import_refused':
+      return 'The application could not be brought in from Ashby';
+    case 'ashby_unavailable':
+      return 'Ashby did not answer in time';
+    case 'invalid_item':
+      return 'The request for this person was not valid';
+    case 'not_answered':
+      return 'No answer for this person, please try again';
+    case 'application_not_found':
+      return 'The application is no longer in Ashby';
+    case 'before_baseline':
+      return 'Reached R1 before invites on R1 were switched on';
     default:
       return 'Cannot be invited right now';
   }
