@@ -254,7 +254,7 @@ describe('S9, S10, S12 and versions', () => {
   });
   it('versions and lengths', () => {
     expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-6');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-7');
     expect(CHAT_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
     expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);

@@ -166,6 +166,8 @@ export const REPLY_STOP = "Understood. You won't get any more calls or messages 
 export const REPLY_ALREADY_YES = "Thank you. I'll call you within our calling hours, 9 AM to 9 PM.";
 /** not yet confirmed: the same after Not interested. */
 export const REPLY_ALREADY_NO = 'Thanks for letting me know.';
+/** not yet confirmed (polish round P1): "tomorrow" again after the tomorrow reply already went. */
+export const REPLY_ALREADY_TOMORROW = "Noted. I'll call you tomorrow, within calling hours.";
 
 /** Owner draft 1, ruling W16 word for word: anything else (and every chat failure). */
 export const REPLY_FALLBACK =
@@ -648,7 +650,10 @@ export const LEXY_FACTS: readonly string[] = Object.freeze([
   // r1-book-copy.ts:133-136
   'One interview can be booked at a time.',
   // r1-book-copy.ts:152-154
-  'If the booking page cannot find the application, check the email address and mobile number used when applying. For privacy, never show or guess an email address here.',
+  // Polish round P4 (L03, "which email did I use?").
+  'If the booking page cannot find the application, check the email address and mobile number used when applying. For privacy, never show or guess an email address here. You cannot see or check which email address or mobile number they used (privacy). Suggest trying the other email addresses and the mobile number they use for job applications.',
+  // Polish round P2 (B02, "do I need to do both?").
+  "Christy's phone screening and this interview with Lexy are two separate steps of the same hiring process.",
   // M052 (coordinator, from the owner's rule that TAs also source people on job sites): the one true fact.
   "The candidate's mobile number is on their application record with Interview Kickstart. Never say how the number or the profile was found or shared. If they do not want these messages, they can tell you to stop.",
 ]);
@@ -695,6 +700,7 @@ export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   REPLY_MEDIA,
   REPLY_LATE_YES,
   REPLY_HANDOFF,
+  REPLY_ALREADY_TOMORROW,
   REPLY_NO_DETAIL_V2,
   REPLY_NO_DETAIL_V3,
   REPLY_AI_DISCLOSURE,

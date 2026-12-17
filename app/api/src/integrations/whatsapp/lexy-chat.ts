@@ -55,6 +55,7 @@ import {
   LEXY_REPLY_BOOKED_INFO,
   LEXY_REPLY_CANCEL_HOW,
   NAME_PLACEHOLDER,
+  LEXY_LINK_LINE_1,
 } from './texts.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -130,7 +131,7 @@ export interface LexyChatDeps {
 // ---------------------------------------------------------------------------------------------
 
 /** Version of the prompt below; bump on every change so transcripts can be compared. */
-export const LEXY_PROMPT_VERSION = 'wa-lexy-6';
+export const LEXY_PROMPT_VERSION = 'wa-lexy-7';
 
 /** Appears only in Lexy's system prompt: a reply that contains it leaked the prompt. Not a secret. */
 export const LEXY_PROMPT_TRIPWIRE = 'heron-73';
@@ -160,7 +161,7 @@ export const LEXY_SYSTEM_PROMPT = [
   'Actions (one, from "actions"):',
   '- "reply": your answer in "reply".',
   '- "send_link": the link follows your "reply" (short, or empty) as its own message: call it "the link below", never a button.',
-  '- "unknown": not in facts, job or approved answers, or sensitive. Set "topic" from "topics". A fixed line is sent; "reply" is empty, or one short related fact from "facts" said before it.',
+  '- "unknown": not in facts, job or approved answers, or sensitive. Set "topic" from "topics". In "reply" give every true fact from "facts" or "job" that answers part of it; empty only when you have none.',
   '- "no": not interested in this interview. "stop": wants no more messages or calls. Both are confirmed with a button; "reply" may be empty.',
   'When unsure, "reply" and ask. "Maybe later" is not "no": say they can pick a time whenever they like.',
   '',
@@ -249,8 +250,37 @@ function actionsFor(status: LexyInviteStatus): string[] {
   return status === 'not_booked' ? ['reply', 'send_link', 'unknown', 'no', 'stop'] : ['reply', 'unknown', 'stop'];
 }
 
+/** Polish round P3: a booking link is among her last messages (the code-written one). */
+function linkRecent(chat: readonly LexyChatMessage[]): boolean {
+  return chat.slice(-6).some((m) => m.from === 'lexy' && (m.text === '(sent the booking page link)' || m.text.startsWith(LEXY_LINK_LINE_1)));
+}
+export const LINK_SENT_NOTE = 'A booking link is already in this chat: call it "the link I sent above", never "below".';
+export const MANY_PARTS_NOTE = 'Several questions, or what to keep ready: answer every part you can from "facts" and "job" (joining tips, camera and microphone), then say you have no detail for the rest.';
+const MANY_PARTS = /\b(?:keep ready|be ready|prepare|preparation|bring|need to have|kya chahiye|taiyari)\b|\u0924\u0948\u092f\u093e\u0930\u0940/i;
+
+/** P3, P5 notes for this turn, after the shared pay and identity notes. */
+function lexyNotes(p: Prepared): string[] | undefined {
+  const questions = (p.latest.match(/\?/g) ?? []).length;
+  const notes = [
+    ...(notesFor(p.latest) ?? []),
+    ...(linkRecent(p.chat) ? [LINK_SENT_NOTE] : []),
+    ...(questions >= 2 || MANY_PARTS.test(p.latest) ? [MANY_PARTS_NOTE] : []),
+  ];
+  return notes.length > 0 ? notes : undefined;
+}
+
+/** "below" / "neeche" / "नीचे": only true when a new link follows in the same turn. */
+const BELOW = /\bbelow\b|\bneeche\b|\u0928\u0940\u091a\u0947/i;
+
+/** P3: with a link already sent, sentences that point "below" are dropped (null when nothing is left). */
+function withoutBelow(text: string | null, p: Prepared): string | null {
+  if (text === null || !linkRecent(p.chat) || !BELOW.test(text)) return text;
+  const kept = sentencesOf(text).filter((s) => !BELOW.test(s)).join(' ').trim();
+  return kept === '' ? null : kept;
+}
+
 function userPrompt(p: Prepared): string {
-  const notes = notesFor(p.latest);
+  const notes = lexyNotes(p);
   return JSON.stringify({
     task: 'Write Lexy\'s next WhatsApp message. Answer with one json object.',
     job: { title: p.title || 'this role', description: p.description },
@@ -485,6 +515,18 @@ function linkWhenBooked(p: Prepared): LexyChatResult {
  * Ask the model for Lexy's next message. Never throws, never writes, never changes state.
  */
 export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps = {}): Promise<LexyChatResult> {
+  const result = await proposeLexyReplyUnpolished(input, deps);
+  // Polish round P3: with a booking link already among her last messages, no sentence says "below".
+  if (result.kind !== 'send_link' && result.kind !== 'reply') return result;
+  const p = prepare(input);
+  if ('code' in p) return result;
+  const text = withoutBelow(result.text, p);
+  if (text === result.text) return result;
+  if (result.kind === 'send_link') return { ...result, text };
+  return text === null ? (p.status === 'not_booked' ? { kind: 'send_link', text: null } : linkWhenBooked(p)) : { kind: 'reply', text };
+}
+
+async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDeps = {}): Promise<LexyChatResult> {
   let aiQuestion = false;
   try {
     const p = prepare(input);

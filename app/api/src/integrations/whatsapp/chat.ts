@@ -40,7 +40,9 @@ import {
   NAME_PLACEHOLDER,
   REPLY_AI_DISCLOSURE,
   REPLY_ALREADY_NO,
+  REPLY_ALREADY_TOMORROW,
   REPLY_ALREADY_YES,
+  REPLY_TOMORROW,
 } from './texts.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -803,6 +805,12 @@ export function isQuestionNotCallAsk(text: string): boolean {
   return QUESTION.test(text) && !CALL_ASK.test(text);
 }
 
+/** Christy's last message before the candidate's newest ones. */
+function lastChristyText(p: PreparedInput): string | null {
+  for (let i = p.chat.length - 1; i >= 0; i -= 1) if (p.chat[i].from === 'christy') return p.chat[i].text;
+  return null;
+}
+
 /** An open cold question: sending its two buttons again is always allowed and changes no state. */
 function canAskForYes(p: PreparedInput): boolean {
   return p.lane === 'cold' && p.state === 'asked' && p.allowed.includes('yes');
@@ -890,6 +898,12 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
         if (action === 'yes' && p.state === 'yes') return honest({ kind: 'reply', text: REPLY_ALREADY_YES }, aiQuestion);
         if (action === 'no' && p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, aiQuestion);
         return honest({ kind: 'handoff', code: 'action_not_allowed' }, aiQuestion);
+      }
+      // Polish round P1: right after her tomorrow reply, "tomorrow" is not asked again: her checked words,
+      // or one short line. A new wish later in the chat still gets the confirmation.
+      if (action === 'tomorrow' && lastChristyText(p) === REPLY_TOMORROW) {
+        const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
+        return honest({ kind: 'reply', text: words === null ? REPLY_ALREADY_TOMORROW : boldButtons(words, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
       }
       return { kind: 'confirm', action };
     }

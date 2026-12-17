@@ -237,7 +237,7 @@ describe('(c) a question about the job is answered, never turned into a Yes', ()
 describe('prompts: (d) time requests, (f) the part she cannot answer; versions and lengths', () => {
   it('wa-chat-6 and wa-lexy-4, under 4,000 characters', () => {
     expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-6');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-7');
     expect(CHAT_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
     expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
@@ -278,6 +278,6 @@ describe('short round: Lexy keeps the facts a refused offer sentence would have 
   it('job-06: the company is a fact she always has', async () => {
     const { LEXY_FACTS } = await import('../integrations/whatsapp/texts.js');
     expect(LEXY_FACTS).toContain('The role is at Interview Kickstart.');
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-6');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-7');
   });
 });

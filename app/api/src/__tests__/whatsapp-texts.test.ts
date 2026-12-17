@@ -231,7 +231,7 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       'REPLY_TOMORROW', 'REPLY_NOT_INTERESTED', 'REPLY_STOP', 'REPLY_FALLBACK',
     ]);
     const unconfirmed = new Set([
-      'BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY', 'REPLY_ALREADY_YES', 'REPLY_ALREADY_NO',
+      'BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY', 'REPLY_ALREADY_YES', 'REPLY_ALREADY_NO', 'REPLY_ALREADY_TOMORROW',
       // M052 Lexy labels: new words for Legal.
       'BUTTON_STOP_ALL_MESSAGES', 'BUTTON_KEEP_THE_INVITE',
     ]);
@@ -369,8 +369,8 @@ describe('WhatsApp texts: Lexy (M052)', () => {
     }
   });
 
-  it('LEXY_FACTS: fifteen facts (camera on since the simulation round, S9), none about length, language, pay or results', () => {
-    expect(LEXY_FACTS).toHaveLength(15);
+  it('LEXY_FACTS: sixteen facts (camera S9, two steps P2), none about length, language, pay or results', () => {
+    expect(LEXY_FACTS).toHaveLength(16);
     const joined = LEXY_FACTS.join(' ').toLowerCase();
     for (const word of ['minute', 'hour', 'salary', 'english', 'hindi', 'result', 'offer']) {
       expect(joined, word).not.toContain(word);
