@@ -19,7 +19,7 @@ import { R1IntegrityStoreError, R1_INTEGRITY_DB_ERROR } from './store.js';
 
 type Db = typeof supabase;
 
-/** Her kinds (0219's closed list, every kind but `candidate_held`). */
+/** Her kinds (0219's closed list, every kind but `candidate_held`, plus 0221's two scene kinds). */
 export const R1_INTEGRITY_UTTERANCE_BOT_KINDS = Object.freeze([
   'face_first',
   'face_repeat',
@@ -29,7 +29,14 @@ export const R1_INTEGRITY_UTTERANCE_BOT_KINDS = Object.freeze([
   'video_stopped',
   'second_person_ask',
   'step_out',
+  // Vision bundle (0221): her answer about what she sees, and her compliment.
+  'scene_answer',
+  'compliment',
 ] as const);
+/** 0221: the kinds that may carry `note_id` (the scene note behind the line). */
+export const R1_INTEGRITY_UTTERANCE_NOTE_KINDS = Object.freeze(['scene_answer', 'compliment', 'second_person_ask', 'step_out'] as const);
+/** 0221: the kinds that may carry `subject`; `compliment` needs both `note_id` and `subject`. */
+export const R1_INTEGRITY_UTTERANCE_SUBJECT_KINDS = Object.freeze(['scene_answer', 'compliment'] as const);
 /** The only candidate kind: a candidate turn held during an episode or ask window. */
 export const R1_INTEGRITY_UTTERANCE_CANDIDATE_KIND = 'candidate_held';
 export const R1_INTEGRITY_UTTERANCE_SOURCES = Object.freeze(['generated', 'fixed', 'frozen'] as const);
@@ -50,6 +57,10 @@ export type R1IntegrityUtterance =
     readonly spokenAt: string | null;
     readonly playedMs: number | null;
     readonly interrupted: boolean;
+    /** 0221, only on the note kinds; absent (never sent) on every other row. */
+    readonly noteId?: string;
+    /** 0221, only on `scene_answer` and `compliment`; absent (never sent) on every other row. */
+    readonly subject?: string;
   }
   | {
     readonly episodeId: string;
@@ -70,7 +81,16 @@ export type R1IntegrityUtterance =
  * nothing was written, and the same post can never succeed (the caller must not retry it).
  */
 export type R1IntegrityUtteranceAnswer =
-  | { readonly status: 'inserted'; readonly inserted: number }
+  | {
+    readonly status: 'inserted';
+    readonly inserted: number;
+    /**
+     * Set only when the 0221 fallback ran (the table does not know a scene kind or column yet): the
+     * number of scene-kind rows left out. The rows of 0219's kinds were stored with 0219's twelve
+     * columns (a note kind's `note_id` dropped).
+     */
+    readonly sceneRowsDropped?: number;
+  }
   | { readonly status: 'not_found' }
   | { readonly status: 'erased' }
   | { readonly status: 'flag_mismatch' };
@@ -83,6 +103,13 @@ export interface R1IntegrityUtterancesStore {
 export const R1_INTEGRITY_UTTERANCE_KEY = 'session_id,speaker,transcript_turn_index';
 
 const FOREIGN_KEY_VIOLATION = '23503';
+/**
+ * The errors of a table without 0221 (D1): PostgREST's unknown column (PGRST204), Postgres's unknown
+ * column (42703), and 0219's kind CHECK refusing a scene kind (23514).
+ */
+const PRE_0221_ERRORS: readonly unknown[] = Object.freeze(['PGRST204', '42703', '23514']);
+/** 0221's two kinds, unknown to 0219's kind check. */
+const SCENE_KINDS: readonly string[] = Object.freeze(['scene_answer', 'compliment']);
 
 interface DbAnswer {
   readonly data: unknown;
@@ -107,9 +134,24 @@ function rowsOf(answer: DbAnswer): Record<string, unknown>[] {
   return answer.data as Record<string, unknown>[];
 }
 
-function toDbRow(sessionId: string, roundId: string, row: R1IntegrityUtterance): Record<string, unknown> {
-  // Every column is named on every row, so a multi-row insert never sends a missing column as NULL.
-  return {
+/** True for a row that carries one of 0221's columns. */
+function hasSceneColumns(row: R1IntegrityUtterance): boolean {
+  return row.speaker === 'bot' && (row.noteId !== undefined || row.subject !== undefined);
+}
+
+/** True for a row only 0221 can store as sent (a scene kind, or one of 0221's columns). */
+function needs0221(row: R1IntegrityUtterance): boolean {
+  return hasSceneColumns(row) || SCENE_KINDS.includes(row.kind);
+}
+
+/**
+ * One row as sent. 0219's twelve columns are named on every row. Rollout rule (M2): 0221's `note_id`
+ * and `subject` are sent ONLY when `withScene` is true, which the caller sets only when some row of the
+ * insert carries one of them; then every row of that insert names both (null where absent), so a
+ * multi-row insert has one column set. Rows without them insert exactly as before 0221 is applied.
+ */
+function toDbRow(sessionId: string, roundId: string, row: R1IntegrityUtterance, withScene: boolean): Record<string, unknown> {
+  const base: Record<string, unknown> = {
     session_id: sessionId,
     round_id: roundId,
     episode_id: row.episodeId,
@@ -122,6 +164,12 @@ function toDbRow(sessionId: string, roundId: string, row: R1IntegrityUtterance):
     spoken_at: row.spokenAt,
     played_ms: row.playedMs,
     interrupted: row.interrupted,
+  };
+  if (!withScene) return base;
+  return {
+    ...base,
+    note_id: row.speaker === 'bot' ? row.noteId ?? null : null,
+    subject: row.speaker === 'bot' ? row.subject ?? null : null,
   };
 }
 
@@ -137,14 +185,27 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
       // INSERT ... ON CONFLICT (session_id, speaker, transcript_turn_index) DO NOTHING: the table is
       // append-only (no UPDATE grant), so a duplicate is skipped, never updated. The answer lists only
       // the rows this call inserted.
-      const answer = await run(
+      const withScene = rows.some(hasSceneColumns);
+      const insert = (batch: readonly R1IntegrityUtterance[], scene: boolean): Promise<DbAnswer> => run(
         db.from('r1_integrity_utterances')
-          .upsert(rows.map((row) => toDbRow(sessionId, roundId, row)), {
+          .upsert(batch.map((row) => toDbRow(sessionId, roundId, row, scene)), {
             onConflict: R1_INTEGRITY_UTTERANCE_KEY,
             ignoreDuplicates: true,
           })
           .select('id'),
       );
+      let answer = await insert(rows, withScene);
+      let sceneRowsDropped: number | undefined;
+      // D1: before 0221 is applied, a post holding a scene row would fail whole, losing the held
+      // candidate turns beside it (which keep those turns out of scoring). Retry ONCE with only the
+      // rows of 0219's kinds and 0219's twelve columns; the scene rows are dropped (counted, never
+      // retried again). A post of scene rows only then stores nothing and still answers 200.
+      if (answer.error && PRE_0221_ERRORS.includes(answer.error.code) && rows.some(needs0221)) {
+        const kept = rows.filter((row) => !SCENE_KINDS.includes(row.kind));
+        sceneRowsDropped = rows.length - kept.length;
+        if (kept.length === 0) return { status: 'inserted', inserted: 0, sceneRowsDropped };
+        answer = await insert(kept, false);
+      }
       if (answer.error) {
         const message = typeof answer.error.message === 'string' ? answer.error.message : '';
         if (message.includes('r1_integrity_erased')) return { status: 'erased' };
@@ -157,7 +218,8 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
         }
         throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
       }
-      return { status: 'inserted', inserted: rowsOf(answer).length };
+      const inserted = rowsOf(answer).length;
+      return sceneRowsDropped === undefined ? { status: 'inserted', inserted } : { status: 'inserted', inserted, sceneRowsDropped };
     },
   };
 }

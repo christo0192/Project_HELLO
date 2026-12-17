@@ -153,11 +153,13 @@ describe('0219: the erase', () => {
     expect(after.replace(UTTERANCE_DELETE, '')).toBe(before);
   });
 
-  it('no migration after 0173 other than 0219 replaces it', () => {
+  it('no migration after 0173 other than 0219 (and 0221, which keeps every delete) replaces it', () => {
     const files = readdirSync(path.join(repo, MIGRATIONS)).filter((name) => name.endsWith('.sql')).sort();
     const replacing = files.filter((name) => read(`${MIGRATIONS}/${name}`).toLowerCase()
       .includes('create or replace function screening_v2.erase_r1_integrity_rows('));
-    expect(replacing).toEqual(['0173_r1_integrity_data.sql', FILE]);
+    // 0221 (vision bundle) adds the scene-notes delete; r1-integrity-migration-0221.test.ts pins that it
+    // is 0219's body plus exactly that one delete.
+    expect(replacing).toEqual(['0173_r1_integrity_data.sql', FILE, '0221_r1_lexy_scene_notes.sql']);
   });
 
   it('the 0173 trigger is not re-created and stays the caller', () => {

@@ -39,6 +39,7 @@ from .log import StructuredLogger
 from .outbox import FlagOutbox, Op
 from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, PresenceStillOut, StillOut
 from .presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, PresenceOut, absent_ms, fast_absent_ms
+from .scene_notes import MAX_ID_N, SceneWorker
 from .watchdog import Supervisor
 
 #: Inbound backlog per call (task B4, M4; README "Memory"). Past the soft bound video frames are
@@ -176,6 +177,7 @@ class LiveSession:
         supervisor: Supervisor | None = None,
         health_extras: bool = True,
         machine_id: str | None = None,
+        scene: Any = None,
     ) -> None:
         self.booking_id = bind.booking_id
         #: PR 4: this machine's id (FLY_MACHINE_ID, already checked against ^[0-9a-z]{1,32}$), sent
@@ -226,6 +228,26 @@ class LiveSession:
         self.presence_seq = 0
         self.presence_sent = 0
         self.presence_dropped = 0
+        # Vision bundle: the scene-note worker, made only when the machine's dispatcher exists (switch
+        # on and a key set) AND this socket's FIRST bind carries a ``scene`` block AND video is on.
+        # Otherwise nothing of it exists and the socket is exactly as before.
+        self._scene_dispatcher = scene
+        self.scene: SceneWorker | None = None
+        if scene is not None and bind.scene is not None and bind.video and 1 <= bind.epoch <= MAX_ID_N:
+            self.scene = SceneWorker(
+                booking_id=bind.booking_id,
+                epoch=bind.epoch,
+                second_person=bind.scene.second_person,
+                settings=scene.settings,
+                dispatcher=scene,
+                api=api,
+                log=log,
+                machine=machine_id or "local",
+                allowed_hosts=allowed_hosts,
+                capture=lambda: self.bind.capture,
+                presence=lambda: self._presence_latest if self.bind.presence else None,
+            )
+            self._pipeline.scene_tap = self.scene.tap
 
     # ── lifecycle ───────────────────────────────────────────────────────
 
@@ -242,6 +264,11 @@ class LiveSession:
         fast = self._pipeline.presence_fast_ms
         if fast is not None and self.bind.face_every_time is not None:
             self._log.info("r1_watch_presence", phase="samples_on", sample_ms=fast, mode=self.bind.face_every_time.mode)
+        if self._scene_dispatcher is not None and self.bind.scene_bad:
+            self._log.warn("r1_watch_scene", phase="bind_bad_scene")
+        if self.scene is not None:
+            self.scene.start(lambda coro, name: self._supervisor.spawn(coro, name, loop=self._loop))
+            self._log.info("r1_watch_scene", phase="on", second_person=self.scene.second_person)
 
     async def finish(self, status: str, ended_by: str = "call_end") -> None:
         """The socket closed: drain the backlog, end open episodes with ``measured.ended_by`` =
@@ -279,6 +306,9 @@ class LiveSession:
             self._log.info("r1_watch_presence", phase="summary", sent=self.presence_sent, dropped=self.presence_dropped, **fast_summary)
         if self._presence_still_task is not None:
             self._presence_still_task.cancel()
+        if self.scene is not None:
+            self.scene.close()
+            self._log.info("r1_watch_scene", phase="summary", **self.scene.summary())
         self.outbox.close()
         if not self.stale and not self.outbox.erased:
             await self._send_health(status)
@@ -737,6 +767,13 @@ class LiveSession:
                     mode=bind.face_every_time.mode if bind.face_every_time is not None else "off",
                 )
             bind = dataclasses.replace(bind, rules=self.bind.rules)
+            if bind.scene is None and self.scene is not None and not self.scene.stopped:
+                # vision bundle: a re-bind without ``scene`` (vision switched off) stops the worker
+                # for this socket: the queued note is not called and kept frames go
+                self.scene.vision_off()
+            if bind.scene != self.bind.scene or bind.scene_bad != self.bind.scene_bad:
+                # the FIRST bind decides whether the worker starts; a later bind can only stop it
+                bind = dataclasses.replace(bind, scene=self.bind.scene, scene_bad=self.bind.scene_bad)
             had_session = self.bind.session_id is not None
             self.bind = bind
             if bind.session_id is not None:

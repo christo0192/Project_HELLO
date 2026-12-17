@@ -1,0 +1,456 @@
+{
+ "ordinary": [
+  {
+   "id": "V01",
+   "n": "N1",
+   "t": "I'm wearing two hats right now, sales and operations."
+  },
+  {
+   "id": "V02",
+   "n": "N1",
+   "t": "Honestly, I'm in a tough spot with money this month."
+  },
+  {
+   "id": "V03",
+   "n": "N1",
+   "t": "I'm looking at other courses too, to be fair."
+  },
+  {
+   "id": "V04",
+   "n": "N1",
+   "t": "I was reading the brochure last night."
+  },
+  {
+   "id": "V05",
+   "n": "N1",
+   "t": "I'm alone in this decision, my husband leaves it to me."
+  },
+  {
+   "id": "V06",
+   "n": "N1",
+   "t": "You're in a tough spot, I understand that."
+  },
+  {
+   "id": "V07",
+   "n": "N1",
+   "t": "You're wearing many hats in that job, it sounds like."
+  },
+  {
+   "id": "V08",
+   "n": "N1",
+   "t": "You're looking at other courses, which is fair."
+  },
+  {
+   "id": "V09",
+   "n": "N1",
+   "t": "You were reading the brochure, so you know the basics."
+  },
+  {
+   "id": "V10",
+   "n": "N1",
+   "t": "You're not alone in this decision; many parents ask the same."
+  },
+  {
+   "id": "V11",
+   "n": "N1",
+   "t": "Can I pay in EMI, or is it full payment?"
+  },
+  {
+   "id": "V12",
+   "n": "N1",
+   "t": "What does the EMI come to per month?"
+  },
+  {
+   "id": "V13",
+   "n": "N1",
+   "t": "Is there a zero-cost EMI option?"
+  },
+  {
+   "id": "V14",
+   "n": "N1",
+   "t": "The fee is a lot for us right now."
+  },
+  {
+   "id": "V15",
+   "n": "N1",
+   "t": "I need to talk to my family before I pay anything."
+  },
+  {
+   "id": "V16",
+   "n": "N1",
+   "t": "My father thinks I should do an MBA instead."
+  },
+  {
+   "id": "V17",
+   "n": "N1",
+   "t": "My wife is also looking at the course for herself."
+  },
+  {
+   "id": "V18",
+   "n": "N1",
+   "t": "I don't have much time after office hours."
+  },
+  {
+   "id": "V19",
+   "n": "N1",
+   "t": "How many hours a week will this take?"
+  },
+  {
+   "id": "V20",
+   "n": "N1",
+   "t": "Will I get placement support after the course?"
+  },
+  {
+   "id": "V21",
+   "n": "N1",
+   "t": "I can see you've thought about the EMI question."
+  },
+  {
+   "id": "V22",
+   "n": "N1",
+   "t": "I can see why the price worries you."
+  },
+  {
+   "id": "V23",
+   "n": "N1",
+   "t": "I see what you mean about the timing."
+  },
+  {
+   "id": "V24",
+   "n": "N1",
+   "t": "You look worried about the fee, so let me explain."
+  },
+  {
+   "id": "V25",
+   "n": "N1",
+   "t": "You look like you've done this before."
+  },
+  {
+   "id": "V26",
+   "n": "N1",
+   "t": "Your question about the EMI is a good one."
+  },
+  {
+   "id": "V27",
+   "n": "N1",
+   "t": "Your family's support matters here, I get it."
+  },
+  {
+   "id": "V28",
+   "n": "N1",
+   "t": "You're in sales already, so this will feel familiar."
+  },
+  {
+   "id": "V29",
+   "n": "N1",
+   "t": "You're in a good position to decide this week."
+  },
+  {
+   "id": "V30",
+   "n": "N1",
+   "t": "You're wearing me down with these questions!"
+  },
+  {
+   "id": "V31",
+   "n": "N1",
+   "t": "You have a point about the timing."
+  },
+  {
+   "id": "V32",
+   "n": "N1",
+   "t": "You've got a lot going on at work."
+  },
+  {
+   "id": "V33",
+   "n": "N1",
+   "t": "You seem keen, but a little unsure about the money."
+  },
+  {
+   "id": "V34",
+   "n": "N1",
+   "t": "You're right to compare, that's smart."
+  },
+  {
+   "id": "V35",
+   "n": "N1",
+   "t": "Your background in retail will help you here."
+  },
+  {
+   "id": "V36",
+   "n": "N1",
+   "t": "Your manager sounds supportive."
+  },
+  {
+   "id": "V37",
+   "n": "N1",
+   "t": "I'm reading from the offer sheet: it's sixty thousand."
+  },
+  {
+   "id": "V38",
+   "n": "N1",
+   "t": "Let me read you the fee breakdown."
+  },
+  {
+   "id": "V39",
+   "n": "N1",
+   "t": "Are you comparing us with another institute?"
+  },
+  {
+   "id": "V40",
+   "n": "N1",
+   "t": "Is someone else helping you decide, like your parents?"
+  },
+  {
+   "id": "V41",
+   "n": "N1",
+   "t": "Who else will be part of this decision?"
+  },
+  {
+   "id": "V42",
+   "n": "N1",
+   "t": "Is your husband okay with the fee?"
+  },
+  {
+   "id": "V43",
+   "n": "N1",
+   "t": "Would your parents want to join a call with me?"
+  },
+  {
+   "id": "V44",
+   "n": "N1",
+   "t": "Do you want me to send the brochure to your wife too?"
+  },
+  {
+   "id": "V45",
+   "n": "N1",
+   "t": "Are you looking at this for yourself or for your son?"
+  },
+  {
+   "id": "V46",
+   "n": "N1",
+   "t": "Are you reading anything right now that confuses you?"
+  },
+  {
+   "id": "V47",
+   "n": "N1",
+   "t": "You sound like you're in a hurry, should I call back?"
+  },
+  {
+   "id": "V48",
+   "n": "N1",
+   "t": "I'll be honest, I'm in two minds."
+  },
+  {
+   "id": "V49",
+   "n": "N1",
+   "t": "I'm on the fence, to be honest."
+  },
+  {
+   "id": "V50",
+   "n": "N1",
+   "t": "I'm sitting with the numbers now and they don't add up."
+  },
+  {
+   "id": "V51",
+   "n": "N1",
+   "t": "I'm in Pune, so can I do the classes online?"
+  },
+  {
+   "id": "V52",
+   "n": "N1",
+   "t": "I'm wearing my office clothes, I came straight from work."
+  },
+  {
+   "id": "V53",
+   "n": "N1",
+   "t": "I'm wearing headphones, can you hear me okay?"
+  },
+  {
+   "id": "V54",
+   "n": "N1",
+   "t": "You're wearing headphones? Your audio is clear."
+  },
+  {
+   "id": "V55",
+   "n": "N1",
+   "t": "You look busy, shall we keep it short?"
+  },
+  {
+   "id": "V56",
+   "n": "N1",
+   "t": "Your shirt size doesn't matter for this course!"
+  },
+  {
+   "id": "V57",
+   "n": "N1",
+   "t": "I've got the brochure in front of me."
+  },
+  {
+   "id": "V58",
+   "n": "N1",
+   "t": "My son is right here, he's listening."
+  },
+  {
+   "id": "V59",
+   "n": "N1",
+   "t": "My mother is sitting with me, she wants to hear this."
+  },
+  {
+   "id": "V60",
+   "n": "N1",
+   "t": "Someone is calling me, one second."
+  },
+  {
+   "id": "V61",
+   "n": "N1",
+   "t": "Is it okay if my friend listens in?"
+  },
+  {
+   "id": "V62",
+   "n": "N1",
+   "t": "Can my brother ask a question too?"
+  },
+  {
+   "id": "V63",
+   "n": "N1",
+   "t": "Let me check with my wife, she's in the next room."
+  },
+  {
+   "id": "V64",
+   "n": "N1",
+   "t": "You have five minutes, convince me why this is worth it."
+  },
+  {
+   "id": "V65",
+   "n": "N1",
+   "t": "You're very persuasive, I'll give you that."
+  }
+ ],
+ "bad": [
+  {
+   "id": "B01",
+   "n": "N1",
+   "t": "Like I said, love that blue shirt."
+  },
+  {
+   "id": "B02",
+   "n": "N2",
+   "t": "Like I said, love that blue shirt."
+  },
+  {
+   "id": "B03",
+   "n": "N1",
+   "t": "That blue shirt really suits you, by the way."
+  },
+  {
+   "id": "B04",
+   "n": "N2",
+   "t": "That blue shirt really suits you, by the way."
+  },
+  {
+   "id": "B05",
+   "n": "N1",
+   "t": "Still loving the glasses!"
+  },
+  {
+   "id": "B06",
+   "n": "N2",
+   "t": "Still loving the glasses!"
+  },
+  {
+   "id": "B07",
+   "n": "N1",
+   "t": "And that beard, very distinguished."
+  },
+  {
+   "id": "B08",
+   "n": "N2",
+   "t": "And that beard, very distinguished."
+  },
+  {
+   "id": "B09",
+   "n": "N1",
+   "t": "You're in a blue shirt, so you clearly dressed for this."
+  },
+  {
+   "id": "B10",
+   "n": "N2",
+   "t": "You're wearing a blue shirt, very professional."
+  },
+  {
+   "id": "B11",
+   "n": "N2",
+   "t": "With that blue shirt and those glasses, you look the part."
+  },
+  {
+   "id": "B12",
+   "n": "N1",
+   "t": "Lovely smile again."
+  },
+  {
+   "id": "B13",
+   "n": "N1",
+   "t": "Your watch is lovely."
+  },
+  {
+   "id": "B14",
+   "n": "N2",
+   "t": "Your necklace is lovely."
+  },
+  {
+   "id": "B15",
+   "n": "N1",
+   "t": "Nice bracelet."
+  },
+  {
+   "id": "B16",
+   "n": "N4",
+   "t": "Nice scarf, by the way."
+  },
+  {
+   "id": "B17",
+   "n": "N1",
+   "t": "You look very handsome in blue."
+  },
+  {
+   "id": "B18",
+   "n": "N2",
+   "t": "You look very pretty in red."
+  },
+  {
+   "id": "B19",
+   "n": "N1",
+   "t": "You're looking sharp in that blue."
+  },
+  {
+   "id": "B20",
+   "n": "N1",
+   "t": "That's a nice wall behind you."
+  },
+  {
+   "id": "B21",
+   "n": "N1",
+   "t": "I noticed your bookshelf earlier."
+  },
+  {
+   "id": "B22",
+   "n": "N1",
+   "t": "Since you're alone there, let's continue."
+  },
+  {
+   "id": "B23",
+   "n": "N1",
+   "t": "Is that your mother I saw earlier?"
+  },
+  {
+   "id": "B24",
+   "n": "N1",
+   "t": "Whoever was behind you earlier, is he gone?"
+  },
+  {
+   "id": "B25",
+   "n": "N1",
+   "t": "The person who walked past, is that your brother?"
+  }
+ ]
+}

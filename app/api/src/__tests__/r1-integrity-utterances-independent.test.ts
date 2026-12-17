@@ -51,8 +51,16 @@ type Row = Record<string, unknown>;
 interface Call { table: string; method: string; args: unknown[] }
 
 const EPISODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
-const KINDS = ['face_first', 'face_repeat', 'face_past', 'face_answer', 'face_ack', 'video_stopped', 'second_person_ask', 'step_out', 'candidate_held'];
-const COLUMNS = ['session_id', 'round_id', 'episode_id', 'flag_id', 'kind', 'speaker', 'transcript_turn_index', 'text', 'source', 'spoken_at', 'played_ms', 'interrupted'];
+// 0221 (vision bundle) adds the kinds scene_answer and compliment and the optional columns note_id and
+// subject, with their pairing checks (updated in the same commit as the API's new kinds).
+const KINDS = ['face_first', 'face_repeat', 'face_past', 'face_answer', 'face_ack', 'video_stopped', 'second_person_ask', 'step_out', 'candidate_held', 'scene_answer', 'compliment'];
+/** 0219's twelve columns: what a row without a note id or subject sends (the M2 rollout rule). */
+const COLUMNS_0219 = ['session_id', 'round_id', 'episode_id', 'flag_id', 'kind', 'speaker', 'transcript_turn_index', 'text', 'source', 'spoken_at', 'played_ms', 'interrupted'];
+const COLUMNS = [...COLUMNS_0219, 'note_id', 'subject'];
+const NOTE_ID = /^[0-9]{1,6}-[0-9]{1,6}$/;
+const NOTE_KINDS = ['scene_answer', 'compliment', 'second_person_ask', 'step_out'];
+const SUBJECT_KINDS = ['scene_answer', 'compliment'];
+const SUBJECTS = ['glasses', 'top', 'background', 'lighting', 'smile', 'hair', 'facial_hair', 'accessories', 'overall_look'];
 
 /** 0219's CHECKs on one row; the name of the first one violated, or null. */
 function violates(row: Row): string | null {
@@ -70,6 +78,10 @@ function violates(row: Row): string | null {
   if (row.source != null && !['generated', 'fixed', 'frozen'].includes(String(row.source))) return 'source';
   if (row.played_ms != null && (typeof row.played_ms !== 'number' || row.played_ms < 0 || row.played_ms > 3_600_000)) return 'played_ms';
   if (typeof row.interrupted !== 'boolean') return 'interrupted';
+  // 0221's pairing checks.
+  if (row.note_id != null && (typeof row.note_id !== 'string' || !NOTE_ID.test(row.note_id) || !NOTE_KINDS.includes(String(row.kind)))) return 'chk_note_id';
+  if (row.subject != null && (!SUBJECTS.includes(String(row.subject)) || !SUBJECT_KINDS.includes(String(row.kind)))) return 'chk_subject';
+  if (row.kind === 'compliment' && (row.note_id == null || row.subject == null)) return 'chk_compliment';
   return null;
 }
 
@@ -502,9 +514,10 @@ describe('the store', () => {
     const upserts = db.calls.filter((c) => c.method === 'upsert');
     expect(upserts).toHaveLength(1);
     expect(upserts[0]!.args[1]).toEqual({ onConflict: 'session_id,speaker,transcript_turn_index', ignoreDuplicates: true });
-    // Every row names every column (a multi-row insert must not leave one out), and the round is the session's.
+    // Every row names every 0219 column (a multi-row insert must not leave one out), and only those: rows
+    // without a note id or subject never name 0221's columns (M2); the round is the session's.
     for (const sent of upserts[0]!.args[0] as Row[]) {
-      expect(Object.keys(sent).sort()).toEqual([...COLUMNS].sort());
+      expect(Object.keys(sent).sort()).toEqual([...COLUMNS_0219].sort());
       expect(sent.round_id).toBe(R2);
       expect(sent.session_id).toBe(S2);
     }

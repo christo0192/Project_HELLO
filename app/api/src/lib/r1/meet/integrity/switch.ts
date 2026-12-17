@@ -154,6 +154,84 @@ export function r1LexyFaceEveryTimeSwitch(
   return Object.freeze({ setting: 'off', invalid: true });
 }
 
+/**
+ * The vision bundle ("she sees"): `R1_LEXY_VISION`, read per request.
+ *   unset, blank, `off`   OFF (the default): the bind sends no `scene` field and every `/scene/*` route
+ *                         answers 404 before authentication, having read nothing
+ *   `staff`               staff-trial bookings only (a trial value)
+ *   `on`                  every bound booking where the camera truth is effective (the owner,
+ *                         2026-12-17: "i want it live"; nothing is forced down to staff)
+ *   anything else         OFF, fail safe, with one closed alert `r1_lexy_vision_invalid`
+ * Trimmed, any case. It adds to `R1_MEET_INTEGRITY` and `R1_LEXY_CAMERA_TRUTH`: a booking without the
+ * camera truth (or whose integrity mode is off) never has vision.
+ */
+export const R1_LEXY_VISION_INVALID = 'r1_lexy_vision_invalid';
+
+export type R1LexyVisionSetting = 'off' | 'staff' | 'on';
+
+const VISION_SETTINGS: ReadonlySet<string> = new Set(['off', 'staff', 'on']);
+
+/** `R1_LEXY_VISION` as read now (see above). Never throws. */
+export function r1LexyVisionSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyVisionSetting; readonly invalid: boolean } {
+  const word = readWord(source, 'R1_LEXY_VISION');
+  if (word.invalid) return Object.freeze({ setting: 'off', invalid: true });
+  if (word.value === null) return Object.freeze({ setting: 'off', invalid: false });
+  if (VISION_SETTINGS.has(word.value)) return Object.freeze({ setting: word.value as R1LexyVisionSetting, invalid: false });
+  return Object.freeze({ setting: 'off', invalid: true });
+}
+
+/**
+ * Whether vision is effective for one booking: `on` for every booking, `staff` for staff trials only,
+ * and never without the camera truth (`cameraTruthEffective`, true when not given, so the two-argument
+ * form reads like {@link r1LexyCameraTruthEffective}). Pure.
+ */
+export function r1LexyVisionEffective(setting: R1LexyVisionSetting, staffTrial: boolean, cameraTruthEffective = true): boolean {
+  if (cameraTruthEffective !== true) return false;
+  if (setting === 'on') return true;
+  if (setting === 'staff') return staffTrial === true;
+  return false;
+}
+
+/**
+ * `R1_LEXY_SECOND_PERSON` and `R1_LEXY_COMPLIMENTS` (vision bundle), each read per request and applied
+ * only where vision is effective:
+ *   unset, blank, `off`   OFF (the default)
+ *   `on`                  on
+ *   anything else         OFF, fail safe, with one closed alert (`r1_lexy_second_person_invalid`,
+ *                         `r1_lexy_compliments_invalid`)
+ * Trimmed, any case. Second person: the bind says `scene.second_person: true` and the scene relay keeps
+ * a note's `second_person`; off strips it. Compliments: the live kill switch; every scene packet carries
+ * `"compliments": true` only while it is on.
+ */
+export const R1_LEXY_SECOND_PERSON_INVALID = 'r1_lexy_second_person_invalid';
+export const R1_LEXY_COMPLIMENTS_INVALID = 'r1_lexy_compliments_invalid';
+
+export type R1LexyOnOffSetting = 'off' | 'on';
+
+function onOff(source: NodeJS.ProcessEnv | undefined, name: string): { readonly setting: R1LexyOnOffSetting; readonly invalid: boolean } {
+  const word = readWord(source, name);
+  if (word.invalid) return Object.freeze({ setting: 'off', invalid: true });
+  if (word.value === null || word.value === 'off') return Object.freeze({ setting: 'off', invalid: false });
+  if (word.value === 'on') return Object.freeze({ setting: 'on', invalid: false });
+  return Object.freeze({ setting: 'off', invalid: true });
+}
+
+/** `R1_LEXY_SECOND_PERSON` as read now (see above). Never throws. */
+export function r1LexySecondPersonSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyOnOffSetting; readonly invalid: boolean } {
+  return onOff(source, 'R1_LEXY_SECOND_PERSON');
+}
+
+/** `R1_LEXY_COMPLIMENTS` as read now (see above). Never throws. */
+export function r1LexyComplimentsSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyOnOffSetting; readonly invalid: boolean } {
+  return onOff(source, 'R1_LEXY_COMPLIMENTS');
+}
+
 /** One booking's face mode (see above). Pure. */
 export function r1LexyFaceMode(setting: R1LexyFaceEveryTimeSetting, staffTrial: boolean, cameraTruthEffective: boolean): R1LexyFaceMode {
   if (cameraTruthEffective !== true) return 'off';

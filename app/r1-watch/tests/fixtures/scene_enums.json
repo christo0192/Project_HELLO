@@ -1,0 +1,11 @@
+{"enums":{"faces":["0","1","2","3+"],"main_face_visible":["yes","no","unsure"],"glasses":["yes","no","unsure"],
+"facial_hair":["none","stubble","beard","moustache","unsure"],
+"top_colour":["black","white","grey","blue","green","red","yellow","orange","pink","purple","brown","beige","multicoloured","unsure"],
+"top_type":["collared_shirt","t_shirt","sweater_or_hoodie","jacket_or_blazer","kurta_or_tunic","dress_or_top","other","not_visible","unsure"],
+"background_kind":["plain_wall","room","shelves","window","outdoors","virtual_or_blurred","unsure"],
+"lighting":["good","dim","backlit"],"other_people":["yes","no","unsure"],"smiling":["yes","no","unsure"],
+"hair":["short","medium","long","tied_back","covered","not_visible","unsure"],
+"overall_look":["formal","smart_casual","casual","unsure"],"confidence":["high","low"]},
+"lists":{"objects":["phone","headphones_or_earbuds","papers_or_book","second_screen","cup_or_bottle","microphone","plant","picture_or_poster","lamp"],
+"accessories":["earrings","necklace","watch","ring","bracelet","none","unsure"]},
+"subjects":["glasses","top","background","lighting","smile","hair","facial_hair","accessories","overall_look"]}

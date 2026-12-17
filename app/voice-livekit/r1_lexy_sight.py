@@ -368,8 +368,21 @@ STEP_OUT_FIXED = {
 }
 
 
-def step_out_messages(state: SightState) -> list[dict[str, str]]:
-    """The prompt of the one step-out sentence (her own model, her own words)."""
+def step_out_messages(state: SightState, note: str | None = None) -> list[dict[str, str]]:
+    """The prompt of the one step-out sentence (her own model, her own words).  ``note``: a fresh
+    scene note's items (``r1_lexy_scene``), when one is already there."""
+    messages = _step_out_messages(state)
+    if note:
+        messages[0]["content"] = messages[0]["content"].replace(
+            "Say nothing about how they look.",
+            f"[scene note: {note}] If they asked about how they look or what is around them, "
+            "answer only from this note, plainly, with no compliment; never mention skin, age, "
+            "gender, ethnicity, weight, body shape or anyone else.",
+        )
+    return messages
+
+
+def _step_out_messages(state: SightState) -> list[dict[str, str]]:
     return [
         {
             "role": "system",
@@ -576,6 +589,8 @@ class SightMixin:
             self._sight_log.warn("unknown_event", error_type="r1_lexy_presence_rejected", error_category=outcome)
             return
         state = receiver.current()
+        if getattr(self, "_scene", None) is not None:  # SCENE hook: a note from before is stale
+            self._scene_presence(state)  # type: ignore[attr-defined]
         if outcome in ("first", "change"):
             self._sight_log.info(
                 "unknown_event",
@@ -608,8 +623,13 @@ class SightMixin:
         if self._sight is None or not text:
             return None
         state = self._sight_state()
-        if state is None or not is_camera_question(text):
+        if state is None:
             return None
+        if not is_camera_question(text):
+            # SCENE hook (r1_lexy_scene): appearance questions too, while the scene is active
+            scene = getattr(self, "_scene_question", None)
+            if getattr(self, "_scene", None) is None or not callable(scene) or not scene(text):
+                return None
         return state
 
     # -- interviewer phases: the facts block
@@ -676,6 +696,9 @@ class SightMixin:
         for sentence in re.split(r"(?<=[.?!])\s+", text):
             if sight_check(sentence, sight)[0] != "keep":
                 return None
+        scene_ok = getattr(self, "_scene_step_out_ok", None)
+        if getattr(self, "_scene", None) is not None and callable(scene_ok) and not scene_ok(text):
+            return None  # SCENE hook (r1_lexy_scene): the scene checks
         if guard_ctx is not None:
             from r1_guard import StreamGuard
 
@@ -688,6 +711,14 @@ class SightMixin:
 
     async def _sight_line(self, state: SightState, guard_ctx: Any) -> tuple[str, str]:
         """``(text, source)``: generated in 2.5 s, else a fixed line (source names why)."""
+        built = getattr(self, "_scene_step_out_line", None)
+        if getattr(self, "_scene", None) is not None and callable(built):
+            try:  # SCENE hook (review B1 r2/r3): never a model-written step-out; a throw: fixed
+                line = built(state)
+            except Exception:  # noqa: BLE001
+                line = STEP_OUT_FIXED[state.key][0]
+            if line:
+                return line, "fixed_scene"
         runner = self._sight_runner or self._sight_default_runner
         reason = "ok"
         try:
@@ -733,6 +764,8 @@ class SightMixin:
                     schema=state.key, turn_index=index,
                     duration_sec=round(max(0.0, self._clock() - started), 3),  # type: ignore[attr-defined]
                 )
+                if getattr(self, "_scene", None) is not None:  # SCENE hook: its step_out row
+                    self._scene_step_out_said(source)  # type: ignore[attr-defined]
                 await self._say_text(text, interruptible=False, marker="L-SIGHT-STEP-OUT", voice=INTERVIEWER)  # type: ignore[attr-defined]
             finally:
                 if resume:

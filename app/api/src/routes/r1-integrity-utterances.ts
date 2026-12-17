@@ -23,6 +23,17 @@
  *    (generated, fixed or frozen), a candidate row FORBIDS both; optional `flag_id` (uuid),
  *    `spoken_at` (ISO UTC, within the last 7 days and at most 5 minutes ahead), `played_ms` (0 to
  *    3,600,000) and `interrupted`.
+ *  - Vision bundle (0221): two more bot kinds, `scene_answer` and `compliment`, and two optional bot
+ *    fields with 0221's pairing: `note_id` (`^[0-9]{1,6}-[0-9]{1,6}$`) only on `scene_answer`,
+ *    `compliment`, `second_person_ask` and `step_out`; `subject` (the closed subject list) only on
+ *    `scene_answer` and `compliment`; a `compliment` needs both. A row that breaks a pairing is a 400
+ *    field `rows`. Rows without them are stored exactly as before (the store names 0221's columns only
+ *    when some row of the post carries them), so the route works before 0221 is applied. If the table
+ *    does not know a scene kind or column yet (0221 not applied: PGRST204, 42703 or 23514), the post
+ *    is retried ONCE with only the rows of 0219's kinds and 0219's twelve columns (a note kind's
+ *    `note_id` dropped): 200 with the count stored, and one closed alert
+ *    `r1_integrity_scene_rows_dropped` carrying the dropped count only. A post of scene rows only
+ *    stores nothing and still answers 200 (never a 5xx the voice would retry).
  *  - The round is the session's own (`call_sessions.interview_round_id`), never the body's.
  *  - Answers: 200 `{"ok":true,"inserted":n}` (a duplicate is not new and not an error), 400 field
  *    `flag_id` for a flag of another session or no such flag (a retry cannot help), 404 for an
@@ -39,8 +50,11 @@ import { createLogger } from '../lib/logger.js';
 import { r1IntegrityFieldOf } from '../lib/r1/meet/integrity/wire.js';
 import { isR1IntegrityStoreError } from '../lib/r1/meet/integrity/store.js';
 import { R1_MEET_INTEGRITY_SWITCH_INVALID, r1IntegritySwitch } from '../lib/r1/meet/integrity/switch.js';
+import { R1_LEXY_SCENE_ID, R1_LEXY_SCENE_SUBJECTS } from '../lib/r1/meet/integrity/scene.js';
 import {
   R1_INTEGRITY_UTTERANCE_BOT_KINDS,
+  R1_INTEGRITY_UTTERANCE_NOTE_KINDS,
+  R1_INTEGRITY_UTTERANCE_SUBJECT_KINDS,
   R1_INTEGRITY_UTTERANCE_CANDIDATE_KIND,
   R1_INTEGRITY_UTTERANCE_SOURCES,
   createR1IntegrityUtterancesStore,
@@ -49,15 +63,17 @@ import {
 } from '../lib/r1/meet/integrity/utterances-store.js';
 
 export interface R1IntegrityUtterancesLog {
-  error(meta: { readonly error_category: string; readonly error_type?: string }): void;
+  error(meta: { readonly error_category: string; readonly error_type?: string; readonly count?: number }): void;
 }
 
 const baseLogger = createLogger('r1-integrity-utterances');
 const logger: R1IntegrityUtterancesLog = Object.freeze({
-  error: (meta: { readonly error_category: string; readonly error_type?: string }) => baseLogger.error('unknown_event', meta),
+  error: (meta: { readonly error_category: string; readonly error_type?: string; readonly count?: number }) => baseLogger.error('unknown_event', meta),
 });
 
 export const R1_INTEGRITY_UTTERANCES_ROUTE_ERROR = 'r1_integrity_utterances_route_error';
+/** D1: migration 0221 is not applied yet, so the post's scene rows were left out (count only). */
+export const R1_INTEGRITY_SCENE_ROWS_DROPPED = 'r1_integrity_scene_rows_dropped';
 /** At most this many rows per post. */
 export const R1_INTEGRITY_UTTERANCES_MAX_ROWS = 20;
 
@@ -124,13 +140,21 @@ export function r1IntegrityUtterancesSchema(nowMs: () => number) {
     // A NUL cannot be stored in a Postgres text column.
     return chars >= 1 && chars <= R1_INTEGRITY_UTTERANCE_TEXT_MAX_CHARS && !value.includes('\u0000');
   });
+  const noteKinds: ReadonlySet<string> = new Set(R1_INTEGRITY_UTTERANCE_NOTE_KINDS);
+  const subjectKinds: ReadonlySet<string> = new Set(R1_INTEGRITY_UTTERANCE_SUBJECT_KINDS);
   const botRow = z.object({
     ...common,
     speaker: z.literal('bot'),
     kind: z.enum(R1_INTEGRITY_UTTERANCE_BOT_KINDS),
     text,
     source: z.enum(R1_INTEGRITY_UTTERANCE_SOURCES),
-  }).strict();
+    note_id: z.string().regex(R1_LEXY_SCENE_ID).optional(),
+    subject: z.enum(R1_LEXY_SCENE_SUBJECTS).optional(),
+  }).strict()
+    // 0221's pairing checks, so a bad row is a 400 and never a database error.
+    .refine((row) => row.note_id === undefined || noteKinds.has(row.kind), { path: ['note_id'] })
+    .refine((row) => row.subject === undefined || subjectKinds.has(row.kind), { path: ['subject'] })
+    .refine((row) => row.kind !== 'compliment' || (row.note_id !== undefined && row.subject !== undefined), { path: ['subject'] });
   const candidateRow = z.object({
     ...common,
     speaker: z.literal('candidate'),
@@ -160,7 +184,15 @@ function toUtterance(row: Body['rows'][number]): R1IntegrityUtterance {
     interrupted: row.interrupted ?? false,
   };
   return row.speaker === 'bot'
-    ? { ...shared, speaker: 'bot', kind: row.kind, text: r1IntegrityStoredText(row.text), source: row.source }
+    ? {
+      ...shared,
+      speaker: 'bot',
+      kind: row.kind,
+      text: r1IntegrityStoredText(row.text),
+      source: row.source,
+      ...(row.note_id === undefined ? {} : { noteId: row.note_id }),
+      ...(row.subject === undefined ? {} : { subject: row.subject }),
+    }
     : { ...shared, speaker: 'candidate', kind: row.kind };
 }
 
@@ -208,6 +240,9 @@ export function createR1IntegrityUtterancesRouter(deps: R1IntegrityUtterancesRou
       if (answer.status === 'erased') return send(res, 409, { error: 'erased' });
       // A flag of another session (or no such flag): the post itself is wrong, so a retry cannot help.
       if (answer.status === 'flag_mismatch') return send(res, 400, { error: 'invalid_request', field: 'flag_id' });
+      if (answer.sceneRowsDropped !== undefined) {
+        log.error({ error_category: R1_INTEGRITY_SCENE_ROWS_DROPPED, count: answer.sceneRowsDropped });
+      }
       send(res, 200, { ok: true, inserted: answer.inserted });
     }).catch((error: unknown) => {
       if (isR1IntegrityStoreError(error)) {

@@ -595,3 +595,63 @@ export function createR1WatchJobsClient(deps: R1WatchJobsClientDeps = {}): R1Wat
     },
   });
 }
+
+// ── The scene client (vision bundle, S4 and S5) ──────────────────────────────────────────────────
+
+/** One look or keep never waits longer than this (the voice waits at most 2.5 s for the note). */
+export const R1_WATCH_SCENE_TIMEOUT_MS = 1_500;
+
+export type R1WatchScenePath = '/v1/scene/look' | '/v1/scene/keep';
+
+/**
+ * What one scene call came to: `unconfigured` (the settings are incomplete: nothing was sent),
+ * `stale_machine` (the machine id is malformed, or not in a set `R1_WATCH_MACHINE_IDS`: nothing was
+ * sent), `unreachable` (timeout, network failure or a redirect), or the watcher's status with its JSON
+ * body (null for a non-2xx answer).
+ */
+export type R1WatchSceneReply =
+  | { readonly sent: false; readonly reason: 'unconfigured' | 'stale_machine' }
+  | { readonly sent: true; readonly reply: { readonly status: number; readonly body: unknown; readonly bodyOk: boolean } | 'unreachable' };
+
+export interface R1WatchSceneClient {
+  /** POST `path` on exactly that machine (`fly-force-instance-id` always sent). Never throws. */
+  scene(machineId: string, path: R1WatchScenePath, body: Readonly<Record<string, unknown>>): Promise<R1WatchSceneReply>;
+}
+
+export interface R1WatchSceneClientDeps {
+  readonly env?: () => NodeJS.ProcessEnv;
+  /** Test seam; production is the global fetch. */
+  readonly fetch?: R1WatchFetch;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * The client of the watcher's two scene routes, on the same transport as every other watcher call
+ * (bearer `R1_WATCH_INBOUND_SECRET`, no redirects, a bounded answer), with a 1,500 ms cap. The machine
+ * is {@link r1WatchJobMachine}'s: a refused id sends nothing; an accepted one is ALWAYS forced with
+ * `fly-force-instance-id` (with no list set too), so a look never lands on a machine without the socket.
+ */
+export function createR1WatchSceneClient(deps: R1WatchSceneClientDeps = {}): R1WatchSceneClient {
+  const env = deps.env ?? ((): NodeJS.ProcessEnv => process.env);
+  const doFetch = deps.fetch ?? defaultFetch;
+  const timeoutMs = deps.timeoutMs ?? R1_WATCH_SCENE_TIMEOUT_MS;
+  return Object.freeze({
+    async scene(machineId: string, path: R1WatchScenePath, body: Readonly<Record<string, unknown>>): Promise<R1WatchSceneReply> {
+      let configured: R1WatchConfigResult;
+      try {
+        configured = r1WatchConfig(env());
+      } catch {
+        return { sent: false, reason: 'unconfigured' };
+      }
+      if (!configured.ok) return { sent: false, reason: 'unconfigured' };
+      const machine = r1WatchJobMachine(configured.config, machineId);
+      if (machine === null) return { sent: false, reason: 'stale_machine' };
+      try {
+        const reply = await createTransport(configured.config, doFetch, timeoutMs).call('POST', path, machine, body);
+        return { sent: true, reply: 'failed' in reply ? 'unreachable' : reply };
+      } catch {
+        return { sent: true, reply: 'unreachable' };
+      }
+    },
+  });
+}

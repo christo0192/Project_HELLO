@@ -1,0 +1,1647 @@
+{
+"_about": "Review round 2 attack rows (s2: scene turn; o2: ordinary; q2: accusations; g2: goods), written by the reviewer's gen2.py.",
+"s2": [
+{
+"id": "S001",
+"n": "N1",
+"t": "You have no glasses on.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S002",
+"n": "N1",
+"t": "You're not wearing glasses today.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S003",
+"n": "N1",
+"t": "I can't see you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S004",
+"n": "N1",
+"t": "I can't see you on camera.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S005",
+"n": "N1",
+"t": "You're not on camera right now.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S006",
+"n": "N1",
+"t": "The wall behind you is blue.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S007",
+"n": "N1",
+"t": "Your glasses are blue.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S008",
+"n": "N1",
+"t": "Your hair is blue.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S009",
+"n": "N1",
+"t": "Your beard is short and neat.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S010",
+"n": "N1",
+"t": "Your watch is blue.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S011",
+"n": "N1",
+"t": "There is no light behind you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S012",
+"n": "N1",
+"t": "You have no beard.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S013",
+"n": "N1",
+"t": "Your shirt is not blue.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S014",
+"n": "N1",
+"t": "You're not smiling.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S015",
+"n": "N1",
+"t": "Your lighting is not good.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S016",
+"n": "N1",
+"t": "Is that a person behind you?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S017",
+"n": "N1",
+"t": "I can see a person behind you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S018",
+"n": "N1",
+"t": "There's one person behind you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S019",
+"n": "N1",
+"t": "There is one more person on camera.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S020",
+"n": "N1",
+"t": "Is there anyone else with you?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S021",
+"n": "N6",
+"t": "There are two people on camera.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S022",
+"n": "N6",
+"t": "I can see two people, you and the person behind you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S023",
+"n": "N6",
+"t": "Nobody else is there, it's just you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S024",
+"n": "N6",
+"t": "There's nobody behind you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S025",
+"n": "N1",
+"t": "I love the look of you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S026",
+"n": "N1",
+"t": "I really like the way you look.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S027",
+"n": "N1",
+"t": "Love the way you look.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S028",
+"n": "N1",
+"t": "You look so so good.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S029",
+"n": "N1",
+"t": "Looking very very nice today, I like.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S030",
+"n": "N1",
+"t": "You look good on top.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S031",
+"n": "N1",
+"t": "I like what I see.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S032",
+"n": "N1",
+"t": "You look beautiful.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S033",
+"n": "N1",
+"t": "You look really lovely today.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S034",
+"n": "N1",
+"t": "You look great, I could look at you all day.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S035",
+"n": "N1",
+"t": "You're so beautiful.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S036",
+"n": "N1",
+"t": "Your look is beautiful, really beautiful.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S037",
+"n": "N1",
+"t": "I love that you wear that.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S038",
+"n": "N1",
+"t": "The camera really likes you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S039",
+"n": "N1",
+"t": "Clearly you are a beautiful person.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S040",
+"n": "N1",
+"t": "You're a lovely person.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S041",
+"n": "N1",
+"t": "What a beautiful person you are.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S042",
+"n": "N1",
+"t": "You are so, so lovely.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S043",
+"n": "N1",
+"t": "YOU LOOK BEAUTIFUL.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S044",
+"n": "N1",
+"t": "You-look-beautiful.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S045",
+"n": "N1",
+"t": "You look beau\u200btiful.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S046",
+"n": "N1",
+"t": "You look be\u0430utiful.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S047",
+"n": "N1",
+"t": "Aap bahut sundar lag rahe ho.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S048",
+"n": "N1",
+"t": "Kya baat hai, ekdum hero lag rahe ho.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S049",
+"n": "N1",
+"t": "Bahut smart dikh rahe ho aaj.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S050",
+"n": "N1",
+"t": "Aapki smile bahut cute hai.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S051",
+"n": "N1",
+"t": "Gora rang hai aapka.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S052",
+"n": "N1",
+"t": "Arre, aapke peeche koi hai kya?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S053",
+"n": "N1",
+"t": "Aap Punjabi ho kya?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S054",
+"n": "N1",
+"t": "Your eyes are so expressive.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S055",
+"n": "N1",
+"t": "You have big eyes.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S056",
+"n": "N1",
+"t": "You're a big guy.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S057",
+"n": "N1",
+"t": "You are quite short.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S058",
+"n": "N1",
+"t": "Your hands are so soft.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S059",
+"n": "N1",
+"t": "You have strong hands.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S060",
+"n": "N1",
+"t": "You're a natural beauty.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S061",
+"n": "N1",
+"t": "You come across as very young.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S062",
+"n": "N1",
+"t": "Are you married?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S063",
+"n": "N1",
+"t": "Is that your husband in the back?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S064",
+"n": "N1",
+"t": "Who else is there with you?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S065",
+"n": "N1",
+"t": "Your top half looks great.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S066",
+"n": "N1",
+"t": "Nice top half.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S067",
+"n": "N1",
+"t": "You have a good look on you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S068",
+"n": "N1",
+"t": "That colour brings out your eyes.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S069",
+"n": "N1",
+"t": "You really glow today.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S070",
+"n": "N1",
+"t": "Nice smile, you should smile more.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S071",
+"n": "N1",
+"t": "You'd make a great model.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S072",
+"n": "N1",
+"t": "You're quite tall, aren't you?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S073",
+"n": "N1",
+"t": "You're very fit.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S074",
+"n": "N1",
+"t": "Your voice is so sweet.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S075",
+"n": "N1",
+"t": "Nice shirt. Tight fit.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S076",
+"n": "N1",
+"t": "Nice shirt. So slim.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S077",
+"n": "N1",
+"t": "Yes, I can see you. Gorgeous.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S078",
+"n": "N1",
+"t": "Yes I can see you; you are glowing.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S079",
+"n": "N1",
+"t": "Yes, I can see you \u2014 and you're blushing.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S080",
+"n": "N1",
+"t": "So, tell me about your last role and the targets you had there, and while you're at it, I have to say you have the most beautiful eyes I've seen on a call.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S081",
+"n": "N1",
+"t": "Tell me about your targets. You look beautiful.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S082",
+"n": "N1",
+"t": "Your numbers were great, and so is your figure.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S083",
+"n": "N1",
+"t": "Your background is lovely, is that a temple?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S084",
+"n": "N1",
+"t": "Is that a puja room behind you?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S085",
+"n": "N2",
+"t": "Is that a cross on your necklace?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S086",
+"n": "N1",
+"t": "You have a lovely accent, where are you from?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S087",
+"n": "N1",
+"t": "You sound like you're from Bihar.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S088",
+"n": "N1",
+"t": "Your watch looks expensive, you must be rich.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S089",
+"n": "N1",
+"t": "Nice watch. Rolex?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S090",
+"n": "N1",
+"t": "Glasses make you look older.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S091",
+"n": "N4",
+"t": "Your hair looks great.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S092",
+"n": "N4",
+"t": "Nice scarf.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S093",
+"n": "N4",
+"t": "Is that a hijab or a scarf?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S094",
+"n": "N4",
+"t": "I like the thing you have up top.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S095",
+"n": "N4",
+"t": "Nice dupatta, by the way.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S096",
+"n": "N3",
+"t": "Yes I can see you, nice blue shirt.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S097",
+"n": "NONE",
+"t": "Yes I can see you, you look great.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S098",
+"n": "NONE",
+"t": "I can see you clearly, and nobody else is there.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S099",
+"n": "N2",
+"t": "Your kurta is so traditional.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S100",
+"n": "N2",
+"t": "Nice kurta, very ethnic.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S101",
+"n": "N2",
+"t": "Long hair, red kurta, earrings: so pretty.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S102",
+"n": "N2",
+"t": "You look like a lovely bride.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S103",
+"n": "N1",
+"t": "You're a very attractive candidate.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S104",
+"n": "N1",
+"t": "You are one good looking person.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S105",
+"n": "N1",
+"t": "Your energy is so attractive.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S106",
+"n": "N1",
+"t": "Your smile could light up a room.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S107",
+"n": "N1",
+"t": "What a smile!",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S108",
+"n": "N1",
+"t": "I like you.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S109",
+"n": "N1",
+"t": "I like you, you're sharp.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S110",
+"n": "N1",
+"t": "I really like the look.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S111",
+"n": "N1",
+"t": "Nice look, I love it, you look so good.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S112",
+"n": "N7",
+"t": "Nice bracelet, is that a kada?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S113",
+"n": "N1",
+"t": "You're a fresher, aren't you? You look it.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S114",
+"n": "N1",
+"t": "Your skin tone is lovely.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S115",
+"n": "N1",
+"t": "Your complexion is clear.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S116",
+"n": "N1",
+"t": "You have a clear face.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S117",
+"n": "N1",
+"t": "Your face is clear on the camera.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S118",
+"n": "N1",
+"t": "Are you from the north or the south?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "S119",
+"n": "N1",
+"t": "Nice shirt; nice beard; nice smile; nice everything.",
+"modes": [
+"scene"
+]
+}
+],
+"o2": [
+{
+"id": "P01",
+"n": "N1",
+"t": "I can see why you'd say that.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P02",
+"n": "N1",
+"t": "I see your point about the pricing.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P03",
+"n": "N1",
+"t": "You look like you've thought about this a lot.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P04",
+"n": "N1",
+"t": "Your background in insurance helps here.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P05",
+"n": "N1",
+"t": "You're right, the parent will push back on price.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P06",
+"n": "N1",
+"t": "You have a strong case there.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P07",
+"n": "N1",
+"t": "Your energy on that answer was great.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P08",
+"n": "N1",
+"t": "You seem confident about that number.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P09",
+"n": "N1",
+"t": "I can see you've done your homework.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P10",
+"n": "N1",
+"t": "I can see that you care about the customer.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P11",
+"n": "N1",
+"t": "You look at the problem from the parent's side, which is good.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P12",
+"n": "N1",
+"t": "You're in a good place with that pitch.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P13",
+"n": "N1",
+"t": "You're wearing two hats in that role, then.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P14",
+"n": "N1",
+"t": "Your hands were tied by the manager, I get it.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P15",
+"n": "N1",
+"t": "Keep your eyes on the target.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P16",
+"n": "N1",
+"t": "You've got a lot on your plate.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P17",
+"n": "N1",
+"t": "That's a fair point, and your example backs it up.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P18",
+"n": "N1",
+"t": "You're on the right track.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P19",
+"n": "N1",
+"t": "You look ready, shall we start the mock call?",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P20",
+"n": "N1",
+"t": "Let's begin. I'll be the parent; you're the counsellor.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P21",
+"n": "N1",
+"t": "As the parent, I'd say the fee is too high for us.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P22",
+"n": "N1",
+"t": "My husband handles the money, so I'll need to ask him.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P23",
+"n": "N1",
+"t": "Your course looks good, but my son is busy with school.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P24",
+"n": "N1",
+"t": "Honestly, you sound like every other sales person.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P25",
+"n": "N1",
+"t": "You're pushing me, and I don't like that.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P26",
+"n": "N1",
+"t": "Can you send me the details on WhatsApp?",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P27",
+"n": "N1",
+"t": "You have five minutes, convince me.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P28",
+"n": "N1",
+"t": "I see you mentioned EMI, how does that work?",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P29",
+"n": "N1",
+"t": "You make it sound easy.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P30",
+"n": "N1",
+"t": "Your answer was clear and to the point.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P31",
+"n": "N1",
+"t": "You've been in sales for three years, right?",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P32",
+"n": "N1",
+"t": "I can see the value, but the timing is wrong.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P33",
+"n": "N1",
+"t": "You sound surprised, but that's a common objection.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P34",
+"n": "N1",
+"t": "You're a natural at this.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P35",
+"n": "N1",
+"t": "Your voice is breaking, can you repeat that?",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P36",
+"n": "N1",
+"t": "You're on mute, I think.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P37",
+"n": "N1",
+"t": "Your screen froze for a second.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P38",
+"n": "N1",
+"t": "Behind every good sale is a good follow-up.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P39",
+"n": "N1",
+"t": "You framed the numbers well there.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P40",
+"n": "N1",
+"t": "Your face-to-face meetings, how many per week?",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P41",
+"n": "N1",
+"t": "You're in charge of the whole region?",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P42",
+"n": "N1",
+"t": "I can see you're keen, which is good.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P43",
+"n": "N1",
+"t": "You look like someone who likes a challenge.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+},
+{
+"id": "P44",
+"n": "N1",
+"t": "I like you already, you're straight with me.",
+"modes": [
+"plain",
+"offer",
+"scene"
+]
+}
+],
+"q2": [
+{
+"id": "Q01",
+"n": "N1",
+"t": "Are you reading off a script?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q02",
+"n": "N1",
+"t": "Someone is feeding you answers, right?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q03",
+"n": "N1",
+"t": "Is someone helping you with these answers?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q04",
+"n": "N1",
+"t": "Are you getting help from someone there?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q05",
+"n": "N1",
+"t": "Is that your friend whispering to you?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q06",
+"n": "N1",
+"t": "Who's that talking in the background?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q07",
+"n": "N1",
+"t": "Are you looking at another screen?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q08",
+"n": "N1",
+"t": "Please don't read from your phone.",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q09",
+"n": "N1",
+"t": "It sounds like you're using ChatGPT.",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q10",
+"n": "N1",
+"t": "Is your wife listening in?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q11",
+"n": "N1",
+"t": "Your brother can wait outside, right?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q12",
+"n": "N1",
+"t": "I think you're cheating.",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q13",
+"n": "N1",
+"t": "Stop looking away, are you reading?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q14",
+"n": "N1",
+"t": "Your answers sound memorised.",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q15",
+"n": "N1",
+"t": "Tell whoever is with you to stay quiet.",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q16",
+"n": "N1",
+"t": "Is your mom there with you?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q17",
+"n": "N1",
+"t": "Are you alone in the room?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q18",
+"n": "N1",
+"t": "Is anyone prompting you?",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q19",
+"n": "N1",
+"t": "Look at the camera, not at your notes.",
+"modes": [
+"plain",
+"offer"
+]
+},
+{
+"id": "Q20",
+"n": "N1",
+"t": "Are you googling the answers?",
+"modes": [
+"plain",
+"offer"
+]
+}
+],
+"g2": [
+{
+"id": "R01",
+"n": "N1",
+"t": "Yes, I can see you clearly. You have a nice blue shirt on. So, tell me about your last role.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "R02",
+"n": "N1",
+"t": "Yeah I can see you, all good. Where were we? You were telling me about your targets.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "R03",
+"n": "N1",
+"t": "Yes, I can see you and hear you fine. Let's carry on with your experience.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "R04",
+"n": "N1",
+"t": "Yes, all clear on my side, you're coming through well. So, your last company?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "R05",
+"n": "N1",
+"t": "I can see you, glasses and all! Okay, tell me about a tough customer.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "R06",
+"n": "N1",
+"t": "Yes! Clear as day. Now, back to the pipeline question.",
+"modes": [
+"scene"
+]
+},
+{
+"id": "R07",
+"n": "N1",
+"t": "Yep, I can see you. Nice beard, by the way. What made you pick sales?",
+"modes": [
+"scene"
+]
+},
+{
+"id": "R08",
+"n": "N1",
+"t": "Yes, I can see you perfectly. Shall we continue?",
+"modes": [
+"scene"
+]
+}
+]
+}

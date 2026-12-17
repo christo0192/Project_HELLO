@@ -204,12 +204,41 @@ async def post_utterances(body: Mapping[str, Any]) -> tuple[int | None, str]:
             return None, exc.kind if exc.kind in ("network", "timeout", "bad_url") else "network"
         except Exception:  # noqa: BLE001 - a record never reaches the interview
             return None, "network"
-        return reply.status, "ok" if reply.status == 200 else "status"
+        if reply.status != 200:
+            return reply.status, "status"
+        return 200, stored_word(reply.body, len(body.get("rows") or ()))
 
     try:
         return await asyncio.to_thread(send)
     except Exception:  # noqa: BLE001
         return None, "network"
+
+
+#: 0221's two kinds: the API's pre-0221 fallback drops exactly these and stores every other row.
+SCENE_ONLY_KINDS = frozenset({"scene_answer", "compliment"})
+
+
+def stored_word(raw: Any, posted: int) -> str:
+    """The closed word of a 200: ``partial`` when the answer's ``inserted`` is a number smaller than
+    the rows posted (the API's pre-0221 fallback stored only the older kinds), else ``ok`` (equal,
+    missing or not a number: every row, as before)."""
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else None
+        inserted = data.get("inserted") if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 - an unreadable answer counts as before
+        return "ok"
+    if isinstance(inserted, bool) or not isinstance(inserted, int) or inserted >= posted:
+        return "ok"
+    return "partial"
+
+
+def stored_rows(rows: Any, word: str) -> list[Any]:
+    """The rows of a 200 post that were stored: all of them, or (``partial``) the older kinds."""
+    rows = list(rows or ())
+    if word != "partial":
+        return rows
+    return [row for row in rows if isinstance(row, Mapping)
+            and row.get("kind") not in SCENE_ONLY_KINDS]
 
 
 def retry_post(status: int | None, word: str) -> bool:
@@ -1216,6 +1245,8 @@ class FaceEpisodeMixin:
         if session_id is None:
             self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", error_category="no_session")
             return
+        if not self._claim_utterance_key(row):  # SCENE: one row per (speaker, turn), any poster
+            return
         face.utterances += 1
         body = {"session_id": session_id, "rows": [row]}
         try:
@@ -1246,8 +1277,8 @@ class FaceEpisodeMixin:
                 status, word = await self._face_poster(body)
             except Exception:  # noqa: BLE001 - a record never reaches the interview
                 status, word = None, "network"
-            if status == 200:
-                self._note_integrity_stored(body.get("rows") or ())
+            if status == 200:  # never retried; a "partial" 200 counts only what it stored
+                self._note_integrity_stored(stored_rows(body.get("rows"), word))
                 self._face_log.info(
                     "unknown_event", error_type="r1_face_utterance_posted", option_count=attempt + 1
                 )
@@ -1259,6 +1290,16 @@ class FaceEpisodeMixin:
         if status is not None:
             fields["http_status"] = status
         self._face_log.warn("unknown_event", error_type="r1_face_utterance_post_failed", **fields)
+
+    def _claim_utterance_key(self, row: Mapping[str, Any]) -> bool:
+        """M4: the session-wide ``_utterance_keys`` (speaker, transcript index), shared by the face
+        and scene posters: False when the key was posted already (it never is again)."""
+        keys = self.__dict__.setdefault("_utterance_keys", set())
+        key = (str(row.get("speaker")), row.get("transcript_turn_index"))
+        if key in keys:
+            return False
+        keys.add(key)
+        return True
 
     def _note_integrity_stored(self, rows: Any) -> None:
         """Rows the utterances route answered 200 for (any poster, any face mode).  Counted once per
