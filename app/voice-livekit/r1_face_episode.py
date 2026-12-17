@@ -92,6 +92,13 @@ PROTECTED_WAIT_SECONDS = 60.0
 HANDOVER_START_SECONDS = 15.0
 #: the hold re-reads presence at least this often (12 s without a packet turns it unknown)
 HOLD_POLL_SECONDS = 1.0
+#: B2 backstop: a hold that says no face line for this long is released (the longest gap the engine
+#: plans is about 31 s: a repeat 11 s after a line, then 20 s to the unknown settle)
+HOLD_BACKSTOP_SECONDS = 35.0
+
+
+class FaceHoldStuck(Exception):
+    """The hold went ``HOLD_BACKSTOP_SECONDS`` without a face line (its type is the logged reason)."""
 
 #: failures of the face code in one session before the face mode is switched off for it (D1)
 FACE_MAX_FAILURES = 3
@@ -803,6 +810,7 @@ class FaceEpisodeMixin:
                 "unknown_event", error_type="r1_face_hold", error_category="start",
                 schema=None if ep is None else ep.episode_id, phase=resume_phase.value,
             )
+            progress = self._clock()  # type: ignore[attr-defined]
             while True:
                 stop = self._stop_outcome()  # type: ignore[attr-defined]
                 if stop is not None:
@@ -827,9 +835,13 @@ class FaceEpisodeMixin:
                 kind = engine.step(now, busy=self._user_state == "speaking")  # type: ignore[attr-defined]
                 if kind is not None:
                     await self._face_speak(kind)
+                    progress = self._clock()  # type: ignore[attr-defined]
                     if kind in ENDING_KINDS:
                         break
                     continue
+                if now - progress >= HOLD_BACKSTOP_SECONDS:
+                    # B2: no state may hold the interview without a line; _face_hold releases it.
+                    raise FaceHoldStuck()
                 wake = engine.wake_in(now, busy=self._user_state == "speaking")  # type: ignore[attr-defined]
                 wait = HOLD_POLL_SECONDS if wake is None else min(HOLD_POLL_SECONDS, wake)
                 await self._wait_for_turn_or_attention(max(0.01, wait))  # type: ignore[attr-defined]

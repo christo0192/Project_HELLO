@@ -149,6 +149,26 @@ class TestEngine(unittest.TestCase):
         engine.observe("present", 3.0)
         self.assertEqual(engine.observe("absent", 4.0), "opened")
 
+    def test_a_stall_that_goes_on_settles_20_s_after_the_stalled_line_and_stays_closed(self) -> None:
+        engine = self.engine()
+        engine.observe("absent", 0.0)
+        engine.line_started("first", 0.0)
+        engine.line_ended("first", 2.0)
+        engine.observe("stalled", 3.0)
+        self.assertEqual(engine.step(13.0), "stalled")
+        engine.line_started("stalled", 13.0)
+        engine.line_ended("stalled", 15.0)
+        self.assertIsNone(engine.step(34.9))
+        self.assertAlmostEqual(engine.wake_in(30.0), 5.0)
+        self.assertEqual(engine.step(35.0), "settle")
+        engine.line_started("settle", 35.0)
+        engine.line_ended("settle", 36.0)
+        self.assertIsNone(engine.open_episode())
+        self.assertEqual(engine.episode.ended_by, "stalled")
+        self.assertIsNone(engine.observe("stalled", 300.0))  # the stall goes on: nothing opens
+        self.assertEqual(engine.observe("absent", 301.0), "opened")  # a real change: new episode
+        self.assertEqual(engine.continued, 0)
+
     def test_stalled_once_and_unknown_settles(self) -> None:
         engine = self.engine()
         engine.observe("absent", 0.0)
@@ -159,9 +179,9 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(engine.step(15.0), "stalled")
         engine.line_started("stalled", 15.0)
         engine.line_ended("stalled", 17.0)
-        self.assertIsNone(engine.step(40.0))
-        engine.observe("unknown", 40.0)
-        self.assertEqual(engine.step(60.0), "settle")
+        self.assertIsNone(engine.step(36.9))  # (B2: a stall that goes on settles at 37.0)
+        engine.observe("unknown", 36.9)
+        self.assertEqual(engine.step(56.9), "settle")
 
 
 class TestLogDriver(unittest.TestCase):

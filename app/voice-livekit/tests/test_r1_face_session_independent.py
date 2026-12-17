@@ -428,12 +428,14 @@ class TestCannotCheck(FaceCase):
         self.assertEqual(sim.posts, [])
 
     async def test_stalled_in_an_episode_pauses_repeats_and_says_the_stalled_line_once(self) -> None:
+        # Review of #649, B2 (ruling 2026-12-18): after the one stalled line a stall that goes on
+        # settles like unknown ("Let's carry on." about 20 s later) instead of holding for ever.
         sim = await self.boot_face("on")
         await self.in_icebreaker(sim)
         self.send(sim, "absent", episode="7-1")
         await self.tick(sim, 2)
         self.send(sim, "unknown", video="stalled", why="stalled", episode="7-1")
-        for _ in range(6):
+        for _ in range(5):  # to 27 s: the stalled line came at 12 s, the settle is due at 32 s
             await self.tick(sim, 5)
             self.send(sim, "unknown", video="stalled", why="stalled", episode="7-1")  # heartbeat
         said = self.face_said(sim)
@@ -444,6 +446,13 @@ class TestCannotCheck(FaceCase):
         kinds = [row["kind"] for row in self.rows(sim)]
         self.assertEqual(kinds.count("video_stopped"), 1)
         self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+        for _ in range(6):  # the stall goes on: she settles and the interview carries on
+            await self.tick(sim, 5)
+            self.send(sim, "unknown", video="stalled", why="stalled", episode="7-1")
+        said = self.face_said(sim)
+        self.assertEqual(said.count(SETTLE_LINE), 1)
+        self.assertEqual(len([line for line in said if line in FIXED_LINES["stalled"]]), 1)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
 
     async def test_unknown_for_20_s_says_let_s_carry_on_and_resumes(self) -> None:
         sim = await self.boot_face("on")

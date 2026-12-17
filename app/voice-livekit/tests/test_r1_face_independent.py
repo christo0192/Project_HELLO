@@ -274,9 +274,12 @@ class TestEngineCannotCheck(unittest.TestCase):
         self.assertIsNone(e.step(4.0 + STALLED_LINE_S - 0.01))  # no repeat while stalled
         self.assertEqual(e.step(4.0 + STALLED_LINE_S), "stalled")
         self.run.say("stalled", 4.0 + STALLED_LINE_S, 3.0)
-        for at in (20.0, 40.0, 80.0):
+        # Review of #649, B2 (ruling 2026-12-18): no repeat and no second stalled line, but a stall
+        # that goes on settles UNKNOWN_SETTLE_S after the stalled line ends (17.0 + 20 = 37.0).
+        for at in (20.0, 30.0, 36.9):
             self.assertIsNone(e.step(at))  # once per episode, no repeats either
         self.assertIsNotNone(e.open_episode())
+        self.assertEqual(e.step(37.0), "settle")
 
     def test_unknown_for_20_s_settles_and_ends_the_episode(self) -> None:
         e = self.run.engine
@@ -524,19 +527,25 @@ class TestSeamRetries(unittest.IsolatedAsyncioTestCase):
     async def test_503_and_network_are_tried_four_times_with_the_stated_backoff(self) -> None:
         for answer in ((503, "status"), (None, "network"), (None, "timeout")):
             with self.subTest(answer=answer):
-                tries: list[float] = []
-                loop = asyncio.get_running_loop()
+                tries: list[int] = []
+                waits: list[float] = []
+                real_sleep = asyncio.sleep
 
                 async def poster(_body: Any) -> tuple[int | None, str]:
-                    tries.append(loop.time())
+                    tries.append(len(waits))
                     return answer
 
+                async def sleep(delay: float, *args: Any, **kwargs: Any) -> None:
+                    waits.append(delay)
+                    await real_sleep(0)
+
+                # The waits the code asks for, in order between the tries (not measured gaps:
+                # the Windows loop clock moves in ~15.6 ms steps, so a 10 ms gap can read 0).
                 host = bare_mixin(poster, delays=(0.01, 0.03, 0.06))
-                await host._face_deliver({"rows": []})
-                self.assertEqual(len(tries), 4)
-                gaps = [b - a for a, b in zip(tries, tries[1:])]
-                for gap, wanted in zip(gaps, (0.01, 0.03, 0.06)):
-                    self.assertGreaterEqual(gap, wanted * 0.9)
+                with mock.patch.object(r1_face_episode.asyncio, "sleep", sleep):
+                    await host._face_deliver({"rows": []})
+                self.assertEqual(tries, [0, 1, 2, 3])
+                self.assertEqual(waits, [0.01, 0.03, 0.06])
                 self.assertIn("r1_face_utterance_post_failed",
                               [meta.get("error_type") for _lvl, _e, meta in host._face_log.lines])
 

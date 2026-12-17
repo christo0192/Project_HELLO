@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from r1_face_episode import CARRY_ON_LINE  # noqa: E402
+from r1_face_episode import CARRY_ON_LINE, SETTLE_LINE  # noqa: E402
 from r1_face_lines import FIXED_LINES  # noqa: E402
 from r1_phases import R1Phase  # noqa: E402
 from r1_tts import INTERVIEWER, LEARNER  # noqa: E402
@@ -236,6 +236,52 @@ class TestTheMockCall(FaceSim):
         self.assertIs(sim.interview.machine.phase, R1Phase.ROLEPLAY)
         self.assertIn(sim.transcript[-2][2], FIXED_LINES["ack"])
         self.assertEqual(sim.transcript[-1][1:], ("Learner", learner))
+
+
+class TestNothingHoldsForEver(FaceCase):
+    """Review of #649, B2: a stalled video inside an episode, and the hold's backstop."""
+
+    def lines(self, sim: Any) -> int:
+        return len([t for t in sim.transcript if t[1] in ("Lexy", "Learner")])
+
+    async def test_a_stall_for_five_minutes_settles_and_she_answers_the_candidate(self) -> None:
+        sim = await self.boot_face("on")
+        await self.in_icebreaker(sim)
+        self.send(sim, "absent", episode="70-1")
+        await self.tick(sim, 2)
+        self.send(sim, "unknown", video="stalled", why="stalled", episode="70-1")
+        before = None
+        for i in range(60):  # 300 s of watcher heartbeats saying stalled (probe_stalled.py)
+            await self.tick(sim, 5)
+            self.send(sim, "unknown", video="stalled", why="stalled", episode="70-1")
+            if i == 10:
+                before = self.lines(sim)
+                await self.speak(sim, "Hello? Can you hear me? Is everything okay?")
+                await self.tick(sim, 5)
+        said = self.face_said(sim)
+        self.assertEqual(said.count(SETTLE_LINE), 1)
+        self.assertEqual(len([line for line in said if line in FIXED_LINES["stalled"]]), 1)
+        self.assertGreater(self.lines(sim) - before, 0)  # she answered him
+        self.assertIsNot(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)  # it carried on
+        self.assertEqual(sim.early_ends, [])
+        self.assertFalse(sim.task.done())
+
+    async def test_a_hold_with_no_line_for_35_s_is_released_and_the_interview_goes_on(self) -> None:
+        with capture_r1_logs() as logs:
+            sim = await self.boot_face("on")
+            await self.in_icebreaker(sim)
+            self.send(sim, "absent", episode="71-1")
+            await self.beat(sim, 3, "absent", episode="71-1")
+            self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+            engine = type(sim.interview._face.engine)
+            with mock.patch.object(engine, "step", return_value=None), \
+                    mock.patch.object(engine, "wake_in", return_value=None):
+                await self.beat(sim, 40, "absent", episode="71-1")
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+        stuck = [line for line in logs if line.get("error_type") == "r1_face_failed"]
+        self.assertEqual([line.get("error_category") for line in stuck], ["FaceHoldStuck"])
+        self.assertEqual(sim.early_ends, [])
+        self.assertFalse(sim.task.done())
 
 
 class TestFollowUp20261217(FaceCase):

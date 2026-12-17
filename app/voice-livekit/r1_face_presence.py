@@ -21,7 +21,8 @@ THE RULES (design v3 B, the PR 5 brief, the lab review's lessons in ``briefs/pr7
 * Repeats every ``REPEAT_S`` (10 s, plus or minus ``REPEAT_JITTER_S``) from the end of her last face
   line while the face stays absent (no limit, no cooldown: owner).  ``stalled`` and ``unknown`` pause
   repeats; ``stalled`` for ``STALLED_LINE_S`` gives one "your video has stopped" line; ``unknown`` for
-  ``UNKNOWN_SETTLE_S`` ends the episode ("settle").
+  ``UNKNOWN_SETTLE_S`` ends the episode ("settle"); so does a stall that goes on
+  ``UNKNOWN_SETTLE_S`` after the stalled line (B2: nothing holds an interview for ever).
 * Back: only after ``present`` has held ``BACK_HOLD_S`` (1.0 s) by receive times: the acknowledgement,
   and the episode ends.
 * An ``absent`` within ``CONTINUE_S`` (3 s) of an episode's end continues the SAME episode: no new
@@ -63,7 +64,8 @@ KEYS = ("present", "absent", "stalled", "unknown")
 FACE_MODES = ("log", "say")
 
 # An episode ended by one of these is closed for good: an absence right after it is a new episode.
-NO_CONTINUE = frozenset({"camera", "departed", "error"})
+# ``stalled``: settled after a stall (B2), never continued either.
+NO_CONTINUE = frozenset({"camera", "departed", "error", "stalled"})
 
 
 @dataclass
@@ -184,9 +186,11 @@ class FaceEpisodes:
                 return None
             return KIND_REPEAT
         if key == "stalled":
-            if not ep.stalled_said and now - self.since >= STALLED_LINE_S - 1e-9:
-                return KIND_STALLED
-            return None
+            if not ep.stalled_said:
+                return KIND_STALLED if now - self.since >= STALLED_LINE_S - 1e-9 else None
+            # B2 (review of #649): after the one stalled line she settles as for unknown, so a
+            # stall that goes on never holds the interview for ever.
+            return KIND_SETTLE if now >= self._stalled_settle_at(ep) - 1e-9 else None
         if now - self.since >= UNKNOWN_SETTLE_S - 1e-9:
             return KIND_SETTLE
         return None
@@ -209,11 +213,18 @@ class FaceEpisodes:
         elif key == "stalled":
             if not ep.stalled_said:
                 moments.append(self.since + STALLED_LINE_S)
+            else:
+                moments.append(self._stalled_settle_at(ep))
         else:
             moments.append(self.since + UNKNOWN_SETTLE_S)
         if not moments:
             return None
         return max(0.0, min(moments) - now)
+
+    def _stalled_settle_at(self, ep: Episode) -> float:
+        """``UNKNOWN_SETTLE_S`` after her last line, from no earlier than the stall's start."""
+        last = ep.last_end if ep.last_end is not None else self.since
+        return max(last, self.since) + UNKNOWN_SETTLE_S
 
     def hold_due(self) -> bool:
         """An episode is open and its first line not said yet (or it was re-entered within 3 s of
@@ -246,7 +257,11 @@ class FaceEpisodes:
         ep.repeat_gap = self._gap()
         if kind in ENDING_KINDS:
             ep.ended_at = now
-            ep.ended_by = "unknown" if kind == KIND_SETTLE else kind
+            ep.ended_by = kind
+            if kind == KIND_SETTLE:
+                ep.ended_by = "stalled" if self.key == "stalled" else "unknown"
+                if self.key == "stalled":
+                    self.quiet = True  # closed until the face state really changes
 
     def end(self, now: float, ended_by: str, *, quiet: bool = False) -> None:
         """The episode ends without her line (the camera took over, a departure, a failure).
