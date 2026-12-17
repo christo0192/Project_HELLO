@@ -362,14 +362,18 @@ const SCAM_ASK = /\b(?:scam|fake|fraud|genuine|legit|legitimate|real company|who
 export const PAY_NOTE = 'Pay question: in their language, kindly say it matters, you do not have the pay details here, and what you can help with; word it differently from your earlier messages. Never a figure, range or hint, and never that someone will share it.';
 export const SCAM_NOTE = 'Identity question: say who you are, name the role at Interview Kickstart, and that they can check with Interview Kickstart directly; the city and office in "job" may be given. No web address or contact details.';
 
-/** The notes for the candidate's newest message (both bots), or undefined. */
-export function notesFor(latest: string): string[] | undefined {
-  const notes = [...(PAY_ASK.test(latest) ? [PAY_NOTE] : []), ...(SCAM_ASK.test(latest) ? [SCAM_NOTE] : [])];
+/**
+ * The notes for the candidate's newest message (both bots), or undefined. When staff approved an answer
+ * about pay, the pay note ("you do not have the pay details") is left out, so that answer is used.
+ */
+export function notesFor(latest: string, answers: readonly ApprovedAnswer[] | null = null): string[] | undefined {
+  const payAnswered = (answers ?? []).some((a) => PAY_ASK.test(`${a.question} ${a.answer}`));
+  const notes = [...(PAY_ASK.test(latest) && !payAnswered ? [PAY_NOTE] : []), ...(SCAM_ASK.test(latest) ? [SCAM_NOTE] : [])];
   return notes.length > 0 ? notes : undefined;
 }
 
 function userPrompt(p: PreparedInput, withoutYes = false): string {
-  const notes = notesFor(p.latest);
+  const notes = notesFor(p.latest, p.answers);
   return JSON.stringify({
     task: 'Write Christy\'s next WhatsApp message. Answer with one json object.',
     // Wave 2 (4): the company is a plain fact for Christy as for Lexy.

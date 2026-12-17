@@ -262,7 +262,7 @@ const MANY_PARTS = /\b(?:keep ready|be ready|prepare|preparation|bring|need to h
 function lexyNotes(p: Prepared): string[] | undefined {
   const questions = (p.latest.match(/\?/g) ?? []).length;
   const notes = [
-    ...(notesFor(p.latest) ?? []),
+    ...(notesFor(p.latest, p.answers) ?? []),
     ...(linkRecent(p.chat) ? [LINK_SENT_NOTE] : []),
     ...(questions >= 2 || MANY_PARTS.test(p.latest) ? [MANY_PARTS_NOTE] : []),
   ];

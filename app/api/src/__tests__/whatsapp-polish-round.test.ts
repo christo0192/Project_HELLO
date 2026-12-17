@@ -82,3 +82,18 @@ describe('P5 Lexy: several questions or "what to keep ready": the true facts go 
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
   });
 });
+
+describe('an approved answer about pay wins over the pay note (evaluation pay-02)', () => {
+  const PAY = { question: 'What is the salary?', answer: 'The hiring team shares the salary details after the interview.' };
+  const FEE = { question: 'Is there any fee?', answer: 'No, there is no fee.' };
+  it('the note goes only while no approved answer covers pay', async () => {
+    const { notesFor, PAY_NOTE, buildChatUserPrompt } = await import('../integrations/whatsapp/chat.js');
+    const { buildLexyUserPrompt } = await import('../integrations/whatsapp/lexy-chat.js');
+    expect(notesFor('salary kitna hai?', [FEE])).toEqual([PAY_NOTE]);
+    expect(notesFor('salary kitna hai?', [FEE, PAY])).toBeUndefined();
+    expect(buildChatUserPrompt({ ...warmDeferred('salary?', 'ok'), approvedAnswers: [PAY] })).not.toContain('you do not have the pay details here');
+    const l = buildLexyUserPrompt({ ...lexy('what is the salary?'), approvedAnswers: [PAY] })!;
+    expect(l).not.toContain('you do not have the pay details here');
+    expect(l).toContain(PAY.answer);
+  });
+});
