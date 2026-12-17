@@ -294,7 +294,10 @@ def test_no_session_keeps_the_episode_of_the_ending_present_on_the_heartbeat_ret
         s._machine_id = "m1"
         ended = PresenceOut(PresenceState("present", 1, "on", "ok"), None, "3-1", True, T0, None, True)
         s._dispatch([ended])
-        await asyncio.sleep(0.12)
+        for _ in range(200):  # four posts at 20 ms beats; generous for a loaded machine
+            if len(api.bodies) >= 4:
+                break
+            await asyncio.sleep(0.01)
         eps = [b.get("episode") for b in api.bodies]
         assert eps[:3] == ["3-1", "3-1", "3-1"]  # held: the id stays until a post is accepted
         assert all(e is None for e in eps[3:]) and len(eps) >= 4
@@ -303,8 +306,15 @@ def test_no_session_keeps_the_episode_of_the_ending_present_on_the_heartbeat_ret
     asyncio.run(main())
 
 
+async def _until(cond: Any, limit_s: float = 5.0) -> None:
+    for _ in range(int(limit_s / 0.01)):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+
+
 def test_a_still_answered_no_session_is_retried_once_at_the_next_beat_then_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(session_mod, "PRESENCE_HEARTBEAT_S", 0.05)
+    monkeypatch.setattr(session_mod, "PRESENCE_HEARTBEAT_S", 0.2)
     from test_presence_samples_independent import FakeApi
 
     async def main() -> None:
@@ -315,12 +325,12 @@ def test_a_still_answered_no_session_is_retried_once_at_the_next_beat_then_dropp
             api = FakeApi(still_answers=list(answers))
             s = _still_session(api)
             s._dispatch([PresenceStillOut("3-1", STILL_JPEG)])
-            await asyncio.sleep(0.01)
+            await _until(lambda a=api: len(a.url_bodies) >= 1)
             assert len(api.url_bodies) == 1 and (s.presence_stills_sent, s.presence_stills_failed) == (0, 0)
-            await asyncio.sleep(0.1)
+            await _until(lambda x=s: x.presence_stills_sent + x.presence_stills_failed >= 1)
             assert [b["episode"] for b in api.url_bodies] == ["3-1", "3-1"]
             assert (s.presence_stills_sent, s.presence_stills_failed) == (sent, failed)
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.6)
             assert len(api.url_bodies) == 2  # never a third try
             held = [f for _l, _e, f in s._log.lines if f.get("outcome") == "no_session"]  # type: ignore[attr-defined]
             assert len(held) == (1 if sent else 2)
