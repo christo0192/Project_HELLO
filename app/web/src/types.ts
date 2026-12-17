@@ -2554,6 +2554,8 @@ export interface PhoneVerificationInput {
 
 export interface PhoneVerificationResponse {
   ok: boolean;
+  /** What a first call still waiting on its checks answered once the number was saved; null when none was. */
+  prerequisite_status?: string | null;
 }
 
 // ── The phone admission kill switch (the operator halt) ─────────────────

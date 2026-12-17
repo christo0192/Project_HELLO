@@ -8,9 +8,9 @@
  * (only when paused, as on the screening list). No role line, no stage warnings, no form, binding
  * or backlog actions.
  *
- * The add dialog offers only OPEN Ashby jobs. A job already live in either list is listed but
- * disabled, with the reason ("Already in TA Screening" / "Already in AI Screening"): one live
- * mapping per job is a database rule.
+ * A job live in TA Screening is open for Lexy bookings too (the booking page accepts any live
+ * mapping of the job), so it is LISTED here as live, managed from TA Screening. It needs no second
+ * mapping: one live mapping per job is a database rule, and the add dialog says why it is disabled.
  */
 import { useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
@@ -39,6 +39,14 @@ export function interviewMappingErrorCopy(err: unknown): string {
   }
 }
 
+type MappedAs = 'shared' | 'screening' | 'r1_interview';
+/** Why a job cannot be picked. */
+const MAPPED_GROUP: Record<MappedAs, string> = {
+  shared: 'Already live for Lexy, through TA Screening',
+  screening: 'In TA Screening, not live (resume it there)',
+  r1_interview: 'Already in AI Screening',
+};
+
 export interface AshbyInterviewMappingsProps {
   /** Every live mapping of both kinds (the "already in" reason needs both). */
   mappings: readonly AshbyMcMapping[];
@@ -57,6 +65,8 @@ export function AshbyInterviewMappings({
   mappings, mappedJobIds, loaded, jobs, jobsStatus, jobNames, onReloadJobs, onChanged,
 }: AshbyInterviewMappingsProps) {
   const rows = useMemo(() => mappings.filter((m) => m.kind === 'r1_interview'), [mappings]);
+  /** Live in TA Screening, so open for Lexy too. */
+  const shared = useMemo(() => mappings.filter((m) => m.kind !== 'r1_interview' && m.status === 'enabled'), [mappings]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [jobKey, setJobKey] = useState('');
   const [saving, setSaving] = useState(false);
@@ -71,17 +81,19 @@ export function AshbyInterviewMappings({
 
   /** Open jobs; a job live in either list stays listed, disabled, with the reason. */
   const options = useMemo(() => {
-    const kindOf = new Map<string, 'screening' | 'r1_interview'>();
+    const kindOf = new Map<string, MappedAs>();
     for (const id of mappedJobIds) kindOf.set(id, 'screening');
-    for (const m of mappings) kindOf.set(m.externalJobId, m.kind === 'r1_interview' ? 'r1_interview' : 'screening');
+    for (const m of mappings) {
+      kindOf.set(m.externalJobId, m.kind === 'r1_interview' ? 'r1_interview' : m.status === 'enabled' ? 'shared' : 'screening');
+    }
     return (jobs ?? []).filter((j) => j.status === 'Open').map((job) => ({ job, mappedAs: kindOf.get(job.id) ?? null }));
   }, [jobs, mappings, mappedJobIds]);
   const pickerOptions = useMemo<ComboboxOption[]>(() => options.map((o, i) => ({
     value: String(i),
     label: o.job.title?.trim() || 'Untitled job',
     disabled: o.mappedAs !== null,
-    tag: o.mappedAs ? 'Mapped' : undefined,
-    group: o.mappedAs === 'screening' ? 'Already in TA Screening' : o.mappedAs === 'r1_interview' ? 'Already in AI Screening' : undefined,
+    tag: o.mappedAs === 'shared' ? 'Live' : o.mappedAs ? 'Mapped' : undefined,
+    group: o.mappedAs ? MAPPED_GROUP[o.mappedAs] : undefined,
   })), [options]);
   const chosen = jobKey === '' ? null : (options[Number(jobKey)] ?? null);
 
@@ -128,9 +140,10 @@ export function AshbyInterviewMappings({
     }
   };
 
-  const live = rows.filter((m) => m.status === 'enabled').length;
+  const total = rows.length + shared.length;
+  const live = rows.filter((m) => m.status === 'enabled').length + shared.length;
   const paused = rows.filter((m) => m.status === 'paused').length;
-  const summary = loaded && rows.length > 0
+  const summary = loaded && total > 0
     ? [live ? `${live} live` : null, paused ? `${paused} paused` : null].filter(Boolean).join(', ')
     : undefined;
 
@@ -139,7 +152,7 @@ export function AshbyInterviewMappings({
       <SectionHeader
         level={2}
         title="AI screening jobs"
-        meta={loaded ? <span className="text-label tabular-nums text-ink-tertiary">{rows.length}</span> : undefined}
+        meta={loaded ? <span className="text-label tabular-nums text-ink-tertiary">{total}</span> : undefined}
         description={summary}
         actions={
           <Button ref={addTrigger} variant="primary" className={TOUCH} onClick={openDialog} aria-haspopup="dialog">
@@ -151,7 +164,7 @@ export function AshbyInterviewMappings({
         {done && <InlineNotice tone="success" role="none">{done}</InlineNotice>}
       </div>
 
-      {loaded && rows.length === 0 ? (
+      {loaded && total === 0 ? (
         <EmptyPanel
           compact
           className="mt-4"
@@ -197,6 +210,17 @@ export function AshbyInterviewMappings({
               </li>
             );
           })}
+          {shared.map((m) => (
+            <li key={m.id} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-label font-medium text-ink">{nameOf(m)}</p>
+                <p className="mt-0.5 text-label text-ink-secondary">
+                  Christy calls and Lexy interviews both run on this job. Pause it in TA Screening to stop both.
+                </p>
+              </div>
+              <StatusBadge tone="success">Live</StatusBadge>
+            </li>
+          ))}
         </ul>
       )}
 

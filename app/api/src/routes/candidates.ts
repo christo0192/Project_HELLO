@@ -1692,6 +1692,36 @@ candidatesRouter.post(
   },
 );
 
+/**
+ * A verified number may be all a first call was waiting for: the cycle's
+ * prerequisites are checked again now, because nothing else re-checks them.
+ * Only a cycle still in `pending_prereqs` is touched (a finished one stays a
+ * re-screen request), and every dial gate still applies. Best effort: the
+ * number is already saved, so a failure here answers null.
+ */
+async function recheckPendingCall(candidateId: string): Promise<string | null> {
+  try {
+    const { data: rows, error } = await supabase
+      .from('phone_engagements')
+      .select('application_link_id')
+      .eq('candidate_id', candidateId)
+      .eq('state', 'pending_prereqs')
+      .is('terminal_at', null)
+      .limit(2);
+    if (error || !Array.isArray(rows) || rows.length !== 1) return null;
+    const { data, error: checkError } = await supabase.rpc('ensure_ashby_phone_engagement', {
+      p_application_link_id: (rows[0] as { application_link_id: string }).application_link_id,
+      p_now: new Date().toISOString(),
+    });
+    if (checkError) return null;
+    const status = rpcStatus(data);
+    if (status === 'eligible') wake('phone:due');
+    return status;
+  } catch {
+    return null;
+  }
+}
+
 // A wrong-number cycle may be resumed only after an administrator verifies a
 // replacement number. The value is sent to the SQL boundary and never echoed,
 // logged or placed in an audit payload.
@@ -1721,7 +1751,7 @@ candidatesRouter.post(
         ? String((data as { status?: unknown }).status)
         : 'unknown_status';
       if (status === 'ok') {
-        res.json({ ok: true });
+        res.json({ ok: true, prerequisite_status: await recheckPendingCall(req.params.id) });
         return;
       }
       res.status(status === 'candidate_not_found' ? 404 : 409).json({

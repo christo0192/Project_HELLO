@@ -6740,10 +6740,10 @@ paths:
               properties:
                 phone_e164:
                   type: string
-                  pattern: '^\\+91[6-9][0-9]{9}$'
+                  pattern: '^\+91[6-9][0-9]{9}$'
       responses:
         '200':
-          description: Number verified.
+          description: Number verified. `prerequisite_status` is what a first call waiting on its checks answered; null when none was waiting.
           content:
             application/json:
               schema:
@@ -6752,6 +6752,7 @@ paths:
                 required: [ok]
                 properties:
                   ok: { type: boolean, enum: [true] }
+                  prerequisite_status: { type: string, nullable: true }
         '400':
           description: Number shape validation failed.
           content:

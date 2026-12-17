@@ -992,6 +992,41 @@ describe('CandidateDetailPage', () => {
     ));
   });
 
+  describe('a first call waiting for a usable number', () => {
+    const waiting = {
+      ok: true, enabled: true, current_cycle: 1,
+      cycles: [{
+        cycle_number: 1, state: 'pending_prereqs', state_reason: 'phone_invalid', version: 3,
+        no_answer_attempts: 0, no_answer_limit: 3, reconnects_used: 0, provider_failures: 0,
+        next_eligible_at: null, last_attempt_at: null, terminal_at: null,
+        created_at: '2026-12-17T07:29:00Z', updated_at: '2026-12-17T07:44:00Z',
+        has_session: false, has_assessment: false, appointment: null,
+      }],
+    };
+
+    it.each([
+      ['98123 45670', 'eligible', /Christy will call in an open calling window/],
+      ['+919812345670', 'duplicate_application', /Release the hold below/],
+      ['09812345670', 'consent_evidence_missing', /still waiting on another check/],
+    ])('saves %s as +91 and says what happened (%s)', async (typed, prerequisite_status, words) => {
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(waiting);
+      mockApi.verifyCandidatePhone.mockResolvedValueOnce({ ok: true, prerequisite_status });
+      renderDetailPage('candidate-1', '?tab=overview');
+      await userEvent.type(await screen.findByLabelText('Candidate’s Indian mobile'), typed);
+      await userEvent.click(screen.getByRole('button', { name: 'Save number' }));
+      await waitFor(() => expect(mockApi.verifyCandidatePhone).toHaveBeenCalledWith('candidate-1', { phone_e164: '+919812345670' }));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+    });
+
+    it('tells an interviewer that an administrator must add it', async () => {
+      signedIn.me = { userId: 'u-int', email: null, role: 'interviewer', active: true };
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(waiting);
+      renderDetailPage('candidate-1', '?tab=overview');
+      expect(await screen.findByText(/An administrator must add one/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Save number' })).toBeNull();
+    });
+  });
+
   it('M017: an interviewer sees why an identity_unconfirmed cycle needs an administrator', async () => {
     signedIn.me = { userId: 'u-int', email: null, role: 'interviewer', active: true };
     mockApi.getCandidatePhoneScreenings.mockResolvedValue({

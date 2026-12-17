@@ -194,9 +194,10 @@ function profileJob(payload: unknown = { applicationLinkId: LINK_ID }) {
 
 async function runProfile(
   w: World,
-  opts: { enabled?: boolean; storeOver?: Record<string, unknown>; payload?: unknown } = {},
+  opts: { enabled?: boolean; storeOver?: Record<string, unknown>; payload?: unknown; routing?: unknown } = {},
 ) {
-  const handlers = buildAshbyHandlers(runtimeFor(w, opts.storeOver), {
+  const runtime = runtimeFor(w, opts.storeOver) as object;
+  const handlers = buildAshbyHandlers({ ...runtime, ...(opts.routing ? { routing: opts.routing } : {}) } as never, {
     phoneParsingEnabled: opts.enabled ?? true,
   });
   return handlers[ASHBY_PROFILE_QUEUE]!(
@@ -429,6 +430,29 @@ describe('the application must still be at this mapping\'s AI stage', () => {
       expect(w.outcomes, status).toEqual(['application_inactive']);
       expect(w.applyCalls, status).toEqual([]);
     }
+  });
+
+  // Ashby gives an application in New Lead the status `Lead` (first real one: 2026-12-17).
+  const newLeadRuntime = (link: { callLane: 'cold' | null; routingBlock: string | null }) => ({
+    links: { read: async () => link }, control: async () => ({ newLeadStageIds: ['stage_new_lead'] }),
+  });
+  const leadInfo = (stage: string, status = 'Lead') => appInfo({ status, currentInterviewStage: { id: stage } });
+
+  it('profiles a cold link in New Lead, whose Ashby status is Lead', async () => {
+    const w = newWorld({ applicationInfo: leadInfo('stage_new_lead') });
+    await runProfile(w, { routing: newLeadRuntime({ callLane: 'cold', routingBlock: null }) });
+    expect(w.applyCalls).toHaveLength(1);
+    expect(w.applyCalls[0]).toMatchObject({ name: NAME, phoneE164: NUMBER_E164 });
+  });
+
+  it('still refuses Lead for a Hello Christy link, and Archived for a cold one', async () => {
+    const warm = newWorld({ applicationInfo: leadInfo(AI_STAGE) });
+    await runProfile(warm, { routing: newLeadRuntime({ callLane: null, routingBlock: null }) });
+    expect(warm.outcomes).toEqual(['application_inactive']);
+    const archived = newWorld({ applicationInfo: leadInfo('stage_new_lead', 'Archived') });
+    await runProfile(archived, { routing: newLeadRuntime({ callLane: 'cold', routingBlock: null }) });
+    expect(archived.outcomes).toEqual(['application_inactive']);
+    expect([...warm.applyCalls, ...archived.applyCalls]).toEqual([]);
   });
 
   it('proceeds when the status field is absent', async () => {
