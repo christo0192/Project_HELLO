@@ -404,6 +404,9 @@ class BindInfo:
     #: PROPOSED contract addition (B4 report, M7): live flags already stored for this booking per
     #: rule (all epochs), so the per-rule cap of a call survives a reconnect. Empty when absent.
     rule_counts: tuple[tuple[str, int], ...] = ()
+    #: Slice 1 (Lexy camera truth): the API sends ``presence: true`` only when R1_LEXY_CAMERA_TRUTH
+    #: is effective for this booking. Absent or anything but ``true`` = the presence publisher is off.
+    presence: bool = False
 
 
 class BindParseError(ValueError):
@@ -484,4 +487,5 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         candidate_map=tuple(rows),
         interventions=parse_interventions(body.get("interventions")),
         rule_counts=parse_rule_counts(body.get("rule_counts")),
+        presence=body.get("presence") is True,
     )

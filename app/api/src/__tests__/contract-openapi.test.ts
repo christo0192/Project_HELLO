@@ -835,7 +835,15 @@ describe('OpenAPI document integrity', () => {
     // 0216 (M050 WhatsApp, dark) adds TWO: GET /api/candidates/{id}/whatsapp (the candidate page panel)
     //   and /api/integrations/whatsapp/webhook (GET handshake + POST deliveries; inline bodies, no new
     //   schema). 246 + 2 = 248.
-    expect(Object.keys(paths).length).toBe(248);
+    // Slice 1 (Lexy camera truth, dark) adds ONE internal watcher path:
+    //   POST /api/internal/r1/integrity/v1/presence (relayed to the room's agent, never stored; inline
+    //   bodies, no new schema). 248 + 1 = 249.
+    // Lexy vision (0219, dark) adds ONE internal worker path: POST
+    //   /api/internal/r1/integrity-utterances/v1/utterances (inline bodies, no new schema). 249 + 1 = 250.
+    // Lexy vision PR 3 (dark) adds TWO internal watcher paths: POST
+    //   /api/internal/r1/integrity/v1/presence/still-url and .../presence/still-done (one presence still
+    //   per absence episode; inline bodies, no new schema). 250 + 2 = 252.
+    expect(Object.keys(paths).length).toBe(252);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1323,6 +1331,14 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/internal/r1/integrity/v1/health',
     'GET /api/internal/r1/integrity/v1/live',
     'POST /api/internal/r1/integrity/v1/intervention',
+    // Slice 1: same watcher bearer, and 404 while R1_LEXY_CAMERA_TRUTH or R1_MEET_INTEGRITY is off.
+    'POST /api/internal/r1/integrity/v1/presence',
+    // Lexy vision PR 3: same watcher bearer; 404 while R1_LEXY_CAMERA_TRUTH or R1_LEXY_FACE_EVERY_TIME is off.
+    'POST /api/internal/r1/integrity/v1/presence/still-url',
+    'POST /api/internal/r1/integrity/v1/presence/still-done',
+    // Lexy vision (0219): the worker's utterance report, same worker bearer as /intervention, 404
+    // while R1_MEET_INTEGRITY is off; its own prefix, so never the recruiter envelope either.
+    'POST /api/internal/r1/integrity-utterances/v1/utterances',
     // P4 internal phone-worker surface. Mounted pre-auth for exactly the same
     // reason as the scoring callback beside it: the trust boundary is the
     // constant-time WORKER_CONTEXT_SECRET comparison, not a recruiter session.

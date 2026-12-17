@@ -26,12 +26,15 @@ import {
   runR1Assessment,
   r1ErrorCode,
   r1OperatorMessage,
+  R1_INTEGRITY_READ_TIMEOUT_MS,
+  R1_INTEGRITY_WORST_CASE_MS,
 } from '../services/r1-assessment.js';
 import { createR1DeepseekRunner, createR1Infer } from '../lib/r1/deepseek-runner.js';
 import { DeepseekError } from '../lib/deepseek.js';
 import { BusinessError, ProviderError } from '../lib/provider-resilience.js';
 import { ScorecardValidationError } from '../lib/scorecards/domain.js';
 import { validateProvenance } from '../lib/model-provenance.js';
+import { R1_RUNTIME_BOUNDS } from '../lib/r1/runtime.js';
 
 const NOW = new Date('2026-10-06T10:30:00Z');
 const rows = interviewRows();
@@ -1337,5 +1340,452 @@ describe('M037 S06 staged sessions: mode first, masked scorer input, the second 
     expect(row.raw.r1).not.toHaveProperty('staged_score');
     expect(Object.keys(row.raw.r1)).toEqual(['outcome', 'valid', 'verdict_policy', 'scored_recommendation', 'gate',
       'administration_quality', 'agreement', 'runs', 'thresholds', 'versions']);
+  });
+});
+
+describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded retries and waits, then a warning', () => {
+  /** The session facts carrying `integrity_utterances: count` (or none when count is undefined). */
+  const logWithCount = (count?: number) => cleanLogRows().map((row) => (row.event_type === 'session_facts' && count !== undefined
+    ? { ...row, payload: { ...(row.payload as object), integrity_utterances: count } } : row));
+  /** `n` utterance rows at candidate-free indexes far past the transcript (nothing real left out). */
+  const utterances = (n: number) => Array.from({ length: n }, (_v, i) => ({
+    session_id: SESSION_ID, round_id: ROUND_ID, speaker: 'bot', transcript_turn_index: 9000 + i, kind: 'face_repeat', text: 'x',
+  }));
+  /** Make reads of one table fail (`times` times, or always), counting every read of it. */
+  function failReads(db: FakeDb, table: string, times = Number.POSITIVE_INFINITY): { reads: () => number } {
+    const from = db.client.from;
+    let reads = 0;
+    db.client.from = (name: string) => {
+      if (name !== table) return from(name);
+      reads += 1;
+      if (reads > times) return from(name);
+      const q: Record<string, unknown> = {};
+      for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+      q.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve);
+      return q;
+    };
+    return { reads: () => reads };
+  }
+  const warnLines = (warn: { mock: { calls: unknown[][] } }) => warn.mock.calls.map((call) => String(call[0]))
+    .filter((line) => line.includes('r1_integrity_exclusion_incomplete'));
+
+  it('nothing missing (no rows, no count): no wait, no field, no log; the payload keys are exactly as before', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { db } = setup(tablesWithInterview());
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+    expect(warnLines(warn)).toEqual([]);
+  });
+
+  it('every row the count names is there: no wait, no warning', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(3) as never });
+    tables.r1_integrity_utterances = utterances(3);
+    const { db } = setup(tables);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+  });
+
+  it('rows still missing: polled every 2 s for 20 s, then the verdict stands with rows_missing (logged once)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const tables = tablesWithInterview({ logRows: logWithCount(5) as never });
+    tables.r1_integrity_utterances = utterances(3);
+    const { db } = setup(tables);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual(Array(10).fill(2000));
+    expect(db.fromCalls.filter((table) => table === 'r1_integrity_utterances')).toHaveLength(11);
+    expect(result).toMatchObject({ recommendation: 'advance', decides: true });
+    const row = db.tables.assessments![0]!;
+    expect(row.recommendation).toBe('advance');
+    expect(row.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['rows_missing'] });
+    expect(db.rpcCalls.map((call) => call.fn)).toEqual(['r1_attach_assessment', 'r1_apply_status_effect']);
+    const lines = warnLines(warn);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ error_category: 'r1_integrity_exclusion_incomplete', rejection_reason: 'rows_missing' });
+  });
+
+  it('a row that arrives during the poll ends the wait with no warning', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(4) as never });
+    tables.r1_integrity_utterances = utterances(3);
+    const { db } = setup(tables);
+    let slept = 0;
+    const sleep = vi.fn(async (_ms: number) => {
+      slept += 1;
+      // The voice's last post lands during the third wait.
+      if (slept === 3) db.tables.r1_integrity_utterances!.push(utterances(4)[3]!);
+    });
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([2000, 2000, 2000]);
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+  });
+
+  it('rows but no count in the session facts: count_unknown, no wait', async () => {
+    const tables = tablesWithInterview();
+    tables.r1_integrity_utterances = utterances(2);
+    const { db } = setup(tables);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(result.recommendation).toBe('advance');
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['count_unknown'] });
+  });
+
+  it('only the utterance read fails: retried at 0.5, 1 and 2 s (the interventions read once), then read_failed', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(2) as never });
+    const { db } = setup(tables);
+    const failing = failReads(db, 'r1_integrity_utterances');
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const result = await runR1Assessment(SESSION_ID, { finalAttempt: true, client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(failing.reads()).toBe(4);
+    expect(db.fromCalls.filter((table) => table === 'r1_integrity_interventions')).toHaveLength(1);
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([500, 1000, 2000]);
+    expect(result).toMatchObject({ recommendation: 'advance', decides: true });
+    // No poll: a failed read has no rows to count.
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+  });
+
+  it('review S1: a read still failing after the retries fails a NON-final attempt with main\'s code; nothing is scored or stored', async () => {
+    for (const table of ['r1_integrity_interventions', 'r1_integrity_utterances']) {
+      const { db } = setup(tablesWithInterview());
+      const failing = failReads(db, table);
+      const sleep = vi.fn(async (_ms: number) => undefined);
+      const infer = goodInfer();
+      await expect(runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, sleep, finalAttempt: false }))
+        .rejects.toThrow('r1_integrity_read_error');
+      expect(failing.reads()).toBe(4);
+      expect(sleep.mock.calls.map((call) => call[0])).toEqual([500, 1000, 2000]);
+      expect(infer).not.toHaveBeenCalled();
+      expect(db.tables.assessments ?? []).toEqual([]);
+      expect(db.rpcCalls).toEqual([]);
+    }
+  });
+
+  it('review S1: a read that recovers on a retry of a NON-final attempt scores as normal', async () => {
+    const { db } = setup(tablesWithInterview());
+    failReads(db, 'r1_integrity_interventions', 3);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(result.recommendation).toBe('advance');
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+  });
+
+  it('review S2: the count is of DISTINCT (speaker, turn index) rows, so a duplicate never stands in for a missing row', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(3) as never });
+    const stored = utterances(2);
+    tables.r1_integrity_utterances = [...stored, { ...stored[1]! }];
+    const { db } = setup(tables);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual(Array(10).fill(2000));
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['rows_missing'] });
+  });
+
+  it('review S2: the same key from both speakers is two rows; three distinct rows meet a count of three', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(3) as never });
+    tables.r1_integrity_utterances = [
+      ...utterances(2),
+      { session_id: SESSION_ID, round_id: ROUND_ID, speaker: 'candidate', transcript_turn_index: 9000, kind: 'candidate_held' },
+    ];
+    const { db } = setup(tables);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+  });
+
+  it('review M3: held rows on every candidate turn are ignored (scored as normal) and recorded as implausible with the counts', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const candidateRows = rows.filter((row) => row.speaker === 'candidate');
+    const roleplay = candidateRows.filter((row) => row.phase === 'roleplay').length;
+    expect(roleplay).toBeGreaterThan(1);
+    const tables = tablesWithInterview({ logRows: logWithCount(candidateRows.length) as never });
+    tables.r1_integrity_utterances = candidateRows.map((row) => ({
+      session_id: SESSION_ID, round_id: ROUND_ID, speaker: 'candidate', transcript_turn_index: row.turn_index, kind: 'candidate_held',
+    }));
+    const control = setup(tablesWithInterview());
+    const controlInfer = goodInfer();
+    await runR1Assessment(SESSION_ID, { client: control.db.client, infer: controlInfer, now: () => NOW });
+    const { db } = setup(tables);
+    const infer = goodInfer();
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, sleep });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(result.recommendation).toBe('advance');
+    const prompts = (calls: unknown[][]) => calls.map((call) => String(call[0]).replace(/R1 TRANSCRIPT [0-9a-f]+\]/g, 'R1 TRANSCRIPT <tag>]'));
+    expect(prompts(infer.mock.calls)).toEqual(prompts(controlInfer.mock.calls));
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({
+      complete: false, reasons: ['implausible'], held_turns: roleplay, candidate_turns: roleplay,
+    });
+    const lines = warnLines(warn);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ error_category: 'r1_integrity_exclusion_incomplete', rejection_reason: 'implausible' });
+  });
+
+  it('review M3: rows naming no transcript row, or the other speaker, are ignored and counted in one closed warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const tables = tablesWithInterview({ logRows: logWithCount(3) as never });
+    const bot = rows.find((row) => row.speaker === 'bot')!.turn_index;
+    tables.r1_integrity_utterances = [
+      ...utterances(2),
+      { session_id: SESSION_ID, round_id: ROUND_ID, speaker: 'candidate', transcript_turn_index: bot, kind: 'candidate_held' },
+    ];
+    const { db } = setup(tables);
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep: async () => undefined });
+    expect(result.recommendation).toBe('advance');
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+    const ignored = warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('r1_integrity_utterances_ignored'));
+    expect(ignored).toHaveLength(1);
+    expect(JSON.parse(ignored[0]!)).toMatchObject({ rejection_reason: 'unknown_index:2:speaker_mismatch:1' });
+  });
+
+  it('a read that recovers on a retry leaves no warning', async () => {
+    const { db } = setup(tablesWithInterview());
+    const failing = failReads(db, 'r1_integrity_interventions', 2);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(failing.reads()).toBe(3);
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([500, 1000]);
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+  });
+
+  it('a read that throws is treated as a failed read, never a failed run', async () => {
+    const { db } = setup(tablesWithInterview());
+    const from = db.client.from;
+    db.client.from = (name: string) => {
+      if (name === 'r1_integrity_utterances') throw new Error('socket hang up');
+      return from(name);
+    };
+    const result = await runR1Assessment(SESSION_ID, { finalAttempt: true, client: db.client, infer: goodInfer(), now: () => NOW, sleep: async () => undefined });
+    expect(result.recommendation).toBe('advance');
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+  });
+
+  it('both reasons together: the interventions fail and rows exist with no count', async () => {
+    const tables = tablesWithInterview();
+    tables.r1_integrity_utterances = utterances(1);
+    const { db } = setup(tables);
+    failReads(db, 'r1_integrity_interventions');
+    await runR1Assessment(SESSION_ID, { finalAttempt: true, client: db.client, infer: goodInfer(), now: () => NOW, sleep: async () => undefined });
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed', 'count_unknown'] });
+  });
+
+  it('the placeholder carries the warning (no candidate speech)', async () => {
+    const botOnly = rows.filter((row) => row.speaker === 'bot');
+    const { db } = setup(tablesWithInterview({ turns: botOnly }));
+    failReads(db, 'r1_integrity_interventions');
+    const infer = goodInfer();
+    const result = await runR1Assessment(SESSION_ID, { finalAttempt: true, client: db.client, infer, now: () => NOW, sleep: async () => undefined });
+    expect(infer).not.toHaveBeenCalled();
+    expect(result.recommendation).toBe('human_review');
+    const row = db.tables.assessments![0]!;
+    expect(row.raw.r1.outcome).toBe('no_candidate_speech');
+    expect(row.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+  });
+
+  it('the final-attempt scoring_failed placeholder carries the warning too', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(9) as never });
+    tables.r1_integrity_utterances = utterances(1);
+    const { db } = setup(tables);
+    const infer = vi.fn(async () => { throw new DeepseekError('timeout'); });
+    await expect(runR1Assessment(SESSION_ID, {
+      client: db.client, infer, now: () => NOW, finalAttempt: true, sleep: async () => undefined,
+    })).rejects.toThrow('deepseek_timeout');
+    const row = db.tables.assessments![0]!;
+    expect(row.raw.r1.outcome).toBe('scoring_failed');
+    expect(row.raw.r1.code).toBe('deepseek_timeout');
+    expect(row.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['rows_missing'] });
+  });
+
+  it('a placeholder with nothing missing is exactly as before (no field)', async () => {
+    const botOnly = rows.filter((row) => row.speaker === 'bot');
+    const { db } = setup(tablesWithInterview({ turns: botOnly }));
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
+    expect(Object.keys(db.tables.assessments![0]!.raw.r1)).toEqual(['outcome', 'valid', 'code', 'gate', 'versions']);
+  });
+
+  it('both tables fail on every try: one read_failed (not two), four reads of each', async () => {
+    const { db } = setup(tablesWithInterview());
+    const a = failReads(db, 'r1_integrity_interventions');
+    const b = failReads(db, 'r1_integrity_utterances');
+    await runR1Assessment(SESSION_ID, { finalAttempt: true, client: db.client, infer: goodInfer(), now: () => NOW, sleep: async () => undefined });
+    expect([a.reads(), b.reads()]).toEqual([4, 4]);
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+  });
+
+  it('a count above the read cap (2,000) is not waited for: rows_missing at once', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(2001) as never });
+    tables.r1_integrity_utterances = utterances(2);
+    const { db } = setup(tables);
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['rows_missing'] });
+  });
+
+  it('a re-read that fails during the poll keeps what was read and the poll goes on', async () => {
+    const tables = tablesWithInterview({ logRows: logWithCount(3) as never });
+    tables.r1_integrity_utterances = utterances(2);
+    const { db } = setup(tables);
+    const from = db.client.from;
+    let reads = 0;
+    db.client.from = (name: string) => {
+      if (name === 'r1_integrity_utterances') {
+        reads += 1;
+        if (reads === 2) {
+          const q: Record<string, unknown> = {};
+          for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+          q.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve);
+          return q;
+        }
+        if (reads === 3) tables.r1_integrity_utterances = utterances(3);
+      }
+      return from(name);
+    };
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, sleep });
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([2000, 2000]);
+    expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+  });
+
+  describe('a read that never answers is timed out (the shared client sets no fetch timeout)', () => {
+    /** Reads of `table` that never settle (`times` times, or always); the rest are real. */
+    function hangReads(db: FakeDb, table: string, times = Number.POSITIVE_INFINITY): { reads: () => number } {
+      const from = db.client.from;
+      let reads = 0;
+      db.client.from = (name: string) => {
+        if (name !== table) return from(name);
+        reads += 1;
+        if (reads > times) return from(name);
+        const q: Record<string, unknown> = {};
+        for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+        q.then = () => new Promise(() => undefined);
+        return q;
+      };
+      return { reads: () => reads };
+    }
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('the bound is a named constant: 5 s per read, 50.5 s worst case in all', () => {
+      expect(R1_INTEGRITY_READ_TIMEOUT_MS).toBe(5000);
+      expect(R1_INTEGRITY_WORST_CASE_MS).toBe(50_500);
+    });
+
+    it('the worst case plus a normal scoring time (about 240 s) fits one un-renewed job lease, with margin', () => {
+      const NORMAL_SCORING_MS = 240_000; // run 0, then the parallel runs, each within the plan's 120 s target
+      const leaseMs = R1_RUNTIME_BOUNDS.jobLeaseSeconds * 1000;
+      expect(leaseMs).toBe(600_000);
+      expect(R1_INTEGRITY_WORST_CASE_MS + NORMAL_SCORING_MS).toBeLessThan(leaseMs / 2);
+    });
+
+    it('production timers: an interventions read that always hangs ends after 4 x 5 s + 3.5 s, read_failed, verdict stands', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      const hung = hangReads(db, 'r1_integrity_interventions');
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { finalAttempt: true, client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(23_499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(hung.reads()).toBe(4);
+      const row = db.tables.assessments![0]!;
+      expect(row.recommendation).toBe('advance');
+      expect(row.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+    });
+
+    it('review S1: on a NON-final attempt the same hang fails the run after the same 23.5 s (r1_integrity_read_error), within the lease', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      const hung = hangReads(db, 'r1_integrity_interventions');
+      let error: unknown = null;
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW })
+        .catch((err: unknown) => { error = err; })
+        .finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(23_499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(String(error)).toContain('r1_integrity_read_error');
+      expect(hung.reads()).toBe(4);
+      expect(db.tables.assessments ?? []).toEqual([]);
+    });
+
+    it('both tables hang: they are read side by side, so the wait is still 23.5 s (not twice that)', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      hangReads(db, 'r1_integrity_interventions');
+      hangReads(db, 'r1_integrity_utterances');
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { finalAttempt: true, client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(23_499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+    });
+
+    it('one hung read that recovers on the retry: no warning, and the wait is 5 s + 0.5 s', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      hangReads(db, 'r1_integrity_utterances', 1);
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(5_499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(db.tables.assessments![0]!.raw.r1).not.toHaveProperty('integrity_exclusion');
+    });
+
+    it('a poll re-read that hangs costs its full timeout against the 20 s poll budget (3 rounds of 2 + 5 s)', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const tables = tablesWithInterview({ logRows: logWithCount(5) as never });
+      tables.r1_integrity_utterances = utterances(3);
+      const { db } = setup(tables);
+      // The first read answers; every re-read during the poll hangs.
+      const from = db.client.from;
+      let reads = 0;
+      db.client.from = (name: string) => {
+        if (name !== 'r1_integrity_utterances') return from(name);
+        reads += 1;
+        if (reads === 1) return from(name);
+        const q: Record<string, unknown> = {};
+        for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+        q.then = () => new Promise(() => undefined);
+        return q;
+      };
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW })
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(20_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(reads).toBe(4);
+      expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['rows_missing'] });
+    });
+
+    it('the timeout is injectable for tests', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { db } = setup(tablesWithInterview());
+      hangReads(db, 'r1_integrity_interventions');
+      let settled = false;
+      const done = runR1Assessment(SESSION_ID, { finalAttempt: true,
+        client: db.client, infer: goodInfer(), now: () => NOW, integrityReadTimeoutMs: 100,
+      }).then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(3_899);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+    });
   });
 });

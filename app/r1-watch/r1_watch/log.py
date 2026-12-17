@@ -71,6 +71,8 @@ EVENTS = frozenset(
         "r1_watch_still_failed",
         "r1_watch_stills_skipped",
         "r1_watch_health_failed",
+        # slice 1 (Lexy camera truth): presence posts (change, failure, socket summary)
+        "r1_watch_presence",
         "r1_watch_erased",
         # later tasks (kept closed now so the list is the single source)
         "r1_watch_capture_deleted",

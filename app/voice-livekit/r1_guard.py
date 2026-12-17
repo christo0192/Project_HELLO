@@ -1965,6 +1965,10 @@ class GuardContext:
     advisor_hollow: bool = False
     topic_recent: frozenset[str] = frozenset()
     bye_heard: bool = False
+    # Slice 1, "Lexy tells the truth about the camera" (R1_LEXY_SIGHT, r1_lexy_sight.SightGuard):
+    # None (always, unless the session set it for one of her replies after the first presence
+    # packet) leaves every rule exactly as it was.
+    sight: object | None = None
 
     @property
     def is_learner(self) -> bool:
@@ -3539,6 +3543,10 @@ class StreamGuard:
         self._buffer = ""
         self._emitted: list[str] = []
         self._hits: list[Hit] = []
+        # Slice 1 (R1_LEXY_SIGHT): camera-claim rewrites, kept OUT of result.hits so they never
+        # reach the ledger, the posted guard rows or the three-hit limit; logged on their own.
+        self.sight_hits: list[Hit] = []
+        self._sight_truth_said = False
         self._used = 0
         self._truncated = False
         self._replaced = False
@@ -4109,6 +4117,21 @@ class StreamGuard:
         self._deflection_dropped.append(sentence)
         return ""
 
+    def _vet_sight(self, sentence: str) -> str:
+        """Slice 1: a camera claim against the live check is replaced by the true sentence (once
+        per reply; a second one goes), an appearance remark goes, "audio only" never stays."""
+        # lazy: only a session with R1_LEXY_SIGHT on gets here
+        from r1_lexy_sight import sight_check
+
+        action, rule = sight_check(sentence, self.ctx.sight)  # type: ignore[arg-type]
+        if action == "keep":
+            return sentence
+        self.sight_hits.append(_hit("sight", rule, sentence))
+        if action == "replace" and not self._sight_truth_said:
+            self._sight_truth_said = True
+            return self.ctx.sight.truth  # type: ignore[union-attr]
+        return ""
+
     def _vet(self, sentence: str) -> list[str]:
         if self._done:
             return []
@@ -4137,6 +4160,11 @@ class StreamGuard:
         if not sentence:
             self._last_dropped = True
             return []
+        if self.ctx.sight is not None:
+            sentence = self._vet_sight(sentence)
+            if not sentence:
+                self._last_dropped = True
+                return []
         if self.ctx.is_learner:
             sentence = _unquote_figures(sentence)
         ctx = replace(self.ctx, anchor_in_reply=True) if self._anchor_seen else self.ctx

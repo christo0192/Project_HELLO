@@ -24,6 +24,7 @@ from .continuity import IdentityHub, RejoinDecision, threshold_map
 from .contracts import STILL_RULE_IDS, BindInfo, RuleSettings, SpokenIntervention, parse_iso_ms
 from .engines import AnalysisPool
 from .identity import BotCorrection, CandidateTracker, MapWrite, Reclassified, UnclearChange, is_proof_face
+from .log import log as _presence_log
 from .media import (
     STALE_MS,
     DecodedFrame,
@@ -35,6 +36,7 @@ from .media import (
     lag_ms,
 )
 from .observations import PRESENCE_CONF, FaceSample, is_present
+from .presence import PresenceOut, PresenceTracker
 from .rules import (
     CAMERA_GAP_MS,
     FULL_SAMPLE_INTERVAL_MS,
@@ -99,7 +101,8 @@ class AfterCheckOut:
     result: AfterCheckResult
 
 
-Output = MapOut | FlagOut | StillOut | AfterCheckOut
+#: PresenceOut (slice 1) is made only when the bind says ``presence: true``.
+Output = MapOut | FlagOut | StillOut | AfterCheckOut | PresenceOut
 
 
 @dataclass
@@ -197,6 +200,10 @@ class CallPipeline:
         self._episodes: dict[str, int] = dict(bind.rule_counts)
         self._capped: set[str] = set()
         self._unclear: Episode | None = None
+        #: slice 1 (Lexy camera truth): fed from the existing samples, read only when bind.presence
+        self.presence = PresenceTracker()
+        self.presence_errors = 0
+        self._presence_error_ms: int | None = None
         # health counters
         self.frames_decoded = 0
         self.frames_analysed = 0
@@ -404,6 +411,8 @@ class CallPipeline:
             self.resolution.add(f"{person.pid}:{kind}", kind, frame.height, frame.t_ms)
             if kind == "webcam":
                 person.cam_last_t = frame.t_ms
+                if self.bind.presence and person.pid == self.tracker.candidate_id:
+                    self._emit_presence(wall_ms, lambda: self.presence.frame_arrived(person.pid, wall_ms))
                 if self.first_live_frame_ms is None:
                     self.first_live_frame_ms = frame.t_ms
                 if self.deps.still_encoder is not None and person.ring.due(frame.t_ms):
@@ -432,6 +441,8 @@ class CallPipeline:
                 stream.slot.take()
                 self.frames_skipped += 1
                 self.stale_frames += 1
+                if not probing and self.bind.presence and person.pid == self.tracker.candidate_id:
+                    self._emit_presence(wall_ms, lambda: self.presence.stale(wall_ms))
                 return
         speaking = person.feeder is not None and person.feeder.segmenter.in_answer
         full_due = person.last_full_t is None or frame.t_ms - person.last_full_t >= FULL_SAMPLE_INTERVAL_MS
@@ -473,6 +484,8 @@ class CallPipeline:
         if full_due:
             person.last_full_t = frame.t_ms
         self._on_face_sample(person, frame, sample)
+        if sample.full_frame and self.bind.presence and person.pid == self.tracker.candidate_id:
+            self._emit_presence(wall_ms, lambda: self.presence.sample(person.last_full_count, wall_ms))
         if full_due and self.deps.frame_tap is not None:
             self.deps.frame_tap(person.pid, frame, self._excluded(person))
 
@@ -634,6 +647,11 @@ class CallPipeline:
     # ── ticks and the end ───────────────────────────────────────────────
 
     def tick(self, wall_ms: int) -> None:
+        if self.bind.presence:
+            # wall clock: frames that stop while the socket lives must show even without media time
+            self._emit_presence(
+                wall_ms, lambda: self.presence.tick(wall_ms, video_bound=self.bind.video, candidate_id=self.tracker.candidate_id)
+            )
         now = self.media_now
         if now is None:
             return
@@ -745,6 +763,20 @@ class CallPipeline:
         )
 
     # ── identity (task B2) ──────────────────────────────────────────────
+
+    def _emit_presence(self, wall_ms: int, call: Callable[[], PresenceOut | None]) -> None:
+        """Slice 1: presence never changes what the rules see. An error is counted and logged at
+        most once a minute; the frame, sample or tick goes on exactly as without presence."""
+        try:
+            out = call()
+        except Exception:  # noqa: BLE001 - see the docstring
+            self.presence_errors += 1
+            if self._presence_error_ms is None or wall_ms - self._presence_error_ms >= 60_000:
+                self._presence_error_ms = wall_ms
+                _presence_log.warn("r1_watch_presence", phase="error", count=self.presence_errors)
+            return
+        if out is not None:
+            self._sink(out)
 
     def _emit_identity(self, outputs: list[object]) -> None:
         for out in outputs:

@@ -261,3 +261,69 @@ export function r1IntegrityFieldOf(error: z.ZodError): string {
 function safeField(name: string): string {
   return /^[a-z_][a-z0-9_]{0,39}$/.test(name) ? name : 'body';
 }
+
+/**
+ * Slice 1 (Lexy camera truth): `POST /presence`. Durations and counters only: `seq` rises within
+ * one epoch, `absent_ms` is how long the absence has lasted. No time of day crosses machines.
+ */
+export function r1IntegrityPresenceSchema() {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      seq: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= MAX_INT),
+      face: z.enum(['present', 'absent', 'unknown']),
+      faces: count(32),
+      video: z.enum(['on', 'stalled', 'unknown']),
+      why: z.enum(['ok', 'speaker_view', 'lag', 'stalled']),
+      absent_ms: count(86_400_000),
+      // Lexy vision PR 3: checked by the route only while the face mode is on (a switch change races
+      // the watcher's 30 s re-bind, so with the mode off they are accepted as anything and dropped).
+      episode: z.unknown().optional(),
+      machine: z.unknown().optional(),
+    })
+    .strict();
+}
+
+/** Lexy vision PR 3: one face-absence episode of a socket epoch, and the watcher's machine id. */
+export const R1_LEXY_PRESENCE_EPISODE = /^[0-9]{1,6}-[0-9]{1,6}$/;
+export const R1_LEXY_PRESENCE_MACHINE = /^[a-z0-9]{1,32}$/;
+
+/** The two PR 3 presence fields, as the route checks them while the face mode is on. */
+export function r1LexyPresenceFaceFieldsSchema() {
+  return z
+    .object({
+      episode: z.string().regex(R1_LEXY_PRESENCE_EPISODE).optional(),
+      machine: z.string().regex(R1_LEXY_PRESENCE_MACHINE).optional(),
+    })
+    .strict();
+}
+
+/**
+ * Lexy vision PR 3: `POST /presence/still-url`, one presence still per episode (live epochs only).
+ * `sha256` is checked for shape only and never verified against the upload, as with the flag stills
+ * (review N4: kept required because the watcher sends it; still-done checks the size bound and the
+ * JPEG marker). The episode's epoch is checked against `epoch` by the route, after the fence.
+ */
+export function r1LexyPresenceStillUrlSchema() {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      episode: z.string().regex(R1_LEXY_PRESENCE_EPISODE),
+      bytes: z.number().refine((value) => Number.isSafeInteger(value) && value >= 1 && value <= R1_INTEGRITY_MAX_STILL_BYTES),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .strict();
+}
+
+/** Lexy vision PR 3: `POST /presence/still-done`. */
+export function r1LexyPresenceStillDoneSchema() {
+  return z
+    .object({
+      booking_id: uuid,
+      epoch,
+      episode: z.string().regex(R1_LEXY_PRESENCE_EPISODE),
+    })
+    .strict();
+}

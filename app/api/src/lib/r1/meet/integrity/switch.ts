@@ -87,3 +87,84 @@ export function r1IntegrityEffectiveMode(setting: R1IntegritySetting, staffTrial
 export function r1IntegrityCaptureAllowed(mode: R1IntegrityMode, staffTrial: boolean): boolean {
   return mode !== 'off' && staffTrial === true;
 }
+
+/**
+ * Slice 1, "Lexy tells the truth about the camera": `R1_LEXY_CAMERA_TRUTH`, read per request.
+ *   unset, blank, `off`   OFF (the default): the bind sends no `presence` field, the watcher publishes
+ *                         nothing and `POST /presence` answers 404
+ *   `staff`               on for bookings an admin marked as a staff trial only
+ *   `on`                  on for every booking the integrity watcher binds
+ *   anything else         OFF, fail safe, with one closed alert `r1_lexy_camera_truth_invalid`
+ * Trimmed, any case. It adds to the master switch: a booking whose integrity mode is off is never
+ * bound, so it never publishes presence either.
+ */
+export const R1_LEXY_CAMERA_TRUTH_INVALID = 'r1_lexy_camera_truth_invalid';
+
+export type R1LexyCameraTruthSetting = 'off' | 'staff' | 'on';
+
+const CAMERA_TRUTH_SETTINGS: ReadonlySet<string> = new Set(['off', 'staff', 'on']);
+
+/** `R1_LEXY_CAMERA_TRUTH` as read now (see above). Never throws. */
+export function r1LexyCameraTruthSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyCameraTruthSetting; readonly invalid: boolean } {
+  const word = readWord(source, 'R1_LEXY_CAMERA_TRUTH');
+  if (word.invalid) return Object.freeze({ setting: 'off', invalid: true });
+  if (word.value === null) return Object.freeze({ setting: 'off', invalid: false });
+  if (CAMERA_TRUTH_SETTINGS.has(word.value)) return Object.freeze({ setting: word.value as R1LexyCameraTruthSetting, invalid: false });
+  return Object.freeze({ setting: 'off', invalid: true });
+}
+
+/** Whether `R1_LEXY_CAMERA_TRUTH` is effective for one booking. Pure. */
+export function r1LexyCameraTruthEffective(setting: R1LexyCameraTruthSetting, staffTrial: boolean): boolean {
+  if (setting === 'on') return true;
+  if (setting === 'staff') return staffTrial === true;
+  return false;
+}
+
+/**
+ * Lexy vision PR 3, "face every time": `R1_LEXY_FACE_EVERY_TIME`, read per request.
+ *   unset, blank, `off`   OFF (the default): the bind sends no `face_every_time` field, the presence
+ *                         packet is exactly slice 1's and the presence still routes answer 404
+ *   `log`                 every booking where the camera truth is effective: Lexy only logs what she
+ *                         would say about the face (`face_mode: log`)
+ *   `staff`               staff-trial bookings only (a trial value): `say`; every other booking off
+ *   `on`                  every booking where the camera truth is effective: `say` (the owner,
+ *                         2026-12-17: live for every candidate once switched on; nothing is forced
+ *                         down to staff)
+ *   anything else         OFF, fail safe, with one closed alert `r1_lexy_face_every_time_invalid`
+ * Trimmed, any case. It adds to `R1_LEXY_CAMERA_TRUTH`: a booking without the camera truth is off.
+ */
+export const R1_LEXY_FACE_EVERY_TIME_INVALID = 'r1_lexy_face_every_time_invalid';
+
+export type R1LexyFaceEveryTimeSetting = 'off' | 'log' | 'staff' | 'on';
+/** One booking's face mode: computed by the API only. */
+export type R1LexyFaceMode = 'off' | 'log' | 'say';
+
+const FACE_EVERY_TIME_SETTINGS: ReadonlySet<string> = new Set(['off', 'log', 'staff', 'on']);
+
+/** `R1_LEXY_FACE_EVERY_TIME` as read now (see above). Never throws. */
+export function r1LexyFaceEveryTimeSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyFaceEveryTimeSetting; readonly invalid: boolean } {
+  const word = readWord(source, 'R1_LEXY_FACE_EVERY_TIME');
+  if (word.invalid) return Object.freeze({ setting: 'off', invalid: true });
+  if (word.value === null) return Object.freeze({ setting: 'off', invalid: false });
+  if (FACE_EVERY_TIME_SETTINGS.has(word.value)) return Object.freeze({ setting: word.value as R1LexyFaceEveryTimeSetting, invalid: false });
+  return Object.freeze({ setting: 'off', invalid: true });
+}
+
+/** One booking's face mode (see above). Pure. */
+export function r1LexyFaceMode(setting: R1LexyFaceEveryTimeSetting, staffTrial: boolean, cameraTruthEffective: boolean): R1LexyFaceMode {
+  if (cameraTruthEffective !== true) return 'off';
+  switch (setting) {
+    case 'log':
+      return 'log';
+    case 'staff':
+      return staffTrial === true ? 'say' : 'off';
+    case 'on':
+      return 'say';
+    default:
+      return 'off';
+  }
+}

@@ -300,3 +300,66 @@ export function r1IntegrityRulesForWatcher(rules: R1IntegrityRules): Record<stri
   }
   return out;
 }
+
+/**
+ * Lexy vision PR 3: the PRESENCE rule (face every time), a block of its own. Code-only: never stored
+ * in the admin settings, never part of `face_absent` (whose whole-second 5 s, cap and stills stay as
+ * they are) and outside `R1_INTEGRITY_RULESET_VERSION`. The watcher runs it on its presence samples
+ * (every `interval_ms`) to tell Lexy, about 2 s after the face leaves, that it is gone.
+ *   interval_ms          200    100-500, a whole number (the presence sample interval)
+ *   absent_s             1.4    1.0-10.0, in steps of 0.1
+ *   absent_ratio         1.0    0.5-1.0
+ *   min_frame_coverage   0.75   0.1-1.0
+ *   end_hits             5      1-20, a whole number, at most end_window
+ *   end_window           6      1-20, a whole number
+ */
+export interface R1LexyPresenceRule {
+  readonly interval_ms: number;
+  readonly absent_s: number;
+  readonly absent_ratio: number;
+  readonly min_frame_coverage: number;
+  readonly end_hits: number;
+  readonly end_window: number;
+}
+
+/** The presence rule's bounds (inclusive); `step`: a multiple of it (to a tolerance of 1e-9). */
+export const R1_LEXY_PRESENCE_RULE_BOUNDS = deepFreeze({
+  interval_ms: { min: 100, max: 500, int: true },
+  absent_s: { min: 1, max: 10, step: 0.1 },
+  absent_ratio: { min: 0.5, max: 1 },
+  min_frame_coverage: { min: 0.1, max: 1 },
+  end_hits: { min: 1, max: 20, int: true },
+  end_window: { min: 1, max: 20, int: true },
+} as const);
+
+const presenceField = (bound: { readonly min: number; readonly max: number; readonly int?: boolean; readonly step?: number }) =>
+  z.number().refine((value) => Number.isFinite(value) && value >= bound.min && value <= bound.max
+    && (bound.int !== true || Number.isInteger(value))
+    && (bound.step === undefined || Math.abs(value / bound.step - Math.round(value / bound.step)) < 1e-9), { message: 'out_of_range' });
+
+const presenceRuleSchema = z
+  .object({
+    interval_ms: presenceField(R1_LEXY_PRESENCE_RULE_BOUNDS.interval_ms),
+    absent_s: presenceField(R1_LEXY_PRESENCE_RULE_BOUNDS.absent_s),
+    absent_ratio: presenceField(R1_LEXY_PRESENCE_RULE_BOUNDS.absent_ratio),
+    min_frame_coverage: presenceField(R1_LEXY_PRESENCE_RULE_BOUNDS.min_frame_coverage),
+    end_hits: presenceField(R1_LEXY_PRESENCE_RULE_BOUNDS.end_hits),
+    end_window: presenceField(R1_LEXY_PRESENCE_RULE_BOUNDS.end_window),
+  })
+  .strict()
+  .refine((value) => value.end_hits <= value.end_window, { path: ['end_hits'] });
+
+/** A presence rule within its bounds, or null. Pure. */
+export function parseR1LexyPresenceRule(value: unknown): R1LexyPresenceRule | null {
+  const parsed = presenceRuleSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export const R1_LEXY_PRESENCE_RULE: R1LexyPresenceRule = deepFreeze({
+  interval_ms: 200,
+  absent_s: 1.4,
+  absent_ratio: 1.0,
+  min_frame_coverage: 0.75,
+  end_hits: 5,
+  end_window: 6,
+});

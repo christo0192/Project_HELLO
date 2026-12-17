@@ -1,0 +1,163 @@
+/**
+ * The Lexy vision utterance port (migration 0219, `r1_integrity_utterances`): what Lexy said during a
+ * face or camera episode, and which candidate turns were held meanwhile, by transcript turn index, so
+ * the R1 assessment can leave them out of the scorer input (scoring-exclusion.ts reads the rows; this
+ * port only writes them, for routes/r1-integrity-utterances.ts).
+ *
+ * The database enforces the invariants: append-only (the service role has SELECT and INSERT only, and
+ * an UPDATE trigger refuses any change), one row per (session, speaker, transcript turn index), the
+ * speaker / kind / text / source pairing, and the erase refusal (`r1_integrity_erased`, raised under a
+ * FOR SHARE lock on the recording row). So a write is an INSERT that IGNORES a duplicate of the unique
+ * key (never an upsert that updates): a retried post is a no-op, never a second row.
+ *
+ * The round is read from the session (`call_sessions.interview_round_id`), never taken from the caller.
+ * Any failure other than the closed answers throws `R1IntegrityStoreError` with a closed code: never a
+ * message, a value, an id or a line's text.
+ */
+import type { supabase } from '../../../supabase.js';
+import { R1IntegrityStoreError, R1_INTEGRITY_DB_ERROR } from './store.js';
+
+type Db = typeof supabase;
+
+/** Her kinds (0219's closed list, every kind but `candidate_held`). */
+export const R1_INTEGRITY_UTTERANCE_BOT_KINDS = Object.freeze([
+  'face_first',
+  'face_repeat',
+  'face_past',
+  'face_answer',
+  'face_ack',
+  'video_stopped',
+  'second_person_ask',
+  'step_out',
+] as const);
+/** The only candidate kind: a candidate turn held during an episode or ask window. */
+export const R1_INTEGRITY_UTTERANCE_CANDIDATE_KIND = 'candidate_held';
+export const R1_INTEGRITY_UTTERANCE_SOURCES = Object.freeze(['generated', 'fixed', 'frozen'] as const);
+
+export type R1IntegrityUtteranceBotKind = (typeof R1_INTEGRITY_UTTERANCE_BOT_KINDS)[number];
+export type R1IntegrityUtteranceSource = (typeof R1_INTEGRITY_UTTERANCE_SOURCES)[number];
+
+/** One row as the route accepted it (already validated against 0219's limits). */
+export type R1IntegrityUtterance =
+  | {
+    readonly episodeId: string;
+    readonly flagId: string | null;
+    readonly speaker: 'bot';
+    readonly kind: R1IntegrityUtteranceBotKind;
+    readonly transcriptTurnIndex: number;
+    readonly text: string;
+    readonly source: R1IntegrityUtteranceSource;
+    readonly spokenAt: string | null;
+    readonly playedMs: number | null;
+    readonly interrupted: boolean;
+  }
+  | {
+    readonly episodeId: string;
+    readonly flagId: string | null;
+    readonly speaker: 'candidate';
+    readonly kind: typeof R1_INTEGRITY_UTTERANCE_CANDIDATE_KIND;
+    readonly transcriptTurnIndex: number;
+    readonly spokenAt: string | null;
+    readonly playedMs: number | null;
+    readonly interrupted: boolean;
+  };
+
+/**
+ * `inserted`: the rows are stored (`inserted` counts the NEW ones; a duplicate of the unique key is
+ * not a new row and not an error). `not_found`: no R1 attempt for the session. `erased`: the attempt's
+ * recording is erased or asked to be, and nothing was written. `flag_mismatch`: a row's `flag_id` is a
+ * flag of another session (`r1_integrity_flag_mismatch`, raised by the database) or no flag at all;
+ * nothing was written, and the same post can never succeed (the caller must not retry it).
+ */
+export type R1IntegrityUtteranceAnswer =
+  | { readonly status: 'inserted'; readonly inserted: number }
+  | { readonly status: 'not_found' }
+  | { readonly status: 'erased' }
+  | { readonly status: 'flag_mismatch' };
+
+export interface R1IntegrityUtterancesStore {
+  record(sessionId: string, rows: readonly R1IntegrityUtterance[]): Promise<R1IntegrityUtteranceAnswer>;
+}
+
+/** The unique key a duplicate is ignored on (0219 `uq_r1_integrity_utterances_turn`). */
+export const R1_INTEGRITY_UTTERANCE_KEY = 'session_id,speaker,transcript_turn_index';
+
+const FOREIGN_KEY_VIOLATION = '23503';
+
+interface DbAnswer {
+  readonly data: unknown;
+  readonly error: { readonly code?: unknown; readonly message?: unknown } | null;
+}
+
+async function run(query: PromiseLike<unknown>): Promise<DbAnswer> {
+  let answer: unknown;
+  try {
+    answer = await query;
+  } catch {
+    throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+  }
+  if (answer === null || typeof answer !== 'object') throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+  return answer as DbAnswer;
+}
+
+function rowsOf(answer: DbAnswer): Record<string, unknown>[] {
+  if (answer.error) throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+  if (answer.data === null || answer.data === undefined) return [];
+  if (!Array.isArray(answer.data)) throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+  return answer.data as Record<string, unknown>[];
+}
+
+function toDbRow(sessionId: string, roundId: string, row: R1IntegrityUtterance): Record<string, unknown> {
+  // Every column is named on every row, so a multi-row insert never sends a missing column as NULL.
+  return {
+    session_id: sessionId,
+    round_id: roundId,
+    episode_id: row.episodeId,
+    flag_id: row.flagId,
+    kind: row.kind,
+    speaker: row.speaker,
+    transcript_turn_index: row.transcriptTurnIndex,
+    text: row.speaker === 'bot' ? row.text : null,
+    source: row.speaker === 'bot' ? row.source : null,
+    spoken_at: row.spokenAt,
+    played_ms: row.playedMs,
+    interrupted: row.interrupted,
+  };
+}
+
+export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesStore {
+  return {
+    async record(sessionId, rows) {
+      const sessions = rowsOf(await run(
+        db.from('call_sessions').select('id, interview_round_id').eq('id', sessionId).limit(1),
+      ));
+      const roundId = sessions[0]?.interview_round_id;
+      if (typeof roundId !== 'string' || roundId.length === 0) return { status: 'not_found' };
+      if (rows.length === 0) return { status: 'inserted', inserted: 0 };
+      // INSERT ... ON CONFLICT (session_id, speaker, transcript_turn_index) DO NOTHING: the table is
+      // append-only (no UPDATE grant), so a duplicate is skipped, never updated. The answer lists only
+      // the rows this call inserted.
+      const answer = await run(
+        db.from('r1_integrity_utterances')
+          .upsert(rows.map((row) => toDbRow(sessionId, roundId, row)), {
+            onConflict: R1_INTEGRITY_UTTERANCE_KEY,
+            ignoreDuplicates: true,
+          })
+          .select('id'),
+      );
+      if (answer.error) {
+        const message = typeof answer.error.message === 'string' ? answer.error.message : '';
+        if (message.includes('r1_integrity_erased')) return { status: 'erased' };
+        if (message.includes('r1_integrity_flag_mismatch')) return { status: 'flag_mismatch' };
+        if (answer.error.code === FOREIGN_KEY_VIOLATION) {
+          // The flag key (`r1_integrity_utterances_flag_id_fkey`): no such flag, the same answer as a
+          // flag of another session. Otherwise the (session, round) pair has no attempt row
+          // (`fk_r1_integrity_utterances_attempt`): not an R1 attempt this API knows.
+          return message.includes('flag_id') ? { status: 'flag_mismatch' } : { status: 'not_found' };
+        }
+        throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
+      }
+      return { status: 'inserted', inserted: rowsOf(answer).length };
+    },
+  };
+}

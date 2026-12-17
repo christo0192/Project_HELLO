@@ -52,6 +52,15 @@
  * round settlement threw) records no placeholder: the scored row stays the truth and a DLQ
  * replay re-drives the settlement through the adopt path.
  *
+ * INTEGRITY NEVER BLOCKS A VERDICT (Lexy vision design F, X2). The integrity rows the scorer input
+ * leaves out (interventions, and the 0219 utterances) are read with a bounded retry and wait. A read
+ * that still fails fails a NON-final attempt with `r1_integrity_read_error`, as main did, so the
+ * queue retries it (review S1); on the final attempt, and for rows still missing, rows with no count
+ * or implausible held rows (review M3), the run never fails or dead-letters: it scores with what was
+ * read plus the exact-text backstop and records `raw.r1.integrity_exclusion = { complete: false,
+ * reasons }` beside the verdict. With nothing missing the field is absent and every payload is
+ * exactly as before.
+ *
  * No candidate text is logged or audited; audit metadata carries versions, thresholds and
  * stable codes only.
  */
@@ -108,7 +117,10 @@ import {
 // checks out of the scorer input. Nothing else of integrity is read here.
 import {
   R1_INTEGRITY_EXCLUSION_COLUMNS,
-  withoutR1IntegrityTurns,
+  R1_INTEGRITY_UTTERANCE_COLUMNS,
+  r1IntegrityUtteranceCount,
+  r1IntegrityTurnsToScore,
+  r1IntegrityDistinctUtterances,
 } from '../lib/r1/meet/integrity/scoring-exclusion.js';
 
 const r1Log = createLogger('r1-assessment');
@@ -143,6 +155,119 @@ export interface R1AssessmentOptions {
   readonly willDefer?: (code: string) => boolean;
   /** Test seam: a fixed prompt sentinel. */
   readonly sentinel?: string;
+  /**
+   * Test seam: the wait between the integrity reads' retries and polls, and the timer a read that has
+   * not answered is raced against (production: real timers). See `R1_INTEGRITY_WORST_CASE_MS`.
+   */
+  readonly sleep?: (ms: number) => Promise<void>;
+  /** Test seam: the per-read timeout (production: `R1_INTEGRITY_READ_TIMEOUT_MS`). */
+  readonly integrityReadTimeoutMs?: number;
+}
+
+/**
+ * Why the integrity exclusion may be incomplete (closed words, design F, X2). Recorded as
+ * `raw.r1.integrity_exclusion = { complete: false, reasons }` beside the verdict; never a reason to
+ * withhold or delay it beyond the bounded wait.
+ *  - `read_failed`: the intervention or the utterance read still failed after its retries;
+ *  - `rows_missing`: fewer utterance rows than the session facts' `integrity_utterances` after the poll;
+ *  - `count_unknown`: utterance rows exist but the session facts carry no count;
+ *  - `implausible`: the `candidate_held` rows covered more than half of the candidate's role-play
+ *    turns (or every scorable candidate turn), so none of them was left out (review M3); recorded
+ *    with `held_turns` and `candidate_turns`.
+ */
+export type R1IntegrityExclusionReason = 'read_failed' | 'rows_missing' | 'count_unknown' | 'implausible';
+export interface R1IntegrityExclusion {
+  readonly reasons: readonly R1IntegrityExclusionReason[];
+  /** `implausible` only: the role-play counts that made it so. */
+  readonly implausible?: { readonly heldTurns: number; readonly candidateTurns: number };
+}
+
+/** The integrity reads' retry waits after the first try (design F step 1). */
+export const R1_INTEGRITY_READ_RETRY_MS: readonly number[] = Object.freeze([500, 1000, 2000]);
+/** Utterance rows fewer than the count: re-read every 2 s for at most 20 s (design F step 2). */
+export const R1_INTEGRITY_POLL_MS = 2000;
+export const R1_INTEGRITY_POLL_MAX_MS = 20_000;
+/** The utterance read's row cap. */
+export const R1_INTEGRITY_UTTERANCE_LIMIT = 2000;
+const R1_INTEGRITY_INTERVENTION_LIMIT = 1000;
+/**
+ * A single integrity read (the first, each retry, each poll re-read) that has not answered after this
+ * long counts as a failed read: a half-open connection must never hang the run (the shared client sets
+ * no fetch timeout). The abandoned request is left to settle on its own.
+ */
+export const R1_INTEGRITY_READ_TIMEOUT_MS = 5000;
+/**
+ * The most the integrity reads can add to a run (a bound, not a typical wait; the normal case adds
+ * nothing): four tries of both tables, read side by side and each try bounded by the read timeout,
+ * with the 0.5, 1 and 2 s waits between them (4 x 5 + 3.5 = 23.5 s); then the poll, whose budget of
+ * 20 s counts its 2 s waits and its re-reads' time, so its last round can start just under 20 s and
+ * add one more wait and one timed-out re-read (20 + 2 + 5 = 27 s). 50.5 s in all.
+ *
+ * It fits one lease: an `r1.assessment` claim holds a 600 s lease (`R1_RUNTIME_BOUNDS.jobLeaseSeconds`,
+ * lib/r1/runtime.ts) that the runner renews every 200 s while the handler runs, and every attempt
+ * (the last included) claims a fresh one. The wait comes before the first model call, so 50.5 s plus
+ * a normal scoring time of about 240 s (run 0, then the parallel runs, each within the plan's 120 s
+ * per-run target) ends inside a single lease even if no renewal lands (about 310 s to spare). A
+ * NON-final attempt whose read still fails stops after the first 23.5 s (review S1), before any poll.
+ */
+export const R1_INTEGRITY_WORST_CASE_MS =
+  (R1_INTEGRITY_READ_RETRY_MS.length + 1) * R1_INTEGRITY_READ_TIMEOUT_MS
+  + R1_INTEGRITY_READ_RETRY_MS.reduce((sum, ms) => sum + ms, 0)
+  + R1_INTEGRITY_POLL_MAX_MS + R1_INTEGRITY_POLL_MS + R1_INTEGRITY_READ_TIMEOUT_MS;
+
+const realSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * A timer that can be cancelled once the read it guards has answered. `lazy`: armed only for a read
+ * still pending after the current turn of the event loop (the injected-wait test seam, so a test's
+ * recorded waits only include a read that really hangs).
+ */
+interface R1ReadTimer {
+  readonly lazy: boolean;
+  start(ms: number): { readonly done: Promise<void>; cancel(): void };
+}
+
+/** Production: a real, unref'd timer, armed with the read and cleared as soon as it answers. */
+const realReadTimer: R1ReadTimer = {
+  lazy: false,
+  start: (ms) => {
+    let handle: ReturnType<typeof setTimeout> | undefined;
+    const done = new Promise<void>((resolve) => {
+      handle = setTimeout(resolve, ms);
+      (handle as { unref?: () => void }).unref?.();
+    });
+    return { done, cancel: () => { if (handle !== undefined) clearTimeout(handle); } };
+  },
+};
+
+/** Tests: the injected wait stands in for the timer (it cannot be cancelled, nor needs to be). */
+const sleepReadTimer = (sleep: (ms: number) => Promise<void>): R1ReadTimer => ({
+  lazy: true,
+  start: (ms) => ({ done: sleep(ms), cancel: () => undefined }),
+});
+
+const READ_TIMED_OUT = Symbol('r1_integrity_read_timed_out');
+
+/** `read`, or `READ_TIMED_OUT` when it has not answered within `ms`. */
+async function withinReadTimeout<T>(read: Promise<T>, ms: number, timer: R1ReadTimer): Promise<T | typeof READ_TIMED_OUT> {
+  if (timer.lazy) {
+    const pending = Symbol('pending');
+    const first = await Promise.race([read, new Promise<typeof pending>((resolve) => { setImmediate(() => resolve(pending)); })]);
+    if (first !== pending) return first as T;
+  }
+  const armed = timer.start(ms);
+  try {
+    return await Promise.race<T | typeof READ_TIMED_OUT>([read, armed.done.then((): typeof READ_TIMED_OUT => READ_TIMED_OUT)]);
+  } finally {
+    armed.cancel();
+  }
+}
+
+/** The waits and the clock the integrity reads use (see `R1AssessmentOptions.sleep`). */
+interface R1IntegrityWaits {
+  readonly sleep: (ms: number) => Promise<void>;
+  readonly timer: R1ReadTimer;
+  readonly clock: () => number;
 }
 
 export interface R1AssessmentResult {
@@ -321,7 +446,21 @@ interface PlaceholderInput {
   readonly gateFailures: readonly string[];
   /** `too_little_roleplay` only: the counts (and the checks) that put the role-play below the floor. */
   readonly quality?: R1AdministrationQuality;
+  /** The integrity exclusion was incomplete (absent or null keeps the payload byte-identical). */
+  readonly integrityExclusion?: R1IntegrityExclusion | null;
   readonly now: Date;
+}
+
+/** `raw.r1.integrity_exclusion`, only when the exclusion was incomplete (else nothing at all). */
+function integrityExclusionField(value: R1IntegrityExclusion | null | undefined): Record<string, unknown> {
+  if (!value) return {};
+  return {
+    integrity_exclusion: {
+      complete: false,
+      reasons: [...value.reasons],
+      ...(value.implausible ? { held_turns: value.implausible.heldTurns, candidate_turns: value.implausible.candidateTurns } : {}),
+    },
+  };
 }
 
 type PlaceholderOutcome = 'scoring_failed' | 'no_candidate_speech' | typeof R1_TOO_LITTLE_ROLEPLAY;
@@ -410,6 +549,7 @@ function buildPlaceholderPayload(input: PlaceholderInput): Record<string, unknow
           rubric: R1_RUBRIC_VERSION,
           deck_facts: r1DeckFactsVersion(),
         },
+        ...integrityExclusionField(input.integrityExclusion),
       },
     },
     provenance: provenance(input.now),
@@ -432,6 +572,8 @@ interface ScoredPayloadInput {
   readonly now: Date;
   /** M037 S06: staged sessions only; absent keeps the legacy payload byte-identical. */
   readonly stagedScore?: R1StagedScore;
+  /** The integrity exclusion was incomplete (absent or null keeps the payload byte-identical). */
+  readonly integrityExclusion?: R1IntegrityExclusion | null;
 }
 
 function buildScoredPayload(input: ScoredPayloadInput): Record<string, unknown> {
@@ -491,6 +633,7 @@ function buildScoredPayload(input: ScoredPayloadInput): Record<string, unknown> 
         },
         // M037 S06: the uncalibrated second score, beside (never instead of) the current one.
         ...(input.stagedScore ? { staged_score: input.stagedScore } : {}),
+        ...integrityExclusionField(input.integrityExclusion),
       },
     },
     provenance: provenance(input.now),
@@ -628,6 +771,9 @@ export async function runR1Assessment(
   const supersedes = existing?.id ?? null;
   let scorecard: RoleScorecardVersion | null = null;
   let scoredInserted = false;
+  // Known once the scoring inputs are read: carried by every row written after that point,
+  // the final-attempt placeholder included.
+  let integrityExclusion: R1IntegrityExclusion | null = null;
 
   try {
     const attempt = await loadAttempt(client, sessionId);
@@ -650,14 +796,19 @@ export async function runR1Assessment(
         gateFailures: [SCORECARD_MISMATCH_CODE], now: now(),
       });
     }
-    const loaded = await loadScoringInputs(client, session);
+    const loaded = await loadScoringInputs(client, session, {
+      sleep: options.sleep ?? realSleep,
+      timer: options.sleep ? sleepReadTimer(options.sleep) : realReadTimer,
+      clock: () => now().getTime(),
+    }, options.integrityReadTimeoutMs ?? R1_INTEGRITY_READ_TIMEOUT_MS, options.finalAttempt === true);
+    integrityExclusion = loaded.integrityExclusion;
     const stats = computeTranscriptStats(loaded.turns);
     if (stats.evidenceEligibleCandidateTurns === 0) {
       // Nothing the candidate said can be scored: no model call, a human reviews the session.
       return await persistPlaceholder({
         client, session, roundId, scorecard, existing, revision, supersedes,
         outcome: 'no_candidate_speech', code: 'no_candidate_speech', settings,
-        gateFailures: ['no_candidate_speech'], now: now(),
+        gateFailures: ['no_candidate_speech'], integrityExclusion, now: now(),
       });
     }
     const gateInputFor = (scoring: R1GateInput['scoring']): R1GateInput => ({
@@ -683,6 +834,7 @@ export async function runR1Assessment(
         outcome: R1_TOO_LITTLE_ROLEPLAY, code: R1_TOO_LITTLE_ROLEPLAY, settings,
         gateFailures: [R1_TOO_LITTLE_ROLEPLAY, ...floorGate.failures],
         quality: describeAdministrationQuality(floorInput, floorGate),
+        integrityExclusion,
         now: now(),
       });
     }
@@ -733,6 +885,7 @@ export async function runR1Assessment(
         // an unauthorized reveal, a bad reference) withholds the second score's total; see staged-score.ts.
         ? { stagedScore: computeStagedScoreSafely(loaded.callMap, loaded.rawTurns, session.id, gate.failures) }
         : {}),
+      integrityExclusion,
     }), sessionId);
     // From here the scored row is the truth. A settlement failure must not stack a placeholder
     // over it on the final attempt (see the catch).
@@ -784,7 +937,7 @@ export async function runR1Assessment(
           await persistPlaceholder({
             client, session, roundId, scorecard, existing, revision, supersedes,
             outcome: 'scoring_failed', code, settings,
-            gateFailures: ['scoring_failed'], now: now(),
+            gateFailures: ['scoring_failed'], integrityExclusion, now: now(),
           });
         }
       } catch {
@@ -927,7 +1080,114 @@ async function loadAttempt(
   };
 }
 
-async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
+/** One read of an integrity table's exclusion columns: the rows, or null when the read failed. */
+async function readIntegrityRows(
+  client: R1DbClient,
+  table: 'r1_integrity_interventions' | 'r1_integrity_utterances',
+  columns: string,
+  sessionId: string,
+  limit: number,
+): Promise<unknown[] | null> {
+  try {
+    const { data, error } = await client.from(table).select(columns).eq('session_id', sessionId).limit(limit);
+    if (error) return null;
+    if (data === null || data === undefined) return [];
+    return Array.isArray(data) ? (data as unknown[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One integrity read raced against its timer: the rows, null when it failed, and its cost in ms. */
+async function timedIntegrityRead(
+  read: () => Promise<unknown[] | null>,
+  ms: number,
+  waits: R1IntegrityWaits,
+): Promise<{ rows: unknown[] | null; costMs: number }> {
+  const started = waits.clock();
+  const answer = await withinReadTimeout(read(), ms, waits.timer);
+  if (answer === READ_TIMED_OUT) return { rows: null, costMs: ms };
+  return { rows: answer, costMs: Math.max(0, waits.clock() - started) };
+}
+
+/**
+ * The integrity rows the scorer input leaves out, read so that nothing here can dead-letter or
+ * withhold a verdict (design F, X2; the owner's rule; only a NON-final attempt whose read still failed
+ * fails, to be retried, review S1): one read of both tables side by side, then
+ * retries after 0.5, 1 and 2 s for whichever failed; when the session facts say `count` utterances
+ * were posted and fewer were read, a re-read every 2 s within a 20 s poll budget. Every read is raced
+ * against `readTimeoutMs`; one that has not answered by then counts as failed (a hung connection
+ * never hangs the run). The poll budget counts its waits and its reads' time (a timed-out re-read
+ * costs the full timeout), and no new wait starts once 20 s are spent. Then it ALWAYS returns what it
+ * has (the exact-text backstop still applies) and, when that may be incomplete, the closed reasons
+ * why. Worst case: `R1_INTEGRITY_WORST_CASE_MS` (50.5 s).
+ */
+async function loadIntegrityExclusionRows(
+  client: R1DbClient,
+  sessionId: string,
+  count: number | null,
+  waits: R1IntegrityWaits,
+  readTimeoutMs: number,
+  finalAttempt: boolean,
+): Promise<{ interventions: unknown[]; utterances: unknown[]; exclusion: R1IntegrityExclusion | null }> {
+  const readInterventions = () => readIntegrityRows(
+    client, 'r1_integrity_interventions', R1_INTEGRITY_EXCLUSION_COLUMNS, sessionId, R1_INTEGRITY_INTERVENTION_LIMIT);
+  const readUtterances = () => readIntegrityRows(
+    client, 'r1_integrity_utterances', R1_INTEGRITY_UTTERANCE_COLUMNS, sessionId, R1_INTEGRITY_UTTERANCE_LIMIT);
+  let interventions: unknown[] | null = null;
+  let utterances: unknown[] | null = null;
+  for (let retry = 0; ; retry += 1) {
+    type Timed = Awaited<ReturnType<typeof timedIntegrityRead>> | null;
+    const [i, u]: [Timed, Timed] = await Promise.all([
+      interventions === null ? timedIntegrityRead(readInterventions, readTimeoutMs, waits) : null,
+      utterances === null ? timedIntegrityRead(readUtterances, readTimeoutMs, waits) : null,
+    ]);
+    if (i) interventions = i.rows;
+    if (u) utterances = u.rows;
+    if ((interventions !== null && utterances !== null) || retry >= R1_INTEGRITY_READ_RETRY_MS.length) break;
+    await waits.sleep(R1_INTEGRITY_READ_RETRY_MS[retry]!);
+  }
+  // Review S1: as on main, a read that still failed (or timed out) fails a NON-final attempt with
+  // `r1_integrity_read_error`, so the queue retries the job later; only the final attempt scores
+  // with what was read (the exact-text backstop still applies) and records `read_failed`, instead of
+  // main's `scoring_failed` placeholder. Failed before any poll, so a retried attempt costs at most
+  // the four reads and their 3.5 s of waits.
+  if ((interventions === null || utterances === null) && !finalAttempt) fail('r1_integrity_read_error');
+  const reasons: R1IntegrityExclusionReason[] = [];
+  if (interventions === null || utterances === null) reasons.push('read_failed');
+  // Review S2: the count is of DISTINCT (speaker, transcript_turn_index) rows, so it is compared
+  // with the distinct keys read, never with a raw row count.
+  let stored = utterances === null ? 0 : r1IntegrityDistinctUtterances(utterances);
+  if (utterances !== null && count !== null && stored < count) {
+    // The voice posts as it speaks, so the last rows may land after the session ended. A count above
+    // the read's cap can never be met, so it is not waited for.
+    if (count <= R1_INTEGRITY_UTTERANCE_LIMIT) {
+      let spent = 0;
+      while (spent < R1_INTEGRITY_POLL_MAX_MS && stored < count) {
+        await waits.sleep(R1_INTEGRITY_POLL_MS);
+        const again = await timedIntegrityRead(readUtterances, readTimeoutMs, waits);
+        spent += R1_INTEGRITY_POLL_MS + again.costMs;
+        // Rows are append-only: a failed re-read keeps what was read, never a smaller set.
+        const againStored = again.rows === null ? -1 : r1IntegrityDistinctUtterances(again.rows);
+        if (again.rows !== null && againStored >= stored) {
+          utterances = again.rows;
+          stored = againStored;
+        }
+      }
+    }
+    if (stored < count) reasons.push('rows_missing');
+  }
+  if (utterances !== null && utterances.length > 0 && count === null) reasons.push('count_unknown');
+  return {
+    interventions: interventions ?? [],
+    utterances: utterances ?? [],
+    exclusion: reasons.length === 0 ? null : { reasons },
+  };
+}
+
+async function loadScoringInputs(
+  client: R1DbClient, session: SessionRow, waits: R1IntegrityWaits, readTimeoutMs: number, finalAttempt: boolean,
+) {
   const { data: turnRows, error: turnError } = await client
     .from('transcript_turns')
     .select('turn_index,speaker,text,phase,interrupted')
@@ -942,16 +1202,16 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
     .order('created_at', { ascending: true })
     .limit(2000);
   if (logError) fail('r1_admin_log_read_error');
-  // M044 S02 (design 6.3): the turn indexes of Lexy's integrity checks, left out of the scorer input
-  // below. Read for every session whatever the switch says now (a session scored after the switch
-  // was turned off may still hold them); none for every session that never had one. A failed read
-  // fails the run like the two reads above (retried), never scores with held replies left in.
-  const { data: interventionRows, error: interventionError } = await client
-    .from('r1_integrity_interventions')
-    .select(R1_INTEGRITY_EXCLUSION_COLUMNS)
-    .eq('session_id', session.id)
-    .limit(1000);
-  if (interventionError) fail('r1_integrity_read_error');
+  const adminRows = (logRows ?? []) as R1AdminLogRow[];
+  // M044 S02 (design 6.3) and Lexy vision (0219): the turn indexes of Lexy's integrity checks and of
+  // her face and camera lines (with the candidate turns held meanwhile), left out of the scorer input
+  // below. Read for every session whatever the switches say now (a session scored after a switch was
+  // turned off may still hold them); none for every session that never had one. NEVER BLOCKING
+  // (design F, X2): a failed or short read is retried and waited for within a bound, then (a failed
+  // read on a non-final attempt excepted, review S1) scored with what was read plus the exact-text
+  // backstop, and the gap is recorded beside the verdict.
+  const integrity = await loadIntegrityExclusionRows(
+    client, session.id, r1IntegrityUtteranceCount(adminRows), waits, readTimeoutMs, finalAttempt);
   const { data: candidate } = await client
     .from('candidates')
     .select('name')
@@ -964,7 +1224,6 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
     ? ((candidate as { name: string }).name)
     : null;
   const rows = (turnRows ?? []) as R1TurnRow[];
-  const adminRows = (logRows ?? []) as R1AdminLogRow[];
   // M037 S06, mode first: the authenticated worker rows decide staged or legacy before any mask
   // or gate, so a staged session's outcome sentences are masked from the scorer's input. Legacy
   // calls `maskR1Turns` exactly as before.
@@ -973,7 +1232,29 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
     session.id,
   );
   // Indexes unchanged: rows are only left out, so `rawTurns` (below) and the quote checks still hold.
-  const parsedTurns = toR1Turns(withoutR1IntegrityTurns(rows, (interventionRows ?? []) as unknown[]));
+  // Review M3: utterance rows that name no row, or the other speaker, are ignored and counted; held
+  // turns beyond a plausible share are not left out at all, and the run records `implausible`.
+  const scored = r1IntegrityTurnsToScore(rows, integrity.interventions, integrity.utterances);
+  const parsedTurns = toR1Turns(scored.rows);
+  const integrityExclusion: R1IntegrityExclusion | null = scored.audit.heldApplied
+    ? integrity.exclusion
+    : {
+      reasons: [...(integrity.exclusion?.reasons ?? []), 'implausible'],
+      implausible: { heldTurns: scored.audit.heldTurns, candidateTurns: scored.audit.candidateTurns },
+    };
+  if (integrityExclusion) {
+    r1Log.warn('unknown_event', {
+      error_category: 'r1_integrity_exclusion_incomplete',
+      rejection_reason: integrityExclusion.reasons.join(':'),
+    });
+  }
+  if (scored.audit.unknownIndex > 0 || scored.audit.speakerMismatch > 0) {
+    // Closed words and two counts only: never an index or a line.
+    r1Log.warn('unknown_event', {
+      error_category: 'r1_integrity_utterances_ignored',
+      rejection_reason: `unknown_index:${scored.audit.unknownIndex}:speaker_mismatch:${scored.audit.speakerMismatch}`,
+    });
+  }
   // Raw rows stay private to this service: the staged gate, quote offsets and score references
   // are validated against the stored text, never against a masked or re-spaced string.
   const rawTurns: R1RawEvidenceTurn[] = rows.flatMap((row) => (
@@ -990,6 +1271,7 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
     roleTitle: typeof (role as { title?: unknown } | null)?.title === 'string'
       ? ((role as { title: string }).title)
       : 'the role',
+    integrityExclusion,
   };
 }
 
@@ -1006,6 +1288,7 @@ async function persistPlaceholder(args: {
   readonly settings: Settings;
   readonly gateFailures: readonly string[];
   readonly quality?: R1AdministrationQuality;
+  readonly integrityExclusion?: R1IntegrityExclusion | null;
   readonly now: Date;
 }): Promise<R1AssessmentResult> {
   const stored = await insertAssessment(args.client, buildPlaceholderPayload({
@@ -1018,6 +1301,7 @@ async function persistPlaceholder(args: {
     supersedes: args.supersedes,
     gateFailures: args.gateFailures,
     ...(args.quality ? { quality: args.quality } : {}),
+    integrityExclusion: args.integrityExclusion ?? null,
     now: args.now,
   }), args.session.id);
   const settled = await settleRound(args.client, {
