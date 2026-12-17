@@ -1448,29 +1448,10 @@ class SceneMixin:
             self._restart_silence_window()  # type: ignore[attr-defined]
 
     async def _scene_ask_line(self, rt: _SceneRuntime) -> tuple[str, str]:
-        """One generated question (2.5 s, checked), else a fixed one."""
-        from r1_lexy_compliment import (
-            SECOND_PERSON_FIXED, SECOND_PERSON_PROMPT, second_person_line_ok,
-        )
+        """One fixed question, in turn (review pass 4: the ask is never model-written)."""
+        from r1_lexy_compliment import SECOND_PERSON_FIXED
 
-        runner = self._scene_runner or self._sight_default_runner  # type: ignore[attr-defined]
-        messages = [
-            {"role": "system", "content": SECOND_PERSON_PROMPT},
-            {"role": "user", "content": "(Someone else may be in view now.)"},
-        ]
-        raw: Any = None
-        try:
-            raw = await asyncio.wait_for(runner(messages), rt.ask_deadline_s)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - a failed or late line is the fixed one
-            raw = None
-        if isinstance(raw, str):
-            line = re.sub(r"\s+", " ", raw).strip().strip('"').strip()
-            if second_person_line_ok(line) and self._scene_guard_clean(line):
-                return line, "generated"
-        fixed = SECOND_PERSON_FIXED[rt.asks % len(SECOND_PERSON_FIXED)]
-        return fixed, "fixed"
+        return SECOND_PERSON_FIXED[rt.asks % len(SECOND_PERSON_FIXED)], "fixed"
 
     def _scene_guard_clean(self, line: str) -> bool:
         try:

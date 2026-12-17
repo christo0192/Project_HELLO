@@ -732,17 +732,24 @@ class TestSecondPerson(SceneSim):
         await self.tick(sim, 1)
         self.assertEqual(sim.markers.count("L-SCENE-SECOND"), 1)
 
-    async def test_a_generated_line_is_used_when_it_passes(self) -> None:
-        sim = await self.boot_scene("on")
+    # CHANGED (review pass 4): the ask is fixed text; the model is not asked for it
+    async def test_the_ask_is_the_fixed_line_and_the_model_is_not_asked(self) -> None:
+        from r1_lexy_compliment import SECOND_PERSON_FIXED
 
-        async def runner(_messages: Any) -> str:
+        sim = await self.boot_scene("on")
+        calls: list[Any] = []
+
+        async def runner(messages: Any) -> str:
+            calls.append(messages)
             return "Quick check, is anyone there with you right now?"
 
         sim.interview._scene_runner = runner
         await self.crowd(sim)
         await self.tick(sim, 1)
-        self.assertIn(("Lexy", "Quick check, is anyone there with you right now?"),
-                      [(who, t) for _at, who, t in sim.transcript])
+        said = [t for _at, who, t in sim.transcript if who == "Lexy"]
+        self.assertIn(SECOND_PERSON_FIXED[0], said)
+        self.assertNotIn("Quick check, is anyone there with you right now?", said)
+        self.assertEqual(calls, [])
 
     async def test_timing_wait_expire_defer_and_m044(self) -> None:
         sim = await self.boot_scene("on")

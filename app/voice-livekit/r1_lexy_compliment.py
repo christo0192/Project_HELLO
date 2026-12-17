@@ -799,7 +799,9 @@ def note_subjects(note: Mapping[str, Any]) -> dict[str, str]:
         out["hair"] = f"their {hair} hair"
     elif hair == "tied_back":
         out["hair"] = "their tied-back hair"
-    if note.get("facial_hair") in ("beard", "moustache", "stubble"):
+    if note.get("facial_hair") in ("beard", "moustache", "stubble") and (
+        note.get("hair") != "covered"  # review pass 4: not a subject under a covered head
+    ):
         out["facial_hair"] = f"their {note['facial_hair']}"
     items = _real_items(note)
     if items:
@@ -2172,6 +2174,8 @@ def fact_lines(note: Mapping[str, Any] | None, kind: str) -> tuple[str, ...]:
         return ()
     if kind == "facial_hair":
         value = n.get("facial_hair")
+        if n.get("hair") == "covered":  # review pass 4: a beard under a covered head is not named
+            return ()
         if value == "stubble":
             return ("You have stubble.", "I can see some stubble.")
         if value in ("beard", "moustache"):
@@ -2256,6 +2260,8 @@ def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str,
         return ("Nice smile, by the way.",)
     if subject == "hair" and hair_visible(n):
         return ("Your hair looks great.", "Nice haircut, by the way.")
+    if subject == "facial_hair" and n.get("hair") == "covered":  # review pass 4
+        return ()
     if subject == "facial_hair" and n.get("facial_hair") in ("beard", "moustache"):
         return (f"Nice {n['facial_hair']}, by the way.",)
     if subject == "accessories":

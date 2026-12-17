@@ -305,6 +305,40 @@ class TestM2SecondPerson(unittest.TestCase):
 
 # ======================================================================================== point 6
 
+class TestPass4CoveredHeadAndTheAsk(unittest.TestCase):
+    """Review pass 4: a beard under a covered head is never named; the ask is fixed text."""
+
+    def test_facial_hair_is_not_a_fact_compliment_or_subject_under_a_covered_head(self) -> None:
+        everything = {s: f"their {s}" for s in comp.SUBJECTS}
+        words = re.compile(r"beard|moustache|mustache|stubble", re.I)
+        for value in ("beard", "moustache", "stubble"):
+            covered = note(hair="covered", facial_hair=value)
+            with self.subTest(facial_hair=value):
+                self.assertEqual(comp.fact_lines(covered, "facial_hair"), ())
+                self.assertEqual(comp.compliment_lines("facial_hair", covered), ())
+                self.assertNotIn("facial_hair", comp.note_subjects(covered))
+                self.assertNotIn("facial_hair", comp.certain_subjects(covered, covered))
+                for topic in TOPICS:
+                    for pick in picks():
+                        text = scene_text(covered, topic, pick, offered=everything)
+                        self.assertIsNone(words.search(text), (topic, text))
+
+    def test_facial_hair_is_still_named_when_the_hair_is_in_view(self) -> None:
+        shown = note(hair="short", facial_hair="beard")
+        self.assertIn("You have a beard.", comp.fact_lines(shown, "facial_hair"))
+        self.assertEqual(comp.compliment_lines("facial_hair", shown), ("Nice beard, by the way.",))
+        self.assertIn("facial_hair", comp.note_subjects(shown))
+
+    def test_the_ask_is_one_of_the_fixed_questions_in_turn(self) -> None:
+        mixin = SceneMixin.__new__(SceneMixin)
+        for asks in range(7):
+            line, source = asyncio.run(mixin._scene_ask_line(SimpleNamespace(asks=asks)))
+            fixed = comp.SECOND_PERSON_FIXED
+            self.assertEqual((line, source), (fixed[asks % len(fixed)], "fixed"))
+            self.assertTrue(line.endswith("?"))
+            self.assertFalse(comp.accuses(line), line)
+
+
 class TestPoint6OverBlocking(unittest.TestCase):
     def test_first_person_wearing_is_no_claim(self) -> None:
         for line in ("I'm wearing two hats right now, sales and operations.",

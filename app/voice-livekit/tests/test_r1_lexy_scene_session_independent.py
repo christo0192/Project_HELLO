@@ -716,18 +716,19 @@ class TestTheSecondPersonAsk(SceneSession):
     def asks(self, sim: SimpleNamespace) -> list[str]:
         return [text for marker, _phase, text in sim.markers if marker == scene.ASK_MARKER]
 
-    async def test_a_kind_generated_question_is_said_once_with_its_row(self) -> None:
+    # CHANGED (review pass 4): the ask is fixed text, the model is not asked, the row says fixed
+    async def test_the_fixed_question_is_said_once_with_its_row(self) -> None:
         sim = await self.boot_scene()
         await self.ready(sim)
         calls = self.runner(sim, "Oh, is someone there with you right now?")
         await self.crowd(sim)
         await self.tick(sim, 1)
-        self.assertEqual(self.asks(sim), ["Oh, is someone there with you right now?"])
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.asks(sim), [SECOND_PERSON_FIXED[0]])
+        self.assertEqual(len(calls), 0)
         rows = [r for r in self.bot_rows(sim) if r["kind"] == "second_person_ask"]
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["source"], rows[0]["episode_id"], rows[0]["note_id"]),
-                         ("generated", "sp-1-1", "1-3"))
+                         ("fixed", "sp-1-1", "1-3"))
         self.send(sim, scene_packet(4, the_note=note(faces="2", other_people="yes"),
                                     second_person="1-1"))
         await self.tick(sim, 1)
