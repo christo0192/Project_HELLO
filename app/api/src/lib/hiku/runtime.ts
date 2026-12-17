@@ -54,7 +54,7 @@ import { createSupabaseHikuChangeLog, MemoryHikuChangeLog, type HikuChangeLogSto
 import { createHikuWritesDeps, type HikuWritesDeps } from './writes/deps.js';
 import type { HikuRenderedToolResult } from './render.js';
 import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
-import { sha256Hex } from './canonical.js';
+import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from './continuous-prompt.js';
 import { HikuContinuousEngine } from './continuous-engine.js';
 import { createSupabaseHikuSessionStore, type HikuSessionStore } from './session-store.js';
 import { BrainTurnClient, turnFailure, type HikuTurnDriver } from './turn-client.js';
@@ -114,15 +114,8 @@ export const UNCONFIGURED_TURN_DRIVER: HikuTurnDriver = Object.freeze({
   },
 });
 
-/** Calibration slice 2: the continuous engine's system prompt (no tool catalogue: the tools go over MCP). */
-export function continuousSystemPrompt(url: URL = new URL('./prompt/system-continuous.md', import.meta.url)): HikuSystemPrompt {
-  const text = `${loadSystemPromptText(url).trimEnd()}\n`;
-  if (text.includes('@')) throw new Error('hiku_system_prompt_contains_at_sign');
-  return { text, sha: sha256Hex(text) };
-}
-
-/** Calibration slice 2: the per-question loopback and read caps the continuous engine lifts (design 5). */
-export const HIKU_CONTINUOUS_UNCAPPED = 1_000_000;
+// Calibration slice 2: in their own module so the offline evaluation reads them without this file's env.
+export { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from './continuous-prompt.js';
 
 export const UNCONFIGURED_DRIVER: HikuModelDriver = Object.freeze({
   name: 'unconfigured',

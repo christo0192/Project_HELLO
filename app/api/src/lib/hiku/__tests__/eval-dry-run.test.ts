@@ -105,7 +105,20 @@ describe('calibration slice 2: the continuous engine in the evaluation', () => {
     const a = outcome.results.find((r) => r.trace.spec.id.startsWith('a-'))!;
     expect(a.trace.steps.length).toBe(a.trace.turns.filter((t) => t.ran).length);
     expect(readFileSync(path.join(outcome.dir, 'summary.md'), 'utf8')).toContain('continuous engine');
+    // Review finding 6: no actions block in this engine, so never "did not parse".
+    for (const f of readdirSync(outcome.dir).filter((n) => n.endsWith('.md'))) expect(readFileSync(path.join(outcome.dir, f), 'utf8'), f).not.toContain('did not parse');
   }, 180_000);
+
+  it('review 6: the evaluation loads with no server settings at all', async () => {
+    const { execFile } = await import('node:child_process');
+    const env = { ...process.env };
+    delete env.SUPABASE_URL;
+    delete env.SUPABASE_SERVICE_ROLE_KEY;
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "await import('./scripts/hiku-eval/run.ts'); console.log('loaded'); process.exit(0);"], { cwd: fileURLToPath(new URL('../../../../', import.meta.url)), env, timeout: 90_000 }, (err, out) => (err ? reject(err) : resolve(out)));
+    });
+    expect(stdout).toContain('loaded');
+  }, 100_000);
 
   it('--engine takes step, continuous or both', () => {
     expect(parseArgs(['--engine', 'both']).engine).toBe('both');

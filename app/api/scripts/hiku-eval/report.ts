@@ -45,6 +45,8 @@ export interface RunInfo {
   marker?: string;
   /** The capabilities switched on for this run (reads is always on). */
   switches?: string[];
+  /** Calibration slice 2: the engine under test (step when absent). */
+  engine?: 'step' | 'continuous';
 }
 
 // ── scrubbing ───────────────────────────────────────────────────────────
@@ -248,7 +250,8 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
         break;
       }
       case 'step': {
-        const parsed = event.step.ok && event.step.text !== null ? parseEnvelope(event.step.text) : null;
+        // A continuous run has no actions block: its text is the reply, never "did not parse".
+        const parsed = run.engine !== 'continuous' && event.step.ok && event.step.text !== null ? parseEnvelope(event.step.text) : null;
         const raw = parsed && !parsed.ok ? `\n\nthe output did not parse (${parsed.reason}); the user never saw it. Raw output:\n\n${fence(event.step.text ?? '')}` : '';
         out.push(hb(`${stepNote(event.step)}${raw}`), '');
         for (const r of repairs.filter((x) => x.turn === event.turn && x.call === event.step.call)) out.push(hb(repairNote(r)), '');

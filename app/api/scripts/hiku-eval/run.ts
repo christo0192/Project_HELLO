@@ -17,6 +17,8 @@
  * expected calls still fit, and a case that hits the cap mid-way stops cleanly and says so.
  */
 
+// First: harmless placeholders for settings the evaluation never uses (review finding 6).
+import './env-placeholders.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { fillTemplate } from '../../src/lib/hiku/messages.js';
 import { HIKU_UPLOAD_NOTICE, HIKU_UPLOAD_NOTICE_JD_ONLY } from '../../src/lib/hiku/setup-messages.js';
@@ -30,7 +32,7 @@ import { HikuEngine, type HikuTurnUser } from '../../src/lib/hiku/engine.js';
 import { EVAL_CALL_CAP_DETAIL, HikuCallBudget, LocalCliDriver } from '../../src/lib/hiku/local-cli-driver.js';
 import { LocalCliTurnDriver } from '../../src/lib/hiku/local-cli-turn-driver.js';
 import { HikuContinuousEngine } from '../../src/lib/hiku/continuous-engine.js';
-import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from '../../src/lib/hiku/runtime.js';
+import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from '../../src/lib/hiku/continuous-prompt.js';
 import { ScriptedTurnDriver, type ScriptedTurn, type ScriptedTurnEvent } from '../../src/lib/hiku/scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../../src/lib/hiku/session-store.js';
 import { toMcpName, turnFailure, type HikuTurnDriver, type HikuTurnHandlers, type HikuTurnInput, type HikuTurnResult } from '../../src/lib/hiku/turn-client.js';
@@ -891,6 +893,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     startedAt,
     finishedAt: new Date().toISOString(),
     driver: driverLabel,
+    engine: engineKind,
     switches: onNow,
     model: config.model,
     effortRequested: config.effort,
