@@ -1,0 +1,59 @@
+/*
+ * Design v2 T1-T3: the read-aloud passage on the Meet tile (R1ReadText.tsx), over the whole tile
+ * while the interviewer's `readtext` names one; light on near-black. At least 28 px at a 640 x 360
+ * tile: the classic tile is in CSS pixels (4.4vw is 28 px at 640 wide); the glow tile's stage is
+ * 1280 x 720 units scaled to the tile, so 56 units are 28 px there. It fades in only when the
+ * candidate's system allows motion.
+ */
+.r1-read {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px 24px;
+  background: #0d0f14;
+  color: #ffffff;
+  text-align: left;
+}
+.r1-read__eyebrow {
+  margin: 0;
+  font-size: clamp(16px, 2.6vw, 28px);
+  font-weight: 600;
+  line-height: 1.2;
+  color: #c9cdd6;
+}
+.r1-read__text {
+  margin: 0;
+  font-size: clamp(28px, 4.4vw, 56px);
+  font-weight: 500;
+  line-height: 1.22;
+  overflow-wrap: anywhere;
+}
+.r1-glow .r1-read.r1-glow__read {
+  position: absolute;
+  z-index: 5;
+  padding: 36px 44px;
+}
+.r1-glow .r1-glow__read .r1-read__eyebrow {
+  font-size: 30px;
+}
+.r1-glow .r1-glow__read .r1-read__text {
+  font-size: 56px;
+  line-height: 1.18;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .r1-read {
+    animation: r1-read-in 200ms ease-out both;
+  }
+}
+@keyframes r1-read-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

@@ -20,6 +20,7 @@
 
 import { ParticipantKind } from 'livekit-client';
 import { parseR1Phase, R1_PHASE_ATTRIBUTE, type R1Phase } from './r1-phase';
+import { R1_READ_TEXT_IDS, type R1ReadTextId } from './r1-read-texts';
 
 /** The learner's display name, published with the `transition` phase and kept afterwards. */
 export const R1_LEAD_NAME_ATTRIBUTE = 'leadname';
@@ -27,6 +28,12 @@ export const R1_LEAD_NAME_ATTRIBUTE = 'leadname';
 export const R1_ROLEPLAY_LEFT_ATTRIBUTE = 'rpleft';
 /** `ready` while the interviewer is waiting for the candidate to say they are ready. */
 export const R1_AWAITING_ATTRIBUTE = 'awaiting';
+
+/**
+ * The Meet tile's read-aloud passage id (`p1`..`p4`) while the read-aloud is open, else empty
+ * (design v2 section 0.5). Read by the Meet tile only, so it is not one of the phase readers' keys.
+ */
+export const R1_READ_TEXT_ATTRIBUTE = 'readtext';
 
 /** Every attribute key the page reads from the interviewer. */
 export const R1_AGENT_ATTRIBUTES: readonly string[] = Object.freeze([
@@ -80,6 +87,19 @@ export function parseRoleplayLeft(value: unknown): number | null {
 /** `ready` is the only flag the interviewer can raise; any other value is no flag. */
 export function parseAwaiting(value: unknown): 'ready' | null {
   return value === 'ready' ? 'ready' : null;
+}
+
+/** A passage id the tile may show (`p1`..`p4`); anything else, the empty value included, is none. */
+export function parseReadText(value: unknown): R1ReadTextId | null {
+  return typeof value === 'string' && (R1_READ_TEXT_IDS as readonly string[]).includes(value)
+    ? (value as R1ReadTextId)
+    : null;
+}
+
+/** The read-aloud passage id, from an AGENT-kind participant only: null for anyone else. */
+export function trustedReadText(participant: PhaseSource | null | undefined): R1ReadTextId | null {
+  if (!participant || !isAgentParticipant(participant)) return null;
+  return parseReadText(participant.attributes?.[R1_READ_TEXT_ATTRIBUTE]);
 }
 
 /** What the interviewer is currently telling the page, every field validated. */
