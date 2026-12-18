@@ -1458,7 +1458,7 @@ IDENTITY_LINES: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "repeat": (
             "I'm still hearing a different voice. Please make sure only you are answering.",
-            "That still sounds like someone else. Could you answer yourself, please?",
+            "That voice still sounds different to me. Can you confirm it's you answering?",
         ),
     },
     "lips": {
@@ -1477,7 +1477,10 @@ IDENTITY_LINES: dict[str, dict[str, tuple[str, ...]]] = {
                 "I'm still hearing speech while your lips aren't moving. Please make sure only you "
                 "are answering."
             ),
-            "It still sounds like someone else is answering. Please answer yourself.",
+            (
+                "I still can't see your lips moving with the answer. Can you confirm it's you "
+                "speaking?"
+            ),
         ),
     },
     "multi": {
