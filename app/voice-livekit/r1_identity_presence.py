@@ -233,8 +233,9 @@ class IdentityEpisodes:
         self.media_since = now
 
     def media_resume(self, now: float) -> None:
-        """The media pause is over: the open episodes' timers and cap resume after the span, and a
-        line needs fresh evidence (a packet received after now): no burst of queued lines."""
+        """The media pause is over: the open episodes' timers and cap resume after the span (no
+        burst of queued lines).  Only a packet received after the pause began counts: an older one
+        is stale and every kind reads unknown until the next packet."""
         since = self.media_since
         if since is None:
             return
@@ -244,7 +245,8 @@ class IdentityEpisodes:
             if ep is not None:
                 self._shift(ep, max(0.0, now - max(since, ep.opened_at)))
                 ep.ok_since = None
-        self.received_at = None  # every kind reads unknown until the next packet
+        if self.received_at is not None and self.received_at < since - 1e-9:
+            self.received_at = None  # stale (from before the pause): unknown until the next packet
         self.refresh(now)
 
     @staticmethod

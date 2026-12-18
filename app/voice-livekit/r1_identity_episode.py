@@ -340,6 +340,19 @@ class IdentityEpisodeMixin:
         except Exception:  # noqa: BLE001 - a media read never breaks identity speech
             return False, False
 
+    def _ident_face_missing(self) -> bool:
+        """A face-missing episode (``say``) is open, due or holding: it outranks identity speech,
+        and the identity episodes wait for it as for a media pause (a line after it needs a packet
+        received after it; the 60 s cap is not charged for it)."""
+        face = getattr(self, "_face", None)
+        if face is None or face.mode != "say":
+            return False
+        engine = face.engine
+        return bool(
+            face.holding or face.due.is_set()
+            or (engine is not None and engine.open_episode() is not None)
+        )
+
     def _ident_media_sync(self, now: float) -> bool:
         """Suspend the identity episodes while the media is off, resume them after (fresh evidence
         needed, the 60 s cap not charged).  Returns whether the media pause is due now."""
@@ -347,7 +360,7 @@ class IdentityEpisodeMixin:
         if rt is None or rt.ident is None:
             return False
         off, due = self._ident_media(now)
-        if off:
+        if off or self._ident_face_missing():
             rt.ident.media_suspend(now)
         else:
             rt.ident.media_resume(now)
@@ -364,8 +377,11 @@ class IdentityEpisodeMixin:
             and self._stop_outcome() is None  # type: ignore[attr-defined]
         )
 
-    def _ident_line_due(self, now: float | None = None) -> bool:
-        """A ``say`` line is due by the engine (a thank-you waits for a quiet moment)."""
+    def _ident_line_due(self, now: float | None = None, *, hold: bool = True) -> bool:
+        """A ``say`` line is due by the engine (a thank-you waits for a quiet moment), or, with
+        ``hold``, the wrong-face hold is in force again without a line (V7: after a media pause or
+        a face-missing episode, once a packet received after it still reports the mismatch, turns
+        are held at once; the next line keeps its own cadence)."""
         rt = self._ident_live()
         if rt is None or rt.ident is None:
             return False
@@ -373,7 +389,7 @@ class IdentityEpisodeMixin:
         self._ident_media_sync(now)
         line = rt.ident.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
         if line is None:
-            return False
+            return hold and not rt.holding and rt.ident.face_hold_active(now)
         if line.line == LINE_ACK and self._face_busy():  # type: ignore[attr-defined]
             return False
         return True
@@ -523,7 +539,8 @@ class IdentityEpisodeMixin:
             self._ident_media_sync(now)  # the media went off during the cut: the media pause first
             first = engine.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
             live = self._media_in_live_phase()  # type: ignore[attr-defined]
-            if first is None or self._ident_higher_busy() or not live:
+            held_again = first is None and engine.face_hold_active(now)  # V7: no line due yet
+            if (first is None and not held_again) or self._ident_higher_busy() or not live:
                 released = True
                 self._face_release(rt=rt)  # type: ignore[attr-defined]
                 await self._face_replay(resume_phase, rt=rt)  # type: ignore[attr-defined]
@@ -535,7 +552,9 @@ class IdentityEpisodeMixin:
             entered = True
             self._ident_log.info(
                 "unknown_event", error_type="r1_identity_hold", error_category="start",
-                schema=first.episode_id, phase=resume_phase.value,
+                schema=getattr(engine.open_episode(FACE), "episode_id", None) if first is None
+                else first.episode_id,
+                phase=resume_phase.value,
             )
             progress = self._clock()  # type: ignore[attr-defined]
             window_until: float | None = None
@@ -554,7 +573,7 @@ class IdentityEpisodeMixin:
                 if self._ident_media_sync(now):
                     takeover = True  # V1: the media pause outranks identity speech, at once
                     break
-                media_off = engine.media_since is not None
+                media_off = self._ident_media(now)[0]  # waits for the media pause, not for a face hold
                 line = engine.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
                 if line is not None:
                     asks = line.line != LINE_ACK and any(kind in (VOICE, LIPS) for kind in line.kinds)

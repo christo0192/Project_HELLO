@@ -771,7 +771,8 @@ class FaceEpisodeMixin:
             if due is None or due not in done:
                 # IDENTITY: an identity episode became due while this line plays (r1_identity_episode).
                 ignore_due = True  # once per line, as for the face
-                if not self._ident_may_hold() or not self._ident_line_due():  # type: ignore[attr-defined]
+                # A hold back in force without a line never cuts her line (only a due line does).
+                if not self._ident_may_hold() or not self._ident_line_due(hold=False):  # type: ignore[attr-defined]
                     continue
                 if asyncio.current_task() is self._face_driver:
                     await self._ident_hold()  # type: ignore[attr-defined]
