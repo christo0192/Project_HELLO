@@ -74,6 +74,8 @@ const logger: R1IntegrityUtterancesLog = Object.freeze({
 export const R1_INTEGRITY_UTTERANCES_ROUTE_ERROR = 'r1_integrity_utterances_route_error';
 /** D1: migration 0221 is not applied yet, so the post's scene rows were left out (count only). */
 export const R1_INTEGRITY_SCENE_ROWS_DROPPED = 'r1_integrity_scene_rows_dropped';
+/** A0 P4: migration 0224 is not applied yet, so the post's identity rows were left out (count only). */
+export const R1_INTEGRITY_IDENTITY_ROWS_DROPPED = 'r1_integrity_identity_rows_dropped';
 /** At most this many rows per post. */
 export const R1_INTEGRITY_UTTERANCES_MAX_ROWS = 20;
 
@@ -242,6 +244,9 @@ export function createR1IntegrityUtterancesRouter(deps: R1IntegrityUtterancesRou
       if (answer.status === 'flag_mismatch') return send(res, 400, { error: 'invalid_request', field: 'flag_id' });
       if (answer.sceneRowsDropped !== undefined) {
         log.error({ error_category: R1_INTEGRITY_SCENE_ROWS_DROPPED, count: answer.sceneRowsDropped });
+      }
+      if (answer.identityRowsDropped !== undefined) {
+        log.error({ error_category: R1_INTEGRITY_IDENTITY_ROWS_DROPPED, count: answer.identityRowsDropped });
       }
       send(res, 200, { ok: true, inserted: answer.inserted });
     }).catch((error: unknown) => {

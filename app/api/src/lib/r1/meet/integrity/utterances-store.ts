@@ -19,7 +19,10 @@ import { R1IntegrityStoreError, R1_INTEGRITY_DB_ERROR } from './store.js';
 
 type Db = typeof supabase;
 
-/** Her kinds (0219's closed list, every kind but `candidate_held`, plus 0221's two scene kinds). */
+/**
+ * Her kinds (0219's closed list, every kind but `candidate_held`, plus 0221's two scene kinds and
+ * 0224's three identity kinds).
+ */
 export const R1_INTEGRITY_UTTERANCE_BOT_KINDS = Object.freeze([
   'face_first',
   'face_repeat',
@@ -32,7 +35,13 @@ export const R1_INTEGRITY_UTTERANCE_BOT_KINDS = Object.freeze([
   // Vision bundle (0221): her answer about what she sees, and her compliment.
   'scene_answer',
   'compliment',
+  // Lexy identity speaks (0224): her first identity line, its repeat, and her thanks once it clears.
+  'identity_first',
+  'identity_repeat',
+  'identity_ack',
 ] as const);
+/** 0224's three kinds, unknown to 0221's kind check. */
+export const R1_INTEGRITY_UTTERANCE_IDENTITY_KINDS = Object.freeze(['identity_first', 'identity_repeat', 'identity_ack'] as const);
 /** 0221: the kinds that may carry `note_id` (the scene note behind the line). */
 export const R1_INTEGRITY_UTTERANCE_NOTE_KINDS = Object.freeze(['scene_answer', 'compliment', 'second_person_ask', 'step_out'] as const);
 /** 0221: the kinds that may carry `subject`; `compliment` needs both `note_id` and `subject`. */
@@ -90,6 +99,12 @@ export type R1IntegrityUtteranceAnswer =
      * columns (a note kind's `note_id` dropped).
      */
     readonly sceneRowsDropped?: number;
+    /**
+     * Set only when an identity row was left out (A0 P4): the table does not know 0224's kinds yet (a
+     * 23514 with identity rows in the post), so the post was retried without them; the held candidate
+     * turns and every other row were still stored.
+     */
+    readonly identityRowsDropped?: number;
   }
   | { readonly status: 'not_found' }
   | { readonly status: 'erased' }
@@ -110,6 +125,9 @@ const FOREIGN_KEY_VIOLATION = '23503';
 const PRE_0221_ERRORS: readonly unknown[] = Object.freeze(['PGRST204', '42703', '23514']);
 /** 0221's two kinds, unknown to 0219's kind check. */
 const SCENE_KINDS: readonly string[] = Object.freeze(['scene_answer', 'compliment']);
+/** A0 P4: a CHECK refusal (here 0221's kind check refusing a 0224 kind). */
+const CHECK_VIOLATION = '23514';
+const IDENTITY_KINDS: readonly string[] = R1_INTEGRITY_UTTERANCE_IDENTITY_KINDS;
 
 interface DbAnswer {
   readonly data: unknown;
@@ -194,17 +212,37 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
           })
           .select('id'),
       );
-      let answer = await insert(rows, withScene);
+      let batch: readonly R1IntegrityUtterance[] = rows;
+      let answer = await insert(batch, withScene);
       let sceneRowsDropped: number | undefined;
+      let identityRowsDropped: number | undefined;
+      const dropped = (): { sceneRowsDropped?: number; identityRowsDropped?: number } => ({
+        ...(sceneRowsDropped === undefined ? {} : { sceneRowsDropped }),
+        ...(identityRowsDropped === undefined ? {} : { identityRowsDropped }),
+      });
+      // A0 P4: before 0224 is applied, 0221's kind check refuses an identity kind (23514) and the whole
+      // post would fail, losing the held candidate turns beside it. Retry ONCE without the identity
+      // rows, keeping the scene columns; they are dropped (counted, never retried again).
+      if (answer.error && answer.error.code === CHECK_VIOLATION && batch.some((row) => IDENTITY_KINDS.includes(row.kind))) {
+        const kept = batch.filter((row) => !IDENTITY_KINDS.includes(row.kind));
+        identityRowsDropped = batch.length - kept.length;
+        if (kept.length === 0) return { status: 'inserted', inserted: 0, ...dropped() };
+        batch = kept;
+        answer = await insert(batch, batch.some(hasSceneColumns));
+      }
       // D1: before 0221 is applied, a post holding a scene row would fail whole, losing the held
       // candidate turns beside it (which keep those turns out of scoring). Retry ONCE with only the
       // rows of 0219's kinds and 0219's twelve columns; the scene rows are dropped (counted, never
-      // retried again). A post of scene rows only then stores nothing and still answers 200.
-      if (answer.error && PRE_0221_ERRORS.includes(answer.error.code) && rows.some(needs0221)) {
-        const kept = rows.filter((row) => !SCENE_KINDS.includes(row.kind));
-        sceneRowsDropped = rows.length - kept.length;
-        if (kept.length === 0) return { status: 'inserted', inserted: 0, sceneRowsDropped };
-        answer = await insert(kept, false);
+      // retried again). A post of scene rows only then stores nothing and still answers 200. A table
+      // without 0221 has no 0224 either, so an identity row still in the post is dropped here too.
+      if (answer.error && PRE_0221_ERRORS.includes(answer.error.code) && batch.some(needs0221)) {
+        const kept = batch.filter((row) => !SCENE_KINDS.includes(row.kind) && !IDENTITY_KINDS.includes(row.kind));
+        const identityLeft = batch.filter((row) => IDENTITY_KINDS.includes(row.kind)).length;
+        sceneRowsDropped = batch.length - kept.length - identityLeft;
+        if (identityLeft > 0) identityRowsDropped = (identityRowsDropped ?? 0) + identityLeft;
+        if (kept.length === 0) return { status: 'inserted', inserted: 0, ...dropped() };
+        batch = kept;
+        answer = await insert(batch, false);
       }
       if (answer.error) {
         const message = typeof answer.error.message === 'string' ? answer.error.message : '';
@@ -219,7 +257,7 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
         throw new R1IntegrityStoreError(R1_INTEGRITY_DB_ERROR);
       }
       const inserted = rowsOf(answer).length;
-      return sceneRowsDropped === undefined ? { status: 'inserted', inserted } : { status: 'inserted', inserted, sceneRowsDropped };
+      return { status: 'inserted', inserted, ...dropped() };
     },
   };
 }
