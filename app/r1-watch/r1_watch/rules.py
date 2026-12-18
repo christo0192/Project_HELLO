@@ -684,6 +684,11 @@ class LipMovementRule(_RuleBase):
 
 LIVE_LIP_KEEP_MS = 60_000
 LIVE_LIP_SECOND_MS = 1_000
+#: A1 review M3 (watcher-side, not a bind value): an open live lip episode closes to ``unknown``
+#: after this long without measurable voiced lips (silence, a face too small, no lip reading)
+LIVE_LIP_STALE_MS = 10_000
+#: measured voiced lip time below this over ``LIVE_LIP_STALE_MS`` counts as "not measurable"
+LIVE_LIP_STALE_MEASURED_MS = 500
 
 
 class LiveLipRule:
@@ -813,6 +818,10 @@ class LiveLipRule:
             self._count_evidence(upto_ms)
             if self._face_gone(upto_ms, camera_on):
                 return self._close(upto_ms, "gone")
+            if upto_ms - self.opened_ms >= LIVE_LIP_STALE_MS:
+                _voiced, measured, _moving = self.measure(upto_ms - LIVE_LIP_STALE_MS, upto_ms)
+                if measured < LIVE_LIP_STALE_MEASURED_MS:
+                    return self._close(upto_ms, "gone")  # nothing to judge any more: unknown, no ack
             ratio = self._recent_moving_ratio(self.opened_ms, upto_ms)
             if ratio is not None and ratio >= self.clear_ratio:
                 return self._close(upto_ms, "close")
@@ -851,6 +860,18 @@ class LiveLipRule:
         self._closed_ms = t_ms
         self._next_second = None
         self.measurable = edge == "close"
+        return edge
+
+    def reset(self, t_ms: int) -> str | None:
+        """Review M4: the candidate participant was replaced. An open episode closes as ``gone``
+        (returned, so the hub notes the close); what was heard and seen goes. The socket's episode
+        numbers (``le``) and total time stay: an episode is named by (epoch, number)."""
+        edge = self._close(t_ms, "gone") if self.open else None
+        self._spans.clear()
+        self._samples.clear()
+        self.audio_t = None
+        self._closed_ms = None
+        self.measurable = False
         return edge
 
     @property
