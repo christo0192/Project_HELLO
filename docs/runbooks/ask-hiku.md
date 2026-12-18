@@ -434,7 +434,7 @@ with an eq / in filter on a key and is cut to 2,000 characters per value; `conta
 or a date range; min / max never on names or text. At most 200 rows and 512 KB from the database, 24,000
 characters to the model (`cut` says so); a 3 s statement timeout, a 1 s lock timeout, `work_mem` 8 MB, no
 parallel workers; one query at a time per API machine (a query the API gave up on holds the slot until the
-database's own timeout plus 2 s has passed); 3 per turn; 100 per user per IST day, counted from the tool-call
+database's own timeout plus 2 s has passed); 10 per turn (slice 1 review); 100 per user per IST day, counted from the tool-call
 record and by the route itself. `temp_file_limit` cannot be set by the migration (superuser only).
 
 What is stored: the tool call row with the query spec, every value hashed (`{chars, sha256}`; column and
@@ -482,7 +482,7 @@ allow HIKU's key to read that. Confidential jobs stay hidden exactly as on Live 
 application list leaves it out). Never returned: resume and file handles, profile URLs, social links, meeting and
 feedback links, custom fields, hiring-team e-mails, compensation, the number of applications. Note contents and feedback answers reach the model only
 in untrusted `ashby_notes` / `ashby_feedback` blocks. Limits: at most 8 Ashby calls per operation, two attempts
-per call, 5 s per request, 12 s per operation, 1,000 calls a day per API machine, 3 reads per turn, 150 per user
+per call, 5 s per request, 12 s per operation, 1,000 calls a day per API machine, 10 reads per turn (slice 1 review), 150 per user
 per IST day. No write method is reachable (a test sends every operation through a real client and checks every
 endpoint it hit is a read).
 
@@ -721,6 +721,11 @@ rule cited to its migration): the calling hours (09:00 to 21:00 IST), at most tw
 time, and the fleet's daily cap or the calls already running can delay it (the reads cannot see which). A
 `next_eligible_at` already past is never shown as the next call. The reader reads every dial of the chosen phone
 row and the row's spent callback slots in the same batches as before (no new route, no migration).
+
+The prompt (`prompt/system.md`, LIMITS and READS) now states the real limits once (up to 3 tool calls a step, more
+steps allowed, 10 `db.query` and 10 `ashby.read` per reply; the `db.query` and `ashby.read` descriptions said 3,
+a leftover from before the slice 1 review, and Hiku repeated it to the owner), says to run a check rather than
+offer it, and to read the TA's stored reasons for the whole group before any live Ashby read.
 
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.

@@ -13,7 +13,8 @@ import {
 } from '../render.js';
 import type { HikuMessage } from '../store.js';
 import { HikuToolRegistry, type HikuToolCallRow } from '../tools/registry.js';
-import { fakeTools, newToolState } from './helpers.js';
+import { HIKU_READS_PER_TURN } from '../tools/read-access-tools.js';
+import { fakeTools, hikuTestConfig, newToolState } from './helpers.js';
 
 /**
  * The SHA of prompt/system.md (line endings normalised). Changing the prompt must be deliberate:
@@ -22,7 +23,9 @@ import { fakeTools, newToolState } from './helpers.js';
 // M047 reads (the READS block) and slice M (THE USER'S OWN MEMORY AND AGENT block). Calibration slice 1: one reply
 // per question, CHOICES, JOBS AND PEOPLE; other blocks shortened so the file is no longer (VOICE untouched).
 // Slice 1 review: no `ask` in the block, length fitted to the question, unknowns only when they matter.
-const SYSTEM_MD_SHA256 = '80d82b9ddd2c4f98701ac504ed235f57e940a192999039b8cddef08426ae5a62';
+// Calibration slice 3: LIMITS (the real per-step and per-reply numbers, never a lower one; run a check instead of
+// offering it) and the TA's stored reasons read first for the whole group (READS).
+const SYSTEM_MD_SHA256 = 'a5ee9e3e3f8120dff14a545d30f70a50b8f87bc78985730ed1f59c0a1ff2fba0';
 
 const AT = String.fromCharCode(64);
 
@@ -66,6 +69,16 @@ describe('system prompt (design 5.1, R20, R23)', () => {
     expect(text).toContain('NO-JOKE ZONES (absolute)');
     expect(text).toContain('Suspiciously pleasant.');
     expect(text).toContain('Bold move for a job description.');
+  });
+
+  it('calibration slice 3: states the real limits (as the config and the read tools hold them) and the TA reasons rule', () => {
+    const text = loadSystemPromptText().replace(/\s+/g, ' ');
+    expect(text).toContain(`up to ${hikuTestConfig({}).limits.toolCallsPerStep} tool calls a step and more steps after it`);
+    expect(text).toContain(`per reply ${HIKU_READS_PER_TURN} db.query and ${HIKU_READS_PER_TURN} ashby.read calls`);
+    expect(text).toContain('Never tell the user a lower limit.');
+    expect(text).toContain('a check you can run now, run; never end a reply offering it.');
+    expect(text).toContain('application_progress.archive_reason, ta_feedback, ta_notes, ta_feedback_reads');
+    expect(text).toContain('read again before giving a split');
   });
 
   it('the catalogue lists every tool in name order and the result is deterministic', () => {
