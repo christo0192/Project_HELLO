@@ -137,6 +137,9 @@ class IdentityEpisodes:
         self.opened: Counter = Counter()
         self.fixed_before_line: Counter = Counter()
         self.said: Counter = Counter()
+        #: V1: when the candidate's camera or microphone went off (the media pause outranks every
+        #: identity line), or None.  While set nothing is due and no timer runs.
+        self.media_since: float | None = None
 
     # -------------------------------------------------------------------------------- input
 
@@ -198,6 +201,8 @@ class IdentityEpisodes:
 
     def refresh(self, now: float) -> None:
         """Suspend or resume the open episodes' timers as their kinds go in and out of unknown."""
+        if self.media_since is not None:
+            return  # the media span is counted once, by ``media_resume``
         for kind in KINDS:
             ep = self.open_episode(kind)
             if ep is None:
@@ -214,6 +219,42 @@ class IdentityEpisodes:
                 if not ep.first_said:
                     ep.due_at += span
 
+    def media_suspend(self, now: float) -> None:
+        """V1: the candidate's camera or microphone is off (a media pause is due or held): no
+        identity line until ``media_resume``; the timers and the 60 s hold cap stop."""
+        if self.media_since is not None:
+            return
+        self.refresh(now)
+        for kind in KINDS:  # an unknown span that was open stops here (counted once)
+            ep = self.open_episode(kind)
+            if ep is not None and ep.unknown_since is not None:
+                self._shift(ep, max(0.0, now - ep.unknown_since))
+                ep.unknown_since = None
+        self.media_since = now
+
+    def media_resume(self, now: float) -> None:
+        """The media pause is over: the open episodes' timers and cap resume after the span, and a
+        line needs fresh evidence (a packet received after now): no burst of queued lines."""
+        since = self.media_since
+        if since is None:
+            return
+        self.media_since = None
+        for kind in KINDS:
+            ep = self.open_episode(kind)
+            if ep is not None:
+                self._shift(ep, max(0.0, now - max(since, ep.opened_at)))
+                ep.ok_since = None
+        self.received_at = None  # every kind reads unknown until the next packet
+        self.refresh(now)
+
+    @staticmethod
+    def _shift(ep: IdentityEpisode, span: float) -> None:
+        ep.suspended += span
+        if ep.last_end is not None:
+            ep.last_end += span
+        if not ep.first_said:
+            ep.due_at += span
+
     def open_episode(self, kind: str) -> IdentityEpisode | None:
         ep = self.episodes.get(kind)
         return ep if ep is not None and ep.open else None
@@ -225,7 +266,7 @@ class IdentityEpisodes:
     ) -> IdentityLine | None:
         """The line due NOW among the open episodes in ``mode`` (``say`` or ``log``), or None."""
         self.refresh(now)
-        if now < quiet_until - 1e-9:
+        if self.media_since is not None or now < quiet_until - 1e-9:
             return None
         if any(ep.speaking for ep in self.episodes.values() if ep.open):
             return None
@@ -281,6 +322,8 @@ class IdentityEpisodes:
 
     def wake_in(self, now: float, *, mode: str, busy: bool = False) -> float | None:
         """Seconds until ``due`` may return a line by time alone (None: nothing scheduled)."""
+        if self.media_since is not None:
+            return None
         moments: list[float] = []
         for kind in KINDS:
             ep = self.open_episode(kind)
@@ -316,6 +359,8 @@ class IdentityEpisodes:
         ep = self.open_episode(FACE)
         if ep is None or ep.mode != "say" or not ep.first_said or ep.first_line_at is None:
             return False
+        if self.media_since is not None:
+            return False
         if self.effective(FACE, now) != "bad":
             return False
         return now < ep.first_line_at + FACE_HOLD_CAP_S + ep.suspended - 1e-9
@@ -323,10 +368,10 @@ class IdentityEpisodes:
     def face_hold_capped(self, now: float) -> bool:
         """True once an open wrong-face episode is past its 60 s hold (turns are answered again)."""
         ep = self.open_episode(FACE)
-        return bool(
-            ep is not None and ep.first_line_at is not None
-            and now >= ep.first_line_at + FACE_HOLD_CAP_S + ep.suspended - 1e-9
-        )
+        if ep is None or ep.first_line_at is None:
+            return False
+        media = 0.0 if self.media_since is None else max(0.0, now - self.media_since)
+        return now >= ep.first_line_at + FACE_HOLD_CAP_S + ep.suspended + media - 1e-9
 
     def active_bad(self, kind: str, now: float) -> bool:
         """An open episode of ``kind`` whose state is the bad one now."""

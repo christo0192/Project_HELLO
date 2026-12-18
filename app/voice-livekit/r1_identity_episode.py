@@ -260,6 +260,8 @@ class IdentityEpisodeMixin:
             rt.timer.cancel()
             rt.timer = None
         wake = rt.ident.wake_in(now, mode="say")
+        if rt.ident.media_since is not None:
+            wake = 1.0  # V1: look again for the media coming back (its attributes wake nobody)
         if wake is None:
             return
         with contextlib.suppress(RuntimeError):
@@ -291,6 +293,7 @@ class IdentityEpisodeMixin:
     def _ident_log_step(self, rt: _IdentRuntime) -> None:
         assert rt.ident is not None
         now = self._clock()  # type: ignore[attr-defined]
+        self._ident_media_sync(now)
         busy = bool(
             self._agent_state in ("speaking", "thinking")  # type: ignore[attr-defined]
             or self._user_state == "speaking"  # type: ignore[attr-defined]
@@ -322,12 +325,41 @@ class IdentityEpisodeMixin:
             or (engine is not None and engine.open_episode() is not None)
         )
 
+    def _ident_media(self, now: float) -> tuple[bool, bool]:
+        """V1: ``(off, due)``: the candidate's camera or microphone is off (or a media pause is held),
+        and whether the media pause itself is due now.  Only with ``R1_MEET_MEDIA_REQUIRED=on``."""
+        if getattr(self, "_media_holding", False):
+            return True, False
+        tracker = getattr(self, "_media", None)
+        if tracker is None or not self._media_active():  # type: ignore[attr-defined]
+            return False, False
+        try:
+            turn = self._media_turn_since()  # type: ignore[attr-defined]
+            due = bool(tracker.pause_due(now, turn))
+            return due or bool(tracker.off_kinds(now, turn)), due
+        except Exception:  # noqa: BLE001 - a media read never breaks identity speech
+            return False, False
+
+    def _ident_media_sync(self, now: float) -> bool:
+        """Suspend the identity episodes while the media is off, resume them after (fresh evidence
+        needed, the 60 s cap not charged).  Returns whether the media pause is due now."""
+        rt = self._ident
+        if rt is None or rt.ident is None:
+            return False
+        off, due = self._ident_media(now)
+        if off:
+            rt.ident.media_suspend(now)
+        else:
+            rt.ident.media_resume(now)
+        return due
+
     def _ident_may_hold(self) -> bool:
         rt = self._ident_live()
         return (
             rt is not None
             and not rt.holding
             and not self._ident_higher_busy()
+            and not getattr(self, "_read_open", False)  # never over the read-aloud (O7)
             and self._media_in_live_phase()  # type: ignore[attr-defined]
             and self._stop_outcome() is None  # type: ignore[attr-defined]
         )
@@ -338,6 +370,7 @@ class IdentityEpisodeMixin:
         if rt is None or rt.ident is None:
             return False
         now = self._clock() if now is None else now  # type: ignore[attr-defined]
+        self._ident_media_sync(now)
         line = rt.ident.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
         if line is None:
             return False
@@ -487,6 +520,7 @@ class IdentityEpisodeMixin:
             if self._stop_outcome() is not None:  # type: ignore[attr-defined]
                 return self._stop_outcome()  # type: ignore[attr-defined]
             now = self._clock()  # type: ignore[attr-defined]
+            self._ident_media_sync(now)  # the media went off during the cut: the media pause first
             first = engine.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
             live = self._media_in_live_phase()  # type: ignore[attr-defined]
             if first is None or self._ident_higher_busy() or not live:
@@ -506,6 +540,7 @@ class IdentityEpisodeMixin:
             progress = self._clock()  # type: ignore[attr-defined]
             window_until: float | None = None
             reply_episode: str | None = None
+            takeover = False
             while True:
                 stop = self._stop_outcome()  # type: ignore[attr-defined]
                 if stop is not None:
@@ -516,6 +551,10 @@ class IdentityEpisodeMixin:
                     engine.end_all(self._clock(), "departed")  # type: ignore[attr-defined]
                     break
                 now = self._clock()  # type: ignore[attr-defined]
+                if self._ident_media_sync(now):
+                    takeover = True  # V1: the media pause outranks identity speech, at once
+                    break
+                media_off = engine.media_since is not None
                 line = engine.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
                 if line is not None:
                     asks = line.line != LINE_ACK and any(kind in (VOICE, LIPS) for kind in line.kinds)
@@ -544,7 +583,7 @@ class IdentityEpisodeMixin:
                     rt.hold_episode_id = reply_episode
                 else:
                     rt.hold_kind = None  # past the 60 s, ended, or the reply came: answered again
-                if not face_hold and not window:
+                if not face_hold and not window and not media_off:
                     break
                 if now - progress >= HOLD_BACKSTOP_SECONDS:
                     raise IdentityHoldStuck()
@@ -563,11 +602,24 @@ class IdentityEpisodeMixin:
             self._restart_silence_window()  # type: ignore[attr-defined]
             self._ident_log.info(
                 "unknown_event", error_type="r1_identity_hold", error_category="end",
-                rejection_reason="stop" if outcome else "departed" if departed else "none",
+                rejection_reason=(
+                    "stop" if outcome else "departed" if departed else "media" if takeover else "none"
+                ),
             )
             if outcome is not None or departed:
                 self._face_drop_replay(rt)  # type: ignore[attr-defined]
                 return outcome
+            if takeover:
+                # V1: the media pause says its lines and asks the question again; nothing of the
+                # identity hold is replayed after it, and the episodes stay suspended until the
+                # media is back and a fresh packet still reports the mismatch.
+                released = True
+                self._face_release(replay_scripted=False, rt=rt)  # type: ignore[attr-defined]
+                self._face_drop_replay(rt)  # type: ignore[attr-defined]
+                stop = await self._media_hold()  # type: ignore[attr-defined]
+                if stop is not None:
+                    return stop
+                return self._stop_outcome()  # type: ignore[attr-defined]
             engine_rp = getattr(self, "_engine", None)
             if engine_rp is not None and resume_phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE):
                 with contextlib.suppress(Exception):  # as after a rejoin: her open question lapses
