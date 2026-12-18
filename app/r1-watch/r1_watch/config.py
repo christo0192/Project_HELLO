@@ -175,23 +175,31 @@ class Settings:
     scene: SceneSettings = field(default_factory=SceneSettings)
     #: Lexy identity speaks (A1). ``R1_WATCH_IDENTITY_LIVE`` = off (today) | log (the new live rules
     #: run in a shadow hub: numbers only) | on (the live hub replaces today's and ``identity`` is
-    #: published). Needs the bind's ``identity`` block. Anything else refuses to start.
+    #: published). Needs the bind's ``identity`` block. Anything else reads ``off`` (review S2: a typo
+    #: must never stop every interview) and is named in ``identity_switch_bad``.
     identity_live: str = "off"
     #: ``R1_WATCH_VOICE_ENROL_GUARDED`` = off (today's 45 s enrolment) | log (guard verdicts beside it)
     #: | on (guarded enrolment and re-adaptation). It acts on the live hub only, so it is inert while
-    #: ``R1_WATCH_IDENTITY_LIVE`` is off. Anything else refuses to start.
+    #: ``R1_WATCH_IDENTITY_LIVE`` is off. Anything else reads ``off``, like the switch above.
     voice_enrol_guarded: str = "off"
+    #: the closed words of the A1 switches whose value was invalid (logged loudly once at start)
+    identity_switch_bad: tuple[str, ...] = ()
 
 
 IDENTITY_SWITCH_WORDS = ("off", "log", "on")
 
 
 def identity_switch(env: Mapping[str, str], name: str, word: str) -> str:
-    """``off`` | ``log`` | ``on`` (unset or blank = off, any case). Anything else is a config error."""
+    """``off`` | ``log`` | ``on`` (unset or blank = off, any case). Anything else reads ``off``
+    (review S2: never a reason to refuse to start); ``identity_switch_valid`` names it for the log.
+    ``word`` is the setting's closed word."""
+    del word  # the closed word names the setting at the call site only
     raw = env.get(name, "").strip().lower() or "off"
-    if raw not in IDENTITY_SWITCH_WORDS:
-        raise ConfigError("invalid_" + word)
-    return raw
+    return raw if raw in IDENTITY_SWITCH_WORDS else "off"
+
+
+def identity_switch_valid(env: Mapping[str, str], name: str) -> bool:
+    return (env.get(name, "").strip().lower() or "off") in IDENTITY_SWITCH_WORDS
 
 
 def presence_sample_settings(env: Mapping[str, str]) -> tuple[bool, int]:
@@ -294,6 +302,11 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     presence_on, presence_ms = presence_sample_settings(env)
     identity_live = identity_switch(env, "R1_WATCH_IDENTITY_LIVE", "identity_live")
     voice_enrol_guarded = identity_switch(env, "R1_WATCH_VOICE_ENROL_GUARDED", "voice_enrol_guarded")
+    identity_switch_bad = tuple(
+        word
+        for name, word in (("R1_WATCH_IDENTITY_LIVE", "identity_live"), ("R1_WATCH_VOICE_ENROL_GUARDED", "voice_enrol_guarded"))
+        if not identity_switch_valid(env, name)
+    )
     return Settings(
         recall_key=recall_key,
         service_secret=service,
@@ -328,6 +341,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         scene=scene_settings(env),
         identity_live=identity_live,
         voice_enrol_guarded=voice_enrol_guarded,
+        identity_switch_bad=identity_switch_bad,
     )
 
 

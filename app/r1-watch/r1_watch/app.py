@@ -222,6 +222,9 @@ async def serve(settings: Settings) -> str:
             "voice_enrol_guarded": settings.voice_enrol_guarded if settings.identity_live != "off" else "inert",
         }
     log.info("r1_watch_started", port=settings.port, max_sockets=settings.max_sockets, **extra)
+    for word in settings.identity_switch_bad:
+        # review S2: an invalid A1 switch reads off; said loudly once instead of refusing to start
+        log.error("r1_watch_started", invalid_switch=word, read_as="off")
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
