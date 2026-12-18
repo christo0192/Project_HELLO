@@ -712,5 +712,15 @@ in any order, filler ("role", "job", "the" ...) ignored: one job holding every w
 reply; several (siblings such as US / India) come back as choices; none holding every word gives the closest jobs
 as near matches, never "no such job". An interviewer's totals are named `your_candidates_in_this_job`.
 
+Calibration slice 3 (owner's chat, 2026-12-18: "no answer, retry due" shown with a next call time in the past):
+each In process person in `job.pipeline` now carries the last dial (IST time and outcome), the dials this cycle and
+today (IST), and `next_try`, worked out from the dialler's own rules (`lib/hiku/pipeline-store.ts` nextTryOf, each
+rule cited to its migration): the calling hours (09:00 to 21:00 IST), at most two dials a row per IST day (0208
+`daily_attempt_exists`), the same-day second dial no sooner than 5 hours after the first (0095), three dials a cycle
+(0199). `next_call_ist` is the booked time of a callback, else the EARLIEST time those rules allow; "due now" has no
+time, and the fleet's daily cap or the calls already running can delay it (the reads cannot see which). A
+`next_eligible_at` already past is never shown as the next call. The reader reads every dial of the chosen phone
+row and the row's spent callback slots in the same batches as before (no new route, no migration).
+
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.

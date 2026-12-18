@@ -25,6 +25,26 @@ import { HikuStoreError } from './store.js';
 export const PIPELINE_IN_PROCESS_MAX = 1_000;
 const BATCH = 100;
 
+/**
+ * Calibration slice 3: one dial of a phone screening row, as the dialler itself counts it.
+ *   reached     counts towards the three dials of a cycle (0199 phone_engagement_reached_dials: not an
+ *               infra-deferred abandon, not a provider error, not an unanswered cancel or window close);
+ *   dayCounted  counts towards the two dials of an IST day (0208 admit_phone_attempt `daily_attempt_exists`
+ *               and 0216 phone_due_row_dialable: kind initial / no_answer_retry / scheduled, not an
+ *               infra-deferred abandon).
+ */
+export interface HikuPipelineDial {
+  /** When it was placed (admitted_at, else created_at). */
+  at: string | null;
+  /** Its IST day as the dialler keys it (phone_call_attempts.ist_date). */
+  istDate: string | null;
+  kind: string | null;
+  outcome: string | null;
+  answered: boolean;
+  reached: boolean;
+  dayCounted: boolean;
+}
+
 export interface HikuPipelinePerson {
   candidateId: string;
   name: string | null;
@@ -34,11 +54,23 @@ export interface HikuPipelinePerson {
     reason: string | null;
     nextEligibleAt: string | null;
     noAnswerAttempts: number | null;
+    /** The row is bound to a session (consent was given): the three-dial limit does not close it (0199). */
+    sessionBound?: boolean;
   } | null;
   /** The newest dial of that row: its outcome class and whether it was answered. */
   lastAttempt: { outcome: string | null; answered: boolean } | null;
+  /**
+   * Calibration slice 3: every dial of that row, newest first. Absent = not read: the next try is then not
+   * worked out from the dials (never guessed).
+   */
+  dials?: HikuPipelineDial[];
   /** A live callback (scheduled or confirmed) of that row: when. */
   callbackAt: string | null;
+  /**
+   * A booked slot of that row (fulfilled or missed) has not yet bought one placed dial (0199
+   * phone_engagement_callback_owed): the three-dial limit still honours it. Absent = not read.
+   */
+  callbackOwed?: boolean;
   /** The candidate or their number is on the do-not-call register. */
   doNotCall: boolean;
   /** The application of that row is archived in Ashby (or closed in HIKU). */
@@ -113,20 +145,136 @@ const WAITING_STATES = new Set(['eligible', 'scheduled', 'awaiting_retry']);
 const HUNG_UP_OUTCOMES = new Set(['abandoned_pre_disclosure', 'disconnected', 'declined']);
 const NO_ANSWER_OUTCOMES = new Set(['no_answer', 'busy', 'voicemail']);
 
+// ── what the dialler's own rules allow next (calibration slice 3) ────────
+//
+// Read from the dialler, not guessed. For an `eligible` row (and an `awaiting_retry` one once it is released)
+// the admission function admit_phone_attempt (newest body 0208_phone_routing_lanes.sql) and the due read
+// phone_due_row_dialable (newest body 0216_whatsapp.sql) gate the next cold dial, in this order:
+//   1. three dials that reached the phone close the cycle instead of dialling (0199 phone_max_dials_per_cycle
+//      = 3; 0208 admit, the `0199 dial limit` hunk), unless the row is bound to a session, has a live booked
+//      slot or a booked slot still owed a dial (phone_engagement_callback_owed);
+//   2. the calling window, 09:00 to 21:00 IST every day (0042 phone_ist_window_open_at / _close_at, restored
+//      by 0092; 0208 admit `window_closed`);
+//   3. next_eligible_at in the future (0208 admit `not_yet_eligible`; 0216 due read);
+//   4. two dials an IST day at most (0208 admit `daily_attempt_exists`, v_day_seq > 2; 0216 due read);
+//   5. an `awaiting_retry` row is released only by the sweeps: the same IST day once 5 hours have passed since
+//      the last dial and fewer than two were made (0095 sweep_phone_same_day_retry, phone_same_day_retry_delay
+//      = 5 hours; edge #27b), else when the IST day rolls (0045 sweep_phone_day_rolled, edge #27).
+// What these reads cannot see, so never stated as the cause: the fleet's daily dial cap and the number of calls
+// already running (0208 admit `fleet_daily_cap_reached`, `at_capacity`), the routing lane and WhatsApp gates,
+// another application of the same person dialled today (Guard B), and how often the due loop runs.
+
+/** 0199 phone_max_dials_per_cycle(). */
+export const DIALLER_MAX_DIALS_PER_CYCLE = 3;
+/** 0208 admit_phone_attempt: two dials of a row per IST day. */
+export const DIALLER_MAX_DIALS_PER_IST_DAY = 2;
+/** 0095 phone_same_day_retry_delay(). */
+export const DIALLER_SAME_DAY_RETRY_DELAY_MS = 5 * 60 * 60 * 1000;
+/** 0042 calling window, IST minutes of the day: 09:00 inclusive to 21:00 exclusive. */
+const WINDOW_OPEN_MIN = 9 * 60;
+const WINDOW_CLOSE_MIN = 21 * 60;
+const IST_MS = 330 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The IST calendar day of an instant (YYYY-MM-DD). */
+export function istDayOf(ms: number): string {
+  return new Date(ms + IST_MS).toISOString().slice(0, 10);
+}
+
+/** 09:00 IST of the IST day `days` after the day of `ms`, as epoch ms. */
+function windowOpenOfDay(ms: number, days: number): number {
+  const istMidnight = Math.floor((ms + IST_MS) / DAY_MS) * DAY_MS - IST_MS;
+  return istMidnight + days * DAY_MS + WINDOW_OPEN_MIN * 60_000;
+}
+
+/** The first instant at or after `ms` inside the calling window. */
+export function windowOpenAtOrAfter(ms: number): number {
+  const minute = Math.floor(((ms + IST_MS) % DAY_MS) / 60_000);
+  if (minute >= WINDOW_OPEN_MIN && minute < WINDOW_CLOSE_MIN) return ms;
+  return windowOpenOfDay(ms, minute < WINDOW_OPEN_MIN ? 0 : 1);
+}
+
+export const NEXT_TRY_RULES = ['callback_time', 'not_before_next_eligible', 'same_day_retry', 'next_calling_day', 'calling_hours', 'due_now', 'dial_limit', 'not_known'] as const;
+export type HikuNextTryRule = (typeof NEXT_TRY_RULES)[number];
+
+/** What Hiku may say about each rule: only what the dialler's code makes true. */
+export const NEXT_TRY_WORDS: Readonly<Record<HikuNextTryRule, string>> = Object.freeze({
+  callback_time: 'at the booked callback time',
+  not_before_next_eligible: 'not before the time the dialler set for the next try',
+  same_day_retry: 'one more try today, no sooner than 5 hours after the first',
+  next_calling_day: 'no more tries today; the next try is on the next calling day, from 09:00 IST',
+  calling_hours: 'not before the calling hours open (calls go out only from 09:00 to 21:00 IST)',
+  due_now: 'due now; the dialler\'s daily cap or calls already running can delay it, and these reads do not show which',
+  dial_limit: 'three dials used in this cycle: the dialler closes it instead of calling again',
+  not_known: 'when the next try goes out is not known from these reads',
+});
+
 export interface HikuPipelineVerdict {
   reason: HikuPipelineReason;
   /** The raw state and reason codes for `other` (so Hiku can say what it is without inventing). */
   codes: string | null;
-  /** The next call this person has (IST shown by the shaper), or null. */
+  /**
+   * The next call this person has (IST shown by the shaper), or null. A booked callback is its time; anything
+   * else is the EARLIEST time the dialler's own rules allow (it can be later: the daily cap, calls running).
+   */
   nextCallAt: string | null;
   /** HIKU will call them without anyone acting: true / false, null when not known (the halt could not be read). */
   willBeCalled: boolean | null;
   /** Why a due call is held: the job is paused, or all calling is halted. */
   heldBy: 'job_paused' | 'calling_halted' | null;
+  /** Calibration slice 3 (with `now` and the dials read): the newest dial of the row. */
+  lastDial?: { at: string | null; outcome: string | null; answered: boolean } | null;
+  /** Dials of this cycle that count towards its three (null: not read). */
+  dialsThisCycle?: number | null;
+  /** Dials of this cycle on today's IST day that count towards the two a day (null: not read). */
+  dialsTodayIst?: number | null;
+  /** Which of the dialler's rules decides the next try (null: no call HIKU makes on its own). */
+  nextTry?: HikuNextTryRule | null;
 }
 
-/** One person's plain reason. Pure: the same facts give the same answer. */
-export function classifyInProcess(p: HikuPipelinePerson, job: { live: boolean; halted: boolean | null }): HikuPipelineVerdict {
+/** The next try of a row HIKU calls on its own, from the dialler's rules above. Pure. */
+function nextTryOf(p: HikuPipelinePerson, now: number): { rule: HikuNextTryRule; at: number | null } {
+  const e = p.engagement as NonNullable<HikuPipelinePerson['engagement']>;
+  // A booked row with no live slot is never due (0216 due read: a scheduled row waits for its slot).
+  if (e.state === 'scheduled') return { rule: 'not_known', at: null };
+  const dials = p.dials;
+  const today = istDayOf(now);
+  const closesToday = windowOpenOfDay(now, 0) + (WINDOW_CLOSE_MIN - WINDOW_OPEN_MIN) * 60_000;
+  const holds: Array<{ rule: HikuNextTryRule; at: number }> = [];
+  const nextEligible = e.nextEligibleAt ? Date.parse(e.nextEligibleAt) : NaN;
+  if (Number.isFinite(nextEligible) && nextEligible > now) holds.push({ rule: 'not_before_next_eligible', at: nextEligible });
+  if (dials) {
+    const todayCount = dials.filter((d) => d.dayCounted && d.istDate === today).length;
+    if (todayCount >= DIALLER_MAX_DIALS_PER_IST_DAY) holds.push({ rule: 'next_calling_day', at: windowOpenOfDay(now, 1) });
+    const last = dials[0];
+    const lastAt = last?.at ? Date.parse(last.at) : NaN;
+    if (e.state === 'awaiting_retry' && last && last.istDate === today && Number.isFinite(lastAt)) {
+      // Released the same IST day only once 5 hours have passed; else when the day rolls. A release at or
+      // after 21:00 IST cannot dial today either.
+      const release = lastAt + DIALLER_SAME_DAY_RETRY_DELAY_MS;
+      if (istDayOf(release) !== today || release >= closesToday) holds.push({ rule: 'next_calling_day', at: windowOpenOfDay(now, 1) });
+      else if (release > now) holds.push({ rule: 'same_day_retry', at: release });
+    }
+  } else if (holds.length === 0) {
+    // The day's dials were not read: whether today's two are used is not known.
+    return { rule: 'not_known', at: null };
+  }
+  if (holds.length === 0) {
+    const open = windowOpenAtOrAfter(now);
+    return open > now ? { rule: 'calling_hours', at: open } : { rule: 'due_now', at: null };
+  }
+  const latest = holds.reduce((a, b) => (b.at > a.at ? b : a));
+  const at = windowOpenAtOrAfter(latest.at);
+  // A time outside the calling hours moves to the next opening, and the calling hours are then the reason.
+  return { rule: at > latest.at ? 'calling_hours' : latest.rule, at };
+}
+
+/**
+ * One person's plain reason. Pure: the same facts give the same answer. With `job.now` (calibration slice 3)
+ * the next call is worked out from the dialler's own rules (nextTryOf) and the last dial and the dial counts
+ * come back too; without it, the next call is the row's next_eligible_at as before.
+ */
+export function classifyInProcess(p: HikuPipelinePerson, job: { live: boolean; halted: boolean | null; now?: number }): HikuPipelineVerdict {
   const e = p.engagement;
   const codes = e ? `${e.state}${e.reason ? `/${e.reason}` : ''}` : null;
   let reason: HikuPipelineReason;
@@ -163,6 +311,37 @@ export function classifyInProcess(p: HikuPipelinePerson, job: { live: boolean; h
     reason = 'other';
     nextCallAt = e.nextEligibleAt;
   }
+  // Calibration slice 3: the dials, and the next try by the dialler's rules.
+  let extra: Pick<HikuPipelineVerdict, 'lastDial' | 'dialsThisCycle' | 'dialsTodayIst' | 'nextTry'> = {};
+  if (job.now !== undefined) {
+    const today = istDayOf(job.now);
+    const d = p.dials;
+    const newest = d?.[0];
+    extra = {
+      lastDial: newest ? { at: newest.at, outcome: newest.outcome, answered: newest.answered } : p.lastAttempt ? { at: null, ...p.lastAttempt } : null,
+      dialsThisCycle: d ? d.filter((x) => x.reached).length : null,
+      dialsTodayIst: d ? d.filter((x) => x.dayCounted && x.istDate === today).length : null,
+      nextTry: null,
+    };
+    if (AUTO_CALL.has(reason) && e) {
+      if (reason === 'callback_booked') {
+        extra.nextTry = 'callback_time';
+      } else if (
+        (e.state === 'eligible' || e.state === 'awaiting_retry')
+        && extra.dialsThisCycle !== null && (extra.dialsThisCycle as number) >= DIALLER_MAX_DIALS_PER_CYCLE
+        && e.sessionBound === false && p.callbackOwed === false
+      ) {
+        // 0199: the next cold admission closes the row (abandoned_no_answer / dial_limit_reached).
+        reason = 'attempts_used_up';
+        nextCallAt = null;
+        extra.nextTry = 'dial_limit';
+      } else {
+        const next = nextTryOf(p, job.now);
+        extra.nextTry = next.rule;
+        nextCallAt = next.at === null ? null : new Date(next.at).toISOString();
+      }
+    }
+  }
   let willBeCalled: boolean | null = false;
   let heldBy: HikuPipelineVerdict['heldBy'] = null;
   if (AUTO_CALL.has(reason)) {
@@ -174,7 +353,7 @@ export function classifyInProcess(p: HikuPipelinePerson, job: { live: boolean; h
       willBeCalled = job.halted === null ? null : true;
     }
   }
-  return { reason, codes: reason === 'other' ? codes : null, nextCallAt, willBeCalled, heldBy };
+  return { reason, codes: reason === 'other' ? codes : null, nextCallAt, willBeCalled, heldBy, ...extra };
 }
 
 // ── the reads ───────────────────────────────────────────────────────────
@@ -194,6 +373,47 @@ async function byChunks(ids: readonly string[], read: (chunk: string[]) => Promi
   const out: Row[] = [];
   for (const chunk of chunkIds([...ids], BATCH)) out.push(...(await rowsOf(read(chunk))));
   return out;
+}
+
+/** 0199 phone_engagement_reached_dials, for one attempt row. */
+function reachedDial(a: Row): boolean {
+  const answered = typeof a.answered_at === 'string';
+  return !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred')
+    && a.outcome_class !== 'provider_error'
+    && !((a.outcome_class === 'cancelled' || a.outcome_class === 'window_closed') && !answered);
+}
+
+/** 0208 admit_phone_attempt's daily count, for one attempt row. */
+function dayCountedDial(a: Row): boolean {
+  return ['initial', 'no_answer_retry', 'scheduled'].includes(String(a.kind)) && !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred');
+}
+
+/** A row's dials, newest first (attempt_seq), as the dialler counts them. */
+export function dialsFromRows(rows: readonly Row[]): HikuPipelineDial[] {
+  return [...rows]
+    .sort((x, y) => (int(y.attempt_seq) ?? 0) - (int(x.attempt_seq) ?? 0))
+    .map((a) => ({
+      at: str(a.admitted_at) ?? str(a.created_at),
+      istDate: str(a.ist_date),
+      kind: str(a.kind),
+      outcome: str(a.outcome_class),
+      answered: typeof a.answered_at === 'string',
+      reached: reachedDial(a),
+      dayCounted: dayCountedDial(a),
+    }));
+}
+
+/** 0199 phone_engagement_callback_owed: a spent slot (fulfilled or missed) no placed dial has followed. */
+export function callbackOwed(slotStarts: readonly string[], attempts: readonly Row[]): boolean {
+  return slotStarts.some((start) => {
+    const s = Date.parse(start);
+    return !attempts.some((a) => {
+      const at = str(a.admitted_at);
+      return at !== null && Number.isFinite(s) && Date.parse(at) >= s && a.kind !== 'reconnect' && a.outcome_class !== 'provider_error'
+        && !((a.outcome_class === 'cancelled' || a.outcome_class === 'window_closed') && typeof a.answered_at !== 'string')
+        && !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred');
+    });
+  });
 }
 
 /** The phone number's digest as the do-not-call register keys it (0016 sha256_hex: hex of the text). */
@@ -227,7 +447,7 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
 
     const engagements = await byChunks(ids, (chunk) => client
       .from('phone_engagements')
-      .select('id, candidate_id, application_link_id, state, state_reason, next_eligible_at, no_answer_attempts, cycle_number, created_at')
+      .select('id, candidate_id, application_link_id, state, state_reason, next_eligible_at, no_answer_attempts, cycle_number, session_id, created_at')
       .in('candidate_id', chunk));
     const linkIds = [...new Set(engagements.map((e) => str(e.application_link_id)).filter((id): id is string => id !== null))];
     const links = await byChunks(linkIds, (chunk) => client.from('ashby_application_links').select('id, job_mapping_id, terminal_state').in('id', chunk));
@@ -252,8 +472,9 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
     const chosenLinks = [...chosen.values()].map((e) => str(e.application_link_id)).filter((id): id is string => id !== null);
 
     const [attempts, appointments, progress, byCandidate, byPhone] = await Promise.all([
-      byChunks(engIds, (chunk) => client.from('phone_call_attempts').select('engagement_id, attempt_seq, outcome_class, answered_at').in('engagement_id', chunk).order('attempt_seq', { ascending: false }).limit(5_000)),
-      byChunks(engIds, (chunk) => client.from('phone_appointments').select('engagement_id, starts_at').in('engagement_id', chunk).in('status', ['scheduled', 'confirmed'])),
+      byChunks(engIds, (chunk) => client.from('phone_call_attempts').select('engagement_id, attempt_seq, kind, state, abandon_reason, outcome_class, answered_at, admitted_at, created_at, ist_date').in('engagement_id', chunk).order('attempt_seq', { ascending: false }).limit(5_000)),
+      // Live slots (the callback) and spent ones (whether a dial is still owed to one: 0199).
+      byChunks(engIds, (chunk) => client.from('phone_appointments').select('engagement_id, starts_at, status').in('engagement_id', chunk).in('status', ['scheduled', 'confirmed', 'fulfilled', 'missed'])),
       byChunks(chosenLinks, (chunk) => client.from('ashby_application_progress').select('application_link_id, status').in('application_link_id', chunk)),
       byChunks(ids, (chunk) => client.from('phone_suppressions').select('candidate_id').in('candidate_id', chunk)),
       byChunks(
@@ -262,17 +483,22 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
       ),
     ]);
     const lastAttempt = new Map<string, Row>();
+    const dialsOf = new Map<string, Row[]>();
     for (const a of attempts) {
       const eid = str(a.engagement_id);
       if (!eid) continue;
       const prev = lastAttempt.get(eid);
       if (!prev || (int(a.attempt_seq) ?? 0) > (int(prev.attempt_seq) ?? 0)) lastAttempt.set(eid, a);
+      dialsOf.set(eid, [...(dialsOf.get(eid) ?? []), a]);
     }
     const callback = new Map<string, string>();
+    const spentSlots = new Map<string, string[]>();
     for (const a of appointments) {
       const eid = str(a.engagement_id);
       const at = str(a.starts_at);
-      if (eid && at && (!callback.has(eid) || at < (callback.get(eid) as string))) callback.set(eid, at);
+      if (!eid || !at) continue;
+      if (a.status === 'fulfilled' || a.status === 'missed') spentSlots.set(eid, [...(spentSlots.get(eid) ?? []), at]);
+      else if (!callback.has(eid) || at < (callback.get(eid) as string)) callback.set(eid, at);
     }
     const archivedLinks = new Set(progress.filter((p) => p.status === 'Archived').map((p) => str(p.application_link_id)));
     const dncCandidates = new Set(byCandidate.map((s) => str(s.candidate_id)));
@@ -289,8 +515,9 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
       return {
         candidateId: cid,
         name: str(c.name),
-        engagement: e ? { state: str(e.state) ?? 'unknown', reason: str(e.state_reason), nextEligibleAt: str(e.next_eligible_at), noAnswerAttempts: int(e.no_answer_attempts) } : null,
+        engagement: e ? { state: str(e.state) ?? 'unknown', reason: str(e.state_reason), nextEligibleAt: str(e.next_eligible_at), noAnswerAttempts: int(e.no_answer_attempts), sessionBound: str(e.session_id) !== null } : null,
         lastAttempt: a ? { outcome: str(a.outcome_class), answered: typeof a.answered_at === 'string' } : null,
+        ...(eid ? { dials: dialsFromRows(dialsOf.get(eid) ?? []), callbackOwed: callbackOwed(spentSlots.get(eid) ?? [], dialsOf.get(eid) ?? []) } : {}),
         callbackAt: eid ? callback.get(eid) ?? null : null,
         doNotCall: dncCandidates.has(cid) || (phone !== null && dncPhones.has(phone)),
         archivedInAshby: (linkId !== null && archivedLinks.has(linkId)) || (link !== undefined && link.terminal_state !== null && link.terminal_state !== undefined),

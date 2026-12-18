@@ -18,7 +18,7 @@ import {
   resolveChoicesAnswer,
 } from '../choices.js';
 import { parseEnvelope } from '../envelope.js';
-import { classifyInProcess, phoneDigest, type HikuPipelineFacts, type HikuPipelinePerson } from '../pipeline-store.js';
+import { callbackOwed, classifyInProcess, createSupabasePipelineReader, dialsFromRows, phoneDigest, windowOpenAtOrAfter, type HikuPipelineDial, type HikuPipelineFacts, type HikuPipelinePerson } from '../pipeline-store.js';
 import { createPipelineTools, matchJobs, shapeJobPipeline, wordStem } from '../tools/pipeline-tools.js';
 import { HikuToolRegistry, executeToolCall, HikuTurnToolLimits, type HikuToolRecorder } from '../tools/registry.js';
 import { hikuTestConfig } from './helpers.js';
@@ -260,6 +260,128 @@ describe('job.pipeline: the plain reasons (pure)', () => {
     expect(classifyInProcess(person(1, {}), { live: true, halted: null })).toMatchObject({ willBeCalled: null, heldBy: null });
   });
 
+  // Calibration slice 3: the next try from the dialler's own rules (pipeline-store.ts nextTryOf).
+  const dial = (at: string, over: Partial<HikuPipelineDial> = {}): HikuPipelineDial => ({
+    at, istDate: new Date(Date.parse(at) + 330 * 60_000).toISOString().slice(0, 10), kind: 'no_answer_retry', outcome: 'no_answer', answered: false, reached: true, dayCounted: true, ...over,
+  });
+  const eng = (state: string, nextEligibleAt: string | null, over: Partial<NonNullable<HikuPipelinePerson['engagement']>> = {}) => ({ state, reason: null, nextEligibleAt, noAnswerAttempts: 1, sessionBound: false, ...over });
+  const at = (iso: string) => Date.parse(iso);
+
+  it('the owner\'s case: tried twice last evening, asked at night with next_eligible_at before the dials: the calling hours, with the last dial', () => {
+    // Asked 01:45 IST on the 18th; dialled 18:30 and 20:50 IST on the 17th; the day rolled, so eligible.
+    const p = person(1, { engagement: eng('eligible', '2026-12-17T07:00:00.000Z'), dials: [dial('2026-12-17T15:20:00.000Z'), dial('2026-12-17T13:00:00.000Z', { kind: 'initial' })], callbackOwed: false });
+    const v = classifyInProcess(p, { ...live, now: at('2026-12-17T20:15:00.000Z') });
+    expect(v).toMatchObject({
+      reason: 'no_answer_retry_due', willBeCalled: true, nextTry: 'calling_hours', nextCallAt: '2026-12-18T03:30:00.000Z',
+      lastDial: { at: '2026-12-17T15:20:00.000Z', outcome: 'no_answer', answered: false }, dialsThisCycle: 2, dialsTodayIst: 0,
+    });
+    // The same row in the calling hours: due now, and no time is made up.
+    expect(classifyInProcess(p, { ...live, now: at('2026-12-18T05:00:00.000Z') })).toMatchObject({ nextTry: 'due_now', nextCallAt: null });
+  });
+
+  it('two tries today is the most: the next calling day, from 09:00 IST (0208 daily_attempt_exists)', () => {
+    const p = person(1, { engagement: eng('awaiting_retry', '2026-12-17T03:30:00.000Z'), dials: [dial('2026-12-17T10:00:00.000Z'), dial('2026-12-17T03:40:00.000Z', { kind: 'initial' })], callbackOwed: false });
+    expect(classifyInProcess(p, { ...live, now: at('2026-12-17T15:00:00.000Z') })).toMatchObject({ nextTry: 'next_calling_day', nextCallAt: '2026-12-18T03:30:00.000Z', dialsTodayIst: 2 });
+  });
+
+  it('one try today: a second no sooner than 5 hours after it (0095), or tomorrow when that is past 21:00 IST', () => {
+    const morning = person(1, { engagement: eng('awaiting_retry', null), dials: [dial('2026-12-17T04:00:00.000Z', { kind: 'initial' })], callbackOwed: false });
+    expect(classifyInProcess(morning, { ...live, now: at('2026-12-17T06:00:00.000Z') })).toMatchObject({ nextTry: 'same_day_retry', nextCallAt: '2026-12-17T09:00:00.000Z', dialsTodayIst: 1 });
+    const evening = person(1, { engagement: eng('awaiting_retry', null), dials: [dial('2026-12-17T12:00:00.000Z', { kind: 'initial' })], callbackOwed: false });
+    expect(classifyInProcess(evening, { ...live, now: at('2026-12-17T13:00:00.000Z') })).toMatchObject({ nextTry: 'next_calling_day', nextCallAt: '2026-12-18T03:30:00.000Z' });
+    // Released after the 5 hours (eligible / same_day_retry_due): due now.
+    const released = person(1, { engagement: eng('eligible', '2026-12-17T03:00:00.000Z', { reason: 'same_day_retry_due' }), dials: [dial('2026-12-17T04:00:00.000Z', { kind: 'initial' })], callbackOwed: false });
+    expect(classifyInProcess(released, { ...live, now: at('2026-12-17T10:00:00.000Z') })).toMatchObject({ nextTry: 'due_now', nextCallAt: null, dialsTodayIst: 1 });
+  });
+
+  it('three dials that reached the phone: closed instead of called (0199), unless consent was given or a callback is owed', () => {
+    const three = [dial('2026-12-17T04:00:00.000Z'), dial('2026-12-16T09:00:00.000Z'), dial('2026-12-15T09:00:00.000Z', { kind: 'initial' })];
+    const p = person(1, { engagement: eng('eligible', '2026-12-17T03:00:00.000Z'), dials: three, callbackOwed: false });
+    expect(classifyInProcess(p, { ...live, now: at('2026-12-17T10:00:00.000Z') })).toMatchObject({ reason: 'attempts_used_up', willBeCalled: false, nextTry: 'dial_limit', nextCallAt: null, dialsThisCycle: 3 });
+    expect(classifyInProcess({ ...p, engagement: eng('eligible', null, { sessionBound: true }) }, { ...live, now: at('2026-12-17T10:00:00.000Z') }).reason).toBe('no_answer_retry_due');
+    expect(classifyInProcess({ ...p, callbackOwed: true }, { ...live, now: at('2026-12-17T10:00:00.000Z') }).reason).toBe('no_answer_retry_due');
+    // Unknown exemptions (not read) never close it on our word.
+    expect(classifyInProcess({ ...p, callbackOwed: undefined }, { ...live, now: at('2026-12-17T10:00:00.000Z') }).reason).toBe('no_answer_retry_due');
+  });
+
+  it('a future next_eligible_at holds the try; outside the calling hours it moves to 09:00 IST; dials not read are "not known"', () => {
+    const future = person(1, { engagement: eng('eligible', '2026-12-17T17:00:00.000Z'), dials: [dial('2026-12-16T10:00:00.000Z')], callbackOwed: false });
+    expect(classifyInProcess(future, { ...live, now: at('2026-12-17T06:00:00.000Z') })).toMatchObject({ nextTry: 'calling_hours', nextCallAt: '2026-12-18T03:30:00.000Z' });
+    const later = person(1, { engagement: eng('eligible', '2026-12-17T08:00:00.000Z'), lastAttempt: null, dials: [], callbackOwed: false });
+    expect(classifyInProcess(later, { ...live, now: at('2026-12-17T06:00:00.000Z') })).toMatchObject({ reason: 'first_call_due', nextTry: 'not_before_next_eligible', nextCallAt: '2026-12-17T08:00:00.000Z' });
+    const unread = person(1, { engagement: eng('eligible', '2026-12-17T03:00:00.000Z') });
+    expect(classifyInProcess(unread, { ...live, now: at('2026-12-17T06:00:00.000Z') })).toMatchObject({ nextTry: 'not_known', nextCallAt: null, dialsThisCycle: null, dialsTodayIst: null });
+    const booked = person(1, { callbackAt: '2026-12-18T09:30:00.000Z', engagement: eng('scheduled', null) });
+    expect(classifyInProcess(booked, { ...live, now: at('2026-12-17T06:00:00.000Z') })).toMatchObject({ reason: 'callback_booked', nextTry: 'callback_time', nextCallAt: '2026-12-18T09:30:00.000Z' });
+    // Without `now` the answer is exactly the slice 1 one.
+    expect(classifyInProcess(unread, live)).toEqual({ reason: 'no_answer_retry_due', codes: null, nextCallAt: '2026-12-17T03:00:00.000Z', willBeCalled: true, heldBy: null });
+  });
+
+  it('the dials are counted as the dialler counts them (0199 reached, 0208 per day) and a spent slot is owed a dial (0199)', () => {
+    const rows = [
+      { attempt_seq: 1, kind: 'initial', state: 'ended', outcome_class: 'no_answer', answered_at: null, admitted_at: '2026-12-17T04:00:00.000Z', ist_date: '2026-12-17' },
+      { attempt_seq: 3, kind: 'no_answer_retry', state: 'abandoned', abandon_reason: 'infra_deferred', outcome_class: null, answered_at: null, admitted_at: '2026-12-17T09:00:00.000Z', ist_date: '2026-12-17' },
+      { attempt_seq: 2, kind: 'no_answer_retry', state: 'ended', outcome_class: 'provider_error', answered_at: null, admitted_at: '2026-12-17T08:00:00.000Z', ist_date: '2026-12-17' },
+    ];
+    const d = dialsFromRows(rows);
+    expect(d.map((x) => [x.at, x.reached, x.dayCounted])).toEqual([
+      ['2026-12-17T09:00:00.000Z', false, false],
+      ['2026-12-17T08:00:00.000Z', false, true],
+      ['2026-12-17T04:00:00.000Z', true, true],
+    ]);
+    expect(callbackOwed(['2026-12-17T07:00:00.000Z'], rows)).toBe(true);
+    expect(callbackOwed(['2026-12-17T03:00:00.000Z'], rows)).toBe(false);
+    expect(callbackOwed([], rows)).toBe(false);
+    expect(new Date(windowOpenAtOrAfter(at('2026-12-17T16:00:00.000Z'))).toISOString()).toBe('2026-12-18T03:30:00.000Z');
+    expect(new Date(windowOpenAtOrAfter(at('2026-12-17T02:00:00.000Z'))).toISOString()).toBe('2026-12-17T03:30:00.000Z');
+    expect(windowOpenAtOrAfter(at('2026-12-17T03:30:00.000Z'))).toBe(at('2026-12-17T03:30:00.000Z'));
+    expect(new Date(windowOpenAtOrAfter(at('2026-12-17T15:30:00.000Z'))).toISOString()).toBe('2026-12-18T03:30:00.000Z');
+  });
+
+  it('the reader reads every dial of the chosen row, the spent slots and whether the row is bound to a session (one batch per table)', async () => {
+    const tables: Record<string, Array<Record<string, unknown>>> = {
+      ashby_job_mappings: [{ id: JOB, status: 'enabled', archived_at: null }],
+      candidate_list_facts: [{ candidate_id: 'c1', ashby_job_mapping_id: JOB, candidate_group: 'in_process' }],
+      candidates: [{ id: 'c1', name: 'Person A Example', owner_id: 'o1', phone_e164: null }],
+      phone_engagements: [{ id: 'e1', candidate_id: 'c1', application_link_id: 'l1', state: 'eligible', state_reason: null, next_eligible_at: '2026-12-17T03:00:00.000Z', no_answer_attempts: 2, cycle_number: 1, session_id: null, created_at: '2026-12-15T00:00:00.000Z' }],
+      ashby_application_links: [{ id: 'l1', job_mapping_id: JOB, terminal_state: null }],
+      phone_call_attempts: [
+        { engagement_id: 'e1', attempt_seq: 1, kind: 'initial', state: 'ended', abandon_reason: null, outcome_class: 'no_answer', answered_at: null, admitted_at: '2026-12-17T13:00:00.000Z', created_at: '2026-12-17T13:00:00.000Z', ist_date: '2026-12-17' },
+        { engagement_id: 'e1', attempt_seq: 2, kind: 'no_answer_retry', state: 'ended', abandon_reason: null, outcome_class: 'busy', answered_at: null, admitted_at: '2026-12-17T15:20:00.000Z', created_at: '2026-12-17T15:20:00.000Z', ist_date: '2026-12-17' },
+      ],
+      phone_appointments: [{ engagement_id: 'e1', starts_at: '2026-12-17T10:00:00.000Z', status: 'missed' }],
+      ashby_application_progress: [],
+      phone_suppressions: [],
+    };
+    const selects: Record<string, string> = {};
+    const client = {
+      from(table: string) {
+        let rows = [...(tables[table] ?? [])];
+        const q = {
+          select(cols: string) { selects[table] = cols; return q; },
+          eq(col: string, v: unknown) { rows = rows.filter((r) => r[col] === v); return q; },
+          in(col: string, vs: unknown[]) { rows = rows.filter((r) => vs.includes(r[col])); return q; },
+          order() { return q; },
+          limit() { return q; },
+          then(resolve: (v: { data: unknown; error: null }) => unknown) { return Promise.resolve({ data: rows, error: null }).then(resolve); },
+        };
+        return q;
+      },
+    };
+    const facts = await createSupabasePipelineReader(client as never)({ jobId: JOB, ownerId: null });
+    expect(selects.phone_call_attempts).toContain('ist_date');
+    expect(selects.phone_engagements).toContain('session_id');
+    const p = facts.inProcess[0];
+    expect(p.engagement).toMatchObject({ state: 'eligible', sessionBound: false });
+    expect(p.dials?.map((d) => [d.at, d.outcome, d.reached, d.dayCounted])).toEqual([
+      ['2026-12-17T15:20:00.000Z', 'busy', true, true],
+      ['2026-12-17T13:00:00.000Z', 'no_answer', true, true],
+    ]);
+    // The missed slot at 15:30 IST was followed by a dial at 18:30 IST: no dial is owed to it.
+    expect(p.callbackOwed).toBe(false);
+    expect(p.callbackAt).toBeNull();
+  });
+
   it('the do-not-call digest is the register\'s (hex sha-256 of the number as text)', () => {
     expect(phoneDigest('+910000011111')).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -351,6 +473,49 @@ describe('job.pipeline: the tool', () => {
     expect(JSON.stringify(data.cannot_tell)).toMatch(/archived/);
     // Stored: counts and codes, never a name.
     expect(JSON.stringify((outcome as unknown as { result: { summary: unknown } }).result.summary)).not.toMatch(/Person A Example/);
+  });
+
+  it('calibration slice 3: overdue retries carry the last dial and the next try, never a past time as "next"', async () => {
+    const overdue: HikuPipelineFacts = {
+      mapping: { status: 'enabled', archived: false },
+      inProcess: [1, 2].map((n) => person(n, {
+        engagement: { state: 'eligible', reason: null, nextEligibleAt: '2026-12-17T03:00:00.000Z', noAnswerAttempts: 2, sessionBound: false },
+        dials: [
+          { at: `2026-12-17T15:${10 * n}:00.000Z`, istDate: '2026-12-17', kind: 'no_answer_retry', outcome: n === 1 ? 'no_answer' : 'busy', answered: false, reached: true, dayCounted: true },
+          { at: '2026-12-17T09:00:00.000Z', istDate: '2026-12-17', kind: 'initial', outcome: 'no_answer', answered: false, reached: true, dayCounted: true },
+        ],
+        callbackOwed: false,
+      })),
+      truncated: false,
+    };
+    const routes = {
+      'POST /api/candidates/facets': { status: 200, body: { ...facets, group: { ...facets.group, in_process: 2 } } },
+      'GET /api/phone/halt-state': { status: 200, body: { admission: { halted: false } } },
+      'GET /api/candidates/ashby-jobs': { status: 200, body: { jobs: [{ id: JOB, name: 'Customer Success Associate' }] } },
+      'POST /api/candidates/page': { status: 200, body: { total: 2, rows: overdue.inProcess.map((p) => ({ id: p.candidateId, name: p.name, latest_recommendation: null, ta_decision: null })) } },
+    };
+    const seen: unknown[] = [];
+    const call = async (method: string, path: string) => {
+      seen.push(path);
+      const r = routes[`${method} ${path}` as keyof typeof routes];
+      return r ? { status: 'ok' as const, raw: r.body, httpStatus: 200 } : { status: 'failed' as const, code: 'not_found', httpStatus: 404 };
+    };
+    // Asked at 01:45 IST on the 18th, as the owner did.
+    const registry = new HikuToolRegistry(createPipelineTools({ routes: { call } as never, facts: async () => overdue, clock: () => Date.parse('2026-12-17T20:15:00.000Z') }));
+    const { outcome } = await run(registry, { job_id: JOB, group: 'in_process' });
+    const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    const bucket = (data.in_process as { by_reason: Array<Record<string, unknown>> }).by_reason[0];
+    expect(bucket).toMatchObject({
+      reason: 'no_answer_retry_due', count: 2, next_call_ist_earliest: '2026-12-18 09:00', next_call_ist_latest: '2026-12-18 09:00',
+      last_dial_ist_earliest: '2026-12-17 20:40', last_dial_ist_latest: '2026-12-17 20:50', dialled_today_ist: 0,
+      next_try: [{ rule: 'calling_hours', words: expect.stringContaining('09:00 to 21:00 IST'), count: 2 }],
+    });
+    expect((data.group_list as { people: Array<Record<string, unknown>> }).people[1]).toMatchObject({
+      last_dial_ist: '2026-12-17 20:50', last_dial_outcome: 'busy', dials_this_cycle: 2, dials_today_ist: 0, next_call_ist: '2026-12-18 09:00',
+    });
+    expect(String(data.next_call_is)).toMatch(/EARLIEST/);
+    // The stale 08:30 IST next_eligible_at of the 17th is shown nowhere.
+    expect(JSON.stringify(data)).not.toContain('2026-12-17 08:30');
   });
 
   it('the list off is list_unavailable and nothing else is read; unreadable phone facts are said, never zeros', async () => {
