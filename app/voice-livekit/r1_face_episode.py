@@ -111,10 +111,23 @@ FACE_MAX_FAILURES = 3
 FACE_MARKER = "L-FACE-LINE-"
 #: lines said again after an episode (replays); a new episode drops them instead of replaying them
 FACE_AGAIN_MARKER = "L-FACE-AGAIN"
+#: her identity lines (design v2 V8, r1_identity_episode): protected like her face lines
+IDENT_MARKER = "L-IDENT-"
 _PROTECTED_PREFIXES = (
     "L-EXIT", "L-SIL-END", "L-CLOSE", "L-SYSTEM-STOP", "L-TIME-UP", "L-LEARNER-BYE",
-    "L-LEARNER-HANGUP", "L-MEDIA-", "L-INT-", FACE_MARKER,
+    "L-LEARNER-HANGUP", "L-MEDIA-", "L-INT-", FACE_MARKER, IDENT_MARKER,
 )
+
+#: the closed log names of the shared helpers, per runtime label
+_RT_EVENTS = {
+    ("face", "cut"): "r1_face_cut", ("identity", "cut"): "r1_identity_cut",
+    ("face", "replay"): "r1_face_replay", ("identity", "replay"): "r1_identity_replay",
+    ("face", "handover"): "r1_face_handover", ("identity", "handover"): "r1_identity_handover",
+}
+
+
+def _rt_event(rt: Any, what: str) -> str:
+    return _RT_EVENTS[(getattr(rt, "label", "face"), what)]
 
 SETTLE_LINE = "Let's carry on."
 CARRY_ON_LINE = "Please carry on from where you were."
@@ -331,6 +344,9 @@ class _FaceRuntime:
     last_text: str | None = None
     #: the phase the open hold resumes (a failed hold replays what it cut into it)
     resume_phase: Any = None
+    #: whose runtime this is: ``face`` (this module) or ``identity`` (r1_identity_episode reuses the
+    #: cut, release, requeue and replay helpers with its own runtime, design v2 packet A2)
+    label: str = "face"
 
 
 class FaceEpisodeMixin:
@@ -419,8 +435,8 @@ class FaceEpisodeMixin:
         )
 
     def _face_bind_driver(self) -> None:
-        """From ``run()``: the one task allowed to hold (B1)."""
-        if self._face_switch != FACE_OFF:
+        """From ``run()``: the one task allowed to hold (B1); the identity holds use it too."""
+        if self._face_switch != FACE_OFF or getattr(self, "_ident", None) is not None:
             self._face_driver = asyncio.current_task()
 
     def _face_say(self) -> bool:
@@ -614,19 +630,21 @@ class FaceEpisodeMixin:
             with contextlib.suppress(Exception):
                 add(finished)
 
-    def _face_protected_queued(self) -> bool:
-        face = self._face
+    def _face_protected_queued(self, rt: Any = None) -> bool:
+        face = self._face if rt is None else rt
         return face is not None and any(
             not entry.finished and is_protected(entry.marker) for entry in face.queue
         )
 
     # --------------------------------------------------------------------------- the cut
 
-    async def _face_cut(self, due_at: float | None) -> None:
+    async def _face_cut(self, due_at: float | None, rt: Any = None) -> None:
         """Wait (at most 1.0 s from when the episode became due) for a pause in the speech, then for
-        any protected line, then cut what is still playing or queued and remember it (B2, M4)."""
-        face = self._face
+        any protected line, then cut what is still playing or queued and remember it (B2, M4).
+        ``rt``: the identity runtime (r1_identity_episode) instead of the face one."""
+        face = self._face if rt is None else rt
         assert face is not None
+        cut_event = _rt_event(face, "cut")
         async with face.cut_lock:
             if face.cut_done:
                 return
@@ -634,18 +652,19 @@ class FaceEpisodeMixin:
             start = loop.time() if due_at is None else due_at
             while self._face_busy() and loop.time() < start + FIRST_WAIT_S:
                 await asyncio.sleep(0.05)
-            self._face_refresh()
+            if face is self._face:
+                self._face_refresh()
             if face.engine is not None and face.engine.key == "present" and self._face_busy():
                 # Back before she could speak: nothing is cut; the past-tense line waits for a pause.
                 face.cut_done = True
-                self._face_log.info("unknown_event", error_type="r1_face_cut", error_category="back")
+                self._face_log.info("unknown_event", error_type=cut_event, error_category="back")
                 return
             limit = loop.time() + PROTECTED_WAIT_SECONDS
-            while self._face_protected_queued() and loop.time() < limit:
+            while self._face_protected_queued(face) and loop.time() < limit:
                 await asyncio.sleep(0.05)
             face.cut_done = True
-            if self._face_protected_queued():
-                self._face_log.warn("unknown_event", error_type="r1_face_cut", error_category="protected_timeout")
+            if self._face_protected_queued(face):
+                self._face_log.warn("unknown_event", error_type=cut_event, error_category="protected_timeout")
                 return  # a protected line is never cut: the episode speaks after it
             entries = [entry for entry in face.queue if not entry.finished]
             replays = [entry for entry in entries if entry.marker != FACE_AGAIN_MARKER]
@@ -677,7 +696,7 @@ class FaceEpisodeMixin:
                 "candidate" if face.cut_candidate else "none"
             )
             self._face_log.info(
-                "unknown_event", error_type="r1_face_cut", error_category=what, option_count=len(replays)
+                "unknown_event", error_type=cut_event, error_category=what, option_count=len(replays)
             )
 
     # ------------------------------------------------------------------------- the playout
@@ -693,9 +712,12 @@ class FaceEpisodeMixin:
             return False
 
     async def _face_await_playout_inner(self, handle: Any, marker: str, timeout: float) -> None:
-        """The playout, or a face episode while it plays (B1)."""
+        """The playout, or a face episode while it plays (B1).  IDENTITY: an identity episode due
+        while it plays is handled the same way (``r1_identity_episode``); with no identity runtime
+        this is the face path alone, as before."""
         face = self._face
-        assert face is not None
+        ident = self._ident_live() if getattr(self, "_ident", None) is not None else None  # type: ignore[attr-defined]
+        assert face is not None or ident is not None
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         ignore_due = is_protected(marker)  # a protected line is never cut: it plays to its end
@@ -704,9 +726,11 @@ class FaceEpisodeMixin:
             if not callable(wait_for_playout):
                 return
             play = asyncio.ensure_future(_await_value(wait_for_playout()))
-            watch_due = not ignore_due and self._face_may_hold()
-            due = asyncio.ensure_future(face.due.wait()) if watch_due else None
-            waiting = {play} if due is None else {play, due}
+            watch_due = face is not None and not ignore_due and self._face_may_hold()
+            due = asyncio.ensure_future(face.due.wait()) if watch_due else None  # type: ignore[union-attr]
+            watch_ident = ident is not None and not ignore_due and self._ident_may_hold()  # type: ignore[attr-defined]
+            idue = asyncio.ensure_future(ident.due.wait()) if watch_ident else None  # type: ignore[union-attr]
+            waiting = {play} | ({due} if due is not None else set()) | ({idue} if idue is not None else set())
             try:
                 done, _ = await asyncio.wait(
                     waiting, timeout=max(0.01, deadline - loop.time()), return_when=asyncio.FIRST_COMPLETED
@@ -715,9 +739,13 @@ class FaceEpisodeMixin:
                 play.cancel()
                 if due is not None:
                     due.cancel()
+                if idue is not None:
+                    idue.cancel()
                 raise
             if due is not None and due not in done:
                 due.cancel()
+            if idue is not None and idue not in done:
+                idue.cancel()
             if play in done:
                 exc = play.exception()
                 if exc is not None:
@@ -739,8 +767,20 @@ class FaceEpisodeMixin:
                     with contextlib.suppress(Exception):
                         interrupt(force=True)
                 return
-            # A face episode became due while this line plays.
             play.cancel()
+            if due is None or due not in done:
+                # IDENTITY: an identity episode became due while this line plays (r1_identity_episode).
+                ignore_due = True  # once per line, as for the face
+                if not self._ident_may_hold() or not self._ident_line_due():  # type: ignore[attr-defined]
+                    continue
+                if asyncio.current_task() is self._face_driver:
+                    await self._ident_hold()  # type: ignore[attr-defined]
+                else:
+                    await self._face_cut(ident.due_loop, rt=ident)  # type: ignore[union-attr]
+                    self._wake()  # type: ignore[attr-defined]
+                continue
+            # A face episode became due while this line plays.
+            assert face is not None
             if not self._face_may_hold() or face.engine is None or not face.engine.hold_due():
                 ignore_due = True  # not now (another pause, not a live phase): this line plays on
                 continue
@@ -757,6 +797,9 @@ class FaceEpisodeMixin:
     async def _face_replacement(self, handle: Any) -> Any:
         """The line that replaces ``handle`` after a hold (None: it was not cut, or not replayed)."""
         face = self._face
+        ident = getattr(self, "_ident", None)
+        if ident is not None and id(handle) in ident.remap:
+            face = ident  # IDENTITY: an identity hold cut this line
         if face is None:
             return None
         record = face.remap.get(id(handle))
@@ -768,8 +811,8 @@ class FaceEpisodeMixin:
             while record[1] is None and not face.hold_done.is_set():
                 if not face.hold_started.is_set() and loop.time() >= limit:
                     # The driver never came: this task replays what was cut itself.
-                    self._face_log.warn("unknown_event", error_type="r1_face_handover", error_category="no_driver")
-                    self._face_requeue()
+                    self._face_log.warn("unknown_event", error_type=_rt_event(face, "handover"), error_category="no_driver")
+                    self._face_requeue(face)
                     face.cut_done = False
                     break
                 if getattr(self, "_exiting", False) or self._stop_outcome() is not None:  # type: ignore[attr-defined]
@@ -935,21 +978,21 @@ class FaceEpisodeMixin:
                 with contextlib.suppress(Exception):
                     self._face_release()
 
-    def _face_release(self, *, replay_scripted: bool = True) -> None:
+    def _face_release(self, *, replay_scripted: bool = True, rt: Any = None) -> None:
         """The hold is over: queue the cut scripted lines again in order (B2) and let waiters go."""
-        face = self._face
+        face = self._face if rt is None else rt
         if face is None:
             return
         if replay_scripted:
-            self._face_requeue()
+            self._face_requeue(face)
         face.holding = False
         face.cut_done = False
         face.hold_started.clear()
         face.hold_done.set()
         self._wake()  # type: ignore[attr-defined]
 
-    def _face_requeue(self) -> None:
-        face = self._face
+    def _face_requeue(self, rt: Any = None) -> None:
+        face = self._face if rt is None else rt
         if face is None:
             return
         pending, face.pending = face.pending, []
@@ -972,12 +1015,12 @@ class FaceEpisodeMixin:
             if record is not None:
                 record[1] = new
         face.requeued += len(pending)
-        self._face_log.info("unknown_event", error_type="r1_face_replay", error_category="scripted",
+        self._face_log.info("unknown_event", error_type=_rt_event(face, "replay"), error_category="scripted",
                             option_count=len(pending))
 
-    def _face_drop_replay(self) -> None:
+    def _face_drop_replay(self, rt: Any = None) -> None:
         """No replay into an empty room or after a stop: the cut lines are dropped."""
-        face = self._face
+        face = self._face if rt is None else rt
         if face is None:
             return
         face.pending = []
@@ -987,12 +1030,15 @@ class FaceEpisodeMixin:
             with contextlib.suppress(Exception):
                 self._retry_abandoned(reply)  # type: ignore[attr-defined]
 
-    async def _face_replay(self, resume_phase: R1Phase, *, nothing_else: bool = False) -> None:
+    async def _face_replay(
+        self, resume_phase: R1Phase, *, nothing_else: bool = False, rt: Any = None
+    ) -> None:
         """After the hold: the cut model reply again (M4), or "carry on" for a cut candidate, or her
         last question / the learner's last line when nothing was in flight (B3)."""
-        face = self._face
+        face = self._face if rt is None else rt
         if face is None:
             return
+        replay_event = _rt_event(face, "replay")
         replayed_scripted = face.requeued > 0
         reply, face.cut_reply = face.cut_reply, None
         candidate, face.cut_candidate = face.cut_candidate, False
@@ -1001,20 +1047,20 @@ class FaceEpisodeMixin:
                 self._retry_abandoned(reply)  # type: ignore[attr-defined]
             return
         if reply is not None:
-            self._face_log.info("unknown_event", error_type="r1_face_replay", error_category="reply")
+            self._face_log.info("unknown_event", error_type=replay_event, error_category="reply")
             await self._retry_reply(self.machine.phase, reply)  # type: ignore[attr-defined]
             return
         if replayed_scripted or nothing_else:
             return
         if candidate:
-            self._face_log.info("unknown_event", error_type="r1_face_replay", error_category="carry_on")
+            self._face_log.info("unknown_event", error_type=replay_event, error_category="carry_on")
             await self._say_text(  # type: ignore[attr-defined]
                 CARRY_ON_LINE, interruptible=False, marker=FACE_AGAIN_MARKER, voice=INTERVIEWER
             )
             return
         repeat = self._media_repeat(resume_phase)  # type: ignore[attr-defined]
         if repeat is not None:
-            self._face_log.info("unknown_event", error_type="r1_face_replay", error_category="repeat")
+            self._face_log.info("unknown_event", error_type=replay_event, error_category="repeat")
             await self._say_text(  # type: ignore[attr-defined]
                 repeat[0], interruptible=False, marker=FACE_AGAIN_MARKER, voice=repeat[1]
             )
@@ -1233,9 +1279,10 @@ class FaceEpisodeMixin:
             row["played_ms"] = max(0, min(3_600_000, played))
         self._face_record(row)
 
-    def _face_record(self, row: dict[str, Any]) -> None:
-        """Post one utterance row in the background (counted for ``integrity_utterances``)."""
-        face = self._face
+    def _face_record(self, row: dict[str, Any], rt: Any = None) -> None:
+        """Post one utterance row in the background (counted for ``integrity_utterances``).
+        ``rt``: the identity runtime (its own count and posts), else the face one."""
+        face = self._face if rt is None else rt
         if face is None:
             return
         from r1_meet_integrity import session_id_of_room
@@ -1261,7 +1308,9 @@ class FaceEpisodeMixin:
         after it includes a row stored in the last second.  Never raises."""
         try:
             face = self._face
-            pending = [task for task in (face.posts if face is not None else ()) if not task.done()]
+            ident = getattr(self, "_ident", None)  # IDENTITY: its rows count too
+            posts = [*(face.posts if face is not None else ()), *(ident.posts if ident is not None else ())]
+            pending = [task for task in posts if not task.done()]
             if pending:
                 await asyncio.wait(pending, timeout=timeout)
         except asyncio.CancelledError:

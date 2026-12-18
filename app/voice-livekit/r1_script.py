@@ -1427,3 +1427,151 @@ def filler_line(voice: str) -> str:
 def line_sha256(text: str) -> str:
     """Cache key for a synthesised line: the digest of its exact rendered text."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------------------------------
+# Design v2 packet A2 (owner 2026-12-18): Lexy's identity lines and the opening's small talk and
+# read-aloud.  Frozen, code-built sentences only (never model text).  They live OUTSIDE ``LINES`` so
+# the pinned line fixtures and the line cache are unchanged; ``r1_identity_episode`` and the opening
+# speak them with ``_say_text`` and the markers below.
+
+#: V8: first lines, repeats and thanks per kind (round-robin per kind, never the same
+#: twice in a row)
+IDENTITY_LINES: dict[str, dict[str, tuple[str, ...]]] = {
+    "face": {
+        "first": (
+            "Sorry to cut in. The person on camera looks different from before. Is that still you?",
+            "Quick check: I'm seeing a different face on camera. Can you confirm it's you?",
+        ),
+        "repeat": (
+            (
+                "I'm still seeing a different person on camera. Could the person I started with "
+                "come back in view?"
+            ),
+            "It still doesn't look like the same person on camera. Can you check that for me?",
+        ),
+    },
+    "voice": {
+        "first": (
+            "Sorry to cut in. I'm hearing a different voice. Can you confirm it's you speaking?",
+            "Quick check: that voice sounds different from earlier. Is that you?",
+        ),
+        "repeat": (
+            "I'm still hearing a different voice. Please make sure only you are answering.",
+            "That still sounds like someone else. Could you answer yourself, please?",
+        ),
+    },
+    "lips": {
+        "first": (
+            (
+                "Quick check: I can hear speech, but your lips don't seem to be moving. Is someone "
+                "else speaking?"
+            ),
+            (
+                "Sorry to cut in. I'm hearing an answer, but it doesn't look like you're the one "
+                "talking. Is that you?"
+            ),
+        ),
+        "repeat": (
+            (
+                "I'm still hearing speech while your lips aren't moving. Please make sure only you "
+                "are answering."
+            ),
+            "It still sounds like someone else is answering. Please answer yourself.",
+        ),
+    },
+    "multi": {
+        "first": (
+            (
+                "Sorry to cut in. I'm seeing and hearing someone different from before. Can you "
+                "confirm it's you?"
+            ),
+        ),
+    },
+}
+IDENTITY_ACK_LINES: tuple[str, ...] = (
+    "Thanks, that's sorted. Let's carry on.",
+    "Thank you, all good now.",
+    "Thanks, looks fine now.",
+)
+#: V9: the mock-call frame around every identity line in the role-play (one utterance)
+IDENTITY_FRAME_OPEN: tuple[str, ...] = (
+    "Stepping out of the call for a second:",
+    "Quick check before we go on:",
+)
+IDENTITY_FRAME_CLOSE: tuple[str, ...] = ("Back to it.", "Let's carry on.")
+IDENTITY_MARKER = "L-IDENT-"
+
+#: O3-O4: the small talk
+SMALL_TALK_MARKER = "L-OPEN-SMALLTALK"
+SMALL_TALK_QUESTIONS: tuple[str, ...] = ("How are you doing today?", "How's your day going so far?")
+SMALL_TALK_NEGATIVE_WORDS: tuple[str, ...] = (
+    "not good", "not great", "unwell", "sick", "tired", "bad day", "stressed", "theek nahi",
+    "acha nahi",
+)
+SMALL_TALK_SORRY = "Sorry to hear that. I hope the day gets better."
+SMALL_TALK_ACKS: tuple[str, ...] = (
+    "Glad to hear it.",
+    "Good to hear.",
+    "Nice, thanks for sharing.",
+)
+SMALL_TALK_ACK_MARKER = "L-OPEN-SMALLTALK-ACK"
+
+#: O6-O8: the read-aloud (the passages are ``READ_TEXTS``; parity fixture
+#: tests/fixtures/r1_read_texts.json)
+READ_MARKER = "L-OPEN-READ"
+READ_REQUEST = (
+    "Before we start, I'd like to get used to your voice so I can recognise you during the call. "
+    "Could you read the short text on my tile out loud?"
+)
+READ_FALLBACK = "No problem. I'll say two short sentences; just repeat each one after me."
+READ_THANKS = "Thank you, that's perfect."
+READ_THANKS_SHORT = "Thanks."
+READ_TEXTS: dict[str, str] = {
+    "p1": (
+        "Most mornings start the same way. I make a cup of tea, check the weather, and plan the day"
+        " "
+        "ahead. When it rains, the traffic is slow, so I leave a little earlier. On weekends I like"
+        " to "
+        "cook something new, call my family, and take a long walk in the evening. It is simple, but"
+        " it "
+        "keeps me steady."
+    ),
+    "p2": (
+        "The market near my home opens early. By seven, the stalls are full of fresh vegetables, "
+        "bright fruit, and flowers. I like to walk slowly, compare prices, and talk to the sellers "
+        "I "
+        "know. A short list helps me avoid buying too much. On the way back, I stop for a hot drink"
+        " and "
+        "watch the street wake up."
+    ),
+    "p3": (
+        "Learning a new skill takes patience. At first every step feels slow, and small mistakes "
+        "are "
+        "common. With a little practice each day, things begin to feel natural. I keep short notes,"
+        " "
+        "review them at night, and try again the next morning. Progress is rarely fast, but it adds"
+        " up "
+        "over a few weeks."
+    ),
+    "p4": (
+        "A good weekend trip needs very little planning. Pick a place a few hours away, pack light,"
+        " and "
+        "leave early to beat the traffic. Try the local food, walk around without a fixed plan, and"
+        " "
+        "talk to people you meet. Even two days away can feel like a real break from the usual "
+        "routine."
+    ),
+}
+
+
+def read_text_id(session_id: str) -> str:
+    """O6: ``p<k>``, k = (first byte of sha256(session id) mod 4) + 1."""
+    digest = hashlib.sha256(str(session_id).encode("utf-8")).digest()
+    return f"p{digest[0] % 4 + 1}"
+
+
+def read_sentences(text_id: str) -> tuple[str, str]:
+    """O8: the first two sentences of a passage (the spoken fallback)."""
+    parts = re.split(r"(?<=[.!?])\s+", READ_TEXTS[text_id].strip())
+    return parts[0], parts[1]

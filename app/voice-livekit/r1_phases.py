@@ -212,6 +212,9 @@ class R1PhaseMachine:
         self._s_paused_at: float | None = None
         self._s_pause_total = 0.0
         self._s_pause_at_roleplay = 0.0
+        # Design v2 O10: S credited for the opening's small talk and read-aloud.  A sibling of the
+        # media-pause total (``_integrity_media_mark`` reads ``media_paused_seconds`` as media-only).
+        self._s_credit_total = 0.0
 
     def transition(self, target: R1Phase) -> None:
         """Move only along an allowed edge and accurately maintain the paused role-play clock.
@@ -255,7 +258,9 @@ class R1PhaseMachine:
             self._activated_at = now
         if target is R1Phase.ROLEPLAY and self._roleplay_started is None:
             self._roleplay_started = now
-            self._s_pause_at_roleplay = getattr(self, "_s_pause_total", 0.0)
+            self._s_pause_at_roleplay = getattr(self, "_s_pause_total", 0.0) + getattr(
+                self, "_s_credit_total", 0.0
+            )
 
     def begin_disconnect(self) -> None:
         """Enter the reconnect pause from a live phase and retain exactly one resume target."""
@@ -310,6 +315,12 @@ class R1PhaseMachine:
             paused += max(0.0, self._clock() - paused_at)
         return paused
 
+    def credit_session_seconds(self, span: float) -> None:
+        """Design v2 O10: ``span`` seconds of the opening's small talk and read-aloud do not count
+        toward S (every S budget, the icebreaker's included, keeps them)."""
+        if span > 0:
+            self._s_credit_total = getattr(self, "_s_credit_total", 0.0) + float(span)
+
     @property
     def session_elapsed(self) -> float:
         """Return total wall time; the residency cap intentionally includes all pauses."""
@@ -319,7 +330,8 @@ class R1PhaseMachine:
     def session_clock(self) -> float:
         """Return S: wall time since activation (the first OPENING), or since start before it."""
         origin = self.started_at if self._activated_at is None else self._activated_at
-        return max(0.0, self._clock() - origin - self.media_paused_seconds)
+        credit = getattr(self, "_s_credit_total", 0.0)
+        return max(0.0, self._clock() - origin - self.media_paused_seconds - credit)
 
     @property
     def roleplay_elapsed(self) -> float:
