@@ -251,11 +251,25 @@ def test_both_switches_default_off() -> None:
     assert (s.identity_live, s.voice_enrol_guarded) == ("off", "off")
 
 
-def test_the_watcher_switches_are_registered_in_the_environment_contract() -> None:
-    """SECTION 0.6: every switch is registered in config/environment.schema.json (and its example)."""
+def test_the_watcher_switches_are_registered_in_the_watchers_config_and_not_in_the_env_schema() -> None:
+    """SECTION 0.6 as amended: the watcher's switches live in ``r1_watch/config.py`` only, like every
+    earlier watcher switch. The environment schema has no r1-watch component and the env-contract
+    script cannot see reads made through the mapping given to ``load_settings``, so a schema entry
+    would break that script: neither name may appear there."""
+    config_src = (REPO / "app" / "r1-watch" / "r1_watch" / "config.py").read_text(encoding="utf-8")
     schema = (REPO / "config" / "environment.schema.json").read_text(encoding="utf-8")
-    for name in ("R1_WATCH_IDENTITY_LIVE", "R1_WATCH_VOICE_ENROL_GUARDED"):
-        assert name in schema, f"{name} is not declared in config/environment.schema.json"
+    for name, attr, word in (
+        ("R1_WATCH_IDENTITY_LIVE", "identity_live", "invalid_identity_live"),
+        ("R1_WATCH_VOICE_ENROL_GUARDED", "voice_enrol_guarded", "invalid_voice_enrol_guarded"),
+    ):
+        assert re.search(rf'identity_switch\(env, "{name}", "{attr}"\)', config_src), f"{name} is not read in config.py"
+        assert name not in schema, f"{name} must not be declared in config/environment.schema.json"
+        assert getattr(load_settings(GOOD_ENV), attr) == "off"
+        for raw in ("off", "log", "on"):
+            assert getattr(load_settings({**GOOD_ENV, name: raw}), attr) == raw
+        with pytest.raises(ConfigError) as err:
+            load_settings({**GOOD_ENV, name: "maybe"})
+        assert str(err.value) == word
 
 
 # ── the bind's identity block (SECTION 0.3) ──────────────────────────────────────────────────────

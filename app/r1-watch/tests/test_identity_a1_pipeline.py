@@ -285,3 +285,67 @@ def test_lexys_voice_in_the_candidates_microphone_with_still_lips_opens_no_lip_e
         msgs.append(audio_message(bot, BOT_PID, t, tone_pcm(100, freq=400.0)))
     drive(pipe, msgs)
     assert pipe.live_lips is not None and pipe.live_lips.episodes == 0
+
+
+# ── follow-up: what the rollback fix promises at the pipeline ───────────────────────────────────
+
+
+def _rolled_back(mode: str) -> tuple[CallPipeline, list[Any], list[dict[str, Any]], int]:
+    """A call in ``mode`` that reaches a lip/voice episode (the second voice), then a re-bind without
+    the block while it is open. Returns the pipe, outs, the rest of the messages and outs' length."""
+    pipe, outs = pipe_for(mode)
+    msgs = list(call(pipe.bind.recall_bot_id, [Part(0, 120), Part(120, 300, hz=330.0, lips="still")], seconds=300))
+    cut = len(msgs) * 160 // 300  # about 160 s in: 40 s into the second voice
+    drive(pipe, msgs[:cut])
+    mark = len(outs)
+    pipe.update_bind(replace(pipe.bind, identity=None))
+    return pipe, outs, msgs[cut:], mark
+
+
+def test_rollback_in_on_ends_the_open_live_episode_as_superseded_and_publishes_nothing_live_after() -> None:
+    pipe, outs, rest, mark = _rolled_back("on")
+    assert any(i is not None and (i.voice == "mismatch" or i.lips == "still") for i in presence_identities(outs[:mark]))
+    ended = [o for o in outs[mark:] if isinstance(o, FlagOut) and o.kind == "end" and o.episode.measured.get("ended_by") == "superseded"]
+    assert ended, "the open live episode did not end as superseded"
+    after = len(outs)
+    drive(pipe, rest)
+    pipe.finish()
+    assert all(i is None for i in presence_identities(outs[after:]))
+    assert not [o for o in outs[after:] if isinstance(o, FlagOut) and o.episode.measured.get("live") == 1]
+    assert pipe.identity_stats() is None and pipe.live_hub is None and pipe.live_lips is None and pipe.shadow is None
+    assert pipe.identity_mode == "off" and pipe.identity.live is False
+
+
+def test_rollback_in_log_drops_the_shadow_and_its_numbers() -> None:
+    pipe, outs, rest, _ = _rolled_back("log")
+    assert pipe.shadow is None and pipe.live_hub is None and pipe.identity_stats() is None
+    drive(pipe, rest)
+    pipe.finish()
+    assert all(i is None for i in presence_identities(outs))
+
+
+@pytest.mark.parametrize("mode", ["log", "on"])
+def test_a_later_rebind_with_the_block_does_not_bring_the_live_hub_back(mode: str) -> None:
+    pipe, outs, rest, _ = _rolled_back(mode)
+    pipe.update_bind(replace(pipe.bind, identity=BLOCK))
+    after = len(outs)
+    drive(pipe, rest)
+    assert pipe.identity_mode == "off" and pipe.identity.live is False
+    assert pipe.live_hub is None and pipe.shadow is None and pipe.live_lips is None
+    assert all(i is None for i in presence_identities(outs[after:]))
+
+
+def test_rollback_before_any_media_is_quiet_and_today_runs_from_the_start() -> None:
+    pipe, outs = pipe_for("on")
+    pipe.update_bind(replace(pipe.bind, identity=None))
+    assert pipe.identity_mode == "off" and pipe.identity.live is False
+    today, today_outs = pipe_for("off", block=None)
+    msgs = list(call(pipe.bind.recall_bot_id, SWAP, seconds=240))
+    drive(pipe, msgs)
+    drive(today, msgs)
+    pipe.finish()
+    today.finish()
+    # the same flags as today (the hub was built live, so ids and counters may differ: compare kinds)
+    assert [(o.kind, o.episode.rule_id) for o in outs if isinstance(o, FlagOut)] == [
+        (o.kind, o.episode.rule_id) for o in today_outs if isinstance(o, FlagOut)
+    ]

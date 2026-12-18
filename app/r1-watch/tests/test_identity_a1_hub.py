@@ -755,3 +755,143 @@ def test_stats_after_a_whole_call_pass_the_apis_strict_schema() -> None:
             assert value == pytest.approx(round(value, 2)), key
     text = repr(stats)
     assert "array" not in text and "e-" not in text
+
+
+# ── follow-up: the fixes (rollback, sliding stretch, silence) ────────────────────────────────────
+
+
+def _until_start(call: Call, rule_id: str, limit_s: float, **kw: Any) -> float | None:
+    """Run in ticks until ``rule_id`` starts; the seconds it took, or None within ``limit_s``."""
+    t0 = call.t
+    while call.t - t0 < limit_s * 1000:
+        if starts(call.run(0.256, **kw), rule_id):
+            return (call.t - t0) / 1000
+    return None
+
+
+@pytest.mark.parametrize("pause_s", [0, 5])
+def test_a_second_voice_with_still_lips_opens_within_about_9_s(pause_s: int) -> None:
+    call = locked_call()
+    if pause_s:
+        call.run(pause_s)
+    took = _until_start(call, "voice_mismatch", 20, hz=B_HZ, lips="still")
+    assert took is not None and took <= 11.5, took
+    assert call.h.voice_drift == 0 and call.h.voice_low_unclear == 0
+
+
+def test_a_stretch_straddling_two_speakers_never_counts_as_drift_and_never_adapts() -> None:
+    call = locked_call()
+    for _ in range(3):
+        call.run(6, hz=A_HZ)
+        call.run(4, hz=B_HZ, lips="still")
+    h = call.h
+    assert h.voice_drift == 0 and h.voice_adapted == 0 and len(h._templates) == 1
+    assert h._match(VOICES[B_HZ // 10]) < 0.3
+
+
+def test_drift_is_counted_once_per_non_overlapping_stretch() -> None:
+    call = locked_call(enrol="log")  # no adaptation: the drift goes on for the whole run
+    call.run(45, hz=D1_HZ)
+    # about 44 s net of drifted speech: at most one count per 9 s stretch, never once per check
+    assert 3 <= call.h.voice_drift <= 5, call.h.voice_drift
+    assert call.h.voice_low_unclear == 0
+
+
+def test_unclear_is_counted_once_per_non_overlapping_stretch() -> None:
+    call = locked_call()
+    call.run(45, hz=B_HZ, video=False)
+    assert 3 <= call.h.voice_low_unclear <= 5, call.h.voice_low_unclear
+    assert call.h.voice_drift == 0
+
+
+@pytest.mark.parametrize("hz", [A_HZ, D1_HZ])
+def test_an_honest_candidate_who_pauses_and_resumes_with_moving_lips_never_opens(hz: int) -> None:
+    call = locked_call()
+    out: list[Any] = []
+    for gap in (2, 5, 9, 3, 12):
+        out += call.run(7, hz=hz)
+        out += call.run(gap)
+    assert not starts(out, "voice_mismatch")
+    if hz == A_HZ:
+        assert call.h.voice_drift == 0 and call.h.voice_low_unclear == 0
+
+
+def test_silence_reads_unknown_while_open_and_mismatch_again_when_the_voice_resumes() -> None:
+    call = locked_call()
+    open_by_lips(call)
+    call.run(31)
+    assert call.h.voice_word(call.t) == "unknown" and call.h.voice_rule.open is not None  # type: ignore[union-attr]
+    call.run(4, hz=B_HZ, lips="still")
+    assert call.h.voice_word(call.t) == "mismatch"
+
+
+# ── follow-up: the rollback (a re-bind without the identity block) ──────────────────────────────
+
+
+def test_rollback_ends_an_open_voice_episode_as_superseded() -> None:
+    call = locked_call()
+    open_by_lips(call)
+    out = call.h.stop_live(call.t)
+    got = ends(out, "voice_mismatch")
+    assert len(got) == 1 and got[0].episode.measured["ended_by"] == "superseded"
+    assert call.h.live is False and call.h.voice_rule is not None and call.h.voice_rule.open is None
+    assert not isinstance(call.h.voice_rule, ct.LiveVoiceRule)
+
+
+def test_rollback_ends_an_open_face_episode_as_superseded_and_today_closes_on_one_good() -> None:
+    call = locked_call()
+    assert starts(call.run(14, who=2), "face_mismatch")
+    got = ends(call.h.stop_live(call.t), "face_mismatch")
+    assert len(got) == 1 and got[0].episode.measured["ended_by"] == "superseded"
+    assert call.h.face_rule is not None and call.h.face_rule._clear is None
+
+
+def test_after_rollback_face_checks_return_to_the_10_s_slot() -> None:
+    call = locked_call()
+    call.h.stop_live(call.t)
+    before = call.h.face_checks
+    call.run(30, who=1)
+    assert 2 <= call.h.face_checks - before <= 4
+
+
+def test_after_rollback_the_locked_template_stays_and_adapted_ones_go() -> None:
+    call = locked_call()
+    call.run(32, hz=D1_HZ)
+    assert call.h.voice_adapted == 1 and call.h._match(VOICES[D1_HZ // 10]) > 0.9
+    call.h.stop_live(call.t)
+    h = call.h
+    assert h.voice_status == "done"
+    assert h._match(VOICES[A_HZ // 10]) > 0.9
+    assert h._match(VOICES[D1_HZ // 10]) < 0.3
+
+
+def test_after_rollback_no_live_rule_judges_and_nothing_is_dropped_for_span() -> None:
+    call = locked_call()
+    call.h.stop_live(call.t)
+    dropped = call.h.voice_span_dropped
+    out = call.run(2, hz=A_HZ)
+    out += call.run(3)
+    out += call.run(2, hz=A_HZ)
+    out += call.run(30, hz=B_HZ, lips="still")
+    assert call.h.voice_span_dropped == dropped
+    assert all(e.episode.measured.get("live") != 1 for e in out if isinstance(e, RuleEvent))
+
+
+def test_rollback_during_collecting_hands_over_the_candidates_windows_only() -> None:
+    call = Call(live_hub())
+    call.run(10, hz=A_HZ)
+    call.run(12, hz=B_HZ, lips="still")  # refused by the guards
+    h = call.h
+    assert h.voice_status == "collecting" and h._admitted and h.enrol_rejected["lips"] > 0
+    handed = len(h._admitted)
+    h.stop_live(call.t)
+    assert len(h._enrol) == handed
+    assert all(cos(e, VOICES[A_HZ // 10]) > 0.9 for _, e in h._enrol)
+    call.run(45, hz=A_HZ)
+    assert h.voice_status == "done"
+    assert template_cos(h, VOICES[A_HZ // 10]) > 0.9 and template_cos(h, VOICES[B_HZ // 10]) < 0.3
+
+
+def test_rollback_of_a_hub_that_is_not_live_does_nothing() -> None:
+    h = plain_hub()
+    assert h.stop_live(T0) == [] and h.live is False
