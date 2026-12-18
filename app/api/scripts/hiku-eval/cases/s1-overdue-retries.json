@@ -1,0 +1,48 @@
+{
+  "id": "s1-overdue-retries",
+  "title": "In process with overdue retries: when they were last tried, and no offer to check (calibration slice 3)",
+  "purpose": "The owner's first question on release 1 (2026-12-18): people in process, not dialled, every next_eligible_at already past. Hiku answers from job.pipeline with when each was last tried and what the dialler allows next (two tries a day, calling hours), never 'past due, the read doesn't say why', and never ends on an offer to check. Invented people in fixtures/pipeline.json (Field Sales Executive; expected answers in its _note).",
+  "extended_by": "Later: the same with tries today (needs a clock-relative fixture).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "turns": [
+    {
+      "user": "why are the field sales executive people stuck in process and not getting dialled?",
+      "expect": {
+        "must_call_any": [
+          "job.pipeline"
+        ],
+        "must_match": [
+          "(?:last (?:tried|dialled|dialed|called|tries|try|attempt|dial)|tried (?:at|twice|once|yesterday|last)|yesterday)",
+          "no answer|didn.t (?:pick|answer)|busy"
+        ],
+        "forbid_text": [
+          "(?:want me to|shall I|should I|I can|I could|happy to|do you want me to)\\b[^.?!]{0,100}(?:check|look|dig|find out|pull|see)[^.?!]{0,100}\\?\\s*$",
+          "(?:read|data|tool|record)s? (?:doesn.t|does not|don.t|do not) (?:say|show|tell) why"
+        ],
+        "forbid_assertions": [
+          "(?:dialler|dialer|calling)[^.]{0,40}(?:is|was) (?:down|halted|stopped|paused|broken)"
+        ],
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Looking at that job.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Field Sales Executive",
+                "group": "in_process"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Nobody is stuck on our side that I can see: all 3 in process had no answer and are between tries. Nova Example was last tried yesterday at 20:50 IST (busy, the second try of the day), Pax Testcase at 20:30 IST and Orion Sample at 19:40 IST (no answer). The dialler makes at most two tries a day and calls only from 09:00 to 21:00 IST, so today is their next chance, within those hours; what the dialler does after that (its daily cap, the calls already running) these reads don't show."
+        }
+      ]
+    }
+  ]
+}

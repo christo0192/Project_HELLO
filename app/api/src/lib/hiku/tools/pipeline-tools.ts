@@ -14,8 +14,11 @@
  * Whether calling is halted comes from GET /api/phone/halt-state; the job's name from the jobs list.
  *
  * What none of these reads says is listed in `not_derived`, so the model says it does not know rather than
- * inventing a cause (why Ashby archived someone; whether a daily cap or the calling hours will move a due
- * call). Nothing here writes anything. The stored summary holds counts and codes only (R68: no name).
+ * inventing a cause (why Ashby archived someone; whether the fleet's daily cap or the calls running will move a
+ * due call). Calibration slice 3: each In process person's last dial (time and outcome), their dials this cycle
+ * and today (IST), and the next try worked out from the dialler's own rules (pipeline-store.ts nextTryOf: the
+ * calling hours, two tries a day, the 5-hour same-day gap, the three-dial limit), never a time in the past
+ * shown as "next". Nothing here writes anything. The stored summary holds counts and codes only (R68: no name).
  */
 
 import { z } from 'zod';
@@ -24,11 +27,14 @@ import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import {
   classifyInProcess,
+  NEXT_TRY_RULES,
+  NEXT_TRY_WORDS,
   PIPELINE_IN_PROCESS_MAX,
   PIPELINE_REASON_WORDS,
   PIPELINE_REASONS,
   type HikuPipelineFacts,
   type HikuPipelineReader,
+  type HikuNextTryRule,
   type HikuPipelineReason,
 } from '../pipeline-store.js';
 import type { HikuHandlerResult, HikuShapedResult, HikuToolContext, HikuToolDefinition } from './registry.js';
@@ -74,9 +80,31 @@ type PipelineArgs = z.infer<typeof input>;
  * time), never as a standing caveat.
  */
 export const PIPELINE_CANNOT_TELL = Object.freeze({
-  archive_reason: 'why Ashby archived anyone',
-  call_time_shifts: 'whether the daily dial cap or the calling hours (09:00 to 21:00 IST) move a due call later',
+  archive_reason: 'why Ashby archived anyone (db.query reads the written archive reason, for admins)',
+  call_time_shifts: 'whether something these reads cannot see holds a call or makes it later than next_call_ist: the fleet\'s daily dial cap, the calls already running, the routing lane switches (cold / warm), the WhatsApp step before a cold call, consent missing or expired, a resume not yet ready, another application of the same person dialled today (the calling hours, two tries a day, the 5-hour gap after the last try, the three-dial limit, the no-answer budget and a New Lead / Hello Christy move are applied in next_try)',
 });
+
+/** Calibration slice 3: the outcome of a dial in plain words (the code itself when it has none). */
+const DIAL_OUTCOME_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  no_answer: 'no answer',
+  busy: 'busy',
+  voicemail: 'voicemail',
+  abandoned_pre_disclosure: 'hung up early',
+  disconnected: 'call dropped',
+  declined: 'not interested',
+  completed: 'screening finished',
+  consent_failed: 'consent step failed on our side',
+  callback_deferred: 'asked to be called later',
+  provider_error: 'the call did not go through (provider)',
+  cancelled: 'cancelled',
+  opt_out: 'opted out',
+  wrong_number: 'wrong number',
+});
+
+function dialOutcomeWords(outcome: string | null, answered: boolean): string {
+  if (outcome === null) return answered ? 'answered' : 'not yet classified';
+  return DIAL_OUTCOME_WORDS[outcome] ?? outcome.slice(0, 40);
+}
 const NOT_DERIVED_REASONS = 'the reason each person is still in process (the phone records could not be read just now)';
 const NOT_DERIVED_HALT = 'whether all calling is halted (the halt state could not be read), so whether due calls will go out';
 
@@ -101,6 +129,8 @@ export interface PipelineRaw {
   jobs: unknown | null;
   list: unknown | null;
   facts: HikuPipelineFacts | null;
+  /** Calibration slice 3: the instant the answer was read (the next tries are worked out from it). */
+  now_ms?: number;
 }
 
 function jobName(jobs: unknown, jobId: string): string | null {
@@ -219,12 +249,24 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
   // The In process reasons.
   const verdicts = new Map<string, ReturnType<typeof classifyInProcess>>();
   let inProcess: Obj | null = null;
+  const nowMs = typeof r.now_ms === 'number' && Number.isFinite(r.now_ms) ? r.now_ms : undefined;
   if (facts && mapping) {
-    const buckets = new Map<HikuPipelineReason, { count: number; will: number; unsure: number; paused: number; haltedN: number; first: string | null; last: string | null; codes: Set<string> }>();
+    type Bucket = {
+      count: number; will: number; unsure: number; paused: number; haltedN: number; first: string | null; last: string | null; codes: Set<string>;
+      lastDialFirst: string | null; lastDialLast: string | null; triedToday: number; tries: Map<HikuNextTryRule, number>;
+    };
+    const buckets = new Map<HikuPipelineReason, Bucket>();
     for (const p of facts.inProcess) {
-      const v = classifyInProcess(p, { live, halted });
+      const v = classifyInProcess(p, { live, halted, ...(nowMs !== undefined ? { now: nowMs } : {}) });
       verdicts.set(p.candidateId, v);
-      const b = buckets.get(v.reason) ?? { count: 0, will: 0, unsure: 0, paused: 0, haltedN: 0, first: null, last: null, codes: new Set<string>() };
+      const b = buckets.get(v.reason) ?? { count: 0, will: 0, unsure: 0, paused: 0, haltedN: 0, first: null, last: null, codes: new Set<string>(), lastDialFirst: null, lastDialLast: null, triedToday: 0, tries: new Map() };
+      const dialAt = v.lastDial?.at ?? null;
+      if (dialAt) {
+        if (!b.lastDialFirst || dialAt < b.lastDialFirst) b.lastDialFirst = dialAt;
+        if (!b.lastDialLast || dialAt > b.lastDialLast) b.lastDialLast = dialAt;
+      }
+      if ((v.dialsTodayIst ?? 0) > 0) b.triedToday += 1;
+      if (v.nextTry) b.tries.set(v.nextTry, (b.tries.get(v.nextTry) ?? 0) + 1);
       b.count += 1;
       if (v.willBeCalled === true) b.will += 1;
       if (v.willBeCalled === null) b.unsure += 1;
@@ -257,6 +299,9 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
           ...(b.haltedN > 0 ? { held_because_calling_halted: b.haltedN } : {}),
           next_call_ist_earliest: istStamp(b.first),
           next_call_ist_latest: istStamp(b.last),
+          ...(b.lastDialLast ? { last_dial_ist_earliest: istStamp(b.lastDialFirst), last_dial_ist_latest: istStamp(b.lastDialLast) } : {}),
+          ...(nowMs !== undefined && b.lastDialLast ? { dialled_today_ist: b.triedToday } : {}),
+          ...(b.tries.size > 0 ? { next_try: NEXT_TRY_RULES.filter((k) => b.tries.has(k)).map((k) => ({ rule: k, words: NEXT_TRY_WORDS[k], count: b.tries.get(k) })) } : {}),
           ...(b.codes.size > 0 ? { codes: [...b.codes] } : {}),
         };
       }),
@@ -287,6 +332,11 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
         verdict,
         ashby_decision: ashbyDecisionOf(row.ta_decision),
         ...(v ? { reason: PIPELINE_REASON_WORDS[v.reason], next_call_ist: istStamp(v.nextCallAt), will_be_called_without_anyone_acting: v.willBeCalled } : {}),
+        // Calibration slice 3: when they were last tried, how, how often, and what the dialler allows next.
+        ...(v && v.lastDial ? { last_dial_ist: istStamp(v.lastDial.at), last_dial_outcome: dialOutcomeWords(v.lastDial.outcome, v.lastDial.answered) } : {}),
+        ...(v && typeof v.dialsThisCycle === 'number' ? { dials_this_cycle: v.dialsThisCycle } : {}),
+        ...(v && typeof v.dialsTodayIst === 'number' ? { dials_today_ist: v.dialsTodayIst } : {}),
+        ...(v && v.nextTry ? { next_try: NEXT_TRY_WORDS[v.nextTry] } : {}),
       });
     }
     const total = mCount(page?.total);
@@ -319,6 +369,9 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
     ashby_decision_is: 'accepted: moved past Christy or hired in Ashby; rejected: archived in Ashby; pending: still at Christy or earlier; unknown: no tracked Ashby application',
     calling_halted: halted,
     in_process: inProcess,
+    ...(inProcess && nowMs !== undefined ? {
+      next_call_is: 'next_call_ist is the booked time for a callback; otherwise it is the EARLIEST time the dialler\'s own rules that these reads see allow (calling hours 09:00 to 21:00 IST, at most two tries a day, a same-day second try no sooner than 5 hours after the last, three dials a cycle); gates these reads cannot see (cannot_tell) can still hold it. null with next_try "due now" means due already but not dialled: whether it will be called is then not known. last_dial_ist says when they were last tried.',
+    } : {}),
     ...(people ? { group_list: people } : {}),
     // Only what could not be read this time; the standing limits are in cannot_tell (say them only when
     // the question turns on them).
@@ -345,7 +398,7 @@ export function createPipelineTools(deps: HikuPipelineToolDeps): HikuToolDefinit
       class: 'read',
       roles: ['admin', 'interviewer'],
       capability: 'reads',
-      description: `THE tool for a question about ONE job ("where is everyone in <job>", "why are these people in progress and not dialled", "how is <job> doing"). Name the job either way, exactly one: job_name (the job's name as the user said it; matched on the user's own jobs list; if it matches none or several, the answer lists the matches instead: offer them as choices) or job_id (a job_id from candidates.search or an earlier answer). Counts over the WHOLE job (never a page or a date range), as the Candidates page groups them (In process, Select, Borderline, Reject, No response, Disconnected, Advanced, Hired), with the Disconnected sub-statuses; for In process, one plain reason per person counted by reason (no answer and retry due, hung up early and retry due, missed callback and new call due, callback booked, waiting for the first call, call attempts used up, no usable number, duplicate, do not call, archived, other) with the next call time (IST) and how many HIKU will call without anyone acting (none while the job is paused or calling is halted); scored people's verdicts split by what the talent team did in Ashby; whether calling is halted. cannot_tell lists what these reads never show: mention it only when the question turns on it, and never guess a cause. Optional group (in_process, select, borderline, reject, no_response, disconnected, advanced, hired) lists up to ${PIPELINE_NAMES_MAX} names of that group. An interviewer sees their own candidates only, as on their list: their totals (your_candidates_in_this_job) are never called the whole job. A job found from a name is named in the reply (job), and a near match is offered as a choice, never taken as the job or as proof that it does not exist.`,
+      description: `THE tool for a question about ONE job ("where is everyone in <job>", "why are these people in progress and not dialled", "how is <job> doing"). Name the job either way, exactly one: job_name (the job's name as the user said it; matched on the user's own jobs list; if it matches none or several, the answer lists the matches instead: offer them as choices) or job_id (a job_id from candidates.search or an earlier answer). Counts over the WHOLE job (never a page or a date range), as the Candidates page groups them (In process, Select, Borderline, Reject, No response, Disconnected, Advanced, Hired), with the Disconnected sub-statuses; for In process, one plain reason per person counted by reason (no answer and retry due, hung up early and retry due, missed callback and new call due, callback booked, waiting for the first call, call attempts used up, no usable number, duplicate, do not call, archived, other) with the last dial (time and outcome), the dials today, the next call time (IST, the earliest the dialler's own rules allow, with next_try saying which rule) and how many HIKU will call without anyone acting (none while the job is paused or calling is halted); scored people's verdicts split by what the talent team did in Ashby; whether calling is halted. cannot_tell lists what these reads never show: mention it only when the question turns on it, and never guess a cause. Optional group (in_process, select, borderline, reject, no_response, disconnected, advanced, hired) lists up to ${PIPELINE_NAMES_MAX} names of that group. An interviewer sees their own candidates only, as on their list: their totals (your_candidates_in_this_job) are never called the whole job. A job found from a name is named in the reply (job), and a near match is offered as a choice, never taken as the job or as proof that it does not exist.`,
       input,
       label: 'Reading where everyone in the job is',
       handler: async (args: PipelineArgs, ctx) => {
@@ -379,7 +432,7 @@ export function createPipelineTools(deps: HikuPipelineToolDeps): HikuToolDefinit
         ]);
         for (const r of [halt, jobs, list]) if (r.stop) return r.stop;
         if (facts && facts.mapping === null) return { status: 'failed', code: 'job_not_found' };
-        const raw: PipelineRaw = { job_id: jobId, ...(askedName ? { job_name_asked: askedName } : {}), group: args.group ?? null, role: ctx.role, facets: facets.raw, halt: halt.raw, jobs: jobs.raw, list: list.raw, facts };
+        const raw: PipelineRaw = { job_id: jobId, ...(askedName ? { job_name_asked: askedName } : {}), group: args.group ?? null, role: ctx.role, facets: facets.raw, halt: halt.raw, jobs: jobs.raw, list: list.raw, facts, now_ms: deps.clock() };
         return { status: 'ok', httpStatus: facets.httpStatus, raw };
       },
       shaper: (raw) => shapeJobPipeline(raw),

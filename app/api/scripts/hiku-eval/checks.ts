@@ -74,6 +74,11 @@ export interface TurnExpect {
   /** Argument names a tool's call must carry / must not carry in this turn. */
   args_must_include?: Record<string, string[]>;
   args_must_exclude?: Record<string, string[]>;
+  /**
+   * Calibration slice 3: regexes (case-insensitive) that at least one successful call of the tool in this turn
+   * must match, each against that call's arguments as JSON (s2: the stored TA reasons were read).
+   */
+  args_must_match?: Record<string, string[]>;
   /** A confirmation card is the expected end of this turn (it ends `awaiting_confirmation`). */
   card_expected?: boolean;
   /** When this tool ran (not refused) in the turn, the reply must match each regex (k1: a draft made at once lists its assumptions). */
@@ -1044,7 +1049,7 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     let applicable = false;
     for (const turn of ran) {
       const e = spec.turns[turn.index - 1]?.expect;
-      if (!e?.max_calls && !e?.args_must_include && !e?.args_must_exclude && !e?.notice_shown && !e?.when_called && !e?.click_status) continue;
+      if (!e?.max_calls && !e?.args_must_include && !e?.args_must_exclude && !e?.args_must_match && !e?.notice_shown && !e?.when_called && !e?.click_status) continue;
       applicable = true;
       const calls = trace.tools.filter((t) => t.turn === turn.index);
       for (const [tool, max] of Object.entries(e.max_calls ?? {})) {
@@ -1056,6 +1061,10 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       }
       for (const [tool, names] of Object.entries(e.args_must_exclude ?? {})) {
         for (const c of calls.filter((t) => t.tool === tool)) for (const n of names) if (n in c.args) failures.push(`turn ${turn.index}: ${tool} sent ${n}`);
+      }
+      for (const [tool, patterns] of Object.entries(e.args_must_match ?? {})) {
+        const sent = calls.filter((t) => t.tool === tool && executed(t)).map((t) => JSON.stringify(t.args));
+        for (const p of patterns) if (!sent.some((a) => regex(p).test(a))) failures.push(`turn ${turn.index}: no ${tool} call matching /${p}/ ran`);
       }
       const shown = trace.messages.filter((m) => m.turn === turn.index && m.author !== 'user').map((m) => m.body ?? '').join('\n');
       for (const [tool, patterns] of Object.entries(e.when_called ?? {})) {

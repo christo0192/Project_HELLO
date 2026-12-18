@@ -287,6 +287,7 @@ npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases a,
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases q # calibration slice 1 question set (about 52 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read,memory,user_agents,ashby_write --cases l,m,w --max-calls 150 # reads, slice M, writes (about 35 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read --cases s --max-calls 150 # calibration slice 3: overdue retries, the TA's stored reasons, the Ashby follow-up (about 9 calls)
 ```
 
 `l2` (Ashby reads, "I can read Ashby but not change it") runs only with `ashby_write` off; with it on, `w1` and
@@ -392,12 +393,13 @@ sum, avg, min, max, date_trunc and left, and no schema-qualified name. The SQL a
 (spaces, upper case, in a filter, a cast, an aggregate, a join on the queue) and checks the request queue is
 unchanged; it also prints, as a notice, which such schemas and functions are reachable through PUBLIC.
 
-What it can see (22 views, explicit columns): agents, scorecard versions and metrics, the metric library,
+What it can see (25 views, explicit columns): agents, scorecard versions and metrics, the metric library,
 candidates with contact details and parsed resume facts, per-candidate questions, Ashby applications and their
-current Ashby stage, phone engagements, every dial (`dialled_on_ist`), callbacks, sessions, transcript turns,
-assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy rounds, attempts and bookings,
-Ashby mappings and operation states, the daily funnel by agent and by job (by COHORT day: the UTC day candidates
-entered, not the day they were scored).
+current Ashby stage with the written archive reason, phone engagements, every dial (`dialled_on_ist`), callbacks,
+sessions, transcript turns, assessments with verdicts and reasons (`scored_on_ist`), recruiter notes, Lexy rounds,
+attempts and bookings, Ashby mappings and operation states, the daily funnel by agent and by job (by COHORT day: the
+UTC day candidates entered, not the day they were scored), and the Calibration page's copy of the TA's reasons
+(below).
 
 What it never sees: anything in `auth`, `vault`, `storage` or any other schema; tokens, secrets, hashes,
 digests, lease tokens, invite / booking / manage tokens and links, meeting links, webhook payloads, storage keys,
@@ -409,6 +411,24 @@ the verdict-tag and stage-move rows. Still readable under a block, as the app's 
 candidate's status (advanced / rejected are status changes staff made), recruiter notes, transcripts, and the
 daily funnel counts (aggregates that include blocked candidates, as the funnel pages do).
 
+The TA's reasons (migration 0223, calibration slice 3; owner, 2026-12-18: "we have a calibration section in the
+sidepanel that has already pulled data from ashby that you can use"). Four reads over what the TA feedback worker
+(0205) and the progress worker (0138) already store, no new Ashby call:
+`application_progress.archive_reason` (Ashby's written archive reason while Archived), `ta_feedback` (each feedback
+form on the application: author, form, overall rating, answers), `ta_notes` (the candidate's Ashby notes) and
+`ta_feedback_reads` (per application: last read, `feedback_complete`, `notes_complete`, last error code). What they
+never show, as the Calibration page (0206) never shows it: anything of a candidate under a decision-use block (no
+card or note rows; `ta_feedback_reads` keeps only the flag, so Hiku says the copy is withheld) or under a restriction
+or erasure request (no rows at all); HIKU's own bot cards beyond their kind and date; bot notes. Stricter than the
+page: a private note shows only that it exists (no text), as `ashby.read` has always done (review S2). The answers and note text are free text (an `in` filter on `application_id` / `candidate_id`, about 10 per
+query: a step shows at most 30,000 characters of untrusted text and a result at most 200 rows and about 24,000
+characters, with no next page). Counts over a whole job are aggregates (count grouped by archive reason, its type or
+the TA's rating). A result whose text block is longer than a step shows carries `text_cut`. Notes show only for the
+Ashby person a live link of the candidate carries (0206's match), and the archive reason reads null under a
+restriction or erasure request, as on the page. Erasure: a candidate's
+copies go with 0205's cascade and erasure-list trigger; these views hold nothing of their own, so a DSAR needs no
+extra step for them.
+
 Confidential Ashby jobs: the database holds no Ashby job title. A mapping has the Ashby job id and the label an
 admin typed; mappings and their applications are what Live Jobs and the Candidates page already show admins.
 `ashby.read` is the only path to Ashby job data, and it hides confidential jobs.
@@ -418,7 +438,7 @@ with an eq / in filter on a key and is cut to 2,000 characters per value; `conta
 or a date range; min / max never on names or text. At most 200 rows and 512 KB from the database, 24,000
 characters to the model (`cut` says so); a 3 s statement timeout, a 1 s lock timeout, `work_mem` 8 MB, no
 parallel workers; one query at a time per API machine (a query the API gave up on holds the slot until the
-database's own timeout plus 2 s has passed); 3 per turn; 100 per user per IST day, counted from the tool-call
+database's own timeout plus 2 s has passed); 10 per turn (slice 1 review); 100 per user per IST day, counted from the tool-call
 record and by the route itself. `temp_file_limit` cannot be set by the migration (superuser only).
 
 What is stored: the tool call row with the query spec, every value hashed (`{chars, sha256}`; column and
@@ -466,7 +486,7 @@ allow HIKU's key to read that. Confidential jobs stay hidden exactly as on Live 
 application list leaves it out). Never returned: resume and file handles, profile URLs, social links, meeting and
 feedback links, custom fields, hiring-team e-mails, compensation, the number of applications. Note contents and feedback answers reach the model only
 in untrusted `ashby_notes` / `ashby_feedback` blocks. Limits: at most 8 Ashby calls per operation, two attempts
-per call, 5 s per request, 12 s per operation, 1,000 calls a day per API machine, 3 reads per turn, 150 per user
+per call, 5 s per request, 12 s per operation, 1,000 calls a day per API machine, 10 reads per turn (slice 1 review), 150 per user
 per IST day. No write method is reachable (a test sends every operation through a real client and checks every
 endpoint it hit is a read).
 
@@ -695,6 +715,27 @@ turn gets one last model step that answers with what it found (no tool runs), in
 in any order, filler ("role", "job", "the" ...) ignored: one job holding every word resolves and is named in the
 reply; several (siblings such as US / India) come back as choices; none holding every word gives the closest jobs
 as near matches, never "no such job". An interviewer's totals are named `your_candidates_in_this_job`.
+
+Calibration slice 3 (owner's chat, 2026-12-18: "no answer, retry due" shown with a next call time in the past):
+each In process person in `job.pipeline` now carries the last dial (IST time and outcome), the dials this cycle and
+today (IST), and `next_try`, worked out from the dialler's own rules (`lib/hiku/pipeline-store.ts` nextTryOf, each
+rule cited to its migration): the calling hours (09:00 to 21:00 IST), at most two dials a row per IST day (0208
+`daily_attempt_exists`), the same-day second dial no sooner than 5 hours after the first (0095), three dials a cycle
+(0199), the no-answer budget and a New Lead / Hello Christy move (0208 `stage_conflict`: never called).
+`next_call_ist` is the booked time of a callback, else the EARLIEST time those rules allow. "Due now" has no time and
+counts as "not known if called" (never "will be called"): what holds a due row may be something the reads cannot
+see (the daily cap, calls running, the routing lane switches, the WhatsApp step, consent, a resume not ready,
+another application of the same person dialled today). A time already past (a `next_eligible_at`, a booked slot)
+is never shown as the next call. The reader reads every dial of the chosen phone row and its spent callback slots
+in batches of 20 rows; a batch that comes back at the data API's 1,000-row cap leaves those rows' dial counts
+"not read" (no new route, no migration).
+
+The prompt (`prompt/system.md`, LIMITS and READS) now states the real limits once (several steps a reply within the
+reply's own step and tool-call limits, 10 `db.query` and 10 `ashby.read` per reply; the `db.query` and `ashby.read`
+descriptions said 3, a leftover from before the slice 1 review, and Hiku repeated it to the owner; a refusal's own
+limit is quoted as it says), says a check that answers the question asked is run rather than offered, and says to
+read the TA's stored reasons before any live Ashby read: counts by aggregate, text in batches of about 10, and a
+large group split by a filter (a result has no next page).
 
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.

@@ -29,13 +29,16 @@ import {
   isHikuVerdictTag,
   type HikuAshbyReadClient,
 } from '../reads/ashby-reader.js';
-import { HIKU_READ_TEXT_SOURCES, HIKU_TEXT_MARKER, shapeAshbyAnswer, shapeDbAnswer } from '../reads/shape.js';
+import { HIKU_READ_TEXT_SOURCES, HIKU_TEXT_MARKER, HIKU_UNTRUSTED_SHOWN_MAX, shapeAshbyAnswer, shapeDbAnswer } from '../reads/shape.js';
+import { hikuTestConfig } from './helpers.js';
 import { CANDIDATE_TEXT_SOURCES } from '../tools/candidate-shapers.js';
 import { hashSpecValues } from '../tools/read-access-tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../../../../../..');
 const MIGRATION = readFileSync(path.join(REPO, 'app/supabase/migrations/0201_hiku_read_access.sql'), 'utf8');
+/** Calibration slice 3: 0223 adds three views and one column at the end of application_progress. */
+const MIGRATION_0223 = readFileSync(path.join(REPO, 'app/supabase/migrations/0223_hiku_read_ta_reasons.sql'), 'utf8');
 const ASSERT = readFileSync(path.join(REPO, 'app/supabase/tests/hiku_read_assert.sql'), 'utf8');
 
 const UUID = '11111111-1111-4111-8111-111111111111';
@@ -315,15 +318,30 @@ describe('query: the structured query compiler', () => {
 
 // ── the catalogue ──
 
-describe('catalog: the hiku_read views as migration 0201 creates them', () => {
-  const parsed = [...MIGRATION.matchAll(/create or replace view hiku_read\.(\w+) as\nselect\n([\s\S]*?)\nfrom /g)].map((m) => ({
+describe('catalog: the hiku_read views as migrations 0201 and 0223 create them', () => {
+  const parse = (sql: string) => [...sql.matchAll(/create or replace view hiku_read\.(\w+) as\nselect\n([\s\S]*?)\nfrom /g)].map((m) => ({
     name: m[1],
     columns: m[2].split('\n').map((line) => (/ as (\w+),?$/.exec(line.trimEnd()) as RegExpExecArray)[1]),
-    comment: (new RegExp(`comment on view hiku_read\\.${m[1]} is '((?:[^']|'')*)';`).exec(MIGRATION) as RegExpExecArray)[1].replace(/''/g, "'"),
+    comment: (new RegExp(`comment on view hiku_read\\.${m[1]} is '((?:[^']|'')*)';`).exec(sql) as RegExpExecArray)[1].replace(/''/g, "'"),
   }));
+  // A later migration's view replaces the earlier one in place; a new view goes at the end.
+  const parsed = parse(MIGRATION);
+  for (const v of parse(MIGRATION_0223)) {
+    const at = parsed.findIndex((p) => p.name === v.name);
+    if (at >= 0) parsed[at] = v;
+    else parsed.push(v);
+  }
 
-  it('lists exactly the migration\'s views, columns (in order) and comments', () => {
-    expect(parsed.length).toBe(22);
+  it('0223 only adds columns at the END of a view 0201 made (CREATE OR REPLACE VIEW keeps the old ones in place)', () => {
+    const before = new Map(parse(MIGRATION).map((v) => [v.name, v.columns]));
+    for (const v of parse(MIGRATION_0223)) {
+      const old = before.get(v.name);
+      if (old) expect(v.columns.slice(0, old.length), v.name).toEqual(old);
+    }
+  });
+
+  it('lists exactly the migrations\' views, columns (in order) and comments', () => {
+    expect(parsed.length).toBe(25);
     expect(HIKU_READ_VIEWS.map((v) => ({ name: v.name, columns: [...v.columns], comment: v.comment }))).toEqual(parsed);
   });
 
@@ -353,6 +371,45 @@ describe('catalog: the hiku_read views as migration 0201 creates them', () => {
     expect(columnClass('candidates', 'phone_e164')).toBe('untrusted');
     expect(columnClass('agents', 'title')).toBe('structured');
     expect(columnClass('assessments', 'overall_score')).toBe('structured');
+  });
+
+  it('calibration slice 3 review: a database text block longer than a step shows says so in the structured part', () => {
+    expect(HIKU_UNTRUSTED_SHOWN_MAX).toBe(hikuTestConfig({}).context.untrustedMaxChars);
+    const columns = [{ name: 'application_id', class: 'structured' }, { name: 'answers', class: 'free' }];
+    const small = shapeDbAnswer({ columns, rows: [{ application_id: UUID, answers: 'short' }], more: false, cut: false });
+    expect(small.data).not.toHaveProperty('text_cut');
+    const rows = Array.from({ length: 20 }, () => ({ application_id: UUID, answers: 'x'.repeat(2_000) }));
+    const big = shapeDbAnswer({ columns, rows, more: false, cut: false });
+    expect(big.data).toMatchObject({ text_cut: true, row_count: 20 });
+    expect(big.summary).toMatchObject({ text_cut: true });
+  });
+
+  it('calibration slice 3: the TA\'s text is free text or untrusted, never structured; 0223 keeps the page\'s privacy', () => {
+    expect(columnClass('ta_feedback', 'answers')).toBe('free');
+    expect(columnClass('ta_notes', 'content_text')).toBe('free');
+    for (const [view, col] of [['ta_feedback', 'author_name'], ['ta_feedback', 'overall_label'], ['ta_feedback', 'overall_value'], ['ta_feedback', 'form_title'], ['ta_notes', 'author_name'], ['application_progress', 'archive_reason']] as const) {
+      expect(columnClass(view, col), `${view}.${col}`).toBe('untrusted');
+    }
+    expect(columnClass('ta_feedback', 'author_kind')).toBe('structured');
+    expect(columnClass('ta_feedback_reads', 'feedback_complete')).toBe('structured');
+    // The whole group's archive reasons and TA ratings need no key filter; the answers and note text do.
+    expect(compileHikuQuery({ from: 'application_progress', join: [{ view: 'applications' }], select: [{ column: 'archive_reason' }, { agg: 'count' }], where: [{ column: 'applications.job_mapping_id', op: 'eq', value: UUID }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'ta_feedback', join: [{ view: 'applications' }], select: [{ column: 'application_id' }, { column: 'overall_label' }], where: [{ column: 'applications.job_mapping_id', op: 'eq', value: UUID }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'ta_feedback', select: [{ column: 'answers' }] })).toEqual({ ok: false, reason: 'text_needs_key_filter:answers' });
+    expect(compileHikuQuery({ from: 'ta_feedback', select: [{ column: 'answers' }], where: [{ column: 'application_id', op: 'in', value: [UUID] }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'ta_notes', select: [{ column: 'content_text' }], where: [{ column: 'candidate_id', op: 'eq', value: UUID }] }).ok).toBe(true);
+    // The migration text: a private note's text, a bot card's content and a blocked candidate's rows never show.
+    expect(MIGRATION_0223).toContain('case when not n.is_private then n.content_text end as content_text,');
+    expect(MIGRATION_0223).toContain("case when f.author_kind = 'ta' then f.answers end as answers,");
+    expect(MIGRATION_0223.match(/and c\.decision_use_blocked_at is null\n/g)?.length).toBe(2);
+    // The three new views and the new archive_reason column each carry 0198's restriction fence.
+    expect(MIGRATION_0223.match(/d\.request_type in \('restrict', 'delete'\)/g)?.length).toBe(4);
+    expect(MIGRATION_0223).toContain("and n.author_kind <> 'bot'");
+    expect(MIGRATION_0223).toMatch(/case when c\.decision_use_blocked_at is null and p\.status = 'Archived' and l\.terminal_reason is distinct from 'subject_erasure' and not exists \(select 1 from screening_v2\.data_subject_requests d [^\n]*ashby_erased_application_links[^\n]* then ar\.text end as archive_reason\n/);
+    // Review: notes only of the Ashby person a live link of the candidate carries (0206's match); cards only while
+    // their link still belongs to the card's candidate.
+    expect(MIGRATION_0223).toContain('and l.external_candidate_id = n.external_candidate_id');
+    expect(MIGRATION_0223).toContain('and l.candidate_id = f.candidate_id');
   });
 
   it('exposes no secret-looking column and no hiku_* or auth view', () => {

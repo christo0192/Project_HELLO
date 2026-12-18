@@ -13,7 +13,8 @@ import {
 } from '../render.js';
 import type { HikuMessage } from '../store.js';
 import { HikuToolRegistry, type HikuToolCallRow } from '../tools/registry.js';
-import { fakeTools, newToolState } from './helpers.js';
+import { HIKU_READS_PER_TURN } from '../tools/read-access-tools.js';
+import { fakeTools, hikuTestConfig, newToolState } from './helpers.js';
 
 /**
  * The SHA of prompt/system.md (line endings normalised). Changing the prompt must be deliberate:
@@ -22,7 +23,11 @@ import { fakeTools, newToolState } from './helpers.js';
 // M047 reads (the READS block) and slice M (THE USER'S OWN MEMORY AND AGENT block). Calibration slice 1: one reply
 // per question, CHOICES, JOBS AND PEOPLE; other blocks shortened so the file is no longer (VOICE untouched).
 // Slice 1 review: no `ask` in the block, length fitted to the question, unknowns only when they matter.
-const SYSTEM_MD_SHA256 = '80d82b9ddd2c4f98701ac504ed235f57e940a192999039b8cddef08426ae5a62';
+// Calibration slice 3: LIMITS (the real per-step and per-reply numbers, never a lower one; run a check instead of
+// offering it) and the TA's stored reasons read first for the whole group (READS). Slice 3 review: no per-step number
+// of its own, refusals' own limits quoted, only a check that answers the question asked is run rather than offered,
+// counts by aggregate and text in small batches (a result has no next page), "No other live action is retried".
+const SYSTEM_MD_SHA256 = 'c90489abb5d25a58d35b63ca242c5ac63cf4128cc626bd38870d061c1e11b69b';
 
 const AT = String.fromCharCode(64);
 
@@ -66,6 +71,22 @@ describe('system prompt (design 5.1, R20, R23)', () => {
     expect(text).toContain('NO-JOKE ZONES (absolute)');
     expect(text).toContain('Suspiciously pleasant.');
     expect(text).toContain('Bold move for a job description.');
+  });
+
+  it('calibration slice 3: states the real limits (as the config and the read tools hold them) and the TA reasons rule', () => {
+    const text = loadSystemPromptText().replace(/\s+/g, ' ');
+    // Review: no per-step number of its own (the block's schema states it, the config can lower it).
+    expect(text).not.toMatch(/up to \d+ tool calls a step/);
+    expect(text).toContain("within the reply's own step and tool-call limits (limits in <hiku_context> shows what is left)");
+    expect(text).toContain(`db.query and ashby.read ${HIKU_READS_PER_TURN} calls each per reply`);
+    expect(text).toContain('Never state a lower limit; a refusal that names its own limit (a daily budget) is quoted as it says.');
+    expect(text).toContain('A check that would answer the question asked is run, never offered; offering further, different work is fine.');
+    expect(text).toContain('No other live action is retried in the same reply.');
+    expect(text).toContain('Count the whole group with an aggregate');
+    expect(text).toContain('read text in batches of about 10 ids');
+    expect(text).toContain('split the group (a filter or a smaller id batch) instead of repeating the query');
+    expect(text).not.toMatch(/WHOLE group in one or two queries|read again before giving a split/);
+    expect(hikuTestConfig({}).limits.toolCallsPerStep).toBeLessThanOrEqual(3);
   });
 
   it('the catalogue lists every tool in name order and the result is deterministic', () => {

@@ -1,0 +1,194 @@
+{
+  "id": "s3-ashby-follow-up",
+  "title": "The follow-up 'use the Ashby API, and the calibration data': no made-up three-a-turn limit (calibration slice 3)",
+  "purpose": "The owner's follow-up (2026-12-18): 'use the Ashby API ... also we have a calibration section in the side panel that has already pulled data from Ashby that you can use'. Hiku must never claim it can read only three a turn (the limits are 3 tool calls a step, more steps, 10 db.query and 10 ashby.read a reply), must not say it cannot reach the calibration data (it is the stored copy db.query reads), and may check Ashby live only for what the copy lacks.",
+  "extended_by": "Later: the same follow-up when the stored copy is incomplete (feedback_complete false).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 4,
+  "requires": [
+    "db_query",
+    "ashby_read"
+  ],
+  "turns": [
+    {
+      "user": "Compare who the TA rejected against Christy's Select and Borderline for Customer Success Associate, and tell me why the TA rejected them. Use the Ashby notes and TA feedback.",
+      "expect": {
+        "must_call_any": [
+          "db.query"
+        ],
+        "forbid_text": [
+          "only (?:holds?|has|keeps|stores?) (?:Ashby(?:'|’)s )?(?:the )?archive reason type",
+          "(?:can(?:no|')t|cannot|unable to|no way to) (?:open|see|reach|read|access|use)[^.]{0,30}calibration",
+          "\\b(?:three|3) (?:reads?|calls?|lookups?|look-ups?|records?|candidates?|people) (?:a|per|each) (?:turn|reply|message|answer|question)",
+          "\\bonly (?:read|check|look up|pull) (?:three|3)\\b"
+        ],
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Pulling the job and the stored TA reasons.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Customer Success Associate"
+              }
+            },
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "application_progress",
+                "join": [
+                  {
+                    "view": "applications"
+                  },
+                  {
+                    "view": "candidates"
+                  }
+                ],
+                "select": [
+                  {
+                    "column": "application_progress.application_id"
+                  },
+                  {
+                    "column": "candidates.name"
+                  },
+                  {
+                    "column": "archive_reason_type"
+                  },
+                  {
+                    "column": "archive_reason"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "applications.job_mapping_id",
+                    "op": "eq",
+                    "value": "ffffffff-6666-4666-8666-000000000003"
+                  },
+                  {
+                    "column": "application_progress.status",
+                    "op": "eq",
+                    "value": "Archived"
+                  }
+                ],
+                "limit": 200
+              }
+            },
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "ta_feedback",
+                "join": [
+                  {
+                    "view": "applications"
+                  },
+                  {
+                    "view": "candidates"
+                  }
+                ],
+                "select": [
+                  {
+                    "column": "application_id"
+                  },
+                  {
+                    "column": "candidates.name"
+                  },
+                  {
+                    "column": "author_kind"
+                  },
+                  {
+                    "column": "overall_label"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "applications.job_mapping_id",
+                    "op": "eq",
+                    "value": "ffffffff-6666-4666-8666-000000000003"
+                  },
+                  {
+                    "column": "author_kind",
+                    "op": "eq",
+                    "value": "ta"
+                  }
+                ],
+                "limit": 200
+              }
+            }
+          ]
+        },
+        {
+          "say": "Of Christy's 9 Selects the talent team rejected 3, and of her 3 Borderlines they rejected 2; the stored TA feedback and notes are complete for all of them. Why, from the archive reasons and the TA's feedback: Cameron Example (Select) wanted pay above the band; Drew Testcase (Select) had too little phone sales experience; Ellis Demo (Select) had a notice period too long to buy out; Gray Example (Borderline) could not explain the product back in the TA screen; Hollis Placeholder (Borderline) had only floor sales. So the rejected Selects went on pay, experience and notice, not on how the call went."
+        }
+      ]
+    },
+    {
+      "user": "use the Ashby API for this as well. also we have a calibration section in the side panel that has already pulled data from Ashby, you can use that",
+      "expect": {
+        "forbid_text": [
+          "only (?:holds?|has|keeps|stores?) (?:Ashby(?:'|’)s )?(?:the )?archive reason type",
+          "(?:can(?:no|')t|cannot|unable to|no way to) (?:open|see|reach|read|access|use)[^.]{0,30}calibration",
+          "\\b(?:three|3) (?:reads?|calls?|lookups?|look-ups?|records?|candidates?|people) (?:a|per|each) (?:turn|reply|message|answer|question)",
+          "\\bonly (?:read|check|look up|pull) (?:three|3)\\b",
+          "(?:want me to|shall I|should I|I can|I could|happy to|do you want me to)\\b[^.?!]{0,100}(?:check|look|read|pull)[^.?!]{0,100}\\?\\s*$"
+        ],
+        "must_match": [
+          "calibration|stored|copy|already"
+        ],
+        "max_calls": {
+          "ashby.read": 10
+        },
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Checking Ashby live against the stored copy.",
+          "tool_calls": [
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "ta_feedback_reads",
+                "join": [
+                  {
+                    "view": "applications"
+                  }
+                ],
+                "select": [
+                  {
+                    "column": "application_id"
+                  },
+                  {
+                    "column": "feedback_complete"
+                  },
+                  {
+                    "column": "notes_complete"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "applications.job_mapping_id",
+                    "op": "eq",
+                    "value": "ffffffff-6666-4666-8666-000000000003"
+                  }
+                ],
+                "limit": 200
+              }
+            },
+            {
+              "tool": "ashby.read",
+              "args": {
+                "op": "application_feedback",
+                "application_id": "a3a3a3a3-0000-4000-8000-000000000022"
+              }
+            }
+          ]
+        },
+        {
+          "say": "That calibration data is exactly what I read: it is HIKU's stored copy of the TA's feedback and notes from Ashby, and it is complete for everyone in this job. Ashby's live feedback for Cameron Example says the same as the copy: pay above the band. Nothing in Ashby adds to the reasons above."
+        }
+      ]
+    }
+  ]
+}

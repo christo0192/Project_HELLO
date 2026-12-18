@@ -6,7 +6,8 @@
       { "id": "ffffffff-6666-4666-8666-000000000002", "name": "Data Analyst", "status": "paused", "role_id": "aaaaaaaa-1111-4111-8111-000000000002" },
       { "id": "ffffffff-6666-4666-8666-000000000003", "name": "Customer Success Associate", "status": "enabled", "role_id": "aaaaaaaa-1111-4111-8111-000000000003" },
       { "id": "ffffffff-6666-4666-8666-000000000005", "name": "Program Advisor - US (AI Programs)", "status": "enabled", "role_id": "aaaaaaaa-1111-4111-8111-000000000001" },
-      { "id": "ffffffff-6666-4666-8666-000000000006", "name": "Program Advisor - India (AI Programs)", "status": "enabled", "role_id": "aaaaaaaa-1111-4111-8111-000000000001" }
+      { "id": "ffffffff-6666-4666-8666-000000000006", "name": "Program Advisor - India (AI Programs)", "status": "enabled", "role_id": "aaaaaaaa-1111-4111-8111-000000000001" },
+      { "id": "ffffffff-6666-4666-8666-000000000007", "name": "Field Sales Executive", "status": "enabled", "role_id": "aaaaaaaa-1111-4111-8111-000000000003" }
     ]
   },
   "funnel": {

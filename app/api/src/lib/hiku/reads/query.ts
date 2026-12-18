@@ -69,6 +69,11 @@ export const HIKU_READ_RELATIONS: ReadonlyArray<readonly [string, string, string
   ['scorecard_metrics', 'scorecard_version_id', 'scorecard_versions', 'id'],
   ['funnel_daily_by_agent', 'role_id', 'agents', 'id'],
   ['funnel_daily_by_job', 'job_mapping_id', 'ashby_mappings', 'id'],
+  // Calibration slice 3 (0223): the TA's stored reasons.
+  ['ta_feedback', 'application_id', 'applications', 'id'],
+  ['ta_feedback', 'candidate_id', 'candidates', 'id'],
+  ['ta_notes', 'candidate_id', 'candidates', 'id'],
+  ['ta_feedback_reads', 'application_id', 'applications', 'id'],
 ] as const);
 
 /** Text columns that are codes, ids or staff-written agent titles: structured data (review S4). */
@@ -90,6 +95,9 @@ const STRUCTURED_TEXT: Readonly<Record<string, readonly string[]>> = Object.free
   phone_engagements: ['state', 'state_reason'],
   scorecard_metrics: ['metric_key'],
   sessions: ['mode', 'provider', 'status', 'terminal_reason'],
+  ta_feedback: ['author_kind', 'form_kind'],
+  ta_feedback_reads: ['check_error_code'],
+  ta_notes: ['author_kind'],
   transcript_turns: ['speaker', 'phase'],
 });
 
