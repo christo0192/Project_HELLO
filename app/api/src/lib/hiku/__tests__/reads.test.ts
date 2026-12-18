@@ -390,9 +390,14 @@ describe('catalog: the hiku_read views as migrations 0201 and 0223 create them',
     expect(MIGRATION_0223).toContain('case when not n.is_private then n.content_text end as content_text,');
     expect(MIGRATION_0223).toContain("case when f.author_kind = 'ta' then f.answers end as answers,");
     expect(MIGRATION_0223.match(/and c\.decision_use_blocked_at is null\n/g)?.length).toBe(2);
-    expect(MIGRATION_0223.match(/d\.request_type in \('restrict', 'delete'\)/g)?.length).toBe(3);
+    // The three new views and the new archive_reason column each carry 0198's restriction fence.
+    expect(MIGRATION_0223.match(/d\.request_type in \('restrict', 'delete'\)/g)?.length).toBe(4);
     expect(MIGRATION_0223).toContain("and n.author_kind <> 'bot'");
-    expect(MIGRATION_0223).toContain("case when c.decision_use_blocked_at is null and p.status = 'Archived' then ar.text end as archive_reason");
+    expect(MIGRATION_0223).toMatch(/case when c\.decision_use_blocked_at is null and p\.status = 'Archived' and l\.terminal_reason is distinct from 'subject_erasure' and not exists \(select 1 from screening_v2\.data_subject_requests d [^\n]*ashby_erased_application_links[^\n]* then ar\.text end as archive_reason\n/);
+    // Review: notes only of the Ashby person a live link of the candidate carries (0206's match); cards only while
+    // their link still belongs to the card's candidate.
+    expect(MIGRATION_0223).toContain('and l.external_candidate_id = n.external_candidate_id');
+    expect(MIGRATION_0223).toContain('and l.candidate_id = f.candidate_id');
   });
 
   it('exposes no secret-looking column and no hiku_* or auth view', () => {

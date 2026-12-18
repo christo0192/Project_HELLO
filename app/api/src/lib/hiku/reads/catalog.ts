@@ -74,7 +74,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'current_job_id', 'archive_reason_type', 'archived_at', 'ashby_updated_at',
       'last_checked_at', 'check_error_code', 'archive_reason'],
     freeText: [],
-    comment: "The application's CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). archive_reason is the written reason Ashby shows for an Archived application (its catalogue text). Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.",
+    comment: "The application's CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). archive_reason is the written reason Ashby shows for an Archived application (its catalogue text), null under a restriction or erasure request as on the Calibration page. Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.",
   },
   {
     name: 'phone_engagements',
@@ -206,7 +206,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'candidate_id', 'ashby_candidate_id', 'author_kind', 'author_name', 'noted_at', 'noted_on_ist',
       'is_private', 'content_text', 'truncated'],
     freeText: ['content_text'],
-    comment: 'Notes staff wrote on the candidate in Ashby (candidate_id = candidates.id; ashby_candidate_id = applications.ashby_candidate_id), as HIKU last copied them for the Calibration page: author_kind ta (a person) or system. content_text is text people wrote; a private note shows only that it exists (is_private, no text). Left out: a candidate under a decision-use block or a restriction request.',
+    comment: 'Notes staff wrote on the candidate in Ashby (candidate_id = candidates.id; ashby_candidate_id = applications.ashby_candidate_id), as HIKU last copied them for the Calibration page: author_kind ta (a person) or system. content_text is text people wrote; a private note shows only that it exists (is_private, no text). Only notes of the Ashby person a live application of this candidate points at. Left out: a candidate under a decision-use block or a restriction request.',
   },
   {
     name: 'ta_feedback_reads',

@@ -26,7 +26,11 @@
 --     0201); ta_feedback_reads keeps the row with decision_use_blocked true and every other field null, so Hiku
 --     can say the copy is withheld rather than missing.
 --   * Restriction or erasure requests, the erasure list, an erasure-ended link: the page's population passes
---     0198's fences (candidate_ta_decisions); the same fences, inlined, leave those rows out of all three views.
+--     0198's fences (candidate_ta_decisions); the same fences, inlined, leave those rows out of all three views
+--     and read application_progress.archive_reason as null (its 11 columns of 0201 keep 0201's rules).
+--   * Which person: a card shows only while its application link still belongs to the card's candidate; a note
+--     only while a live link of the candidate carries the note's Ashby person (0206's
+--     n.external_candidate_id = l.external_candidate_id), never after a re-link or an Ashby merge.
 --     A deleted candidate's rows are gone already (0205 cascades and its erasure-list trigger).
 --   * Our own bot cards (author_kind bot_christy / bot_r1): the page shows them as a kind and a date only. Here
 --     their author, form, rating and answers read null. Bot notes (author_kind bot) are left out, as on the page.
@@ -53,12 +57,12 @@ select
   p.ashby_updated_at as ashby_updated_at,
   p.last_checked_at as last_checked_at,
   p.check_error_code as check_error_code,
-  case when c.decision_use_blocked_at is null and p.status = 'Archived' then ar.text end as archive_reason
+  case when c.decision_use_blocked_at is null and p.status = 'Archived' and l.terminal_reason is distinct from 'subject_erasure' and not exists (select 1 from screening_v2.data_subject_requests d where d.candidate_id = l.candidate_id and d.request_type in ('restrict', 'delete') and d.request_status in ('pending', 'in_progress', 'fulfilled')) and not exists (select 1 from screening_v2.ashby_erased_application_links ea where ea.application_link_id = p.application_link_id) then ar.text end as archive_reason
 from screening_v2.ashby_application_progress p
 left join screening_v2.ashby_application_links l on l.id = p.application_link_id
 left join screening_v2.candidates c on c.id = l.candidate_id
 left join screening_v2.ashby_archive_reasons ar on ar.reason_id = p.archive_reason_id;
-comment on view hiku_read.application_progress is 'The application''s CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). archive_reason is the written reason Ashby shows for an Archived application (its catalogue text). Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.';
+comment on view hiku_read.application_progress is 'The application''s CURRENT Ashby status and stage as the progress worker last read it (application_id = applications.id). archive_reason is the written reason Ashby shows for an Archived application (its catalogue text), null under a restriction or erasure request as on the Calibration page. Under a decision-use block status, stage and archive fields are null, as the Candidates list hides the TA decision.';
 
 create or replace view hiku_read.ta_feedback as
 select
@@ -79,6 +83,7 @@ from screening_v2.ashby_ta_feedback f
 join screening_v2.ashby_application_links l on l.id = f.application_link_id
 join screening_v2.candidates c on c.id = f.candidate_id
 where f.gone_at is null
+  and l.candidate_id = f.candidate_id
   and c.decision_use_blocked_at is null
   and l.terminal_reason is distinct from 'subject_erasure'
   and not exists (
@@ -110,8 +115,16 @@ where n.gone_at is null
     select 1 from screening_v2.data_subject_requests d
      where d.candidate_id = n.candidate_id
        and d.request_type in ('restrict', 'delete')
-       and d.request_status in ('pending', 'in_progress', 'fulfilled'));
-comment on view hiku_read.ta_notes is 'Notes staff wrote on the candidate in Ashby (candidate_id = candidates.id; ashby_candidate_id = applications.ashby_candidate_id), as HIKU last copied them for the Calibration page: author_kind ta (a person) or system. content_text is text people wrote; a private note shows only that it exists (is_private, no text). Left out: a candidate under a decision-use block or a restriction request.';
+       and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+  -- 0206's match (n.external_candidate_id = l.external_candidate_id): only notes of the Ashby person a live
+  -- application link of this candidate still points at (not after a re-link or an Ashby merge).
+  and exists (
+    select 1 from screening_v2.ashby_application_links l
+     where l.candidate_id = n.candidate_id
+       and l.external_candidate_id = n.external_candidate_id
+       and l.terminal_reason is distinct from 'subject_erasure'
+       and not exists (select 1 from screening_v2.ashby_erased_application_links ea where ea.application_link_id = l.id));
+comment on view hiku_read.ta_notes is 'Notes staff wrote on the candidate in Ashby (candidate_id = candidates.id; ashby_candidate_id = applications.ashby_candidate_id), as HIKU last copied them for the Calibration page: author_kind ta (a person) or system. content_text is text people wrote; a private note shows only that it exists (is_private, no text). Only notes of the Ashby person a live application of this candidate points at. Left out: a candidate under a decision-use block or a restriction request.';
 
 create or replace view hiku_read.ta_feedback_reads as
 select
