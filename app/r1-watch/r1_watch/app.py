@@ -138,9 +138,15 @@ def scene_dispatcher(settings: Settings):  # type: ignore[no-untyped-def]
     return SceneDispatcher(scene, client)
 
 
-def real_deps_factory(engines: EngineSet, presence_sample_ms: int | None = None):  # type: ignore[no-untyped-def]
+def real_deps_factory(  # type: ignore[no-untyped-def]
+    engines: EngineSet,
+    presence_sample_ms: int | None = None,
+    identity_live: str = "off",
+    voice_enrol_guarded: str = "off",
+):
     """``presence_sample_ms``: PR 4's presence-sample spacing when R1_WATCH_PRESENCE_SAMPLES is on,
-    else None (no presence samples on any call)."""
+    else None (no presence samples on any call). ``identity_live`` and ``voice_enrol_guarded``: the
+    A1 switches (``off`` = today on every call)."""
     from .media import pyav_decoder_factory
     from .stills import JpegStillEncoder
 
@@ -158,6 +164,8 @@ def real_deps_factory(engines: EngineSet, presence_sample_ms: int | None = None)
             face_cropper=engines.face_cropper if bind.video else None,
             voice_engine_word=engines.voice_engine,
             presence_sample_ms=presence_sample_ms,
+            identity_live=identity_live,
+            voice_enrol_guarded=voice_enrol_guarded,
         )
 
     return make
@@ -189,7 +197,12 @@ async def serve(settings: Settings) -> str:
     watcher = Watcher(
         settings,
         engines,
-        real_deps_factory(engines, settings.presence_sample_ms if settings.presence_samples else None),
+        real_deps_factory(
+            engines,
+            settings.presence_sample_ms if settings.presence_samples else None,
+            settings.identity_live,
+            settings.voice_enrol_guarded,
+        ),
         log,
         capture=capture,
         job_deps=job_deps_factory(settings, engines),
@@ -201,7 +214,14 @@ async def serve(settings: Settings) -> str:
     await runner.setup()
     site = web.TCPSite(runner, host="0.0.0.0", port=settings.port, shutdown_timeout=5.0)
     await site.start()
-    log.info("r1_watch_started", port=settings.port, max_sockets=settings.max_sockets)
+    extra: dict[str, str] = {}
+    if settings.identity_live != "off" or settings.voice_enrol_guarded != "off":
+        # A1: guarded enrolment acts on the live hub only (inert while identity_live is off)
+        extra = {
+            "identity_live": settings.identity_live,
+            "voice_enrol_guarded": settings.voice_enrol_guarded if settings.identity_live != "off" else "inert",
+        }
+    log.info("r1_watch_started", port=settings.port, max_sockets=settings.max_sockets, **extra)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:

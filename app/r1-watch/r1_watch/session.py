@@ -38,7 +38,7 @@ from .contracts import (  # noqa: F401
 from .log import StructuredLogger
 from .outbox import FlagOutbox, Op
 from .pipeline import AfterCheckOut, CallPipeline, FlagOut, MapOut, Output, PipelineDeps, PresenceStillOut, StillOut
-from .presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, PresenceOut, absent_ms, fast_absent_ms
+from .presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, IdentityState, PresenceOut, absent_ms, fast_absent_ms
 from .scene_notes import MAX_ID_N, SceneWorker
 from .watchdog import Supervisor
 
@@ -158,6 +158,9 @@ class LiveSession:
     _presence_still_retried: frozenset[str] = frozenset()
     _presence_still_held_logged = False
     _presence_still_cap_logged = False
+    # A1: class defaults too (identity state and numbers; None = nothing new is sent)
+    _identity_latest: IdentityState | None = None
+    _identity_stats: dict[str, object] | None = None
 
     def __init__(
         self,
@@ -203,7 +206,9 @@ class LiveSession:
         self._health_lock = threading.Lock()
         self._health: dict[str, int] = {}
         self._enrol: tuple[str, str] = ("off", "off")
-        self._identity_summary: dict[str, int | bool] | None = None
+        self._identity_summary: dict[str, object] | None = None
+        #: A1 (W-N1): the live hub's numbers for health (None: no live hub on this socket)
+        self._identity_stats: dict[str, object] | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._work, name="r1-watch-call", daemon=True)
         self.outbox = FlagOutbox(
@@ -222,6 +227,8 @@ class LiveSession:
         # presence change (the pipeline makes none unless the bind says presence: true). It never
         # goes through the outbox: flags and analysis never wait for it.
         self._presence_latest: PresenceOut | None = None
+        #: A1 (W-I1): the latest live identity state (sent only as ``presence_body`` allows)
+        self._identity_latest: IdentityState | None = None
         self._presence_wake: asyncio.Event | None = None
         self._presence_task: asyncio.Task[Any] | None = None
         self._presence_stopped = False
@@ -261,6 +268,10 @@ class LiveSession:
         self.add_interventions(self._feed.extract(self.bind))
         if self.bind.face_every_time_bad:
             self._log.warn("r1_watch_presence", phase="bind_bad_face_every_time")
+        if self.bind.identity_bad:
+            self._log.warn("r1_watch_presence", phase="bind_bad_identity")
+        if self._pipeline.identity_mode != "off":
+            self._log.info("r1_watch_presence", phase="identity_on", mode=self._pipeline.identity_mode)
         fast = self._pipeline.presence_fast_ms
         if fast is not None and self.bind.face_every_time is not None:
             self._log.info("r1_watch_presence", phase="samples_on", sample_ms=fast, mode=self.bind.face_every_time.mode)
@@ -450,9 +461,11 @@ class LiveSession:
     def _snapshot(self) -> None:
         fields = self._pipeline.health_fields()
         enrol = self._pipeline.enrol_words()
+        stats = self._pipeline.identity_stats() if self._pipeline.live_hub is not None else None
         with self._health_lock:
             self._health = fields
             self._enrol = enrol
+            self._identity_stats = stats
 
     def _flush_from_thread(self) -> None:
         if not self._pending:
@@ -511,6 +524,14 @@ class LiveSession:
     def _presence_put(self, out: PresenceOut) -> None:
         if self._presence_stopped or self._closing:
             return
+        if out.identity is not None:
+            self._identity_latest = out.identity
+        if out.identity_only:
+            # A1: only the identity changed; the presence out already held (and its first-post
+            # fields) stays, and the identity rides on its next post
+            if self._presence_wake is not None and not out.quiet:
+                self._presence_wake.set()
+            return
         self._presence_latest = out
         if self._presence_wake is None:
             self._presence_wake = asyncio.Event()
@@ -542,6 +563,10 @@ class LiveSession:
                 body["episode"] = out.episode
             if self._machine_id:
                 body["machine"] = self._machine_id
+        identity = self._identity_latest
+        if identity is not None and self.bind.identity is not None and getattr(self._pipeline, "identity_mode", "off") == "on":
+            # SECTION 0.1: only with the CURRENT bind's identity block and the watcher switch on
+            body["identity"] = identity.body()
         return body
 
     async def _presence_loop(self) -> None:
@@ -711,6 +736,11 @@ class LiveSession:
             "vlm_tokens_in": 0,
         }
         body.update(fields)
+        with self._health_lock:
+            stats = self._identity_stats
+        if stats is not None:
+            # A1 (W-N1): only with a live hub, which needs the bind's identity block (a new API)
+            body["identity_stats"] = stats
         if self._health_extras:
             # proposal B4-W1 (not in contracts v1.5): the worst event-loop lag in this row's window
             # (process-wide: every call on the machine shares the loop) and the background tasks that

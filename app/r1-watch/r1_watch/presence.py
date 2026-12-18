@@ -73,6 +73,66 @@ LAGGING = PresenceState("unknown", 0, "on", "lag")
 ABSENT = PresenceState("absent", 0, "on", "ok")
 
 
+#: Lexy identity speaks (SECTION 0.1): the identity object's closed words and integer bounds
+IDENTITY_FACE_WORDS = ("ok", "mismatch", "unknown")
+IDENTITY_VOICE_WORDS = ("ok", "mismatch", "unknown", "enrolling")
+IDENTITY_LIPS_WORDS = ("ok", "still", "unknown")
+IDENTITY_TMPL_WORDS = ("off", "collecting", "locked", "late")
+IDENTITY_MAX_EPISODE = 999_999
+IDENTITY_MAX_EVIDENCE = 65_535
+IDENTITY_MAX_BYTES = 160
+
+
+@dataclass(frozen=True)
+class IdentityState:
+    """SECTION 0.1: what the live identity hub says about the candidate. Closed words and bounded
+    integers only (no similarity, embedding, time or text). ``fe``/``ve``/``le`` = the number of the
+    latest episode of each kind on this socket; ``vn``/``ln`` = the open voice/lips episode's evidence."""
+
+    face: str = "unknown"
+    voice: str = "enrolling"
+    lips: str = "unknown"
+    tmpl: str = "off"
+    fe: int = 0
+    ve: int = 0
+    le: int = 0
+    vn: int = 0
+    ln: int = 0
+
+    def body(self) -> dict[str, object]:
+        """The wire object, every word checked against its closed list and every integer clamped."""
+
+        def word(value: str, words: tuple[str, ...]) -> str:
+            return value if value in words else "unknown" if "unknown" in words else words[0]
+
+        def clamp(value: int, top: int) -> int:
+            return max(0, min(top, int(value)))
+
+        return {
+            "v": 1,
+            "face": word(self.face, IDENTITY_FACE_WORDS),
+            "voice": word(self.voice, IDENTITY_VOICE_WORDS),
+            "lips": word(self.lips, IDENTITY_LIPS_WORDS),
+            "tmpl": word(self.tmpl, IDENTITY_TMPL_WORDS),
+            "fe": clamp(self.fe, IDENTITY_MAX_EPISODE),
+            "ve": clamp(self.ve, IDENTITY_MAX_EPISODE),
+            "le": clamp(self.le, IDENTITY_MAX_EPISODE),
+            "vn": clamp(self.vn, IDENTITY_MAX_EVIDENCE),
+            "ln": clamp(self.ln, IDENTITY_MAX_EVIDENCE),
+        }
+
+    def urgent_against(self, before: IdentityState | None) -> bool:
+        """An episode opened or closed (published at once); anything else waits for the beat."""
+        if before is None:
+            return False
+        return (
+            (self.fe, self.ve, self.le) != (before.fe, before.ve, before.le)
+            or (self.face == "mismatch") != (before.face == "mismatch")
+            or (self.voice == "mismatch") != (before.voice == "mismatch")
+            or (self.lips == "still") != (before.lips == "still")
+        )
+
+
 class PresenceClock:
     """PR 4: the last frame the presence rule saw, as (Recall ``t_ms``, this machine's monotonic
     seconds at decode). Written by the call's worker thread as one tuple, read by the publisher."""
@@ -100,6 +160,12 @@ class PresenceOut:
     #: only the face count changed: the publisher keeps it as the latest state and sends it at its
     #: next beat (no immediate post)
     quiet: bool = field(default=False, compare=False)
+    #: Lexy identity speaks (A1, W-I1): the live identity state carried with this out (None = none;
+    #: the session sends it only with the bind's identity block and ``R1_WATCH_IDENTITY_LIVE=on``)
+    identity: IdentityState | None = field(default=None, compare=False)
+    #: A1: only the identity changed. The publisher keeps the presence out it already holds (so a
+    #: first-post field such as an ended episode is never lost) and takes the identity from this one
+    identity_only: bool = field(default=False, compare=False)
 
 
 def _agree_key(state: PresenceState) -> tuple[str, str, str]:
@@ -146,13 +212,26 @@ class PresenceTracker:
         #: PR 4: set by the pipeline while presence samples are on; every out is then ``fast``
         #: (so every post carries the machine id), with the episode fields only while one is open
         self.fast_clock: PresenceClock | None = None
+        #: A1 (W-I1): the latest live identity state, carried on every out (None: no live hub)
+        self.identity: IdentityState | None = None
 
     def _make(self, state: PresenceState) -> PresenceOut:
         if self._rule_open:
-            return PresenceOut(state, self._absent_since, self._episode, False, self._episode_started, self._clock, True)
-        if self.fast_clock is not None:
-            return PresenceOut(state, self._absent_since, None, False, None, self.fast_clock, True)
-        return PresenceOut(state, self._absent_since)
+            out = PresenceOut(state, self._absent_since, self._episode, False, self._episode_started, self._clock, True)
+        elif self.fast_clock is not None:
+            out = PresenceOut(state, self._absent_since, None, False, None, self.fast_clock, True)
+        else:
+            out = PresenceOut(state, self._absent_since)
+        return out if self.identity is None else replace(out, identity=self.identity)
+
+    def identity_update(self, identity: IdentityState) -> PresenceOut | None:
+        """A1 (W-I1): the live identity state changed. Re-sends the published presence state with it:
+        at once when an episode opened or closed, else quietly (the publisher's next beat). Nothing
+        before a presence state was published (the first one then carries the identity)."""
+        before, self.identity = self.identity, identity
+        if self.published is None or identity == before:
+            return None
+        return replace(self._make(self.published), identity_only=True, quiet=not identity.urgent_against(before))
 
     def _publish_now(self, state: PresenceState, wall_ms: int) -> None:
         self._candidate = state
@@ -240,7 +319,7 @@ class PresenceTracker:
         state = PresenceState("present", max(1, min(PRESENCE_MAX_FACES, int(faces))), "on", "ok")
         self._absent_since = None
         self._publish_now(state, wall_ms)
-        return PresenceOut(state, None, episode, True, started, clock, True)
+        return PresenceOut(state, None, episode, True, started, clock, True, identity=self.identity)
 
     def rule_close(self, wall_ms: int) -> PresenceOut | None:
         """The presence block went away or changed (a re-bind): the open episode closes with one
@@ -252,7 +331,7 @@ class PresenceTracker:
         self.rule_release()
         state = self.published if self.published is not None else ABSENT
         self.changes += 1
-        return PresenceOut(state, self._absent_since, episode, True, started, clock, True)
+        return PresenceOut(state, self._absent_since, episode, True, started, clock, True, identity=self.identity)
 
     def rule_release(self) -> None:
         """Forget the open episode without publishing (its rule went away)."""
