@@ -1686,6 +1686,19 @@ class IdentityHub:
             self.voice_low_unclear += 1
         return []
 
+    def _locked(self) -> np.ndarray | None:
+        """The LOCKED (first) template: guarded enrolment's first template, else today's centroid
+        (the live hub with the enrolment switch off or log)."""
+        return self._templates[0] if self._templates else self._centroid
+
+    def _locked_sim(self, c: _VCheck) -> float:
+        """A check's similarity to the locked template. Without guarded enrolment the check keeps
+        no embedding, and its ``sim`` is already against the only (locked) template."""
+        locked = self._locked()
+        if c.emb is None or locked is None:
+            return float(c.sim)
+        return cosine(c.emb, locked)
+
     def _adapt_floor(self) -> float:
         return float(self._cfg.rule.voice_sim) - ADAPT_FLOOR_BELOW_SIM
 
@@ -1702,9 +1715,8 @@ class IdentityHub:
             return []
         if not self._check_honest(c):
             return []
-        assert c.emb is not None
         self._honest_run_ms += c.net_ms
-        self._honest_sims.append(cosine(c.emb, self._templates[0]))
+        self._honest_sims.append(self._locked_sim(c))
         self._adapt([c], in_episode=True)
         if self._honest_run_ms < HONEST_CLOSE_NET_MS:
             return []
@@ -1747,7 +1759,7 @@ class IdentityHub:
         median, review M5)."""
         r = self._cfg.rule
         v = c.vis
-        if c.emb is None or not self._templates or not v.known or v.one != v.n or v.face_ok is not True:
+        if self._locked() is None or not v.known or v.one != v.n or v.face_ok is not True:
             return False
         if self.face_rule is not None and self.face_rule.open is not None:
             return False
