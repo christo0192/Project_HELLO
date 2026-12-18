@@ -78,6 +78,7 @@ import {
   SkipLink,
   UsersIcon,
 } from './navigation';
+import { WhatsAppIcon } from './whatsapp/WhatsAppIcon';
 
 const DESKTOP_QUERY = '(min-width: 1024px)';
 
@@ -188,6 +189,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/interviews\/meet-bookings/, 'Meet bookings'],
   [/^\/roles/, 'Agents'],
   [/^\/phone-calendar/, 'Phone calendar'],
+  [/^\/whatsapp/, 'WhatsApp'],
   [/^\/ashby-mission-control/, 'Ashby Live Jobs'],
   [/^\/mission-control/, 'Mission Control'],
   [/^\/admin\/r1/, 'R1 settings'],
@@ -216,6 +218,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
   [/^\/screening\//, 'Screening'],
   [/^\/roles/, 'Agents'],
   [/^\/phone-calendar/, 'Phone calendar'],
+  [/^\/whatsapp/, 'WhatsApp'],
   [/^\/ashby-mission-control/, 'Ashby Live Jobs'],
   [/^\/ashby\/review/, 'Ashby review'],
   [/^\/admin\/r1/, 'R1 settings'],
@@ -513,6 +516,15 @@ export function Layout() {
                 onIntent={intentFor("/phone-calendar")}
                 label="Phone calendar"
                 icon={<CalendarIcon className="h-4 w-4" />}
+                onNavigate={closeDrawer}
+              />
+              {/* M052: both bots' WhatsApp, next to the phone calendar. */}
+              <NavLinkItem
+                to="/whatsapp"
+
+                onIntent={intentFor("/whatsapp")}
+                label="WhatsApp"
+                icon={<WhatsAppIcon className="h-4 w-4" onAccent={/^\/whatsapp(?:\/|$)/.test(location.pathname)} />}
                 onNavigate={closeDrawer}
               />
             </NavGroup>

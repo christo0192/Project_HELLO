@@ -91,6 +91,13 @@
 # 0215 (Christy reads 1,500 characters of the job description) re-declares get_phone_assessment_state
 # (0070 plus one marked line), pinned on `left(v_role.jd, 1500)`, which no earlier body contains.
 #
+# 0216 (WhatsApp before the call) re-declares phone_route_admit and phone_due_row_dialable (0208) and
+# phone_due_sibling_blocked (0186), each verbatim plus marked hunks: admit and the due read on
+# `phone_whatsapp_gate`, the sibling rule on `whatsapp_dialable_ungated`, tokens no earlier body
+# contains (the 0208 line on `phone_route_verdict` stays). The gate is new (a missing one fails the
+# regprocedure cast), pinned on `wa_not_asked`, the cold rule's refusal. 0217 re-declares
+# partner_phone_facts (0213 plus marked hunks) on `whatsapp_phone_facts`.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -152,6 +159,15 @@ CHECKS=(
   "screening_v2.partner_cancel_phone_assessment(uuid,uuid,timestamptz)|partner_call_now_clear"
   "screening_v2.list_phone_call_now_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"
   "screening_v2.get_phone_assessment_state(uuid)|left(v_role.jd, 1500)"
+  "screening_v2.phone_route_admit(uuid,text,timestamptz)|phone_whatsapp_gate"
+  "screening_v2.phone_due_row_dialable(uuid,timestamptz)|phone_whatsapp_gate"
+  "screening_v2.phone_due_sibling_blocked(uuid,timestamptz,integer,boolean)|whatsapp_dialable_ungated"
+  "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|wa_not_asked"
+  "screening_v2.partner_phone_facts(uuid,timestamptz)|whatsapp_phone_facts"
+  "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_lexy_apply_action"
+  "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_route_open_thread"
+  "screening_v2.whatsapp_claim(timestamptz,integer)|whatsapp_lexy_send_check"
+  "screening_v2.whatsapp_settle(uuid,text,text,text,text,timestamptz)|whatsapp_lexy_settle_first"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

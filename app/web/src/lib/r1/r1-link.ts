@@ -161,6 +161,32 @@ export function readMeetTileChoice(win: Window = window): R1MeetTileChoice {
   }
 }
 
+/**
+ * The glow tile governor's tuning (2026-12-18, glow-governor.ts D): the API's
+ * `R1_MEET_TILE_GOVERNOR=gentle` puts `gov=gentle` in the fragment, and `R1_MEET_TILE_MAX_QUALITY`
+ * puts `tmax=<1..4>`. Anything else, or nothing, is today's governor; null when both are the default
+ * (hold, no limit). Read-only: call it BEFORE `captureMeetTicket` strips the fragment. Never touches
+ * storage.
+ */
+export interface R1MeetTileTuning {
+  readonly mode: 'hold' | 'gentle';
+  readonly maxQuality: 1 | 2 | 3 | 4 | null;
+}
+
+export function readMeetTileTuning(win: Window = window): R1MeetTileTuning | null {
+  try {
+    const raw = win.location.hash.slice(1);
+    if (!raw) return null;
+    const params = new URLSearchParams(raw);
+    const mode = params.get('gov') === 'gentle' ? 'gentle' : 'hold';
+    const max = params.get('tmax');
+    const maxQuality = max !== null && /^[1-4]$/.test(max) ? (Number(max) as 1 | 2 | 3 | 4) : null;
+    return mode === 'hold' && maxQuality === null ? null : { mode, maxQuality };
+  } catch {
+    return null;
+  }
+}
+
 /** The rejoin nonce stored for THIS link, or null. */
 export function readNonce(linkToken: string): string | null {
   const stored = readRaw();

@@ -1,0 +1,355 @@
+/**
+ * whatsapp/store.ts: the database calls of the WhatsApp sender, webhook and panel (M050, migration 0216).
+ * Every call is one service-role RPC; every decision is in SQL. A failed call answers
+ * `{ status: 'db_error' }` (the error text is never passed on: it could hold a value), or
+ * `{ status: 'not_deployed' }` when the function does not exist yet (the API is newer than the
+ * migration, F9).
+ *
+ * M052 (migration 0222): `LexyStore` is Lexy's sender, chat and reconcile calls; `WhatsappStaffStore`
+ * the staff page's reads and writes. Signatures follow C:/tmp/m051-whatsapp-both/if-data.md.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+export type Json = Record<string, unknown>;
+
+export interface ClaimedMessage {
+  message_id: string;
+  thread_id: string;
+  purpose: 'warm_notice' | 'cold_question' | 'reply' | 'lexy_invite' | 'lexy_reminder';
+  lane: 'warm' | 'cold' | 'lexy';
+  reply_code: string | null;
+  phone_e164: string | null;
+  name: string | null;
+  job_title: string | null;
+  text: string | null;
+  /** Lexy first messages only (0222 claim hunk). */
+  invite_id?: string | null;
+  ashby_application_id?: string | null;
+}
+
+export interface ChatHistoryItem {
+  from: 'christy' | 'candidate';
+  kind: string;
+  text?: string | null;
+  code?: string | null;
+}
+
+export interface ClaimedChat {
+  thread_id: string;
+  lane: 'warm' | 'cold';
+  state: string;
+  claimed_at: string;
+  job_title: string | null;
+  job_description: string | null;
+  deferrals_left: number;
+  chat: ChatHistoryItem[];
+}
+
+export interface InboundItem {
+  mid_sha: string;
+  from_sha: string;
+  context_sha?: string;
+  thread_hint?: string;
+  kind: 'button' | 'text' | 'media' | 'reaction' | 'other';
+  choice?: string;
+  class?: string;
+  /** M052 F8: a whole-message yes that asks for a call ("call me"). Lexy's routing sends it to the chat. */
+  call_ask?: boolean;
+  text?: string;
+  label?: string;
+  at: string;
+}
+
+export interface StatusItem {
+  id_sha: string;
+  status: 'sent' | 'delivered' | 'read' | 'failed';
+  code?: string;
+  kind?: string;
+}
+
+/** What the dialler would dial, read per tick (F8, F12). */
+export interface PlanScope {
+  /** The API's due read holds phone-parsing rows (Ashby phone parsing switched off). */
+  excludePhoneParsing: boolean;
+  /** Under the allowlist dial scope: the sha256 digests the dialler may call; null = pipeline scope. */
+  dialAllowlist: readonly string[] | null;
+}
+
+export interface WhatsappStore {
+  heartbeat(now: string): Promise<Json>;
+  plan(now: string, dailyCap: number, inFlightMax: number, limit: number, scope: PlanScope): Promise<Json>;
+  claim(now: string, limit: number): Promise<{ status: string; items: ClaimedMessage[] }>;
+  settle(id: string, outcome: 'sent' | 'failed' | 'unknown', providerSha: string | null, failureCode: string | null, failureKind: string | null, now: string): Promise<Json>;
+  applyStatuses(items: StatusItem[], now: string): Promise<Json>;
+  recordInbound(items: InboundItem[], chatEnabled: boolean, now: string): Promise<Json>;
+  chatClaim(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedChat[] }>;
+  chatSettle(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, now: string): Promise<Json>;
+  reconcile(now: string, limit: number): Promise<Json>;
+  overview(now: string): Promise<Json>;
+  setSwitch(sw: string, on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  candidateView(candidateId: string): Promise<Json | null>;
+  /**
+   * M052: the approved answers (0222 `whatsapp_answers_list`, active rows only) for Christy's chat.
+   * Optional so older doubles still fit; `not_deployed` before 0222 is applied.
+   */
+  answersList?(): Promise<Json>;
+}
+
+/** PostgREST / Postgres: the function is not in the schema cache, or does not exist. */
+export function isMissingFunction(error: { code?: unknown; message?: unknown } | null | undefined): boolean {
+  if (error === null || error === undefined) return false;
+  if (error.code === 'PGRST202' || error.code === '42883') return true;
+  const m = typeof error.message === 'string' ? error.message : '';
+  return /Could not find the function|function .* does not exist/i.test(m);
+}
+
+function asJson(v: unknown): Json {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : { status: 'bad_answer' };
+}
+
+export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappStore {
+  async function call(fn: string, args: Record<string, unknown>): Promise<Json> {
+    try {
+      const { data, error } = await client.rpc(fn, args);
+      if (error) return { status: isMissingFunction(error) ? 'not_deployed' : 'db_error' };
+      return asJson(data);
+    } catch {
+      return { status: 'db_error' };
+    }
+  }
+  const items = <T>(j: Json): T[] => (Array.isArray(j.items) ? (j.items as T[]) : []);
+  return {
+    heartbeat: (now) => call('whatsapp_heartbeat', { p_now: now }),
+    plan: (now, dailyCap, inFlightMax, limit, scope) =>
+      call('whatsapp_plan', {
+        p_now: now,
+        p_daily_cap: dailyCap,
+        p_in_flight_max: inFlightMax,
+        p_limit: limit,
+        p_exclude_phone_parsing: scope.excludePhoneParsing,
+        p_dial_allowlist: scope.dialAllowlist === null ? null : [...scope.dialAllowlist],
+      }),
+    async claim(now, limit) {
+      const j = await call('whatsapp_claim', { p_now: now, p_limit: limit });
+      return { status: String(j.status), items: items<ClaimedMessage>(j) };
+    },
+    settle: (id, outcome, providerSha, failureCode, failureKind, now) =>
+      call('whatsapp_settle', {
+        p_message_id: id,
+        p_outcome: outcome,
+        p_provider_sha256: providerSha,
+        p_failure_code: failureCode,
+        p_failure_kind: failureKind,
+        p_now: now,
+      }),
+    applyStatuses: (list, now) => call('whatsapp_apply_statuses', { p_items: list, p_now: now }),
+    recordInbound: (list, chatEnabled, now) =>
+      call('whatsapp_record_inbound', { p_items: list, p_chat_enabled: chatEnabled, p_now: now }),
+    answersList: () => call('whatsapp_answers_list', { p_include_archived: false }),
+    async chatClaim(now, limit, dailyTurns) {
+      const j = await call('whatsapp_chat_claim', { p_now: now, p_limit: limit, p_daily_turns: dailyTurns });
+      return { status: String(j.status), items: items<ClaimedChat>(j) };
+    },
+    chatSettle: (threadId, claimedAt, kind, text, action, now) =>
+      call('whatsapp_chat_settle', {
+        p_thread_id: threadId,
+        p_claimed_at: claimedAt,
+        p_kind: kind,
+        p_text: text,
+        p_action: action,
+        p_now: now,
+      }),
+    reconcile: (now, limit) => call('whatsapp_reconcile', { p_now: now, p_limit: limit }),
+    overview: (now) => call('whatsapp_overview', { p_now: now }),
+    setSwitch: (sw, on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_switch', {
+        p_switch: sw,
+        p_on: on,
+        p_expected_version: expectedVersion,
+        p_actor_id: actorId,
+        p_now: now,
+      }),
+    async candidateView(candidateId) {
+      const j = await call('whatsapp_candidate_view', { p_candidate_id: candidateId });
+      // Not deployed yet (F9): nothing to show, not an error.
+      if (j.status === 'not_deployed') return { first_name: null, threads: [] };
+      return j.status === 'db_error' || j.status === 'bad_answer' ? null : j;
+    },
+  };
+}
+
+// ── M052 Lexy (0222) ────────────────────────────────────────────────────────────────────────────────
+
+export interface LexyChatHistoryItem {
+  from: 'lexy' | 'candidate';
+  kind: string;
+  text?: string | null;
+  code?: string | null;
+}
+
+export interface ClaimedLexyChat {
+  thread_id: string;
+  invite_id: string;
+  claimed_at: string;
+  job_title: string | null;
+  job_description: string | null;
+  invite_status: 'not_booked' | 'booked' | 'interviewed';
+  approved_answers: { question: string; answer: string }[];
+  chat: LexyChatHistoryItem[];
+}
+
+export interface LexyStore {
+  /** Lexy first messages of today's IST day in live statuses; null when it cannot be read. */
+  firstToday(now: string): Promise<number | null>;
+  plan(now: string, totalCap: number, christyReserve: number, lexyCap: number, limit: number, publicBookingOn: boolean, remindersOn: boolean): Promise<Json>;
+  preflightRefuse(messageId: string, code: string, now: string): Promise<Json>;
+  chatClaim(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedLexyChat[] }>;
+  /**
+   * 0222 if-data v7: `fixed` (kind unknown) false = only the checked words, no fixed line; `fixedCode` which
+   * fixed line (lexy_unknown, lexy_unknown_2, lexy_unknown_3). if-data v8: `newLink` (kind send_link) true
+   * when the candidate says the link does not open: a new link goes even within 10 minutes. Left out: defaults.
+   */
+  chatSettle(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, topic: string | null, now: string, fixed?: boolean, fixedCode?: string, newLink?: boolean): Promise<Json>;
+  reconcile(now: string, limit: number): Promise<Json>;
+  /** Lists the newest candidate words of a thread for staff (Christy's handoff; Lexy's is in SQL). */
+  openQuestionAdd(threadId: string, topic: string, now: string): Promise<boolean>;
+}
+
+export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
+  async function raw(fn: string, args: Record<string, unknown>): Promise<{ ok: true; data: unknown } | { ok: false; status: string }> {
+    try {
+      const { data, error } = await client.rpc(fn, args);
+      if (error) return { ok: false, status: isMissingFunction(error) ? 'not_deployed' : 'db_error' };
+      return { ok: true, data };
+    } catch {
+      return { ok: false, status: 'db_error' };
+    }
+  }
+  async function call(fn: string, args: Record<string, unknown>): Promise<Json> {
+    const r = await raw(fn, args);
+    return r.ok ? asJson(r.data) : { status: r.status };
+  }
+  const items = <T>(j: Json): T[] => (Array.isArray(j.items) ? (j.items as T[]) : []);
+  return {
+    async firstToday(now) {
+      const r = await raw('whatsapp_lexy_first_today', { p_now: now });
+      if (!r.ok) return null;
+      const n = typeof r.data === 'number' ? r.data : typeof r.data === 'string' ? Number(r.data) : NaN;
+      return Number.isInteger(n) && n >= 0 ? n : null;
+    },
+    plan: (now, totalCap, christyReserve, lexyCap, limit, publicBookingOn, remindersOn) =>
+      call('whatsapp_lexy_plan', {
+        p_now: now,
+        p_total_cap: totalCap,
+        p_christy_reserve: christyReserve,
+        p_lexy_cap: lexyCap,
+        p_limit: limit,
+        p_public_booking_on: publicBookingOn,
+        p_reminders_on: remindersOn,
+      }),
+    preflightRefuse: (messageId, code, now) =>
+      call('whatsapp_lexy_preflight_refuse', { p_message_id: messageId, p_code: code, p_now: now }),
+    async chatClaim(now, limit, dailyTurns) {
+      const j = await call('whatsapp_lexy_chat_claim', { p_now: now, p_limit: limit, p_daily_turns: dailyTurns });
+      return { status: String(j.status), items: items<ClaimedLexyChat>(j) };
+    },
+    chatSettle: (threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode, newLink) =>
+      call('whatsapp_lexy_chat_settle', {
+        p_thread_id: threadId,
+        p_claimed_at: claimedAt,
+        p_kind: kind,
+        p_text: text,
+        ...(fixed === undefined ? {} : { p_fixed: fixed }),
+        ...(fixedCode === undefined ? {} : { p_fixed_code: fixedCode }),
+        ...(newLink === true ? { p_new_link: true } : {}),
+        p_action: action,
+        p_topic: topic,
+        p_now: now,
+      }),
+    reconcile: (now, limit) => call('whatsapp_lexy_reconcile', { p_now: now, p_limit: limit }),
+    async openQuestionAdd(threadId, topic, now) {
+      const r = await raw('whatsapp_open_question_add', { p_thread_id: threadId, p_topic: topic, p_now: now });
+      return r.ok && typeof r.data === 'string';
+    },
+  };
+}
+
+// ── M052 staff page (0222) ──────────────────────────────────────────────────────────────────────────
+
+export interface WhatsappStaffStore {
+  overview(now: string): Promise<Json>;
+  setLexySwitch(sw: string, on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  setChristySwitch(sw: string, on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  conversationList(ownerId: string | null, filters: Json, cursor: string | null, limit: number): Promise<Json>;
+  conversationView(threadId: string, ownerId: string | null): Promise<Json>;
+  conversationDone(threadId: string, actorId: string, now: string): Promise<Json>;
+  questionList(ownerId: string | null, cursor: string | null, limit: number): Promise<Json>;
+  questionResolve(id: string, op: 'dismiss' | 'answered', answerId: string | null, actorId: string, now: string): Promise<Json>;
+  answersList(includeArchived: boolean): Promise<Json>;
+  answersWrite(op: 'add' | 'edit' | 'archive', id: string | null, bot: string | null, jobMappingId: string | null, question: string | null, answer: string | null, expectedVersion: number | null, actorId: string, now: string): Promise<Json>;
+  lexyRequest(items: Json[], source: 'manual' | 'bulk', actorId: string, publicBookingOn: boolean, now: string): Promise<Json>;
+  lexyEligible(jobMappingId: string, ownerId: string | null, cursor: string | null, publicBookingOn: boolean): Promise<Json>;
+  lexyInviteAgain(inviteId: string, actorId: string, now: string): Promise<Json>;
+  lexyTestNumber(action: 'add' | 'clear', digest: string | null, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  /** whatsapp_candidate_view_v2, falling back to the 0216 view when 0222 is not deployed (F9). */
+  candidateView(candidateId: string, publicBookingOn: boolean): Promise<Json | null>;
+}
+
+export function createSupabaseWhatsappStaffStore(client: SupabaseClient): WhatsappStaffStore {
+  async function call(fn: string, args: Record<string, unknown>): Promise<Json> {
+    try {
+      const { data, error } = await client.rpc(fn, args);
+      if (error) return { status: isMissingFunction(error) ? 'not_deployed' : 'db_error' };
+      return asJson(data);
+    } catch {
+      return { status: 'db_error' };
+    }
+  }
+  return {
+    overview: (now) => call('whatsapp_overview_v2', { p_now: now }),
+    setLexySwitch: (sw, on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_lexy_switch', { p_switch: sw, p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
+    setChristySwitch: (sw, on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_switch', { p_switch: sw, p_on: on, p_expected_version: expectedVersion, p_actor_id: actorId, p_now: now }),
+    conversationList: (ownerId, filters, cursor, limit) =>
+      call('whatsapp_conversation_list', { p_owner_id: ownerId, p_filters: filters, p_cursor: cursor, p_limit: limit }),
+    conversationView: (threadId, ownerId) => call('whatsapp_conversation_view', { p_thread_id: threadId, p_owner_id: ownerId }),
+    conversationDone: (threadId, actorId, now) =>
+      call('whatsapp_conversation_done', { p_thread_id: threadId, p_actor: actorId, p_now: now }),
+    questionList: (ownerId, cursor, limit) =>
+      call('whatsapp_open_question_list', { p_owner_id: ownerId, p_cursor: cursor, p_limit: limit }),
+    questionResolve: (id, op, answerId, actorId, now) =>
+      call('whatsapp_open_question_resolve', { p_id: id, p_op: op, p_answer_id: answerId, p_actor: actorId, p_now: now }),
+    answersList: (includeArchived) => call('whatsapp_answers_list', { p_include_archived: includeArchived }),
+    answersWrite: (op, id, bot, jobMappingId, question, answer, expectedVersion, actorId, now) =>
+      call('whatsapp_answers_write', {
+        p_op: op,
+        p_id: id,
+        p_bot: bot,
+        p_job_mapping_id: jobMappingId,
+        p_question: question,
+        p_answer: answer,
+        p_expected_version: expectedVersion,
+        p_actor: actorId,
+        p_now: now,
+      }),
+    lexyRequest: (items, source, actorId, publicBookingOn, now) =>
+      call('whatsapp_lexy_request', { p_items: items, p_source: source, p_actor: actorId, p_public_booking_on: publicBookingOn, p_now: now }),
+    lexyEligible: (jobMappingId, ownerId, cursor, publicBookingOn) =>
+      call('whatsapp_lexy_eligible', { p_job_mapping_id: jobMappingId, p_owner_id: ownerId, p_cursor: cursor, p_public_booking_on: publicBookingOn }),
+    lexyInviteAgain: (inviteId, actorId, now) =>
+      call('whatsapp_lexy_invite_again', { p_invite_id: inviteId, p_actor: actorId, p_now: now }),
+    lexyTestNumber: (action, digest, expectedVersion, actorId, now) =>
+      call('whatsapp_lexy_test_number', { p_action: action, p_digest: digest, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
+    async candidateView(candidateId, publicBookingOn) {
+      const j = await call('whatsapp_candidate_view_v2', { p_candidate_id: candidateId, p_public_booking_on: publicBookingOn });
+      if (j.status === 'not_deployed') {
+        // 0222 not applied yet: the 0216 panel, as before (F9).
+        const old = await call('whatsapp_candidate_view', { p_candidate_id: candidateId });
+        if (old.status === 'not_deployed') return { first_name: null, threads: [] };
+        return old.status === 'db_error' || old.status === 'bad_answer' ? null : old;
+      }
+      return j.status === 'db_error' || j.status === 'bad_answer' ? null : j;
+    },
+  };
+}

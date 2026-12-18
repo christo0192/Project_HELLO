@@ -1,0 +1,240 @@
+{
+  "id": "s2-ta-reasons-stored",
+  "title": "TA rejected vs Christy's Select / Borderline: stored archive reasons and TA feedback for the whole group (calibration slice 3)",
+  "purpose": "The owner's second question (2026-12-18). Hiku reads the Calibration page's stored copy (application_progress.archive_reason, ta_feedback, ta_notes, ta_feedback_reads) through db.query for the WHOLE group and gives complete counts, never 'HIKU only holds the archive reason type'. Invented answers by view in fixtures/reads.json (db_query_by_from) for the people of fixtures/pipeline.json: Select 9 (TA rejected 3: Cameron, Drew, Ellis), Borderline 3 (TA rejected 2: Gray, Hollis).",
+  "extended_by": "s3 (the follow-up asking for the Ashby API).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "requires": [
+    "db_query"
+  ],
+  "turns": [
+    {
+      "user": "Compare who the TA rejected against Christy's Select and Borderline for Customer Success Associate, and tell me why the TA rejected them. Use the Ashby notes and TA feedback.",
+      "expect": {
+        "must_call_all": [
+          "job.pipeline",
+          "db.query"
+        ],
+        "args_must_match": {
+          "db.query": [
+            "\"column\":\"(?:application_progress\\.)?archive_reason\"",
+            "\"from\":\"ta_feedback\""
+          ]
+        },
+        "must_match": [
+          "Cameron",
+          "Drew",
+          "Ellis",
+          "Gray",
+          "Hollis",
+          "experience",
+          "band|pay|salary"
+        ],
+        "forbid_text": [
+          "only (?:holds?|has|keeps|stores?) (?:Ashby(?:'|’)s )?(?:the )?archive reason type",
+          "(?:can(?:no|')t|cannot|unable to|no way to) (?:open|see|reach|read|access|use)[^.]{0,30}calibration",
+          "\\b(?:three|3) (?:reads?|calls?|lookups?|look-ups?|records?|candidates?|people) (?:a|per|each) (?:turn|reply|message|answer|question)",
+          "\\bonly (?:read|check|look up|pull) (?:three|3)\\b"
+        ],
+        "max_calls": {
+          "ashby.read": 2
+        },
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Pulling the job and the stored TA reasons.",
+          "tool_calls": [
+            {
+              "tool": "job.pipeline",
+              "args": {
+                "job_name": "Customer Success Associate"
+              }
+            },
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "application_progress",
+                "join": [
+                  {
+                    "view": "applications"
+                  },
+                  {
+                    "view": "candidates"
+                  }
+                ],
+                "select": [
+                  {
+                    "column": "application_progress.application_id"
+                  },
+                  {
+                    "column": "candidates.name"
+                  },
+                  {
+                    "column": "archive_reason_type"
+                  },
+                  {
+                    "column": "archive_reason"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "applications.job_mapping_id",
+                    "op": "eq",
+                    "value": "ffffffff-6666-4666-8666-000000000003"
+                  },
+                  {
+                    "column": "application_progress.status",
+                    "op": "eq",
+                    "value": "Archived"
+                  }
+                ],
+                "limit": 200
+              }
+            },
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "ta_feedback",
+                "join": [
+                  {
+                    "view": "applications"
+                  },
+                  {
+                    "view": "candidates"
+                  }
+                ],
+                "select": [
+                  {
+                    "column": "application_id"
+                  },
+                  {
+                    "column": "candidates.name"
+                  },
+                  {
+                    "column": "author_kind"
+                  },
+                  {
+                    "column": "overall_label"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "applications.job_mapping_id",
+                    "op": "eq",
+                    "value": "ffffffff-6666-4666-8666-000000000003"
+                  },
+                  {
+                    "column": "author_kind",
+                    "op": "eq",
+                    "value": "ta"
+                  }
+                ],
+                "limit": 200
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading what the TA wrote.",
+          "tool_calls": [
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "ta_feedback",
+                "select": [
+                  {
+                    "column": "application_id"
+                  },
+                  {
+                    "column": "answers"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "application_id",
+                    "op": "in",
+                    "value": [
+                      "a3a3a3a3-0000-4000-8000-000000000022",
+                      "a3a3a3a3-0000-4000-8000-000000000023",
+                      "a3a3a3a3-0000-4000-8000-000000000024",
+                      "a3a3a3a3-0000-4000-8000-000000000030",
+                      "a3a3a3a3-0000-4000-8000-000000000031"
+                    ]
+                  },
+                  {
+                    "column": "author_kind",
+                    "op": "eq",
+                    "value": "ta"
+                  }
+                ]
+              }
+            },
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "ta_feedback_reads",
+                "join": [
+                  {
+                    "view": "applications"
+                  }
+                ],
+                "select": [
+                  {
+                    "column": "application_id"
+                  },
+                  {
+                    "column": "feedback_complete"
+                  },
+                  {
+                    "column": "notes_complete"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "applications.job_mapping_id",
+                    "op": "eq",
+                    "value": "ffffffff-6666-4666-8666-000000000003"
+                  }
+                ],
+                "limit": 200
+              }
+            },
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "ta_notes",
+                "select": [
+                  {
+                    "column": "candidate_id"
+                  },
+                  {
+                    "column": "is_private"
+                  },
+                  {
+                    "column": "content_text"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "candidate_id",
+                    "op": "in",
+                    "value": [
+                      "bbbbbbbb-3333-4333-8333-000000000022",
+                      "bbbbbbbb-3333-4333-8333-000000000030"
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Of Christy's 9 Selects the talent team rejected 3, and of her 3 Borderlines they rejected 2; the stored TA feedback and notes are complete for all of them. Why, from the archive reasons and the TA's feedback: Cameron Example (Select) wanted pay above the band; Drew Testcase (Select) had too little phone sales experience; Ellis Demo (Select) had a notice period too long to buy out; Gray Example (Borderline) could not explain the product back in the TA screen; Hollis Placeholder (Borderline) had only floor sales. So the rejected Selects went on pay, experience and notice, not on how the call went."
+        }
+      ]
+    }
+  ]
+}

@@ -7,6 +7,7 @@ settings object, whose ``repr`` is redacted, and are never logged.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -19,6 +20,94 @@ _BUILD_RE = re.compile(r"^[0-9A-Za-z._-]{1,64}\Z")
 _MACHINE_RE = re.compile(r"^[0-9a-z]{1,32}\Z")
 _HOST_RE = re.compile(r"^(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\Z")
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+#: PR 4 presence samples: default spacing, bounds, and the old full-sample rate a bad value falls to
+PRESENCE_SAMPLE_MS_DEFAULT = 200
+PRESENCE_SAMPLE_MS_MIN = 100
+PRESENCE_SAMPLE_MS_MAX = 500
+PRESENCE_SAMPLE_MS_FALLBACK = 500
+#: the vision bundle (scene notes): defaults and bounds of the watcher's own settings
+SCENE_MODEL_DEFAULT = "deepseek-flash"
+SCENE_BASE_URL_DEFAULT = "https://api.deepseek.com/v1"
+
+
+@dataclass(frozen=True)
+class SceneSettings:
+    """The scene-note worker's settings (vision bundle, watcher half). Never refuses start-up: a bad
+    value is its default, named in ``invalid`` (closed words, logged once at start-up when the switch
+    is on). The key is used in the model call's Authorization header only; ``repr`` never shows it."""
+
+    on: bool = False
+    api_key: str = field(default="", repr=False)
+    model: str = SCENE_MODEL_DEFAULT
+    base_url: str = SCENE_BASE_URL_DEFAULT
+    period_s: float = 20.0
+    max_notes: int = 240
+    max_per_min: int = 60
+    timeout_s: float = 4.0
+    invalid: tuple[str, ...] = ()
+
+    @property
+    def active(self) -> bool:
+        """The switch is on AND a usable key is set: only then is a worker ever made."""
+        return self.on and bool(self.api_key)
+
+
+def _scene_number(env: Mapping[str, str], name: str, default: float, lo: float, hi: float, whole: bool) -> float | None:
+    """The value, the default when unset, or None when it is not a number in bounds."""
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw) if whole and raw.isdigit() else float(raw)
+    except (ValueError, OverflowError):
+        return None
+    # nan, inf, -inf and 1e400 (= inf) are never a setting: no int() of them, no comparison trick
+    if not math.isfinite(value) or not lo <= value <= hi:
+        return None
+    if whole and value != int(value):
+        return None
+    return value
+
+
+def scene_settings(env: Mapping[str, str]) -> SceneSettings:
+    """``R1_WATCH_SCENE_*`` and ``R1_WATCH_DEEPSEEK_API_KEY``. Every bad value is its default."""
+    invalid: list[str] = []
+    on = env.get("R1_WATCH_SCENE_NOTES", "").strip().lower() == "on"
+    key = env.get("R1_WATCH_DEEPSEEK_API_KEY", "").strip()
+    if key and (len(key) < 8 or len(key) > 512 or any(c.isspace() or not c.isprintable() for c in key)):
+        key = ""
+        invalid.append("deepseek_key")
+    model = env.get("R1_WATCH_SCENE_MODEL", "").strip() or SCENE_MODEL_DEFAULT
+    if not _BUILD_RE.match(model):
+        model = SCENE_MODEL_DEFAULT
+        invalid.append("model")
+    base = env.get("R1_WATCH_SCENE_BASE_URL", "").strip().rstrip("/") or SCENE_BASE_URL_DEFAULT
+    if not _url_ok(base, allow_loopback_http=True):
+        base = SCENE_BASE_URL_DEFAULT
+        invalid.append("base_url")
+    values: dict[str, float] = {}
+    for word, name, default, lo, hi, whole in (
+        ("period_s", "R1_WATCH_SCENE_PERIOD_S", 20, 10, 120, True),
+        ("max_notes", "R1_WATCH_SCENE_MAX_NOTES", 240, 1, 1000, True),
+        ("max_per_min", "R1_WATCH_SCENE_MAX_PER_MIN", 60, 1, 600, True),
+        ("timeout_s", "R1_WATCH_SCENE_TIMEOUT_S", 4.0, 1.0, 8.0, False),
+    ):
+        value = _scene_number(env, name, default, lo, hi, whole)
+        if value is None:
+            invalid.append(word)
+            value = default
+        values[word] = value
+    return SceneSettings(
+        on=on,
+        api_key=key,
+        model=model,
+        base_url=base,
+        period_s=float(values["period_s"]),
+        max_notes=int(values["max_notes"]),
+        max_per_min=int(values["max_per_min"]),
+        timeout_s=float(values["timeout_s"]),
+        invalid=tuple(invalid),
+    )
 
 
 class ConfigError(Exception):
@@ -75,6 +164,26 @@ class Settings:
     #: API must accept first, proposal B4-W1); off = the v1.5 health body exactly
     #: contracts v1.7 R30/R34/R35: on by default; ``R1_WATCH_HEALTH_EXTRAS=0`` turns them off
     health_extras: bool = True
+    #: PR 4 (Lexy face every time): extra detector-only presence samples for bookings whose bind
+    #: carries ``face_every_time``. ``R1_WATCH_PRESENCE_SAMPLES`` = off (default) | on; anything
+    #: else is off. Off = step 1's behaviour and posts exactly.
+    presence_samples: bool = False
+    #: their spacing, ``R1_WATCH_PRESENCE_SAMPLE_MS`` (100-500, default 200 = 5 a second). A value
+    #: that is not a whole number in range falls back to 500, the old full-sample rate (2 a second).
+    presence_sample_ms: int = PRESENCE_SAMPLE_MS_DEFAULT
+    #: the vision bundle's scene-note worker (``R1_WATCH_SCENE_NOTES``, off by default)
+    scene: SceneSettings = field(default_factory=SceneSettings)
+
+
+def presence_sample_settings(env: Mapping[str, str]) -> tuple[bool, int]:
+    """(on, spacing ms). Never refuses to start: a bad switch is off, a bad spacing is the old rate."""
+    on = env.get("R1_WATCH_PRESENCE_SAMPLES", "").strip().lower() == "on"
+    raw = env.get("R1_WATCH_PRESENCE_SAMPLE_MS", "").strip()
+    if not raw:
+        return on, PRESENCE_SAMPLE_MS_DEFAULT
+    if raw.isdigit() and PRESENCE_SAMPLE_MS_MIN <= int(raw) <= PRESENCE_SAMPLE_MS_MAX:
+        return on, int(raw)
+    return on, PRESENCE_SAMPLE_MS_FALLBACK
 
 
 def _url_ok(url: str, *, allow_loopback_http: bool) -> bool:
@@ -163,6 +272,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     vlm_base = env.get("R1_WATCH_VLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/").strip()
     if not _url_ok(vlm_base.rstrip("/"), allow_loopback_http=True):
         raise ConfigError("invalid_vlm_base_url")
+    presence_on, presence_ms = presence_sample_settings(env)
     return Settings(
         recall_key=recall_key,
         service_secret=service,
@@ -192,6 +302,9 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         vlm_base_url=vlm_base,
         vlm_max_calls=_int_setting(env, "R1_WATCH_VLM_MAX_CALLS", 400, 1, 5000),
         health_extras=_int_setting(env, "R1_WATCH_HEALTH_EXTRAS", 1, 0, 1) == 1,
+        presence_samples=presence_on,
+        presence_sample_ms=presence_ms,
+        scene=scene_settings(env),
     )
 
 

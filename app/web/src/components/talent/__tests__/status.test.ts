@@ -264,6 +264,7 @@ describe('engagementReasonLabel', () => {
       'abandoned_pre_disclosure', 'consent_gate_failed', 'callback_deferred_in_call',
       'callback_deferral_limit', 'late_score_after_stranded_abort', 'screening_abandoned',
       'identity_unconfirmed', 'pre_consent_hangup_limit', 'cancelled_in_ashby',
+      'whatsapp_not_interested', 'whatsapp_no_reply', 'whatsapp_undeliverable', 'whatsapp_opt_out',
     ]) {
       const label = engagementReasonLabel(reason);
       expect(label, reason).not.toMatch(/_/);
@@ -279,6 +280,13 @@ describe('engagementReasonLabel', () => {
 
   it('0195: names the hang-up cap in the wording the owner was given', () => {
     expect(engagementReasonLabel('pre_consent_hangup_limit')).toBe('Hung up before consent 3 times in a row');
+  });
+
+  it('0216: the WhatsApp close reasons read in plain words', () => {
+    expect(engagementReasonLabel('whatsapp_not_interested')).toBe('Not interested (WhatsApp)');
+    expect(engagementReasonLabel('whatsapp_no_reply')).toBe('No reply on WhatsApp');
+    expect(engagementReasonLabel('whatsapp_undeliverable')).toBe('The WhatsApp message could not be delivered, so Christy did not call.');
+    expect(engagementReasonLabel('whatsapp_opt_out')).toBe('Stopped on WhatsApp');
   });
 
   it('0213: a cycle Ashby cancelled reads "Stopped from Ashby"', () => {

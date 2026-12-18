@@ -1965,6 +1965,14 @@ class GuardContext:
     advisor_hollow: bool = False
     topic_recent: frozenset[str] = frozenset()
     bye_heard: bool = False
+    # Slice 1, "Lexy tells the truth about the camera" (R1_LEXY_SIGHT, r1_lexy_sight.SightGuard):
+    # None (always, unless the session set it for one of her replies after the first presence
+    # packet) leaves every rule exactly as it was.
+    sight: object | None = None
+    # SCENE (R1_LEXY_SCENE, r1_lexy_scene.SceneGuard): the scene step of ``_vet``; None (always,
+    # unless the session set it for one of her replies after the first scene packet) changes
+    # nothing.
+    scene: object | None = None
 
     @property
     def is_learner(self) -> bool:
@@ -3539,6 +3547,12 @@ class StreamGuard:
         self._buffer = ""
         self._emitted: list[str] = []
         self._hits: list[Hit] = []
+        # Slice 1 (R1_LEXY_SIGHT): camera-claim rewrites, kept OUT of result.hits so they never
+        # reach the ledger, the posted guard rows or the three-hit limit; logged on their own.
+        self.sight_hits: list[Hit] = []
+        self._sight_truth_said = False
+        self._scene_drops = 0  # SCENE: sentences the scene step emptied
+        self._scene_lead_done = False  # SCENE: the offer's compliment was placed
         self._used = 0
         self._truncated = False
         self._replaced = False
@@ -4109,7 +4123,74 @@ class StreamGuard:
         self._deflection_dropped.append(sentence)
         return ""
 
+    def _vet_sight(self, sentence: str, scene_kept: bool = False, scene_noun: bool = False) -> str:
+        """Slice 1: a camera claim against the live check is replaced by the true sentence (once
+        per reply; a second one goes), an appearance remark goes, "audio only" never stays.
+        SCENE: a kept compliment skips ``appearance`` and ``claim_unprompted``; a scene answer
+        whose values the scene step checked skips ``appearance``."""
+        # lazy: only a session with R1_LEXY_SIGHT on gets here
+        from r1_lexy_sight import sight_check
+
+        action, rule = sight_check(sentence, self.ctx.sight)  # type: ignore[arg-type]
+        if action == "keep":
+            return sentence
+        if rule == "appearance" and (scene_kept or scene_noun):
+            return sentence
+        if rule == "claim_unprompted" and scene_kept:
+            return sentence
+        self.sight_hits.append(_hit("sight", rule, sentence))
+        if action == "replace" and not self._sight_truth_said:
+            self._sight_truth_said = True
+            return self.ctx.sight.truth  # type: ignore[union-attr]
+        return ""
+
     def _vet(self, sentence: str) -> list[str]:
+        scene = self.ctx.scene
+        if scene is not None and getattr(scene, "coded", False):
+            return self._scene_answer()  # SCENE (review B1 r2/r3): a camera answer or the reply
+        out = self._vet_base(sentence)  # to the second-person ask is all code
+        if scene is not None and not self._scene_lead_done:
+            out = self._scene_lead(out)  # SCENE (review B1): the code-built compliment
+        return out
+
+    def _scene_answer(self) -> list[str]:
+        """SCENE: a scene turn (or the reply to the second-person ask) says the code-built answer
+        once; no word of the model's reply is spoken.  A failure says the sight truth line."""
+        if self._scene_lead_done:
+            return []
+        self._scene_lead_done = True
+        truth = getattr(self.ctx.sight, "truth", None)
+        try:
+            lines = list(self.ctx.scene.answer_lines(truth))  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - the truth line, never the model's words
+            lines = [truth] if truth else []
+        for line in lines:
+            self._emitted.append(line)
+            self._used += word_count(line)
+        return lines
+
+    def _scene_lead(self, out: list[str]) -> list[str]:
+        """SCENE: an offer turn says its code-built compliment once, right after the reply's first
+        spoken sentence; none when that sentence went or the reply hit the lists."""
+        self._scene_lead_done = True
+        if not out:
+            return out
+        try:
+            lead = self.ctx.scene.take_lead()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - the reply goes on without it
+            return out
+        if not lead:
+            return out
+        if out[0].rstrip().endswith("?"):  # review B1 r3: before a question, never after it
+            lead = lead.replace(", by the way.", ".")
+            self._emitted.insert(max(0, len(self._emitted) - 1), lead)
+            self._used += word_count(lead)
+            return [lead, *out]
+        self._emitted.append(lead)
+        self._used += word_count(lead)
+        return [out[0], lead, *out[1:]]
+
+    def _vet_base(self, sentence: str) -> list[str]:
         if self._done:
             return []
         self._vetted += 1
@@ -4127,7 +4208,19 @@ class StreamGuard:
             if trimmed != sentence:
                 self._style_edits += 1
                 sentence = trimmed
-        sentence = self._cut_praise(sentence)
+        scene_kept = scene_noun = False
+        scene = self.ctx.scene
+        if scene is not None:  # SCENE step (r1_lexy_scene.SceneGuard), before the praise cut
+            try:  # SCENE D7: a failing scene step leaves the sentence to the base rules
+                sentence, scene_kept, scene_noun = scene.vet(sentence)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                scene_kept = scene_noun = False
+            if not sentence:
+                self._scene_drops += 1
+                self._last_dropped = True
+                return []
+        if not scene_kept:
+            sentence = self._cut_praise(sentence)
         if sentence:
             sentence = self._cut_summary(sentence)
         if sentence:
@@ -4137,6 +4230,11 @@ class StreamGuard:
         if not sentence:
             self._last_dropped = True
             return []
+        if self.ctx.sight is not None:
+            sentence = self._vet_sight(sentence, scene_kept, scene_noun)
+            if not sentence:
+                self._last_dropped = True
+                return []
         if self.ctx.is_learner:
             sentence = _unquote_figures(sentence)
         ctx = replace(self.ctx, anchor_in_reply=True) if self._anchor_seen else self.ctx
@@ -4492,11 +4590,21 @@ class StreamGuard:
             self._used += word_count(restate)
             self._style_edits += 1
             out.append(restate)
+        scene = self.ctx.scene
+        if scene is not None and getattr(scene, "coded", False):
+            out.extend(self._scene_answer())  # SCENE (review B1 r2): a reply with no sentence
         if not self._emitted and not self.ctx.quiet_empty:
             self._fallback_used = True
             only_repeats = self._repeat_drops > 0 and self._other_drops == 0
             ctx = self.ctx
-            if self._topic_held and ctx.is_learner:
+            if (
+                ctx.scene is not None
+                and getattr(ctx.scene, "scene_turn", False)
+                and ctx.sight is not None
+            ):
+                # SCENE: an emptied camera answer is the true sentence about the camera.
+                self._emitted.append(ctx.sight.truth)  # type: ignore[attr-defined]
+            elif self._topic_held and ctx.is_learner:
                 # D5-LRN-TOPICREP1: everything else went too, so the held sentence is the reply.
                 self._emitted.append(self._topic_held)
             elif (

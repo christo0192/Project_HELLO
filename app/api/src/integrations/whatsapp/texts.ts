@@ -1,0 +1,716 @@
+/**
+ * Every text a candidate reads on WhatsApp, in one file (M050 ruling W21).
+ *
+ * Sources:
+ * - The two first messages are the owner's FINAL wording (brief.md, owner 2026-12-16 ~23:50 IST),
+ *   word for word. Do not edit them without the owner: Meta approves templates by exact body.
+ * - The fixed replies marked "owner draft 1" are the owner's draft 1 replies (brief.md line 15),
+ *   word for word. The fallback reply is ruling W16.
+ * - Everything marked `owner confirmed 2026-12-17` is wording the owner read and accepted that day.
+ * - Anything still marked `not yet confirmed` (three button labels) he has not seen yet.
+ *
+ * Plain English, no em dashes. Interactive reply button titles are at most 20 characters
+ * (Meta's limit for reply buttons); template quick-reply labels are at most 25.
+ */
+
+/** What a button or a confirmation means, as a code. The inbound code maps these to state changes. */
+export type WhatsappChoice =
+  | 'yes'
+  | 'no'
+  | 'tomorrow'
+  | 'stop'
+  /** "Call me later" on the STOP confirmation (W11): keep the application, no do-not-call. */
+  | 'later'
+  /** "Call me" on a "not interested?" confirmation: the candidate does want the call. */
+  | 'keep';
+
+export interface WhatsappButton {
+  /** The label the candidate sees. */
+  label: string;
+  choice: WhatsappChoice;
+}
+
+export type WhatsappLane = 'warm' | 'cold';
+
+export interface WhatsappTemplate {
+  /** Default Meta template name; WHATSAPP_TEMPLATE_WARM / WHATSAPP_TEMPLATE_COLD may override it. */
+  name: string;
+  /** Default language code; WHATSAPP_TEMPLATE_LANG may override it. */
+  language: string;
+  category: 'UTILITY' | 'MARKETING';
+  /** The body exactly as submitted to Meta: {{1}} first name, {{2}} job title. */
+  body: string;
+  /** Quick-reply buttons in Meta order (index 0 first). */
+  buttons: readonly [WhatsappButton, WhatsappButton];
+  /** Sample values Meta requires when the template is submitted. Invented, not a real person. */
+  samples: readonly [string, string];
+}
+
+// ---------------------------------------------------------------------------------------------
+// First messages (owner FINAL wording, 2026-12-16 ~23:50 IST)
+// ---------------------------------------------------------------------------------------------
+
+export const WARM_TEMPLATE_BODY =
+  "Hi {{1}}, this is Christy from Interview Kickstart. Thank you for your interest in the {{2}} role. I'll call you on this number in about 10 minutes for a short phone screening. The call is recorded so the hiring team can review it. If now isn't a good time, tap Call me tomorrow.";
+
+export const COLD_TEMPLATE_BODY =
+  "Hi {{1}}, this is Christy from Interview Kickstart. We came across your profile and we're hiring for a {{2}} role that may suit you. Can I call you for a short chat about it? The call is recorded so the hiring team can review it. I'll only call if you tap Yes.";
+
+// Button labels (owner draft 1; the owner's final bodies name "Call me tomorrow" and "Yes").
+export const BUTTON_CALL_ME_TOMORROW = 'Call me tomorrow';
+export const BUTTON_DONT_CALL_ME = "Don't call me";
+export const BUTTON_YES_CALL_ME = 'Yes, call me';
+export const BUTTON_NOT_INTERESTED = 'Not interested';
+
+const WARM: WhatsappTemplate = Object.freeze({
+  name: 'christy_warm_before_call_v1',
+  language: 'en',
+  category: 'UTILITY',
+  body: WARM_TEMPLATE_BODY,
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_CALL_ME_TOMORROW, choice: 'tomorrow' }),
+    Object.freeze({ label: BUTTON_DONT_CALL_ME, choice: 'stop' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+  samples: Object.freeze(['Priya', 'Sales Development Representative']) as readonly [string, string],
+}) as WhatsappTemplate;
+
+const COLD: WhatsappTemplate = Object.freeze({
+  name: 'christy_cold_interest_v1',
+  language: 'en',
+  category: 'MARKETING',
+  body: COLD_TEMPLATE_BODY,
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_YES_CALL_ME, choice: 'yes' }),
+    Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+  samples: Object.freeze(['Priya', 'Sales Development Representative']) as readonly [string, string],
+}) as WhatsappTemplate;
+
+/** The Hello Christy (warm) message sent about 10 minutes before the first call. */
+export function warmTemplate(): WhatsappTemplate {
+  return WARM;
+}
+
+/** The New Lead (cold) question; Christy calls only after a Yes. */
+export function coldTemplate(): WhatsappTemplate {
+  return COLD;
+}
+
+export function templateFor(lane: WhatsappLane): WhatsappTemplate {
+  return lane === 'warm' ? WARM : COLD;
+}
+
+/** Meta refuses empty parameters (m11): an empty first name becomes this (ruling W18). */
+export const EMPTY_NAME_PARAMETER = 'there';
+/** Job titles are cut to this many characters (m11). */
+export const JOB_TITLE_PARAMETER_MAX = 60;
+const FIRST_NAME_PARAMETER_MAX = 40;
+
+/**
+ * Meta refuses newlines, tabs and four or more spaces in a parameter (m11). Collapse all
+ * whitespace and control characters to one space, trim, cut on a character boundary.
+ */
+function cleanParameter(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  const flat = value
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(flat);
+  return chars.length > max ? chars.slice(0, max).join('').trim() : flat;
+}
+
+/** The two template parameters: {{1}} first name (or "there"), {{2}} job title. */
+export function templateParameters(firstName: unknown, jobTitle: unknown): [string, string] {
+  const name = cleanParameter(firstName, FIRST_NAME_PARAMETER_MAX) || EMPTY_NAME_PARAMETER;
+  const title = cleanParameter(jobTitle, JOB_TITLE_PARAMETER_MAX) || 'open';
+  return [name, title];
+}
+
+/** The body with its parameters filled, as the candidate reads it. */
+export function renderTemplateBody(lane: WhatsappLane, firstName: unknown, jobTitle: unknown): string {
+  const [name, title] = templateParameters(firstName, jobTitle);
+  return templateFor(lane).body.replace('{{1}}', () => name).replace('{{2}}', () => title);
+}
+
+/** Placeholder that stands in for the first name whenever a body is stored or shown to the model (m9). */
+export const NAME_PLACEHOLDER = '{name}';
+
+/** The body with the job title filled and the name left as `{name}`: what the model may see (m9). */
+export function templateBodyForModel(lane: WhatsappLane, jobTitle: unknown): string {
+  const [, title] = templateParameters('', jobTitle);
+  return templateFor(lane).body.replace('{{1}}', NAME_PLACEHOLDER).replace('{{2}}', () => title);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fixed replies
+// ---------------------------------------------------------------------------------------------
+
+/** Owner draft 1: cold Yes inside calling hours. */
+export const REPLY_YES_IN_HOURS = "Thank you. I'll call you shortly.";
+/** Owner draft 1: cold Yes outside calling hours. */
+export const REPLY_YES_OUT_OF_HOURS = "Thank you. I'll call you when our calling hours open at 9 AM.";
+/**
+ * owner confirmed 2026-12-17: cold Yes inside calling hours when the call cannot be "shortly" (another call
+ * on this line today, the window closes soon; challenge m13, m17).
+ */
+export const REPLY_YES_SOON = "Thank you. I'll call you soon.";
+/** Owner draft 1: Call me tomorrow. */
+export const REPLY_TOMORROW = "No problem. I'll call you tomorrow instead.";
+/** Owner draft 1: not interested. */
+export const REPLY_NOT_INTERESTED = "Thanks for letting me know. We won't call you about this role.";
+/** Owner draft 1: Don't call me, or STOP. */
+export const REPLY_STOP = "Understood. You won't get any more calls or messages from us.";
+/** not yet confirmed: the candidate had already tapped Yes when the typed words were read. */
+export const REPLY_ALREADY_YES = "Thank you. I'll call you within our calling hours, 9 AM to 9 PM.";
+/** not yet confirmed: the same after Not interested. */
+export const REPLY_ALREADY_NO = 'Thanks for letting me know.';
+/** not yet confirmed (polish round P1): "tomorrow" again after the tomorrow reply already went. */
+export const REPLY_ALREADY_TOMORROW = "Noted. I'll call you tomorrow, within calling hours.";
+
+/** Owner draft 1, ruling W16 word for word: anything else (and every chat failure). */
+export const REPLY_FALLBACK =
+  'Sorry, I can only read the buttons here. Please tap one of them, and our hiring team will see your message.';
+
+/** owner confirmed 2026-12-17: a voice note, picture, video, document, sticker, location or contact. */
+export const REPLY_MEDIA = 'I can only read typed messages here. Please type your answer or tap a button.';
+/** owner confirmed 2026-12-17: a Yes after the cold question closed (late Yes). The team follows up. */
+export const REPLY_LATE_YES = 'Thank you. Our hiring team will see your message and get back to you about this role.';
+/**
+ * owner confirmed 2026-12-17 (~22:15 IST, "2. yes"): what BOTH bots say when they cannot answer from the
+ * approved facts. Word for word as he wrote it, with no final full stop. It replaced "I'll pass this to
+ * our hiring team, and they will get back to you." (M052: there is no team inbox, so no promise of a reply).
+ */
+export const REPLY_HANDOFF = "I don't have that detail right now, but I can help with questions about the role or the next step";
+/** owner confirmed 2026-12-17: the same approved line under the name Lexy's code uses (M052 design 4.7). */
+export const REPLY_NO_DETAIL = REPLY_HANDOFF;
+
+/** not yet confirmed (simulation round S2): the no-detail line when the previous bot message was the approved one. */
+export const REPLY_NO_DETAIL_V2 =
+  "I'm sorry, I don't have the answer to that one either. Is there anything else about the role or the next step I can help with?";
+/** not yet confirmed (simulation round S2): the no-detail line when the previous bot message was V2. */
+export const REPLY_NO_DETAIL_V3 = "That's not something I can answer here. You can still ask me about the role or the next step.";
+/** The three no-detail lines in turn (both bots), so the same fixed line never goes twice in a row. V1 is the owner's. */
+export const NO_DETAIL_VARIANTS: readonly string[] = Object.freeze([REPLY_NO_DETAIL, REPLY_NO_DETAIL_V2, REPLY_NO_DETAIL_V3]);
+
+/** not yet confirmed (simulation wave 2): the three no-detail lines in Hinglish, for a Hinglish message. */
+export const NO_DETAIL_VARIANTS_HINGLISH: readonly string[] = Object.freeze([
+  'Mere paas abhi yeh detail nahi hai, lekin role ya agle step ke baare mein main madad kar sakti hoon.',
+  'Sorry, iska jawab bhi mere paas nahi hai. Role ya agle step ke baare mein kuch aur poochna ho to bataiye.',
+  'Yeh main yahan nahi bata sakti. Aap role ya agle step ke baare mein pooch sakte hain.',
+]);
+/** not yet confirmed (simulation wave 2): the three no-detail lines in Hindi, for a message in Devanagari. */
+export const NO_DETAIL_VARIANTS_HINDI: readonly string[] = Object.freeze([
+  'अभी मेरे पास यह जानकारी नहीं है, लेकिन रोल या अगले कदम के बारे में मैं मदद कर सकती हूँ।',
+  'माफ़ कीजिए, इसका जवाब भी मेरे पास नहीं है। रोल या अगले कदम के बारे में कुछ और पूछना हो तो बताइए।',
+  'यह मैं यहाँ नहीं बता सकती। आप रोल या अगले कदम के बारे में पूछ सकते हैं।',
+]);
+
+export type ChatLanguage = 'en' | 'hinglish' | 'hi';
+const HINGLISH_WORDS = new Set(['hai', 'hain', 'kya', 'nahi', 'nhi', 'kitna', 'kitni', 'kaise', 'kab', 'kahan', 'mujhe', 'aap', 'aapka', 'batao', 'bataiye', 'hoga', 'hogi', 'karna', 'karu', 'yaar', 'bhai', 'chahiye', 'milega', 'milegi', 'kuch', 'mein', 'toh', 'bhi', 'abhi', 'kaam', 'theek', 'acha', 'accha', 'ji', 'haan', 'na', 'ka', 'ki', 'ke', 'se', 'ko', 'par']);
+
+/** The language of the candidate's message, by code: Devanagari is Hindi; two or more Hinglish words, Hinglish. */
+export function chatLanguageOf(text: string | null | undefined): ChatLanguage {
+  const t = typeof text === 'string' ? text : '';
+  if (/[\u0900-\u097f]/.test(t)) return 'hi';
+  const words = t.toLowerCase().match(/[a-z]+/g) ?? [];
+  return words.filter((w) => HINGLISH_WORDS.has(w)).length >= 2 ? 'hinglish' : 'en';
+}
+
+/** The no-detail line number (0, 1, 2) of a text in any language, or -1. */
+export function noDetailIndex(text: string | null | undefined): number {
+  const t = typeof text === 'string' ? text.trim() : '';
+  for (const list of [NO_DETAIL_VARIANTS, NO_DETAIL_VARIANTS_HINGLISH, NO_DETAIL_VARIANTS_HINDI]) {
+    const i = list.indexOf(t);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
+/** Which no-detail line comes next after `lastBotText` (never the same one twice in a row). */
+export function nextNoDetailIndex(lastBotText: string | null | undefined, duplicate = false): number {
+  const i = noDetailIndex(lastBotText);
+  if (i >= 0) return (i + 1) % 3;
+  return duplicate ? 1 : 0;
+}
+
+/** The no-detail line `index` in the candidate's language. */
+export function noDetailText(index: number, language: ChatLanguage): string {
+  const list = language === 'hi' ? NO_DETAIL_VARIANTS_HINDI : language === 'hinglish' ? NO_DETAIL_VARIANTS_HINGLISH : NO_DETAIL_VARIANTS;
+  return list[((index % 3) + 3) % 3];
+}
+
+/** The words already say she has no detail (any of the three languages). */
+const SAYS_NO_DETAIL = /\b(?:don'?t|do not|doesn'?t)\s+have\b|\bno\s+(?:detail|details|information|info)\b|\bnot\s+sure\b|\bcan'?t\s+(?:share|say|tell|confirm|answer)\b|\bnahi\s+(?:pata|hai|bata)\b|\bnahi\s+hai\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902\s*\u0939\u0948/i;
+
+/**
+ * Simulation round S4: checked words are enough on their own (no fixed line after them) when they say she
+ * has no detail, or are long enough to answer part of the question (8 words or more).
+ */
+export function wordsStandAlone(words: string): boolean {
+  return SAYS_NO_DETAIL.test(words) || words.trim().split(/\s+/).length >= 8;
+}
+
+/**
+ * The words to send instead of the no-detail line, or instead of words identical to the previous bot
+ * message: the next variant after the last bot message, in English. Null: the approved line (by its code).
+ */
+export function nextNoDetailWords(lastBotText: string | null | undefined, duplicate = false): string | null {
+  const i = nextNoDetailIndex(lastBotText, duplicate);
+  return i === 0 ? null : NO_DETAIL_VARIANTS[i];
+}
+/**
+ * owner confirmed 2026-12-17: asked whether she is a bot or an AI, and the model's own words did not say so.
+ * Legal approved that Christy says yes when asked (owner 2026-12-16 ~23:55 IST).
+ */
+export const REPLY_AI_DISCLOSURE =
+  "Yes, I'm an AI assistant at Interview Kickstart. Our hiring team can see this chat.";
+/** owner confirmed 2026-12-17: a second "Call me tomorrow" in a cycle that already used two deferrals (W12). */
+export const REPLY_NO_MORE_DEFERRALS =
+  "I can't move the call again. Our hiring team will see your message.";
+
+// ---------------------------------------------------------------------------------------------
+// Confirmations: interactive messages with two reply buttons (W9, W11).
+// ---------------------------------------------------------------------------------------------
+
+/** not yet confirmed: label of the STOP confirmation's first button (ruling W11 names it). */
+export const BUTTON_STOP_ALL_CALLS = 'Stop all calls';
+/** owner confirmed 2026-12-17: label of the STOP confirmation's second button (ruling W11 names it). */
+export const BUTTON_CALL_ME_LATER = 'Call me later';
+/** not yet confirmed: "No, call me" on a "not interested?" confirmation. */
+export const BUTTON_CALL_ME = 'Call me';
+/** not yet confirmed: "keep today's call" on a "tomorrow instead?" confirmation. */
+export const BUTTON_CALL_ME_TODAY = 'Call me today';
+
+export interface WhatsappConfirmation {
+  body: string;
+  buttons: readonly [WhatsappButton, WhatsappButton];
+}
+
+/**
+ * owner confirmed 2026-12-17: a STOP phrase inside a longer message (W11), or the model proposed `stop`.
+ * "Stop all calls" = number-wide do-not-call; "Call me later" = keep this application.
+ */
+export const CONFIRM_STOP: WhatsappConfirmation = Object.freeze({
+  body: 'Do you want us to stop all calls and messages to this number? If you only want a different time, tap Call me later.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_STOP_ALL_CALLS, choice: 'stop' }),
+    Object.freeze({ label: BUTTON_CALL_ME_LATER, choice: 'later' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+/** owner confirmed 2026-12-17: the model proposed `yes` on a cold question (W9). Same buttons as the template. */
+export const CONFIRM_YES: WhatsappConfirmation = Object.freeze({
+  body: 'Just to check: shall I call you about this role? Please tap a button.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_YES_CALL_ME, choice: 'yes' }),
+    Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+/** owner confirmed 2026-12-17: the model proposed `no` (W9). */
+export const CONFIRM_NO: WhatsappConfirmation = Object.freeze({
+  body: 'Just to check: are you not interested in this role? Please tap a button.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' }),
+    Object.freeze({ label: BUTTON_CALL_ME, choice: 'keep' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+/** owner confirmed 2026-12-17: the model proposed `tomorrow` (W9). */
+export const CONFIRM_TOMORROW: WhatsappConfirmation = Object.freeze({
+  body: 'Shall I call you tomorrow instead? Please tap a button.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_CALL_ME_TOMORROW, choice: 'tomorrow' }),
+    Object.freeze({ label: BUTTON_CALL_ME_TODAY, choice: 'keep' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+export type ConfirmAction = 'yes' | 'no' | 'stop' | 'tomorrow';
+
+/** The confirmation the code sends after the model proposed a state change (W9). */
+export function confirmationFor(action: ConfirmAction): WhatsappConfirmation {
+  switch (action) {
+    case 'yes':
+      return CONFIRM_YES;
+    case 'no':
+      return CONFIRM_NO;
+    case 'stop':
+      return CONFIRM_STOP;
+    case 'tomorrow':
+      return CONFIRM_TOMORROW;
+  }
+}
+
+/**
+ * Ruling W16: when WHATSAPP_HANDOFF_CONTACT is set, append " For anything else, write to <contact>."
+ * Empty or blank contact: the text unchanged. The contact is flattened to one line.
+ */
+export function withHandoff(text: string, contact: string | null | undefined): string {
+  const flat = typeof contact === 'string'
+    ? contact.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim()
+    : '';
+  if (flat === '') return text;
+  const tail = flat.endsWith('.') ? flat.slice(0, -1) : flat;
+  return `${text} For anything else, write to ${tail}.`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lexy (M052): the WhatsApp invite to the AI interview on Google Meet, and her fixed replies.
+// Interface for the sender and the inbound code: C:/tmp/m051-whatsapp-both/if-words.md.
+// ---------------------------------------------------------------------------------------------
+
+/** Every Meta template this number sends. `warm` and `cold` are Christy's, the `lexy_*` ones Lexy's. */
+export type WhatsappTemplateKey = WhatsappLane | 'lexy_invite' | 'lexy_reminder';
+
+/** One template button in Meta order. A URL button sends nothing back; it opens the page. */
+export type WhatsappTemplateButtonSpec =
+  | { readonly type: 'quick_reply'; readonly index: number; readonly label: string; readonly choice: WhatsappChoice }
+  | { readonly type: 'url'; readonly index: number; readonly label: string; readonly path: '/book' };
+
+/** A template in the shape every key shares (Christy's two quick replies, or Lexy's URL button + quick reply). */
+export interface WhatsappTemplateSpec {
+  key: WhatsappTemplateKey;
+  /**
+   * Default Meta template name. Empty means "no default": the template is used only when its
+   * environment override is set (the Lexy reminder, ruling R5).
+   */
+  name: string;
+  language: string;
+  category: 'UTILITY' | 'MARKETING';
+  /** The body exactly as submitted to Meta: {{1}} first name, {{2}} job title. */
+  body: string;
+  buttons: readonly WhatsappTemplateButtonSpec[];
+  /** Invented sample values Meta requires when the template is submitted. */
+  samples: readonly [string, string];
+  /** The setting that overrides `name`. */
+  envName: 'WHATSAPP_TEMPLATE_WARM' | 'WHATSAPP_TEMPLATE_COLD' | 'WHATSAPP_TEMPLATE_LEXY_INVITE' | 'WHATSAPP_TEMPLATE_LEXY_REMINDER';
+  /** The owner and Legal approved the body. */
+  approved: boolean;
+}
+
+/**
+ * owner FINAL wording, Legal approved (brief.md, owner 2026-12-17 ~22:15 IST "1. yes"), word for word:
+ * Lexy's first message. Meta approves templates by exact body: do not edit without the owner.
+ */
+export const LEXY_INVITE_TEMPLATE_BODY =
+  "Hi {{1}}, this is Lexy, from Interview Kickstart. You're invited to the next step for the {{2}} role: an online interview on Google Meet. It is recorded so the hiring team can review it. Tap below to pick a time, or reply here with any questions.";
+
+/**
+ * owner confirmed 2026-12-17 (~22:30 IST, checked with Legal, FINAL): the reminder, once, 48 hours after the
+ * invite when nothing is booked. Ruling R5 still holds: planned only when WHATSAPP_TEMPLATE_LEXY_REMINDER
+ * is set (the Meta name of the approved template); no default name.
+ */
+export const LEXY_REMINDER_TEMPLATE_BODY =
+  'Hi {{1}}, this is Lexy, from Interview Kickstart. Your online interview on Google Meet for the {{2}} role is not booked yet. Tap below to pick a time, or reply here with any questions.';
+
+/** owner confirmed 2026-12-17 (~22:30 IST, checked with Legal, FINAL): the invite's URL button, opens /book. */
+export const BUTTON_PICK_A_TIME = 'Pick a time';
+/** not yet confirmed: first button of Lexy's STOP confirmation (number-wide stop, as Christy's). */
+export const BUTTON_STOP_ALL_MESSAGES = 'Stop all messages';
+/** not yet confirmed: second button of Lexy's confirmations (keep this invite, no state change). */
+export const BUTTON_KEEP_THE_INVITE = 'Keep the invite';
+
+/** The path the URL button and the link message open: the public booking page. */
+export const LEXY_BOOK_PATH = '/book' as const;
+
+const LEXY_INVITE: WhatsappTemplateSpec = Object.freeze({
+  key: 'lexy_invite',
+  name: 'lexy_r1_invite_v1',
+  language: 'en',
+  category: 'UTILITY',
+  body: LEXY_INVITE_TEMPLATE_BODY,
+  buttons: Object.freeze([
+    Object.freeze({ type: 'url', index: 0, label: BUTTON_PICK_A_TIME, path: LEXY_BOOK_PATH }),
+    Object.freeze({ type: 'quick_reply', index: 1, label: BUTTON_NOT_INTERESTED, choice: 'no' }),
+  ]) as readonly WhatsappTemplateButtonSpec[],
+  samples: Object.freeze(['Rohan', 'Inside Sales Associate']) as readonly [string, string],
+  envName: 'WHATSAPP_TEMPLATE_LEXY_INVITE',
+  approved: true,
+}) as WhatsappTemplateSpec;
+
+const LEXY_REMINDER: WhatsappTemplateSpec = Object.freeze({
+  key: 'lexy_reminder',
+  name: '',
+  language: 'en',
+  category: 'UTILITY',
+  body: LEXY_REMINDER_TEMPLATE_BODY,
+  buttons: LEXY_INVITE.buttons,
+  samples: Object.freeze(['Rohan', 'Inside Sales Associate']) as readonly [string, string],
+  envName: 'WHATSAPP_TEMPLATE_LEXY_REMINDER',
+  approved: true,
+}) as WhatsappTemplateSpec;
+
+function christySpec(lane: WhatsappLane): WhatsappTemplateSpec {
+  const t = templateFor(lane);
+  return {
+    key: lane,
+    name: t.name,
+    language: t.language,
+    category: t.category,
+    body: t.body,
+    buttons: t.buttons.map((b, index) => ({ type: 'quick_reply' as const, index, label: b.label, choice: b.choice })),
+    samples: t.samples,
+    envName: lane === 'warm' ? 'WHATSAPP_TEMPLATE_WARM' : 'WHATSAPP_TEMPLATE_COLD',
+    approved: true,
+  };
+}
+
+const CHRISTY_SPECS: Readonly<Record<WhatsappLane, WhatsappTemplateSpec>> = Object.freeze({
+  warm: Object.freeze(christySpec('warm')),
+  cold: Object.freeze(christySpec('cold')),
+});
+
+/** Any template by key, in the shared shape. */
+export function templateSpec(key: WhatsappTemplateKey): WhatsappTemplateSpec {
+  switch (key) {
+    case 'warm':
+    case 'cold':
+      return CHRISTY_SPECS[key];
+    case 'lexy_invite':
+      return LEXY_INVITE;
+    case 'lexy_reminder':
+      return LEXY_REMINDER;
+  }
+}
+
+/** Any template's body with its parameters filled, as the candidate reads it. */
+export function renderTemplateBodyFor(key: WhatsappTemplateKey, firstName: unknown, jobTitle: unknown): string {
+  const [name, title] = templateParameters(firstName, jobTitle);
+  return templateSpec(key).body.replace('{{1}}', () => name).replace('{{2}}', () => title);
+}
+
+/** Any template's body with the title filled and the name left as `{name}`: what the model may see (m9). */
+export function templateBodyForModelFor(key: WhatsappTemplateKey, jobTitle: unknown): string {
+  const [, title] = templateParameters('', jobTitle);
+  return templateSpec(key).body.replace('{{1}}', NAME_PLACEHOLDER).replace('{{2}}', () => title);
+}
+
+// Lexy's fixed replies. Inside the 24-hour window only (free text).
+
+/** not yet confirmed: the link message, written by code (the model never writes a link; design 4.5). */
+export const LEXY_LINK_LINE_1 = 'You can pick a time for your interview here:';
+/** not yet confirmed: second line of the link message (fact from r1-book-copy.ts). */
+export const LEXY_LINK_LINE_2 = 'Please use the email address and mobile number from your application.';
+/** not yet confirmed: sent once when a booking is found and the window is open. */
+export const LEXY_REPLY_BOOKED =
+  'Thank you, your interview is booked. The calendar invite with the Google Meet link goes to the email address on your application. To move or cancel it, use the link in that invite.';
+/** not yet confirmed: a typed "yes" (or a link request) from someone already booked. */
+export const LEXY_REPLY_BOOKED_INFO =
+  "You're all set, your interview is already booked. The Google Meet link is in the calendar invite sent to the email address on your application. If you can't find it, please check spam or junk.";
+/** not yet confirmed: someone already booked says they do not want the interview (fact 8 of LEXY_FACTS). */
+export const LEXY_REPLY_CANCEL_HOW =
+  'To move, cancel or withdraw, please use the personal link in your calendar invite. It works until the interview ends.';
+/** not yet confirmed: after "Not interested" was tapped. */
+export const LEXY_REPLY_NOT_INTERESTED = "Thanks for letting me know. I won't message you about this interview again.";
+/**
+ * not yet confirmed (design 4.7 PROPOSED; wording F9 of the M052 fix round): any chat failure on a Lexy
+ * thread. Her first message has a "Pick a time" button, not a link (review minor 5).
+ */
+export const LEXY_REPLY_FALLBACK =
+  "Sorry, I couldn't answer that just now. You can pick a time whenever you like with the Pick a time button in my first message.";
+/**
+ * not yet confirmed: asked whether she is a bot, an AI or a person, and the model's words did not say so.
+ * Legal approved that the bots say yes when asked (owner 2026-12-16 ~23:55 IST); fact 1 of LEXY_FACTS.
+ */
+export const LEXY_REPLY_AI_DISCLOSURE = "Yes, I'm Lexy, Interview Kickstart's AI interviewer. Our hiring team can see this chat.";
+
+/** not yet confirmed: a STOP phrase inside a longer message on a Lexy thread, or the model proposed `stop`. */
+export const LEXY_CONFIRM_STOP: WhatsappConfirmation = Object.freeze({
+  body: 'Do you want us to stop all calls and messages to this number? To keep your interview invite, tap Keep the invite.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_STOP_ALL_MESSAGES, choice: 'stop' }),
+    Object.freeze({ label: BUTTON_KEEP_THE_INVITE, choice: 'keep' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+/** not yet confirmed: a typed whole-message "no", or the model proposed `no` (the F6 rule: only a tap acts). */
+export const LEXY_CONFIRM_NO: WhatsappConfirmation = Object.freeze({
+  body: 'Just to check: are you not interested in this interview? Please tap a button.',
+  buttons: Object.freeze([
+    Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' }),
+    Object.freeze({ label: BUTTON_KEEP_THE_INVITE, choice: 'keep' }),
+  ]) as readonly [WhatsappButton, WhatsappButton],
+}) as WhatsappConfirmation;
+
+/**
+ * Lexy's reply codes as stored in `whatsapp_messages.reply_code`. Christy's codes `stop` and `media`
+ * are shared (REPLY_STOP, REPLY_MEDIA); `chat` carries the model's checked words as for Christy.
+ */
+export const LEXY_REPLY_CODES = Object.freeze([
+  'lexy_link',
+  'lexy_booked',
+  'lexy_booked_info',
+  'lexy_not_interested',
+  'lexy_fallback',
+  /** The owner's approved "I don't have that detail" line (REPLY_NO_DETAIL); the name the 0222 SQL queues. */
+  'lexy_unknown',
+  'lexy_confirm_stop',
+  'lexy_confirm_no',
+  /** M052 fix F7: booked, then "Not interested" tapped: how to move or cancel (LEXY_REPLY_CANCEL_HOW). */
+  'lexy_cancel_how',
+  /** Simulation round S2 (0222 p_fixed_code): the second and third no-detail lines. */
+  'lexy_unknown_2',
+  'lexy_unknown_3',
+] as const);
+export type LexyReplyCode = (typeof LEXY_REPLY_CODES)[number];
+
+export function isLexyReplyCode(code: unknown): code is LexyReplyCode {
+  return typeof code === 'string' && (LEXY_REPLY_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * The booking page URL is usable only as `https://<host>/book`, with no user, query or fragment.
+ * Returns the canonical URL, or null (the sender then fails the row `no_book_link`).
+ */
+export function lexyBookUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 300) return null;
+  let u: URL;
+  try {
+    u = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.search !== '' || u.hash !== '') return null;
+  if (u.pathname.replace(/\/+$/, '') !== LEXY_BOOK_PATH) return null;
+  return `${u.origin}${LEXY_BOOK_PATH}`;
+}
+
+/** What a Lexy reply code sends. Same shape as render.ts `OutgoingReply`. */
+export type LexyOutgoing =
+  | { kind: 'text'; body: string }
+  | { kind: 'buttons'; body: string; buttons: readonly WhatsappButton[] };
+
+/**
+ * The words of a Lexy reply code. `bookUrl` is needed only for `lexy_link` (null there when the URL is
+ * not usable). Null for a code that is not Lexy's: the caller fails the row rather than send anything else.
+ */
+export function lexyReply(code: unknown, ctx: { bookUrl?: string | null } = {}): LexyOutgoing | null {
+  if (!isLexyReplyCode(code)) return null;
+  switch (code) {
+    case 'lexy_link': {
+      const url = lexyBookUrl(ctx.bookUrl);
+      return url === null ? null : { kind: 'text', body: `${LEXY_LINK_LINE_1} ${url}\n${LEXY_LINK_LINE_2}` };
+    }
+    case 'lexy_booked':
+      return { kind: 'text', body: LEXY_REPLY_BOOKED };
+    case 'lexy_booked_info':
+      return { kind: 'text', body: LEXY_REPLY_BOOKED_INFO };
+    case 'lexy_not_interested':
+      return { kind: 'text', body: LEXY_REPLY_NOT_INTERESTED };
+    case 'lexy_cancel_how':
+      return { kind: 'text', body: LEXY_REPLY_CANCEL_HOW };
+    case 'lexy_unknown_2':
+      return { kind: 'text', body: REPLY_NO_DETAIL_V2 };
+    case 'lexy_unknown_3':
+      return { kind: 'text', body: REPLY_NO_DETAIL_V3 };
+    case 'lexy_fallback':
+      return { kind: 'text', body: LEXY_REPLY_FALLBACK };
+    case 'lexy_unknown':
+      // Never with a handoff contact: there is none (owner, 2026-12-17 "No one").
+      return { kind: 'text', body: REPLY_NO_DETAIL };
+    case 'lexy_confirm_stop':
+      return { kind: 'buttons', body: LEXY_CONFIRM_STOP.body, buttons: LEXY_CONFIRM_STOP.buttons };
+    case 'lexy_confirm_no':
+      return { kind: 'buttons', body: LEXY_CONFIRM_NO.body, buttons: LEXY_CONFIRM_NO.buttons };
+  }
+}
+
+/**
+ * Everything Lexy may say about the interview and booking, each from candidate-facing copy already in
+ * the repo (design 4.5; sources in the comments). Anything else is answered only from the job
+ * description or an approved answer staff added in HIKU; otherwise the approved "no detail" line.
+ */
+export const LEXY_FACTS: readonly string[] = Object.freeze([
+  // r1-book-copy.ts:55; invite-copy.ts:48, 56
+  "You are Lexy, Interview Kickstart's AI interviewer, not a person. You run the interview yourself over Google Meet.",
+  // r1-book-copy.ts:55-56; the owner's invite text
+  'The next step is a first-round online interview on Google Meet.',
+  // The owner's invite text ("this is Lexy, from Interview Kickstart"; short round, job-06): the employer.
+  'The role is at Interview Kickstart.',
+  // r1-book-copy.ts:65
+  'The candidate picks a time on the booking page. The times shown are in India Standard Time (IST).',
+  // r1-book-copy.ts:58-64; match.ts:5-22
+  'The booking page finds the application by the email address and the mobile number on the application.',
+  // r1-book-copy.ts:56-57, 128-130
+  'After booking, a calendar invite with the Google Meet link goes to the email address on the application. If it does not arrive, check spam or junk.',
+  // invite-copy.ts:51-53
+  'To join: open the Meet link in the calendar invite at the booked time, on a laptop, or on a phone with Chrome. No Google account is needed. Allow the microphone and join from a quiet place.',
+  // invite-copy.ts:57; the owner's invite text
+  'The interview is recorded so the hiring team can review it.',
+  // The owner's rule of 2026-12-04 (Lexy pauses when the camera is off or the mic is muted); simulation round S9.
+  'Camera and microphone need to be on during the interview.',
+  // invite-copy.ts:59-61; r1-book-copy.ts:131, 136
+  'To move, cancel or withdraw, use the personal link in the calendar invite. It works until the interview ends.',
+  // r1-book-copy.ts:121
+  'If no times are free, check the booking page again later.',
+  // r1-book-copy.ts:73
+  'Booking is for people located in India.',
+  // r1-book-copy.ts:133-136
+  'One interview can be booked at a time.',
+  // r1-book-copy.ts:152-154
+  // Polish round P4 (L03, "which email did I use?").
+  'If the booking page cannot find the application, check the email address and mobile number used when applying. For privacy, never show or guess an email address here. You cannot see or check which email address or mobile number they used (privacy). Suggest trying the other email addresses and the mobile number they use for job applications.',
+  // Polish round P2 (B02, "do I need to do both?").
+  "Christy's phone screening and this interview with Lexy are two separate steps of the same hiring process.",
+  // M052 (coordinator, from the owner's rule that TAs also source people on job sites): the one true fact.
+  "The candidate's mobile number is on their application record with Interview Kickstart. Never say how the number or the profile was found or shared. If they do not want these messages, they can tell you to stop.",
+]);
+
+/** Every Lexy text a candidate can read, for tests and for the owner's review. */
+export const LEXY_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
+  LEXY_INVITE_TEMPLATE_BODY,
+  LEXY_REMINDER_TEMPLATE_BODY,
+  BUTTON_PICK_A_TIME,
+  BUTTON_STOP_ALL_MESSAGES,
+  BUTTON_KEEP_THE_INVITE,
+  LEXY_LINK_LINE_1,
+  LEXY_LINK_LINE_2,
+  LEXY_REPLY_BOOKED,
+  LEXY_REPLY_BOOKED_INFO,
+  LEXY_REPLY_NOT_INTERESTED,
+  LEXY_REPLY_CANCEL_HOW,
+  LEXY_REPLY_FALLBACK,
+  LEXY_REPLY_AI_DISCLOSURE,
+  LEXY_CONFIRM_STOP.body,
+  LEXY_CONFIRM_NO.body,
+  REPLY_NO_DETAIL,
+  REPLY_NO_DETAIL_V2,
+  REPLY_NO_DETAIL_V3,
+  ...NO_DETAIL_VARIANTS_HINGLISH,
+  ...NO_DETAIL_VARIANTS_HINDI,
+]);
+
+/** Every fixed text a candidate can read, for tests and for the owner's review. */
+export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
+  WARM_TEMPLATE_BODY,
+  COLD_TEMPLATE_BODY,
+  BUTTON_CALL_ME_TOMORROW,
+  BUTTON_DONT_CALL_ME,
+  BUTTON_YES_CALL_ME,
+  BUTTON_NOT_INTERESTED,
+  REPLY_YES_IN_HOURS,
+  REPLY_YES_OUT_OF_HOURS,
+  REPLY_YES_SOON,
+  REPLY_TOMORROW,
+  REPLY_NOT_INTERESTED,
+  REPLY_STOP,
+  REPLY_FALLBACK,
+  REPLY_MEDIA,
+  REPLY_LATE_YES,
+  REPLY_HANDOFF,
+  REPLY_ALREADY_TOMORROW,
+  REPLY_NO_DETAIL_V2,
+  REPLY_NO_DETAIL_V3,
+  REPLY_AI_DISCLOSURE,
+  REPLY_NO_MORE_DEFERRALS,
+  BUTTON_STOP_ALL_CALLS,
+  BUTTON_CALL_ME_LATER,
+  BUTTON_CALL_ME,
+  BUTTON_CALL_ME_TODAY,
+  CONFIRM_STOP.body,
+  CONFIRM_YES.body,
+  CONFIRM_NO.body,
+  CONFIRM_TOMORROW.body,
+]);

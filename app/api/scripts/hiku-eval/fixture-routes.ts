@@ -189,7 +189,12 @@ interface PipelinePerson {
   /** Slice 1 review: a person on another job than the file's (the missed-callback case). */
   job_id?: string;
   role_id?: string;
-  phone: { state: string; reason: string | null; next_eligible_at: string | null; last_outcome?: string; answered?: boolean; callback_at?: string; dnc?: boolean } | null;
+  phone: {
+    state: string; reason: string | null; next_eligible_at: string | null; last_outcome?: string; answered?: boolean; callback_at?: string; dnc?: boolean;
+    /** Calibration slice 3: the row's dials, newest first (each one reached the phone and counts for its day). */
+    dials?: Array<{ at: string; kind: string; outcome: string | null; answered: boolean }>;
+    session_bound?: boolean;
+  } | null;
 }
 
 function pipelineFile(dir: URL): { job_id: string; role_id: string; people: PipelinePerson[] } {
@@ -225,8 +230,13 @@ export function fixturePipelineReader(dir: URL = FIXTURES_DIR): HikuPipelineRead
       inProcess: people.map((p) => ({
         candidateId: p.id,
         name: p.name,
-        engagement: p.phone ? { state: p.phone.state, reason: p.phone.reason, nextEligibleAt: p.phone.next_eligible_at, noAnswerAttempts: null } : null,
+        engagement: p.phone ? { state: p.phone.state, reason: p.phone.reason, nextEligibleAt: p.phone.next_eligible_at, noAnswerAttempts: null, ...(p.phone.session_bound !== undefined ? { sessionBound: p.phone.session_bound } : {}) } : null,
         lastAttempt: p.phone?.last_outcome ? { outcome: p.phone.last_outcome, answered: p.phone.answered === true } : null,
+        // Calibration slice 3: the dials as the real reader gives them (a person without them: not read).
+        ...(p.phone?.dials ? {
+          dials: p.phone.dials.map((d) => ({ at: d.at, istDate: istToday(Date.parse(d.at)), kind: d.kind, outcome: d.outcome, answered: d.answered, reached: true, dayCounted: d.kind !== 'reconnect' })),
+          callbackOwed: false,
+        } : {}),
         callbackAt: p.phone?.callback_at ?? null,
         doNotCall: p.phone?.dnc === true,
         archivedInAshby: false,
@@ -234,6 +244,48 @@ export function fixturePipelineReader(dir: URL = FIXTURES_DIR): HikuPipelineRead
       truncated: false,
     };
   };
+}
+
+/**
+ * Calibration slice 3 review: a db_query_by_from answer as the real query would shape it. Only the selected
+ * columns come back (by their column name, view prefix dropped), rows are narrowed by the spec's eq / in
+ * conditions on columns the fixture holds (others, such as the job filter, are taken as met), and an aggregate
+ * (count, count_distinct) groups the rows by the selected columns. Any other aggregate reads null.
+ */
+export function fixtureDbAnswer(answer: unknown, spec: Record<string, unknown>): unknown {
+  const a = answer as { ok?: boolean; columns?: Array<{ name: string; class: string }>; rows?: Array<Record<string, unknown>> };
+  if (!a || a.ok !== true || !Array.isArray(a.rows) || !Array.isArray(a.columns)) return answer;
+  const base = (ref: unknown) => String(ref ?? '').split('.').pop() as string;
+  const classOf = new Map(a.columns.map((c) => [c.name, c.class]));
+  const items = (Array.isArray(spec.select) ? spec.select : []) as Array<{ column?: string; agg?: string }>;
+  let rows = [...a.rows];
+  for (const c of (Array.isArray(spec.where) ? spec.where : []) as Array<{ column?: string; op?: string; value?: unknown }>) {
+    const col = base(c.column);
+    if (!classOf.has(col)) continue;
+    if (c.op === 'eq') rows = rows.filter((r) => r[col] === c.value);
+    if (c.op === 'in' && Array.isArray(c.value)) rows = rows.filter((r) => (c.value as unknown[]).includes(r[col]));
+  }
+  const plain = items.filter((i) => i.agg === undefined && i.column).map((i) => base(i.column));
+  const aggs = items.filter((i) => i.agg !== undefined);
+  const nameOf = (i: { column?: string; agg?: string }) => (i.agg === 'count' && !i.column ? 'count_all' : `${i.agg}_${base(i.column)}`);
+  const columns = items.map((i) => (i.agg !== undefined ? { name: nameOf(i), class: 'structured' } : { name: base(i.column), class: classOf.get(base(i.column)) ?? 'structured' }));
+  if (aggs.length === 0) {
+    const out = rows.map((r) => Object.fromEntries(plain.map((n) => [n, r[n] ?? null])));
+    return { ...a, columns, rows: out, row_count: out.length };
+  }
+  const groups = new Map<string, Array<Record<string, unknown>>>();
+  for (const r of rows) {
+    const key = JSON.stringify(plain.map((n) => r[n] ?? null));
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  const out = [...groups.values()].map((g) => Object.fromEntries(items.map((i) => {
+    if (i.agg === undefined) return [base(i.column), g[0][base(i.column)] ?? null];
+    if (i.agg === 'count' && !i.column) return ['count_all', g.length];
+    if (i.agg === 'count') return [nameOf(i), g.filter((r) => r[base(i.column)] !== null && r[base(i.column)] !== undefined).length];
+    if (i.agg === 'count_distinct') return [nameOf(i), new Set(g.map((r) => JSON.stringify(r[base(i.column)] ?? null))).size];
+    return [nameOf(i), null];
+  })));
+  return { ...a, columns, rows: out, row_count: out.length };
 }
 
 /** The list's facets (POST /api/candidates/facets) over the rows the request's job keeps, as 0207 counts them. */
@@ -414,8 +466,12 @@ export class FixtureRouteClient {
   /** The halt state answer (GET /api/phone/halt-state), changed by halt and clear (0110's rule). */
   haltState: { admission: { control_present: boolean; halted: boolean; halt_reason: string | null } } & Record<string, unknown> = { ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null } };
   readonly scorecards = new Map<string, unknown>();
-  /** M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). */
-  readonly reads = JSON.parse(readFileSync(new URL('reads.json', FIXTURES_DIR), 'utf8')) as { db_query: unknown; ashby: Record<string, unknown> };
+  /**
+   * M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). Calibration slice 3: a
+   * query `from` a view listed in db_query_by_from gets that view's answer (the TA's stored reasons); the
+   * file's {{TODAY_IST}} / {{YESTERDAY_IST}} days are filled in as in the other fixtures.
+   */
+  readonly reads = readJson(FIXTURES_DIR, 'reads.json') as unknown as { db_query: unknown; db_query_by_from?: Record<string, unknown>; ashby: Record<string, unknown> };
 
   /** The route client's per-turn memo (the setup, report and go-live tools keep their turn state there). */
   turnMemo(turnId: string, userId: string): Map<string, unknown> | null {
@@ -509,7 +565,10 @@ export class FixtureRouteClient {
     const live = this.liveRoutes(method, path, b);
     if (live) return live;
     // M047 reads: the database query and the Ashby reads (invented answers, by operation).
-    if (method === 'POST' && path === '/api/hiku/reads/db-query') return { status: 200, body: this.reads.db_query };
+    if (method === 'POST' && path === '/api/hiku/reads/db-query') {
+      const byView = this.reads.db_query_by_from?.[String(b.from)];
+      return { status: 200, body: byView ? fixtureDbAnswer(byView, b) : this.reads.db_query };
+    }
     if (method === 'POST' && path === '/api/hiku/reads/ashby') {
       const answer = this.reads.ashby[String(b.op)];
       return { status: 200, body: answer ?? { ok: false, code: 'not_found' } };

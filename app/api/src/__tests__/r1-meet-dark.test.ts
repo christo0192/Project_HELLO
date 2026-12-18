@@ -283,12 +283,28 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     // M044 S03: the delayed ask re-check (ruling R17), planned onto the r1-meet queue.
     'app/api/src/lib/r1/meet/integrity/recheck.js',
     'app/api/src/lib/r1/meet/integrity/rules.js',
+    // Lexy vision bundle ("she sees"): the scene schemas and packet, the kept-note writer and the
+    // watcher's scene client; every /scene/* route answers 404 having read nothing while R1_LEXY_VISION
+    // is off (r1-lexy-scene.test.ts).
+    'app/api/src/lib/r1/meet/integrity/scene-store.js',
+    'app/api/src/lib/r1/meet/integrity/scene.js',
     'app/api/src/lib/r1/meet/integrity/store.js',
     'app/api/src/lib/r1/meet/integrity/switch.js',
+    'app/api/src/lib/r1/meet/integrity/watch-client.js',
     'app/api/src/lib/r1/meet/integrity/wire.js',
     'app/api/src/lib/r1/meet/media-ports.js',
     'app/api/src/lib/r1/meet/profiles.js',
     'app/api/src/lib/r1/meet/runtime-store.js',
+  ],
+  // Lexy vision (0219): the voice worker's utterance report, on its own prefix. It answers 404 having
+  // read nothing while R1_MEET_INTEGRITY is off (r1-integrity-utterances-route.test.ts).
+  'app/api/src/routes/r1-integrity-utterances.ts': [
+    // Vision bundle (0221): the note id pattern and the closed subject list of the two scene kinds.
+    'app/api/src/lib/r1/meet/integrity/scene.js',
+    'app/api/src/lib/r1/meet/integrity/store.js',
+    'app/api/src/lib/r1/meet/integrity/switch.js',
+    'app/api/src/lib/r1/meet/integrity/utterances-store.js',
+    'app/api/src/lib/r1/meet/integrity/wire.js',
   ],
   // M044 S03: the staff routes of the integrity observations (viewer+ read, the evidence still, the
   // interviewer+ decision; never on the shared-viewer allow-list). With R1_MEET_INTEGRITY off nothing of
@@ -306,6 +322,22 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'app/api/src/routes/calibration.ts': [
     'app/api/src/lib/r1/meet/config.js',
+  ],
+  // M052 Lexy on WhatsApp (0222, dark: every switch off). She invites people to the public booking page, so
+  // she asks that page's own rules who may book and whether it is open, and imports an applicant exactly as
+  // it does. No Meet or booking code changes; she never books, moves or cancels anything.
+  'app/api/src/integrations/whatsapp/lexy-auto.ts': [
+    'app/api/src/lib/r1/meet/public/import.js',
+  ],
+  'app/api/src/integrations/whatsapp/lexy-preflight.ts': [
+    'app/api/src/lib/r1/meet/public/match-facts-store.js',
+    'app/api/src/lib/r1/meet/public/match.js',
+  ],
+  'app/api/src/integrations/whatsapp/lexy-sender.ts': [
+    'app/api/src/lib/r1/meet/config.js',
+  ],
+  'app/api/src/integrations/whatsapp/runtime.ts': [
+    'app/api/src/lib/r1/meet/public/match-facts-store.js',
   ],
   // M035 S03: the owner-run OAuth consent helper (local, never in CI or the API process).
   'app/api/scripts/m035-google-oauth-consent.ts': [
@@ -407,6 +439,11 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/scripts/m035-google-spike.ts',
       // 0205 TA feedback: the two Meet Ashby ids only (readR1MeetAshbyIds).
       'app/api/src/index.ts',
+      // M052 Lexy on WhatsApp (dark): the booking page's own rules, read only, and its applicant import.
+      'app/api/src/integrations/whatsapp/lexy-auto.ts',
+      'app/api/src/integrations/whatsapp/lexy-preflight.ts',
+      'app/api/src/integrations/whatsapp/lexy-sender.ts',
+      'app/api/src/integrations/whatsapp/runtime.ts',
       'app/api/src/lib/r1/recording/meet-video-runtime.ts',
       'app/api/src/lib/r1/recording/meet-video.ts',
       'app/api/src/lib/r1/runtime.ts',
@@ -416,6 +453,8 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/src/routes/r1-candidate.ts',
       // M044 S02: the integrity routes (404 while R1_MEET_INTEGRITY is off).
       'app/api/src/routes/r1-integrity-staff.ts',
+      // Lexy vision (0219): the worker's utterance report (404 while R1_MEET_INTEGRITY is off).
+      'app/api/src/routes/r1-integrity-utterances.ts',
       'app/api/src/routes/r1-integrity.ts',
       'app/api/src/routes/r1-meet-bookings.ts',
       'app/api/src/routes/r1.ts',

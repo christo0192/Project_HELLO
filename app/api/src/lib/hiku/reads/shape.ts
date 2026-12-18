@@ -21,6 +21,8 @@
 import type { HikuShapedResult } from '../tools/registry.js';
 
 export const HIKU_TEXT_MARKER = '[text: see the untrusted block]';
+/** The most of one untrusted block a step shows (config context.untrustedMaxChars; a test holds them equal). */
+export const HIKU_UNTRUSTED_SHOWN_MAX = 30_000;
 /** The untrusted sources these tools produce. */
 export const HIKU_READ_TEXT_SOURCES: readonly string[] = Object.freeze(['database_text', 'ashby_profile', 'ashby_notes', 'ashby_feedback']);
 
@@ -48,10 +50,14 @@ export function shapeDbAnswer(raw: unknown): HikuShapedResult {
     return out;
   });
   const meta = { row_count: data.length, more: r.more === true, cut: r.cut === true };
+  const textBlock = texts.length > 0 ? JSON.stringify(texts) : '';
+  // Calibration slice 3 review: the step shows at most HIKU_UNTRUSTED_SHOWN_MAX characters of an untrusted block;
+  // a longer one is cut there, so the structured part says so (the model then reads the rest in smaller batches).
+  const textCut = textBlock.length > HIKU_UNTRUSTED_SHOWN_MAX ? { text_cut: true, text_note: 'the text block is longer than one step shows: read the rows past the cut again in smaller batches' } : {};
   return {
-    data: { columns, ...meta, rows: data },
-    ...(texts.length > 0 ? { untrusted: [{ source: 'database_text', text: JSON.stringify(texts) }] } : {}),
-    summary: { ...meta, column_count: columns.length },
+    data: { columns, ...meta, ...textCut, rows: data },
+    ...(texts.length > 0 ? { untrusted: [{ source: 'database_text', text: textBlock }] } : {}),
+    summary: { ...meta, ...(textBlock.length > HIKU_UNTRUSTED_SHOWN_MAX ? { text_cut: true } : {}), column_count: columns.length },
   };
 }
 

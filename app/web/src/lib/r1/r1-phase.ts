@@ -43,6 +43,9 @@ export const R1_PHASES = [
   // Meet only, R1_MEET_MEDIA_REQUIRED=on: paused until the candidate's camera and microphone are on.
   // An older page ignores it (parseR1Phase answers null, the previous label stays).
   'paused_media',
+  // Meet only, R1_LEXY_FACE_EVERY_TIME=on: paused while Lexy asks the candidate to come back into the
+  // camera's view. Published by the worker during the hold (its own phase machine says paused_media).
+  'paused_face',
   'ended',
 ] as const;
 
@@ -96,6 +99,10 @@ export const R1_PHASE_LABELS: Readonly<Record<R1Phase, R1PhaseLabel>> = Object.f
     label: 'Interview paused',
     detail: 'Please turn on your camera and microphone to continue.',
   },
+  paused_face: {
+    label: 'Interview paused',
+    detail: 'Your interviewer will continue in a moment.',
+  },
   ended: { label: 'Interview complete', detail: 'Thank you for your time.' },
 });
 
@@ -126,11 +133,12 @@ const LEAD_CARD_PHASES: ReadonlySet<R1Phase> = new Set<R1Phase>([
 ]);
 
 /**
- * The two pauses that resume the phase they interrupted: a disconnect, and (Meet only) a camera or
- * microphone that is off. Neither is an "active" phase the page should remember.
+ * The pauses that resume the phase they interrupted: a disconnect, and (Meet only) a camera or
+ * microphone that is off, or a face out of the camera's view. None is an "active" phase the page
+ * should remember.
  */
 export function isR1ResumingPause(phase: R1Phase | null): boolean {
-  return phase === 'paused_disconnected' || phase === 'paused_media';
+  return phase === 'paused_disconnected' || phase === 'paused_media' || phase === 'paused_face';
 }
 
 /**

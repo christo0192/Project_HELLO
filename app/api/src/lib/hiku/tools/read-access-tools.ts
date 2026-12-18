@@ -77,6 +77,8 @@ export function hikuDbSchema(): Record<string, unknown> {
       'How many were scored, or who, on a day: use the candidates.scored tool first. assessments has several rows per candidate (every screening, re-screen, rescore, and Lexy rounds with source r1).',
       'With an aggregate, join only from a child to its parent (e.g. from assessments to candidates): the other way repeats rows and is refused (count_would_repeat); count_distinct of the parent id is allowed on any join.',
       'sum, avg and count(column) only on columns of the `from` view (a joined parent\'s value repeats once per child row); min, max and count_distinct may read any joined view; count without a column counts `from` rows. To add up sessions\' durations, query from sessions.',
+      'Why the talent team rejected or advanced people: the Calibration page\'s stored copy (application_progress.archive_reason, ta_feedback, ta_notes; ta_feedback_reads says how complete it is). Counts for a whole group: an aggregate, e.g. count grouped by application_progress.archive_reason_type or archive_reason, or by ta_feedback.overall_label (join applications, filter applications.job_mapping_id). Text (ta_feedback.answers, ta_notes.content_text): an in filter of about 10 application_id / candidate_id values per query, only the columns needed. Use ashby.read only for what the copy lacks.',
+      'A result holds at most 200 rows and about 24,000 characters, with no next page (more / cut say so): split a large group by a filter (archive_reason_type, a date range, an id batch) rather than asking the same query again.',
     ],
     examples: [
       { question: 'How many phone screenings were scored today, by verdict?', query: { from: 'assessments', select: [{ column: 'recommendation' }, { agg: 'count' }], where: [{ column: 'scored_on_ist', op: 'eq', value: 'YYYY-MM-DD' }, { column: 'source', op: 'eq', value: 'phone' }], order_by: [{ select: 2, dir: 'desc' }] } },
@@ -109,7 +111,7 @@ export function createReadAccessTools(deps: HikuReadAccessToolDeps): HikuToolDef
       class: 'read',
       roles: ADMIN,
       capability: 'db_query',
-      description: 'Admins only. Answers a question no other tool answers with ONE structured, read-only query over the hiku_read views (call db.schema first: views, columns, relations, rules, examples). Never SQL. For how many were scored or who on a day use candidates.scored first. At most 200 rows, 3 seconds, 3 queries a turn. Names and text people wrote come back as untrusted text.',
+      description: `Admins only. Answers a question no other tool answers with ONE structured, read-only query over the hiku_read views (call db.schema first: views, columns, relations, rules, examples). Never SQL. For how many were scored or who on a day use candidates.scored first. At most 200 rows and 3 seconds a query, ${HIKU_READS_PER_TURN} queries a reply (more steps are fine). Names and text people wrote come back as untrusted text. Why the talent team rejected or advanced people: the stored copy (application_progress.archive_reason, ta_feedback, ta_notes, ta_feedback_reads): counts by an aggregate, text in batches of about 10 ids.`,
       input: hikuQuerySpec,
       label: 'Querying the database',
       // Review NIT: stored with every value hashed (column and operator names stay readable).
@@ -130,7 +132,7 @@ export function createReadAccessTools(deps: HikuReadAccessToolDeps): HikuToolDef
       class: 'read',
       roles: ADMIN,
       capability: 'ashby_read',
-      description: `Admins only. Reads Ashby (never writes). op is one of: ${HIKU_ASHBY_READ_OPS.join(', ')}. find_candidates takes name or email; candidate, candidate_notes, candidate_applications take candidate_id; application, application_history, application_feedback, interview_schedules take application_id; job, interview_plan, job_applications (optional status) take job_id; jobs (optional job_status) and tags take nothing. 3 reads a turn. Notes and feedback answers come back as untrusted text.`,
+      description: `Admins only. Reads Ashby (never writes). op is one of: ${HIKU_ASHBY_READ_OPS.join(', ')}. find_candidates takes name or email; candidate, candidate_notes, candidate_applications take candidate_id; application, application_history, application_feedback, interview_schedules take application_id; job, interview_plan, job_applications (optional status) take job_id; jobs (optional job_status) and tags take nothing. ${HIKU_READS_PER_TURN} reads a reply (more steps are fine). For why the talent team rejected or advanced people, read the stored copy with db.query first; use this for what it lacks. Notes and feedback answers come back as untrusted text.`,
       input: hikuAshbyReadArgs,
       label: 'Reading Ashby',
       // Review NIT: a searched name or e-mail is stored as {chars, sha256} only.

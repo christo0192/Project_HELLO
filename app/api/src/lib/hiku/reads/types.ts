@@ -1,5 +1,5 @@
 /**
- * Ask Hiku reads: the SQL type of every hiku_read column (migration 0201), as the query compiler needs it.
+ * Ask Hiku reads: the SQL type of every hiku_read column (migrations 0201 and 0223), as the query compiler needs it.
  * Generated from the database (information_schema.columns, `data_type`). The SQL assert file checks the md5 of
  * `hikuReadTypeListing()` against the live views, so a view or column change not made here fails a test.
  */
@@ -18,7 +18,7 @@ export const HIKU_READ_DATA_TYPES: Readonly<Record<string, Readonly<Record<strin
     application_id: 'uuid', decision_use_blocked: 'boolean', status: 'text', current_stage_id: 'text',
     current_stage_entered_at: 'timestamp with time zone', current_job_id: 'text', archive_reason_type: 'text',
     archived_at: 'timestamp with time zone', ashby_updated_at: 'timestamp with time zone',
-    last_checked_at: 'timestamp with time zone', check_error_code: 'text',
+    last_checked_at: 'timestamp with time zone', check_error_code: 'text', archive_reason: 'text',
   }),
   applications: Object.freeze({
     id: 'uuid', candidate_id: 'uuid', job_mapping_id: 'uuid', ashby_application_id: 'text',
@@ -149,6 +149,20 @@ export const HIKU_READ_DATA_TYPES: Readonly<Record<string, Readonly<Record<strin
     interview_round_id: 'uuid', started_at: 'timestamp with time zone', started_on_ist: 'date',
     ended_at: 'timestamp with time zone', duration_sec: 'integer', waiting_at: 'timestamp with time zone',
     created_at: 'timestamp with time zone', updated_at: 'timestamp with time zone',
+  }),
+  ta_feedback: Object.freeze({
+    id: 'uuid', application_id: 'uuid', candidate_id: 'uuid', author_kind: 'text', form_kind: 'text',
+    author_name: 'text', form_title: 'text', submitted_at: 'timestamp with time zone', submitted_on_ist: 'date',
+    overall_value: 'text', overall_label: 'text', answers: 'jsonb', truncated: 'boolean',
+  }),
+  ta_feedback_reads: Object.freeze({
+    application_id: 'uuid', decision_use_blocked: 'boolean', last_read_at: 'timestamp with time zone',
+    feedback_complete: 'boolean', notes_complete: 'boolean', check_error_code: 'text',
+  }),
+  ta_notes: Object.freeze({
+    id: 'uuid', candidate_id: 'uuid', ashby_candidate_id: 'text', author_kind: 'text', author_name: 'text',
+    noted_at: 'timestamp with time zone', noted_on_ist: 'date', is_private: 'boolean', content_text: 'text',
+    truncated: 'boolean',
   }),
   transcript_turns: Object.freeze({
     id: 'uuid', session_id: 'uuid', turn_index: 'integer', speaker: 'text', text: 'text', phase: 'text',

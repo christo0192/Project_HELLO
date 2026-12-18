@@ -15,6 +15,10 @@ Routes:
   booking (every field in every answer), so the API can route a compose job to the holder
 - ``POST /v1/postcall`` -> 202 ``{"job_id"}``; ``GET /v1/postcall/<job_id>`` (bearer; contracts 4.4)
 - ``POST /v1/compose`` -> 202 ``{"job_id"}``; ``GET /v1/compose/<job_id>`` (bearer; contracts 4.5)
+- ``POST /v1/scene/look`` ``{booking_id, epoch, look_id}`` and ``POST /v1/scene/keep``
+  ``{booking_id, epoch, note_id}`` (bearer; vision bundle S4/S5): 200 ``{queued:true}`` or
+  ``{queued:false, why}``; 404 ``not_found`` when this machine holds no live socket for that booking
+  at that epoch. They enqueue and answer at once; neither waits for the model.
   Jobs are idempotent on ``job_id`` and run one at a time; an unknown job id is 404 ``not_found``
   (a machine stop forgets jobs: the API then starts a new one).
 Inbound bearer: ``R1_WATCH_INBOUND_SECRET``, constant time; a mismatch is 401 with no body.
@@ -25,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -143,7 +148,10 @@ class Watcher:
         capture: CaptureStore | None = None,
         job_deps: Callable[[], Any] | None = None,
         evals: Any = None,
+        scene: Any = None,
     ) -> None:
+        #: vision bundle: the machine's ``SceneDispatcher`` (None = scene notes off on this machine)
+        self.scene = scene
         #: the evaluation capture store (staff-trial calls only); None = off
         self.evals = evals
         self.settings = settings
@@ -188,6 +196,8 @@ class Watcher:
         app.router.add_get("/v1/postcall/{job_id}", self.postcall_get)
         app.router.add_post("/v1/compose", self.compose_post)
         app.router.add_get("/v1/compose/{job_id}", self.compose_get)
+        app.router.add_post("/v1/scene/look", self.scene_look)
+        app.router.add_post("/v1/scene/keep", self.scene_keep)
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
         return app
@@ -215,6 +225,8 @@ class Watcher:
     async def _on_cleanup(self, app: web.Application) -> None:
         if self.jobs is not None:
             await self.jobs.shutdown()
+        if self.scene is not None:
+            self.scene.close()
         for task in self._tasks:
             task.cancel()
         self.supervisor.stop()
@@ -361,6 +373,58 @@ class Watcher:
         self.log.info("r1_watch_capture_deleted", had_capture=had)
         return web.json_response({"deleted": True})
 
+    # ── vision bundle: "look now" and "keep" (S4, S5) ───────────────────
+
+    async def _scene_request(self, request: web.Request, third: str, pattern: re.Pattern[str]) -> tuple[Any, web.Response | None]:
+        """A strict body ``{booking_id, epoch, <third>}`` and the live socket of that booking at that
+        epoch on this machine (else 404 ``not_found``: an old socket never answers)."""
+        if not self._authorized(request):
+            return None, web.Response(status=401)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            return None, web.json_response({"error": "invalid_request", "field": "body"}, status=400)
+        if not isinstance(body, dict):
+            return None, web.json_response({"error": "invalid_request", "field": "body"}, status=400)
+        for key in body:
+            if key not in ("booking_id", "epoch", third):
+                return None, web.json_response({"error": "invalid_request", "field": key if _safe_field(key) else "body"}, status=400)
+        booking_id = body.get("booking_id")
+        if not isinstance(booking_id, str) or not UUID_RE.match(booking_id):
+            return None, web.json_response({"error": "invalid_request", "field": "booking_id"}, status=400)
+        epoch = body.get("epoch")
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or not 1 <= epoch <= 2**53:
+            return None, web.json_response({"error": "invalid_request", "field": "epoch"}, status=400)
+        value = body.get(third)
+        if not isinstance(value, str) or not pattern.match(value):
+            return None, web.json_response({"error": "invalid_request", "field": third}, status=400)
+        entry = self.sockets.get(booking_id)
+        if entry is None or entry.epoch != epoch or entry.ws.closed or entry.close_reason is not None:
+            return None, web.json_response({"error": "not_found"}, status=404)
+        return (entry.session, value), None
+
+    async def scene_look(self, request: web.Request) -> web.Response:
+        from .scene_notes import LOOK_ID_RE
+
+        found, answer = await self._scene_request(request, "look_id", LOOK_ID_RE)
+        if answer is not None:
+            return answer
+        session, look_id = found
+        worker = session.scene
+        queued, why = worker.look(look_id) if worker is not None else (False, "off")
+        return web.json_response({"queued": True} if queued else {"queued": False, "why": why}, headers={"Cache-Control": "no-store"})
+
+    async def scene_keep(self, request: web.Request) -> web.Response:
+        from .scene_notes import NOTE_ID_RE
+
+        found, answer = await self._scene_request(request, "note_id", NOTE_ID_RE)
+        if answer is not None:
+            return answer
+        session, note_id = found
+        worker = session.scene
+        queued, why = worker.keep(note_id) if worker is not None else (False, "off")
+        return web.json_response({"queued": True} if queued else {"queued": False, "why": why}, headers={"Cache-Control": "no-store"})
+
     # ── websocket ───────────────────────────────────────────────────────
 
     def _client_ip(self, request: web.Request) -> str:
@@ -469,6 +533,8 @@ class Watcher:
             on_erased=lambda: self.erase_local(booking_id),
             supervisor=self.supervisor,
             health_extras=self.settings.health_extras,
+            machine_id=self.settings.machine_id,
+            scene=self.scene,
         )
         entry = _Socket(ws, session, bind.epoch)
         entry_holder["entry"] = entry
@@ -504,7 +570,12 @@ class Watcher:
         return ws
 
     def erase_local(self, booking_id: str) -> None:
-        """M9: delete the booking's capture and evaluation capture now (off the event loop)."""
+        """M9: delete the booking's capture and evaluation capture now (off the event loop), and
+        the kept scene frames of its live socket (vision bundle)."""
+        entry = self.sockets.get(booking_id)
+        worker = getattr(entry.session, "scene", None) if entry is not None else None
+        if worker is not None:
+            worker.erase()
 
         def erase() -> None:
             if self.capture is not None:
@@ -646,6 +717,8 @@ def _route_word(path: str) -> str:
         return "postcall"
     if path.startswith("/v1/compose"):
         return "compose"
+    if path.startswith("/v1/scene"):
+        return "scene"
     return "other"
 
 

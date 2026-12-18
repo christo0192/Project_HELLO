@@ -404,6 +404,112 @@ class BindInfo:
     #: PROPOSED contract addition (B4 report, M7): live flags already stored for this booking per
     #: rule (all epochs), so the per-rule cap of a call survives a reconnect. Empty when absent.
     rule_counts: tuple[tuple[str, int], ...] = ()
+    #: Slice 1 (Lexy camera truth): the API sends ``presence: true`` only when R1_LEXY_CAMERA_TRUTH
+    #: is effective for this booking. Absent or anything but ``true`` = the presence publisher is off.
+    presence: bool = False
+    #: PR 4 (Lexy face every time): the API's ``face_every_time`` block, sent only when
+    #: R1_LEXY_FACE_EVERY_TIME is effective for this booking. None = absent or invalid.
+    face_every_time: FaceEveryTime | None = None
+    #: the block was there but broke its bounds (ignored; the bind stands; logged once, closed word)
+    face_every_time_bad: bool = False
+    #: vision bundle (S1): the API's ``scene`` block, sent only while vision is effective for the
+    #: booking. None = absent or malformed. The session keeps the FIRST bind's value for the socket.
+    scene: SceneBind | None = None
+    #: the block was there but malformed (ignored; the bind stands; logged once, closed word)
+    scene_bad: bool = False
+
+
+@dataclass(frozen=True)
+class SceneBind:
+    """S1: ``scene: {"second_person": bool}``. Unknown extra keys are tolerated."""
+
+    second_person: bool
+
+
+def parse_scene(raw: object) -> tuple[SceneBind | None, bool]:
+    """(block, bad). Absent (or null) -> (None, False). Not an object, or ``second_person`` missing
+    or not a boolean -> (None, True): the bind stands without it."""
+    if raw is None:
+        return None, False
+    if not isinstance(raw, Mapping) or not isinstance(raw.get("second_person"), bool):
+        return None, True
+    return SceneBind(raw["second_person"]), False
+
+
+# ── PR 4: the presence rule block (a SEPARATE code-only rule; face_absent is untouched) ──
+
+
+@dataclass(frozen=True)
+class PresenceRule:
+    """The presence-only copy of the absence rule. Never stored, never a flag."""
+
+    interval_ms: int = 200
+    absent_s: float = 1.4
+    absent_ratio: float = 1.0
+    min_frame_coverage: float = 0.75
+    end_hits: int = 5
+    end_window: int = 6
+
+
+@dataclass(frozen=True)
+class FaceEveryTime:
+    mode: str  # log | say
+    presence_ms: int
+    rule: PresenceRule
+
+
+FACE_EVERY_TIME_MODES = ("log", "say")
+#: bounds of PR 3's ``R1_LEXY_PRESENCE_RULE`` table (and ``presence_ms``, which bind sends as 200)
+PRESENCE_INTERVAL_BOUNDS = (100, 500)
+
+
+def _num(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def _int_in(value: object, lo: int, hi: int) -> int | None:
+    v = _num(value)
+    if v is None or v != int(v) or not lo <= v <= hi:
+        return None
+    return int(v)
+
+
+def parse_face_every_time(raw: object) -> tuple[FaceEveryTime | None, bool]:
+    """(block, bad). Absent -> (None, False). Anything out of PR 3's bounds -> (None, True): the
+    whole block is ignored, never partly used. Unknown extra keys are tolerated."""
+    if raw is None:
+        return None, False
+    if not isinstance(raw, Mapping):
+        return None, True
+    mode = raw.get("mode")
+    presence_ms = _int_in(raw.get("presence_ms"), *PRESENCE_INTERVAL_BOUNDS)
+    rule = raw.get("presence_rule")
+    if mode not in FACE_EVERY_TIME_MODES or presence_ms is None or not isinstance(rule, Mapping):
+        return None, True
+    interval = _int_in(rule.get("interval_ms"), *PRESENCE_INTERVAL_BOUNDS)
+    absent_s = _num(rule.get("absent_s"))
+    ratio = _num(rule.get("absent_ratio"))
+    coverage = _num(rule.get("min_frame_coverage"))
+    end_hits = _int_in(rule.get("end_hits"), 1, 20)
+    end_window = _int_in(rule.get("end_window"), 1, 20)
+    if (
+        interval is None
+        or absent_s is None
+        or not 1.0 <= absent_s <= 10.0
+        or abs(absent_s * 10 - round(absent_s * 10)) > 1e-6  # step 0.1
+        or ratio is None
+        or not 0.5 <= ratio <= 1.0
+        or coverage is None
+        or not 0.1 <= coverage <= 1.0
+        or end_hits is None
+        or end_window is None
+        or end_hits > end_window
+    ):
+        return None, True
+    return FaceEveryTime(mode, presence_ms, PresenceRule(interval, round(absent_s, 1), ratio, coverage, end_hits, end_window)), False
 
 
 class BindParseError(ValueError):
@@ -468,6 +574,8 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         if pid is None or role not in ROLES or decided_by not in DECIDED_BY or at_ms is None:
             continue
         rows.append(CandidateMapRow(pid, role, decided_by, at_ms))
+    face_every_time, face_every_time_bad = parse_face_every_time(body.get("face_every_time"))
+    scene, scene_bad = parse_scene(body.get("scene"))
     return BindInfo(
         booking_id=booking_id,
         epoch=epoch,
@@ -484,4 +592,9 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         candidate_map=tuple(rows),
         interventions=parse_interventions(body.get("interventions")),
         rule_counts=parse_rule_counts(body.get("rule_counts")),
+        presence=body.get("presence") is True,
+        face_every_time=face_every_time,
+        face_every_time_bad=face_every_time_bad,
+        scene=scene,
+        scene_bad=scene_bad,
     )

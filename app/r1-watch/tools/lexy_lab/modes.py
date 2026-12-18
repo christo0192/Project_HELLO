@@ -225,7 +225,7 @@ async def run_see_async(args: Any) -> int:
     for res in results:
         note, why = scene.validate_note(res.text) if res.ok else (None, res.error)
         parsed.append((note, why))
-    for key in (*scene.ENUMS, "objects"):
+    for key in (*scene.ENUMS, *scene.LIST_FIELDS):
         cells = []
         for note, _ in parsed:
             v = note.get(key) if note else None

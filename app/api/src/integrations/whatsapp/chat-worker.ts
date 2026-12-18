@@ -1,0 +1,211 @@
+/**
+ * whatsapp/chat-worker.ts: one pass of the WhatsApp chat (M050, behind WHATSAPP_CHAT_ENABLED).
+ *
+ * whatsapp_chat_claim hands over threads whose candidate typed something the code lists do not
+ * decide, within the per-thread and daily turn limits (W19: one chat job per thread, leased). For
+ * each, the model proposes (chat.ts, never throws); the database settles it (whatsapp_chat_settle):
+ *   reply    the model's words, already checked by chat.ts's filter, sent as a chat message
+ *   confirm  buttons asking the candidate to confirm (yes, no, stop or tomorrow, W9): the model never
+ *            changes a state, only a tap does
+ *   handoff  the fixed handoff text, and the thread is marked for the team
+ *   fallback a real failure: the fixed fallback text (buttons again on an open cold question)
+ *
+ * The model never sees a name: our first message goes in as templateBodyForModel (W18), fixed replies
+ * by their text, and the claim carries no name.
+ *
+ * M052: Christy also answers from the answers staff approved in HIKU (bot christy or both; the
+ * thread's job or all jobs), read once a tick through 0222's `whatsapp_answers_list`. The 0216 claim
+ * carries the job title but not the mapping id, so a job's answers are matched by title (the claim and
+ * the list compute it the same way). When the read fails or 0222 is missing, she chats exactly as before.
+ */
+import { proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
+import { modelTemplateText, renderReply } from './render.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, wordsStandAlone } from './texts.js';
+import type { ClaimedChat, Json, WhatsappStore } from './store.js';
+
+export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
+export const CHAT_CLAIM_LIMIT = 5;
+const MEDIA_WORDS = '(sent a voice note, picture or file)';
+
+/** The state changes the model may propose now; `stop` always (chat.ts adds it too). */
+export function allowedFor(lane: 'warm' | 'cold', state: string, deferralsLeft: number): ChatProposal[] {
+  const out: ChatProposal[] = ['stop'];
+  if (lane === 'cold') {
+    if (state === 'asked') out.push('yes', 'no');
+    else if (state === 'yes' || state === 'deferred' || state === 'late_yes') {
+      out.push('no');
+      if (deferralsLeft > 0 && state !== 'late_yes') out.push('tomorrow');
+    }
+    return out;
+  }
+  if (state === 'notice_sent' || state === 'notice_failed' || state === 'notice_skipped' || state === 'deferred') {
+    out.push('no');
+    if (deferralsLeft > 0) out.push('tomorrow');
+  }
+  return out;
+}
+
+export function historyForModel(item: ClaimedChat): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const h of Array.isArray(item.chat) ? item.chat : []) {
+    if (h === null || typeof h !== 'object') continue;
+    if (h.from === 'candidate') {
+      if (h.kind === 'media') out.push({ from: 'candidate', text: MEDIA_WORDS });
+      else if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'candidate', text: h.text });
+      continue;
+    }
+    if (h.kind === 'template') {
+      out.push({ from: 'christy', text: modelTemplateText(item.lane, item.job_title) });
+    } else if (h.kind === 'reply') {
+      const r = renderReply(typeof h.code === 'string' ? h.code : null, null);
+      if (r !== null) out.push({ from: 'christy', text: r.body });
+    } else if (typeof h.text === 'string' && h.text.trim() !== '') {
+      out.push({ from: 'christy', text: h.text });
+    }
+  }
+  return out;
+}
+
+interface AnswerRow {
+  bot: string;
+  job_mapping_id: string | null;
+  job_title: string | null;
+  question: string;
+  answer: string;
+}
+
+/** The active answers of `whatsapp_answers_list`, or null when the read did not answer ok. */
+export function readAnswerRows(answer: Json | null | undefined): AnswerRow[] | null {
+  if (!answer || answer.status !== 'ok' || !Array.isArray(answer.items)) return null;
+  const out: AnswerRow[] = [];
+  for (const raw of answer.items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    if (r.status !== undefined && r.status !== 'active') continue;
+    if (typeof r.question !== 'string' || typeof r.answer !== 'string' || typeof r.bot !== 'string') continue;
+    out.push({
+      bot: r.bot,
+      job_mapping_id: typeof r.job_mapping_id === 'string' ? r.job_mapping_id : null,
+      job_title: typeof r.job_title === 'string' ? r.job_title : null,
+      question: r.question,
+      answer: r.answer,
+    });
+  }
+  return out;
+}
+
+/**
+ * Christy's answers for one thread: bot christy or both, for every job or this job (by title), in list
+ * order. Undefined when the read failed OR nothing matches (F2, review M3): with zero answers her input,
+ * prompt and filter are exactly as before 0222, never the "answers were read" branch.
+ */
+export function answersForChristy(rows: readonly AnswerRow[] | null, jobTitle: string | null): ApprovedAnswer[] | undefined {
+  if (rows === null) return undefined;
+  const title = typeof jobTitle === 'string' ? jobTitle.trim() : '';
+  const mine = rows
+    .filter((r) => (r.bot === 'christy' || r.bot === 'both')
+      && (r.job_mapping_id === null || (title !== '' && (r.job_title ?? '').trim() === title)))
+    .map((r) => ({ question: r.question, answer: r.answer }));
+  return mine.length === 0 ? undefined : mine;
+}
+
+export interface ChatTickResult {
+  claimed: number;
+  outcomes: Record<string, number>;
+}
+
+export async function runChatTick(deps: {
+  store: WhatsappStore;
+  dailyTurns: number;
+  chatDeps?: ChatDeps;
+  propose?: typeof proposeChatReply;
+  clock?: () => Date;
+  log?: (event: string, fields: Record<string, string | number | boolean>) => void;
+}): Promise<ChatTickResult> {
+  const clock = deps.clock ?? (() => new Date());
+  const propose = deps.propose ?? proposeChatReply;
+  const result: ChatTickResult = { claimed: 0, outcomes: {} };
+  const claim = await deps.store.chatClaim(clock().toISOString(), CHAT_CLAIM_LIMIT, deps.dailyTurns);
+  if (claim.status !== 'ok') {
+    deps.log?.('whatsapp_chat_claim_error', { code: claim.status });
+    return result;
+  }
+  result.claimed = claim.items.length;
+  // One read of the approved answers per tick, only when there is something to answer.
+  let answerRows: AnswerRow[] | null = null;
+  if (claim.items.length > 0 && typeof deps.store.answersList === 'function') {
+    try {
+      const read = await deps.store.answersList();
+      answerRows = readAnswerRows(read);
+      if (answerRows === null) deps.log?.('whatsapp_chat_answers_unread', { code: typeof read?.status === 'string' ? read.status : 'bad_answer' });
+    } catch {
+      answerRows = null;
+      deps.log?.('whatsapp_chat_answers_unread', { code: 'threw' });
+    }
+  }
+  for (const item of claim.items) {
+    const approvedAnswers = answersForChristy(answerRows, item.job_title);
+    const history = historyForModel(item);
+    const proposal = await propose(
+      {
+        job: { title: item.job_title ?? '', description: item.job_description ?? '' },
+        lane: item.lane,
+        state: item.state,
+        allowed: allowedFor(item.lane, item.state, Number(item.deferrals_left) || 0),
+        hours: CHAT_HOURS,
+        chat: history,
+        ...(approvedAnswers === undefined ? {} : { approvedAnswers }),
+      },
+      deps.chatDeps ?? {},
+    );
+    let kind: string = proposal.kind;
+    let text: string | null = null;
+    let action: string | null = null;
+    // Simulation round S1, S2: her last message before the candidate's newest, so nothing goes twice in a row.
+    const own = history.filter((m) => m.from === 'christy');
+    const last = own.length > 0 ? own[own.length - 1].text : null;
+    const latestCandidate = [...history].reverse().find((m) => m.from === 'candidate')?.text ?? null;
+    const language = chatLanguageOf(latestCandidate);
+    const same = (t: string) => last !== null && t.trim() === last.trim();
+    // A no-detail answer in her language that never repeats the previous message; null = the approved
+    // English line by its code (0216 `handoff`).
+    const noDetailWords = (duplicate: boolean, words: string | null = null): string | null => {
+      const index = nextNoDetailIndex(last, duplicate);
+      if (index === 0 && language === 'en' && words === null) return null;
+      return words === null ? noDetailText(index, language) : `${words} ${noDetailText(index, language)}`;
+    };
+    if (proposal.kind === 'reply') {
+      text = proposal.text.slice(0, 1000);
+      if (same(text)) {
+        // The same words again: the next no-detail line instead, listed for staff.
+        text = noDetailWords(true);
+        action = 'handoff';
+      }
+    }
+    if (proposal.kind === 'handoff') {
+      // Her checked words go instead of the fixed line, as a chat message marked handoff (the question is
+      // listed for staff); words that do not stand alone get the no-detail line after them.
+      const words = proposal.text && !same(proposal.text) ? proposal.text.slice(0, 1000) : null;
+      const swap = words !== null && wordsStandAlone(words) ? words : noDetailWords(proposal.text !== undefined && words === null, words);
+      if (swap !== null) {
+        kind = 'reply';
+        text = swap.slice(0, 1000);
+        action = 'handoff';
+      }
+    }
+    if (proposal.kind === 'confirm') action = proposal.action;
+    if (proposal.kind === 'fallback') deps.log?.('whatsapp_chat_fallback', { code: proposal.code });
+    if (proposal.kind === 'handoff' && proposal.code) deps.log?.('whatsapp_chat_filtered', { code: proposal.code });
+    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
+    // Simulation round S7 (if-data v7): a confirmation refused because a tap already decided sends nothing.
+    if (settled.status === 'invalid_request' && kind === 'confirm') {
+      deps.log?.('whatsapp_chat_decided_by_tap', {});
+    } else if (settled.status === 'invalid_request' && kind !== 'fallback') {
+      kind = 'fallback';
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, null, null, clock().toISOString());
+    }
+    const key = settled.status === 'ok' ? String(settled.sent) : `error_${String(settled.status)}`;
+    result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+  }
+  return result;
+}

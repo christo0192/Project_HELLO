@@ -1,5 +1,10 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
+import { lexyBookingState } from '../integrations/whatsapp/lexy-sender.js';
+import { whatsappPanelLexy, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
+import { createSupabaseWhatsappStaffStore } from '../integrations/whatsapp/store.js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { validateQuery, validateParams, validateBody } from '../lib/validation.js';
 import {
   listCandidatesQuerySchema,
@@ -1313,6 +1318,31 @@ candidatesRouter.delete(
 // Phone-cycle history is deliberately a separate, bounded projection. It is
 // candidate-owned rather than a generic phone-calendar read, so the interviewer
 // ownership check happens before any service-role phone query.
+// M050 (ruling W15): the read-only WhatsApp panel. Same staff access as the page's phone attempts.
+// Our first messages and fixed replies are stored as codes and rendered here from texts.ts; the chat
+// words and the candidate's words are shown as text. An empty list when nothing exists.
+// M052: every lane (Christy's warm and cold, Lexy's), and `lexy`, the invite button's state for the
+// candidate's newest open application (null until 0222 is applied: the 0216 read answers then, F9).
+candidatesRouter.get(
+  '/:id/whatsapp',
+  requireRole('viewer'),
+  validateParams(candidateIdParamSchema),
+  async (req, res) => {
+    const user = req.authUser;
+    const candidateId = req.params.id;
+    if (!user || !(await candidateVisibleToRecruiter(candidateId, user))) {
+      return res.status(404).json({ error: 'Candidate not found' });
+    }
+    const booking = lexyBookingState();
+    const view = await createSupabaseWhatsappStaffStore(supabase as unknown as SupabaseClient).candidateView(candidateId, booking.publicOn);
+    if (view === null) return res.status(503).json({ error: 'whatsapp_read_error' });
+    return res.json({
+      threads: whatsappPanelThreads(view, loadWhatsappConfig(process.env).handoffContact, { bookUrl: booking.bookUrl }),
+      lexy: whatsappPanelLexy(view),
+    });
+  },
+);
+
 candidatesRouter.get(
   '/:id/phone-cycles',
   requireRole('interviewer'),

@@ -50,6 +50,7 @@ import { candidateGroupOf } from '../../src/components/talent/candidate-group';
 import { candidateStatusKeyOf } from '../../src/components/talent/status-key';
 import { fixtureDef } from './rubric';
 import { hikuRoutes } from './hiku';
+import { whatsappRoutes } from './whatsapp';
 
 export interface MockRequest {
   method: string;
@@ -610,6 +611,8 @@ const ROUTES: Array<[string, string, Handler]> = [
     return ok({ attempts, next_cursor: null });
   }],
   ['GET', '/api/candidates/:id/ashby-workflow', ({ params }, db) => ok({ ok: true, workflow: db.ashbyWorkflowFor(params.id) })],
+  // M050: with WhatsApp switched off every candidate answers an empty list, and the page shows no panel.
+  ['GET', '/api/candidates/:id/whatsapp', () => ok({ threads: [] })],
 
   // ── Screening sessions, recordings, assessment ─────────────────────
   ['POST', '/api/screening/start', () => ok({ session_id: mintId(), message: 'Hello! Could you walk me through your current role?', done: false })],
@@ -995,6 +998,8 @@ const ROUTES: Array<[string, string, Handler]> = [
 
   // ── Ask Hiku chat (M047, design 8.4; hiku.ts) ──────────────────────
   ...hikuRoutes(),
+  // M052: the staff WhatsApp page.
+  ...whatsappRoutes(),
 
   // ── Scorecards: metric library ("Scorebar") + role scorecards ──────
   ['GET', '/api/scorecards/metrics', (_r, db) => ok(db.metrics)],

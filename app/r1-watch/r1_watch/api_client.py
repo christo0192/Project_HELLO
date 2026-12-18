@@ -32,8 +32,21 @@ from .contracts import iso_ms
 
 BASE_PATH = "/api/internal/r1/integrity/v1"
 MAX_ANSWER_BYTES = 256 * 1024
-OUTCOMES = ("ok", "stale_epoch", "erased", "no_session", "no_recording", "unknown_job", "not_found", "invalid", "unauthorized", "transient")
-REFUSALS_409 = ("stale_epoch", "erased", "no_session", "no_recording", "unknown_job")
+OUTCOMES = (
+    "ok",
+    "stale_epoch",
+    "erased",
+    "no_session",
+    "no_recording",
+    "unknown_job",
+    "cap_reached",
+    "not_found",
+    "invalid",
+    "unauthorized",
+    "transient",
+)
+#: ``cap_reached`` (PR 4): the API's still cap for the booking; the still is dropped, nothing stops
+REFUSALS_409 = ("stale_epoch", "erased", "no_session", "no_recording", "unknown_job", "cap_reached")
 
 
 @dataclass(frozen=True)
@@ -169,6 +182,30 @@ class ApiClient:
 
     async def health(self, body: Mapping[str, Any]) -> ApiResponse:
         return await self.call("POST", "/health", body)
+
+    async def presence(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Slice 1 (Lexy camera truth): one try only; a failed post is dropped by the caller."""
+        return await self.call("POST", "/presence", body, attempts=1)
+
+    async def presence_still_url(self, body: Mapping[str, Any]) -> ApiResponse:
+        """PR 4 (PR 3's route): presign the one still of a presence episode. One try only."""
+        return await self.call("POST", "/presence/still-url", body, attempts=1)
+
+    async def presence_still_done(self, body: Mapping[str, Any]) -> ApiResponse:
+        """PR 4 (PR 3's route): the presence still is uploaded. One try only."""
+        return await self.call("POST", "/presence/still-done", body, attempts=1)
+
+    async def scene_note(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Vision bundle S2: one scene note (or a look's ``failed``) to relay. One try only."""
+        return await self.call("POST", "/scene/note", body, attempts=1)
+
+    async def scene_still_url(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Vision bundle S6: presign the kept frame of a note she used. One try only."""
+        return await self.call("POST", "/scene/still-url", body, attempts=1)
+
+    async def scene_still_done(self, body: Mapping[str, Any]) -> ApiResponse:
+        """Vision bundle S6: the kept frame is uploaded; the API writes the note's row. One try only."""
+        return await self.call("POST", "/scene/still-done", body, attempts=1)
 
     async def live(self) -> ApiResponse:
         return await self.call("GET", "/live", None)

@@ -453,8 +453,13 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // then 0213 appends one for partner_stop_phone (ashby-partner-christy-migration.test.ts),
     // then 0214 appends two: the cancel it re-declares and its urgent read
     // (ashby-partner-call-now-migration.test.ts), then 0215 appends one for
-    // get_phone_assessment_state (phone-jd-1500-migration.test.ts), and nothing else follows them.
-    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1);
+    // get_phone_assessment_state (phone-jd-1500-migration.test.ts), then 0216 and 0217 (WhatsApp
+    // before the call) append five: the three phone bodies 0216 re-declares, its gate, and the
+    // partner facts 0217 re-declares (whatsapp-migration.test.ts), then 0222 (M052, Lexy on
+    // WhatsApp) appends four for the 0216 functions it re-declares
+    // (whatsapp-lexy-migration.test.ts), and nothing else follows them.
+    expect(checks).toHaveLength(
+      3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -506,6 +511,15 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'partner_cancel_phone_assessment',
       'list_phone_call_now_due',
       'get_phone_assessment_state',
+      'phone_route_admit',
+      'phone_due_row_dialable',
+      'phone_due_sibling_blocked',
+      'phone_whatsapp_gate',
+      'partner_phone_facts',
+      'whatsapp_apply_action',
+      'whatsapp_record_inbound',
+      'whatsapp_claim',
+      'whatsapp_settle',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

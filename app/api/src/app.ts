@@ -32,6 +32,8 @@ import { ashbyWebhookRouter } from './routes/ashby-webhook.js';
 import { phoneWebhookRouter } from './routes/phone-webhook.js';
 import { plivoWebhookRouter } from './routes/plivo-webhook.js';
 import { recallWebhookRouter } from './routes/recall-webhook.js';
+import { whatsappWebhookRouter } from './routes/whatsapp-webhook.js';
+import { whatsappStaffRouter } from './routes/whatsapp-staff.js';
 import { ashbyPartnerRouter } from './integrations/ashby-partner/routes.js';
 import { ashbyMissionControlRouter } from './routes/ashby-mission-control.js';
 import { ashbyReviewRouter } from './routes/ashby-review.js';
@@ -39,6 +41,7 @@ import { phoneApiRouter } from './routes/phone.js';
 import { r1Router, r1InternalRouter } from './routes/r1.js';
 import { r1RecordingInternalRouter, r1RecordingStaffRouter } from './routes/r1-recording.js';
 import { r1IntegrityInternalRouter } from './routes/r1-integrity.js';
+import { R1_INTEGRITY_UTTERANCES_BODY_LIMIT, r1IntegrityUtterancesRouter } from './routes/r1-integrity-utterances.js';
 import { r1IntegrityStaffRouter } from './routes/r1-integrity-staff.js';
 import { r1HrRouter } from './routes/r1-hr.js';
 import { r1CandidateRouter } from './routes/r1-candidate.js';
@@ -324,6 +327,7 @@ export function createApp(opts: CreateAppOptions = {}) {
   // recruiter auth because it uses a separate constant-time shared-secret
   // boundary and is still covered by the global per-IP limiter.
   app.use('/api/internal/assess', workerAssessRouter);
+  app.use('/api/internal/r1/integrity-utterances/v1', express.json({ limit: R1_INTEGRITY_UTTERANCES_BODY_LIMIT }), r1IntegrityUtterancesRouter);
   // Separate worker-only R1 boundary. Its configuration is lazy/never-throwing
   // and it does not share the phone worker-context contract.
   app.use('/api/internal/r1', express.json({ limit: '64kb' }), r1InternalRouter);
@@ -418,6 +422,12 @@ export function createApp(opts: CreateAppOptions = {}) {
   // read, verification, database or queue work (a 503 would get the Recall
   // endpoint disabled before go-live). It reads its own raw body.
   app.use('/api/integrations/recall', recallWebhookRouter);
+
+  // Meta's WhatsApp webhook (M050). Mounted before recruiter auth like the receivers above: its trust
+  // boundary is Meta's X-Hub-Signature-256 HMAC over the exact raw bytes. Only GET and POST /webhook
+  // exist on the router. Dark (app secret or verify token unset): POST answers 200 `disabled` with no
+  // body read and no database work; GET answers 404. It reads its own raw body.
+  app.use('/api/integrations/whatsapp', whatsappWebhookRouter);
 
   // Ashby partner (marketplace Assessments) API, M042 part A. Mounted before
   // recruiter auth like the receivers above: its trust boundary is the partner
@@ -632,6 +642,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Business impact (M031): interviewer+ aggregates and the candidate list behind them,
   // admin switches. Each is one database function call; the default bucket.
   app.use('/api/impact', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'impact:', useUserKey: true }));
+  // M052 WhatsApp page (Christy and Lexy): reads viewer+, invites interviewer+, switches admin.
+  app.use('/api/whatsapp', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'whatsapp:', useUserKey: true }));
   // Ask Hiku (M047, dark; design 3.5 / 3.6): ONLY when the runtime exists. Every route but the
   // events long-poll takes the default bucket under its own prefix; the poll is exempt from those
   // buckets but has its own (below), and its held polls are capped per machine and per user inside
@@ -791,6 +803,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   // PHONE_SCREENING_ENABLED is off, its reads answer `enabled: false` without
   // touching the database and its mutations are refused with 503.
   app.use('/api/phone', phoneApiRouter);
+  // M052 WhatsApp page (dark by default: every switch off; F9 empty reads before 0222 is applied).
+  app.use('/api/whatsapp', whatsappStaffRouter);
   // Ask Hiku (M047, dark): mounted only with the runtime; the router checks role, pilot list and
   // chat ownership itself. `/api/me` reads app.locals.hikuVisibleFor for its hiku flag.
   if (hiku) {

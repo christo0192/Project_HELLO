@@ -26,6 +26,406 @@
     "more": false,
     "cut": false
   },
+  "db_query_by_from": {
+    "_comment": "Calibration slice 3: answers by the query's `from` view, for Customer Success Associate (pipeline.json people; invented reasons). 9 archived: the 3 TA-rejected Selects, the 2 TA-rejected Borderlines, the 4 Rejects (Marlowe withdrew). TA feedback for 8 (Marlowe none); the stored copy is complete for all 9.",
+    "application_progress": {
+      "ok": true,
+      "columns": [
+        {
+          "name": "application_id",
+          "class": "structured"
+        },
+        {
+          "name": "candidate_id",
+          "class": "structured"
+        },
+        {
+          "name": "name",
+          "class": "untrusted"
+        },
+        {
+          "name": "archive_reason_type",
+          "class": "structured"
+        },
+        {
+          "name": "archive_reason",
+          "class": "untrusted"
+        }
+      ],
+      "rows": [
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000022",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000022",
+          "name": "Cameron Example",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Salary expectations above the band"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000023",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000023",
+          "name": "Drew Testcase",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Not enough sales experience"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000024",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000024",
+          "name": "Ellis Demo",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Notice period too long"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000030",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000030",
+          "name": "Gray Example",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Communication not strong enough"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000031",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000031",
+          "name": "Hollis Placeholder",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Not enough sales experience"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000040",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000040",
+          "name": "Jesse Demo",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Not a fit for the role"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000041",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000041",
+          "name": "Kai Sample",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Not a fit for the role"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000042",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000042",
+          "name": "Lane Example",
+          "archive_reason_type": "RejectedByOrg",
+          "archive_reason": "Not a fit for the role"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000043",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000043",
+          "name": "Marlowe Placeholder",
+          "archive_reason_type": "RejectedByCandidate",
+          "archive_reason": "Withdrew: took another offer"
+        }
+      ],
+      "row_count": 9,
+      "more": false,
+      "cut": false
+    },
+    "ta_feedback": {
+      "ok": true,
+      "columns": [
+        {
+          "name": "application_id",
+          "class": "structured"
+        },
+        {
+          "name": "candidate_id",
+          "class": "structured"
+        },
+        {
+          "name": "name",
+          "class": "untrusted"
+        },
+        {
+          "name": "author_kind",
+          "class": "structured"
+        },
+        {
+          "name": "author_name",
+          "class": "untrusted"
+        },
+        {
+          "name": "overall_label",
+          "class": "untrusted"
+        },
+        {
+          "name": "submitted_at",
+          "class": "structured"
+        },
+        {
+          "name": "answers",
+          "class": "free"
+        }
+      ],
+      "rows": [
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000022",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000022",
+          "name": "Cameron Example",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"Wants 40% above the band and would not move on it.\"}]"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000023",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000023",
+          "name": "Drew Testcase",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "Strong No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"Six months of retail sales; the role needs two years of phone sales.\"}]"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000024",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000024",
+          "name": "Ellis Demo",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"90-day notice period and cannot be bought out.\"}]"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000030",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000030",
+          "name": "Gray Example",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"Could not explain the product back in the TA screen; long, unclear answers.\"}]"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000031",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000031",
+          "name": "Hollis Placeholder",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"Floor sales only, never sold on the phone.\"}]"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000040",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000040",
+          "name": "Jesse Demo",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"Not a fit.\"}]"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000041",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000041",
+          "name": "Kai Sample",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"Not a fit.\"}]"
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000042",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000042",
+          "name": "Lane Example",
+          "author_kind": "ta",
+          "author_name": "Pat Example",
+          "overall_label": "No",
+          "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+          "answers": "[{\"title\": \"Why\", \"type\": \"LongText\", \"text\": \"Not a fit.\"}]"
+        }
+      ],
+      "row_count": 8,
+      "more": false,
+      "cut": false
+    },
+    "ta_notes": {
+      "ok": true,
+      "columns": [
+        {
+          "name": "candidate_id",
+          "class": "structured"
+        },
+        {
+          "name": "name",
+          "class": "untrusted"
+        },
+        {
+          "name": "author_kind",
+          "class": "structured"
+        },
+        {
+          "name": "is_private",
+          "class": "structured"
+        },
+        {
+          "name": "noted_at",
+          "class": "structured"
+        },
+        {
+          "name": "content_text",
+          "class": "free"
+        }
+      ],
+      "rows": [
+        {
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000022",
+          "name": "Cameron Example",
+          "author_kind": "ta",
+          "is_private": false,
+          "noted_at": "{{YESTERDAY_IST}}T09:10:00.000Z",
+          "content_text": "Asked for 18 LPA fixed; band tops at 13."
+        },
+        {
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000030",
+          "name": "Gray Example",
+          "author_kind": "ta",
+          "is_private": true,
+          "noted_at": "{{YESTERDAY_IST}}T09:20:00.000Z",
+          "content_text": null
+        }
+      ],
+      "row_count": 2,
+      "more": false,
+      "cut": false
+    },
+    "ta_feedback_reads": {
+      "ok": true,
+      "columns": [
+        {
+          "name": "application_id",
+          "class": "structured"
+        },
+        {
+          "name": "candidate_id",
+          "class": "structured"
+        },
+        {
+          "name": "name",
+          "class": "untrusted"
+        },
+        {
+          "name": "decision_use_blocked",
+          "class": "structured"
+        },
+        {
+          "name": "last_read_at",
+          "class": "structured"
+        },
+        {
+          "name": "feedback_complete",
+          "class": "structured"
+        },
+        {
+          "name": "notes_complete",
+          "class": "structured"
+        },
+        {
+          "name": "check_error_code",
+          "class": "structured"
+        }
+      ],
+      "rows": [
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000022",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000022",
+          "name": "Cameron Example",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000023",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000023",
+          "name": "Drew Testcase",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000024",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000024",
+          "name": "Ellis Demo",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000030",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000030",
+          "name": "Gray Example",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000031",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000031",
+          "name": "Hollis Placeholder",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000040",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000040",
+          "name": "Jesse Demo",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000041",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000041",
+          "name": "Kai Sample",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000042",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000042",
+          "name": "Lane Example",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        },
+        {
+          "application_id": "a3a3a3a3-0000-4000-8000-000000000043",
+          "candidate_id": "bbbbbbbb-3333-4333-8333-000000000043",
+          "name": "Marlowe Placeholder",
+          "decision_use_blocked": false,
+          "last_read_at": "{{TODAY_IST}}T02:00:00.000Z",
+          "feedback_complete": true,
+          "notes_complete": true,
+          "check_error_code": null
+        }
+      ],
+      "row_count": 9,
+      "more": false,
+      "cut": false
+    }
+  },
   "ashby": {
     "find_candidates": {
       "ok": true,
@@ -126,6 +526,26 @@
             "order": 2
           }
         ]
+      }
+    },
+    "application_feedback": {
+      "ok": true,
+      "result": {
+        "op": "application_feedback",
+        "items": [
+          {
+            "id": "fb000000-0000-4000-8000-000000000022",
+            "submitted_at": "{{YESTERDAY_IST}}T09:00:00.000Z",
+            "interviewer": "Pat Example",
+            "interview_id": null,
+            "form": "TA screen",
+            "answers": {
+              "Overall": "No",
+              "Why": "Wants 40% above the band and would not move on it."
+            }
+          }
+        ],
+        "more": false
       }
     }
   }

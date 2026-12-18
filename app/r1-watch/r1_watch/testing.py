@@ -126,12 +126,30 @@ class FakeFaceAnalyser:
     def __init__(self) -> None:
         self.calls = 0
         self.crops = 0
+        #: PR 4: detector-only presence samples (counted inside ``calls`` too)
+        self.detector_only = 0
 
     def warm_up(self) -> None:
         return None
 
-    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None) -> FaceSample:
+    def analyse(self, frame: DecodedFrame, crop_box: tuple[int, int, int, int] | None, detector_only: bool = False) -> FaceSample:
         self.calls += 1
+        if detector_only:
+            # like the real detector-only path: boxes and confidences, no landmark measures
+            self.detector_only += 1
+            faces_raw = getattr(frame.image, "faces", [])
+            boxes = [
+                Face(
+                    cx=f["cx"],
+                    cy=f["cy"],
+                    w=f.get("w", f["h"] * 0.75),
+                    h=f["h"],
+                    conf=f.get("conf"),
+                    height_px=f.get("height_px", f["h"] * frame.height),
+                )
+                for f in faces_raw
+            ]
+            return FaceSample(frame.t_ms, sort_faces(boxes), True, frame.width, frame.height)
         image = frame.image
         faces_raw = getattr(image, "faces", [])
         faces = [
@@ -271,3 +289,68 @@ def default_bind(
 
 def fake_vad() -> EnergyVad:
     return EnergyVad()
+
+
+# ── vision bundle: scene notes ──────────────────────────────────────────
+
+#: a model answer the lab's ``validate_note`` accepts (raw: a face count as an int, unsorted lists)
+SCENE_RAW: dict[str, Any] = {
+    "faces": 1,
+    "main_face_visible": "yes",
+    "glasses": "yes",
+    "facial_hair": "none",
+    "top_colour": "blue",
+    "top_type": "collared_shirt",
+    "background_kind": "plain_wall",
+    "objects": ["phone", "headphones_or_earbuds"],
+    "lighting": "good",
+    "other_people": "no",
+    "smiling": "yes",
+    "hair": "short",
+    "accessories": ["watch", "earrings"],
+    "overall_look": "smart_casual",
+    "confidence": "high",
+}
+
+
+def scene_answer(**over: Any) -> str:
+    """The model's text for a note (``over`` replaces or adds keys)."""
+    return json.dumps({**SCENE_RAW, **over})
+
+
+class FakeSceneClient:
+    """Stands in for ``scene_notes.SceneClient`` (no network). Answers from ``answers`` in order (a
+    text, a ``CallAnswer`` or a callable taking the jpeg), then the default valid note. Records the
+    JPEGs, the thread each call ran on, and can be held on ``gate`` to keep a note in flight."""
+
+    def __init__(self, answers: Sequence[Any] = (), model: str = "deepseek-flash") -> None:
+        import threading
+        from collections import deque
+
+        self.model = model
+        self.answers = deque(answers)
+        self.jpegs: list[bytes] = []
+        self.threads: list[str] = []
+        self.calls = 0
+        self.gate: threading.Event | None = None
+        self._lock = threading.Lock()
+
+    def call(self, jpeg: bytes, timeout_s: float) -> Any:
+        import threading
+
+        from .scene_notes import CallAnswer
+
+        with self._lock:
+            self.calls += 1
+            self.jpegs.append(jpeg)
+            self.threads.append(threading.current_thread().name)
+            answer = self.answers.popleft() if self.answers else None
+        if self.gate is not None:
+            self.gate.wait(10.0)
+        if callable(answer):
+            answer = answer(jpeg)
+        if answer is None:
+            answer = scene_answer()
+        if isinstance(answer, str):
+            return CallAnswer(None, text=answer, tokens_in=740, tokens_out=67, latency_ms=7, status=200)
+        return answer

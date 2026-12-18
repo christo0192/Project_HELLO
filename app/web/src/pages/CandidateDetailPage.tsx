@@ -78,6 +78,7 @@ import { formatDateTime } from "../lib/datetime";
 import { clearReturnTo } from "../lib/return-to";
 import { useAuthMe, useIsSharedViewer } from "../lib/auth";
 import { TaFeedbackCard } from "../components/calibration/TaFeedbackCard";
+import { WhatsAppPanel } from "../components/whatsapp/WhatsAppPanel";
 import { calibrationEnabledFor } from "../lib/calibration";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import {
@@ -971,6 +972,10 @@ function ProfileTab({
             <SessionsSummary sessions={sessions} className="h-full p-4 sm:p-5" />
           </div>
         </div>
+
+        {/* M050: Christy's WhatsApp messages before her calls, read only. Renders nothing for a
+            candidate with no WhatsApp thread, and never for a shared viewer (no Profile tab). */}
+        <WhatsAppPanel candidateId={candidate.id} />
 
         {/* Read-only Ashby pipeline status. Renders nothing for a candidate
             with no Ashby application link. */}

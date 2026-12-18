@@ -1,0 +1,182 @@
+/**
+ * whatsapp/lexy-chat-worker.ts: one pass of Lexy's WhatsApp chat (M052, design 4.2 to 4.4).
+ *
+ * whatsapp_lexy_chat_claim hands over Lexy threads whose candidate typed something the code lists do
+ * not decide, within the turn limits (6 a day and 20 in all per invite, the daily total shared with
+ * Christy). For each, the model proposes (lexy-chat.ts, never throws) and the database settles it
+ * (whatsapp_lexy_chat_settle), which queues what is sent:
+ *   reply      the model's checked words
+ *   send_link  the checked words (if any), then the code-written link message `lexy_link`
+ *   unknown    the checked words (if any), then the owner's approved "no detail" line, and the
+ *              question is listed for staff (topic)
+ *   confirm    buttons (Not interested / Stop all messages, each with Keep the invite): only a tap acts
+ *   fallback   the fixed fallback
+ * The model never writes a link and never changes a state (W9). It never sees a name, number, email or
+ * id: our first message goes in with `{name}`, fixed replies by their words.
+ *
+ * Logs: codes and counts only.
+ */
+import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
+import { renderReply, templateKeyOf } from './render.js';
+import type { ClaimedLexyChat, LexyStore } from './store.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, templateBodyForModelFor, wordsStandAlone } from './texts.js';
+
+export const LEXY_CHAT_CLAIM_LIMIT = 5;
+const MEDIA_WORDS = '(sent a voice note, picture or file)';
+
+/** The claim's history as the model reads it, oldest first. */
+export function lexyHistoryForModel(item: ClaimedLexyChat): LexyChatMessage[] {
+  const out: LexyChatMessage[] = [];
+  for (const h of Array.isArray(item.chat) ? item.chat : []) {
+    if (h === null || typeof h !== 'object') continue;
+    if (h.from === 'candidate') {
+      if (h.kind === 'media') out.push({ from: 'candidate', text: MEDIA_WORDS });
+      else if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'candidate', text: h.text });
+      continue;
+    }
+    if (h.kind === 'template') {
+      const key = templateKeyOf(typeof h.code === 'string' ? h.code : 'lexy_invite') ?? 'lexy_invite';
+      out.push({ from: 'lexy', text: templateBodyForModelFor(key, item.job_title ?? '') });
+      continue;
+    }
+    if (typeof h.text === 'string' && h.text.trim() !== '') {
+      out.push({ from: 'lexy', text: h.text });
+      continue;
+    }
+    const code = typeof h.code === 'string' ? h.code : null;
+    if (code === 'lexy_link') {
+      // The model sees that the link went out, never the link itself.
+      out.push({ from: 'lexy', text: '(sent the booking page link)' });
+      continue;
+    }
+    const r = renderReply(code, null);
+    if (r !== null) out.push({ from: 'lexy', text: r.body });
+  }
+  return out;
+}
+
+export function lexyChatInput(item: ClaimedLexyChat): LexyChatInput {
+  const answers = Array.isArray(item.approved_answers) ? item.approved_answers : [];
+  return {
+    job: { title: item.job_title ?? '', description: item.job_description ?? '' },
+    inviteStatus: item.invite_status === 'booked' || item.invite_status === 'interviewed' ? item.invite_status : 'not_booked',
+    approvedAnswers: answers
+      .filter((a) => a !== null && typeof a === 'object' && typeof a.question === 'string' && typeof a.answer === 'string')
+      .map((a) => ({ question: a.question, answer: a.answer })),
+    chat: lexyHistoryForModel(item),
+  };
+}
+
+/** Lexy's last message before the candidate's newest ones, and the candidate's newest words. */
+function around(input: LexyChatInput | undefined): { last: string | null; latest: string | null } {
+  const chat = input?.chat ?? [];
+  let last: string | null = null;
+  for (let i = chat.length - 1; i >= 0; i -= 1) if (chat[i].from === 'lexy') { last = chat[i].text; break; }
+  const latest = chat.length > 0 && chat[chat.length - 1].from === 'candidate' ? chat[chat.length - 1].text : null;
+  return { last, latest };
+}
+
+const FIXED_CODES = ['lexy_unknown', 'lexy_unknown_2', 'lexy_unknown_3'] as const;
+
+export interface LexySettleArgs {
+  kind: string;
+  text: string | null;
+  action: string | null;
+  topic: string | null;
+  /** 0222 v7, kind unknown: false = only `text`, no fixed line. */
+  fixed?: boolean;
+  /** 0222 v7, kind unknown: which fixed line. */
+  fixedCode?: string;
+  /** 0222 v8, kind send_link: the candidate says the link does not open, so a new one goes anyway. */
+  newLink?: boolean;
+}
+
+/** "The link does not open" in English, Hinglish or Hindi. */
+const LINK_BROKEN = /\b(?:link|page|button)\b[^.?!\n]{0,30}\b(?:not|nahi|nhi|doesn'?t|isn'?t|won'?t|didn'?t|can'?t)\s*(?:be\s+)?(?:open|opening|opens|work|working|load|loading|khul|chal)|\b(?:not|nahi|nhi)\s+(?:opening|khul|khulta|chal raha)\b|\u0932\u093f\u0902\u0915[^\u0964?!\n]{0,20}(?:\u0928\u0939\u0940\u0902\s*\u0916\u0941\u0932|\u0915\u093e\u092e\s*\u0928\u0939\u0940\u0902)/i;
+
+/**
+ * A no-detail answer that never repeats the previous bot message (simulation round S2) and is in the
+ * candidate's language (wave 2): English goes by its code (V1 to V3); Hinglish and Hindi as the matching
+ * words, with no fixed line after them. `words` (checked) go first when given.
+ */
+function noDetail(topic: string, last: string | null, latest: string | null, duplicate: boolean, words: string | null = null): LexySettleArgs {
+  const index = nextNoDetailIndex(last, duplicate);
+  const language = chatLanguageOf(latest);
+  if (language === 'en') return { kind: 'unknown', text: words, action: null, topic, fixed: true, fixedCode: FIXED_CODES[index] };
+  const line = noDetailText(index, language);
+  return { kind: 'unknown', text: (words ? `${words} ${line}` : line).slice(0, 1000), action: null, topic, fixed: false };
+}
+
+/**
+ * The settle arguments for one proposal. With `input` (simulation round S2, S4): the same text never goes
+ * twice in a row; checked words that stand alone go without the fixed line (the question is still listed).
+ */
+export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettleArgs {
+  const { last, latest } = around(input);
+  const same = (t: string) => last !== null && t.trim() === last.trim();
+  switch (p.kind) {
+    case 'reply':
+      if (same(p.text)) return noDetail('other', last, latest, true);
+      return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
+    case 'send_link':
+      return {
+        kind: 'send_link', text: p.text === null || same(p.text) ? null : p.text.slice(0, 1000), action: null, topic: null,
+        newLink: latest !== null && LINK_BROKEN.test(latest),
+      };
+    case 'unknown': {
+      const words = p.text ? p.text.slice(0, 1000) : null;
+      if (words === null) return noDetail(p.topic, last, latest, false);
+      if (same(words)) return noDetail(p.topic, last, latest, true);
+      if (wordsStandAlone(words)) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      return noDetail(p.topic, last, latest, false, words);
+    }
+    case 'confirm':
+      return { kind: 'confirm', text: null, action: p.action, topic: null };
+    default:
+      return { kind: 'fallback', text: null, action: null, topic: null };
+  }
+}
+
+export interface LexyChatTickResult {
+  claimed: number;
+  outcomes: Record<string, number>;
+}
+
+export async function runLexyChatTick(deps: {
+  store: LexyStore;
+  dailyTurns: number;
+  chatDeps?: LexyChatDeps;
+  propose?: typeof proposeLexyReply;
+  clock?: () => Date;
+  log?: (event: string, fields: Record<string, string | number | boolean>) => void;
+}): Promise<LexyChatTickResult> {
+  const clock = deps.clock ?? (() => new Date());
+  const propose = deps.propose ?? proposeLexyReply;
+  const result: LexyChatTickResult = { claimed: 0, outcomes: {} };
+  const claim = await deps.store.chatClaim(clock().toISOString(), LEXY_CHAT_CLAIM_LIMIT, deps.dailyTurns);
+  if (claim.status !== 'ok') {
+    if (claim.status !== 'not_deployed') deps.log?.('whatsapp_lexy_chat_claim_error', { code: claim.status });
+    return result;
+  }
+  result.claimed = claim.items.length;
+  for (const item of claim.items) {
+    const input = lexyChatInput(item);
+    let proposal: LexyChatResult;
+    try {
+      proposal = await propose(input, deps.chatDeps ?? {});
+    } catch {
+      proposal = { kind: 'fallback', code: 'propose_threw' };
+    }
+    if (proposal.kind === 'fallback') deps.log?.('whatsapp_lexy_chat_fallback', { code: proposal.code });
+    if (proposal.kind === 'unknown' && proposal.code) deps.log?.('whatsapp_lexy_chat_filtered', { code: proposal.code });
+    let a = settleArgs(proposal, input);
+    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode, a.newLink);
+    if (settled.status === 'invalid_request' && a.kind !== 'fallback') {
+      a = settleArgs({ kind: 'fallback', code: 'settle_refused' });
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, null, null, null, clock().toISOString());
+    }
+    const key = settled.status === 'ok' ? String(settled.sent) : `error_${String(settled.status)}`;
+    result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+  }
+  return result;
+}

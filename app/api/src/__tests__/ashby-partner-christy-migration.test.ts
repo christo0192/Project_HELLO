@@ -105,6 +105,9 @@ describe('0213 placement', () => {
       const text = read(`${MIG_DIR}/${later}`);
       for (const name of [...Object.keys(SIGS), 'partner_cancel_phone_assessment']) {
         if (later === '0214_hiku_ashby_call_now.sql' && by0214.has(name)) continue;
+        // 0217 (WhatsApp in Ashby) re-declares partner_phone_facts byte for byte plus marked hunks,
+        // pinned against 0213 by whatsapp-migration.test.ts.
+        if (later === '0217_whatsapp_partner_facts.sql' && name === 'partner_phone_facts') continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }

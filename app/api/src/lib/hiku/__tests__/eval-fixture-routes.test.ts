@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { FixtureRouteClient, loadBaseFixtureRoutes, resolveOverrides } from '../../../../scripts/hiku-eval/fixture-routes.js';
+import { FixtureRouteClient, fixtureDbAnswer, loadBaseFixtureRoutes, resolveOverrides } from '../../../../scripts/hiku-eval/fixture-routes.js';
 import { HIKU_READ_ROUTES } from '../route-client.js';
 import { createReadTools } from '../tools/read-tools.js';
 import { HikuToolRegistry, type HikuToolContext } from '../tools/registry.js';
@@ -140,5 +140,31 @@ describe('planted failures and the real route client behaviour', () => {
     const ctx = { turnId: 't-cap', userId: USER, callId: '9d0c3a52-6a0e-4e55-9a51-6c1f1d2e3f41' };
     expect((await routes.call('GET', HIKU_READ_ROUTES.rolesList.template, {}, undefined, ctx)).status).toBe('ok');
     expect(await routes.call('GET', HIKU_READ_ROUTES.rolesList.template, {}, undefined, ctx)).toEqual({ status: 'failed', code: 'loopback_limit' });
+  });
+});
+
+describe('calibration slice 3 review: db.query fixture answers by view follow the spec', () => {
+  const answer = {
+    ok: true,
+    columns: [{ name: 'application_id', class: 'structured' }, { name: 'name', class: 'untrusted' }, { name: 'archive_reason_type', class: 'structured' }, { name: 'archive_reason', class: 'untrusted' }],
+    rows: [
+      { application_id: 'a1', name: 'One Example', archive_reason_type: 'RejectedByOrg', archive_reason: 'Not enough sales experience' },
+      { application_id: 'a2', name: 'Two Example', archive_reason_type: 'RejectedByOrg', archive_reason: 'Not enough sales experience' },
+      { application_id: 'a3', name: 'Three Example', archive_reason_type: 'RejectedByCandidate', archive_reason: 'Took another offer' },
+    ],
+    row_count: 3, more: false, cut: false,
+  };
+
+  it('returns only the selected columns, narrowed by eq / in on columns it holds', () => {
+    const out = fixtureDbAnswer(answer, { from: 'application_progress', select: [{ column: 'application_progress.archive_reason_type' }], where: [{ column: 'applications.job_mapping_id', op: 'eq', value: 'x' }, { column: 'application_id', op: 'in', value: ['a1', 'a3'] }] }) as typeof answer;
+    expect(out.columns).toEqual([{ name: 'archive_reason_type', class: 'structured' }]);
+    expect(out.rows).toEqual([{ archive_reason_type: 'RejectedByOrg' }, { archive_reason_type: 'RejectedByCandidate' }]);
+    expect(out.row_count).toBe(2);
+  });
+
+  it('counts by the selected columns for an aggregate', () => {
+    const out = fixtureDbAnswer(answer, { from: 'application_progress', select: [{ column: 'archive_reason' }, { agg: 'count' }] }) as typeof answer;
+    expect(out.rows).toEqual([{ archive_reason: 'Not enough sales experience', count_all: 2 }, { archive_reason: 'Took another offer', count_all: 1 }]);
+    expect(out.columns).toEqual([{ name: 'archive_reason', class: 'untrusted' }, { name: 'count_all', class: 'structured' }]);
   });
 });

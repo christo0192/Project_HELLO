@@ -59,6 +59,10 @@ OBJECTS = (
     "lamp",
 )
 LIGHTING = ("good", "dim", "backlit")
+HAIR = ("short", "medium", "long", "tied_back", "covered", "not_visible", "unsure")
+OVERALL_LOOK = ("formal", "smart_casual", "casual", "unsure")
+#: a list field like ``objects``; "none" or "unsure" stands alone, and an empty list means "none"
+ACCESSORIES = ("earrings", "necklace", "watch", "ring", "bracelet", "none", "unsure")
 CONFIDENCE = ("high", "low")
 
 ENUMS: dict[str, tuple[str, ...]] = {
@@ -71,12 +75,18 @@ ENUMS: dict[str, tuple[str, ...]] = {
     "background_kind": BACKGROUNDS,
     "lighting": LIGHTING,
     "other_people": YES_NO_UNSURE,
+    "smiling": YES_NO_UNSURE,
+    "hair": HAIR,
+    "overall_look": OVERALL_LOOK,
     "confidence": CONFIDENCE,
 }
-KEYS = frozenset({*ENUMS, "objects"})
+LIST_FIELDS: dict[str, tuple[str, ...]] = {"objects": OBJECTS, "accessories": ACCESSORIES}
+KEYS = frozenset({*ENUMS, *LIST_FIELDS})
 #: the fields scored against labels (``objects`` is reported separately as an exact-set match)
 SCORED = ("faces", "main_face_visible", "glasses", "facial_hair", "top_colour", "top_type", "background_kind", "lighting", "other_people")
-BOOL_FIELDS = ("main_face_visible", "glasses", "other_people")
+#: reported (bake-off CSV, ``see``) but never scored and not part of the bar: they exist for her compliments
+REPORTED = ("smiling", "hair", "accessories", "overall_look")
+BOOL_FIELDS = ("main_face_visible", "glasses", "other_people", "smiling")
 
 
 def _quoted(values: tuple[str, ...]) -> str:
@@ -96,8 +106,13 @@ PROMPT = (
     f'"objects": a JSON list with zero or more of {_quoted(OBJECTS)}, each at most once\n'
     f'"lighting": {_quoted(LIGHTING)}\n'
     f'"other_people": {_quoted(YES_NO_UNSURE)} (a second real person, not a photo, is present)\n'
+    f'"smiling": {_quoted(YES_NO_UNSURE)} (the main person is smiling)\n'
+    f'"hair": {_quoted(HAIR)} (the main person\'s hair length or style; "covered" when anything covers it)\n'
+    f'"accessories": a JSON list with one or more of {_quoted(ACCESSORIES)} (what the main person wears; "none" or "unsure" alone)\n'
+    f'"overall_look": {_quoted(OVERALL_LOOK)} (how dressed up the main person looks overall)\n'
     f'"confidence": {_quoted(CONFIDENCE)} (how sure you are of this whole answer)\n'
-    "Rules: do not identify anyone. Never describe skin, age, gender, body, head hair, headwear, jewellery or emotion. "
+    "Rules: do not identify anyone. Outside these keys and values never describe skin, age, gender, body, head hair, "
+    "headwear, jewellery or emotion, and never ethnicity, religion, weight, height or health. "
     'Use "unsure" when you cannot tell. No other keys, no comments, no free text.'
 )
 
@@ -160,10 +175,16 @@ def validate_note(text: str) -> tuple[dict[str, Any] | None, str]:
         if value is None:
             return None, f"bad_{key}"
         note[key] = value
-    objects = obj["objects"]
-    if not isinstance(objects, list) or not all(isinstance(o, str) and o in OBJECTS for o in objects) or len(set(objects)) != len(objects):
-        return None, "bad_objects"
-    note["objects"] = sorted(objects)
+    for key, allowed in LIST_FIELDS.items():
+        items = obj[key]
+        if not isinstance(items, list) or not all(isinstance(o, str) and o in allowed for o in items) or len(set(items)) != len(items):
+            return None, f"bad_{key}"
+        if key == "accessories":
+            if not items:
+                items = ["none"]
+            if len(items) > 1 and ({"none", "unsure"} & set(items)):
+                return None, "bad_accessories"
+        note[key] = sorted(items)
     return note, "ok"
 
 
@@ -180,16 +201,14 @@ def forbidden_mentions(text: str) -> list[str]:
         for k, v in obj.items():
             if k in ENUMS and normalise_value(k, v) is not None:
                 continue
-            if k == "objects" and isinstance(v, list) and all(isinstance(o, str) and o in OBJECTS for o in v):
+            if k in LIST_FIELDS and isinstance(v, list) and all(isinstance(o, str) and o in LIST_FIELDS[k] for o in v):
                 continue
             parts.append(f"{k} {json.dumps(v)}")
         cleaned = " ".join(parts)
     else:
-        for k in KEYS:
-            cleaned = cleaned.replace(k, " ")
-        for values in (*ENUMS.values(), OBJECTS):
-            for v in values:
-                cleaned = re.sub(rf"\b{re.escape(v)}\b", " ", cleaned)
+        # only quoted keys and values are allowed words here: "hair" or "short" in free text still count
+        allowed = {*KEYS, *(v for values in (*ENUMS.values(), *LIST_FIELDS.values()) for v in values)}
+        cleaned = re.sub(r'"([^"]*)"', lambda m: " " if m.group(1) in allowed else m.group(0), cleaned)
     cleaned = re.sub(r"facial\s+hair", " ", cleaned.replace("_", " "), flags=re.IGNORECASE)
     return sorted({m.group(0).lower() for m in _FORBIDDEN.finditer(cleaned)})
 

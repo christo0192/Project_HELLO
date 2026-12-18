@@ -92,6 +92,19 @@ describe('apiClient error parsing', () => {
     expect(new ApiError('x', 500).keys).toBeNull();
     (globalThis as any).__resetNetworkCount?.();
   });
+
+  it('M052: keeps the refusal code next to a bare error, identifier-like only; nothing else changes', async () => {
+    const refuse = (body: unknown) =>
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 422, statusText: 'Unprocessable Entity', headers: { 'content-type': 'application/json' } }));
+    globalThis.fetch = refuse({ error: 'refused', code: 'too_many' }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/whatsapp/answers')).rejects.toMatchObject({ status: 422, code: 'refused', refusal: 'too_many' });
+    globalThis.fetch = refuse({ error: 'refused', code: '<b>x</b>' }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/whatsapp/answers')).rejects.toMatchObject({ code: 'refused', refusal: null });
+    globalThis.fetch = refuse({ error: { code: 'not_clean' } }) as unknown as typeof fetch;
+    await expect(apiClient.request('/api/hiku/health')).rejects.toMatchObject({ code: 'not_clean', refusal: null });
+    expect(new ApiError('x', 500).refusal).toBeNull();
+    (globalThis as any).__resetNetworkCount?.();
+  });
 });
 
 describe('apiClient file downloads (Ask Hiku report CSV)', () => {

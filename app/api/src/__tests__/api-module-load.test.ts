@@ -25,6 +25,9 @@ describe('the API loads in real Node', () => {
     'lib/hiku/session-store.ts',
     'lib/hiku/scripted-turn-driver.ts',
     'lib/hiku/runtime.ts',
+    // Lexy vision (0219): the utterance route and the assessment, each entered first.
+    'routes/r1-integrity-utterances.ts',
+    'services/r1-assessment.ts',
   ])('%s', async (entry) => {
     const { stdout } = await run(process.execPath,
       ['--import', 'tsx', '--input-type=module', '-e', `await import('./src/${entry}'); console.log('loaded'); process.exit(0);`],
