@@ -1457,7 +1457,10 @@ IDENTITY_LINES: dict[str, dict[str, tuple[str, ...]]] = {
             "Quick check: that voice sounds different from earlier. Is that you?",
         ),
         "repeat": (
-            "I'm still hearing a different voice. Please make sure only you are answering.",
+            (
+                "I'm still hearing a different voice. Can you confirm you're the only one "
+                "answering?"
+            ),
             "That voice still sounds different to me. Can you confirm it's you answering?",
         ),
     },
@@ -1474,8 +1477,8 @@ IDENTITY_LINES: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "repeat": (
             (
-                "I'm still hearing speech while your lips aren't moving. Please make sure only you "
-                "are answering."
+                "I'm still hearing speech while your lips aren't moving. Can you confirm you're "
+                "the only one answering?"
             ),
             (
                 "I still can't see your lips moving with the answer. Can you confirm it's you "
