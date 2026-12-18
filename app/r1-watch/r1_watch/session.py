@@ -165,6 +165,7 @@ class LiveSession:
     _identity_latest: IdentityState | None = None
     _identity_stats: dict[str, object] | None = None
     _stats_at = float("-inf")
+    _identity_final_sent = False
 
     def __init__(
         self,
@@ -587,6 +588,10 @@ class LiveSession:
         identity = self._identity_latest
         if identity is not None and self.bind.identity is not None and getattr(self._pipeline, "identity_mode", "off") == "on":
             # SECTION 0.1: only with the CURRENT bind's identity block and the watcher switch on
+            body["identity"] = identity.body()
+        elif identity is not None and identity.final and self.bind.identity is not None and not self._identity_final_sent:
+            # review R3: after a rollback, the last identity object (all unknown) goes once
+            self._identity_final_sent = True
             body["identity"] = identity.body()
         return body
 

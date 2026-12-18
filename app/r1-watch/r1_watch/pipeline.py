@@ -385,13 +385,55 @@ class CallPipeline:
             if self.media_now is not None:
                 self._emit_identity(outs)
         self.identity_mode = "off"
+        self._drop_live_extras()
         if self.shadow is not None:
             self.shadow.drop_templates()
         self.shadow = None
+
+    def _drop_live_extras(self) -> None:
+        """The parts of the new identity code that cannot fail: no live hub, shadow, lip rule or
+        identity object from here on, and no embedding cache (review R4)."""
+        self.identity_mode = "off"
         self.live_hub = None
         self.live_lips = None
         self._identity_state = None
         self.presence.identity = None
+        if self._embed_cache is not None:
+            self._embed_cache.clear()
+            self._embed_cache = None
+        self.identity._cache = None
+
+    def _rollback_identity(self) -> None:
+        """Review R1/R2: the rollback can never stop the call. If ``stop_live`` fails, the call's hub
+        is forced back to today's rules (``force_today``) and the extras are dropped. Review R3: a
+        rollback in ``on`` while the bind still carries the block posts ONE last identity object
+        (every word ``unknown``, ``tmpl`` off, the same episode numbers), urgently, then none."""
+        was_on = self.identity_mode == "on"
+        last = self._identity_state
+        try:
+            self._stop_live_identity()
+        except Exception:  # noqa: BLE001 - see the docstring
+            self.identity_errors += 1
+            self.shadow = None
+            try:
+                self.identity.force_today()
+            except Exception:  # noqa: BLE001
+                self.identity.live = False
+                self.identity.voice_rule = self.identity.face_rule = None
+            self._drop_live_extras()
+        if was_on and self.bind.identity is not None and self.bind.presence and self.media_now is not None:
+            final = IdentityState(
+                face="unknown",
+                voice="unknown",
+                lips="unknown",
+                tmpl="off",
+                fe=0 if last is None else last.fe,
+                ve=0 if last is None else last.ve,
+                le=0 if last is None else last.le,
+                final=True,
+            )
+            self._emit_presence(0, lambda: self.presence.identity_update(final, urgent=True))
+            self.presence.identity = None  # later presence outs carry no identity
 
     def _live(self, fn: Callable[..., Any], *args: Any) -> Any:
         """A1 review M2: every shadow-only or live-only call goes through here. An exception is
@@ -416,14 +458,7 @@ class CallPipeline:
 
     def _live_failed(self) -> None:
         _presence_log.warn("r1_watch_presence", phase="identity_off_errors", errors=self.identity_errors)
-        try:
-            self._stop_live_identity()
-        except Exception:  # noqa: BLE001
-            self.identity_mode = "off"
-            self.shadow = self.live_hub = None
-            self.live_lips = None
-            self.identity.live = False
-        self.live_hub = None
+        self._rollback_identity()
 
     def _candidate_changed(self, pid: int | None) -> None:
         """A1 review M4: a new candidate participant (bot correction, rejoin): what was noted and
@@ -433,9 +468,11 @@ class CallPipeline:
         self._live_cid = pid
         hub = self.live_hub
         if self.live_lips is not None:
+            # the reset's ``gone`` edge is not noted in the hub on purpose: forget_visual below
+            # drops the old person's lip span (open or not) with the rest of their notes
             self.live_lips.reset(self.media_now or 0)
         if hub is not None:
-            hub.forget_visual()  # the old lip span goes with the rest of the old person's notes
+            hub.forget_visual()
         self._noted.clear()
 
     def _note_rule_event(self, ev: RuleEvent) -> None:
@@ -540,7 +577,7 @@ class CallPipeline:
         socket to today's hub for good (a later block does not bring the live hub back)."""
         self.bind = bind
         if bind.identity is None and self.identity_mode != "off":
-            self._stop_live_identity()
+            self._rollback_identity()  # review R1: guarded; the bot id below is applied either way
         known_before = self.tracker.bot_participant_id
         outputs = self.tracker.set_bot_participant(bind.bot_participant_id, self.media_now or 0)
         if self.media_now is None:
@@ -1108,6 +1145,10 @@ class CallPipeline:
         self._emit_identity(self._hub(self.identity.finish, now, reason))
         if self.shadow is not None:
             self._live(self._shadow_finish, now, reason)
+        if self._embed_cache is not None:  # review R4: nobody reads it after the end
+            self._embed_cache.clear()
+            self._embed_cache = None
+        self.identity._cache = None
         for result in self.after.due(now, self._view(), final=True):
             self._sink(AfterCheckOut(result))
         if self.capture is not None:

@@ -98,6 +98,8 @@ class IdentityState:
     le: int = 0
     vn: int = 0
     ln: int = 0
+    #: review R3: the one object sent after a rollback (never part of the body or of equality)
+    final: bool = field(default=False, compare=False)
 
     def body(self) -> dict[str, object]:
         """The wire object, every word checked against its closed list and every integer clamped."""
@@ -224,14 +226,15 @@ class PresenceTracker:
             out = PresenceOut(state, self._absent_since)
         return out if self.identity is None else replace(out, identity=self.identity)
 
-    def identity_update(self, identity: IdentityState) -> PresenceOut | None:
+    def identity_update(self, identity: IdentityState, urgent: bool = False) -> PresenceOut | None:
         """A1 (W-I1): the live identity state changed. Re-sends the published presence state with it:
         at once when an episode opened or closed, else quietly (the publisher's next beat). Nothing
         before a presence state was published (the first one then carries the identity)."""
         before, self.identity = self.identity, identity
         if self.published is None or identity == before:
             return None
-        return replace(self._make(self.published), identity_only=True, quiet=not identity.urgent_against(before))
+        quiet = not (urgent or identity.urgent_against(before))
+        return replace(self._make(self.published), identity_only=True, quiet=quiet)
 
     def _publish_now(self, state: PresenceState, wall_ms: int) -> None:
         self._candidate = state
