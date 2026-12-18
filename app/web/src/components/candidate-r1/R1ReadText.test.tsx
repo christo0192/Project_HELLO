@@ -41,10 +41,10 @@ function renderClassic(readText: R1ReadTextId | null, stage: MeetStage = { name:
   );
 }
 
-function renderGlow(readText: R1ReadTextId | null) {
+function renderGlow(readText: R1ReadTextId | null, stage: MeetStage = { name: 'live' }) {
   return render(
     <R1MeetGlowTile
-      stage={{ name: 'live' }}
+      stage={stage}
       phase={'icebreaker' as R1Phase | null}
       agentPresent
       leadName={null}
@@ -72,7 +72,7 @@ describe('R1ReadText on the Meet tiles (independent)', () => {
   });
 
   it('empty, unknown or no id: nothing is added to either tile', () => {
-    for (const id of [null, '' as R1ReadTextId, 'p5' as R1ReadTextId, 'P1' as R1ReadTextId]) {
+    for (const id of [null, ...(['', 'p5', 'P1', ' p1'] as string[] as R1ReadTextId[])]) {
       const classic = renderClassic(id);
       const glow = renderGlow(id);
       expect(classic.container.querySelector('[data-read]')).toBeNull();
@@ -89,9 +89,24 @@ describe('R1ReadText on the Meet tiles (independent)', () => {
     expect(container.innerHTML).toBe('');
   });
 
-  it('not live: the passage is not shown', () => {
-    const view = renderClassic('p1', { name: 'ended' } as unknown as MeetStage);
-    expect(view.container.querySelector('[data-read]')).toBeNull();
+  it('not live: the passage is not shown on either tile, whatever the stage', () => {
+    const stages: MeetStage[] = [
+      { name: 'idle', reason: 'no_ticket' },
+      { name: 'connecting', preparing: false },
+      { name: 'connecting', preparing: true },
+      { name: 'ended', reason: 'agent_ended' },
+      { name: 'ended', reason: 'aborted' },
+      { name: 'ended', reason: 'disconnected' },
+      { name: 'unavailable', reason: 'connect_failed' },
+    ];
+    for (const stage of stages) {
+      for (const view of [renderClassic('p1', stage), renderGlow('p1', stage)]) {
+        expect(view.container.querySelector('section')?.getAttribute('data-state')).toBe(stage.name);
+        expect(view.container.querySelector('[data-read]')).toBeNull();
+        expect(view.container.textContent).not.toContain(R1_READ_TEXTS.p1);
+        view.unmount();
+      }
+    }
   });
 
   it('the fade-in only runs when the system allows motion (T3)', () => {

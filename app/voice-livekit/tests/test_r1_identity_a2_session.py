@@ -27,7 +27,7 @@ import r1_script  # noqa: E402
 from r1_face_lines import FIXED_LINES  # noqa: E402
 from r1_lexy_sight import TRUTH  # noqa: E402
 from r1_phases import R1Phase  # noqa: E402
-from r1_tts import LEARNER  # noqa: E402
+from r1_tts import INTERVIEWER, LEARNER  # noqa: E402
 from tests.test_r1_core import (  # noqa: E402
     capture_r1_logs,
     error_types,
@@ -35,6 +35,7 @@ from tests.test_r1_core import (  # noqa: E402
     tearDownModule,  # noqa: F401
 )
 from tests.test_r1_face_session_independent import FaceCase  # noqa: E402
+from tests.test_r1_identity_a2_opening import ClockedLoop  # noqa: E402
 
 IDENT_TEXTS = {
     text for kinds in r1_script.IDENTITY_LINES.values() for texts in kinds.values() for text in texts
@@ -55,7 +56,14 @@ def is_ident(text: str) -> bool:
     return text in IDENT_TEXTS or any(text.startswith(opener) for opener in FRAME_OPEN)
 
 
-class IdentCase(FaceCase):
+class IdentCase(ClockedLoop, FaceCase):
+    """Loop time follows the manual clock (``ClockedLoop``): the 1.0 s cut wait, the 1.0 s hold
+    poll and the opening's waits run on ticks; no test waits on a short span of wall time."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.install_clocked_loop()
+
     async def boot_ident(self, speak: str | None = "on", *, face: str | None = None, sight: str = "on",
                          session: str = "timed", extra_env: dict | None = None, **kwargs: Any) -> SimpleNamespace:
         env = dict(extra_env or {})
@@ -196,23 +204,20 @@ class TestOffIsToday(IdentCase):
 
 class TestLogMode(IdentCase):
     async def test_log_says_holds_and_writes_nothing_and_logs_each_would_be_line(self) -> None:
-        with mock.patch.object(r1_identity_episode, "LOG_TICK_S", 0.005), capture_r1_logs() as logs:
+        with capture_r1_logs() as logs:  # the log tick (0.25 s) runs on loop time: the manual clock
             sim = await self.boot_ident("on")
             await self.in_icebreaker(sim)
             interrupts = sim.session.interrupts
             phases = []
             self.ipacket(sim, face="mismatch", fe=1, mode="log")
-            for _ in range(80):  # 40 s, the log tick runs on loop time
-                await self.tick(sim, 0.5, step=0.5)
-                await asyncio.sleep(0.01)
+            for _ in range(80):  # 40 s
+                await self.tick(sim, 0.5, step=0.25)
                 phases.append(sim.interview.machine.phase)
                 if _ % 8 == 0:
                     self.ipacket(sim, face="mismatch", fe=1, mode="log")
             replies = await self.candidate(sim, "Sorry, I was adjusting my camera there.")
             self.ipacket(sim, face="ok", fe=1, mode="log")
-            for _ in range(20):
-                await self.tick(sim, 0.25, step=0.25)
-                await asyncio.sleep(0.01)
+            await self.tick(sim, 5, step=0.25)
         self.assertEqual(self.ident_said(sim), [])
         self.assertNotIn(R1Phase.PAUSED_MEDIA, phases)
         self.assertEqual(sim.session.interrupts, interrupts)
@@ -577,14 +582,16 @@ class TestMockCall(IdentCase):
         await self.settle()
         r_before = interview.machine.roleplay_elapsed
         self.ipacket(sim, voice="mismatch", ve=1, vn=4)
-        await asyncio.sleep(1.2)  # her learner line never pauses: at most 1.0 s (loop clock)
-        await self.tick(sim, 1.0, step=0.25)
-        session.held.discard(learner)
+        # her learner line never pauses: the cut comes at most 1.0 s (loop time = manual clock)
+        # after the line became due, then the framed identity line
+        await self.tick_until(sim, lambda: any(is_ident(t) for _a, who, t in sim.transcript if who == "Lexy"),
+                              step=0.25, limit=5, what="the framed identity line")
+        session.held.discard(learner)  # the replay plays on its own
         samples = []
         for _ in range(60):
             await self.tick(sim, 0.5, step=0.5)
             samples.append((sim.clock.value, interview.machine.roleplay_elapsed))
-        await asyncio.wait_for(task, 5)
+        await self.until(task.done, 10)
         lexy = [text for _at, who, text in sim.transcript if who == "Lexy" and is_ident(text)]
         self.assertTrue(lexy)
         framed = lexy[0]
@@ -622,36 +629,28 @@ class TestMockCall(IdentCase):
 
 
 class FastIdentCase(IdentCase):
-    """The opening's real-time waits shortened (constants only)."""
-
-    async def asyncSetUp(self) -> None:
-        await super().asyncSetUp()
-        from tests.test_r1_identity_a2_opening import FAST
-
-        for name, value in FAST.items():
-            patcher = mock.patch.object(r1_session, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+    """Formerly the opening's waits shortened; now the shipped constants on the clocked loop."""
 
 
 class TestDuringTheReadAloud(FastIdentCase):
     async def test_a_mismatch_during_the_read_aloud_never_talks_over_it_and_readtext_is_cleared(self) -> None:
         sim = await self.boot_ident("on", extra_env={"R1_LEXY_READ_ALOUD": "on"})
-        await self.until(lambda: r1_script.READ_REQUEST in [t for _a, _w, t in sim.transcript], 10)
-        await self.settle()
+        said = lambda text: text in [t for _a, _w, t in sim.transcript]  # noqa: E731
+        await self.tick_until(sim, lambda: said(r1_script.READ_REQUEST), what="the read request")
         self.ipacket(sim, face="mismatch", voice="mismatch", fe=1, ve=1, vn=5)
-        sim.interview._user_state = "speaking"  # the candidate reads the passage
-        for _ in range(4):
-            await asyncio.sleep(0.1)
-            await self.tick(sim, 0.5, step=0.5)
+        sim.interview._user_state = "speaking"  # the candidate reads the passage (8 s: no fallback)
+        await self.tick(sim, 8, step=0.5)
         sim.interview._user_state = "listening"
-        await self.until(lambda: r1_script.READ_THANKS in [t for _a, _w, t in sim.transcript], 10)
+        await self.tick_until(sim, lambda: said(r1_script.READ_THANKS), step=0.5, limit=30, what="the thanks")
         lexy = [text for _at, who, text in sim.transcript if who == "Lexy"]
         start, end = lexy.index(r1_script.READ_REQUEST), lexy.index(r1_script.READ_THANKS)
         self.assertFalse([t for t in lexy[start:end + 1] if is_ident(t)], lexy)
-        writes = [item[1]["readtext"] for item in self.order if isinstance(item, tuple) and len(item) == 2
-                  and item[0] == "attributes" and "readtext" in item[1]]
-        self.assertEqual(writes[-1], "")
+        def writes() -> list[str]:
+            return [item[1]["readtext"] for item in self.order if isinstance(item, tuple) and len(item) == 2
+                    and item[0] == "attributes" and "readtext" in item[1]]
+
+        # the attribute pump publishes in its own task: wait for the write, not for a span of time
+        await self.until(lambda: writes()[-1:] == [""], 10)
 
 
 class TestMediaPauseTakesOver(FastIdentCase):
@@ -675,9 +674,11 @@ class TestMediaPauseTakesOver(FastIdentCase):
 
 
     async def _credited_once(self, sim: SimpleNamespace) -> None:
-        await self.until(lambda: sim.interview.machine.phase is R1Phase.ICEBREAKER, 15)
+        await self.tick_until(sim, lambda: sim.interview.machine.phase is R1Phase.ICEBREAKER, step=0.5,
+                              limit=120, what="the icebreaker")
         agenda = sim.interview.render_line("L-OPEN-AGENDA-PLAIN")
-        await self.until(lambda: agenda in [t for _a, _w, t in sim.transcript], 15)
+        await self.tick_until(sim, lambda: agenda in [t for _a, _w, t in sim.transcript], step=0.5,
+                              limit=60, what="the agenda")
         timed = [(at, t) for at, who, t in sim.transcript if who == "Lexy"]
         q_at = next(at for at, t in timed if t in r1_script.SMALL_TALK_QUESTIONS)
         agenda_at = next(at for at, t in timed if t == agenda)
@@ -687,8 +688,8 @@ class TestMediaPauseTakesOver(FastIdentCase):
                                msg=(machine._s_credit_total, machine._s_pause_total, agenda_at - q_at, timed))
 
     async def _small_talk_question(self, sim: SimpleNamespace) -> None:
-        await self.until(lambda: any(t in r1_script.SMALL_TALK_QUESTIONS for _a, _w, t in sim.transcript), 10)
-        await self.settle()
+        await self.tick_until(sim, lambda: any(t in r1_script.SMALL_TALK_QUESTIONS for _a, _w, t in sim.transcript),
+                              what="the small-talk question")
 
     async def test_a_face_missing_hold_in_the_small_talk_is_counted_once(self) -> None:
         sim = await self.boot_ident(None, face="on", extra_env={"R1_LEXY_SMALL_TALK": "on"})
@@ -708,11 +709,9 @@ class TestMediaPauseTakesOver(FastIdentCase):
             await self.tick(sim, 2, step=0.5)
         sim.session.emit("user_input_transcribed", SimpleNamespace(is_final=True, transcript="Good, thanks."))
         agenda = sim.interview.render_line("L-OPEN-AGENDA-PLAIN")
-        for _ in range(150):  # no more packets: the episodes go unknown and any hold ends
-            if agenda in [t for _a, _w, t in sim.transcript]:
-                break
-            await self.tick(sim, 1, step=0.5)
-            await asyncio.sleep(0.02)
+        # no more packets: the episodes go unknown and any hold ends
+        await self.tick_until(sim, lambda: agenda in [t for _a, _w, t in sim.transcript], step=0.5,
+                              limit=150, what="the agenda")
         await self._credited_once(sim)
 
 # ======================================================================== the media pause fix (V1)
@@ -810,17 +809,103 @@ class TestMediaPreemption(IdentCase):
 from tests.test_r1_meet_integrity import IntegritySim  # noqa: E402
 
 
+class TestIntegrityLinesNeverNestAHold(IdentCase):
+    """Point 3, answered by reading and pinned here: every integrity line (``L-INT-*``) is protected
+    (r1_face_episode.py:116-118, ``is_protected``), so ``_face_await_playout_inner`` arms no face or
+    identity watcher while one plays (r1_face_episode.py:723, :729-731) and no hold can start inside
+    it; a face episode that becomes due ends the clarification window instead
+    (r1_meet_integrity.py:813-815, "pause"), and its hold runs from the driver afterwards.  So the
+    ``held`` that ``_integrity_intervene`` subtracts (r1_meet_integrity.py:844, :884-885) is always 0
+    today: the transition's wait for "ready" is credited exactly as on main.  No live wait changed."""
+
+    def test_every_integrity_line_is_protected(self) -> None:
+        from r1_face_episode import is_protected
+        from r1_meet_integrity import LINES, marker_for
+
+        markers = [marker_for(rule) for rule in LINES] + ["L-INT-NEUTRAL", "L-INT-THANKS", "L-INT-REPEAT"]
+        self.assertGreaterEqual(len(markers), 10)
+        for marker in markers:
+            self.assertTrue(is_protected(marker), marker)
+
+    async def test_a_wrong_face_during_an_integrity_line_in_the_transition_holds_nothing_inside_it(self) -> None:
+        """The real driver runs the intervention (``_handle_attention`` -> ``_integrity_intervene``):
+        while her integrity line plays, a wrong face that becomes due starts no hold and cuts
+        nothing; the identity hold comes after the intervention, and the transition's wait is
+        credited the intervention's whole span once (``held`` is 0)."""
+        from r1_meet_integrity import LINES
+        from tests.test_r1_meet_integrity import WALL0
+
+        sim = await self.boot_ident("on", session="queue", media="on", mic="on", cam="on",
+                                    extra_env={"R1_MEET_INTEGRITY": "on"})
+        session, interview = sim.session, sim.interview
+        state = interview._integrity
+        self.assertIsNotNone(state)
+        state.wall = lambda: WALL0 + sim.clock.value
+        posts: list[dict] = []
+
+        async def poster(body: dict[str, Any]) -> tuple[int | None, str]:
+            posts.append(dict(body))
+            return 200, "ok"
+
+        interview._integrity_poster = poster
+        interview._integrity_retry_delays = (0.0,)
+        await self.in_icebreaker(sim)
+        await self.advance_to_transition(SimpleNamespace(clock=sim.clock, interview=interview, session=session))
+        await self.played_out(sim)
+        self.assertIs(interview.machine.phase, R1Phase.TRANSITION)
+        credited: list[tuple[float, float]] = []
+        credit = interview._integrity_credit
+
+        def credit_spy(phase: Any, r_before: Any, loop_span: float) -> None:
+            before = interview._transition_paused_seconds
+            credit(phase, r_before, loop_span)
+            credited.append((loop_span, interview._transition_paused_seconds - before))
+
+        interview._integrity_credit = credit_spy  # type: ignore[method-assign]
+        line = LINES["faces_multiple"]
+        session.held.add(line)
+        sim.ms += 1000
+        sim.bridge.attributes["r1_meet_int_faces_multiple"] = f"ask:bb22bb22:{sim.ms}:say"
+        sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+        await self.tick_until(sim, lambda: line in self.plays(sim), step=0.25, limit=10, what="her integrity line")
+        before, interrupts = interview._transition_paused_seconds, session.interrupts
+        self.ipacket(sim, face="mismatch", fe=1)
+        holding = []
+        for _ in range(20):  # 10 s, far past the 1.0 s cut wait
+            await self.tick(sim, 0.5, step=0.5)
+            holding.append(interview._ident.holding)
+            if _ % 8 == 7:
+                self.ipacket(sim, face="mismatch", fe=1)
+        self.assertTrue(interview._ident_line_due(hold=False))  # the identity line IS due
+        self.assertEqual(holding, [False] * 20)  # yet no hold starts inside her integrity line
+        self.assertEqual(session.interrupts, interrupts)
+        self.assertFalse(session.handles[-1].interrupted)
+        self.assertEqual(self.ident_said(sim), [])
+        self.assertEqual(interview._transition_paused_seconds, before)
+        session.held.discard(line)
+        session.release()
+        await self.ibeat(sim, 30, step=0.5, face="mismatch", fe=1)
+        said = self.ident_said(sim)
+        self.assertTrue(said, self.plays(sim))  # the identity line comes after the intervention
+        plays = self.plays(sim)
+        self.assertEqual(plays.count(line), 1)  # never cut, never replayed
+        self.assertLess(plays.index(line), plays.index(said[0]))
+        self.assertEqual(len(credited), 1, credited)
+        span, added = credited[0]
+        self.assertGreater(span, 10.0)
+        self.assertAlmostEqual(added, span, delta=1e-6)  # the whole span, once: nothing subtracted
+
+
 class TestTransitionWaitCreditedOnce(IntegritySim):
-    """r1_meet_integrity.py:844/:884, a change to today's live path (every identity switch unset):
-    a face hold inside an integrity line during the transition credits the wait for "ready" from
-    its own loop span (r1_face_episode.py:937); the integrity line then credited its WHOLE loop
-    span again (the hold included).  Staged on the real interview and the real
-    ``_integrity_intervene`` / ``_integrity_credit``; only her line's playout is replaced by a
-    stand-in that does what a 10 s face hold inside it does (loop time follows the manual clock)."""
+    """The arithmetic of r1_meet_integrity.py:844/:884-885 on a path that CANNOT occur today (an
+    integrity line is protected: no hold nests inside it, see ``TestIntegrityLinesNeverNestAHold``).
+    Kept only as a guard for a future change that let a hold nest: it would still count once.  Her
+    line's playout is replaced by a stand-in that does what such a nested 10 s hold would do (loop
+    time follows the manual clock)."""
 
     LINE_S, HOLD_S, WINDOW_S = 4.0, 10.0, 3.0
 
-    async def test_a_face_hold_inside_an_integrity_line_in_the_transition_counts_once(self) -> None:
+    async def test_a_nested_hold_would_count_once_a_path_that_cannot_occur_today(self) -> None:
         for name in ("R1_LEXY_IDENTITY_SPEAK", "R1_LEXY_SMALL_TALK", "R1_LEXY_READ_ALOUD"):
             self.assertIsNone(os.environ.get(name))
         sim = await self.boot_int()
@@ -838,7 +923,7 @@ class TestTransitionWaitCreditedOnce(IntegritySim):
             if kind != "line":
                 return True
             sim.clock.advance(self.LINE_S / 2)
-            started = loop.time()  # the face hold inside her line (r1_face_episode.py:937)
+            started = loop.time()  # a hold as r1_face_episode.py:937 would credit it
             sim.clock.advance(self.HOLD_S)
             interview._transition_paused_seconds += loop.time() - started
             sim.clock.advance(self.LINE_S / 2)
@@ -872,10 +957,7 @@ class TestTransitionWaitCreditedOnce(IntegritySim):
         self.assertEqual(len(credited), 1)
         span = self.LINE_S + self.HOLD_S + self.WINDOW_S
         added = interview._transition_paused_seconds - before
-        old_formula = self.HOLD_S + span  # the hold, then the whole loop span again
-        print(f"\n[point 3] intervention {span:.1f} s with a {self.HOLD_S:.1f} s face hold inside: "
-              f"transition wait credited {added:.1f} s now; the old formula gave {old_formula:.1f} s")
-        self.assertAlmostEqual(added, span, delta=0.2)  # each second once
+        self.assertAlmostEqual(added, span, delta=0.2)  # each second once, were a hold ever nested
 
 
 # ======================================================================== the hold back after a pause (05a47c78)
