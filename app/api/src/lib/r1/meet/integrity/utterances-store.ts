@@ -128,10 +128,23 @@ const SCENE_KINDS: readonly string[] = Object.freeze(['scene_answer', 'complimen
 /** A0 P4: a CHECK refusal (here 0221's kind check refusing a 0224 kind). */
 const CHECK_VIOLATION = '23514';
 const IDENTITY_KINDS: readonly string[] = R1_INTEGRITY_UTTERANCE_IDENTITY_KINDS;
+/** The kind CHECK's names: 0221's (and 0224's) named check, and 0219's unnamed inline one. */
+const KIND_CHECK_NAMES: readonly string[] = Object.freeze(['chk_r1_integrity_utterances_kind', 'r1_integrity_utterances_kind_check']);
 
 interface DbAnswer {
   readonly data: unknown;
-  readonly error: { readonly code?: unknown; readonly message?: unknown } | null;
+  /** PostgREST's error: `code`, `message` (Postgres names the violated constraint there) and `details`. */
+  readonly error: { readonly code?: unknown; readonly message?: unknown; readonly details?: unknown } | null;
+}
+
+/**
+ * A0 P4: a 23514 raised by the KIND check (its name in the message or the details), the only CHECK
+ * that refuses an identity kind before 0224. Any other CHECK violation is not this. Pure.
+ */
+function kindCheckRefused(error: DbAnswer['error']): boolean {
+  if (error === null || error.code !== CHECK_VIOLATION) return false;
+  const text = `${typeof error.message === 'string' ? error.message : ''} ${typeof error.details === 'string' ? error.details : ''}`;
+  return KIND_CHECK_NAMES.some((name) => text.includes(name));
 }
 
 async function run(query: PromiseLike<unknown>): Promise<DbAnswer> {
@@ -222,8 +235,9 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
       });
       // A0 P4: before 0224 is applied, 0221's kind check refuses an identity kind (23514) and the whole
       // post would fail, losing the held candidate turns beside it. Retry ONCE without the identity
-      // rows, keeping the scene columns; they are dropped (counted, never retried again).
-      if (answer.error && answer.error.code === CHECK_VIOLATION && batch.some((row) => IDENTITY_KINDS.includes(row.kind))) {
+      // rows, keeping the scene columns; they are dropped (counted, never retried again). Only a 23514
+      // of the KIND check: any other CHECK violation goes on exactly as it does without identity rows.
+      if (answer.error && kindCheckRefused(answer.error) && batch.some((row) => IDENTITY_KINDS.includes(row.kind))) {
         const kept = batch.filter((row) => !IDENTITY_KINDS.includes(row.kind));
         identityRowsDropped = batch.length - kept.length;
         if (kept.length === 0) return { status: 'inserted', inserted: 0, ...dropped() };
@@ -234,10 +248,13 @@ export function createR1IntegrityUtterancesStore(db: Db): R1IntegrityUtterancesS
       // candidate turns beside it (which keep those turns out of scoring). Retry ONCE with only the
       // rows of 0219's kinds and 0219's twelve columns; the scene rows are dropped (counted, never
       // retried again). A post of scene rows only then stores nothing and still answers 200. A table
-      // without 0221 has no 0224 either, so an identity row still in the post is dropped here too.
+      // without 0221 has no 0224 either, so an identity row still in the post is dropped here too, but
+      // only when the error says the table is old (an unknown column, or the kind check): after any
+      // other 23514 the identity rows stay, as every row of 0219's kinds does.
       if (answer.error && PRE_0221_ERRORS.includes(answer.error.code) && batch.some(needs0221)) {
-        const kept = batch.filter((row) => !SCENE_KINDS.includes(row.kind) && !IDENTITY_KINDS.includes(row.kind));
-        const identityLeft = batch.filter((row) => IDENTITY_KINDS.includes(row.kind)).length;
+        const dropIdentity = answer.error.code !== CHECK_VIOLATION || kindCheckRefused(answer.error);
+        const kept = batch.filter((row) => !SCENE_KINDS.includes(row.kind) && !(dropIdentity && IDENTITY_KINDS.includes(row.kind)));
+        const identityLeft = dropIdentity ? batch.filter((row) => IDENTITY_KINDS.includes(row.kind)).length : 0;
         sceneRowsDropped = batch.length - kept.length - identityLeft;
         if (identityLeft > 0) identityRowsDropped = (identityRowsDropped ?? 0) + identityLeft;
         if (kept.length === 0) return { status: 'inserted', inserted: 0, ...dropped() };
