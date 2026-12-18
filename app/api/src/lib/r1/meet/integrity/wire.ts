@@ -374,7 +374,8 @@ export const R1_LEXY_IDENTITY_STATS_KEYS = Object.freeze([
 /** A finite number of at most two decimals, within +-1e9. */
 const statNumber = z.number().refine((value) => Number.isFinite(value)
   && Math.abs(value) <= 1_000_000_000
-  && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6);
+  // the decimal round trip, not `value * 100`: that product loses its last bits above about 1e7
+  && Number(value.toFixed(2)) === value);
 const timelineBucket = z
   .tuple([count(100_000), count(100_000), statNumber.nullable(), statNumber.nullable()])
   .refine(([n, okCount, min, med]) => okCount <= n && (n === 0 ? min === null && med === null : min !== null && med !== null));
