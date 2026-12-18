@@ -379,13 +379,15 @@ LIVE_CHECKS_KEEP = 64
 #: 30 s buckets of the check timeline in ``identity_stats`` (at most 40 are reported)
 TIMELINE_BUCKET_MS = 30_000
 TIMELINE_BUCKETS = 40
-#: A1 review M5 (watcher-side): a window re-adapts the template only when its similarity to the
-#: LOCKED (first) template is at least ``voice_sim`` minus this. 0.20 below the 0.30 threshold, i.e.
-#: 0.10: another speaker sits near 0 against the candidate's template, the candidate on a new
-#: microphone or with a cold keeps a clearly positive similarity (the pinned headset case is 0.15)
-ADAPT_FLOOR_BELOW_SIM = 0.20
+#: A1 review M5 (watcher-side, UNCALIBRATED): an adaptation buffer becomes a template, and an honest
+#: run closes a voice episode (M6), only when the MEDIAN similarity of its windows to the LOCKED
+#: (first) template is at least ``voice_sim`` minus this: 0.25 with the default 0.30. Other speakers
+#: of the same sex and accent reach about 0.10-0.35 on 3 s windows; the same speaker on a new channel
+#: usually stays at 0.25 or above. To be set from ``voice_check_sim_p10`` of shadow calls.
+ADAPT_FLOOR_BELOW_SIM = 0.05
 #: A1 review M6 (watcher-side): an open voice episode ends after this much net speech in a row
-#: with one matched face, moving lips, a similarity above the adaptation floor and no corroboration
+#: with one matched face, moving lips and no corroboration, when the run's median similarity to the
+#: locked template is at least the adaptation floor
 HONEST_CLOSE_NET_MS = 15_000
 ENROL_REJECT_WORDS = ("echo", "faces", "lips", "face_other", "share", "episode", "span", "unknown")
 #: the closed words ``identity_stats`` may carry (A0's strict schema, rule P8)
@@ -592,6 +594,9 @@ class EmbedCache:
             self.hits += 1
         return emb
 
+    def clear(self) -> None:
+        self._items.clear()
+
     def put(self, key: tuple[object, ...], emb: np.ndarray) -> None:
         self._items[key] = emb
         while len(self._items) > self._size:
@@ -762,6 +767,7 @@ class IdentityHub:
         self._ext_keys: dict[str, list[int | None]] = {}
         #: A1 review M6: net speech of the open voice episode's latest honest-only run
         self._honest_run_ms = 0
+        self._honest_sims: list[float] = []
         self._adapt_buf: list[_VCheck] = []
         self._adapt_last_end = -1
         self.origin_ms: int | None = None
@@ -1074,7 +1080,7 @@ class IdentityHub:
                 else:
                     self.face_eps += 1
                 self._adapt_buf = []
-                self._honest_run_ms = 0
+                self._honest_reset()
                 mine.open_episode(ep.started_ms)
                 ep.measured.update(fuse(other, ep.started_ms, max(t_now, ep.started_ms)))
             elif ev.kind == "end":
@@ -1256,6 +1262,26 @@ class IdentityHub:
     def _origin(self, t_ms: int) -> None:
         if self.origin_ms is None:
             self.origin_ms = t_ms
+
+    def force_today(self) -> None:
+        """Review R2: the last resort when ``stop_live`` itself failed. No events (any open live
+        episode is left to the call's end); every live switch off and today's rules rebuilt, so
+        today's path runs clean. If even that fails, the voice and face rules are off for the call."""
+        self.live = False
+        self._live_voice = self._live_face = self._guarded = self._guard_wanted = False
+        self._cache = None
+        try:
+            self._voice_sim = float(self._vt["sim"]) if self._vt is not None else 0.30
+            self._face_sim = float(self._ft["sim"]) if self._ft is not None else 0.30
+            self.voice_rule = self._new_voice_rule() if self.voice_rule is not None else None
+            self.face_rule = self._new_face_rule() if self.face_rule is not None else None
+            self._face_slot_ms = self._face_enrol_slot_ms = FACE_SLOT_MS
+            self._templates = []
+            self._admitted = []
+            self._adapt_buf = []
+        except Exception:  # noqa: BLE001 - see the docstring
+            self.voice_rule = None
+            self.face_rule = None
 
     def stop_live(self, now: int) -> list[IdentityOut]:
         """A1 rollback (a re-bind without the identity block): this hub carries on as today's.
@@ -1669,19 +1695,28 @@ class IdentityHub:
         after one corroborating moment). Any corroborating check restarts the run."""
         events = rule.while_open(c, extra)
         if events:
-            self._honest_run_ms = 0
+            self._honest_reset()
             return events
         if self._check_corroborates(c):
-            self._honest_run_ms = 0
+            self._honest_reset()
             return []
         if not self._check_honest(c):
             return []
+        assert c.emb is not None
         self._honest_run_ms += c.net_ms
+        self._honest_sims.append(cosine(c.emb, self._templates[0]))
         self._adapt([c], in_episode=True)
         if self._honest_run_ms < HONEST_CLOSE_NET_MS:
             return []
-        self._honest_run_ms = 0
+        median = statistics.median(self._honest_sims)
+        self._honest_reset()
+        if median < self._adapt_floor():
+            return []  # moving lips over a voice that is not the candidate's: the episode stays
         return rule.end_honest(c, extra)
+
+    def _honest_reset(self) -> None:
+        self._honest_run_ms = 0
+        self._honest_sims = []
 
     def _ext_over(self, c: _VCheck) -> bool:
         for spans in self._ext.values():
@@ -1708,10 +1743,11 @@ class IdentityHub:
 
     def _check_honest(self, c: _VCheck) -> bool:
         """One check of the candidate on another channel: one matched face alone, lips moving with
-        the speech, no episode of another rule over it, and a similarity above the adaptation floor."""
+        the speech and no episode of another rule over it (the voice floor is applied to the run's
+        median, review M5)."""
         r = self._cfg.rule
         v = c.vis
-        if c.sim < self._adapt_floor() or not v.known or v.one != v.n or v.face_ok is not True:
+        if c.emb is None or not self._templates or not v.known or v.one != v.n or v.face_ok is not True:
             return False
         if self.face_rule is not None and self.face_rule.open is not None:
             return False
@@ -1791,14 +1827,16 @@ class IdentityHub:
         if blocked:
             self._adapt_buf = []
             return
-        locked, floor = self._templates[0], self._adapt_floor()
         for c in st:
-            if c.guard is None and c.emb is not None and c.end_ms > self._adapt_last_end and cosine(c.emb, locked) >= floor:
+            if c.guard is None and c.emb is not None and c.end_ms > self._adapt_last_end:
                 self._adapt_buf.append(c)
                 self._adapt_last_end = c.end_ms
         if sum(c.net_ms for c in self._adapt_buf) < r.adapt_net_s * 1000:
             return
         embs = [c.emb for c in self._adapt_buf if c.emb is not None]
+        if statistics.median(cosine(e, self._templates[0]) for e in embs) < self._adapt_floor():
+            self._adapt_buf = []  # review M5: the buffer as a whole is not the locked speaker's voice
+            return
         centre = _unit(np.mean(np.stack(embs), axis=0))
         sims = [cosine(e, centre) for e in embs]
         med = statistics.median(sims)
