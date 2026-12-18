@@ -12032,7 +12032,7 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
         await self.say("L-OPEN-HI")
         small_talk, read_aloud = self._opening_switches()
         if small_talk or read_aloud:
-            started = self._clock()
+            mark = self.machine.session_credit_mark()
             self._sound_check_open = True
             try:
                 if small_talk:
@@ -12045,7 +12045,7 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
                         return stop
             finally:
                 self._sound_check_open = False
-                self._opening_credit(max(0.0, self._clock() - started))
+                self._opening_credit(mark)
         _log.info(
             "unknown_event",
             error_type="r1_opening",
@@ -12055,12 +12055,13 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
         await self.say("L-OPEN-AGENDA-PLAIN")
         return None
 
-    def _opening_credit(self, span: float) -> None:
-        """O10: the small talk and the read-aloud do not count toward S; the S=30:00 forced close
-        is scheduled again from the S left (as after a media pause)."""
+    def _opening_credit(self, mark: tuple[float, float]) -> None:
+        """O10: the small talk and the read-aloud do not count toward S, each second once (a pause
+        inside them already stopped S); the S=30:00 forced close is scheduled again from the S
+        left, the corrected total (as after a media pause)."""
+        span = self.machine.credit_session_since(mark)
         if span <= 0:
             return
-        self.machine.credit_session_seconds(span)
         _log.info(
             "unknown_event", error_type="r1_opening", error_category="credited",
             duration_sec=round(span, 3),
@@ -12134,14 +12135,36 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
         with contextlib.suppress(Exception):
             self._enqueue_attributes({READTEXT_ATTRIBUTE: value})
 
-    async def _read_aloud_listen(self, start_seconds: float, ceiling_seconds: float) -> float:
+    async def _read_aloud_listen(
+        self, start_seconds: float, ceiling_seconds: float
+    ) -> tuple[float, str | None]:
         """O7: the candidate's speech (by the session's VAD) until 2.5 s of quiet after it, nothing
-        heard in ``start_seconds``, the ``ceiling_seconds``, or a stop.  Their words are not read."""
+        heard in ``start_seconds``, the ``ceiling_seconds``, or a stop.  Their words are not read.
+
+        V1: a media pause (or a face hold) that becomes due is handled at once, as in any wait; the
+        listening then starts again (her repeated request asks for it again).  Identity speech
+        waits for the end of the read-aloud (``_ident_may_hold``).
+        Returns ``(speech seconds, stop outcome or None)``."""
         loop = asyncio.get_running_loop()
         started = previous = loop.time()
         speech = 0.0
         last_speech: float | None = None
+        restarts = 0
         while self._stop_outcome() is None and not self._candidate_departed:
+            if self._media_pause_due():  # the media pause (or a face hold), never identity speech
+                stop = await self._media_handle_attention()
+                if stop is None:
+                    stop = self._stop_outcome()
+                if stop is not None:
+                    self._take_queued_turns()
+                    return speech, stop
+                restarts += 1
+                if restarts <= 3:  # bounded: a wait that keeps waking still ends at its ceiling
+                    started = loop.time()
+                    last_speech = None
+                previous = loop.time()
+                await asyncio.sleep(0.05)
+                continue
             now = loop.time()
             if self._user_state == "speaking":
                 speech += now - previous
@@ -12155,7 +12178,7 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
                 break
             await asyncio.sleep(0.05)
         self._take_queued_turns()  # the passage read out is never a reply, nor a model turn
-        return speech
+        return speech, self._stop_outcome()
 
     async def _opening_read_aloud(self) -> str | None:
         """O6-O8: the passage on the tile (``readtext``), the request, the listening, one spoken
@@ -12176,9 +12199,9 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
         try:
             await self._say_text(READ_REQUEST, interruptible=False, marker=READ_MARKER, voice=INTERVIEWER)
             self._take_queued_turns()
-            speech = await self._read_aloud_listen(READ_START_SECONDS, READ_CEILING_SECONDS)
-            if self._stop_outcome() is not None:
-                return self._stop_outcome()
+            speech, stop = await self._read_aloud_listen(READ_START_SECONDS, READ_CEILING_SECONDS)
+            if stop is not None:
+                return stop
             if speech < READ_MIN_SPEECH_SECONDS:
                 fallback = True
                 await self._say_text(
@@ -12192,9 +12215,12 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
                     if handle_id is not None:
                         self._read_handles.add(str(handle_id))
                     await self._await_playout(handle, READ_MARKER + "-SENTENCE", SAY_PLAYOUT_SECONDS)
-                    speech += await self._read_aloud_listen(READ_START_SECONDS, READ_SENTENCE_CEILING_SECONDS)
-                    if self._stop_outcome() is not None:
-                        return self._stop_outcome()
+                    heard, stop = await self._read_aloud_listen(
+                        READ_START_SECONDS, READ_SENTENCE_CEILING_SECONDS
+                    )
+                    speech += heard
+                    if stop is not None:
+                        return stop
         finally:
             self._read_open = False
             self._set_readtext("")  # O8: cleared whatever happened

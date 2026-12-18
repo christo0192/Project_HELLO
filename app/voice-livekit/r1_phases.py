@@ -321,6 +321,20 @@ class R1PhaseMachine:
         if span > 0:
             self._s_credit_total = getattr(self, "_s_credit_total", 0.0) + float(span)
 
+    def session_credit_mark(self) -> tuple[float, float]:
+        """The start of a span to credit: the clock and the S already paused (``media_paused``)."""
+        return self._clock(), self.media_paused_seconds
+
+    def credit_session_since(self, mark: tuple[float, float]) -> float:
+        """Credit S with the wall time since ``mark`` that no pause has removed already (every
+        second at most once: a media, face or identity pause inside the span is not credited
+        again).  Returns the seconds credited."""
+        at, paused = mark
+        overlap = max(0.0, self.media_paused_seconds - paused)
+        span = max(0.0, self._clock() - at - overlap)
+        self.credit_session_seconds(span)
+        return span
+
     @property
     def session_elapsed(self) -> float:
         """Return total wall time; the residency cap intentionally includes all pauses."""
