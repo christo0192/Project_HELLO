@@ -379,6 +379,14 @@ LIVE_CHECKS_KEEP = 64
 #: 30 s buckets of the check timeline in ``identity_stats`` (at most 40 are reported)
 TIMELINE_BUCKET_MS = 30_000
 TIMELINE_BUCKETS = 40
+#: A1 review M5 (watcher-side): a window re-adapts the template only when its similarity to the
+#: LOCKED (first) template is at least ``voice_sim`` minus this. 0.20 below the 0.30 threshold, i.e.
+#: 0.10: another speaker sits near 0 against the candidate's template, the candidate on a new
+#: microphone or with a cold keeps a clearly positive similarity (the pinned headset case is 0.15)
+ADAPT_FLOOR_BELOW_SIM = 0.20
+#: A1 review M6 (watcher-side): an open voice episode ends after this much net speech in a row
+#: with one matched face, moving lips, a similarity above the adaptation floor and no corroboration
+HONEST_CLOSE_NET_MS = 15_000
 ENROL_REJECT_WORDS = ("echo", "faces", "lips", "face_other", "share", "episode", "span", "unknown")
 #: the closed words ``identity_stats`` may carry (A0's strict schema, rule P8)
 STATS_ENROL_MODES = ("fast", "min", "late", "unguarded")
@@ -523,6 +531,26 @@ class LiveVoiceRule(_RuleBase):
             )
         ]
 
+    def end_honest(self, c: _VCheck, extra: dict[str, object]) -> list[RuleEvent]:
+        """Review M6: the episode ends after a run of honest-only speech (``voice_matches``: the
+        voice is the candidate's on another channel), marked ``honest_close``."""
+        assert self.open is not None
+        self.consumed_end = c.end_ms
+        return [
+            self._end(
+                c.end_ms,
+                {
+                    "duration_s": round((c.end_ms - self.open.started_ms) / 1000, 1),
+                    "sim_med": _r(statistics.median(self._sims)),
+                    "sim_min": _r(min(self._sims)),
+                    "windows": len(self._sims),
+                    "ended_by": "voice_matches",
+                    "honest_close": 1,
+                    **extra,
+                },
+            )
+        ]
+
 
 def _split2(embs: list[np.ndarray]) -> tuple[float, float] | None:
     """A 2-means split of the enrolment embeddings (logged only, decision 9): (minor share, cosine
@@ -546,6 +574,28 @@ def _split2(embs: list[np.ndarray]) -> tuple[float, float] | None:
 
 def _pct(values: list[float] | deque[float], q: float) -> float:
     return round(float(np.percentile(np.array(list(values)), q)), 2) if values else 0.0
+
+
+class EmbedCache:
+    """Review S1 (``log`` only): the call's hub and the shadow hub see the same windows and often
+    the same face crop; whichever embeds first leaves the vector here for the other, which takes it
+    (once). Bounded; vectors only, never audio or pixels; memory only."""
+
+    def __init__(self, size: int = 256) -> None:
+        self._size = size
+        self._items: dict[tuple[object, ...], np.ndarray] = {}
+        self.hits = 0
+
+    def take(self, key: tuple[object, ...]) -> np.ndarray | None:
+        emb = self._items.pop(key, None)
+        if emb is not None:
+            self.hits += 1
+        return emb
+
+    def put(self, key: tuple[object, ...], emb: np.ndarray) -> None:
+        self._items[key] = emb
+        while len(self._items) > self._size:
+            del self._items[next(iter(self._items))]
 
 
 # ── per-person face slot ────────────────────────────────────────────────────
@@ -609,6 +659,7 @@ class IdentityHub:
         face_enrol_slot_ms: int | None = None,
         live: bool = False,
         identity_cfg: IdentityCfg | None = None,
+        embed_cache: EmbedCache | None = None,
     ) -> None:
         """``rules`` maps the three rule ids to their thresholds, or None when the rule is off.
 
@@ -676,6 +727,8 @@ class IdentityHub:
         self.candidate_id: int | None = None
         self._cases: dict[int, _RejoinCase] = {}
         self.busy_ms = 0
+        #: review S1 (``log``): shared with the shadow hub so one embedding serves both
+        self._cache = embed_cache
         # A1 live state (used only when ``live``; numbers only leave through ``stats``)
         self._templates: list[np.ndarray] = []
         self._admitted: list[tuple[np.ndarray, tuple[bool, bool, bool]]] = []
@@ -706,6 +759,9 @@ class IdentityHub:
         self._last_voiced_t: int | None = None
         self._last_check_frame: int | None = None
         self._ext: dict[str, list[list[int | None]]] = {"faces_multiple": [], "face_absent": [], "lips": []}
+        self._ext_keys: dict[str, list[int | None]] = {}
+        #: A1 review M6: net speech of the open voice episode's latest honest-only run
+        self._honest_run_ms = 0
         self._adapt_buf: list[_VCheck] = []
         self._adapt_last_end = -1
         self.origin_ms: int | None = None
@@ -771,7 +827,7 @@ class IdentityHub:
         self._bot_windows += 1
         if len(self._bot_bank) >= BOT_BANK_DENSE and self._bot_windows % 2:
             return
-        self._bot_bank.append(self._embed_voice(window.samples))
+        self._bot_bank.append(self._embed_voice(window.samples, ("bot", window.start_ms, window.end_ms, len(window.samples))))
 
     def on_audio_frame(self, pid: int, role: str | None, t_ms: int, frame: np.ndarray, voiced: bool) -> None:
         if self._voice is None or role not in ("candidate", "provisional"):
@@ -791,12 +847,18 @@ class IdentityHub:
         if window is not None:
             self._pending.append((pid, window))
 
-    def _embed_voice(self, samples: np.ndarray) -> np.ndarray:
+    def _embed_voice(self, samples: np.ndarray, key: tuple[object, ...] | None = None) -> np.ndarray:
+        if self._cache is not None and key is not None:
+            hit = self._cache.take(key)
+            if hit is not None:
+                return hit
         import time
 
         t0 = time.perf_counter()
         emb = np.asarray(self._voice.embed(samples), dtype=np.float32)  # type: ignore[union-attr]
         self.busy_ms += int((time.perf_counter() - t0) * 1000)
+        if self._cache is not None and key is not None:
+            self._cache.put(key, emb)
         return emb
 
     def _echo_by_bank(self, emb: np.ndarray) -> bool:
@@ -822,7 +884,7 @@ class IdentityHub:
         if self._interviewer.overlap(window.frame_times) >= ECHO_OVERLAP:
             self.echo_overlap_dropped += 1
             return []
-        emb = self._embed_voice(window.samples)
+        emb = self._embed_voice(window.samples, ("voice", pid, window.start_ms, window.end_ms, len(window.samples)))
         if self._echo_by_bank(emb):
             return []
         self.voice_windows += 1
@@ -934,9 +996,16 @@ class IdentityHub:
         slot.crop = None  # pixels dropped here
         import time
 
-        t0 = time.perf_counter()
-        emb = np.asarray(self._face.embed(crop), dtype=np.float32)  # type: ignore[union-attr]
-        self.busy_ms += int((time.perf_counter() - t0) * 1000)
+        key = ("face", pid, t)
+        hit = self._cache.take(key) if self._cache is not None else None
+        if hit is not None:
+            emb = hit
+        else:
+            t0 = time.perf_counter()
+            emb = np.asarray(self._face.embed(crop), dtype=np.float32)  # type: ignore[union-attr]
+            self.busy_ms += int((time.perf_counter() - t0) * 1000)
+            if self._cache is not None:
+                self._cache.put(key, emb)
         del crop
         return self._face_embedding(pid, t, emb, px)
 
@@ -1005,6 +1074,7 @@ class IdentityHub:
                 else:
                     self.face_eps += 1
                 self._adapt_buf = []
+                self._honest_run_ms = 0
                 mine.open_episode(ep.started_ms)
                 ep.measured.update(fuse(other, ep.started_ms, max(t_now, ep.started_ms)))
             elif ev.kind == "end":
@@ -1154,6 +1224,7 @@ class IdentityHub:
             self.face_rule = self._new_face_rule()
         if self.live:
             self._reset_live_enrolment()
+            self.forget_visual()
         return out
 
     def drop_templates(self) -> None:
@@ -1232,25 +1303,52 @@ class IdentityHub:
         while self._visual and self._visual[0].t_ms < ts.t_ms - VISUAL_KEEP_MS:
             self._visual.popleft()
 
-    def note_episode(self, kind: str, t_ms: int, opening: bool) -> None:
+    def note_episode(self, kind: str, t_ms: int, opening: bool, key: str | None = None) -> None:
         """A1: an episode of a rule outside the hub opened or closed (``faces_multiple``,
-        ``face_absent`` of the candidate, or the live lip rule ``lips``)."""
+        ``face_absent`` of the candidate, or the live lip rule ``lips``). ``key`` (the flag's
+        detection id) closes exactly the span it opened; without it the latest open span closes."""
         spans = self._ext.get(kind)
         if spans is None or not self.live:
             return
         if opening:
-            spans.append([t_ms, None])
+            span: list[int | None] = [t_ms, None]
+            spans.append(span)
             del spans[:-64]
+            if key is not None:
+                self._ext_keys[key] = span
+                while len(self._ext_keys) > 64:
+                    del self._ext_keys[next(iter(self._ext_keys))]
             self._adapt_buf = []
+            return
+        if key is not None:
+            span = self._ext_keys.pop(key, None)
+            if span is not None and span[1] is None:
+                span[1] = t_ms
             return
         for sp in reversed(spans):
             if sp[1] is None:
                 sp[1] = t_ms
                 return
 
+    def forget_visual(self) -> None:
+        """A1 review M4: the candidate changed (a bot correction, a new participant): the noted
+        episodes and video of the previous person no longer say anything about this one."""
+        self._ext = {k: [] for k in self._ext}
+        self._ext_keys.clear()
+        self._visual.clear()
+        self._adapt_buf = []
+
     @property
     def lips_open(self) -> bool:
         return any(e is None for _, e in self._ext["lips"])
+
+    def _lips_over(self, checks: list[_VCheck]) -> bool:
+        """A1 review M3: a live lip episode whose time span overlaps one of these checks."""
+        for s, e in self._ext["lips"]:
+            assert s is not None
+            if any(s <= c.end_ms and (e is None or e >= c.start_ms) for c in checks):
+                return True
+        return False
 
     def _episode_in(self, a: int, b: int) -> bool:
         if self.face_tl.episode_overlaps(a, b):
@@ -1300,7 +1398,7 @@ class IdentityHub:
             if self._collecting():
                 self.enrol_rejected["span"] += 1
             return []
-        emb = self._embed_voice(window.samples)
+        emb = self._embed_voice(window.samples, ("voice", pid, window.start_ms, window.end_ms, len(window.samples)))
         if self._echo_by_bank(emb):
             if cand and self._collecting():
                 self.enrol_rejected["echo"] += 1
@@ -1536,7 +1634,7 @@ class IdentityHub:
         rule.checks.append(c)
         extra = {**self._voice_extra(), "live": 1}
         if rule.open is not None:
-            return rule.while_open(c, extra)
+            return self._while_open_live(rule, c, extra)
         if self.face_rule is not None and self.face_rule.open is not None:
             st = rule.fast_path(self.face_rule.open.started_ms)
             if st is not None:
@@ -1561,6 +1659,65 @@ class IdentityHub:
             rule.judged_end = st[-1].end_ms
             self.voice_low_unclear += 1
         return []
+
+    def _adapt_floor(self) -> float:
+        return float(self._cfg.rule.voice_sim) - ADAPT_FLOOR_BELOW_SIM
+
+    def _while_open_live(self, rule: LiveVoiceRule, c: _VCheck, extra: dict[str, object]) -> list[RuleEvent]:
+        """A1 review M6: besides the 80 % close, an open episode re-adapts from honest checks and
+        ends after ``HONEST_CLOSE_NET_MS`` of honest-only speech in a row (a lasting channel change
+        after one corroborating moment). Any corroborating check restarts the run."""
+        events = rule.while_open(c, extra)
+        if events:
+            self._honest_run_ms = 0
+            return events
+        if self._check_corroborates(c):
+            self._honest_run_ms = 0
+            return []
+        if not self._check_honest(c):
+            return []
+        self._honest_run_ms += c.net_ms
+        self._adapt([c], in_episode=True)
+        if self._honest_run_ms < HONEST_CLOSE_NET_MS:
+            return []
+        self._honest_run_ms = 0
+        return rule.end_honest(c, extra)
+
+    def _ext_over(self, c: _VCheck) -> bool:
+        for spans in self._ext.values():
+            for s, e in spans:
+                assert s is not None
+                if s <= c.end_ms and (e is None or e >= c.start_ms):
+                    return True
+        return False
+
+    def _check_corroborates(self, c: _VCheck) -> bool:
+        """One check shows what opens an episode: a face episode, no face or two faces in view, a
+        live lip episode over it, or still lips during its speech."""
+        r = self._cfg.rule
+        if self.face_rule is not None and self.face_rule.open is not None:
+            return True
+        if self._lips_over([c]):
+            return True
+        v = c.vis
+        if not v.known:
+            return False
+        if v.none >= 0.5 * v.n or v.multi >= 0.3 * v.n:
+            return True
+        return v.voiced_ms > 0 and v.measured_ms > 0 and v.lip_coverage >= r.lip_min_coverage and v.lip_ratio <= r.lip_max_ratio
+
+    def _check_honest(self, c: _VCheck) -> bool:
+        """One check of the candidate on another channel: one matched face alone, lips moving with
+        the speech, no episode of another rule over it, and a similarity above the adaptation floor."""
+        r = self._cfg.rule
+        v = c.vis
+        if c.sim < self._adapt_floor() or not v.known or v.one != v.n or v.face_ok is not True:
+            return False
+        if self.face_rule is not None and self.face_rule.open is not None:
+            return False
+        if self._ext_over(c):
+            return False
+        return v.lip_coverage >= r.lip_min_coverage and v.lip_ratio >= r.lip_clear_ratio
 
     def _bad_visual(self, bad: list[_VCheck]) -> tuple[list[TimedSample], int, int, int] | None:
         """(samples, voiced, measured, moving) over the MISMATCHING checks of a stretch only (so the
@@ -1590,7 +1747,7 @@ class IdentityHub:
                 return "face_missing"
             if sum(1 for x in samples if x.faces_in_view > 1) >= 0.3 * n:
                 return "faces_multiple"
-        if self.lips_open:
+        if self._lips_over(bad):
             return "lips"
         if seen is not None:
             _, voiced, measured, moving = seen
@@ -1615,17 +1772,28 @@ class IdentityHub:
         checks = self.face_tl.between(a - GUARD_FACE_NEAR_MS, b + GUARD_FACE_NEAR_MS, self.candidate_id)
         return bool(checks) and sum(1 for c in checks if c.ok) * 2 >= len(checks)
 
-    def _adapt(self, st: list[_VCheck]) -> None:
+    def _adapt(self, st: list[_VCheck], in_episode: bool = False) -> None:
         """W-V4: guarded windows of drift stretches become one extra template per ``adapt_net_s``;
-        at most ``adapt_max`` per call, never while any identity or face episode is open."""
+        at most ``adapt_max`` per call, never while a face or other rule's episode is open (the
+        voice episode itself only for honest checks, review M6). Only windows at least the floor
+        similar to the LOCKED template count (review M5): another person's voice never does."""
         r = self._cfg.rule
-        if not self._guarded or self.voice_adapted >= r.adapt_max:
+        if not self._guarded or self.voice_adapted >= r.adapt_max or not self._templates:
             return
-        if self._any_open():
+        blocked = (
+            self._any_open()
+            if not in_episode
+            else (
+                (self.face_rule is not None and self.face_rule.open is not None)
+                or any(e is None for spans in self._ext.values() for _, e in spans)
+            )
+        )
+        if blocked:
             self._adapt_buf = []
             return
+        locked, floor = self._templates[0], self._adapt_floor()
         for c in st:
-            if c.guard is None and c.emb is not None and c.end_ms > self._adapt_last_end:
+            if c.guard is None and c.emb is not None and c.end_ms > self._adapt_last_end and cosine(c.emb, locked) >= floor:
                 self._adapt_buf.append(c)
                 self._adapt_last_end = c.end_ms
         if sum(c.net_ms for c in self._adapt_buf) < r.adapt_net_s * 1000:
