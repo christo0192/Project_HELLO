@@ -276,22 +276,21 @@ function identitySetting(
 export function r1LexyIdentityFaceSwitch(
   source: NodeJS.ProcessEnv = process.env,
 ): { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean } {
-  // Named in full so the environment contract check sees the read.
-  return identitySetting(source === process.env ? { R1_LEXY_IDENTITY_FACE: process.env.R1_LEXY_IDENTITY_FACE } : source, 'R1_LEXY_IDENTITY_FACE');
+  return identitySetting(source, 'R1_LEXY_IDENTITY_FACE');
 }
 
 /** `R1_LEXY_IDENTITY_VOICE` as read now (see above). Never throws. */
 export function r1LexyIdentityVoiceSwitch(
   source: NodeJS.ProcessEnv = process.env,
 ): { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean } {
-  return identitySetting(source === process.env ? { R1_LEXY_IDENTITY_VOICE: process.env.R1_LEXY_IDENTITY_VOICE } : source, 'R1_LEXY_IDENTITY_VOICE');
+  return identitySetting(source, 'R1_LEXY_IDENTITY_VOICE');
 }
 
 /** `R1_LEXY_IDENTITY_LIPS` as read now (see above). Never throws. */
 export function r1LexyIdentityLipsSwitch(
   source: NodeJS.ProcessEnv = process.env,
 ): { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean } {
-  return identitySetting(source === process.env ? { R1_LEXY_IDENTITY_LIPS: process.env.R1_LEXY_IDENTITY_LIPS } : source, 'R1_LEXY_IDENTITY_LIPS');
+  return identitySetting(source, 'R1_LEXY_IDENTITY_LIPS');
 }
 
 /** One channel's mode for one booking (see above). Pure. */
