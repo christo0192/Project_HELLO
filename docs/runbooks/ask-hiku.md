@@ -287,6 +287,7 @@ npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases a,
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150 --cases q # calibration slice 1 question set (about 52 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --all-on --cases k,r,g,h,t --max-calls 150 # every switch on (about 88 calls)
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read,memory,user_agents,ashby_write --cases l,m,w --max-calls 150 # reads, slice M, writes (about 35 calls)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --on db_query,ashby_read --cases s --max-calls 150 # calibration slice 3: overdue retries, the TA's stored reasons, the Ashby follow-up (about 9 calls)
 ```
 
 `l2` (Ashby reads, "I can read Ashby but not change it") runs only with `ashby_write` off; with it on, `w1` and

@@ -189,7 +189,12 @@ interface PipelinePerson {
   /** Slice 1 review: a person on another job than the file's (the missed-callback case). */
   job_id?: string;
   role_id?: string;
-  phone: { state: string; reason: string | null; next_eligible_at: string | null; last_outcome?: string; answered?: boolean; callback_at?: string; dnc?: boolean } | null;
+  phone: {
+    state: string; reason: string | null; next_eligible_at: string | null; last_outcome?: string; answered?: boolean; callback_at?: string; dnc?: boolean;
+    /** Calibration slice 3: the row's dials, newest first (each one reached the phone and counts for its day). */
+    dials?: Array<{ at: string; kind: string; outcome: string | null; answered: boolean }>;
+    session_bound?: boolean;
+  } | null;
 }
 
 function pipelineFile(dir: URL): { job_id: string; role_id: string; people: PipelinePerson[] } {
@@ -225,8 +230,13 @@ export function fixturePipelineReader(dir: URL = FIXTURES_DIR): HikuPipelineRead
       inProcess: people.map((p) => ({
         candidateId: p.id,
         name: p.name,
-        engagement: p.phone ? { state: p.phone.state, reason: p.phone.reason, nextEligibleAt: p.phone.next_eligible_at, noAnswerAttempts: null } : null,
+        engagement: p.phone ? { state: p.phone.state, reason: p.phone.reason, nextEligibleAt: p.phone.next_eligible_at, noAnswerAttempts: null, ...(p.phone.session_bound !== undefined ? { sessionBound: p.phone.session_bound } : {}) } : null,
         lastAttempt: p.phone?.last_outcome ? { outcome: p.phone.last_outcome, answered: p.phone.answered === true } : null,
+        // Calibration slice 3: the dials as the real reader gives them (a person without them: not read).
+        ...(p.phone?.dials ? {
+          dials: p.phone.dials.map((d) => ({ at: d.at, istDate: istToday(Date.parse(d.at)), kind: d.kind, outcome: d.outcome, answered: d.answered, reached: true, dayCounted: d.kind !== 'reconnect' })),
+          callbackOwed: false,
+        } : {}),
         callbackAt: p.phone?.callback_at ?? null,
         doNotCall: p.phone?.dnc === true,
         archivedInAshby: false,
@@ -414,8 +424,12 @@ export class FixtureRouteClient {
   /** The halt state answer (GET /api/phone/halt-state), changed by halt and clear (0110's rule). */
   haltState: { admission: { control_present: boolean; halted: boolean; halt_reason: string | null } } & Record<string, unknown> = { ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null } };
   readonly scorecards = new Map<string, unknown>();
-  /** M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). */
-  readonly reads = JSON.parse(readFileSync(new URL('reads.json', FIXTURES_DIR), 'utf8')) as { db_query: unknown; ashby: Record<string, unknown> };
+  /**
+   * M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). Calibration slice 3: a
+   * query `from` a view listed in db_query_by_from gets that view's answer (the TA's stored reasons); the
+   * file's {{TODAY_IST}} / {{YESTERDAY_IST}} days are filled in as in the other fixtures.
+   */
+  readonly reads = readJson(FIXTURES_DIR, 'reads.json') as unknown as { db_query: unknown; db_query_by_from?: Record<string, unknown>; ashby: Record<string, unknown> };
 
   /** The route client's per-turn memo (the setup, report and go-live tools keep their turn state there). */
   turnMemo(turnId: string, userId: string): Map<string, unknown> | null {
@@ -509,7 +523,7 @@ export class FixtureRouteClient {
     const live = this.liveRoutes(method, path, b);
     if (live) return live;
     // M047 reads: the database query and the Ashby reads (invented answers, by operation).
-    if (method === 'POST' && path === '/api/hiku/reads/db-query') return { status: 200, body: this.reads.db_query };
+    if (method === 'POST' && path === '/api/hiku/reads/db-query') return { status: 200, body: this.reads.db_query_by_from?.[String(b.from)] ?? this.reads.db_query };
     if (method === 'POST' && path === '/api/hiku/reads/ashby') {
       const answer = this.reads.ashby[String(b.op)];
       return { status: 200, body: answer ?? { ok: false, code: 'not_found' } };

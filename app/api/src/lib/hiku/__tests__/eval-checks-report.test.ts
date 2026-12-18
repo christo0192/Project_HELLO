@@ -742,6 +742,15 @@ describe('checks from the fifth real run (20261215-143732)', () => {
     expect(statusOf(trace({ reply: 'Cold, warm or reactivation?', expect: expect_ }), 'turn_tool_rules')).toBe('pass');
   });
 
+  it('args_must_match (calibration slice 3): a successful call of the tool must carry each pattern in its arguments', () => {
+    const expect_ = { args_must_match: { 'db.query': ['archive_reason', 'ta_feedback'] } };
+    const q = (from: string, column: string, state = 'ok') => tool(1, 'db.query', state, { callId: `${from}-${column}`, args: { from, select: [{ column }] } });
+    expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'archive_reason'), q('ta_feedback', 'overall_label')] }), 'turn_tool_rules')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'archive_reason')] }), 'turn_tool_rules')).toBe('fail');
+    // A refused query does not count.
+    expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'archive_reason'), q('ta_feedback', 'answers', 'refused')] }), 'turn_tool_rules')).toBe('fail');
+  });
+
   it('click_status: what confirm.ts answered must be the expected one', () => {
     const t = trace({ reply: 'Declined: nothing changed.', expect: { click_status: ['declined'] } });
     t.turns[0].click = { decision: 'decline', http: 200, status: 'declined' };

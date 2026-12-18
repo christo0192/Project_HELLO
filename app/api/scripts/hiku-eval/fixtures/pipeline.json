@@ -1,5 +1,5 @@
 {
- "_note": "Invented people for calibration slice 1 (job.pipeline and the attention list): one live job, Customer Success Associate (mapping ...0003, agent ...0003). Every name is made up. Expected answers, computed from this file: 34 people in the whole job; In process 12, Select 6, Borderline 3, Reject 5, No response 3, Disconnected 2 (Hung up 1, Wrong number 1), Advanced 2, Hired 1. In process by reason: no answer and retry due 4 (Morgan, Taylor, Quinn, Rowan; earliest next call tomorrow 10:00 IST), hung up early and retry due 2 (Skyler, Emerson), callback booked 1 (Harper, tomorrow 15:00 IST), waiting for the first call 2 (Finley, Hayden), no usable number 1 (Kendall), duplicate 1 (Reese), do not call 1 (Dakota): 9 of the 12 will be called without anyone acting. By Christy's verdict and Ashby decision: Select 9 (the 6 in the Select group plus the 2 Advanced and 1 Hired): accepted 5, rejected 3, pending 1 (Frankie Sample); Borderline 3: rejected 2, pending 1 (Indigo Testcase); Reject 5: rejected 4, unknown 1. Every scored person is not reviewed in HIKU, so 'Selects not reviewed' is 9 here (11 with Avery and Jordan of candidates.json), but only Frankie is still to review here (3 with Avery and Jordan, both pending in Ashby): the attention list's Selects to review is 3. Slice 1 review: one more person on ANOTHER job (Sales Program Advisor US, mapping ...0001): Ira Example, in process, missed a booked callback (eligible / appointment_missed, last dial disconnected after an answer), new call due tomorrow 11:30 IST; that job now has 6 people (2 Select, 1 Borderline, 1 Reject, 2 In process: Casey Demo and Ira Example). Slice 1 review: the owner's own wording for a job: Program Advisor - US (AI Programs) (mapping ...0005, in reports.json's jobs list only) has 2 people in process, Kit Sample and Lou Example, both waiting for their first call (tomorrow from 09:30 IST); its sibling Program Advisor - India (AI Programs) (...0006) has nobody.",
+ "_note": "Invented people for calibration slice 1 (job.pipeline and the attention list): one live job, Customer Success Associate (mapping ...0003, agent ...0003). Every name is made up. Expected answers, computed from this file: 34 people in the whole job; In process 12, Select 6, Borderline 3, Reject 5, No response 3, Disconnected 2 (Hung up 1, Wrong number 1), Advanced 2, Hired 1. In process by reason: no answer and retry due 4 (Morgan, Taylor, Quinn, Rowan; earliest next call tomorrow 10:00 IST), hung up early and retry due 2 (Skyler, Emerson), callback booked 1 (Harper, tomorrow 15:00 IST), waiting for the first call 2 (Finley, Hayden), no usable number 1 (Kendall), duplicate 1 (Reese), do not call 1 (Dakota): 9 of the 12 will be called without anyone acting. By Christy's verdict and Ashby decision: Select 9 (the 6 in the Select group plus the 2 Advanced and 1 Hired): accepted 5, rejected 3, pending 1 (Frankie Sample); Borderline 3: rejected 2, pending 1 (Indigo Testcase); Reject 5: rejected 4, unknown 1. Every scored person is not reviewed in HIKU, so 'Selects not reviewed' is 9 here (11 with Avery and Jordan of candidates.json), but only Frankie is still to review here (3 with Avery and Jordan, both pending in Ashby): the attention list's Selects to review is 3. Slice 1 review: one more person on ANOTHER job (Sales Program Advisor US, mapping ...0001): Ira Example, in process, missed a booked callback (eligible / appointment_missed, last dial disconnected after an answer), new call due tomorrow 11:30 IST; that job now has 6 people (2 Select, 1 Borderline, 1 Reject, 2 In process: Casey Demo and Ira Example). Slice 1 review: the owner's own wording for a job: Program Advisor - US (AI Programs) (mapping ...0005, in reports.json's jobs list only) has 2 people in process, Kit Sample and Lou Example, both waiting for their first call (tomorrow from 09:30 IST); its sibling Program Advisor - India (AI Programs) (...0006) has nobody. Calibration slice 3 (overdue retries, the owner's 2026-12-18 question): Field Sales Executive (mapping ...0007, in reports.json's jobs list only) has 3 people in process, all no answer and retry due, every next_eligible_at in the past (yesterday 12:30 IST, before their dials): Nova Example tried twice yesterday (18:30 IST no answer, 20:50 IST busy), Orion Sample once (19:40 IST, no answer), Pax Testcase twice (15:00 and 20:30 IST, no answer). No dial today, so the next try is today in the calling hours (09:00 to 21:00 IST): due now inside them, from 09:00 IST outside them; HIKU makes all three without anyone acting.",
  "job_id": "ffffffff-6666-4666-8666-000000000003",
  "role_id": "aaaaaaaa-1111-4111-8111-000000000003",
  "job_name": "Customer Success Associate",
@@ -456,6 +456,99 @@
     "state": "eligible",
     "reason": null,
     "next_eligible_at": "{{TOMORROW_IST}}T04:30:00.000Z"
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000101",
+   "name": "Nova Example",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "job_id": "ffffffff-6666-4666-8666-000000000007",
+   "role_id": "aaaaaaaa-1111-4111-8111-000000000003",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{YESTERDAY_IST}}T07:00:00.000Z",
+    "last_outcome": "busy",
+    "answered": false,
+    "session_bound": false,
+    "dials": [
+     {
+      "at": "{{YESTERDAY_IST}}T15:20:00.000Z",
+      "kind": "no_answer_retry",
+      "outcome": "busy",
+      "answered": false
+     },
+     {
+      "at": "{{YESTERDAY_IST}}T13:00:00.000Z",
+      "kind": "initial",
+      "outcome": "no_answer",
+      "answered": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000102",
+   "name": "Orion Sample",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "job_id": "ffffffff-6666-4666-8666-000000000007",
+   "role_id": "aaaaaaaa-1111-4111-8111-000000000003",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{YESTERDAY_IST}}T07:00:00.000Z",
+    "last_outcome": "no_answer",
+    "answered": false,
+    "session_bound": false,
+    "dials": [
+     {
+      "at": "{{YESTERDAY_IST}}T14:10:00.000Z",
+      "kind": "initial",
+      "outcome": "no_answer",
+      "answered": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "bbbbbbbb-3333-4333-8333-000000000103",
+   "name": "Pax Testcase",
+   "group": "in_process",
+   "group_sub": null,
+   "recommendation": null,
+   "ta_decision": null,
+   "status": "queued",
+   "job_id": "ffffffff-6666-4666-8666-000000000007",
+   "role_id": "aaaaaaaa-1111-4111-8111-000000000003",
+   "phone": {
+    "state": "eligible",
+    "reason": null,
+    "next_eligible_at": "{{YESTERDAY_IST}}T07:00:00.000Z",
+    "last_outcome": "no_answer",
+    "answered": false,
+    "session_bound": false,
+    "dials": [
+     {
+      "at": "{{YESTERDAY_IST}}T15:00:00.000Z",
+      "kind": "no_answer_retry",
+      "outcome": "no_answer",
+      "answered": false
+     },
+     {
+      "at": "{{YESTERDAY_IST}}T09:30:00.000Z",
+      "kind": "initial",
+      "outcome": "no_answer",
+      "answered": false
+     }
+    ]
    }
   }
  ]
