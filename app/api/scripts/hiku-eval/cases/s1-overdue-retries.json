@@ -40,7 +40,7 @@
           ]
         },
         {
-          "say": "Nobody is stuck: all 3 in process had no answer and are between tries, and HIKU calls them without anyone acting. Nova Example was last tried yesterday at 20:50 IST (busy, the second try of the day), Pax Testcase at 20:30 IST and Orion Sample at 19:40 IST (no answer). The dialler makes at most two tries a day and calls only from 09:00 to 21:00 IST, so the next tries go out today within those hours."
+          "say": "Nobody is stuck on our side that I can see: all 3 in process had no answer and are between tries. Nova Example was last tried yesterday at 20:50 IST (busy, the second try of the day), Pax Testcase at 20:30 IST and Orion Sample at 19:40 IST (no answer). The dialler makes at most two tries a day and calls only from 09:00 to 21:00 IST, so today is their next chance, within those hours; what the dialler does after that (its daily cap, the calls already running) these reads don't show."
         }
       ]
     }

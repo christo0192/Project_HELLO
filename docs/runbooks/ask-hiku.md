@@ -721,10 +721,14 @@ each In process person in `job.pipeline` now carries the last dial (IST time and
 today (IST), and `next_try`, worked out from the dialler's own rules (`lib/hiku/pipeline-store.ts` nextTryOf, each
 rule cited to its migration): the calling hours (09:00 to 21:00 IST), at most two dials a row per IST day (0208
 `daily_attempt_exists`), the same-day second dial no sooner than 5 hours after the first (0095), three dials a cycle
-(0199). `next_call_ist` is the booked time of a callback, else the EARLIEST time those rules allow; "due now" has no
-time, and the fleet's daily cap or the calls already running can delay it (the reads cannot see which). A
-`next_eligible_at` already past is never shown as the next call. The reader reads every dial of the chosen phone
-row and the row's spent callback slots in the same batches as before (no new route, no migration).
+(0199), the no-answer budget and a New Lead / Hello Christy move (0208 `stage_conflict`: never called).
+`next_call_ist` is the booked time of a callback, else the EARLIEST time those rules allow. "Due now" has no time and
+counts as "not known if called" (never "will be called"): what holds a due row may be something the reads cannot
+see (the daily cap, calls running, the routing lane switches, the WhatsApp step, consent, a resume not ready,
+another application of the same person dialled today). A time already past (a `next_eligible_at`, a booked slot)
+is never shown as the next call. The reader reads every dial of the chosen phone row and its spent callback slots
+in batches of 20 rows; a batch that comes back at the data API's 1,000-row cap leaves those rows' dial counts
+"not read" (no new route, no migration).
 
 The prompt (`prompt/system.md`, LIMITS and READS) now states the real limits once (several steps a reply within the
 reply's own step and tool-call limits, 10 `db.query` and 10 `ashby.read` per reply; the `db.query` and `ashby.read`

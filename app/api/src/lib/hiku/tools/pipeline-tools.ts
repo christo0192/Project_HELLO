@@ -81,7 +81,7 @@ type PipelineArgs = z.infer<typeof input>;
  */
 export const PIPELINE_CANNOT_TELL = Object.freeze({
   archive_reason: 'why Ashby archived anyone (db.query reads the written archive reason, for admins)',
-  call_time_shifts: 'whether the fleet\'s daily dial cap or the calls already running make a due call later than next_call_ist (the calling hours, two tries a day, the 5-hour same-day gap and the three-dial limit are already applied there)',
+  call_time_shifts: 'whether something these reads cannot see holds a call or makes it later than next_call_ist: the fleet\'s daily dial cap, the calls already running, the routing lane switches (cold / warm), the WhatsApp step before a cold call, consent missing or expired, a resume not yet ready, another application of the same person dialled today (the calling hours, two tries a day, the 5-hour gap after the last try, the three-dial limit, the no-answer budget and a New Lead / Hello Christy move are applied in next_try)',
 });
 
 /** Calibration slice 3: the outcome of a dial in plain words (the code itself when it has none). */
@@ -370,7 +370,7 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
     calling_halted: halted,
     in_process: inProcess,
     ...(inProcess && nowMs !== undefined ? {
-      next_call_is: 'next_call_ist is the booked time for a callback; otherwise it is the EARLIEST time the dialler\'s own rules allow (calling hours 09:00 to 21:00 IST, at most two tries a day, a same-day second try no sooner than 5 hours after the first, three dials a cycle). null with next_try "due now" means due already. last_dial_ist says when they were last tried.',
+      next_call_is: 'next_call_ist is the booked time for a callback; otherwise it is the EARLIEST time the dialler\'s own rules that these reads see allow (calling hours 09:00 to 21:00 IST, at most two tries a day, a same-day second try no sooner than 5 hours after the last, three dials a cycle); gates these reads cannot see (cannot_tell) can still hold it. null with next_try "due now" means due already but not dialled: whether it will be called is then not known. last_dial_ist says when they were last tried.',
     } : {}),
     ...(people ? { group_list: people } : {}),
     // Only what could not be read this time; the standing limits are in cannot_tell (say them only when
