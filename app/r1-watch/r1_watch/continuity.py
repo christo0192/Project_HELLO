@@ -434,7 +434,10 @@ class LiveVoiceRule(_RuleBase):
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
         self.r = rule
         self.checks: deque[_VCheck] = deque(maxlen=LIVE_CHECKS_KEEP)
+        #: an episode's open or close: checks up to here are never part of a later stretch
         self.consumed_end = -1
+        #: the last stretch counted as drift or unclear (counted once per non-overlapping stretch)
+        self.judged_end = -1
         self.open_after = -1
         self.evidence = 0
         self._sims: list[float] = []
@@ -1183,6 +1186,39 @@ class IdentityHub:
         if self.origin_ms is None:
             self.origin_ms = t_ms
 
+    def stop_live(self, now: int) -> list[IdentityOut]:
+        """A1 rollback (a re-bind without the identity block): this hub carries on as today's.
+
+        An open live episode ends (``superseded``); today's voice and face rules start fresh with the
+        bind's thresholds; the face checks return to today's 10 s; the voice template stays (the
+        first one only: any re-adapted template is dropped). Guarded enrolment still collecting
+        hands its admitted windows to today's 45 s enrolment."""
+        if not self.live:
+            return []
+        out: list[IdentityOut] = []
+        for modality, rule in (("voice", self.voice_rule), ("face", self.face_rule)):
+            if rule is not None and rule.open is not None:
+                out += self._fuse_events(rule.close(now, "superseded"), modality, now)
+        self.live = False
+        self._live_voice = self._live_face = self._guarded = self._guard_wanted = False
+        self._voice_sim = float(self._vt["sim"]) if self._vt is not None else 0.30
+        self._face_sim = float(self._ft["sim"]) if self._ft is not None else 0.30
+        if self.voice_rule is not None:
+            self.voice_rule = self._new_voice_rule()
+        if self.face_rule is not None:
+            self.face_rule = self._new_face_rule()
+        self._face_slot_ms = FACE_SLOT_MS
+        self._face_enrol_slot_ms = FACE_SLOT_MS
+        self._templates = []
+        if self.voice_status == "collecting" and self._centroid is None and self._admitted:
+            self._enrol = [(now, emb) for emb, _ in self._admitted]
+            self._enrol_net_ms = self._admit_net_ms
+        self._admitted = []
+        self._enrol_seen = []
+        self._adapt_buf = []
+        self._visual.clear()
+        return out
+
     def on_visual(self, ts: TimedSample) -> None:
         """A1: every analysed face sample of the candidate (full and crop), for the guards (W-V1),
         the corroboration (W-V3) and the face word. Numbers only; kept 2 minutes."""
@@ -1508,41 +1544,51 @@ class IdentityHub:
         st = rule.stretch()
         if st is None or rule.bad_share(st) < r.voice_bad_share:
             return []
-        a, b = st[0].start_ms, st[-1].end_ms
-        corr = self._corroboration(st, a, b)
+        bad = [x for x in st if x.sim < rule.thr]
+        corr = self._corroboration(bad)
         if corr is not None:
             return [rule.start(st, corr, False, extra)]
-        rule.consumed_end = st[-1].end_ms
-        if self._honest(st, a, b):
+        # The stretch slides (it is not consumed): a stretch that straddles the candidate's own
+        # answer and a second voice is judged again as the second voice goes on. Drift and unclear
+        # are counted at most once per stretch that shares no check with the last one counted.
+        if st[0].end_ms <= rule.judged_end:
+            return []
+        if self._honest(bad):
+            rule.judged_end = st[-1].end_ms
             self.voice_drift += 1
             self._adapt(st)
-        else:
+        else:  # the video is unknown, or neither corroborated nor honest
+            rule.judged_end = st[-1].end_ms
             self.voice_low_unclear += 1
         return []
 
-    def _stretch_visual(self, st: list[_VCheck], a: int, b: int) -> tuple[list[TimedSample], int, int, int] | None:
-        """(samples, voiced, measured, moving) over a stretch, or None when its video is unknown."""
-        settled = [c for c in st if c.vis.settled]
-        samples = [s for s in self._visual if a <= s.t_ms <= b]
-        if not samples or len(settled) * 2 < len(st):
+    def _bad_visual(self, bad: list[_VCheck]) -> tuple[list[TimedSample], int, int, int] | None:
+        """(samples, voiced, measured, moving) over the MISMATCHING checks of a stretch only (so the
+        candidate's own earlier speech never dilutes them), or None when their video is unknown."""
+        settled = [c for c in bad if c.vis.settled]
+        if not bad or len(settled) * 2 < len(bad):
+            return None
+        spans = [(c.start_ms, c.end_ms) for c in bad]
+        samples = [x for x in self._visual if any(a <= x.t_ms <= b for a, b in spans)]
+        if not samples:
             return None
         voiced = sum(c.vis.voiced_ms for c in settled)
         measured = sum(c.vis.measured_ms for c in settled)
         moving = sum(c.vis.moving_ms for c in settled)
         return samples, voiced, measured, moving
 
-    def _corroboration(self, st: list[_VCheck], a: int, b: int) -> str | None:
-        """W-V3 (a)-(d): the closed word of the first corroboration that holds, or None."""
+    def _corroboration(self, bad: list[_VCheck]) -> str | None:
+        """W-V3 (a)-(d) over the stretch's mismatching checks: the first that holds, or None."""
         r = self._cfg.rule
         if self.face_rule is not None and self.face_rule.open is not None:
             return "face_mismatch"
-        seen = self._stretch_visual(st, a, b)
+        seen = self._bad_visual(bad)
         if seen is not None:
-            samples, voiced, measured, moving = seen
+            samples = seen[0]
             n = len(samples)
-            if sum(1 for s in samples if s.faces_in_view == 0) >= 0.5 * n:
+            if sum(1 for x in samples if x.faces_in_view == 0) >= 0.5 * n:
                 return "face_missing"
-            if sum(1 for s in samples if s.faces_in_view > 1) >= 0.3 * n:
+            if sum(1 for x in samples if x.faces_in_view > 1) >= 0.3 * n:
                 return "faces_multiple"
         if self.lips_open:
             return "lips"
@@ -1552,14 +1598,17 @@ class IdentityHub:
                 return "lips"
         return None
 
-    def _honest(self, st: list[_VCheck], a: int, b: int) -> bool:
-        """Exactly one matched face, lips moving with the speech (the headset-change shape)."""
+    def _honest(self, bad: list[_VCheck]) -> bool:
+        """The mismatching checks themselves show exactly one matched face with its lips moving with
+        the speech (the headset-change shape). A stretch straddling two speakers never passes: the
+        second voice's checks carry the visible face's still lips."""
         r = self._cfg.rule
-        seen = self._stretch_visual(st, a, b)
+        seen = self._bad_visual(bad)
+        a, b = bad[0].start_ms, bad[-1].end_ms
         if seen is None or self.face_status != "done" or self.face_tl.episode_overlaps(a, b):
             return False
         samples, voiced, measured, moving = seen
-        if sum(1 for s in samples if s.faces_in_view == 1) < 0.9 * len(samples):
+        if sum(1 for x in samples if x.faces_in_view == 1) < 0.9 * len(samples):
             return False
         if voiced <= 0 or measured < r.lip_min_coverage * voiced or measured <= 0 or moving / measured < r.lip_clear_ratio:
             return False
@@ -1606,11 +1655,14 @@ class IdentityHub:
         return "unknown"
 
     def voice_word(self, now: int) -> str:
+        """SECTION 0.1: 30 s without candidate speech reads ``unknown`` even while a voice episode is
+        open (the episode itself stays open: silence never closes it)."""
+        silent = self._last_voiced_t is None or now - self._last_voiced_t >= VOICE_UNKNOWN_SILENCE_MS
         if self.voice_rule is not None and self.voice_rule.open is not None:
-            return "mismatch"
+            return "unknown" if silent else "mismatch"
         if self.voice_status == "collecting":
             return "enrolling"
-        if self.voice_status != "done" or self._last_voiced_t is None or now - self._last_voiced_t >= VOICE_UNKNOWN_SILENCE_MS:
+        if self.voice_status != "done" or silent:
             return "unknown"
         return "ok"
 
