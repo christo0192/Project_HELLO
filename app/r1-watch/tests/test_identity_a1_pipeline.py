@@ -53,24 +53,35 @@ class Part:
 
 
 def call(
-    bot: str, parts: Sequence[Part], *, seconds: float, joins: Sequence[tuple[float, str, int]] = ((0, "join", 101),)
+    bot: str,
+    parts: Sequence[Part],
+    *,
+    seconds: float,
+    joins: Sequence[tuple[float, str, int]] = ((0, "join", 101),),
+    from_s: float = 0.0,
+    bot_audio: bool = False,
 ) -> Iterator[dict[str, Any]]:
-    """10 frames a second; while ``talk`` the speech runs 6 s on, 2 s off (an answer rhythm)."""
-    events = sorted(joins)
+    """10 frames a second; while ``talk`` the speech runs 6 s on, 2 s off (an answer rhythm).
+    ``from_s`` starts the stream later (joins before it are not repeated); ``bot_audio`` adds Lexy's
+    channel (a tone in the candidate's pauses)."""
+    events = [e for e in sorted(joins) if e[0] >= from_s]
     ei = 0
-    for i in range(int(seconds * 10)):
+    for i in range(int(from_s * 10), int(seconds * 10)):
         sec = i / 10
         t = T0 + i * 100
         while ei < len(events) and events[ei][0] <= sec:
             s, kind, pid = events[ei]
             yield participant_event(bot, kind, pid, T0 + int(s * 1000))
             ei += 1
+        if bot_audio:
+            lexy = sec % 8 >= 6
+            yield audio_message(bot, BOT_PID, t, tone_pcm(100, freq=400.0) if lexy else silence_pcm(100))
         p = next((x for x in parts if x.start_s <= sec < x.end_s), None)
         if p is None:
             continue
         talking = p.talk and sec % 8 < 6
         lip = (0.14 if i % 2 else 0.02) if (p.lips == "moving" and talking) else 0.02
-        faces = [face_spec(who=p.who, lip_open=lip)] + [face_spec(cx=0.8, who=50 + k) for k in range(p.faces - 1)]
+        faces = ([face_spec(who=p.who, lip_open=lip)] + [face_spec(cx=0.8, who=50 + k) for k in range(p.faces - 1)]) if p.faces else []
         yield video_message(bot, p.pid, t, fake_video_payload(faces=faces, key=(i % 20 == 0)))
         yield audio_message(bot, p.pid, t, tone_pcm(100, freq=p.hz) if talking else silence_pcm(100))
 

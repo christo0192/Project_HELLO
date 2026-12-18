@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from conftest import INBOUND_SECRET, SERVICE_SECRET, TEST_SECRET
 
-from r1_watch.config import ConfigError, load_settings
+from r1_watch.config import load_settings
 from r1_watch.contracts import (
     IDENTITY_RULE_SPECS,
     IdentityRule,
@@ -237,13 +237,14 @@ def test_each_switch_reads_its_three_words_in_any_case(name: str, attr: str, raw
 
 
 @pytest.mark.parametrize(
-    "name,word", [("R1_WATCH_IDENTITY_LIVE", "invalid_identity_live"), ("R1_WATCH_VOICE_ENROL_GUARDED", "invalid_voice_enrol_guarded")]
+    "name,attr", [("R1_WATCH_IDENTITY_LIVE", "identity_live"), ("R1_WATCH_VOICE_ENROL_GUARDED", "voice_enrol_guarded")]
 )
 @pytest.mark.parametrize("raw", ["yes", "true", "1", "say", "staff", "o n", "shadow"])
-def test_an_invalid_switch_value_refuses_to_start(name: str, word: str, raw: str) -> None:
-    with pytest.raises(ConfigError) as err:
-        load_settings({**GOOD_ENV, name: raw})
-    assert str(err.value) == word
+def test_an_invalid_switch_value_reads_off_and_the_watcher_starts(name: str, attr: str, raw: str) -> None:
+    """Design amendment S2: a typo never stops every interview; it reads ``off`` and is named once."""
+    s = load_settings({**GOOD_ENV, name: raw})
+    assert getattr(s, attr) == "off"
+    assert s.identity_switch_bad == (attr,)
 
 
 def test_both_switches_default_off() -> None:
@@ -267,9 +268,8 @@ def test_the_watcher_switches_are_registered_in_the_watchers_config_and_not_in_t
         assert getattr(load_settings(GOOD_ENV), attr) == "off"
         for raw in ("off", "log", "on"):
             assert getattr(load_settings({**GOOD_ENV, name: raw}), attr) == raw
-        with pytest.raises(ConfigError) as err:
-            load_settings({**GOOD_ENV, name: "maybe"})
-        assert str(err.value) == word
+        bad = load_settings({**GOOD_ENV, name: "maybe"})  # amendment S2: reads off, named, starts
+        assert getattr(bad, attr) == "off" and bad.identity_switch_bad == (attr,) and word.endswith(attr)
 
 
 # ── the bind's identity block (SECTION 0.3) ──────────────────────────────────────────────────────

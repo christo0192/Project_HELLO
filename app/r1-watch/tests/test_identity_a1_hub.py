@@ -3,7 +3,7 @@
 Written from design-v2 PACKET A1, not from the builder's code. The hub is driven directly with
 synthetic audio frames (a tone per "voice"), face samples (a fake identity per "face") and lip
 openings. A test-only voice embedder maps each tone to an exactly known speaker vector, so the
-similarities are the ones a scenario needs (own 1.0, someone else 0.0, a drifted own voice 0.15).
+similarities are the ones a scenario needs (own 1.0, someone else 0.0, a drifted own voice 0.28).
 No person's data anywhere.
 """
 
@@ -40,13 +40,17 @@ def _mix(own: float, other: int) -> np.ndarray:
 VOICES: dict[int, np.ndarray] = {
     A_HZ // 10: _BASIS[0],  # the candidate
     B_HZ // 10: _BASIS[1],  # someone else (cos 0 with the candidate)
-    D1_HZ // 10: _mix(0.15, 2),  # the candidate on a new headset: cos 0.15 with the template
-    D2_HZ // 10: _mix(0.15, 3),
-    D3_HZ // 10: _mix(0.15, 4),
+    D1_HZ // 10: _mix(0.28, 2),  # the candidate on a new headset: cos 0.28 with the template (under 0.30)
+    D2_HZ // 10: _mix(0.28, 3),
+    D3_HZ // 10: _mix(0.28, 4),
     NOISE_HZ // 10: _BASIS[5],  # a noise burst the VAD let through
     BOT_HZ // 10: _BASIS[6],  # Lexy
     A_NOISY_HZ // 10: _mix(0.45, 7),  # the candidate in a noisy room: lower, still above 0.30
+    350 // 10: _mix(0.24, 8),  # just under the adaptation floor (0.30 - 0.05 = 0.25)
+    370 // 10: _mix(0.26, 9),  # just over it
+    450 // 10: _mix(0.15, 10),  # a similar-sounding helper, well under the floor
 }
+UNDER_HZ, OVER_HZ, HELPER_HZ = 350, 370, 450
 
 
 class KnownVoices:
