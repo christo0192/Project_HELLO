@@ -365,6 +365,20 @@ class CallPipeline:
             identity_cfg=cfg,
         )
 
+    def _stop_live_identity(self) -> None:
+        """A1 rollback: no live hub, no shadow, no live lip rule, no identity object from here on."""
+        now = self.media_now or 0
+        if self.identity_mode == "on":
+            outs = self.identity.stop_live(now)
+            if self.media_now is not None:
+                self._emit_identity(outs)
+        self.identity_mode = "off"
+        self.shadow = None
+        self.live_hub = None
+        self.live_lips = None
+        self._identity_state = None
+        self.presence.identity = None
+
     def _hubs(self) -> list[IdentityHub]:
         return [self.identity] if self.shadow is None else [self.identity, self.shadow]
 
@@ -441,8 +455,13 @@ class CallPipeline:
     # ── bind updates ────────────────────────────────────────────────────
 
     def update_bind(self, bind: BindInfo) -> None:
-        """A re-bind (every 30 s for the whole socket): the bot's id may arrive now (H2), same rules."""
+        """A re-bind (every 30 s for the whole socket): the bot's id may arrive now (H2), same rules.
+
+        A1 rollback: a re-bind without the identity block (the API modes went off) returns this
+        socket to today's hub for good (a later block does not bring the live hub back)."""
         self.bind = bind
+        if bind.identity is None and self.identity_mode != "off":
+            self._stop_live_identity()
         known_before = self.tracker.bot_participant_id
         outputs = self.tracker.set_bot_participant(bind.bot_participant_id, self.media_now or 0)
         if self.media_now is None:
