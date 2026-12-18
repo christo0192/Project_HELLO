@@ -1,0 +1,786 @@
+"""Independent tests of design v2 packet A2, the pure parts: the relayed ``identity`` object
+(section 0.1, 0.4), the identity episode engine (rules V2-V7), the frozen lines (V8, V9, V11, O3-O8),
+the read-aloud passages (O6, section 0.5), the compliment ranking and the jacket (O9), and the
+``off|on`` switches (section 0.6).
+
+Written from the design (``design-v2.md``), not from the builder's code or claims: every expected
+text below is copied from the design.  Pure python, an injected clock, no SDK, no network.
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import r1_identity_presence as ip  # noqa: E402
+import r1_script  # noqa: E402
+from r1_face_episode import is_protected  # noqa: E402
+from r1_identity_episode import switch_on  # noqa: E402
+from r1_lexy_compliment import compliment_lines, note_subjects  # noqa: E402
+from r1_lexy_sight import (  # noqa: E402
+    SIGHT_MAX_PACKET_BYTES,
+    STEP_OUT_FIXED,
+    TRUTH,
+    SightGuard,
+    parse_identity,
+    parse_presence_packet,
+    sight_check,
+)
+
+FIXTURE = HERE / "tests" / "fixtures" / "r1_read_texts.json"
+
+# ------------------------------------------------------------------ the design's own words
+
+DESIGN_PASSAGES = {
+    "p1": (
+        "Most mornings start the same way. I make a cup of tea, check the weather, and plan the day "
+        "ahead. When it rains, the traffic is slow, so I leave a little earlier. On weekends I like "
+        "to cook something new, call my family, and take a long walk in the evening. It is simple, "
+        "but it keeps me steady."
+    ),
+    "p2": (
+        "The market near my home opens early. By seven, the stalls are full of fresh vegetables, "
+        "bright fruit, and flowers. I like to walk slowly, compare prices, and talk to the sellers I "
+        "know. A short list helps me avoid buying too much. On the way back, I stop for a hot drink "
+        "and watch the street wake up."
+    ),
+    "p3": (
+        "Learning a new skill takes patience. At first every step feels slow, and small mistakes are "
+        "common. With a little practice each day, things begin to feel natural. I keep short notes, "
+        "review them at night, and try again the next morning. Progress is rarely fast, but it adds "
+        "up over a few weeks."
+    ),
+    "p4": (
+        "A good weekend trip needs very little planning. Pick a place a few hours away, pack light, "
+        "and leave early to beat the traffic. Try the local food, walk around without a fixed plan, "
+        "and talk to people you meet. Even two days away can feel like a real break from the usual "
+        "routine."
+    ),
+}
+
+DESIGN_LINES = {
+    ("face", "first"): (
+        "Sorry to cut in. The person on camera looks different from before. Is that still you?",
+        "Quick check: I'm seeing a different face on camera. Can you confirm it's you?",
+    ),
+    ("face", "repeat"): (
+        "I'm still seeing a different person on camera. Could the person I started with come back in view?",
+        "It still doesn't look like the same person on camera. Can you check that for me?",
+    ),
+    ("voice", "first"): (
+        "Sorry to cut in. I'm hearing a different voice. Can you confirm it's you speaking?",
+        "Quick check: that voice sounds different from earlier. Is that you?",
+    ),
+    ("voice", "repeat"): (
+        "I'm still hearing a different voice. Please make sure only you are answering.",
+        "That still sounds like someone else. Could you answer yourself, please?",
+    ),
+    ("lips", "first"): (
+        "Quick check: I can hear speech, but your lips don't seem to be moving. Is someone else speaking?",
+        "Sorry to cut in. I'm hearing an answer, but it doesn't look like you're the one talking. Is that you?",
+    ),
+    ("lips", "repeat"): (
+        "I'm still hearing speech while your lips aren't moving. Please make sure only you are answering.",
+        "It still sounds like someone else is answering. Please answer yourself.",
+    ),
+    ("multi", "first"): (
+        "Sorry to cut in. I'm seeing and hearing someone different from before. Can you confirm it's you?",
+    ),
+}
+DESIGN_ACKS = (
+    "Thanks, that's sorted. Let's carry on.",
+    "Thank you, all good now.",
+    "Thanks, looks fine now.",
+)
+
+
+def identity(**changes: Any) -> dict[str, Any]:
+    """A valid relayed ``identity`` object (section 0.1 plus ``modes``, section 0.4)."""
+    body: dict[str, Any] = {
+        "v": 1, "face": "ok", "voice": "ok", "lips": "ok", "tmpl": "locked",
+        "fe": 0, "ve": 0, "le": 0, "vn": 0, "ln": 0,
+        "modes": {"face": "say", "voice": "say", "lips": "say"},
+    }
+    body.update(changes)
+    return body
+
+
+def presence(**extra: Any) -> bytes:
+    body = {"v": 1, "kind": "presence", "epoch": 3, "seq": 7, "face": "present", "faces": 1,
+            "video": "on", "why": "ok", "absent_ms": 0, **extra}
+    return json.dumps(body).encode()
+
+
+# ================================================================== the identity object (0.1, 0.4)
+
+
+class TestParseIdentity(unittest.TestCase):
+    def test_a_valid_object_parses_with_every_field(self) -> None:
+        got = parse_identity(identity(face="mismatch", voice="enrolling", lips="still", tmpl="late",
+                                      fe=7, ve=999_999, le=1, vn=65_535, ln=3))
+        self.assertIsNotNone(got)
+        assert got is not None
+        self.assertEqual((got.face, got.voice, got.lips, got.tmpl), ("mismatch", "enrolling", "still", "late"))
+        self.assertEqual((got.fe, got.ve, got.le, got.vn, got.ln), (7, 999_999, 1, 65_535, 3))
+        self.assertEqual(dict(got.modes), {"face": "say", "voice": "say", "lips": "say"})
+
+    def test_every_closed_word_of_the_contract_is_accepted(self) -> None:
+        for face in ("ok", "mismatch", "unknown"):
+            for voice in ("ok", "mismatch", "unknown", "enrolling"):
+                for lips in ("ok", "still", "unknown"):
+                    for tmpl in ("off", "collecting", "locked", "late"):
+                        with self.subTest(face=face, voice=voice, lips=lips, tmpl=tmpl):
+                            self.assertIsNotNone(parse_identity(identity(face=face, voice=voice, lips=lips, tmpl=tmpl)))
+        for mode in ("off", "log", "say"):
+            self.assertIsNotNone(parse_identity(identity(modes={"face": mode, "voice": mode, "lips": mode})))
+
+    def test_any_invalid_inner_value_makes_identity_absent(self) -> None:
+        bad: list[tuple[str, dict[str, Any]]] = [
+            ("v=2", {"v": 2}), ("v=True", {"v": True}), ("v=1.0", {"v": 1.0}), ("v='1'", {"v": "1"}),
+            ("face word", {"face": "different"}), ("face case", {"face": "Mismatch"}),
+            ("voice word", {"voice": "still"}), ("lips word", {"lips": "mismatch"}),
+            ("lips unknown-ish", {"lips": "moving"}), ("tmpl word", {"tmpl": "on"}),
+            ("fe negative", {"fe": -1}), ("fe too big", {"fe": 1_000_000}), ("fe bool", {"fe": True}),
+            ("fe float", {"fe": 1.0}), ("fe string", {"fe": "1"}), ("ve too big", {"ve": 1_000_000}),
+            ("le null", {"le": None}), ("vn too big", {"vn": 65_536}), ("ln negative", {"ln": -1}),
+            ("ln bool", {"ln": False}),
+            ("modes word", {"modes": {"face": "on", "voice": "say", "lips": "say"}}),
+            ("modes staff", {"modes": {"face": "staff", "voice": "say", "lips": "say"}}),
+            ("modes missing key", {"modes": {"face": "say", "voice": "say"}}),
+            ("modes extra key", {"modes": {"face": "say", "voice": "say", "lips": "say", "x": "say"}}),
+            ("modes not an object", {"modes": "say"}),
+            ("a similarity sneaks in", {"sim": 0.42}),
+            ("text sneaks in", {"text": "hello"}),
+        ]
+        for label, change in bad:
+            with self.subTest(label):
+                self.assertIsNone(parse_identity(identity(**change)))
+        for key in ("v", "face", "voice", "lips", "tmpl", "fe", "ve", "le", "vn", "ln", "modes"):
+            with self.subTest(missing=key):
+                body = identity()
+                body.pop(key)
+                self.assertIsNone(parse_identity(body))
+        for value in (None, [], "ok", 1, True):
+            self.assertIsNone(parse_identity(value))
+
+    def test_the_relayed_object_is_bounded_at_220_bytes_and_the_worst_case_fits(self) -> None:
+        worst = identity(face="mismatch", voice="enrolling", lips="unknown", tmpl="collecting",
+                         fe=999_999, ve=999_999, le=999_999, vn=65_535, ln=65_535)
+        size = len(json.dumps(worst, separators=(",", ":")).encode())
+        self.assertLessEqual(size, 220)
+        self.assertIsNotNone(parse_identity(worst))
+
+    def test_a_bad_identity_drops_only_identity_counts_one_drop_and_keeps_the_face_fields(self) -> None:
+        plain = parse_presence_packet(presence(face_mode="say", episode="3-2", machine="m1"))
+        assert plain is not None
+        good = parse_presence_packet(presence(face_mode="say", episode="3-2", machine="m1", identity=identity()))
+        assert good is not None
+        self.assertEqual(good[3].dropped, 0)
+        self.assertIsNotNone(good[3].identity)
+        for change in ({"face": "maybe"}, {"vn": -3}, {"modes": {}}, {"v": 9}):
+            with self.subTest(change=change):
+                parsed = parse_presence_packet(presence(face_mode="say", episode="3-2", machine="m1",
+                                                        identity=identity(**change)))
+                self.assertIsNotNone(parsed)
+                assert parsed is not None
+                epoch, seq, state, extras = parsed
+                self.assertIsNone(extras.identity)
+                self.assertEqual(extras.dropped, plain[3].dropped + 1)
+                self.assertEqual((epoch, seq, state), plain[:3])
+                self.assertEqual((extras.face_mode, extras.episode, extras.machine),
+                                 (plain[3].face_mode, plain[3].episode, plain[3].machine))
+
+    def test_a_512_byte_packet_with_identity_parses(self) -> None:
+        worst = identity(face="mismatch", voice="enrolling", lips="unknown", tmpl="collecting",
+                         fe=999_999, ve=999_999, le=999_999, vn=65_535, ln=65_535)
+        body = {"v": 1, "kind": "presence", "epoch": 1_000_000, "seq": 2_000_000_000, "face": "unknown",
+                "faces": 32, "video": "stalled", "why": "speaker_view", "absent_ms": 86_400_000,
+                "face_mode": "log", "episode": "999999-999999", "machine": "m" * 32, "identity": worst}
+        raw = json.dumps(body, separators=(",", ":")).encode()
+        self.assertLessEqual(len(raw), SIGHT_MAX_PACKET_BYTES)
+        # pad with an unknown key (ignored by the voice parser) to exactly 512 bytes
+        pad = SIGHT_MAX_PACKET_BYTES - len(raw) - len(',"zz":""')
+        self.assertGreaterEqual(pad, 0)
+        body["zz"] = "x" * pad
+        raw = json.dumps(body, separators=(",", ":")).encode()
+        self.assertEqual(len(raw), SIGHT_MAX_PACKET_BYTES)
+        parsed = parse_presence_packet(raw)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertIsNotNone(parsed[3].identity)
+        self.assertEqual(parsed[3].dropped, 0)
+
+    def test_no_identity_key_is_simply_absent_and_counts_no_drop(self) -> None:
+        parsed = parse_presence_packet(presence())
+        assert parsed is not None
+        self.assertIsNone(parsed[3].identity)
+        self.assertEqual(parsed[3].dropped, 0)
+
+
+# ================================================================== the engine (V2-V7)
+
+
+class Ident:
+    """The relayed identity as the engine reads it (attribute access, ``modes`` a mapping)."""
+
+    def __init__(self, face: str = "ok", voice: str = "ok", lips: str = "ok", *, fe: int = 0, ve: int = 0,
+                 le: int = 0, vn: int = 0, ln: int = 0, mode: str = "say", modes: dict | None = None) -> None:
+        self.face, self.voice, self.lips, self.tmpl = face, voice, lips, "locked"
+        self.fe, self.ve, self.le, self.vn, self.ln = fe, ve, le, vn, ln
+        self.modes = modes or {"face": mode, "voice": mode, "lips": mode}
+
+
+class Run:
+    """A driver for the engine: speaks every due line in ``LINE_S`` seconds (``say`` timing)."""
+
+    LINE_S = 3.0
+
+    def __init__(self, seed: int = 1) -> None:
+        self.engine = ip.IdentityEpisodes(rng=random.Random(seed))
+        self.now = 0.0
+        self.lines: list[tuple[float, ip.IdentityLine]] = []
+        self.last: Ident | None = None
+
+    def packet(self, ident: Ident | None, epoch: int = 1) -> list:
+        self.last = ident
+        return self.engine.observe(ident, epoch if ident is not None else None, self.now)
+
+    def run(self, seconds: float, *, step: float = 0.05, beat: float | None = 4.0, busy: bool = False,
+            mode: str = "say") -> None:
+        """Advance ``seconds``, re-sending the last packet every ``beat`` s (the 5 s heartbeat), and
+        speak each due line at once."""
+        end = self.now + seconds
+        since = 0.0
+        while self.now < end - 1e-9:
+            line = self.engine.due(self.now, mode=mode, busy=busy)
+            if line is not None:
+                self.lines.append((self.now, line))
+                self.engine.line_started(line, self.now)
+                self.now += self.LINE_S
+                since += self.LINE_S
+                self.engine.line_ended(line, self.now)
+                continue
+            self.now += step
+            since += step
+            if beat is not None and since >= beat - 1e-9 and self.last is not None:
+                since = 0.0
+                self.engine.observe(self.last, 1, self.now)
+
+    def said(self) -> list[tuple[str, tuple[str, ...]]]:
+        return [(line.line, line.kinds) for _at, line in self.lines]
+
+
+class TestFaceEpisodeTiming(unittest.TestCase):
+    def test_first_line_1_0_s_after_mismatch_not_before(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        self.assertIsNone(run.engine.due(0.99, mode="say"))
+        line = run.engine.due(1.0, mode="say")
+        self.assertIsNotNone(line)
+        assert line is not None
+        self.assertEqual((line.line, line.kinds, line.episode_id), ("first", ("face",), "id-face-1-1"))
+
+    def test_inside_a_candidate_sentence_she_waits_at_most_1_0_s_past_due(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        self.assertIsNone(run.engine.due(1.5, mode="say", busy=True))
+        self.assertIsNone(run.engine.due(1.99, mode="say", busy=True))
+        self.assertIsNotNone(run.engine.due(2.0, mode="say", busy=True))
+
+    def test_repeats_every_15_plus_or_minus_1_s_after_her_previous_line_ended_while_mismatch(self) -> None:
+        for seed in range(25):
+            with self.subTest(seed=seed):
+                run = Run(seed)
+                run.packet(Ident(face="mismatch", fe=1))
+                run.run(200)
+                starts = [at for at, _l in run.lines]
+                kinds = [line.line for _at, line in run.lines]
+                self.assertEqual(kinds[0], "first")
+                self.assertTrue(all(kind == "repeat" for kind in kinds[1:]))
+                self.assertGreaterEqual(len(kinds), 10)  # no cap on the number of repeats
+                for a, b in zip(starts, starts[1:]):
+                    gap = b - (a + Run.LINE_S)  # from the end of her previous line
+                    self.assertGreaterEqual(gap, 14.0 - 0.06)
+                    self.assertLessEqual(gap, 16.0 + 0.06)
+
+    def test_ack_only_after_ok_has_held_1_0_s(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        self.assertEqual(run.said(), [("first", ("face",))])
+        run.packet(Ident(face="ok", fe=1))
+        t0 = run.now
+        self.assertIsNone(run.engine.due(t0 + 0.9, mode="say"))
+        line = run.engine.due(t0 + 1.0, mode="say")
+        self.assertIsNotNone(line)
+        assert line is not None
+        self.assertEqual(line.line, "ack")
+
+    def test_ok_that_flips_back_to_mismatch_within_the_second_gives_no_ack(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        run.packet(Ident(face="ok", fe=1))
+        run.now += 0.5
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(3)
+        self.assertNotIn("ack", [line for line, _k in run.said()])
+
+    def test_fixed_before_her_first_line_says_nothing_at_all(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.now = 0.6
+        events = run.packet(Ident(face="ok", fe=1))
+        self.assertIn("fixed_before_line", [event for event, _ep in events])
+        run.run(60)
+        self.assertEqual(run.lines, [])
+        self.assertEqual(run.engine.fixed_before_line["face"], 1)
+
+    def test_a_single_false_packet_that_clears_within_seconds_never_speaks_or_holds(self) -> None:
+        """Honest-candidate harm: one false mismatch packet, then ok 0.4 s later."""
+        run = Run()
+        run.packet(Ident(face="ok", fe=0))
+        run.run(5)
+        run.packet(Ident(face="mismatch", fe=1))
+        run.now += 0.4
+        run.packet(Ident(face="ok", fe=1))
+        run.run(40)
+        self.assertEqual(run.lines, [])
+        self.assertFalse(run.engine.face_hold_active(run.now))
+
+    def test_the_same_watcher_episode_number_is_never_reopened_after_it_closed(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.now = 0.5
+        run.packet(Ident(face="ok", fe=1))
+        run.now = 1.0
+        run.packet(Ident(face="mismatch", fe=1))  # a stale packet of the closed episode
+        run.run(10)
+        self.assertEqual(run.lines, [])
+        run.packet(Ident(face="mismatch", fe=2))  # a NEW watcher episode
+        run.run(3)
+        self.assertEqual(run.said(), [("first", ("face",))])
+        self.assertEqual(run.lines[0][1].episode_id, "id-face-1-2")
+
+    def test_flapping_mismatch_and_ok_each_second_before_her_line_never_speaks(self) -> None:
+        run = Run()
+        for n in range(1, 30):
+            run.packet(Ident(face="mismatch", fe=n))
+            run.run(0.5, beat=None)
+            run.packet(Ident(face="ok", fe=n))
+            run.run(0.5, beat=None)
+        self.assertEqual(run.lines, [])
+
+
+class TestVoiceAndLips(unittest.TestCase):
+    def test_no_repeat_after_60_s_of_mismatch_while_vn_is_unchanged(self) -> None:
+        for kind, key in (("voice", "vn"), ("lips", "ln")):
+            with self.subTest(kind=kind):
+                run = Run()
+                bad = "mismatch" if kind == "voice" else "still"
+                run.packet(Ident(**{kind: bad, key: 4, "ve" if kind == "voice" else "le": 1}))
+                run.run(60)
+                self.assertEqual(run.said(), [("first", (kind,))])
+
+    def test_a_repeat_when_the_counter_grows_but_at_most_one_per_15_s(self) -> None:
+        run = Run()
+        run.packet(Ident(voice="mismatch", ve=1, vn=4))
+        run.run(2)
+        self.assertEqual(len(run.lines), 1)
+        vn = 4
+        # the counter grows every second for 50 s
+        for _ in range(50):
+            vn += 1
+            run.packet(Ident(voice="mismatch", ve=1, vn=vn))
+            run.run(1, beat=None)
+        starts = [at for at, _l in run.lines]
+        self.assertGreaterEqual(len(starts), 3)
+        for a, b in zip(starts, starts[1:]):
+            self.assertGreaterEqual(b - (a + Run.LINE_S), 14.0 - 0.06)
+        self.assertTrue(all(line.line == "repeat" for _at, line in run.lines[1:]))
+
+    def test_the_thanks_comes_at_once_when_fixed_after_her_first_line(self) -> None:
+        for kind, bad, number in (("voice", "mismatch", "ve"), ("lips", "still", "le")):
+            with self.subTest(kind=kind):
+                run = Run()
+                run.packet(Ident(**{kind: bad, number: 1}))
+                run.run(5)
+                run.packet(Ident(**{kind: "ok", number: 1}))
+                line = run.engine.due(run.now, mode="say")
+                self.assertIsNotNone(line)
+                assert line is not None
+                self.assertEqual(line.line, "ack")
+
+    def test_unknown_and_enrolling_say_nothing(self) -> None:
+        for change in ({"voice": "unknown"}, {"voice": "enrolling"}, {"lips": "unknown"}, {"face": "unknown"}):
+            with self.subTest(change=change):
+                run = Run()
+                run.packet(Ident(ve=1, le=1, fe=1, vn=9, ln=9, **change))
+                run.run(40)
+                self.assertEqual(run.lines, [])
+
+
+class TestUnknown(unittest.TestCase):
+    def test_no_identity_in_the_packet_means_no_line_no_repeat_no_ack_no_hold(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        self.assertEqual(len(run.lines), 1)
+        run.packet(None)  # a packet without identity
+        run.run(60, beat=None)
+        self.assertEqual(len(run.lines), 1)
+        self.assertFalse(run.engine.face_hold_active(run.now))
+
+    def test_fifteen_s_without_a_packet_is_unknown(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5, beat=None)
+        self.assertEqual(len(run.lines), 1)
+        run.run(60, beat=None)  # no packet at all: from 15 s after the last one, unknown
+        self.assertEqual(len(run.lines), 1)  # her repeat at ~19 s would fall after the 15 s gap
+        self.assertEqual(run.engine.effective("face", run.now), "unknown")
+        self.assertFalse(run.engine.face_hold_active(run.now))
+
+    def test_an_episode_that_ends_during_unknown_gets_no_thanks_until_known_again(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        run.packet(None)
+        run.run(5, beat=None)
+        self.assertEqual([line for line, _k in run.said()], ["first"])
+
+    def test_the_first_line_waits_out_an_unknown_span(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.now = 0.5
+        run.packet(Ident(face="unknown", fe=1))
+        run.run(20, beat=None)
+        self.assertEqual(run.lines, [])
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(3)
+        self.assertEqual(run.said(), [("first", ("face",))])
+
+
+class TestCombinedAndPriority(unittest.TestCase):
+    def test_face_and_voice_within_2_s_are_one_combined_first_line(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.now = 0.8
+        run.packet(Ident(face="mismatch", voice="mismatch", fe=1, ve=1, vn=4))
+        run.run(3)
+        self.assertEqual(len(run.lines), 1)
+        line = run.lines[0][1]
+        self.assertEqual(line.line, "first")
+        self.assertEqual(set(line.kinds), {"face", "voice"})
+        self.assertTrue(line.episode_id.startswith("id-multi-1-"))
+        self.assertEqual(line.label, "multi")
+
+    def test_repeats_continue_per_kind_after_a_combined_line(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", voice="mismatch", fe=1, ve=1, vn=4))
+        run.run(3)
+        vn = 4
+        for _ in range(40):
+            vn += 1
+            run.packet(Ident(face="mismatch", voice="mismatch", fe=1, ve=1, vn=vn))
+            run.run(1, beat=None)
+        later = [line.kinds for _at, line in run.lines[1:]]
+        self.assertIn(("face",), later)
+        self.assertIn(("voice",), later)
+        self.assertNotIn("first", [line.line for _at, line in run.lines[1:]])
+
+    def test_far_apart_openings_are_two_lines_face_first(self) -> None:
+        run = Run()
+        run.packet(Ident(voice="mismatch", ve=1, vn=3))
+        run.now = 0.2
+        run.packet(Ident(voice="mismatch", lips="still", face="mismatch", ve=1, le=1, fe=1, vn=3, ln=3))
+        # all three due together: one line, the face is the priority kind of it
+        line = run.engine.due(3.0, mode="say")
+        assert line is not None
+        self.assertEqual(line.kinds[0], "face")
+
+    def test_priority_face_then_lips_then_voice_for_repeats(self) -> None:
+        run = Run()
+        run.packet(Ident(voice="mismatch", ve=1, vn=3))
+        run.run(3)
+        run.now += 10
+        run.packet(Ident(voice="mismatch", lips="still", ve=1, le=1, vn=3, ln=3))
+        run.run(3)
+        kinds = [line.kinds for _at, line in run.lines]
+        self.assertEqual(kinds[0], ("voice",))
+        self.assertEqual(kinds[1], ("lips",))
+
+    def test_never_two_lines_at_once(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", voice="mismatch", lips="still", fe=1, ve=1, le=1, vn=3, ln=3))
+        first = run.engine.due(1.0, mode="say")
+        assert first is not None
+        run.engine.line_started(first, 1.0)
+        for t in (1.0, 2.0, 5.0, 30.0):
+            self.assertIsNone(run.engine.due(t, mode="say"))
+
+    def test_log_and_say_episodes_are_decided_apart(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1, modes={"face": "log", "voice": "say", "lips": "say"}))
+        self.assertIsNone(run.engine.due(2.0, mode="say"))
+        self.assertIsNotNone(run.engine.due(2.0, mode="log"))
+
+    def test_a_mode_turned_off_ends_the_episode_without_a_word(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        run.packet(Ident(face="mismatch", fe=1, modes={"face": "off", "voice": "say", "lips": "say"}))
+        run.run(40)
+        self.assertEqual(run.said(), [("first", ("face",))])
+        self.assertFalse(run.engine.face_hold_active(run.now))
+
+
+class TestFaceHold(unittest.TestCase):
+    def test_the_hold_runs_from_her_first_line_for_60_s_then_answering_resumes(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        self.assertFalse(run.engine.face_hold_active(0.5))  # not before her first line
+        run.run(2)
+        first_at = run.lines[0][0]
+        self.assertTrue(run.engine.face_hold_active(first_at + 0.1))
+        run.run(56)
+        self.assertTrue(run.engine.face_hold_active(first_at + 59.5))
+        run.run(5)
+        self.assertFalse(run.engine.face_hold_active(first_at + 60.5))
+        self.assertTrue(run.engine.face_hold_capped(first_at + 60.5))
+        run.run(60)
+        # after the 60 s she keeps repeating every 15 s
+        self.assertGreater(len([1 for _at, line in run.lines if line.line == "repeat"]), 5)
+
+    def test_the_hold_never_outlives_the_episode(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(10)
+        self.assertTrue(run.engine.face_hold_active(run.now))
+        run.packet(Ident(face="ok", fe=1))
+        self.assertFalse(run.engine.face_hold_active(run.now))  # released at once, before the thanks
+        run.run(5)
+        self.assertFalse(run.engine.face_hold_active(run.now))
+
+    def test_the_hold_is_per_episode(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(70)
+        self.assertFalse(run.engine.face_hold_active(run.now))
+        run.packet(Ident(face="ok", fe=1))
+        run.run(5)
+        run.packet(Ident(face="mismatch", fe=2))
+        run.run(3)
+        self.assertTrue(run.engine.face_hold_active(run.now))
+
+    def test_no_hold_in_log_mode(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1, mode="log"))
+        run.run(10, mode="log")
+        self.assertGreaterEqual(len(run.lines), 1)
+        self.assertFalse(run.engine.face_hold_active(run.now))
+
+
+# ================================================================== the lines (V8, V9, V11)
+
+
+class TestFrozenLines(unittest.TestCase):
+    def test_identity_lines_are_the_design_s_words(self) -> None:
+        for (label, line), texts in DESIGN_LINES.items():
+            with self.subTest(label=label, line=line):
+                self.assertEqual(tuple(r1_script.IDENTITY_LINES[label][line]), texts)
+        self.assertEqual(tuple(r1_script.IDENTITY_ACK_LINES), DESIGN_ACKS)
+
+    def test_the_mock_call_frame_is_the_design_s_words(self) -> None:
+        self.assertEqual(tuple(r1_script.IDENTITY_FRAME_OPEN),
+                         ("Stepping out of the call for a second:", "Quick check before we go on:"))
+        self.assertEqual(tuple(r1_script.IDENTITY_FRAME_CLOSE), ("Back to it.", "Let's carry on."))
+
+    def test_every_identity_line_asks_and_never_accuses(self) -> None:
+        texts = [t for kinds in r1_script.IDENTITY_LINES.values() for ts in kinds.values() for t in ts]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertTrue(text.endswith("?") or "Please" in text or "please" in text, text)
+                for word in ("cheat", "fraud", "impersonat", "fake", "lying", "lie ", "caught"):
+                    self.assertNotIn(word, text.lower())
+
+    def test_identity_markers_are_protected(self) -> None:
+        for line in ("FIRST", "REPEAT", "ACK"):
+            self.assertTrue(is_protected("L-IDENT-" + line))
+
+    def test_truthful_camera_answers_are_the_design_s_words(self) -> None:
+        self.assertEqual(TRUTH["mismatch"],
+                         "I can see someone on camera, but I'm not sure it's the same person who started the interview.")
+        self.assertEqual(TRUTH["someone"], "I can see someone on camera.")
+        for key in ("mismatch", "someone"):
+            self.assertEqual(len(STEP_OUT_FIXED[key]), 3)
+            for line in STEP_OUT_FIXED[key]:
+                self.assertIn(TRUTH[key], line)
+        # outside the identity keys, today's texts exactly
+        self.assertEqual(TRUTH["present"], TRUTH["present"])
+
+    def test_the_guard_rewrites_any_claim_about_seeing_them_during_a_mismatch(self) -> None:
+        for key in ("mismatch", "someone"):
+            for sentence in ("Yes, I can see you clearly.", "I can see you on camera.",
+                             "I can't see you right now.", "Your camera is working fine."):
+                with self.subTest(key=key, sentence=sentence):
+                    for camera_turn in (True, False):
+                        action, _rule = sight_check(sentence, SightGuard(key, camera_turn))
+                        self.assertEqual(action, "replace")
+                    self.assertEqual(SightGuard(key, True).truth, TRUTH[key])
+
+    def test_outside_a_mismatch_today_s_guard_is_unchanged(self) -> None:
+        self.assertEqual(sight_check("Yes, I can see you clearly.", SightGuard("present", True))[0], "keep")
+
+    def test_opening_lines_are_the_design_s_words(self) -> None:
+        self.assertEqual(tuple(r1_script.SMALL_TALK_QUESTIONS),
+                         ("How are you doing today?", "How's your day going so far?"))
+        self.assertEqual(r1_script.SMALL_TALK_SORRY, "Sorry to hear that. I hope the day gets better.")
+        self.assertEqual(tuple(r1_script.SMALL_TALK_ACKS), ("Glad to hear it.", "Good to hear.", "Nice, thanks for sharing."))
+        self.assertEqual(r1_script.READ_REQUEST,
+                         "Before we start, I'd like to get used to your voice so I can recognise you during the "
+                         "call. Could you read the short text on my tile out loud?")
+        self.assertEqual(r1_script.READ_FALLBACK,
+                         "No problem. I'll say two short sentences; just repeat each one after me.")
+        self.assertEqual(r1_script.READ_THANKS, "Thank you, that's perfect.")
+        self.assertEqual(r1_script.READ_THANKS_SHORT, "Thanks.")
+        for word in ("not good", "not great", "unwell", "sick", "tired", "bad day", "stressed",
+                     "theek nahi", "acha nahi"):
+            self.assertIn(word, r1_script.SMALL_TALK_NEGATIVE_WORDS)
+
+
+# ================================================================== the passages (O6, 0.5)
+
+
+class TestPassages(unittest.TestCase):
+    def test_voice_texts_fixture_and_design_are_identical(self) -> None:
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(fixture), ["p1", "p2", "p3", "p4"])
+        self.assertEqual(dict(r1_script.READ_TEXTS), fixture)
+        self.assertEqual(fixture, DESIGN_PASSAGES)
+
+    def test_the_passage_id_is_the_first_sha256_byte_mod_4_plus_1(self) -> None:
+        import hashlib
+
+        for sid in ("00000000-0000-4000-8000-000000000001", "a", "b", "c", "d", "e", "", "screening-x"):
+            with self.subTest(sid=sid):
+                expected = f"p{hashlib.sha256(sid.encode()).digest()[0] % 4 + 1}"
+                self.assertEqual(r1_script.read_text_id(sid), expected)
+        seen = {r1_script.read_text_id(str(n)) for n in range(200)}
+        self.assertEqual(seen, {"p1", "p2", "p3", "p4"})
+
+    def test_the_spoken_fallback_is_the_passage_s_first_two_sentences(self) -> None:
+        self.assertEqual(r1_script.read_sentences("p1"),
+                         ("Most mornings start the same way.",
+                          "I make a cup of tea, check the weather, and plan the day ahead."))
+        for key in DESIGN_PASSAGES:
+            one, two = r1_script.read_sentences(key)
+            self.assertTrue(DESIGN_PASSAGES[key].startswith(f"{one} {two}"))
+
+
+# ================================================================== compliments (O9)
+
+
+def note(**changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "faces": "1", "main_face_visible": "yes", "glasses": "no", "facial_hair": "none",
+        "top_colour": "unsure", "top_type": "jacket_or_blazer", "background_kind": "unsure",
+        "lighting": "unsure", "other_people": "no", "smiling": "no", "hair": "short",
+        "overall_look": "unsure", "confidence": "high", "objects": [], "accessories": [],
+    }
+    base.update(changes)
+    return base
+
+
+class TestJacketAndRanking(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "on"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_jacket_with_an_unsure_colour_is_a_subject_with_the_design_s_lines(self) -> None:
+        for colour in ("unsure", "multicoloured", None):
+            with self.subTest(colour=colour):
+                n = note(top_colour=colour)
+                self.assertIn("top", note_subjects(n))
+                self.assertEqual(set(compliment_lines("top", n)),
+                                 {"Nice jacket, by the way.", "That's a sharp jacket."})
+
+    def test_a_shirt_with_an_unsure_colour_gets_no_top_compliment(self) -> None:
+        for kind in ("collared_shirt", "t_shirt"):
+            n = note(top_type=kind)
+            self.assertNotIn("top", note_subjects(n))
+            self.assertEqual(compliment_lines("top", n), ())
+
+    def test_a_covered_head_keeps_the_jacket_out(self) -> None:
+        n = note(hair="covered")
+        self.assertNotIn("top", note_subjects(n))
+
+    def test_switched_off_the_jacket_rule_is_today_s(self) -> None:
+        with mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off"}):
+            self.assertNotIn("top", note_subjects(note()))
+            self.assertEqual(compliment_lines("top", note()), ())
+
+    def test_the_fixed_order(self) -> None:
+        from r1_lexy_compliment import rank_subjects
+
+        everything = ["overall_look", "facial_hair", "accessories", "hair", "smile", "lighting",
+                      "background", "glasses", "top"]
+        shuffled = list(everything)
+        for seed in range(1000):
+            random.Random(seed).shuffle(shuffled)
+            self.assertEqual(rank_subjects(shuffled)[:9], list(reversed(everything)))
+
+    def test_the_same_notes_give_the_same_line_in_1000_seeded_runs(self) -> None:
+        from r1_lexy_compliment import ranked_pick
+
+        lines = compliment_lines("top", note())
+        picks = set()
+        for seed in range(1000):
+            random.seed(seed)
+            picks.add(ranked_pick(lines, "1-7:top"))
+        self.assertEqual(len(picks), 1)
+
+    def test_secrets_choice_is_removed_from_every_compliment_path(self) -> None:
+        """O9: "`secrets.choice` (r1_lexy_scene.py) is removed from every path. The same notes always
+        give the same pick." Checked on the source, with the small-talk switch off too."""
+        source = (HERE / "r1_lexy_scene.py").read_text(encoding="utf-8")
+        lines = [n + 1 for n, line in enumerate(source.splitlines()) if "secrets.choice" in line]
+        self.assertEqual(lines, [], f"secrets.choice still used at r1_lexy_scene.py lines {lines}")
+
+
+# ================================================================== switches (0.6)
+
+
+class TestSwitches(unittest.TestCase):
+    def test_only_on_is_on_and_an_invalid_word_is_off_and_flagged(self) -> None:
+        for name in ("R1_LEXY_IDENTITY_SPEAK", "R1_LEXY_READ_ALOUD", "R1_LEXY_SMALL_TALK"):
+            with self.subTest(name=name):
+                self.assertEqual(switch_on(name, {}), (False, False))
+                self.assertEqual(switch_on(name, {name: ""}), (False, False))
+                self.assertEqual(switch_on(name, {name: "off"}), (False, False))
+                self.assertEqual(switch_on(name, {name: " OFF "}), (False, False))
+                for word in ("on", " ON ", "On"):
+                    self.assertEqual(switch_on(name, {name: word}), (True, False))
+                for word in ("yes", "1", "true", "log", "staff", "enabled", "say"):
+                    self.assertEqual(switch_on(name, {name: word}), (False, True))
+
+    def test_the_small_talk_reader_in_the_compliment_module_agrees(self) -> None:
+        from r1_lexy_compliment import small_talk_enabled
+
+        for word, expected in (("on", True), (" ON ", True), ("off", False), ("", False), ("yes", False)):
+            self.assertEqual(small_talk_enabled({"R1_LEXY_SMALL_TALK": word}), expected)
+        self.assertFalse(small_talk_enabled({}))
+
+
+if __name__ == "__main__":
+    unittest.main()

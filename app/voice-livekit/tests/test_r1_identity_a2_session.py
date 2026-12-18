@@ -1,0 +1,671 @@
+"""Independent session tests of design v2 packet A2: Lexy's identity episodes in a running interview.
+
+Written from the design (``design-v2.md``: section 0, rules V1-V12, the A2 test list), not from the
+builder's code or claims.  The real ``R1Interview.run`` runs on the fakes of ``test_r1_core`` and
+the Meet harness of ``test_r1_meet_media`` (through ``test_r1_face_session_independent.FaceCase``):
+a manual clock, presence packets on ``r1presence`` carrying the relayed ``identity`` object, and an
+in-memory utterance poster.  No LiveKit SDK, no network, no audio.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import r1_identity_episode  # noqa: E402
+import r1_session  # noqa: E402
+import r1_script  # noqa: E402
+from r1_face_lines import FIXED_LINES  # noqa: E402
+from r1_lexy_sight import TRUTH  # noqa: E402
+from r1_phases import R1Phase  # noqa: E402
+from r1_tts import LEARNER  # noqa: E402
+from tests.test_r1_core import (  # noqa: E402
+    capture_r1_logs,
+    error_types,
+    setUpModule,  # noqa: F401 - the structured logger stays quiet in this module too
+    tearDownModule,  # noqa: F401
+)
+from tests.test_r1_face_session_independent import FaceCase  # noqa: E402
+
+IDENT_TEXTS = {
+    text for kinds in r1_script.IDENTITY_LINES.values() for texts in kinds.values() for text in texts
+} | set(r1_script.IDENTITY_ACK_LINES)
+FRAME_OPEN = tuple(r1_script.IDENTITY_FRAME_OPEN)
+
+
+def ident(face: str = "ok", voice: str = "ok", lips: str = "ok", *, fe: int = 0, ve: int = 0, le: int = 0,
+          vn: int = 0, ln: int = 0, mode: str = "say", modes: dict | None = None) -> dict[str, Any]:
+    return {
+        "v": 1, "face": face, "voice": voice, "lips": lips, "tmpl": "locked",
+        "fe": fe, "ve": ve, "le": le, "vn": vn, "ln": ln,
+        "modes": modes or {"face": mode, "voice": mode, "lips": mode},
+    }
+
+
+def is_ident(text: str) -> bool:
+    return text in IDENT_TEXTS or any(text.startswith(opener) for opener in FRAME_OPEN)
+
+
+class IdentCase(FaceCase):
+    async def boot_ident(self, speak: str | None = "on", *, face: str | None = None, sight: str = "on",
+                         session: str = "timed", extra_env: dict | None = None, **kwargs: Any) -> SimpleNamespace:
+        env = dict(extra_env or {})
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("R1_LEXY_IDENTITY_SPEAK", "R1_LEXY_READ_ALOUD", "R1_LEXY_SMALL_TALK"):
+            if name not in env:
+                os.environ.pop(name, None)
+        if speak is not None:
+            os.environ["R1_LEXY_IDENTITY_SPEAK"] = speak
+        sim = await self.boot_face(face, session=session, sight=sight, **kwargs)
+
+        async def poster(body: Any) -> tuple[int, str]:
+            sim.poster_calls += 1
+            sim.posts.append(body)
+            return 200, "ok"
+
+        sim.interview._face_poster = poster  # every utterance row, face or identity
+        return sim
+
+    def ipacket(self, sim: SimpleNamespace, face_word: str = "present", **ident_kwargs: Any) -> None:
+        """One presence packet with the relayed identity (no face_mode: the face switch is its own)."""
+        mode = ident_kwargs.pop("face_mode", None)
+        self.send(sim, face_word, mode=mode, identity=ident(**ident_kwargs))
+
+    async def ibeat(self, sim: SimpleNamespace, seconds: float, face_word: str = "present", *,
+                    step: float = 0.5, every: float = 4.0, **ident_kwargs: Any) -> None:
+        since = 0.0
+        remaining = seconds
+        while remaining > 1e-9:
+            dt = min(step, remaining)
+            await self.tick(sim, dt, step=dt)
+            remaining -= dt
+            since += dt
+            if since >= every - 1e-9:
+                since = 0.0
+                self.ipacket(sim, face_word, **dict(ident_kwargs))
+
+    def ident_said(self, sim: SimpleNamespace) -> list[str]:
+        return [text for _at, who, text in sim.transcript if who == "Lexy" and is_ident(text)]
+
+    def ident_timed(self, sim: SimpleNamespace) -> list[tuple[float, str]]:
+        return [(at, text) for at, who, text in sim.transcript if who == "Lexy" and is_ident(text)]
+
+    def ident_rows(self, sim: SimpleNamespace) -> list[dict]:
+        return [row for row in self.rows(sim) if str(row.get("episode_id", "")).startswith("id-")]
+
+    async def candidate(self, sim: SimpleNamespace, text: str) -> bool:
+        """The candidate says something; True when the turn was answered (handled as a normal turn
+        and kept as context), False when it was held (StopResponse, not in the history)."""
+        sim.transcript.append((round(sim.clock.value, 1), "Candidate", text))
+        sim.session.emit("user_input_transcribed", SimpleNamespace(is_final=True, transcript=text))
+        await self.settle()
+        try:
+            await sim.session.agent.on_user_turn_completed(
+                None, SimpleNamespace(text_content=text, id=f"msg_ident_{len(sim.transcript)}")
+            )
+            stopped = False
+        except r1_session.StopResponse:
+            stopped = True
+        await self.settle()
+        await self.played_out(sim)
+        return not stopped and any(item.get("text") == text for item in sim.interview._history)
+
+
+# ======================================================================== switched off (byte for byte)
+
+
+class TestOffIsToday(IdentCase):
+    async def _scripted_run(self, speak: str | None, with_identity: bool) -> tuple[list, list, list]:
+        sim = await self.boot_ident(speak)
+        await self.in_icebreaker(sim)
+        for n in range(10):
+            if with_identity:
+                self.ipacket(sim, face="mismatch", voice="mismatch", lips="still", fe=1, ve=1, le=1,
+                             vn=n * 3, ln=n * 3)
+            else:
+                self.send(sim, "present", mode=None)
+            await self.tick(sim, 4)
+        await self.candidate(sim, "I have worked in retail for three years and I enjoy talking to people.")
+        await self.tick(sim, 5)
+        phases = [item[1].get("phase") for item in self.order
+                  if isinstance(item, tuple) and len(item) == 2 and item[0] == "attributes"
+                  and "phase" in item[1]]
+        transcript = [(who, text) for _at, who, text in sim.transcript]
+        await self.stop(sim)
+        return transcript, list(sim.posts), phases
+
+    async def test_unset_off_and_an_invalid_word_say_and_store_exactly_what_today_does(self) -> None:
+        baseline, base_posts, base_phases = await self._scripted_run(None, with_identity=False)
+        self.assertEqual(base_posts, [])
+        for speak in (None, "off", "maybe", "1", "staff"):
+            with self.subTest(speak=speak):
+                self.order.clear()
+                with capture_r1_logs() as logs:
+                    transcript, posts, phases = await self._scripted_run(speak, with_identity=True)
+                self.assertEqual(transcript, baseline)
+                self.assertEqual(posts, [])
+                self.assertNotIn("paused_face", phases)
+                types = [t for t in error_types(logs) if t.startswith("r1_identity")]
+                if speak in (None, "off"):
+                    self.assertEqual(types, [])
+                else:
+                    self.assertEqual(types, ["r1_identity_switch_invalid"])  # one alert per read
+
+    async def test_switched_off_builds_no_runtime_and_the_camera_answer_is_today_s(self) -> None:
+        sim = await self.boot_ident("off")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick(sim, 3)
+        self.assertIsNone(sim.interview._ident)
+        state = sim.interview._sight_camera_turn("Can you see me?")
+        self.assertIsNotNone(state)
+        self.assertEqual(state.key, "present")
+
+    async def test_switch_on_but_sight_off_does_nothing(self) -> None:
+        sim = await self.boot_ident("on", sight="off")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick(sim, 10)
+        self.assertIsNone(sim.interview._ident)
+        self.assertEqual(self.ident_said(sim), [])
+
+    async def test_switch_on_without_identity_in_any_packet_is_silent(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        for _ in range(8):
+            self.send(sim, "present", mode=None)
+            await self.tick(sim, 4)
+        self.assertEqual(self.ident_said(sim), [])
+        self.assertEqual(sim.posts, [])
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+
+
+# ======================================================================== log mode (V10)
+
+
+class TestLogMode(IdentCase):
+    async def test_log_says_holds_and_writes_nothing_and_logs_each_would_be_line(self) -> None:
+        with mock.patch.object(r1_identity_episode, "LOG_TICK_S", 0.005), capture_r1_logs() as logs:
+            sim = await self.boot_ident("on")
+            await self.in_icebreaker(sim)
+            interrupts = sim.session.interrupts
+            phases = []
+            self.ipacket(sim, face="mismatch", fe=1, mode="log")
+            for _ in range(80):  # 40 s, the log tick runs on loop time
+                await self.tick(sim, 0.5, step=0.5)
+                await asyncio.sleep(0.01)
+                phases.append(sim.interview.machine.phase)
+                if _ % 8 == 0:
+                    self.ipacket(sim, face="mismatch", fe=1, mode="log")
+            replies = await self.candidate(sim, "Sorry, I was adjusting my camera there.")
+            self.ipacket(sim, face="ok", fe=1, mode="log")
+            for _ in range(20):
+                await self.tick(sim, 0.25, step=0.25)
+                await asyncio.sleep(0.01)
+        self.assertEqual(self.ident_said(sim), [])
+        self.assertNotIn(R1Phase.PAUSED_MEDIA, phases)
+        self.assertEqual(sim.session.interrupts, interrupts)
+        self.assertEqual(self.ident_rows(sim), [])
+        self.assertTrue(replies)  # answered: nothing is held in log mode
+        lines = [line for line in logs if line.get("error_type") == "r1_identity_line"]
+        self.assertTrue(lines)
+        self.assertTrue(all(line.get("rejection_reason") == "would_say" for line in lines))
+        kinds = [line.get("schema") for line in lines]
+        self.assertEqual(kinds[0], "first")
+        self.assertIn("repeat", kinds)
+        self.assertEqual(kinds[-1], "ack")
+        self.assertEqual(kinds.count("first"), 1)
+        for line in lines:  # closed fields only: kind, rule, phase
+            self.assertEqual(line.get("error_category"), "face")
+            for key in ("text", "transcript", "content"):
+                self.assertNotIn(key, line)
+
+    async def test_log_mode_camera_answer_is_i_can_see_someone(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1, mode="log")
+        await self.tick(sim, 1)
+        state = sim.interview._sight_camera_turn("Can you see me?")
+        self.assertIsNotNone(state)
+        self.assertEqual(state.key, "someone")
+        self.assertEqual(TRUTH[state.key], "I can see someone on camera.")
+
+
+# ======================================================================== the wrong face (V3-V5, V7)
+
+
+class TestWrongFace(IdentCase):
+    async def test_first_line_about_1_s_after_mismatch_then_repeats_every_15_s(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        sent = sim.clock.value
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick(sim, 0.75, step=0.25)
+        self.assertEqual(self.ident_said(sim), [])  # not before 1.0 s
+        await self.ibeat(sim, 1.0, step=0.25, face="mismatch", fe=1)
+        timed = self.ident_timed(sim)
+        self.assertEqual(len(timed), 1)
+        self.assertIn(timed[0][1], r1_script.IDENTITY_LINES["face"]["first"])
+        self.assertGreaterEqual(timed[0][0] - sent, 1.0 - 0.01)
+        self.assertLessEqual(timed[0][0] - sent, 1.0 + 0.3)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+        await self.ibeat(sim, 80, step=0.25, face="mismatch", fe=1)
+        timed = self.ident_timed(sim)
+        self.assertGreaterEqual(len(timed), 5)
+        first_at = timed[0][0]
+        for (a, ta), (b, tb) in zip(timed, timed[1:]):
+            self.assertIn(tb, r1_script.IDENTITY_LINES["face"]["repeat"])
+            if b > first_at + 60:
+                continue  # inside the 60 s hold here; after it, see the next test
+            # the fake plays a line in (words / 2.5) s on the manual clock; the gap is from its end
+            gap = b - (a + max(1.0, len(ta.split()) / 2.5))
+            self.assertGreaterEqual(gap, 14.0 - 0.3)
+            self.assertLessEqual(gap, 16.0 + 0.3)
+        texts = [t for _a, t in timed]
+        for x, y in zip(texts, texts[1:]):
+            self.assertNotEqual(x, y)  # never the same variant twice in a row
+
+    async def test_after_the_60_s_hold_she_keeps_repeating_every_15_s(self) -> None:
+        """Design line 677: after 60 s she keeps repeating every 15 s (turns answered again).
+        Her other lines (the question said again) may delay a repeat while she speaks plus the 3 s
+        gap (V3), never more: the quiet time between two repeats stays within 15 + 1 + 3 s."""
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 150, step=0.25, face="mismatch", fe=1)
+        lexy = [(at, text) for at, who, text in sim.transcript if who == "Lexy"]
+        timed = self.ident_timed(sim)
+        first_at = timed[0][0]
+        late = [(at, text) for at, text in timed if at > first_at + 60]
+        self.assertGreaterEqual(len(late), 2, lexy)
+
+        def length(text: str) -> float:
+            return max(1.0, len(text.split()) / 2.5)
+
+        for (a, ta), (b, _tb) in zip(late, late[1:]):
+            end = a + length(ta)
+            other = sum(length(t) for at, t in lexy if end <= at < b and not is_ident(t))
+            quiet = (b - end) - other
+            self.assertLessEqual(quiet, 15.0 + 1.0 + 3.0 + 0.5, (a, b, lexy))
+
+    async def test_held_for_60_s_then_answered_again_and_the_thanks_after_1_s_of_ok(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 2, step=0.25, face="mismatch", fe=1)
+        first_at = self.ident_timed(sim)[0][0]
+        replies = await self.candidate(sim, "Yes it is me, I just moved my laptop a little bit.")
+        self.assertFalse(replies)
+        held = [row for row in self.rows(sim) if row.get("kind") == "candidate_held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0]["episode_id"], "id-face-1-1")
+        await self.ibeat(sim, 30, face="mismatch", fe=1)
+        replies = await self.candidate(sim, "It's really me, I promise. Shall we go on with the question?")
+        self.assertFalse(replies)
+        self.assertEqual(len([r for r in self.rows(sim) if r.get("kind") == "candidate_held"]), 2)
+        # past 60 s after her first line: answered and scored again, while she keeps repeating
+        await self.ibeat(sim, max(0.0, first_at + 61 - sim.clock.value), face="mismatch", fe=1)
+        repeats_before = len(self.ident_said(sim))
+        replies = await self.candidate(sim, "I have worked in retail for three years and I enjoy it a lot.")
+        self.assertTrue(replies)
+        self.assertEqual(len([r for r in self.rows(sim) if r.get("kind") == "candidate_held"]), 2)
+        await self.ibeat(sim, 32, face="mismatch", fe=1)
+        self.assertGreater(len(self.ident_said(sim)), repeats_before)
+        # fixed: the thanks after 1.0 s of ok
+        self.ipacket(sim, face="ok", fe=1)
+        await self.tick(sim, 0.75, step=0.25)
+        self.assertNotIn(self.ident_said(sim)[-1], r1_script.IDENTITY_ACK_LINES)
+        await self.ibeat(sim, 2, step=0.25, face="ok", fe=1)
+        self.assertIn(self.ident_said(sim)[-1], r1_script.IDENTITY_ACK_LINES)
+        await self.tick(sim, 3)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+
+    async def test_the_end_of_the_episode_releases_the_hold_at_once(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 5, step=0.25, face="mismatch", fe=1)
+        self.ipacket(sim, face="ok", fe=1)
+        await self.ibeat(sim, 3, step=0.25, face="ok", fe=1)
+        replies = await self.candidate(sim, "Sorry about that, my brother walked past the camera just now.")
+        self.assertTrue(replies)
+        self.assertEqual(len([r for r in self.rows(sim) if r.get("kind") == "candidate_held"]), 0)
+
+    async def test_utterance_rows_are_bot_identity_kinds_with_the_episode_id(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=4)
+        await self.ibeat(sim, 20, step=0.25, face="mismatch", fe=4)
+        self.ipacket(sim, face="ok", fe=4)
+        await self.ibeat(sim, 4, step=0.25, face="ok", fe=4)
+        await self.posted_all(sim)
+        bot = [row for row in self.ident_rows(sim) if row["speaker"] == "bot"]
+        self.assertEqual([row["kind"] for row in bot], ["identity_first", "identity_repeat", "identity_ack"])
+        for row in bot:
+            self.assertEqual(row["episode_id"], "id-face-1-4")
+            self.assertEqual(row["source"], "fixed")
+            self.assertIn(row["text"], IDENT_TEXTS)
+        # her identity lines never reach a model's context
+        self.assertFalse([item for item in sim.interview._history if item.get("text") in IDENT_TEXTS])
+
+    async def test_a_single_false_mismatch_that_clears_in_half_a_second_is_never_heard(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick(sim, 0.5, step=0.25)
+        self.ipacket(sim, face="ok", fe=1)
+        await self.ibeat(sim, 30, face="ok", fe=1)
+        self.assertEqual(self.ident_said(sim), [])
+        self.assertEqual(self.ident_rows(sim), [])
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+        self.assertTrue(await self.candidate(sim, "I have been in sales for three years now, mostly retail."))
+
+    async def posted_all(self, sim: SimpleNamespace) -> None:
+        rt = sim.interview._ident
+        for _ in range(100):
+            if rt is None or not [t for t in rt.posts if not t.done()]:
+                break
+            await asyncio.sleep(0)
+        await self.settle()
+
+
+# ======================================================================== voice and lips (V4, V7)
+
+
+class TestVoiceAndLips(IdentCase):
+    async def test_one_reply_is_held_then_the_next_is_answered(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, voice="mismatch", ve=1, vn=4)
+        await self.ibeat(sim, 2, step=0.25, voice="mismatch", ve=1, vn=4)
+        said = self.ident_said(sim)
+        self.assertEqual(len(said), 1)
+        self.assertIn(said[0], r1_script.IDENTITY_LINES["voice"]["first"])
+        first = await self.candidate(sim, "Yes, that is me speaking, sorry about the noise here.")
+        self.assertFalse(first)
+        held = [row for row in self.rows(sim) if row.get("kind") == "candidate_held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0]["episode_id"], "id-voice-1-1")
+        await self.tick(sim, 3)
+        second = await self.candidate(sim, "I have worked in retail sales for three years now.")
+        self.assertTrue(second)
+        self.assertEqual(len([r for r in self.rows(sim) if r.get("kind") == "candidate_held"]), 1)
+
+    async def test_the_reply_window_closes_after_8_s_without_a_reply(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, lips="still", le=1, ln=6)
+        await self.ibeat(sim, 2, step=0.25, lips="still", le=1, ln=6)
+        self.assertEqual(len(self.ident_said(sim)), 1)
+        await self.ibeat(sim, 9, step=0.5, lips="still", le=1, ln=6)
+        self.assertIsNot(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+        self.assertTrue(await self.candidate(sim, "Sorry, I was thinking about the question for a bit."))
+
+    async def test_repeats_only_while_the_counter_grows(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, voice="mismatch", ve=1, vn=4)
+        await self.ibeat(sim, 60, voice="mismatch", ve=1, vn=4)
+        self.assertEqual(len(self.ident_said(sim)), 1)  # vn never grew: no repeat
+        vn = 4
+        for _ in range(10):
+            vn += 2
+            self.ipacket(sim, voice="mismatch", ve=1, vn=vn)
+            await self.tick(sim, 4)
+        timed = self.ident_timed(sim)
+        self.assertGreaterEqual(len(timed), 2)
+        for (a, ta), (b, tb) in zip(timed, timed[1:]):  # at most one per 15 s from her line's end
+            self.assertIn(tb, r1_script.IDENTITY_LINES["voice"]["repeat"])
+            self.assertGreaterEqual(b - (a + max(1.0, len(ta.split()) / 2.5)), 14.0 - 0.3)
+
+    async def test_unknown_says_nothing(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        for _ in range(10):
+            self.ipacket(sim, face="unknown", voice="unknown", lips="unknown", fe=1, ve=1, le=1, vn=9, ln=9)
+            await self.tick(sim, 4)
+        self.assertEqual(self.ident_said(sim), [])
+
+    async def test_the_thanks_when_the_voice_is_fixed(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, voice="mismatch", ve=1, vn=4)
+        await self.ibeat(sim, 2, step=0.25, voice="mismatch", ve=1, vn=4)
+        await self.tick(sim, 10)
+        self.ipacket(sim, voice="ok", ve=1, vn=4)
+        await self.tick(sim, 4)
+        self.assertIn(self.ident_said(sim)[-1], r1_script.IDENTITY_ACK_LINES)
+
+
+# ======================================================================== failures (V7)
+
+
+class TestFailures(IdentCase):
+    async def test_three_failures_switch_identity_off_and_the_face_missing_lines_still_work(self) -> None:
+        with capture_r1_logs() as logs:
+            sim = await self.boot_ident("on", face="on")
+            await self.in_icebreaker(sim)
+            rt = sim.interview._ident
+            self.assertIsNotNone(rt)
+            with mock.patch.object(rt.ident, "observe", side_effect=RuntimeError("boom")):
+                for _ in range(3):
+                    self.ipacket(sim, face="mismatch", fe=1, face_mode="say")
+                    await self.tick(sim, 1)
+            self.assertTrue(rt.dead)
+            self.ipacket(sim, face="mismatch", fe=2, face_mode="say")
+            await self.tick(sim, 20)
+            self.assertEqual(self.ident_said(sim), [])
+            self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+            # the face-missing episode still speaks
+            self.send(sim, "absent", episode="9-1")
+            await self.tick(sim, 3)
+        self.assertIn(self.face_said(sim)[0], FIXED_LINES["first"])
+        self.assertEqual(error_types(logs).count("r1_identity_off"), 1)
+        self.assertEqual(sim.interview._face_switch, "on")
+
+    async def test_a_failing_hold_never_ends_the_interview(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        with mock.patch.object(type(sim.interview), "_ident_speak", side_effect=RuntimeError("tts down")):
+            self.ipacket(sim, face="mismatch", fe=1)
+            await self.ibeat(sim, 10, face="mismatch", fe=1)
+        self.assertEqual(sim.early_ends, [])
+        self.assertIn(sim.interview.machine.phase, (R1Phase.ICEBREAKER, R1Phase.PAUSED_MEDIA))
+        await self.ibeat(sim, 5, face="ok", fe=1)
+        self.assertEqual(sim.early_ends, [])
+
+
+# ======================================================================== the coordinator (V1, V3)
+
+
+class TestCoordinator(IdentCase):
+    async def test_face_missing_first_then_identity_only_after_its_thanks_and_3_s(self) -> None:
+        sim = await self.boot_ident("on", face="on")
+        await self.in_icebreaker(sim)
+        holds = []
+        orig = sim.interview._ident_hold
+
+        async def spy() -> Any:
+            face = sim.interview._face
+            holds.append(bool(face is not None and face.holding))
+            return await orig()
+
+        sim.interview._ident_hold = spy  # type: ignore[method-assign]
+        # the face is missing AND a voice mismatch is open at the same moment
+        self.send(sim, "absent", mode="say", episode="1-1", identity=ident(voice="mismatch", ve=1, vn=4))
+        await self.tick(sim, 3, step=0.25)
+        self.assertEqual(self.ident_said(sim), [])
+        self.assertIn(self.face_said(sim)[0], FIXED_LINES["first"])
+        for _ in range(4):
+            self.send(sim, "absent", mode="say", episode="1-1", identity=ident(voice="mismatch", ve=1, vn=4))
+            await self.tick(sim, 3, step=0.5)
+        self.assertEqual(self.ident_said(sim), [])
+        self.send(sim, "present", mode="say", episode="1-1", identity=ident(voice="mismatch", ve=1, vn=4))
+        await self.tick(sim, 12, step=0.25)
+        timeline = [(at, text) for at, who, text in sim.transcript if who == "Lexy"]
+        face_ack = [at for at, text in timeline if text in FIXED_LINES["ack"]]
+        ident_at = [at for at, text in timeline if is_ident(text)]
+        self.assertTrue(face_ack, timeline)
+        self.assertTrue(ident_at, timeline)
+        self.assertGreater(ident_at[0], face_ack[0])
+        ack_text = next(text for at, text in timeline if text in FIXED_LINES["ack"])
+        ack_end = face_ack[0] + max(1.0, len(ack_text.split()) / 2.5)
+        self.assertGreaterEqual(ident_at[0] - ack_end, 3.0 - 0.01)  # V1: 3 s after the other line
+        self.assertFalse(any(holds))  # never two holds
+
+    async def test_never_two_identity_lines_queued_or_spoken_over_each_other(self) -> None:
+        sim = await self.boot_ident("on", session="queue")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", voice="mismatch", lips="still", fe=1, ve=1, le=1, vn=3, ln=3)
+        await self.tick(sim, 0.5, step=0.25)
+        self.ipacket(sim, face="mismatch", voice="mismatch", lips="still", fe=1, ve=1, le=1, vn=3, ln=3)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", voice="mismatch", lips="still",
+                         fe=1, ve=1, le=1, vn=3, ln=3)
+        plays = [text for text in self.plays(sim) if is_ident(text)]
+        self.assertEqual(len(plays), 1)  # one combined first line, not three
+        self.assertEqual(plays[0], r1_script.IDENTITY_LINES["multi"]["first"][0])
+
+
+# ======================================================================== truthful answers (V11)
+
+
+class TestTruthfulAnswers(IdentCase):
+    async def test_during_a_mismatch_she_never_claims_to_see_the_candidate(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick(sim, 0.25, step=0.25)
+        state = sim.interview._sight_camera_turn("Can you see me?")
+        self.assertEqual(state.key, "mismatch")
+        self.assertEqual(TRUTH[state.key],
+                         "I can see someone on camera, but I'm not sure it's the same person who started the interview.")
+        guard = sim.interview._sight_guard_for(SimpleNamespace(sight_turn=True))
+        self.assertEqual(guard.state_key, "mismatch")
+        self.assertTrue(sim.interview._ident_blocks_scene())
+        self.ipacket(sim, face="ok", fe=1)
+        await self.tick(sim, 0.25, step=0.25)
+        # an episode closed before her line: back to today's answer at once
+        self.assertEqual(sim.interview._sight_camera_turn("Can you see me?").key, "present")
+
+
+# ======================================================================== the mock call (V9)
+
+
+class TestMockCall(IdentCase):
+    async def test_framed_lines_r_frozen_the_learner_line_replayed_and_the_rows(self) -> None:
+        sim = await self.boot_ident("on", session="queue")
+        await self.in_icebreaker(sim)
+        await self.advance_to_roleplay(SimpleNamespace(clock=sim.clock, interview=sim.interview, session=sim.session))
+        await self.played_out(sim)
+        session, interview = sim.session, sim.interview
+        learner = "Honestly I'm not sure I have the time for a course like this right now."
+        session.held.add(learner)
+        task = asyncio.ensure_future(
+            interview._say_text(learner, interruptible=True, marker="L-TEST-LEARNER", voice=LEARNER)
+        )
+        await self.settle()
+        r_before = interview.machine.roleplay_elapsed
+        self.ipacket(sim, voice="mismatch", ve=1, vn=4)
+        await asyncio.sleep(1.2)  # her learner line never pauses: at most 1.0 s (loop clock)
+        await self.tick(sim, 1.0, step=0.25)
+        session.held.discard(learner)
+        samples = []
+        for _ in range(60):
+            await self.tick(sim, 0.5, step=0.5)
+            samples.append((sim.clock.value, interview.machine.roleplay_elapsed))
+        await asyncio.wait_for(task, 5)
+        lexy = [text for _at, who, text in sim.transcript if who == "Lexy" and is_ident(text)]
+        self.assertTrue(lexy)
+        framed = lexy[0]
+        self.assertTrue(framed.startswith(FRAME_OPEN), framed)
+        self.assertTrue(framed.endswith(tuple(r1_script.IDENTITY_FRAME_CLOSE)), framed)
+        self.assertTrue(any(line in framed for line in r1_script.IDENTITY_LINES["voice"]["first"]))
+        plays = self.plays(sim)
+        at = max(i for i, text in enumerate(plays) if text == framed)
+        self.assertIn(learner, plays[at + 1:])  # the learner line is said again after the frame
+        self.assertEqual(plays.count(learner), 2)
+        self.assertIs(interview.machine.phase, R1Phase.ROLEPLAY)
+        # R did not run while she stepped out (the frame and the reply window)
+        # R does not run from her identity line until the learner line is said again
+        replay_at = [at for at, who, text in sim.transcript if text == learner][-1]
+        frame_at = [at for at, who, text in sim.transcript if text == framed][0]
+        self.assertGreater(replay_at, frame_at)
+        frame_end = frame_at + len(framed.split()) / 2.5
+        inside = [r for t, r in samples if frame_at + 0.5 <= t <= replay_at - 0.5]
+        if inside:
+            self.assertLessEqual(max(inside) - min(inside), 0.51, samples)  # R frozen while she steps out
+        del r_before, frame_end
+        rows = self.rows(sim)
+        kinds = [row.get("kind") for row in rows]
+        # V9 and A2 test 9: the frame is written as a ``step_out`` row
+        self.assertIn("step_out", kinds, kinds)
+        ident_bot = [row for row in rows if row.get("speaker") == "bot" and str(row.get("kind", "")).startswith("identity_")]
+        self.assertTrue(ident_bot)
+        self.assertTrue(all(row["episode_id"] == "id-voice-1-1" for row in ident_bot))
+
+
+# ======================================================================== honest-candidate harm: the opening
+
+
+class TestDuringTheReadAloud(IdentCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        from tests.test_r1_identity_a2_opening import FAST
+
+        for name, value in FAST.items():
+            patcher = mock.patch.object(r1_session, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def test_a_mismatch_during_the_read_aloud_never_talks_over_it_and_readtext_is_cleared(self) -> None:
+        sim = await self.boot_ident("on", extra_env={"R1_LEXY_READ_ALOUD": "on"})
+        await self.until(lambda: r1_script.READ_REQUEST in [t for _a, _w, t in sim.transcript], 10)
+        await self.settle()
+        self.ipacket(sim, face="mismatch", voice="mismatch", fe=1, ve=1, vn=5)
+        sim.interview._user_state = "speaking"  # the candidate reads the passage
+        for _ in range(4):
+            await asyncio.sleep(0.1)
+            await self.tick(sim, 0.5, step=0.5)
+        sim.interview._user_state = "listening"
+        await self.until(lambda: r1_script.READ_THANKS in [t for _a, _w, t in sim.transcript], 10)
+        lexy = [text for _at, who, text in sim.transcript if who == "Lexy"]
+        start, end = lexy.index(r1_script.READ_REQUEST), lexy.index(r1_script.READ_THANKS)
+        self.assertFalse([t for t in lexy[start:end + 1] if is_ident(t)], lexy)
+        writes = [item[1]["readtext"] for item in self.order if isinstance(item, tuple) and len(item) == 2
+                  and item[0] == "attributes" and "readtext" in item[1]]
+        self.assertEqual(writes[-1], "")
+
+
+class TestMediaPauseTakesOver(IdentCase):
+    async def test_the_camera_going_off_during_an_identity_hold_takes_over(self) -> None:
+        """V1: the media pause outranks identity speech; it is never talked over."""
+        from tests.test_r1_meet_media import PAUSE_LINES
+
+        sim = await self.boot_ident("on", media="on", mic="on", cam="on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+        self.assertEqual(len(self.ident_said(sim)), 1)
+        self.media(sim, cam="off")
+        await self.ibeat(sim, 10, step=0.5, face="mismatch", fe=1)  # a plain camera pause needs about 5 s
+        lexy = [text for _at, who, text in sim.transcript if who == "Lexy"]
+        self.assertIn(PAUSE_LINES["cam"], lexy, lexy)
+        at = lexy.index(PAUSE_LINES["cam"])
+        await self.ibeat(sim, 30, face="mismatch", fe=1)
+        later = [text for _at, who, text in sim.transcript if who == "Lexy"][at + 1:]
+        self.assertFalse([t for t in later if is_ident(t)], later)  # no identity line during the pause
+
+
+if __name__ == "__main__":
+    unittest.main()
