@@ -83,6 +83,9 @@ _PRESENCE_STILL_STOP = frozenset({"stale_epoch", "erased", "not_found", "unautho
 PRESENCE_STILL_MAX_BYTES = 307_200
 #: PR 4: this machine's monotonic clock (seconds), the other half of ``fast_absent_ms``
 presence_mono_s = time.monotonic
+#: A1 review M1: the live hub's ``identity_stats`` are made at most this often (or the health beat,
+#: if faster), never on every 200 ms tick; the final snapshot always makes them
+IDENTITY_STATS_EVERY_S = 5.0
 CLOSE_ERASED = 4005
 FINISH_BACKLOG_S = 10.0
 
@@ -161,6 +164,7 @@ class LiveSession:
     # A1: class defaults too (identity state and numbers; None = nothing new is sent)
     _identity_latest: IdentityState | None = None
     _identity_stats: dict[str, object] | None = None
+    _stats_at = float("-inf")
 
     def __init__(
         self,
@@ -449,7 +453,7 @@ class LiveSession:
             self._pipeline.finish(self._ended_by)
         except Exception:
             self._pipeline.invalid_messages += 1
-        self._snapshot()
+        self._snapshot(final=True)
         try:
             summary = self._pipeline.identity_summary()
         except Exception:
@@ -458,13 +462,30 @@ class LiveSession:
             self._identity_summary = summary
         self._flush_from_thread()
 
-    def _snapshot(self) -> None:
+    def _snapshot(self, final: bool = False) -> None:
         fields = self._pipeline.health_fields()
         enrol = self._pipeline.enrol_words()
-        stats = self._pipeline.identity_stats() if self._pipeline.live_hub is not None else None
         with self._health_lock:
             self._health = fields
             self._enrol = enrol
+        # A1 review M1: the live hub's numbers are made on the health cadence only (not every tick)
+        # and can never stop the worker: a failure stores None and is counted
+        if getattr(self._pipeline, "live_hub", None) is None:
+            if self._identity_stats is not None:
+                with self._health_lock:
+                    self._identity_stats = None
+            return
+        now = time.monotonic()
+        every = min(IDENTITY_STATS_EVERY_S, float(getattr(self, "_health_every", IDENTITY_STATS_EVERY_S)))
+        if not final and now - self._stats_at < every:
+            return
+        self._stats_at = now
+        try:
+            stats = self._pipeline.identity_stats()
+        except Exception:  # noqa: BLE001 - numbers for health must never reach the call's analysis
+            self._pipeline.identity_errors += 1
+            stats = None
+        with self._health_lock:
             self._identity_stats = stats
 
     def _flush_from_thread(self) -> None:

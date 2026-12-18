@@ -20,7 +20,7 @@ from typing import Any
 
 from .aftercheck import AfterCheckResult, AfterChecks, CallView
 from .capture import CallCapture
-from .continuity import FACE_SLOT_MS, IdentityCfg, IdentityHub, RejoinDecision, threshold_map
+from .continuity import FACE_SLOT_MS, EmbedCache, IdentityCfg, IdentityHub, RejoinDecision, threshold_map
 from .contracts import STILL_RULE_IDS, BindInfo, RuleSettings, SpokenIntervention, parse_iso_ms
 from .engines import AnalysisPool
 from .identity import BotCorrection, CandidateTracker, MapWrite, Reclassified, UnclearChange, is_proof_face
@@ -132,6 +132,8 @@ class PresenceStillOut:
 Output = MapOut | FlagOut | StillOut | AfterCheckOut | PresenceOut | PresenceStillOut
 
 
+#: A1 review M2: failures of the new identity code before it is switched off for the call
+LIVE_ERRORS_MAX = 3
 #: A1 (W-N1): ``identity_stats`` is at most this long as Postgres prints it (A0's 0224 check)
 IDENTITY_STATS_MAX_BYTES = 4096
 
@@ -246,6 +248,13 @@ class CallPipeline:
         # hub alone. The choice is fixed for this socket (like the scene), from the first bind.
         live_mode = deps.identity_live if bind.identity is not None and deps.identity_live in ("log", "on") else "off"
         self.identity_mode = live_mode
+        #: A1 review M2: exceptions caught in the new identity code (the summary line carries it)
+        self.identity_errors = 0
+        #: A1 review S1: one embedding pass in ``log`` (the shadow takes the call's hub's vectors)
+        self._embed_cache = EmbedCache() if live_mode == "log" else None
+        #: A1 review M4: detection ids of the candidate's episodes whose open the live hub noted
+        self._noted: dict[str, str] = {}
+        self._live_cid: int | None = None
         self.identity_cfg: IdentityCfg | None = None
         if live_mode != "off":
             assert bind.identity is not None
@@ -270,6 +279,7 @@ class CallPipeline:
         if self.tracker.candidate_id is not None:
             for hub in self._hubs():
                 hub.set_candidate(self.tracker.candidate_id, None)
+        self._live_cid = self.tracker.candidate_id
         self.after = AfterChecks()
         self._interviewer_runs: deque[VoicedRun] = deque(maxlen=1024)
         self.capture = deps.capture if bind.video else None
@@ -344,6 +354,7 @@ class CallPipeline:
                 restarted=restarted,
                 video=self.bind.video,
                 engine_word=self.deps.voice_engine_word,
+                embed_cache=self._embed_cache,
             )
         cfg = self.identity_cfg
         assert cfg is not None
@@ -363,6 +374,7 @@ class CallPipeline:
             face_enrol_slot_ms=int(cfg.rule.face_enrol_slot_ms) if fast_face else None,
             live=True,
             identity_cfg=cfg,
+            embed_cache=self._embed_cache,
         )
 
     def _stop_live_identity(self) -> None:
@@ -373,11 +385,76 @@ class CallPipeline:
             if self.media_now is not None:
                 self._emit_identity(outs)
         self.identity_mode = "off"
+        if self.shadow is not None:
+            self.shadow.drop_templates()
         self.shadow = None
         self.live_hub = None
         self.live_lips = None
         self._identity_state = None
         self.presence.identity = None
+
+    def _live(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """A1 review M2: every shadow-only or live-only call goes through here. An exception is
+        counted and swallowed, so today's path (presence, after-checks, flags) always goes on; after
+        ``LIVE_ERRORS_MAX`` the new identity code is switched off for the call (today's hub stays)."""
+        if self.live_hub is None:
+            return None
+        try:
+            return fn(*args)
+        except Exception:  # noqa: BLE001 - new code must never stop today's analysis
+            self.identity_errors += 1
+            if self.identity_errors >= LIVE_ERRORS_MAX:
+                self._live_failed()
+            return None
+
+    def _hub(self, fn: Callable[..., list[object]], *args: Any) -> list[object]:
+        """A call on the call's own hub: guarded only while that hub is the live one (``on``)."""
+        if not self.identity.live:
+            return fn(*args)
+        got = self._live(fn, *args)
+        return got if isinstance(got, list) else []
+
+    def _live_failed(self) -> None:
+        _presence_log.warn("r1_watch_presence", phase="identity_off_errors", errors=self.identity_errors)
+        try:
+            self._stop_live_identity()
+        except Exception:  # noqa: BLE001
+            self.identity_mode = "off"
+            self.shadow = self.live_hub = None
+            self.live_lips = None
+            self.identity.live = False
+        self.live_hub = None
+
+    def _candidate_changed(self, pid: int | None) -> None:
+        """A1 review M4: a new candidate participant (bot correction, rejoin): what was noted and
+        seen of the previous one goes, and the live lip rule starts again."""
+        if pid == self._live_cid:
+            return
+        self._live_cid = pid
+        hub = self.live_hub
+        if self.live_lips is not None:
+            self.live_lips.reset(self.media_now or 0)
+        if hub is not None:
+            hub.forget_visual()  # the old lip span goes with the rest of the old person's notes
+        self._noted.clear()
+
+    def _note_rule_event(self, ev: RuleEvent) -> None:
+        """A1 (W-V1) and review M4: the live hub learns when the candidate's ``faces_multiple`` and
+        ``face_absent`` episodes open, and every close of one it noted, by detection id (the close
+        may come after the participant stopped being the candidate)."""
+        hub = self.live_hub
+        ep = ev.episode
+        if hub is None or ep.rule_id not in ("faces_multiple", "face_absent"):
+            return
+        opened = ev.kind in ("start", "complete") and ep.participant_id is not None and ep.participant_id == self.tracker.candidate_id
+        if opened:
+            hub.note_episode(ep.rule_id, ep.started_ms, True, ep.detection_id)
+            self._noted[ep.detection_id] = ep.rule_id
+            while len(self._noted) > 64:
+                del self._noted[next(iter(self._noted))]
+        if ev.kind in ("end", "complete") and ep.detection_id in self._noted:
+            del self._noted[ep.detection_id]
+            hub.note_episode(ep.rule_id, ep.ended_ms if ep.ended_ms is not None else ep.started_ms, False, ep.detection_id)
 
     def _hubs(self) -> list[IdentityHub]:
         return [self.identity] if self.shadow is None else [self.identity, self.shadow]
@@ -434,7 +511,9 @@ class CallPipeline:
         """A1 (W-N1), ``on`` only: the live hub's voice checks inside a flag's span, as numbers."""
         if self.identity_mode == "on" and self.live_hub is not None:
             end = ep.ended_ms if ep.ended_ms is not None else t_ms
-            ep.measured = {**ep.measured, **self.live_hub.voice_checks_in(ep.started_ms, end)}
+            extra = self._live(self.live_hub.voice_checks_in, ep.started_ms, end)
+            if extra:
+                ep.measured = {**ep.measured, **extra}
 
     def identity_stats(self) -> dict[str, object] | None:
         """W-N1: the live hub's numbers for health, or None (no live hub: nothing is sent)."""
@@ -799,12 +878,10 @@ class CallPipeline:
         self._emit_rule_events(events, person)
         role = self.tracker.role_of(person.pid)
         if self.live_hub is not None and person.pid == self.tracker.candidate_id:
-            self.live_hub.on_visual(ts)
-            if self.live_lips is not None:
-                self.live_lips.on_sample(ts)
-        self._emit_identity(self.identity.on_face_sample(person.pid, role, frame, sample, ts.faces_in_view))
+            self._live(self._live_visual, ts)
+        self._emit_identity(self._hub(self.identity.on_face_sample, person.pid, role, frame, sample, ts.faces_in_view))
         if self.shadow is not None:
-            self._shadow_outs(self.shadow.on_face_sample(person.pid, role, frame, sample, ts.faces_in_view))
+            self._live(self._shadow_face, person.pid, role, frame, sample, ts.faces_in_view)
 
     def _excluded(self, person: _Participant) -> str | None:
         now = self.media_now or 0
@@ -857,7 +934,7 @@ class CallPipeline:
                 self.capture.energy("bot", t_ms, pcm)
             if self._interviewer is None:
                 hook = self.identity.on_bot_frame if self.deps.voice_embedder is not None else None
-                if hook is not None and self.shadow is not None:
+                if hook is not None and self.live_hub is not None:
                     hook = self._bot_frame_both
                 self._interviewer = AudioFeeder(self.deps.vad, on_frame=hook)
             for ev in self._interviewer.feed(t_ms, pcm):
@@ -879,24 +956,44 @@ class CallPipeline:
                 hook = lambda t, frame, voiced, p=person.pid: self.identity.on_audio_frame(  # noqa: E731
                     p, self.tracker.role_of(p), t, frame, voiced
                 )
-            if self.live_hub is not None and (self.shadow is not None or self.live_lips is not None):
+            if self.live_hub is not None:
                 hook = lambda t, frame, voiced, p=person.pid: self._audio_frame_live(p, t, frame, voiced)  # noqa: E731
             person.feeder = AudioFeeder(self.deps.vad, on_frame=hook)
         self._speech_events(person, person.feeder.feed(t_ms, pcm))
 
-    def _bot_frame_both(self, t_ms: int, frame: Any, voiced: bool) -> None:
-        self.identity.on_bot_frame(t_ms, frame, voiced)
+    def _live_visual(self, ts: TimedSample) -> None:
+        assert self.live_hub is not None
+        self.live_hub.on_visual(ts)
+        if self.live_lips is not None:
+            self.live_lips.on_sample(ts)
+
+    def _shadow_face(self, pid: int, role: str | None, frame: DecodedFrame, sample: FaceSample, faces: int) -> None:
         if self.shadow is not None:
-            self.shadow.on_bot_frame(t_ms, frame, voiced)
+            self._shadow_outs(self.shadow.on_face_sample(pid, role, frame, sample, faces))
+
+    def _bot_frame_both(self, t_ms: int, frame: Any, voiced: bool) -> None:
+        self._hub(self._bot_frame_main, t_ms, frame, voiced)
+        if self.shadow is not None:
+            self._live(self.shadow.on_bot_frame, t_ms, frame, voiced)
+
+    def _bot_frame_main(self, t_ms: int, frame: Any, voiced: bool) -> list[object]:
+        self.identity.on_bot_frame(t_ms, frame, voiced)
+        return []
+
+    def _audio_main(self, pid: int, role: str | None, t_ms: int, frame: Any, voiced: bool) -> list[object]:
+        self.identity.on_audio_frame(pid, role, t_ms, frame, voiced)
+        return []
 
     def _audio_frame_live(self, pid: int, t_ms: int, frame: Any, voiced: bool) -> None:
-        """A1: one candidate/provisional audio frame to every hub and the live lip rule."""
+        """A1: one candidate/provisional audio frame to every hub and the live lip rule (the new
+        code guarded, review M2)."""
         role = self.tracker.role_of(pid)
         if self.deps.voice_embedder is not None:
-            for hub in self._hubs():
-                hub.on_audio_frame(pid, role, t_ms, frame, voiced)
+            self._hub(self._audio_main, pid, role, t_ms, frame, voiced)
+            if self.shadow is not None:
+                self._live(self.shadow.on_audio_frame, pid, role, t_ms, frame, voiced)
         if self.live_lips is not None and role == "candidate":
-            self.live_lips.on_voiced(t_ms, voiced)
+            self._live(self.live_lips.on_voiced, t_ms, voiced)
 
     def _speech_events(self, person: _Participant, events: list[SpeechEvent]) -> None:
         role = self.tracker.role_of(person.pid)
@@ -979,10 +1076,10 @@ class CallPipeline:
             self._emit_identity(self.identity.tick(now))
         else:
             video_t = self._candidate_video_t()
-            self._emit_identity(self.identity.tick(now, video_t if self.identity.live else None))
+            self._emit_identity(self._hub(self.identity.tick, now, video_t if self.identity.live else None))
             if self.shadow is not None:
-                self._shadow_outs(self.shadow.tick(now, video_t))
-            self._live_identity_tick(now, wall_ms)
+                self._live(self._shadow_tick, now, video_t)
+            self._live(self._live_identity_tick, now, wall_ms)
         for result in self.after.due(now, self._view()):
             self._sink(AfterCheckOut(result))
 
@@ -1008,9 +1105,9 @@ class CallPipeline:
             self._emit_rule_events(events, person)
         if self._unclear is not None:
             self._end_unclear(now, reason)
-        self._emit_identity(self.identity.finish(now, reason))
+        self._emit_identity(self._hub(self.identity.finish, now, reason))
         if self.shadow is not None:
-            self._shadow_outs(self.shadow.finish(now, reason))
+            self._live(self._shadow_finish, now, reason)
         for result in self.after.due(now, self._view(), final=True):
             self._sink(AfterCheckOut(result))
         if self.capture is not None:
@@ -1280,13 +1377,13 @@ class CallPipeline:
                 self._sink(MapOut(out))
                 if self.capture is not None:
                     self.capture.role(out.participant_id, out.role, out.at_ms)
-                for hub in self._hubs():
+                if self.live_hub is None:
+                    self._map_to_hub(self.identity, out)
+                else:
+                    for hub in self._hubs():
+                        self._live(self._map_to_hub, hub, out)
                     if out.role == "candidate":
-                        hub.set_candidate(out.participant_id, out.at_ms)
-                    elif out.role == "provisional":
-                        hub.add_provisional(out.participant_id, out.at_ms)
-                    else:
-                        hub.drop_provisional(out.participant_id)
+                        self._live(self._candidate_changed, out.participant_id)
             elif isinstance(out, UnclearChange):
                 if out.kind == "start":
                     self._start_unclear(out)
@@ -1302,9 +1399,31 @@ class CallPipeline:
             elif isinstance(out, BotCorrection):
                 # H2: the "candidate" was the bot itself: drop its state and enrol again
                 self._drop_person(out.participant_id, out.t_ms, "not_candidate")
-                self._emit_identity(self.identity.reset_candidate(out.t_ms))
+                self._emit_identity(self._hub(self.identity.reset_candidate, out.t_ms))
                 if self.shadow is not None:
-                    self._shadow_outs(self.shadow.reset_candidate(out.t_ms))
+                    self._live(self._shadow_reset, out.t_ms)
+                self._live(self._candidate_changed, None)
+
+    @staticmethod
+    def _map_to_hub(hub: IdentityHub, out: MapWrite) -> None:
+        if out.role == "candidate":
+            hub.set_candidate(out.participant_id, out.at_ms)
+        elif out.role == "provisional":
+            hub.add_provisional(out.participant_id, out.at_ms)
+        else:
+            hub.drop_provisional(out.participant_id)
+
+    def _shadow_tick(self, now: int, video_t: int | None) -> None:
+        if self.shadow is not None:
+            self._shadow_outs(self.shadow.tick(now, video_t))
+
+    def _shadow_finish(self, now: int, reason: str) -> None:
+        if self.shadow is not None:
+            self._shadow_outs(self.shadow.finish(now, reason))
+
+    def _shadow_reset(self, t_ms: int) -> None:
+        if self.shadow is not None:
+            self._shadow_outs(self.shadow.reset_candidate(t_ms))
 
     def _drop_person(self, pid: int, t_ms: int, reason: str) -> None:
         person = self._people.pop(pid, None)
@@ -1360,17 +1479,8 @@ class CallPipeline:
     def _emit_rule_events(self, events: list[RuleEvent], person: _Participant | None) -> None:
         for ev in events:
             ep = ev.episode
-            if (
-                self.live_hub is not None
-                and ep.rule_id in ("faces_multiple", "face_absent")
-                and ep.participant_id is not None
-                and ep.participant_id == self.tracker.candidate_id
-            ):
-                # A1 (W-V1): the hub's enrolment and corroboration see these episodes too
-                if ev.kind in ("start", "complete"):
-                    self.live_hub.note_episode(ep.rule_id, ep.started_ms, True)
-                if ev.kind in ("end", "complete"):
-                    self.live_hub.note_episode(ep.rule_id, ep.ended_ms if ep.ended_ms is not None else ep.started_ms, False)
+            if self.live_hub is not None:
+                self._live(self._note_rule_event, ev)
             settings = self.bind.rules.get(ep.rule_id)
             if settings is None:
                 continue
@@ -1417,6 +1527,8 @@ class CallPipeline:
             "established": tracker.candidate_id is not None,
             "bot_known": tracker.bot_known,
             "interviewer_ref": self._interviewer is not None,
+            # A1 review M1/M2: failures caught in the new identity code (only when it was configured)
+            **({"identity_errors": self.identity_errors} if self.identity_cfg is not None else {}),
             # A1 (W-N1): the live hub's flat numbers (no timeline) only when one ran
             **{k: v for k, v in (self.identity_stats() or {}).items() if not isinstance(v, list)},
         }
