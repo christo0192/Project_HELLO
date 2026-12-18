@@ -751,6 +751,15 @@ describe('checks from the fifth real run (20261215-143732)', () => {
     expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'archive_reason'), q('ta_feedback', 'answers', 'refused')] }), 'turn_tool_rules')).toBe('fail');
   });
 
+  it('review: s2\'s args_must_match patterns are anchored: archive_reason_type and ta_feedback_reads do not pass for them', () => {
+    const expect_ = { args_must_match: loadCases().find((c) => c.id === 's2-ta-reasons-stored')!.turns[0].expect!.args_must_match! };
+    const q = (from: string, column: string) => tool(1, 'db.query', 'ok', { callId: `${from}-${column}`, args: { from, select: [{ column }] } });
+    expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'archive_reason'), q('ta_feedback', 'overall_label')] }), 'turn_tool_rules')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'application_progress.archive_reason'), q('ta_feedback', 'answers')] }), 'turn_tool_rules')).toBe('pass');
+    expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'archive_reason_type'), q('ta_feedback', 'overall_label')] }), 'turn_tool_rules')).toBe('fail');
+    expect(statusOf(trace({ reply: 'Read.', expect: expect_, tools: [q('application_progress', 'archive_reason'), q('ta_feedback_reads', 'feedback_complete')] }), 'turn_tool_rules')).toBe('fail');
+  });
+
   it('click_status: what confirm.ts answered must be the expected one', () => {
     const t = trace({ reply: 'Declined: nothing changed.', expect: { click_status: ['declined'] } });
     t.turns[0].click = { decision: 'decline', http: 200, status: 'declined' };

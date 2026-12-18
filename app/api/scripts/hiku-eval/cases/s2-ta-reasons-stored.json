@@ -19,8 +19,8 @@
         ],
         "args_must_match": {
           "db.query": [
-            "archive_reason",
-            "ta_feedback"
+            "\"column\":\"(?:application_progress\\.)?archive_reason\"",
+            "\"from\":\"ta_feedback\""
           ]
         },
         "must_match": [
