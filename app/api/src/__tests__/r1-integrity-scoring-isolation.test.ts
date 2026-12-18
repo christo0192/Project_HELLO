@@ -194,7 +194,7 @@ describe('review M3: utterance rows are applied only while plausible', () => {
   it('0%: no held rows, nothing left out', () => {
     const out = r1IntegrityTurnsToScore(rows, [], []);
     expect(out.rows).toEqual(rows);
-    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 0 });
+    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 0, heldAppliedFace: true, heldAppliedIdentity: true, heldTurnsIdentity: 0 });
   });
 
   it('exactly half of the role-play turns held: applied', () => {
@@ -231,13 +231,13 @@ describe('review M3: utterance rows are applied only while plausible', () => {
   it('unknown indexes are ignored and counted, never an error', () => {
     const out = r1IntegrityTurnsToScore(rows, [], [...held(99, 100), ...said(98)]);
     expect(out.rows).toEqual(rows);
-    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 3, speakerMismatch: 0 });
+    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 3, speakerMismatch: 0, heldAppliedFace: true, heldAppliedIdentity: true, heldTurnsIdentity: 0 });
   });
 
   it('a row of the other speaker is ignored and counted, never an error', () => {
     const out = r1IntegrityTurnsToScore(rows, [], [...held(2, 4), ...said(3)]);
     expect(out.rows).toEqual(rows);
-    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 3 });
+    expect(out.audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 3, heldAppliedFace: true, heldAppliedIdentity: true, heldTurnsIdentity: 0 });
   });
 
   it('intervention replies are never capped (only the utterance rows are)', () => {
