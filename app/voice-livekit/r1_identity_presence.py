@@ -1,0 +1,389 @@
+"""Lexy's identity episodes: when to speak about a different face, a different voice, or speech
+while the candidate's lips are still (R1 Google Meet rounds).
+
+Owner 2026-12-18 (design v2, packet A2, rules V2-V6): she asks and never accuses; she says nothing
+while a state is ``unknown``; nothing here may block or change a verdict or end the interview.
+
+This module is PURE (no SDK, no session, an injected clock), as ``r1_face_presence`` is:
+``IdentityEpisodes`` turns the relayed ``identity`` object (``r1_lexy_sight.IdentityPacket``, the
+contract in design v2 section 0.1 plus the API's ``modes``) into "the line L about kinds K is due
+now".  The session side is ``r1_identity_episode.IdentityEpisodeMixin``.
+
+THE RULES:
+
+* A kind opens an episode when its state becomes ``mismatch`` (face, voice) or ``still`` (lips)
+  under a watcher episode number (``fe``, ``ve``, ``le``) not seen closed before.  Its first line is
+  due ``FIRST_DELAY_S`` later; while she or the candidate is speaking it waits for a pause, at most
+  ``FIRST_WAIT_S`` past due.  It closes without a word when the state is ``ok`` before her first line
+  (``fixed_before_line``).
+* Repeats: face every ``REPEAT_S`` (plus or minus ``REPEAT_JITTER_S``) after her last line ended,
+  while ``mismatch``; voice and lips at the same pace and ONLY when the evidence counter (``vn``,
+  ``ln``) grew since her previous line.  No cap on the number of repeats.
+* Thanks (``ack``): face after ``ok`` held ``BACK_HOLD_S``; voice and lips at once.  The episode ends.
+* ``unknown`` (any word but the bad one and ``ok``, no ``identity`` in the packet, or no packet for
+  ``PACKET_SILENCE_S``): no line, no repeat, no thanks, no hold.  The episode's timers are suspended
+  (shifted by the unknown span when the state comes back).
+* Priority face > lips > voice; at most one line at a time.  Two first lines due within
+  ``COMBINE_S`` of each other are one combined first line.
+"""
+from __future__ import annotations
+
+import random
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
+
+# ---- timings (seconds, the session's clock) ------------------------------------------------------
+FIRST_DELAY_S = 1.0
+FIRST_WAIT_S = 1.0
+REPEAT_S = 15.0
+REPEAT_JITTER_S = 1.0
+BACK_HOLD_S = 1.0
+#: no identity line within this long after any other integrity, face or scene line ended
+OTHER_LINE_GAP_S = 3.0
+COMBINE_S = 2.0
+PACKET_SILENCE_S = 15.0
+#: a wrong-face episode holds answering and scoring for at most this long after her first line
+FACE_HOLD_CAP_S = 60.0
+#: a voice or lips line holds one reply, for at most this long after the line
+REPLY_WINDOW_S = 8.0
+#: the log driver's estimate of how long a line plays (``say`` uses the real end)
+LINE_EST_S = 3.0
+
+FACE, LIPS, VOICE = "face", "lips", "voice"
+#: the priority order (V1: face mismatch > lips > voice)
+KINDS = (FACE, LIPS, VOICE)
+BAD = {FACE: "mismatch", VOICE: "mismatch", LIPS: "still"}
+OK = "ok"
+
+LINE_FIRST, LINE_REPEAT, LINE_ACK = "first", "repeat", "ack"
+LINES = (LINE_FIRST, LINE_REPEAT, LINE_ACK)
+MODES = ("log", "say")
+
+
+@dataclass
+class IdentityEpisode:
+    """One watcher episode of one kind as Lexy treats it."""
+
+    kind: str
+    epoch: int
+    number: int
+    mode: str
+    opened_at: float
+    due_at: float
+    first_said: bool = False
+    speaking: bool = False
+    first_line_at: float | None = None
+    last_end: float | None = None
+    repeat_gap: float = REPEAT_S
+    evidence: int = 0
+    evidence_at_line: int = 0
+    ok_since: float | None = None
+    unknown_since: float | None = None
+    suspended: float = 0.0
+    ended_at: float | None = None
+    ended_by: str | None = None
+    lines: Counter = field(default_factory=Counter)
+
+    @property
+    def open(self) -> bool:
+        return self.ended_at is None
+
+    @property
+    def episode_id(self) -> str:
+        """``id-<kind>-<epoch>-<n>`` (the ``episode_id`` regex of 0219; the ``id-`` prefix is what the
+        API's per-kind scoring cap groups on)."""
+        return f"id-{self.kind}-{self.epoch}-{self.number}"
+
+
+@dataclass(frozen=True)
+class IdentityLine:
+    """A line that is due: ``line`` first|repeat|ack, about ``kinds`` (two or more = combined)."""
+
+    line: str
+    kinds: tuple[str, ...]
+    episode_id: str
+    mode: str
+
+    @property
+    def label(self) -> str:
+        """The closed word logs and markers carry: the kind, or ``multi``."""
+        return self.kinds[0] if len(self.kinds) == 1 else "multi"
+
+
+def _number_of(ident: Any, kind: str) -> int:
+    return int({FACE: ident.fe, VOICE: ident.ve, LIPS: ident.le}[kind])
+
+
+def _evidence_of(ident: Any, kind: str) -> int:
+    if kind == VOICE:
+        return int(ident.vn)
+    if kind == LIPS:
+        return int(ident.ln)
+    return 0
+
+
+class IdentityEpisodes:
+    """The decision engine (pure; injected clock values; ``rng`` for the repeat jitter)."""
+
+    def __init__(self, *, rng: random.Random | None = None) -> None:
+        self._rng = rng or random.Random()
+        #: the state word of each kind in the last packet that carried ``identity``
+        self.words: dict[str, str] = {kind: "unknown" for kind in KINDS}
+        self.modes: dict[str, str] = {kind: "off" for kind in KINDS}
+        self.received_at: float | None = None
+        self.episodes: dict[str, IdentityEpisode] = {}
+        self._closed: set[tuple[str, int, int]] = set()
+        self.opened: Counter = Counter()
+        self.fixed_before_line: Counter = Counter()
+        self.said: Counter = Counter()
+
+    # -------------------------------------------------------------------------------- input
+
+    def observe(self, ident: Any, epoch: int | None, now: float) -> list[tuple[str, IdentityEpisode]]:
+        """One accepted presence packet (``ident`` None: no ``identity`` in it = all unknown).
+        Returns ``(event, episode)`` pairs: ``opened``, ``fixed_before_line``, ``mode_off``."""
+        events: list[tuple[str, IdentityEpisode]] = []
+        if ident is None or epoch is None:
+            self.received_at = None
+            self.refresh(now)
+            return events
+        self.received_at = now
+        modes = getattr(ident, "modes", None) or {}
+        for kind in KINDS:
+            self.words[kind] = str(getattr(ident, kind, "unknown"))
+            self.modes[kind] = str(modes.get(kind, "off"))
+        self.refresh(now)
+        for kind in KINDS:
+            mode, word = self.modes[kind], self.words[kind]
+            ep = self.open_episode(kind)
+            if mode not in MODES:
+                if ep is not None:
+                    self._end(ep, now, "mode_off")
+                    events.append(("mode_off", ep))
+                continue
+            if word == BAD[kind]:
+                if ep is None:
+                    number = _number_of(ident, kind)
+                    if (kind, epoch, number) in self._closed:
+                        continue  # that watcher episode was settled already
+                    ep = IdentityEpisode(
+                        kind=kind, epoch=epoch, number=number, mode=mode, opened_at=now,
+                        due_at=now + FIRST_DELAY_S, repeat_gap=self._gap(),
+                        evidence=_evidence_of(ident, kind),
+                    )
+                    self.episodes[kind] = ep
+                    self.opened[kind] += 1
+                    events.append(("opened", ep))
+                else:
+                    ep.ok_since = None
+                    ep.evidence = _evidence_of(ident, kind)
+            elif word == OK and ep is not None:
+                if not ep.first_said and not ep.speaking:
+                    self._end(ep, now, "fixed_before_line")
+                    self.fixed_before_line[kind] += 1
+                    events.append(("fixed_before_line", ep))
+                elif ep.ok_since is None:
+                    ep.ok_since = now
+        return events
+
+    def effective(self, kind: str, now: float) -> str:
+        """``bad``, ``ok`` or ``unknown`` for ``kind`` now (no packet for 15 s: unknown)."""
+        if self.received_at is None or now - self.received_at > PACKET_SILENCE_S + 1e-9:
+            return "unknown"
+        word = self.words.get(kind)
+        if word == BAD[kind]:
+            return "bad"
+        return "ok" if word == OK else "unknown"
+
+    def refresh(self, now: float) -> None:
+        """Suspend or resume the open episodes' timers as their kinds go in and out of unknown."""
+        for kind in KINDS:
+            ep = self.open_episode(kind)
+            if ep is None:
+                continue
+            unknown = self.effective(kind, now) == "unknown"
+            if unknown and ep.unknown_since is None:
+                ep.unknown_since = now
+            elif not unknown and ep.unknown_since is not None:
+                span = max(0.0, now - ep.unknown_since)
+                ep.unknown_since = None
+                ep.suspended += span
+                if ep.last_end is not None:
+                    ep.last_end += span
+                if not ep.first_said:
+                    ep.due_at += span
+
+    def open_episode(self, kind: str) -> IdentityEpisode | None:
+        ep = self.episodes.get(kind)
+        return ep if ep is not None and ep.open else None
+
+    # ------------------------------------------------------------------------------- decisions
+
+    def due(
+        self, now: float, *, mode: str, busy: bool = False, quiet_until: float = 0.0
+    ) -> IdentityLine | None:
+        """The line due NOW among the open episodes in ``mode`` (``say`` or ``log``), or None."""
+        self.refresh(now)
+        if now < quiet_until - 1e-9:
+            return None
+        if any(ep.speaking for ep in self.episodes.values() if ep.open):
+            return None
+        for kind in KINDS:
+            ep = self.open_episode(kind)
+            if ep is None or ep.mode != mode:
+                continue
+            line = self._line_for(ep, now, busy)
+            if line is None:
+                continue
+            kinds = [kind]
+            if line == LINE_FIRST:
+                for other in KINDS:
+                    oep = self.open_episode(other)
+                    if (
+                        other != kind and oep is not None and oep.mode == mode
+                        and not oep.first_said and not oep.speaking
+                        and self.effective(other, now) == "bad"
+                        and oep.due_at <= now + COMBINE_S + 1e-9
+                    ):
+                        kinds.append(other)
+            if len(kinds) > 1:
+                episode_id = f"id-multi-{ep.epoch}-{ep.number}"
+            else:
+                episode_id = ep.episode_id
+            return IdentityLine(line, tuple(kinds), episode_id, mode)
+        return None
+
+    def _line_for(self, ep: IdentityEpisode, now: float, busy: bool) -> str | None:
+        state = self.effective(ep.kind, now)
+        if state == "unknown" or ep.speaking:
+            return None
+        if not ep.first_said:
+            if state != "bad" or now < ep.due_at - 1e-9:
+                return None
+            if busy and now < ep.due_at + FIRST_WAIT_S - 1e-9:
+                return None
+            return LINE_FIRST
+        if state == "ok":
+            if ep.kind == FACE:
+                since = ep.ok_since
+                if since is None or now - since < BACK_HOLD_S - 1e-9:
+                    return None
+            return LINE_ACK
+        due = self._repeat_due(ep)
+        if due is None or now < due - 1e-9:
+            return None
+        if ep.kind in (VOICE, LIPS) and ep.evidence <= ep.evidence_at_line:
+            return None  # decision 4: no fresh evidence, no repeat
+        if busy and now < due + FIRST_WAIT_S - 1e-9:
+            return None
+        return LINE_REPEAT
+
+    def wake_in(self, now: float, *, mode: str, busy: bool = False) -> float | None:
+        """Seconds until ``due`` may return a line by time alone (None: nothing scheduled)."""
+        moments: list[float] = []
+        for kind in KINDS:
+            ep = self.open_episode(kind)
+            if ep is None or ep.mode != mode or ep.speaking:
+                continue
+            state = self.effective(kind, now)
+            if state == "unknown":
+                continue
+            if not ep.first_said:
+                if state == "bad":
+                    moments.append(ep.due_at + (FIRST_WAIT_S if busy and now >= ep.due_at else 0.0))
+            elif state == "ok":
+                if kind == FACE and ep.ok_since is not None:
+                    moments.append(ep.ok_since + BACK_HOLD_S)
+                else:
+                    moments.append(now)
+            else:
+                due = self._repeat_due(ep)
+                if due is None:
+                    continue
+                if kind in (VOICE, LIPS) and ep.evidence <= ep.evidence_at_line:
+                    continue  # waits for a packet, not for time
+                moments.append(due + (FIRST_WAIT_S if busy and now >= due else 0.0))
+            if self.received_at is not None:
+                moments.append(self.received_at + PACKET_SILENCE_S + 0.01)
+        if not moments:
+            return None
+        return max(0.0, min(moments) - now)
+
+    def face_hold_active(self, now: float) -> bool:
+        """The wrong-face hold (V7): a ``say`` face episode whose first line was said, still
+        ``mismatch``, within ``FACE_HOLD_CAP_S`` of her first line (unknown spans not counted)."""
+        ep = self.open_episode(FACE)
+        if ep is None or ep.mode != "say" or not ep.first_said or ep.first_line_at is None:
+            return False
+        if self.effective(FACE, now) != "bad":
+            return False
+        return now < ep.first_line_at + FACE_HOLD_CAP_S + ep.suspended - 1e-9
+
+    def face_hold_capped(self, now: float) -> bool:
+        """True once an open wrong-face episode is past its 60 s hold (turns are answered again)."""
+        ep = self.open_episode(FACE)
+        return bool(
+            ep is not None and ep.first_line_at is not None
+            and now >= ep.first_line_at + FACE_HOLD_CAP_S + ep.suspended - 1e-9
+        )
+
+    def active_bad(self, kind: str, now: float) -> bool:
+        """An open episode of ``kind`` whose state is the bad one now."""
+        return self.open_episode(kind) is not None and self.effective(kind, now) == "bad"
+
+    # ------------------------------------------------------------------------- her lines
+
+    def line_started(self, line: IdentityLine, now: float) -> None:
+        for kind in line.kinds:
+            ep = self.open_episode(kind)
+            if ep is None:
+                continue
+            ep.speaking = True
+            ep.lines[line.line] += 1
+            ep.evidence_at_line = ep.evidence
+            if line.line == LINE_FIRST and not ep.first_said:
+                ep.first_said = True
+                ep.first_line_at = now
+        self.said[line.line] += 1
+
+    def line_ended(self, line: IdentityLine, now: float) -> None:
+        for kind in line.kinds:
+            ep = self.open_episode(kind)
+            if ep is None:
+                continue
+            ep.speaking = False
+            ep.last_end = now
+            ep.repeat_gap = self._gap()
+            if line.line == LINE_ACK:
+                self._end(ep, now, "ack")
+
+    def end_all(self, now: float, ended_by: str) -> None:
+        """Every open episode ends without a line (the close, a failure)."""
+        for kind in KINDS:
+            ep = self.open_episode(kind)
+            if ep is not None:
+                self._end(ep, now, ended_by)
+
+    # ------------------------------------------------------------------------------ helpers
+
+    def _end(self, ep: IdentityEpisode, now: float, ended_by: str) -> None:
+        ep.speaking = False
+        ep.ended_at = now
+        ep.ended_by = ended_by
+        self._closed.add((ep.kind, ep.epoch, ep.number))
+
+    @staticmethod
+    def _repeat_due(ep: IdentityEpisode) -> float | None:
+        return None if ep.last_end is None else ep.last_end + ep.repeat_gap
+
+    def _gap(self) -> float:
+        return REPEAT_S + self._rng.uniform(-REPEAT_JITTER_S, REPEAT_JITTER_S)
+
+
+__all__ = [
+    "BACK_HOLD_S", "BAD", "COMBINE_S", "FACE", "FACE_HOLD_CAP_S", "FIRST_DELAY_S", "FIRST_WAIT_S",
+    "IdentityEpisode", "IdentityEpisodes", "IdentityLine", "KINDS", "LINE_ACK", "LINE_EST_S",
+    "LINE_FIRST", "LINE_REPEAT", "LINES", "LIPS", "MODES", "OTHER_LINE_GAP_S", "PACKET_SILENCE_S",
+    "REPEAT_JITTER_S", "REPEAT_S", "REPLY_WINDOW_S", "VOICE",
+]
