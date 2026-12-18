@@ -420,9 +420,12 @@ form on the application: author, form, overall rating, answers), `ta_notes` (the
 never show, as the Calibration page (0206) never shows it: anything of a candidate under a decision-use block (no
 card or note rows; `ta_feedback_reads` keeps only the flag, so Hiku says the copy is withheld) or under a restriction
 or erasure request (no rows at all); HIKU's own bot cards beyond their kind and date; bot notes. Stricter than the
-page: a private note shows only that it exists (no text), as `ashby.read` has always done (review S2). The answers
-and note text are free text (an `in` filter on `application_id` / `candidate_id` to read them); archive reasons,
-ratings, authors and form titles are untrusted text that a whole job can read in one query. Erasure: a candidate's
+page: a private note shows only that it exists (no text), as `ashby.read` has always done (review S2). The answers and note text are free text (an `in` filter on `application_id` / `candidate_id`, about 10 per
+query: a step shows at most 30,000 characters of untrusted text and a result at most 200 rows and about 24,000
+characters, with no next page). Counts over a whole job are aggregates (count grouped by archive reason, its type or
+the TA's rating). A result whose text block is longer than a step shows carries `text_cut`. Notes show only for the
+Ashby person a live link of the candidate carries (0206's match), and the archive reason reads null under a
+restriction or erasure request, as on the page. Erasure: a candidate's
 copies go with 0205's cascade and erasure-list trigger; these views hold nothing of their own, so a DSAR needs no
 extra step for them.
 
@@ -723,10 +726,12 @@ time, and the fleet's daily cap or the calls already running can delay it (the r
 `next_eligible_at` already past is never shown as the next call. The reader reads every dial of the chosen phone
 row and the row's spent callback slots in the same batches as before (no new route, no migration).
 
-The prompt (`prompt/system.md`, LIMITS and READS) now states the real limits once (up to 3 tool calls a step, more
-steps allowed, 10 `db.query` and 10 `ashby.read` per reply; the `db.query` and `ashby.read` descriptions said 3,
-a leftover from before the slice 1 review, and Hiku repeated it to the owner), says to run a check rather than
-offer it, and to read the TA's stored reasons for the whole group before any live Ashby read.
+The prompt (`prompt/system.md`, LIMITS and READS) now states the real limits once (several steps a reply within the
+reply's own step and tool-call limits, 10 `db.query` and 10 `ashby.read` per reply; the `db.query` and `ashby.read`
+descriptions said 3, a leftover from before the slice 1 review, and Hiku repeated it to the owner; a refusal's own
+limit is quoted as it says), says a check that answers the question asked is run rather than offered, and says to
+read the TA's stored reasons before any live Ashby read: counts by aggregate, text in batches of about 10, and a
+large group split by a filter (a result has no next page).
 
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.

@@ -29,7 +29,8 @@ import {
   isHikuVerdictTag,
   type HikuAshbyReadClient,
 } from '../reads/ashby-reader.js';
-import { HIKU_READ_TEXT_SOURCES, HIKU_TEXT_MARKER, shapeAshbyAnswer, shapeDbAnswer } from '../reads/shape.js';
+import { HIKU_READ_TEXT_SOURCES, HIKU_TEXT_MARKER, HIKU_UNTRUSTED_SHOWN_MAX, shapeAshbyAnswer, shapeDbAnswer } from '../reads/shape.js';
+import { hikuTestConfig } from './helpers.js';
 import { CANDIDATE_TEXT_SOURCES } from '../tools/candidate-shapers.js';
 import { hashSpecValues } from '../tools/read-access-tools.js';
 
@@ -370,6 +371,17 @@ describe('catalog: the hiku_read views as migrations 0201 and 0223 create them',
     expect(columnClass('candidates', 'phone_e164')).toBe('untrusted');
     expect(columnClass('agents', 'title')).toBe('structured');
     expect(columnClass('assessments', 'overall_score')).toBe('structured');
+  });
+
+  it('calibration slice 3 review: a database text block longer than a step shows says so in the structured part', () => {
+    expect(HIKU_UNTRUSTED_SHOWN_MAX).toBe(hikuTestConfig({}).context.untrustedMaxChars);
+    const columns = [{ name: 'application_id', class: 'structured' }, { name: 'answers', class: 'free' }];
+    const small = shapeDbAnswer({ columns, rows: [{ application_id: UUID, answers: 'short' }], more: false, cut: false });
+    expect(small.data).not.toHaveProperty('text_cut');
+    const rows = Array.from({ length: 20 }, () => ({ application_id: UUID, answers: 'x'.repeat(2_000) }));
+    const big = shapeDbAnswer({ columns, rows, more: false, cut: false });
+    expect(big.data).toMatchObject({ text_cut: true, row_count: 20 });
+    expect(big.summary).toMatchObject({ text_cut: true });
   });
 
   it('calibration slice 3: the TA\'s text is free text or untrusted, never structured; 0223 keeps the page\'s privacy', () => {
