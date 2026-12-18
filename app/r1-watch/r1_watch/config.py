@@ -173,6 +173,25 @@ class Settings:
     presence_sample_ms: int = PRESENCE_SAMPLE_MS_DEFAULT
     #: the vision bundle's scene-note worker (``R1_WATCH_SCENE_NOTES``, off by default)
     scene: SceneSettings = field(default_factory=SceneSettings)
+    #: Lexy identity speaks (A1). ``R1_WATCH_IDENTITY_LIVE`` = off (today) | log (the new live rules
+    #: run in a shadow hub: numbers only) | on (the live hub replaces today's and ``identity`` is
+    #: published). Needs the bind's ``identity`` block. Anything else refuses to start.
+    identity_live: str = "off"
+    #: ``R1_WATCH_VOICE_ENROL_GUARDED`` = off (today's 45 s enrolment) | log (guard verdicts beside it)
+    #: | on (guarded enrolment and re-adaptation). It acts on the live hub only, so it is inert while
+    #: ``R1_WATCH_IDENTITY_LIVE`` is off. Anything else refuses to start.
+    voice_enrol_guarded: str = "off"
+
+
+IDENTITY_SWITCH_WORDS = ("off", "log", "on")
+
+
+def identity_switch(env: Mapping[str, str], name: str, word: str) -> str:
+    """``off`` | ``log`` | ``on`` (unset or blank = off, any case). Anything else is a config error."""
+    raw = env.get(name, "").strip().lower() or "off"
+    if raw not in IDENTITY_SWITCH_WORDS:
+        raise ConfigError("invalid_" + word)
+    return raw
 
 
 def presence_sample_settings(env: Mapping[str, str]) -> tuple[bool, int]:
@@ -273,6 +292,8 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if not _url_ok(vlm_base.rstrip("/"), allow_loopback_http=True):
         raise ConfigError("invalid_vlm_base_url")
     presence_on, presence_ms = presence_sample_settings(env)
+    identity_live = identity_switch(env, "R1_WATCH_IDENTITY_LIVE", "identity_live")
+    voice_enrol_guarded = identity_switch(env, "R1_WATCH_VOICE_ENROL_GUARDED", "voice_enrol_guarded")
     return Settings(
         recall_key=recall_key,
         service_secret=service,
@@ -305,6 +326,8 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         presence_samples=presence_on,
         presence_sample_ms=presence_ms,
         scene=scene_settings(env),
+        identity_live=identity_live,
+        voice_enrol_guarded=voice_enrol_guarded,
     )
 
 
