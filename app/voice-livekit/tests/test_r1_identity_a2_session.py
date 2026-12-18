@@ -878,5 +878,141 @@ class TestTransitionWaitCreditedOnce(IntegritySim):
         self.assertAlmostEqual(added, span, delta=0.2)  # each second once
 
 
+# ======================================================================== the hold back after a pause (05a47c78)
+
+
+class TestHoldBackAfterPause(FastIdentCase):
+    """r1_identity_episode.py:343/:392/:542/:576, r1_face_episode.py:775, r1_identity_presence.py:248."""
+
+    def lexy(self, sim: SimpleNamespace) -> list[tuple[float, str]]:
+        return [(at, text) for at, who, text in sim.transcript if who == "Lexy"]
+
+    async def wrong_face_then_camera_pause(self, sim: SimpleNamespace, *, packets_in_pause: bool) -> None:
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+        self.assertEqual(len(self.ident_said(sim)), 1)
+        self.media(sim, cam="off")
+        await self.tick(sim, 12, step=0.5)  # no packet from here: the last one predates the pause
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA, self.lexy(sim))
+        if packets_in_pause:
+            self.ipacket(sim, face="mismatch", fe=1)
+            await self.tick(sim, 2, step=0.5)
+        self.media(sim, cam="on")
+        await self.tick(sim, 1, step=0.5)
+
+    async def resumed(self, sim: SimpleNamespace) -> None:
+        for _ in range(60):
+            if sim.interview.machine.phase is R1Phase.ICEBREAKER:
+                break
+            await self.tick(sim, 0.5, step=0.5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+
+    async def test_a_mismatch_packet_after_the_resume_brings_the_hold_back_at_once_without_a_line(self) -> None:
+        sim = await self.boot_ident("on", media="on", mic="on", cam="on")
+        await self.wrong_face_then_camera_pause(sim, packets_in_pause=False)
+        await self.resumed(sim)
+        said = len(self.ident_said(sim))
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick(sim, 1, step=0.25)
+        self.assertTrue(sim.interview._ident.holding)
+        self.assertEqual(len(self.ident_said(sim)), said)  # no line until the 15 s cadence allows
+        held_before = len([r for r in self.rows(sim) if r.get("kind") == "candidate_held"])
+        text = "Yes it is me, the camera just dropped for a moment there."
+        self.assertFalse(await self.candidate(sim, text))  # held, not scored, not context
+        held = [r for r in self.rows(sim) if r.get("kind") == "candidate_held"]
+        self.assertEqual(len(held), held_before + 1)
+        self.assertEqual(held[-1]["episode_id"], "id-face-1-1")
+        self.assertFalse([i for i in sim.interview._history if i.get("text") == text])
+
+    async def test_the_hold_coming_back_never_cuts_the_line_she_is_speaking(self) -> None:
+        sim = await self.boot_ident("on", media="on", mic="on", cam="on", session="queue")
+        question = "To start, could you tell me a bit about yourself, and any sales or customer-facing work you've done?"
+        await self.wrong_face_then_camera_pause(sim, packets_in_pause=False)
+        sim.session.held.add(question)  # her question asked again after the resume keeps playing
+        await self.tick(sim, 4, step=0.5)
+        self.assertEqual(self.plays(sim)[-1], question, self.plays(sim))
+        interrupts = sim.session.interrupts
+        for _ in range(4):  # a mismatch packet while she speaks; no line is due (15 s cadence)
+            self.ipacket(sim, face="mismatch", fe=1)
+            await self.tick(sim, 0.5, step=0.25)
+        self.assertEqual(sim.session.interrupts, interrupts)
+        self.assertEqual(self.plays(sim)[-1], question)
+        sim.session.held.discard(question)
+        sim.session.release()
+        await self.tick(sim, 3, step=0.5)
+        self.assertEqual(sim.session.interrupts, interrupts)
+
+    async def test_a_last_packet_from_before_the_pause_is_stale_no_hold(self) -> None:
+        sim = await self.boot_ident("on", media="on", mic="on", cam="on")
+        await self.wrong_face_then_camera_pause(sim, packets_in_pause=False)
+        await self.resumed(sim)
+        engine = sim.interview._ident.ident
+        self.assertEqual(engine.effective("face", sim.clock.value), "unknown")
+        self.assertFalse(engine.face_hold_active(sim.clock.value))
+        self.assertTrue(await self.candidate(sim, "I have worked in retail for three years, mostly sales."))
+
+    async def test_a_packet_received_during_the_pause_counts_until_the_next_packet_or_15_s(self) -> None:
+        """Can it hold on evidence no longer true?  Yes: a mismatch received during the pause holds
+        on resume with no newer packet.  It lasts until the next packet (an ok ends it at once) or
+        15 s after that packet (PACKET_SILENCE_S), whichever is first."""
+        sim = await self.boot_ident("on", media="on", mic="on", cam="on")
+        await self.wrong_face_then_camera_pause(sim, packets_in_pause=True)
+        engine = sim.interview._ident.ident
+        received = engine.received_at
+        for _ in range(60):  # until the identity episodes resume (the media is back)
+            if engine.media_since is None:
+                break
+            await self.tick(sim, 0.5, step=0.5)
+        self.assertIsNone(engine.media_since)
+        self.assertEqual(engine.effective("face", sim.clock.value), "bad")  # a packet in the pause counts
+        self.assertTrue(engine.face_hold_active(sim.clock.value))
+        lasted = None
+        now = sim.clock.value
+        for step in range(400):  # probe the engine's clock-only answer, 0.1 s apart, no newer packet
+            if not engine.face_hold_active(now + step * 0.1):
+                lasted = now + step * 0.1 - received
+                break
+        self.assertIsNotNone(lasted)
+        print(f"\n[05a47c78] a mismatch received in the pause held until {lasted:.1f} s after it (no newer packet)")
+        self.assertLessEqual(lasted, ip_packet_silence() + 1.0)
+
+    async def test_an_ok_packet_after_the_resume_ends_a_hold_from_a_pause_packet_at_once(self) -> None:
+        sim = await self.boot_ident("on", media="on", mic="on", cam="on")
+        await self.wrong_face_then_camera_pause(sim, packets_in_pause=True)
+        await self.resumed(sim)
+        self.ipacket(sim, face="ok", fe=1)
+        await self.tick(sim, 0.25, step=0.25)
+        self.assertFalse(sim.interview._ident.ident.face_hold_active(sim.clock.value))
+        self.assertTrue(await self.candidate(sim, "I have worked in retail for three years, mostly sales."))
+
+    async def test_a_face_missing_episode_suspends_identity_timers_and_cap_and_takes_over(self) -> None:
+        sim = await self.boot_ident("on", face="on")
+        await self.in_icebreaker(sim)
+        self.send(sim, "present", mode="say", episode="1-1", identity=ident(face="mismatch", fe=1))
+        await self.tick(sim, 3, step=0.25)
+        self.assertEqual(len(self.ident_said(sim)), 1)
+        ep = sim.interview._ident.ident.open_episode("face")
+        suspended = ep.suspended
+        # the face goes missing during the identity hold: the face-missing line takes over
+        self.send(sim, "absent", mode="say", episode="1-2", identity=ident(face="mismatch", fe=1))
+        await self.tick(sim, 3, step=0.25)
+        self.assertIn(self.face_said(sim)[0], FIXED_LINES["first"])
+        self.assertIsNotNone(sim.interview._ident.ident.media_since)  # identity suspended
+        said = len(self.ident_said(sim))
+        await self.beat(sim, 30, "absent", mode="say", episode="1-2", identity=ident(face="mismatch", fe=1))
+        self.assertEqual(len(self.ident_said(sim)), said)  # no identity line while the face is missing
+        self.send(sim, "present", mode="say", episode="1-2", identity=ident(face="mismatch", fe=1))
+        await self.tick(sim, 6, step=0.5)
+        self.assertGreater(ep.suspended - suspended, 25.0)  # the cap is not charged for the episode
+
+
+
+def ip_packet_silence() -> float:
+    import r1_identity_presence
+
+    return r1_identity_presence.PACKET_SILENCE_S
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,9 +80,9 @@ DESIGN_LINES = {
         "Sorry to cut in. I'm hearing a different voice. Can you confirm it's you speaking?",
         "Quick check: that voice sounds different from earlier. Is that you?",
     ),
-    # accepted deviation (b54f9878, the repeat lines ask, they do not accuse): the second variant
+    # accepted deviations (b54f9878, d027358f): the repeat lines ask, they do not accuse or order
     ("voice", "repeat"): (
-        "I'm still hearing a different voice. Please make sure only you are answering.",
+        "I'm still hearing a different voice. Can you confirm you're the only one answering?",
         "That voice still sounds different to me. Can you confirm it's you answering?",
     ),
     ("lips", "first"): (
@@ -90,7 +90,7 @@ DESIGN_LINES = {
         "Sorry to cut in. I'm hearing an answer, but it doesn't look like you're the one talking. Is that you?",
     ),
     ("lips", "repeat"): (
-        "I'm still hearing speech while your lips aren't moving. Please make sure only you are answering.",
+        "I'm still hearing speech while your lips aren't moving. Can you confirm you're the only one answering?",
         "I still can't see your lips moving with the answer. Can you confirm it's you speaking?",
     ),
     ("multi", "first"): (
