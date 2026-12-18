@@ -240,6 +240,18 @@ class TestTimeCredit(OpeningCase):
     async def test_a_camera_pause_inside_the_small_talk_is_not_credited_twice(self) -> None:
         """O10: the span is credited once; a media pause inside it is already in the pause total."""
         sim = await self.boot_opening("on", None)
+        interview = sim.interview
+        seen: dict[str, Any] = {}
+        credit = interview._opening_credit
+
+        def credit_spy(mark: Any) -> None:
+            credit(mark)
+            handle = interview._forced_close_handle
+            seen["after"] = None if handle is None else handle.when()
+            seen["loop"] = asyncio.get_running_loop().time()
+            seen["remaining"] = interview.machine.remaining_forced_close_seconds()
+
+        interview._opening_credit = credit_spy  # type: ignore[method-assign]
         await self.wait_said(sim, r1_script.SMALL_TALK_QUESTIONS)
         start = sim.clock.value
         self.media(sim, cam="off")
@@ -260,6 +272,51 @@ class TestTimeCredit(OpeningCase):
         # everything from the question to the agenda is either credit or pause, counted once
         self.assertLessEqual(machine._s_credit_total + machine._s_pause_total, agenda_at - q_at + 0.5,
                              (machine._s_credit_total, machine._s_pause_total, agenda_at - q_at, timed))
+        self.assertGreaterEqual(machine._s_credit_total + machine._s_pause_total, agenda_at - q_at - 0.5)
+        # the forced close is scheduled again from the corrected S
+        self.assertIsNotNone(seen.get("after"))
+        self.assertAlmostEqual(seen["after"] - seen["loop"], seen["remaining"], delta=0.5)
+
+
+class TestReadAloudAndTheMediaPause(OpeningCase):
+    async def test_the_read_aloud_hands_over_to_the_camera_pause_then_listens_again(self) -> None:
+        sim = await self.boot_opening(None, "on")
+        await self.wait_said(sim, r1_script.READ_REQUEST)
+        sim.interview._user_state = "speaking"  # reading has started (keeps the listening open)
+        self.media(sim, cam="off")
+        await self.tick(sim, 8, step=1)
+        # the listening polls every 0.05 s of loop time: give it real time to see the pause
+        await self.until(lambda: sim.interview.machine.phase is R1Phase.PAUSED_MEDIA, 3)
+        sim.interview._user_state = "listening"
+        self.media(sim, cam="on")
+        await self.tick(sim, 3, step=1)
+        await self.read_out(sim, 0.6)  # the candidate reads after the pause: heard, no fallback
+        await self.through_opening(sim)
+        lexy = self.lexy(sim)
+        self.assertIn(r1_script.READ_THANKS, lexy, lexy)
+        self.assertNotIn(r1_script.READ_FALLBACK, lexy)
+        self.assertEqual(self.readtext_writes()[-1], "")
+
+    async def test_at_most_three_restarts_then_the_ceiling_holds(self) -> None:
+        sim = await self.boot_opening(None, "on")
+        await self.wait_said(sim, r1_script.READ_REQUEST)
+        sim.interview._user_state = "speaking"  # never quiet: only the ceiling can end the listening
+        loop = asyncio.get_running_loop()
+        resumed: list[float] = []
+        for _ in range(5):
+            self.media(sim, cam="off")
+            await self.tick(sim, 8, step=1)
+            self.media(sim, cam="on")
+            await self.tick(sim, 3, step=1)
+            resumed.append(loop.time())
+            if r1_script.READ_THANKS in self.lexy(sim):
+                break
+        await self.until(lambda: r1_script.READ_THANKS in self.lexy(sim), 10)
+        ended = loop.time()
+        sim.interview._user_state = "listening"
+        # restarts 4 and 5 did not start the listening again: it ends a ceiling after restart 3
+        self.assertLessEqual(ended - resumed[min(2, len(resumed) - 1)],
+                             r1_session.READ_CEILING_SECONDS + 1.5, (resumed, ended))
 
 
 def machine_in_icebreaker(sim: SimpleNamespace) -> bool:

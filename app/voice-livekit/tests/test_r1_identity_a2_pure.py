@@ -80,9 +80,10 @@ DESIGN_LINES = {
         "Sorry to cut in. I'm hearing a different voice. Can you confirm it's you speaking?",
         "Quick check: that voice sounds different from earlier. Is that you?",
     ),
+    # accepted deviation (b54f9878, the repeat lines ask, they do not accuse): the second variant
     ("voice", "repeat"): (
         "I'm still hearing a different voice. Please make sure only you are answering.",
-        "That still sounds like someone else. Could you answer yourself, please?",
+        "That voice still sounds different to me. Can you confirm it's you answering?",
     ),
     ("lips", "first"): (
         "Quick check: I can hear speech, but your lips don't seem to be moving. Is someone else speaking?",
@@ -90,7 +91,7 @@ DESIGN_LINES = {
     ),
     ("lips", "repeat"): (
         "I'm still hearing speech while your lips aren't moving. Please make sure only you are answering.",
-        "It still sounds like someone else is answering. Please answer yourself.",
+        "I still can't see your lips moving with the answer. Can you confirm it's you speaking?",
     ),
     ("multi", "first"): (
         "Sorry to cut in. I'm seeing and hearing someone different from before. Can you confirm it's you?",
@@ -605,13 +606,22 @@ class TestFrozenLines(unittest.TestCase):
                          ("Stepping out of the call for a second:", "Quick check before we go on:"))
         self.assertEqual(tuple(r1_script.IDENTITY_FRAME_CLOSE), ("Back to it.", "Let's carry on."))
 
-    def test_every_identity_line_asks_and_never_accuses(self) -> None:
-        texts = [t for kinds in r1_script.IDENTITY_LINES.values() for ts in kinds.values() for t in ts]
-        for text in texts:
-            with self.subTest(text=text):
-                self.assertTrue(text.endswith("?") or "Please" in text or "please" in text, text)
-                for word in ("cheat", "fraud", "impersonat", "fake", "lying", "lie ", "caught"):
-                    self.assertNotIn(word, text.lower())
+    def test_no_identity_line_accuses_or_orders_and_every_first_and_repeat_asks(self) -> None:
+        """Product rule: the lines ask, they never accuse.  Over ALL identity lines: no accusation or
+        order, and every first and repeat line ends with a question."""
+        forbidden = ("someone else is", "answer yourself", "stop", "cheat", "fraud", "impersonat",
+                     "fake", "lying", "caught")
+        for label, kinds in r1_script.IDENTITY_LINES.items():
+            for line, texts in kinds.items():
+                for text in texts:
+                    with self.subTest(label=label, line=line, text=text):
+                        for word in forbidden:
+                            self.assertNotIn(word, text.lower())
+                        if line in ("first", "repeat"):
+                            self.assertTrue(text.rstrip().endswith("?"), text)
+        for text in r1_script.IDENTITY_ACK_LINES:
+            for word in forbidden:
+                self.assertNotIn(word, text.lower())
 
     def test_identity_markers_are_protected(self) -> None:
         for line in ("FIRST", "REPEAT", "ACK"):
@@ -750,12 +760,53 @@ class TestJacketAndRanking(unittest.TestCase):
             picks.add(ranked_pick(lines, "1-7:top"))
         self.assertEqual(len(picks), 1)
 
-    def test_secrets_choice_is_removed_from_every_compliment_path(self) -> None:
-        """O9: "`secrets.choice` (r1_lexy_scene.py) is removed from every path. The same notes always
-        give the same pick." Checked on the source, with the small-talk switch off too."""
-        source = (HERE / "r1_lexy_scene.py").read_text(encoding="utf-8")
-        lines = [n + 1 for n, line in enumerate(source.splitlines()) if "secrets.choice" in line]
-        self.assertEqual(lines, [], f"secrets.choice still used at r1_lexy_scene.py lines {lines}")
+    def _guard(self) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            offered={"glasses": "measured", "background": "measured"}, second_person=False, kept=[],
+            block=lambda: None, topic=None, note=note(glasses="yes", note_id="n-7"), pick=None,
+            compliments=SimpleNamespace(judge=lambda line, **_k: (line, self._subject_of(line), None)),
+            presence=lambda: None, previous=None,
+        )
+
+    @staticmethod
+    def _subject_of(line: str) -> str:
+        return "glasses" if "glasses" in line.lower() else "background"
+
+    def test_small_talk_on_no_random_pick_the_same_session_gets_the_same_line(self) -> None:
+        """Accepted O9 contract: with R1_LEXY_SMALL_TALK on the pick is fixed (no secrets.choice)."""
+        import r1_lexy_scene
+
+        with mock.patch.object(r1_lexy_scene.secrets, "choice", side_effect=AssertionError("random")) as rnd:
+            lines = {r1_lexy_scene.SceneGuard._scene_compliment(self._guard()) for _ in range(50)}
+            offer = SimpleNamespaceOffer()
+            self.assertIsNone(offer.call(r1_lexy_scene))  # the mid-reply lead returns at once
+        self.assertEqual(rnd.call_count, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIsNotNone(lines.pop())
+
+    def test_small_talk_off_today_s_random_pick_is_used(self) -> None:
+        """Accepted O9 contract: with R1_LEXY_SMALL_TALK off, today's secrets.choice is used, so off
+        is identical to today."""
+        import r1_lexy_scene
+
+        with mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off"}), \
+                mock.patch.object(r1_lexy_scene.secrets, "choice", side_effect=lambda seq: seq[-1]) as rnd:
+            line = r1_lexy_scene.SceneGuard._scene_compliment(self._guard())
+        self.assertIsNotNone(line)
+        self.assertGreaterEqual(rnd.call_count, 1)
+
+
+class SimpleNamespaceOffer:
+    """Calls ``_scene_offer`` with compliments enabled; with small talk on it must return at once."""
+
+    def call(self, module: Any) -> Any:
+        from types import SimpleNamespace
+
+        stub = SimpleNamespace(_scene_block=lambda rt: (_ for _ in ()).throw(AssertionError("reached")))
+        rt = SimpleNamespace(compliments=SimpleNamespace(enabled=True, given=False))
+        return module.SceneMixin._scene_offer(stub, rt, SimpleNamespace(), [])
 
 
 # ================================================================== switches (0.6)
