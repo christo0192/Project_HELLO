@@ -54,11 +54,18 @@ interface Db {
   upserts: Row[][];
   /** Rows refused by a CHECK of the test's own (a 23514 that has nothing to do with the kinds). */
   refuse: (row: Row) => boolean;
+  /** The error a kind refusal answers with (PostgREST's code, message and details). */
+  kindError: Row;
+  /** The error `refuse` answers with: a 23514 of another CHECK. */
+  refuseError: Row;
   from(table: string): unknown;
 }
 
+const KIND_ERROR: Row = { code: '23514', message: 'new row violates check constraint "chk_r1_integrity_utterances_kind"' };
+const OTHER_CHECK: Row = { code: '23514', message: 'another check' };
+
 function fakeDb(stage: Stage): Db {
-  const db: Db = { stage, utterances: [], upserts: [], refuse: () => false, from: () => undefined };
+  const db: Db = { stage, utterances: [], upserts: [], refuse: () => false, kindError: KIND_ERROR, refuseError: OTHER_CHECK, from: () => undefined };
   db.from = (table: string) => {
     const filters: Array<[string, unknown]> = [];
     let upsert: Row[] | null = null;
@@ -77,7 +84,7 @@ function fakeDb(stage: Stage): Db {
       }
       for (const row of upsert) {
         const kind = String(row.kind);
-        if (!kinds.includes(kind)) return { data: null, error: { code: '23514', message: 'new row violates check constraint "chk_r1_integrity_utterances_kind"' } };
+        if (!kinds.includes(kind)) return { data: null, error: db.kindError };
         if ((row.speaker === 'candidate') !== (kind === 'candidate_held')) return { data: null, error: { code: '23514', message: 'speaker kind' } };
         if (db.stage !== 'pre0221') {
           const noteOk = row.note_id == null || NOTE_KINDS.includes(kind);
@@ -85,7 +92,7 @@ function fakeDb(stage: Stage): Db {
           const complimentOk = kind !== 'compliment' || (row.note_id != null && row.subject != null);
           if (!noteOk || !subjectOk || !complimentOk) return { data: null, error: { code: '23514', message: 'note subject' } };
         }
-        if (db.refuse(row)) return { data: null, error: { code: '23514', message: 'another check' } };
+        if (db.refuse(row)) return { data: null, error: db.refuseError };
       }
       const inserted: Row[] = [];
       for (const row of upsert) {
@@ -275,6 +282,88 @@ describe('1b. the store fallback before 0224 (A0 rule P4, test 8)', () => {
     await expect(store().record(S1, [storeHeld(3), storeBot('identity_first', 4), storeBot('face_first', 6)])).rejects.toBeInstanceOf(R1IntegrityStoreError);
     expect(db.upserts.length).toBeLessThanOrEqual(2);
     expect(db.utterances).toEqual([]);
+  });
+});
+
+// ── 1c. only the KIND check's 23514 drops identity rows (review fix, kindCheckRefused) ─────────
+
+describe('1c. only a 23514 of the kind check drops identity rows (A0 P4, review fix)', () => {
+  /** A 23514 as Postgres words it for a check that has nothing to do with the kinds. */
+  const OTHER: Row = {
+    code: '23514',
+    message: 'new row violates check constraint "chk_r1_integrity_utterances_text"',
+    details: 'Failing row contains (x, y, z).',
+  };
+
+  /** One store call against a fresh fake at `stage`; the answer (or the thrown error) and what the fake saw. */
+  async function attempt(stage: Stage, rows: unknown[], setup: (d: Db) => void) {
+    db = fakeDb(stage);
+    setup(db);
+    let outcome: unknown;
+    try {
+      outcome = await store().record(S1, rows as never);
+    } catch (error) {
+      outcome = error instanceof R1IntegrityStoreError ? 'store_error' : error;
+    }
+    return { outcome, statements: db.upserts.length, stored: db.utterances.map((r) => r.kind) };
+  }
+
+  it('after 0224, another check\'s 23514 on a batch WITH identity rows: the store error after one statement, nothing dropped, exactly as without them', async () => {
+    const refuse = (d: Db) => { d.refuse = (row) => row.kind === 'face_first'; d.refuseError = OTHER; };
+    const withIdentity = await attempt('0224', [storeHeld(3), storeBot('identity_first', 4), storeBot('face_first', 6)], refuse);
+    const without = await attempt('0224', [storeHeld(3), storeBot('face_first', 6)], refuse);
+    expect(withIdentity).toEqual({ outcome: 'store_error', statements: 1, stored: [] });
+    expect(withIdentity).toEqual(without);
+  });
+
+  it('at 0221, another check\'s 23514 met before any kind refusal: the store error after one statement, no identity rows dropped', async () => {
+    const refuse = (d: Db) => { d.refuse = (row) => row.kind === 'face_first'; d.refuseError = OTHER; };
+    const withIdentity = await attempt('0221', [storeBot('face_first', 2), storeHeld(3), storeBot('identity_ack', 4)], refuse);
+    const without = await attempt('0221', [storeBot('face_first', 2), storeHeld(3)], refuse);
+    expect(withIdentity).toEqual({ outcome: 'store_error', statements: 1, stored: [] });
+    expect(withIdentity).toEqual(without);
+  });
+
+  it('another check\'s 23514 with scene rows: only the scene rows are dropped; the identity rows stay in the retry and are stored', async () => {
+    db = fakeDb('0224');
+    db.refuse = (row) => row.kind === 'compliment';
+    db.refuseError = OTHER;
+    const answer = await store().record(S1, [
+      storeHeld(3), storeBot('identity_first', 4), storeBot('compliment', 6, { noteId: '1-3', subject: 'top' }), storeBot('identity_repeat', 8),
+    ]);
+    expect(answer).toEqual({ status: 'inserted', inserted: 3, sceneRowsDropped: 1 });
+    expect(answer).not.toHaveProperty('identityRowsDropped');
+    expect(db.upserts).toHaveLength(2);
+    expect(db.upserts[1]!.map((r) => r.kind)).toEqual(['candidate_held', 'identity_first', 'identity_repeat']);
+    for (const row of db.upserts[1]!) expect(Object.keys(row).every((k) => COLUMNS_0219.includes(k))).toBe(true);
+    expect(db.utterances.map((r) => r.kind)).toEqual(['candidate_held', 'identity_first', 'identity_repeat']);
+  });
+
+  const KIND_WORDINGS: Array<[string, Row]> = [
+    ['the 0221 name in the message alone', { code: '23514', message: 'new row violates check constraint "chk_r1_integrity_utterances_kind"' }],
+    ['the 0221 name in the details alone', { code: '23514', message: 'new row violates check constraint', details: 'constraint chk_r1_integrity_utterances_kind refused the row' }],
+    ['the 0219 inline name in the message alone', { code: '23514', message: 'new row violates check constraint "r1_integrity_utterances_kind_check"' }],
+    ['the 0219 inline name in the details alone', { code: '23514', message: 'new row violates check constraint', details: 'r1_integrity_utterances_kind_check' }],
+  ];
+  for (const [wording, error] of KIND_WORDINGS) {
+    it(`a kind refusal with ${wording} drops the identity rows and keeps the held turn`, async () => {
+      db = fakeDb('0221');
+      db.kindError = error;
+      const answer = await store().record(S1, [storeHeld(3), storeBot('identity_first', 4), storeBot('face_ack', 6)]);
+      expect(answer).toEqual({ status: 'inserted', inserted: 2, identityRowsDropped: 1 });
+      expect(db.upserts).toHaveLength(2);
+      expect(db.utterances.map((r) => r.kind)).toEqual(['candidate_held', 'face_ack']);
+    });
+  }
+
+  it('a 23514 naming neither kind-check name (code alone, or the table\'s other real checks) never drops identity rows: the store error after one statement', async () => {
+    const others = ['speaker_kind', 'text', 'source', 'note_id', 'subject', 'compliment'].map((name) => ({
+      code: '23514', message: `new row violates check constraint "chk_r1_integrity_utterances_${name}"`, details: 'Failing row contains (...).',
+    }));
+    for (const error of [{ code: '23514' }, ...others]) {
+      const result = await attempt('0221', [storeHeld(3), storeBot('identity_first', 4)], (d) => { d.kindError = error; });
+      expect(result).toEqual({ outcome: 'store_error', statements: 1, stored: [] });
+    }
   });
 });
 

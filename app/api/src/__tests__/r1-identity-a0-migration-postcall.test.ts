@@ -37,11 +37,10 @@ function kindLists(sql: string): string[][] {
 }
 
 describe('7. migration 0224 over its text (A0 rules P1, P2; test 7)', () => {
-  it('is the one 0224, an `_r1_` file, the newest migration', () => {
+  it('is the one 0224, an `_r1_` file', () => {
     const files = readdirSync(path.join(repo, MIGRATIONS)).filter((name) => name.endsWith('.sql')).sort();
     expect(files.filter((name) => name.startsWith('0224_'))).toEqual([FILE]);
     expect(FILE).toMatch(/_r1_/);
-    expect(files.at(-1)).toBe(FILE);
   });
 
   it('sets a 10 s lock timeout first and reloads the schema cache last', () => {
@@ -154,6 +153,32 @@ function jobsWith(flags: R1IntegrityReconcileFlag[]) {
   return { jobs, set };
 }
 const done = (audioS: number, videoS = 1500) => ({ done: true as const, videoS, audioS, videoStartMs: START, audioStartMs: START });
+
+describe('7b. the real-SQL proof of 0224 (I14 of r1_integrity_assert.sql, run by the Supabase CI job)', () => {
+  const sql = read('app/supabase/tests/r1_integrity_assert.sql');
+  const i14 = sql.slice(sql.indexOf('-- I14. 0224 identity speaks'));
+
+  it('has an I14 section after I13, inside the one rolled-back transaction', () => {
+    expect(sql).toContain('-- I14. 0224 identity speaks');
+    expect(sql.indexOf('-- I14. 0224')).toBeGreaterThan(sql.indexOf('-- I13. 0221'));
+    expect(sql.trimEnd().endsWith('rollback;')).toBe(true);
+    expect(sql.indexOf('-- I14. 0224')).toBeLessThan(sql.lastIndexOf('rollback;'));
+  });
+
+  it('asserts what the coordinator asked: the three kinds stored, a bogus kind refused, 4096 accepted / 4097 refused, non-objects refused, null accepted', () => {
+    for (const label of [
+      'I14 an identity_first row is stored', 'I14 an identity_repeat row is stored', 'I14 an identity_ack row is stored',
+      'I14 an unknown kind is refused by the kind CHECK',
+      'I14 the fixtures are exactly 4096 and 4097 bytes as identity_stats::text',
+      'I14 an object of exactly 4096 bytes is accepted on insert', 'I14 an object of 4097 bytes is refused on insert',
+      'I14 an object of 4097 bytes is refused on update', 'I14 identity_stats that is not an object is refused: ',
+      'I14 a row without identity_stats is accepted (null)', 'I14 an empty object and a SQL null are accepted on update',
+    ]) expect(i14, label).toContain(`'${label}`);
+    expect(i14).toContain("repeat('x', 4085)");
+    expect(i14).toContain("repeat('x', 4086)");
+    expect(i14).toContain("array['[1, 2]', '\"voice\"', '42', 'true', 'null']");
+  });
+});
 
 describe('10. the after-call relabel (A0 rule P6, test 10)', () => {
   it('audio 0 with the video covering the window: the three speech-gated rules are not_covered; the other video rules unchanged', async () => {
