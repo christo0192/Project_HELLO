@@ -240,7 +240,10 @@ class TestOffIsTheBase(SceneSession):
                   for line in logs]
         return {"scene": sim.interview._scene, "said": [said, said_two],
                 "notes": [first_note, second_note], "transcript": list(sim.transcript),
-                "markers": [m[0] for m in sim.markers], "events": events,
+                # The marker spy goes in after boot, so whether it sees the opening line is a
+                # race (a slow first run misses it): the opening's own markers are left out.
+                "markers": [m[0] for m in sim.markers if not m[0].startswith("L-OPEN")],
+                "events": events,
                 "scene_logs": scene_logs(logs), "rows": sim.rows, "looks": sim.looks,
                 "facts": sim.interview._face_facts()}
 
