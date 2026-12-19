@@ -1,0 +1,664 @@
+"""Independent tests of the two after-rollback fixes (commits 76a3535e4 and 2ddad0e92).
+
+FIX 1: ``IdentityHub.force_today`` (the fallback when ``stop_live`` raised) ends an open live episode
+as ``superseded`` and ``CallPipeline._rollback_identity`` emits those ends once the live extras are
+dropped. FIX 2: the final identity object (all ``unknown``, ``tmpl`` off) counts as sent only when a
+post that carried it came back ``ok``.
+
+Written against the code as it stands, by a tester who did not write the fixes. Synthetic calls only
+(fake codec, fake embedders, exact test voices). The session tests run on an event loop with a
+virtual clock (``VirtualLoop``): no test waits on the wall clock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import selectors
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from test_identity_a1_hub import A_HZ, B_HZ, Call, locked_call, open_by_lips, starts
+from test_identity_a1_pipeline import call, drive, presence_identities
+from test_identity_a1_review import SCENE, _raise_on_stop, make, session
+from test_presence_independent import API_KEYS
+
+from r1_watch import continuity as ct
+from r1_watch.api_client import ApiResponse
+from r1_watch.pipeline import LIVE_ERRORS_MAX, CallPipeline, FlagOut
+from r1_watch.presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, IdentityState, PresenceOut, PresenceState
+
+# ── shared bits ──────────────────────────────────────────────────────────────────────────────────
+
+
+def _boom(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("injected")
+
+
+def _open_spans(tl: ct.Timeline) -> list[list[int | None]]:
+    return [sp for sp in tl.episodes if sp[1] is None]
+
+
+def _both_open() -> Call:
+    """The candidate locks, then someone else sits down silent (the live face episode opens on 3
+    bad checks) and speaks (the live voice episode opens through the fast corroborated path)."""
+    c = locked_call()
+    assert starts(c.run(12, who=2), "face_mismatch")
+    assert starts(c.run(8.5, hz=B_HZ, who=2), "voice_mismatch")
+    h = c.h
+    assert h.live and h.voice_rule is not None and h.voice_rule.open is not None
+    assert h.face_rule is not None and h.face_rule.open is not None
+    assert _open_spans(h.voice_tl) and _open_spans(h.face_tl)
+    return c
+
+
+def _ends_shape(out: list[Any]) -> list[tuple[str, str, int | None, dict[str, object]]]:
+    return [(e.kind, e.episode.rule_id, e.episode.ended_ms, dict(e.episode.measured)) for e in out]
+
+
+# ── FIX 1, the hub: force_today ends what is open ────────────────────────────────────────────────
+
+
+def test_force_today_ends_an_open_live_voice_and_face_episode_as_superseded() -> None:
+    c = _both_open()
+    h = c.h
+    out = h.force_today(c.t)
+    assert sorted((e.kind, e.episode.rule_id) for e in out) == [("end", "face_mismatch"), ("end", "voice_mismatch")]
+    for e in out:
+        m = e.episode.measured
+        assert m["ended_by"] == "superseded" and e.episode.ended_ms == c.t
+        assert {"other_modality", "other_checks", "other_ok_ratio"} <= set(m)
+    # the episodes are no longer open and no span is left open in either timeline
+    assert h.voice_rule is not None and h.voice_rule.open is None
+    assert h.face_rule is not None and h.face_rule.open is None
+    assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == []
+    # today's rules are in place
+    assert h.live is False and not isinstance(h.voice_rule, ct.LiveVoiceRule) and h.face_rule._clear is None
+    # nothing is ended twice
+    assert h.force_today(c.t + 1_000) == []
+
+
+def test_force_today_ends_the_episodes_exactly_as_stop_live_would() -> None:
+    a, b = _both_open(), _both_open()
+    assert a.t == b.t
+    assert _ends_shape(a.h.force_today(a.t)) == _ends_shape(b.h.stop_live(b.t))
+    assert a.h.voice_tl.episodes == b.h.voice_tl.episodes and a.h.face_tl.episodes == b.h.face_tl.episodes
+
+
+def _later_face_episode_word(close_raises: bool, monkeypatch: pytest.MonkeyPatch) -> str:
+    """An open live voice episode, then the fallback; then someone else sits down silent long enough
+    for today's face rule to open an episode. Returns that episode's ``other_modality``."""
+    c = locked_call()
+    open_by_lips(c)
+    h = c.h
+    if close_raises:
+        monkeypatch.setattr(h, "_close_open", _boom)
+    h.force_today(c.t)
+    c.run(5)
+    got = starts(c.run(60, who=2), "face_mismatch")
+    assert got, "today's face rule never opened"
+    return str(got[0].episode.measured["other_modality"])
+
+
+def test_after_the_fallback_a_later_face_episode_does_not_read_differs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The original defect: a voice span left open by the fallback made every later face episode
+    read ``differs`` (both modalities differ), though the voice side had ended."""
+    assert _later_face_episode_word(False, monkeypatch) != "differs"
+
+
+def test_origin_main_state_reproduced_a_leftover_voice_span_reads_differs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``origin/main``'s ``force_today`` closed nothing. With ``_close_open`` failing, today's code is
+    in the same state: the span stays open and the later face episode reads ``differs``. This pins the
+    defect the fix removes (and shows it comes back if the close itself fails)."""
+    assert _later_face_episode_word(True, monkeypatch) == "differs"
+
+
+def test_close_open_raising_inside_force_today_still_rebuilds_todays_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    c = _both_open()
+    h = c.h
+    monkeypatch.setattr(h, "_close_open", _boom)
+    assert h.force_today(c.t) == []  # nothing propagates, no events
+    assert h.live is False and h._cache is None
+    assert isinstance(h.voice_rule, ct.VoiceMismatchRule) and not isinstance(h.voice_rule, ct.LiveVoiceRule)
+    assert h.voice_rule.open is None
+    assert isinstance(h.face_rule, ct.FaceMismatchRule) and h.face_rule._clear is None and h.face_rule.open is None
+    assert h._templates == [] and h._admitted == [] and h._adapt_buf == []
+    assert h._face_slot_ms == ct.FACE_SLOT_MS
+    c.run(30, hz=A_HZ)  # today's path runs on
+
+
+def test_close_open_and_the_rule_rebuild_both_raising_leave_no_rules_and_raise_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    c = _both_open()
+    h = c.h
+    monkeypatch.setattr(h, "_close_open", _boom)
+    monkeypatch.setattr(h, "_new_voice_rule", _boom)
+    assert h.force_today(c.t) == []
+    assert h.live is False and h.voice_rule is None and h.face_rule is None
+    c.run(10, hz=A_HZ)
+
+
+# ── FIX 1, the pipeline: _rollback_identity on the double-fault path ─────────────────────────────
+
+
+def _on_with_open_voice() -> tuple[CallPipeline, list[Any], str]:
+    """``on``: someone else's voice with the candidate's lips still opens a live voice episode."""
+    pipe, outs = make("on")
+    drive(pipe, call(pipe.bind.recall_bot_id, SCENE, seconds=130, bot_audio=True))
+    h = pipe.identity
+    assert h.live and isinstance(h.voice_rule, ct.LiveVoiceRule) and h.voice_rule.open is not None
+    started = [o for o in outs if isinstance(o, FlagOut) and o.kind == "start" and o.episode.rule_id == "voice_mismatch"]
+    assert len(started) == 1 and started[0].episode.measured.get("live") == 1
+    return pipe, outs, started[0].episode.detection_id
+
+
+def _voice_ends(outs: list[Any], det: str) -> list[FlagOut]:
+    return [o for o in outs if isinstance(o, FlagOut) and o.kind == "end" and o.episode.detection_id == det]
+
+
+def _finals(outs: list[Any]) -> list[int]:
+    """Indexes of the presence outs carrying the final identity object."""
+    return [k for k, o in enumerate(outs) if isinstance(o, PresenceOut) and o.identity is not None and o.identity.final]
+
+
+def test_double_fault_rollback_emits_the_close_once_and_the_final_object_once() -> None:
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    errors = pipe.identity_errors
+    n = len(outs)
+    pipe._rollback_identity()  # the bind still carries the block (the 3-failures path)
+    later = outs[n:]
+    got = _voice_ends(later, det)
+    assert len(got) == 1 and got[0].episode.measured["ended_by"] == "superseded"
+    finals = _finals(later)
+    assert len(finals) == 1
+    f = later[finals[0]].identity
+    assert (f.face, f.voice, f.lips, f.tmpl) == ("unknown", "unknown", "unknown", "off")
+    assert later.index(got[0]) < finals[0]  # the end goes first, then the final object
+    assert pipe.identity_errors == errors + 1
+    h = pipe.identity
+    assert h.live is False and pipe.identity_mode == "off" and pipe.live_hub is None and pipe.live_lips is None
+    assert h.voice_rule is not None and h.voice_rule.open is None and _open_spans(h.voice_tl) == []
+    # the rest of the call: the episode is never ended again and no identity object follows
+    drive(pipe, call(pipe.bind.recall_bot_id, SCENE, seconds=200, from_s=130, bot_audio=True))
+    pipe.finish()
+    assert len(_voice_ends(outs[n:], det)) == 1
+    assert len(_finals(outs[n:])) == 1
+    assert [i for i in presence_identities(outs[n:]) if i is not None and not i.final] == []
+
+
+def test_emit_identity_raising_is_counted_and_the_rollback_still_completes(monkeypatch: pytest.MonkeyPatch) -> None:
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    emitted: list[Any] = []
+
+    def boom(outputs: list[object]) -> None:
+        emitted.append(list(outputs))
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(pipe, "_emit_identity", boom)
+    errors = pipe.identity_errors
+    n = len(outs)
+    pipe._rollback_identity()  # must not raise
+    assert len(emitted) == 1 and len(emitted[0]) == 1  # one try, with the one close event
+    assert pipe.identity_errors == errors + 2  # stop_live, then the emit
+    assert len(_finals(outs[n:])) == 1
+    assert pipe.identity.live is False and pipe.identity_mode == "off" and pipe.live_hub is None
+    assert isinstance(pipe.identity.voice_rule, ct.VoiceMismatchRule) and pipe.identity.voice_rule.open is None
+
+
+def test_with_no_media_yet_the_double_fault_emits_nothing_and_raises_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    pipe, outs = make("on")
+    assert pipe.media_now is None
+    _raise_on_stop(pipe)
+    asked: list[int] = []
+    sentinel = object()
+
+    def force_today(now: int) -> list[object]:
+        asked.append(now)
+        return [sentinel]
+
+    emitted: list[Any] = []
+    monkeypatch.setattr(pipe.identity, "force_today", force_today)
+    monkeypatch.setattr(pipe, "_emit_identity", lambda o: emitted.append(o))
+    errors = pipe.identity_errors
+    pipe._rollback_identity()
+    assert asked == [0] and emitted == [] and outs == []
+    assert pipe.identity_errors == errors + 1 and pipe.identity_mode == "off" and pipe.live_hub is None
+
+
+def test_with_no_media_yet_the_real_fallback_runs_clean() -> None:
+    pipe, outs = make("on")
+    _raise_on_stop(pipe)
+    pipe._rollback_identity()
+    assert outs == [] and pipe.identity.live is False and pipe.identity_mode == "off"
+
+
+def _count_rollbacks(pipe: CallPipeline, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    entered: list[int] = []
+    orig = pipe._rollback_identity
+
+    def counted() -> None:
+        entered.append(len(entered))
+        orig()
+
+    monkeypatch.setattr(pipe, "_rollback_identity", counted)
+    return entered
+
+
+def test_emitting_the_closes_cannot_reenter_the_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The third live error rolls back; ``stop_live`` raises; every live-guarded call would raise
+    too. The close is emitted after the extras are dropped, so no live-guarded call runs, the error
+    count cannot reach the limit again and the rollback runs exactly once."""
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    monkeypatch.setattr(pipe, "_note_rule_event", _boom)
+    entered = _count_rollbacks(pipe, monkeypatch)
+    pipe.identity_errors = LIVE_ERRORS_MAX - 1
+    n = len(outs)
+    pipe._live(_boom)  # the third failure
+    assert entered == [0]
+    assert len(_voice_ends(outs[n:], det)) == 1
+    assert len(_finals(outs[n:])) == 1
+    assert pipe.identity_errors == LIVE_ERRORS_MAX + 1  # the third failure, then stop_live
+
+
+def test_control_emitting_before_the_extras_are_dropped_would_reenter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Control for the test above: with the drop made a no-op (the live hub still set when the close
+    is emitted), the same call does re-enter the rollback and two final objects go out. So the order
+    the fix chose is what keeps it to one."""
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    monkeypatch.setattr(pipe, "_note_rule_event", _boom)
+    monkeypatch.setattr(pipe, "_drop_live_extras", lambda: None)
+    entered = _count_rollbacks(pipe, monkeypatch)
+    pipe.identity_errors = LIVE_ERRORS_MAX - 1
+    n = len(outs)
+    pipe._live(_boom)
+    assert len(entered) == 2
+    assert len(_finals(outs[n:])) == 2
+
+
+def test_stop_live_that_raises_after_ending_the_episode_still_ends_it_on_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEFECT (kept failing on purpose). ``stop_live`` can raise after it already closed the open
+    episode (here the voice rule's rebuild fails on its first try, which is the failure
+    ``force_today`` itself guards against). The close events are lost with the exception and
+    ``force_today`` finds nothing open, so the live flag is never ended, not even at the call's end."""
+    pipe, outs, det = _on_with_open_voice()
+    h = pipe.identity
+    orig = h._new_voice_rule
+    tries = {"n": 0}
+
+    def flaky() -> Any:
+        tries["n"] += 1
+        if tries["n"] == 1:
+            raise RuntimeError("injected")
+        return orig()
+
+    monkeypatch.setattr(h, "_new_voice_rule", flaky)
+    n = len(outs)
+    pipe._rollback_identity()
+    assert pipe.identity_errors == 1 and h.live is False  # stop_live did raise
+    pipe.finish()
+    assert len(_voice_ends(outs[n:], det)) == 1, "the open live flag is never ended"
+
+
+# ── FIX 1: what an episode end of the double-fault path carries (W-N1 voice-check numbers) ──────
+
+_WIRE_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_WIRE_WORD = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+_VC_MORE = {"vc_ok_ratio", "vc_min", "vc_med", "vc_span_max_ms"}
+
+
+def _flat_ok(measured: dict[str, object]) -> bool:
+    """A mirror of the API's ``r1IntegrityFlatObject`` (wire.ts): at most 40 keys, closed key and word
+    shapes, finite numbers or booleans, under 4 KB."""
+    if len(measured) > 40 or len(json.dumps(measured, separators=(",", ":")).encode()) >= 4096:
+        return False
+    for k, v in measured.items():
+        if not _WIRE_KEY.match(k):
+            return False
+        if isinstance(v, str) and not _WIRE_WORD.match(v):
+            return False
+        if not isinstance(v, (bool, int, float, str)):
+            return False
+    return True
+
+
+def test_a_double_fault_end_carries_the_start_time_vc_n_and_no_other_voice_check_numbers() -> None:
+    """A normal rollback end carries the live voice checks of the episode's whole span; the
+    double-fault end (emitted after the live hub is dropped) keeps what the START carried (here
+    ``vc_n: 0``, the checks at the start instant) and none of the other ``vc_*`` keys. The API's
+    flat-object schema accepts both."""
+    normal, outs_n, det_n = _on_with_open_voice()
+    normal.update_bind(replace(normal.bind, identity=None))
+    end_n = _voice_ends(outs_n, det_n)[0].episode.measured
+    assert isinstance(end_n["vc_n"], int) and end_n["vc_n"] > 0 and _VC_MORE <= set(end_n)
+
+    fault, outs_f, det_f = _on_with_open_voice()
+    _raise_on_stop(fault)
+    fault.update_bind(replace(fault.bind, identity=None))
+    end_f = _voice_ends(outs_f, det_f)[0].episode.measured
+    assert end_f["vc_n"] == 0 and not (_VC_MORE & set(end_f))
+    assert end_f["ended_by"] == "superseded" and end_f["live"] == 1
+    assert _flat_ok(dict(end_n)) and _flat_ok(dict(end_f))
+
+
+# ── FIX 2: the session publisher on a virtual clock ─────────────────────────────────────────────
+
+
+class _VirtualSelector(selectors.SelectSelector):
+    """Never blocks: what would be a wait advances the loop's virtual clock instead."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 0.0
+        self._idle = 0
+
+    def select(self, timeout: float | None = None) -> list[Any]:
+        ready = super().select(0)
+        if ready or timeout == 0:
+            return ready
+        if timeout is None:
+            self._idle += 1
+            if self._idle > 100_000:
+                raise RuntimeError("the virtual loop is idle with nothing scheduled")
+            return ready
+        self.now += timeout
+        return ready
+
+
+class VirtualLoop(asyncio.SelectorEventLoop):
+    def __init__(self) -> None:
+        self._vsel = _VirtualSelector()
+        super().__init__(self._vsel)
+
+    def time(self) -> float:
+        return self._vsel.now
+
+
+def run_virtual(main: Any) -> None:
+    asyncio.run(main(), loop_factory=VirtualLoop)
+
+
+_STATUS = {"ok": 200, "no_session": 409, "transient": 503, "invalid": 400}
+
+
+class LedgerApi:
+    """Answers ``presence`` from a script: an outcome word, ``raise`` (an exception), ``stall`` (never
+    answers: the session's own 3 s cut makes it a timeout) or ``hang`` (until ``release``). Records
+    the virtual time, the body and ``_identity_final_sent`` as each post begins."""
+
+    def __init__(self, script: list[str] | None = None) -> None:
+        self.script = list(script or [])
+        self.calls: list[tuple[float, dict[str, Any], bool]] = []
+        self.release = asyncio.Event()
+        self._never = asyncio.Event()
+        self.s: Any = None
+
+    async def presence(self, body: dict[str, Any]) -> ApiResponse:
+        self.calls.append((asyncio.get_running_loop().time(), dict(body), bool(self.s._identity_final_sent)))
+        step = self.script.pop(0) if self.script else "ok"
+        if step == "hang":
+            await self.release.wait()
+            step = "ok"
+        elif step == "stall":
+            await self._never.wait()
+        elif step == "raise":
+            raise RuntimeError("api_broken")
+        return ApiResponse(step, _STATUS[step], {"relayed": True} if step == "ok" else None)
+
+    def times(self) -> list[float]:
+        return [t for t, _, _ in self.calls]
+
+    def ids(self) -> list[dict[str, Any] | None]:
+        return [b.get("identity") for _, b, _ in self.calls]
+
+
+PRESENT = PresenceState("present", 1, "on", "ok")
+ABSENT = PresenceState("absent", 0, "on", "ok")
+LIVE = IdentityState(face="ok", voice="mismatch", lips="still", tmpl="locked", fe=0, ve=2, le=1, vn=3, ln=2)
+FINAL = IdentityState(face="unknown", voice="unknown", lips="unknown", tmpl="off", fe=0, ve=2, le=1, final=True)
+FINAL_BODY = FINAL.body()
+
+
+def _live_session(api: LedgerApi, mode: str = "on", block: Any = ...) -> Any:
+    s = session(mode, api=api) if block is ... else session(mode, block=block, api=api)
+    api.s = s
+    return s
+
+
+def _final_out(state: PresenceState = PRESENT) -> PresenceOut:
+    """What ``_rollback_identity`` hands the session: the held state with the final object, urgent."""
+    return PresenceOut(state, None, identity=FINAL, identity_only=True)
+
+
+async def _roll_back(s: Any) -> float:
+    """The pipeline's rollback as the session sees it: no live identity, then the final object."""
+    s._pipeline._drop_live_extras()
+    t = asyncio.get_running_loop().time()
+    s._dispatch([_final_out()])
+    return t
+
+
+async def _stop(s: Any) -> None:
+    for task in s._tasks:
+        task.cancel()
+    await asyncio.gather(*s._tasks, return_exceptions=True)
+
+
+def _gaps(times: list[float]) -> list[float]:
+    return [round(b - a, 2) for a, b in zip(times, times[1:], strict=False)]
+
+
+def test_the_cadence_constants_these_tests_assume() -> None:
+    assert (PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S) == (5.0, 3.0)
+
+
+def test_the_final_object_rides_every_post_until_the_first_ok_then_never() -> None:
+    async def main() -> None:
+        api = LedgerApi()
+        s = _live_session(api)
+        s._dispatch([PresenceOut(PRESENT, None, identity=LIVE)])
+        await asyncio.sleep(1.0)
+        assert len(api.calls) == 1 and api.ids()[0] == LIVE.body()
+        api.script = ["stall", "no_session", "raise", "ok", "ok", "ok"]
+        t = await _roll_back(s)
+        await asyncio.sleep(30.0)
+        calls = api.calls[1:]
+        assert len(calls) >= 6
+        assert [c[1].get("identity") for c in calls[:4]] == [FINAL_BODY] * 4
+        assert all("identity" not in c[1] for c in calls[4:])
+        # the flag flips on the first ok only
+        assert [c[2] for c in calls[:5]] == [False, False, False, False, True]
+        assert s._identity_final_sent is True and s.presence_dropped == 3
+        # urgent first try; then the ordinary beat (a 3 s timeout + 5 s, then 5 s each)
+        assert calls[0][0] == pytest.approx(t, abs=0.05)
+        assert _gaps([c[0] for c in calls[:6]]) == pytest.approx([8.0, 5.0, 5.0, 5.0, 5.0], abs=0.05)
+        await _stop(s)
+
+    run_virtual(main)
+
+
+def test_a_post_in_flight_at_the_rollback_that_comes_back_ok_does_not_mark_the_final_sent() -> None:
+    async def main() -> None:
+        api = LedgerApi(["hang", "raise", "ok", "ok"])
+        s = _live_session(api)
+        s._dispatch([PresenceOut(PRESENT, None, identity=LIVE)])
+        await asyncio.sleep(0.5)
+        assert len(api.calls) == 1 and api.ids()[0] == LIVE.body()  # in flight, hanging
+        await _roll_back(s)
+        await asyncio.sleep(0.5)
+        assert len(api.calls) == 1  # one post at a time
+        api.release.set()  # the old post (no final object in it) comes back ok
+        await asyncio.sleep(0.01)
+        assert s.presence_sent == 1 and s._identity_final_sent is False
+        assert len(api.calls) == 2 and api.ids()[1] == FINAL_BODY  # the urgent wake still stands
+        await asyncio.sleep(5.0)
+        assert api.ids()[2] == FINAL_BODY and s._identity_final_sent is True
+        await asyncio.sleep(5.0)
+        assert "identity" not in api.calls[3][1]
+        await _stop(s)
+
+    run_virtual(main)
+
+
+def test_a_post_built_after_the_rollback_but_before_the_final_object_does_not_mark_it_sent() -> None:
+    async def main() -> None:
+        api = LedgerApi(["ok", "hang", "ok"])
+        s = _live_session(api)
+        s._dispatch([PresenceOut(PRESENT, None, identity=LIVE)])
+        await asyncio.sleep(1.0)
+        s._pipeline._drop_live_extras()
+        s._dispatch([PresenceOut(ABSENT, None)])  # mode off now: no identity in this body
+        await asyncio.sleep(0.1)
+        assert len(api.calls) == 2 and "identity" not in api.calls[1][1]
+        s._dispatch([_final_out(ABSENT)])
+        api.release.set()
+        await asyncio.sleep(0.01)
+        # the old post's ok did not mark it: the next post still carries it, and only its ok marks it
+        assert len(api.calls) == 3 and api.calls[2][2] is False and api.ids()[2] == FINAL_BODY
+        assert s.presence_sent == 3 and s._identity_final_sent is True
+        await _stop(s)
+
+    run_virtual(main)
+
+
+def test_a_presence_change_while_the_final_object_is_pending_goes_at_once_with_it() -> None:
+    async def main() -> None:
+        api = LedgerApi(["ok", "raise", "ok", "ok"])
+        s = _live_session(api)
+        s._dispatch([PresenceOut(PRESENT, None, identity=LIVE)])
+        await asyncio.sleep(1.0)
+        t = await _roll_back(s)
+        await asyncio.sleep(1.0)
+        assert len(api.calls) == 2 and s._identity_final_sent is False
+        t_change = asyncio.get_running_loop().time()
+        s._dispatch([PresenceOut(ABSENT, 1_765_000_090_000)])
+        await asyncio.sleep(0.01)
+        assert len(api.calls) == 3
+        when, body, _ = api.calls[2]
+        assert when == pytest.approx(t_change, abs=0.05) and when < t + PRESENCE_HEARTBEAT_S  # not delayed
+        assert body["face"] == "absent" and body["identity"] == FINAL_BODY  # not lost, both carried
+        assert s._identity_final_sent is True
+        await asyncio.sleep(5.0)
+        assert api.calls[3][1]["face"] == "absent" and "identity" not in api.calls[3][1]
+        await _stop(s)
+
+    run_virtual(main)
+
+
+#: the counting window (just under a minute, so a beat due exactly at 60 s is never a tie)
+_MINUTE = 59.5
+
+
+async def _posts_in_a_minute(step: str, rollback: bool) -> list[float]:
+    """Posts made in the minute after a change: the final object's urgent wake (``rollback``) or an
+    ordinary presence change, with every post answered by ``step``."""
+    api = LedgerApi(["ok"])
+    s = _live_session(api)
+    s._dispatch([PresenceOut(PRESENT, None, identity=LIVE)])
+    await asyncio.sleep(1.0)
+    api.script = [step] * 100
+    loop = asyncio.get_running_loop()
+    t = loop.time()
+    if rollback:
+        await _roll_back(s)
+    else:
+        s._dispatch([PresenceOut(ABSENT, 1_765_000_090_000)])
+    await asyncio.sleep(60.0)
+    times = [w - t for w in api.times()[1:] if w - t <= _MINUTE]
+    if rollback:
+        assert all(i == FINAL_BODY for i in api.ids()[1:]) and s._identity_final_sent is False
+    await _stop(s)
+    return times
+
+
+@pytest.mark.parametrize("step,gap", [("raise", 5.0), ("no_session", 5.0), ("transient", 5.0), ("stall", 8.0)])
+def test_failed_final_posts_keep_the_ordinary_heartbeat_cadence(step: str, gap: float) -> None:
+    async def main() -> None:
+        with_final = await _posts_in_a_minute(step, True)
+        ordinary = await _posts_in_a_minute(step, False)
+        assert with_final[0] == pytest.approx(0.0, abs=0.05)  # the urgent first try
+        assert _gaps(with_final) == pytest.approx([gap] * (len(with_final) - 1), abs=0.05)  # no extra wake
+        assert len(with_final) == len(ordinary) == int(_MINUTE // gap) + 1  # 12 posts a minute (8 with stalls)
+
+    run_virtual(main)
+
+
+def test_with_both_switches_unset_the_bodies_are_todays_exactly() -> None:
+    async def main() -> None:
+        api = LedgerApi(["stall", "no_session", "raise", "ok", "ok"])
+        s = _live_session(api, "off", None)
+        assert s._pipeline.identity_mode == "off" and s._pipeline.live_hub is None
+        s._dispatch([PresenceOut(PRESENT, None)])
+        await asyncio.sleep(30.0)
+        assert len(api.calls) >= 5
+        for k, (_, body, final_sent) in enumerate(api.calls):
+            assert set(body) == API_KEYS, body
+            assert body == {
+                "booking_id": s.booking_id,
+                "epoch": s.bind.epoch,
+                "seq": k + 1,
+                "face": "present",
+                "faces": 1,
+                "video": "on",
+                "why": "ok",
+                "absent_ms": 0,
+            }
+            assert final_sent is False
+        assert s._identity_latest is None and s._identity_final_in_body is False and s._identity_final_sent is False
+        await _stop(s)
+
+    run_virtual(main)
+
+
+def test_end_to_end_the_real_rollback_reaches_the_publisher_once_and_until_accepted() -> None:
+    """The real pipeline inside a session: a live voice episode open, ``stop_live`` raising, the
+    rollback on the 3-failures path. The end goes to the flag outbox once; the final object goes on
+    the urgent post, again after a failure, then never."""
+
+    async def main() -> None:
+        api = LedgerApi()
+        s = _live_session(api)
+        pipe = s._pipeline
+        drive(pipe, call(s.bind.recall_bot_id, SCENE, seconds=130, bot_audio=True))
+        s._flush_pending()
+        await asyncio.sleep(1.0)
+        assert api.calls and api.ids()[-1] is not None and api.ids()[-1]["tmpl"] != "off"
+        mark = len(api.calls)
+        ops = len(s.outbox._ops)
+        _raise_on_stop(pipe)
+        api.script = ["raise", "ok"]
+        t = asyncio.get_running_loop().time()
+        pipe._rollback_identity()
+        s._flush_pending()
+        await asyncio.sleep(12.0)
+        ends_ = [op for op in list(s.outbox._ops)[ops:] if op.kind == "end"]
+        assert len(ends_) == 1 and ends_[0].body["measured"]["ended_by"] == "superseded"
+        later = api.calls[mark:]
+        assert later[0][0] == pytest.approx(t, abs=0.05)
+        first, second = (c[1].get("identity") for c in later[:2])
+        assert first is not None and first == second
+        assert (first["face"], first["voice"], first["lips"], first["tmpl"]) == ("unknown", "unknown", "unknown", "off")
+        assert [c[2] for c in later[:3]] == [False, False, True]
+        assert all("identity" not in c[1] for c in later[2:]) and len(later) >= 3
+        assert s._identity_final_sent is True
+        await _stop(s)
+
+    run_virtual(main)
+
+
+def test_the_live_identity_branch_never_sets_the_final_marker() -> None:
+    """``on`` with the block: the live object goes through the first branch; even a state marked
+    ``final`` there is the live body and never arms the after-rollback bookkeeping."""
+
+    async def main() -> None:
+        api = LedgerApi()
+        s = _live_session(api)
+        s._identity_latest = FINAL
+        body = s.presence_body(PresenceOut(PRESENT, None, identity=FINAL))
+        assert body["identity"] == FINAL_BODY and s._identity_final_in_body is False
+
+    run_virtual(main)
