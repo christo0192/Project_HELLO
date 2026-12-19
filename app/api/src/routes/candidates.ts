@@ -65,6 +65,10 @@ import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
 import { candidateWordCountMode } from '../lib/read-paths-config.js';
 import { wake } from '../lib/wake-bus.js';
+import { readHikuConfig } from '../lib/hiku/config.js';
+import { createSupabaseReviewLoader } from '../lib/hiku/review/load.js';
+import { createSupabaseReviewDb } from '../lib/hiku/review/store.js';
+import { currentReviewerPromptSha, reviewPageView } from '../lib/hiku/review/page.js';
 import { isR1PublicBookingEngagementRefusal } from '../integrations/ashby/orchestration.js';
 import { enqueueNumberSavedCheck } from '../integrations/ashby/profile-queue.js';
 import { Queue } from '../lib/queue/index.js';
@@ -1323,6 +1327,39 @@ candidatesRouter.delete(
 // words and the candidate's words are shown as text. An empty list when nothing exists.
 // M052: every lane (Christy's warm and cold, Lexy's), and `lexy`, the invite button's state for the
 // candidate's newest open application (null until 0222 is applied: the 0216 read answers then, F9).
+// M047: Hiku's own review of the candidate's phone screening call, for the candidate page. Admins only, like
+// the call's transcript. It changes nothing in the scorecard or in Ashby. 404 (a route that does not exist)
+// while HIKU_REVIEWS_ENABLED is off, and the same 404 as an unknown candidate outside the caller's scope.
+// Under an appeal the answer is `withheld`; with no review, or a restriction or erasure request, `none`.
+// All reading of the review is in lib/hiku/review/page.ts.
+candidatesRouter.get(
+  '/:id/hiku-review',
+  requireRole('admin'),
+  validateParams(candidateIdParamSchema),
+  async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { config } = readHikuConfig(process.env);
+    if (!config.capabilities.reviews) return res.status(404).json({ error: 'Not found' });
+    const user = req.authUser;
+    if (!user || !(await candidateVisibleToRecruiter(req.params.id, user))) {
+      return res.status(404).json({ error: 'Candidate not found' });
+    }
+    try {
+      const client = supabase as unknown as SupabaseClient;
+      const view = await reviewPageView(req.params.id, {
+        loader: createSupabaseReviewLoader(client),
+        db: createSupabaseReviewDb(client),
+        showVerdict: config.reviews.showVerdict,
+        promptSha: currentReviewerPromptSha(),
+        now: Date.now(),
+      });
+      return res.json(view);
+    } catch {
+      return res.status(503).json({ error: 'hiku_review_read_error' });
+    }
+  },
+);
+
 candidatesRouter.get(
   '/:id/whatsapp',
   requireRole('viewer'),

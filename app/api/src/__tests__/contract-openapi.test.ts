@@ -855,7 +855,9 @@ describe('OpenAPI document integrity', () => {
     // Candidate buckets (0225) add TEN: /api/buckets, /api/buckets/{id}, .../members, .../move, .../shares,
     //   .../shares/{shareId}, .../candidates/{candidateId}/messages, /api/buckets/for-candidate/{candidateId},
     //   /api/bucket-notifications and /api/bucket-notifications/seen. Inline bodies, no new schema. 272 + 10 = 282.
-    expect(Object.keys(paths).length).toBe(282);
+    // Hiku's review on the candidate page (M047) adds ONE admin read: GET /api/candidates/{id}/hiku-review
+    //   (inline body, no new schema). 282 + 1 = 283.
+    expect(Object.keys(paths).length).toBe(283);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

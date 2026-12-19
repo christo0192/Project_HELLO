@@ -7124,6 +7124,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
+  /api/candidates/{id}/hiku-review:
+    get:
+      tags: [candidates]
+      operationId: getCandidateHikuReview
+      summary: Hiku's own review of the candidate's phone screening call, for the candidate page (M047). Admin only; 404 while HIKU_REVIEWS_ENABLED is off.
+      description: "state is none (no review, or an open restriction or erasure request), withheld (an open appeal: no opinion field is sent) or review. The verdict, the agreement and Christy's recommendation are sent only when verdict_shown is true (HIKU_REVIEW_SHOW_VERDICT). The words (findings, quotes, summary) come from the candidate's call and are shown as text only. No audit id (who asked, the chat, the run, the cost) and no prompt or packet hash is ever sent. A review changes nothing in the scorecard or in Ashby. Not for shared viewers. Cache-Control: no-store."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The page's view of the review.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                required: [state]
+                properties:
+                  state: { type: string, enum: [none, withheld, review] }
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Below admin, or a shared view-only visitor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '404':
+          description: The candidate does not exist or is outside the caller's scope, or the reviews switch is off.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: hiku_review_read_error. Sanitized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
   /api/whatsapp/overview:
     get:
       tags: [whatsapp]
