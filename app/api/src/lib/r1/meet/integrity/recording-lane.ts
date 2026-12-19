@@ -143,6 +143,11 @@ export const R1_CANDIDATE_LANE_LOGS = Object.freeze({
   postcallDone: 'r1_integrity_postcall_done',
   postcallFailed: 'r1_integrity_postcall_failed',
   postcallSkipped: 'r1_integrity_postcall_skipped',
+  /**
+   * A0 P7: a post-call job started with video but no worker audio (its speech-gated rules cannot be
+   * re-detected; type = `video` or `inputs`). Closed words only: no id, time or URL.
+   */
+  postcallAudioMissing: 'postcall_audio_missing',
   /** A job started through Fly's proxy was found by asking each listed machine (type = kind and end). */
   jobFoundByAsking: 'r1_integrity_job_found_by_asking',
 } as const);
@@ -830,6 +835,7 @@ export function createR1CandidateLane(deps: R1CandidateLaneDeps): R1MeetVideoCan
     await markR1PostCallPending(deps.jobs, row.session_id);
     const kind = candidateFile ? 'video' : inputs !== null ? 'inputs' : 'audio';
     deps.log.info({ error_category: R1_CANDIDATE_LANE_LOGS.postcallStarted, error_type: `${kind}_try_${attempt}` });
+    if (withVideo && audioUrl === null) deps.log.warn({ error_category: R1_CANDIDATE_LANE_LOGS.postcallAudioMissing, error_type: kind });
     return defer('postcall_running', R1_LANE_POLL_SECONDS);
   }
 

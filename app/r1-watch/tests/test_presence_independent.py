@@ -83,7 +83,8 @@ API_MAX_FACES = 32
 API_MAX_ABSENT_MS = 86_400_000
 API_KEYS = {"booking_id", "epoch", "seq", "face", "faces", "video", "why", "absent_ms"}
 # The face-every-time API also accepts these two; the step 1 watcher never sends them.
-API_OPTIONAL_KEYS = {"episode", "machine"}
+# `identity` (A0): accepted by the API whether or not this watcher sends it yet
+API_OPTIONAL_KEYS = {"episode", "machine", "identity"}
 
 
 def _int(v: Any, lo: int, hi: int) -> bool:

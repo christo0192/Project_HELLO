@@ -417,6 +417,153 @@ class BindInfo:
     scene: SceneBind | None = None
     #: the block was there but malformed (ignored; the bind stands; logged once, closed word)
     scene_bad: bool = False
+    #: Lexy identity speaks (A1): the API's code-only ``identity`` block, sent only while one of the
+    #: identity modes is not ``off`` for the booking. None = absent, invalid, or every mode ``off``.
+    identity: IdentityBind | None = None
+    #: the block was there but broke the contract (ignored; the bind stands; logged once)
+    identity_bad: bool = False
+
+
+# ── Lexy identity speaks (A1): the code-only ``identity`` bind block ────────
+#
+# Never stored, never part of ``RULESET_VERSION`` or ``RULE_DEFAULTS``. The API sends its frozen
+# ``R1_LEXY_IDENTITY_RULE`` numbers in ``rule``; an unknown key there is ignored, a missing or
+# out-of-bounds one takes the watcher's own copy of the same default below.
+
+IDENTITY_MODES = ("off", "log", "say")
+
+#: names, defaults and bounds are the API's ``R1_LEXY_IDENTITY_RULE`` / ``_BOUNDS`` exactly (A0 rules.ts)
+IDENTITY_RULE_SPECS: dict[str, ThresholdSpec] = {
+    # live lip rule (W-L1)
+    "lip_window_s": ThresholdSpec(10, 4, 30),
+    "lip_min_voiced_s": ThresholdSpec(6, 2, 30),
+    "lip_max_ratio": ThresholdSpec(0.10, 0.0, 0.5),
+    "lip_min_coverage": ThresholdSpec(0.5, 0.1, 1.0),
+    "lip_min_face_px": ThresholdSpec(120, 40, 480, True),
+    "lip_clear_voiced_s": ThresholdSpec(4, 1, 30),
+    "lip_clear_ratio": ThresholdSpec(0.35, 0.05, 1.0),
+    # fast face checks (W-F1)
+    "face_slot_ms": ThresholdSpec(3000, 1000, 30000, True),
+    "face_enrol_slot_ms": ThresholdSpec(5000, 1000, 30000, True),
+    "face_sim": ThresholdSpec(0.30, 0.0, 1.0),
+    "face_bad": ThresholdSpec(3, 1, 20, True),
+    "face_clear": ThresholdSpec(2, 1, 20, True),
+    # live voice rule (W-V3)
+    "voice_sim": ThresholdSpec(0.30, 0.0, 1.0),
+    "voice_min_net_s": ThresholdSpec(9, 3, 60),
+    "voice_bad_share": ThresholdSpec(0.6, 0.1, 1.0),
+    "voice_min_checks": ThresholdSpec(4, 1, 50, True),
+    "voice_corr_checks": ThresholdSpec(3, 1, 20, True),
+    "voice_corr_bad": ThresholdSpec(2, 1, 20, True),
+    "voice_clear_net_s": ThresholdSpec(6, 1, 60),
+    "voice_clear_share": ThresholdSpec(0.8, 0.1, 1.0),
+    # guarded enrolment (W-V1, W-V2) and re-adaptation (W-V4)
+    "enrol_lock_s": ThresholdSpec(20, 5, 120),
+    "enrol_min_s": ThresholdSpec(12, 3, 120),
+    "enrol_min_windows": ThresholdSpec(8, 1, 100, True),
+    "enrol_trim": ThresholdSpec(0.15, 0.0, 1.0),
+    "enrol_lip_ratio": ThresholdSpec(0.40, 0.0, 1.0),
+    "enrol_lip_coverage": ThresholdSpec(0.6, 0.0, 1.0),
+    "enrol_late_s": ThresholdSpec(240, 30, 900, True),
+    "adapt_net_s": ThresholdSpec(9, 3, 60),
+    "adapt_max": ThresholdSpec(2, 0, 5, True),
+    # settling and windows (W-S1, W-S2)
+    "settle_cap_ms": ThresholdSpec(3000, 500, 10000, True),
+    "max_window_span_ms": ThresholdSpec(4500, 1000, 30000, True),
+}
+
+
+@dataclass(frozen=True)
+class IdentityRule:
+    """The A1 thresholds (design section 4). Every field has the default of the same name above."""
+
+    lip_window_s: float = 10
+    lip_min_voiced_s: float = 6
+    lip_max_ratio: float = 0.10
+    lip_min_coverage: float = 0.5
+    lip_min_face_px: float = 120
+    lip_clear_voiced_s: float = 4
+    lip_clear_ratio: float = 0.35
+    face_slot_ms: int = 3000
+    face_enrol_slot_ms: int = 5000
+    face_sim: float = 0.30
+    face_bad: int = 3
+    face_clear: int = 2
+    voice_sim: float = 0.30
+    voice_min_net_s: float = 9
+    voice_bad_share: float = 0.6
+    voice_min_checks: int = 4
+    voice_corr_checks: int = 3
+    voice_corr_bad: int = 2
+    voice_clear_net_s: float = 6
+    voice_clear_share: float = 0.8
+    enrol_lock_s: float = 20
+    enrol_min_s: float = 12
+    enrol_min_windows: int = 8
+    enrol_trim: float = 0.15
+    enrol_lip_ratio: float = 0.40
+    enrol_lip_coverage: float = 0.6
+    enrol_late_s: float = 240
+    adapt_net_s: float = 9
+    adapt_max: int = 2
+    settle_cap_ms: int = 3000
+    max_window_span_ms: int = 4500
+
+
+@dataclass(frozen=True)
+class IdentityBind:
+    """``identity: {v: 1, face, voice, lips: off|log|say, rule: {...}}``. ``defaulted`` counts the
+    ``rule`` values that were missing or out of bounds and took the watcher's default."""
+
+    face: str
+    voice: str
+    lips: str
+    rule: IdentityRule = field(default_factory=IdentityRule)
+    defaulted: int = 0
+
+    @property
+    def any_on(self) -> bool:
+        return any(m != "off" for m in (self.face, self.voice, self.lips))
+
+
+def parse_identity_rule(raw: object) -> tuple[IdentityRule, int]:
+    """(rule, how many values fell back to the default). Unknown keys are ignored."""
+    src: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    values: dict[str, float] = {}
+    defaulted = 0
+    for key, spec in IDENTITY_RULE_SPECS.items():
+        value, good = _threshold(spec, src.get(key))
+        values[key] = value
+        defaulted += 0 if good else 1
+    # cross-field sanity: a part never exceeds its whole
+    for part, whole in (("voice_corr_bad", "voice_corr_checks"), ("enrol_min_s", "enrol_lock_s"), ("lip_min_voiced_s", "lip_window_s")):
+        if values[part] > values[whole]:
+            values[part], values[whole] = IDENTITY_RULE_SPECS[part].default, IDENTITY_RULE_SPECS[whole].default
+            defaulted += 1
+    ints = {k for k, s in IDENTITY_RULE_SPECS.items() if s.integer}
+    return IdentityRule(**{k: (int(v) if k in ints else float(v)) for k, v in values.items()}), defaulted  # type: ignore[arg-type]
+
+
+def parse_identity_block(raw: object) -> tuple[IdentityBind | None, bool]:
+    """(block, bad). Absent (or null) -> (None, False). Not an object, ``v`` not the integer 1, a
+    mode word outside ``off|log|say`` or a ``rule`` that is not an object -> (None, True): the bind
+    stands without it. A block whose three modes are all ``off`` is treated as absent."""
+    if raw is None:
+        return None, False
+    if not isinstance(raw, Mapping):
+        return None, True
+    v = raw.get("v")
+    if isinstance(v, bool) or not isinstance(v, int) or v != 1:
+        return None, True
+    modes = [raw.get(k) for k in ("face", "voice", "lips")]
+    if any(m not in IDENTITY_MODES for m in modes):
+        return None, True
+    rule_raw = raw.get("rule")
+    if rule_raw is not None and not isinstance(rule_raw, Mapping):
+        return None, True
+    rule, defaulted = parse_identity_rule(rule_raw)
+    block = IdentityBind(str(modes[0]), str(modes[1]), str(modes[2]), rule, defaulted)
+    return (block if block.any_on else None), False
 
 
 @dataclass(frozen=True)
@@ -576,6 +723,7 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         rows.append(CandidateMapRow(pid, role, decided_by, at_ms))
     face_every_time, face_every_time_bad = parse_face_every_time(body.get("face_every_time"))
     scene, scene_bad = parse_scene(body.get("scene"))
+    identity, identity_bad = parse_identity_block(body.get("identity"))
     return BindInfo(
         booking_id=booking_id,
         epoch=epoch,
@@ -597,4 +745,6 @@ def parse_bind(body: object, booking_id: str) -> BindInfo:
         face_every_time_bad=face_every_time_bad,
         scene=scene,
         scene_bad=scene_bad,
+        identity=identity,
+        identity_bad=identity_bad,
     )

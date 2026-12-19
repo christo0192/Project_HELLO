@@ -85,7 +85,8 @@ describe('the helper: each utterance leaves out only its own speaker\'s turn', (
       speaker: 'bot', transcript_turn_index: 5, kind: 'candidate_held', text: 'It is the price, mostly.', flag_id: 'x',
     }]);
     expect(rich).toEqual(plain);
-    expect(R1_INTEGRITY_UTTERANCE_COLUMNS.split(',').sort()).toEqual(['speaker', 'transcript_turn_index']);
+    // A0 P5 (0224): `episode_id` groups the held rows for the per-kind cap; still never the text.
+    expect(R1_INTEGRITY_UTTERANCE_COLUMNS.split(',').sort()).toEqual(['episode_id', 'speaker', 'transcript_turn_index']);
   });
 });
 

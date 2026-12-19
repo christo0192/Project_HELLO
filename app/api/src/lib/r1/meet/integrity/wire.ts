@@ -220,6 +220,8 @@ export function r1IntegrityHealthSchema() {
       first_live_frame_abs_ms: count(4_102_444_800_000).optional(),
       busy_ms: count(4_102_444_800_000).optional(),
       vlm_tokens_in: count(4_102_444_800_000).optional(),
+      // Lexy identity speaks (A0, P8): the watcher's identity numbers, strict (see below).
+      identity_stats: r1LexyIdentityStatsSchema().optional(),
     })
     .strict();
 }
@@ -242,6 +244,16 @@ export function r1IntegrityInterventionSchema(nowMs: () => number) {
     // Contracts 6 and ruling R4: a line index only with `spoken` (and it may be null then).
     .refine((value) => value.outcome === 'spoken' || value.line_turn_index === null, { path: ['line_turn_index'] })
     .refine((value) => new Set(value.reply_turn_indexes).size === value.reply_turn_indexes.length, { path: ['reply_turn_indexes'] });
+}
+
+/**
+ * The health route's field at fault: anything wrong inside `identity_stats` (an unknown inner key, a
+ * bad value, the size) is `identity_stats`; everything else is exactly {@link r1IntegrityFieldOf}.
+ */
+export function r1IntegrityHealthFieldOf(error: z.ZodError): string {
+  const first = error.issues[0];
+  if (first !== undefined && first.path[0] === 'identity_stats') return 'identity_stats';
+  return r1IntegrityFieldOf(error);
 }
 
 /** The first field at fault of a failed parse (an unknown key names itself). */
@@ -281,8 +293,125 @@ export function r1IntegrityPresenceSchema() {
       // the watcher's 30 s re-bind, so with the mode off they are accepted as anything and dropped).
       episode: z.unknown().optional(),
       machine: z.unknown().optional(),
+      // Lexy identity speaks (A0): checked by the route only while an identity mode is on (with every
+      // mode off it is accepted as anything and dropped, for the same race).
+      identity: z.unknown().optional(),
     })
     .strict();
+}
+
+/** Lexy identity speaks (A0, contract 0.1): the `identity` object's size bound, serialised. */
+export const R1_LEXY_IDENTITY_MAX_BYTES = 160;
+
+/**
+ * Lexy identity speaks (A0, contract 0.1): the watcher's `identity` object inside `POST /presence`.
+ * Exactly these keys, closed words and bounded integers only (no similarity, embedding, time or text),
+ * at most 160 bytes serialised. A different `v` is refused whole.
+ */
+export function r1LexyPresenceIdentitySchema() {
+  const int = (max: number) => z.number().refine((value) => Number.isSafeInteger(value) && value >= 0 && value <= max);
+  return z
+    .object({
+      v: z.literal(1),
+      face: z.enum(['ok', 'mismatch', 'unknown']),
+      voice: z.enum(['ok', 'mismatch', 'unknown', 'enrolling']),
+      lips: z.enum(['ok', 'still', 'unknown']),
+      tmpl: z.enum(['off', 'collecting', 'locked', 'late']),
+      fe: int(999_999),
+      ve: int(999_999),
+      le: int(999_999),
+      vn: int(65_535),
+      ln: int(65_535),
+    })
+    .strict()
+    .refine((value) => Buffer.byteLength(JSON.stringify(value), 'utf8') <= R1_LEXY_IDENTITY_MAX_BYTES);
+}
+
+/**
+ * Lexy identity speaks (A0, rule P8): the health report's optional `identity_stats`, the watcher's
+ * enrolment and check numbers (A1 rule W-N1). A closed key set, every key optional; numbers rounded to
+ * 0.01 (at most two decimals), words from closed lists, two timelines of at most 40 buckets of 30 s
+ * (`[n, ok, min, med]`, `min` and `med` null when `n` is 0). No embedding, crop or single-window
+ * similarity: there is no key for one. The whole object, as Postgres prints it (`jsonb::text`, a space
+ * after every `:` and `,`), is at most 4096 bytes: 0224's check.
+ */
+export const R1_LEXY_IDENTITY_STATS_MAX_BYTES = 4096;
+export const R1_LEXY_IDENTITY_STATS_TIMELINE_MAX = 40;
+/** The number keys of `identity_stats` (every one optional). */
+export const R1_LEXY_IDENTITY_STATS_NUMBERS = Object.freeze([
+  // Enrolment (offsets in seconds from the bind, never wall times).
+  'voice_enrol_started_at', 'voice_enrol_done_at',
+  'enrol_windows', 'enrol_trimmed', 'enrol_admitted_n',
+  'enrol_rejected_echo', 'enrol_rejected_faces', 'enrol_rejected_lips', 'enrol_rejected_face_other',
+  'enrol_rejected_share', 'enrol_rejected_episode', 'enrol_rejected_span', 'enrol_rejected_unknown',
+  'enrol_net_s', 'enrol_sim_med', 'enrol_sim_p10',
+  'enrol_purity_one_face', 'enrol_purity_lips', 'enrol_purity_face_ok',
+  'enrol_split_minor_share', 'enrol_split_cos',
+  // Checks.
+  'voice_windows', 'voice_checks', 'voice_checks_ok',
+  'echo_overlap_dropped', 'echo_bank_dropped', 'voice_span_dropped',
+  'voice_check_sim_p10', 'voice_check_sim_p50', 'voice_check_sim_p90',
+  'face_check_sim_p10', 'face_check_sim_p50', 'face_check_sim_p90',
+  'voice_drift', 'voice_adapted', 'voice_low_unclear',
+  // Episodes: count and total seconds per kind, and (mode `log`) the "would have opened" counts.
+  'ep_face_n', 'ep_face_s', 'ep_voice_n', 'ep_voice_s', 'ep_lips_n', 'ep_lips_s',
+  'shadow_face_n', 'shadow_voice_n', 'shadow_lips_n',
+] as const);
+/** The word keys of `identity_stats` and their closed lists. */
+export const R1_LEXY_IDENTITY_STATS_WORDS = Object.freeze({
+  enrol_mode: Object.freeze(['fast', 'min', 'late', 'unguarded'] as const),
+  voice_engine: Object.freeze(['ecapa', 'redimnet2'] as const),
+});
+/** The timeline keys of `identity_stats`. */
+export const R1_LEXY_IDENTITY_STATS_TIMELINES = Object.freeze(['timeline_voice', 'timeline_face'] as const);
+/** Every key `identity_stats` may hold (the shared key list of A0 and A1). */
+export const R1_LEXY_IDENTITY_STATS_KEYS = Object.freeze([
+  ...R1_LEXY_IDENTITY_STATS_NUMBERS,
+  ...Object.keys(R1_LEXY_IDENTITY_STATS_WORDS),
+  ...R1_LEXY_IDENTITY_STATS_TIMELINES,
+]);
+
+/** A finite number of at most two decimals, within +-1e9. */
+const statNumber = z.number().refine((value) => Number.isFinite(value)
+  && Math.abs(value) <= 1_000_000_000
+  // the decimal round trip, not `value * 100`: that product loses its last bits above about 1e7
+  && Number(value.toFixed(2)) === value);
+const timelineBucket = z
+  .tuple([count(100_000), count(100_000), statNumber.nullable(), statNumber.nullable()])
+  .refine(([n, okCount, min, med]) => okCount <= n && (n === 0 ? min === null && med === null : min !== null && med !== null));
+
+/** The length of a JSON value as `jsonb::text` prints it (a space after every `:` and `,`). */
+export function r1LexyJsonbTextBytes(value: unknown): number {
+  const json = JSON.stringify(value);
+  let extra = 0;
+  let inString = false;
+  for (let i = 0; i < json.length; i += 1) {
+    const c = json[i];
+    if (inString) {
+      if (c === '\\') i += 1;
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+    } else if (c === ':' || c === ',') {
+      extra += 1;
+    }
+  }
+  return Buffer.byteLength(json, 'utf8') + extra;
+}
+
+export function r1LexyIdentityStatsSchema() {
+  const shape: Record<string, z.ZodTypeAny> = {};
+  for (const key of R1_LEXY_IDENTITY_STATS_NUMBERS) shape[key] = statNumber.optional();
+  for (const [key, words] of Object.entries(R1_LEXY_IDENTITY_STATS_WORDS)) {
+    shape[key] = z.enum(words as unknown as [string, ...string[]]).optional();
+  }
+  for (const key of R1_LEXY_IDENTITY_STATS_TIMELINES) {
+    shape[key] = z.array(timelineBucket).max(R1_LEXY_IDENTITY_STATS_TIMELINE_MAX).optional();
+  }
+  return z
+    .object(shape)
+    .strict()
+    .refine((value) => r1LexyJsonbTextBytes(value) <= R1_LEXY_IDENTITY_STATS_MAX_BYTES);
 }
 
 /** Lexy vision PR 3: one face-absence episode of a socket epoch, and the watcher's machine id. */

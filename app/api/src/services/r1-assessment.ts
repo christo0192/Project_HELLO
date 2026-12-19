@@ -119,6 +119,7 @@ import {
   R1_INTEGRITY_EXCLUSION_COLUMNS,
   R1_INTEGRITY_UTTERANCE_COLUMNS,
   r1IntegrityUtteranceCount,
+  r1IntegrityIdentityEpisode,
   r1IntegrityTurnsToScore,
   r1IntegrityDistinctUtterances,
 } from '../lib/r1/meet/integrity/scoring-exclusion.js';
@@ -173,13 +174,22 @@ export interface R1AssessmentOptions {
  *  - `count_unknown`: utterance rows exist but the session facts carry no count;
  *  - `implausible`: the `candidate_held` rows covered more than half of the candidate's role-play
  *    turns (or every scorable candidate turn), so none of them was left out (review M3); recorded
- *    with `held_turns` and `candidate_turns`.
+ *    with `held_turns` and `candidate_turns`. A0 P5: the identity-held rows (`id-` episodes) are capped
+ *    apart from the face-held ones, so one group may be ignored while the other is applied; when the
+ *    session has identity-held rows the record also says which (`held_applied_face`,
+ *    `held_applied_identity`) and how many were identity-held (`held_turns_identity`). Without them
+ *    the record is exactly as before. Bookkeeping only: no verdict, score or status reads it.
  */
 export type R1IntegrityExclusionReason = 'read_failed' | 'rows_missing' | 'count_unknown' | 'implausible';
 export interface R1IntegrityExclusion {
   readonly reasons: readonly R1IntegrityExclusionReason[];
   /** `implausible` only: the role-play counts that made it so. */
-  readonly implausible?: { readonly heldTurns: number; readonly candidateTurns: number };
+  readonly implausible?: {
+    readonly heldTurns: number;
+    readonly candidateTurns: number;
+    /** A0 P5, only when the session has identity-held rows: what each group did. */
+    readonly groups?: { readonly heldAppliedFace: boolean; readonly heldAppliedIdentity: boolean; readonly heldTurnsIdentity: number };
+  };
 }
 
 /** The integrity reads' retry waits after the first try (design F step 1). */
@@ -459,6 +469,11 @@ function integrityExclusionField(value: R1IntegrityExclusion | null | undefined)
       complete: false,
       reasons: [...value.reasons],
       ...(value.implausible ? { held_turns: value.implausible.heldTurns, candidate_turns: value.implausible.candidateTurns } : {}),
+      ...(value.implausible?.groups ? {
+        held_applied_face: value.implausible.groups.heldAppliedFace,
+        held_applied_identity: value.implausible.groups.heldAppliedIdentity,
+        held_turns_identity: value.implausible.groups.heldTurnsIdentity,
+      } : {}),
     },
   };
 }
@@ -1236,16 +1251,34 @@ async function loadScoringInputs(
   // turns beyond a plausible share are not left out at all, and the run records `implausible`.
   const scored = r1IntegrityTurnsToScore(rows, integrity.interventions, integrity.utterances);
   const parsedTurns = toR1Turns(scored.rows);
+  // A0 P5: with identity-held rows, one group may be ignored while the other applied; say which.
+  const identityHeld = integrity.utterances.some((row) => typeof row === 'object' && row !== null
+    && (row as Record<string, unknown>).speaker === 'candidate'
+    && r1IntegrityIdentityEpisode((row as Record<string, unknown>).episode_id));
+  const heldGroups = identityHeld
+    ? {
+      heldAppliedFace: scored.audit.heldAppliedFace,
+      heldAppliedIdentity: scored.audit.heldAppliedIdentity,
+      heldTurnsIdentity: scored.audit.heldTurnsIdentity,
+    }
+    : undefined;
   const integrityExclusion: R1IntegrityExclusion | null = scored.audit.heldApplied
     ? integrity.exclusion
     : {
       reasons: [...(integrity.exclusion?.reasons ?? []), 'implausible'],
-      implausible: { heldTurns: scored.audit.heldTurns, candidateTurns: scored.audit.candidateTurns },
+      implausible: {
+        heldTurns: scored.audit.heldTurns,
+        candidateTurns: scored.audit.candidateTurns,
+        ...(heldGroups === undefined ? {} : { groups: heldGroups }),
+      },
     };
   if (integrityExclusion) {
+    const groups = integrityExclusion.implausible?.groups;
     r1Log.warn('unknown_event', {
       error_category: 'r1_integrity_exclusion_incomplete',
-      rejection_reason: integrityExclusion.reasons.join(':'),
+      // Closed words only; with identity-held rows, which group was applied and which ignored.
+      rejection_reason: integrityExclusion.reasons.join(':') + (groups === undefined ? ''
+        : `:face_${groups.heldAppliedFace ? 'applied' : 'ignored'}:identity_${groups.heldAppliedIdentity ? 'applied' : 'ignored'}`),
     });
   }
   if (scored.audit.unknownIndex > 0 || scored.audit.speakerMismatch > 0) {

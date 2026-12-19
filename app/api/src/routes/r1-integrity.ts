@@ -98,6 +98,7 @@ import { r1IntegrityRecheckViaQueue } from '../lib/r1/meet/integrity/recheck.js'
 import {
   R1_INTEGRITY_RULESET_VERSION,
   R1_INTEGRITY_SETTINGS_INVALID,
+  R1_LEXY_IDENTITY_RULE,
   R1_LEXY_PRESENCE_RULE,
   r1IntegrityRulesForWatcher,
   resolveR1IntegrityRules,
@@ -128,6 +129,8 @@ import {
   r1LexyFaceEveryTimeSwitch,
   r1LexyComplimentsSwitch,
   r1LexyFaceMode,
+  r1LexyIdentityAnyOn,
+  r1LexyIdentityModes,
   r1LexySecondPersonSwitch,
   r1LexyVisionEffective,
   r1LexyVisionSwitch,
@@ -135,6 +138,7 @@ import {
   type R1LexyCameraTruthSetting,
   type R1LexyFaceEveryTimeSetting,
   type R1LexyFaceMode,
+  type R1LexyIdentityModes,
 } from '../lib/r1/meet/integrity/switch.js';
 import {
   R1_INTEGRITY_MAX_STILL_BYTES,
@@ -144,12 +148,14 @@ import {
   r1IntegrityEndSchema,
   r1IntegrityFieldOf,
   r1IntegrityFlagSchema,
+  r1IntegrityHealthFieldOf,
   r1IntegrityHealthSchema,
   r1IntegrityInterventionSchema,
   r1IntegrityPresenceSchema,
   r1IntegrityStillDoneSchema,
   r1IntegrityStillUrlSchema,
   r1LexyPresenceFaceFieldsSchema,
+  r1LexyPresenceIdentitySchema,
   r1LexyPresenceStillDoneSchema,
   r1LexyPresenceStillUrlSchema,
 } from '../lib/r1/meet/integrity/wire.js';
@@ -232,6 +238,12 @@ export interface R1IntegrityRouteDeps {
 /** Slice 1: closed log categories of the presence route. */
 export const R1_LEXY_PRESENCE_RELAYED = 'r1_lexy_presence_relayed';
 export const R1_LEXY_PRESENCE_DROPPED = 'r1_lexy_presence_dropped';
+/**
+ * Lexy identity speaks (A0, P3): a watcher `identity` that failed the strict schema while an identity
+ * mode is on. The field is dropped and the presence is still relayed without it (never a 400: that
+ * would silence the face-missing lines too).
+ */
+export const R1_LEXY_IDENTITY_DROPPED = 'r1_lexy_identity_dropped';
 /**
  * Lexy vision PR 3: at most this many presence stills (distinct episodes) per booking and socket
  * epoch, counted on this machine (a bounded cache of `R1_LEXY_PRESENCE_STILL_CACHE_MAX` entries).
@@ -384,6 +396,18 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
   }
 
   /**
+   * Lexy identity speaks (A0): one booking's three identity modes (read once per request; every switch
+   * is ALWAYS read, so an invalid one raises its alert whatever the camera truth).
+   */
+  function identityModes(staffTrial: boolean, cameraTruthOn: boolean, mode: R1IntegrityMode): R1LexyIdentityModes {
+    return r1LexyIdentityModes(staffTrial, cameraTruthOn, {
+      source: env(),
+      integrityMode: mode,
+      onInvalid: (category) => log.error({ error_category: category }),
+    });
+  }
+
+  /**
    * An episode belongs to its own socket epoch (`<epoch>-<n>`, the watcher's `f"{epoch}-{n}"`): its
    * first number must equal the body's epoch, or the answer is 400 `episode`. Checked after the
    * fence, so a stale epoch is still 409 `stale_epoch`.
@@ -502,6 +526,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     const postcall = r1IntegrityPostcallSwitch(env());
     if (postcall.invalid) log.error({ error_category: R1_MEET_INTEGRITY_POSTCALL_INVALID });
     const sight = lexySight(booking.staffTrial);
+    const identity = identityModes(booking.staffTrial, sight.cameraTruth, mode);
     send(res, 200, {
       booking_id: booking.id,
       epoch: bound.epoch,
@@ -540,6 +565,17 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       }),
       // Vision bundle S1: only while vision is effective for the booking (else byte-identical).
       ...(sight.cameraTruth && visionFor(booking) ? { scene: { second_person: secondPersonOn() } } : {}),
+      // Lexy identity speaks (A0, contract 0.3): only while an identity mode is not off (else the
+      // answer is byte-identical). The rule is the code-only constant; no database read is added.
+      ...(r1LexyIdentityAnyOn(identity) ? {
+        identity: {
+          v: 1,
+          face: identity.face,
+          voice: identity.voice,
+          lips: identity.lips,
+          rule: { ...R1_LEXY_IDENTITY_RULE },
+        },
+      } : {}),
     });
   }));
 
@@ -776,14 +812,17 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
 
   // ── 3.7 health ───────────────────────────────────────────────────────────
   router.post('/health', watcher, handle(async (req, res) => {
-    const body = parse(r1IntegrityHealthSchema(), req.body, res);
+    // Anything wrong inside `identity_stats` answers 400 `identity_stats` (A0, P8).
+    const parsedHealth = r1IntegrityHealthSchema().safeParse(req.body ?? {});
+    if (!parsedHealth.success) return invalid(res, r1IntegrityHealthFieldOf(parsedHealth.error));
+    const body = parsedHealth.data;
     const { booking } = await bookingOf(body.booking_id, res);
     const { booking_id: _booking, epoch, ...fields } = body;
     const answer = await store.upsertHealth({
       bookingId: booking.id,
       epoch,
       sessionId: booking.sessionId,
-      fields: fields as Record<string, string | number>,
+      fields: fields as Record<string, string | number | Readonly<Record<string, unknown>>>,
       nowIso: new Date(now()).toISOString(),
     });
     if (answer !== 'ok') return send(res, 409, { error: answer });
@@ -801,7 +840,7 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
     next();
   }, watcher, handle(async (req, res) => {
     const body = parse(r1IntegrityPresenceSchema(), req.body, res);
-    const { booking } = await bookingOf(body.booking_id, res);
+    const { booking, mode } = await bookingOf(body.booking_id, res);
     // Every 404 here is final for the socket (the bind refuses the same bookings); a booking whose
     // attempt has no session yet is "not yet": 409 no_session, as for flags, and the watcher holds.
     const sight = lexySight(booking.staffTrial);
@@ -813,6 +852,16 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
         ...(body.episode === undefined ? {} : { episode: body.episode }),
         ...(body.machine === undefined ? {} : { machine: body.machine }),
       }, res);
+    }
+    // Lexy identity speaks (A0, P3): with every identity mode off, `identity` is accepted as anything
+    // and dropped; with any on (whatever the face mode) it is checked strictly, and a bad one is
+    // dropped with one closed warn while the rest of the post goes on.
+    const identityMode = identityModes(booking.staffTrial, sight.cameraTruth, mode);
+    let identity: z.infer<ReturnType<typeof r1LexyPresenceIdentitySchema>> | undefined;
+    if (r1LexyIdentityAnyOn(identityMode) && body.identity !== undefined) {
+      const parsedIdentity = r1LexyPresenceIdentitySchema().safeParse(body.identity);
+      if (parsedIdentity.success) identity = parsedIdentity.data;
+      else log.warn({ error_category: R1_LEXY_IDENTITY_DROPPED });
     }
     if (!sight.cameraTruth
       || booking.recallBotId === null
@@ -832,6 +881,9 @@ export function createR1IntegrityInternalRouter(deps: R1IntegrityRouteDeps = {})
       absent_ms: body.absent_ms,
       ...(sight.faceMode === 'off' ? {} : {
         face_every_time: { face_mode: sight.faceMode, episode: faceFields.episode ?? null, machine: faceFields.machine ?? null },
+      }),
+      ...(identity === undefined ? {} : {
+        identity: { ...identity, modes: { face: identityMode.face, voice: identityMode.voice, lips: identityMode.lips } },
       }),
     });
     if (outcome === 'relayed') {
