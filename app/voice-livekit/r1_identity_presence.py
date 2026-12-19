@@ -500,6 +500,19 @@ class IdentityEpisodes:
                 ep.suspended_at_first = ep.suspended + self._open_span(ep, now)
         self.said[line.line] += 1
 
+    def line_failed(self, line: IdentityLine, now: float) -> None:
+        """Her line could not be started: nothing is marked said; the same line is due again one
+        repeat gap from now (a first line stays a first line)."""
+        for kind in line.kinds:
+            ep = self.open_episode(kind)
+            if ep is None or ep.speaking:
+                continue
+            gap = self._gap()
+            if ep.first_said:
+                ep.last_end, ep.repeat_gap = now, gap
+            else:
+                ep.due_at = now + gap
+
     def line_ended(self, line: IdentityLine, now: float) -> None:
         for kind in line.kinds:
             ep = self.open_episode(kind)

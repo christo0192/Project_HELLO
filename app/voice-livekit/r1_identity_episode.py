@@ -667,10 +667,12 @@ class IdentityEpisodeMixin:
                         reply_episode = line.episode_id
                         if rt.hold_kind != "face":
                             rt.hold_kind, rt.hold_episode_id = "reply", reply_episode
-                    await self._ident_speak(line, resume_phase)
+                    started = await self._ident_speak(line, resume_phase)
                     progress = self._clock()  # type: ignore[attr-defined]
-                    if asks:
+                    if asks and started:
                         window_until = progress + REPLY_WINDOW_S
+                    elif asks:
+                        rt.reply_left = 0  # no line was heard: no reply window
                     continue
                 now = self._clock()  # type: ignore[attr-defined]
                 face_hold = engine.face_hold_active(now)
@@ -780,26 +782,29 @@ class IdentityEpisodeMixin:
         closer = IDENTITY_FRAME_CLOSE[turn % len(IDENTITY_FRAME_CLOSE)]
         return f"{opener} {pick} {closer}"
 
-    async def _ident_speak(self, line: IdentityLine, resume_phase: R1Phase) -> None:
+    async def _ident_speak(self, line: IdentityLine, resume_phase: R1Phase) -> bool:
+        """Say ``line``; False when it could not be started (nothing counted as said)."""
         rt = self._ident
         assert rt is not None and rt.ident is not None
         roleplay = resume_phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE)
         spoken = self._ident_text(line, roleplay)
-        now = self._clock()  # type: ignore[attr-defined]
-        rt.ident.line_started(line, now)
         marker = IDENT_MARKER + line.line.upper()
-        self._ident_log.info(
-            "unknown_event", error_type="r1_identity_line", error_category=line.label,
-            schema=line.line, phase=resume_phase.value, rejection_reason="said",
-        )
         try:
             handle = self._start_text(  # type: ignore[attr-defined]
                 spoken, interruptible=False, marker=marker, voice=INTERVIEWER
             )
         except Exception:  # noqa: BLE001 - the episode goes on without this line
             self._ident_log.warn("unknown_event", error_type="r1_identity_say_failed", error_category=line.line)
-            rt.ident.line_ended(line, self._clock())  # type: ignore[attr-defined]
-            return
+            # Never counted as said (a first line that failed is not her first line heard); it is
+            # tried again on the repeat pace, not at once.
+            rt.ident.line_failed(line, self._clock())  # type: ignore[attr-defined]
+            return False
+        now = self._clock()  # type: ignore[attr-defined]
+        rt.ident.line_started(line, now)
+        self._ident_log.info(
+            "unknown_event", error_type="r1_identity_line", error_category=line.label,
+            schema=line.line, phase=resume_phase.value, rejection_reason="said",
+        )
         handle_id = getattr(handle, "id", None)
         if handle_id is not None:
             rt.tagged[str(handle_id)] = _Tag(
