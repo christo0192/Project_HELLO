@@ -331,7 +331,15 @@ class IdentityEpisodes:
         on.  The time it was over counts as suspended (no hold time, the repeat timer paused); a
         first line not yet said is due ``FIRST_DELAY_S`` from now."""
         assert ep.ended_at is not None
-        self._shift(ep, max(0.0, now - ep.ended_at))
+        start = ep.ended_at
+        # An open media pause is shifted by ``media_resume`` from its own start: not twice.
+        stop = now if self.media_since is None else min(now, max(self.media_since, start))
+        line_ended_since = ep.last_end is not None and ep.last_end > start + 1e-9
+        self._shift(ep, max(0.0, stop - start))
+        if ep.first_said and (ep.last_end is None or line_ended_since):
+            # Her line was still playing at the end: the repeat timer runs from when the
+            # episode is live again (its line ended in the gap, or its end never reached it).
+            ep.last_end = stop
         if not ep.first_said:
             ep.due_at = now + FIRST_DELAY_S
         ep.ended_at = ep.ended_by = None
