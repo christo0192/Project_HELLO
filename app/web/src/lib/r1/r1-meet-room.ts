@@ -81,8 +81,10 @@ import {
   R1_AGENT_ATTRIBUTES,
   R1_AGENT_STATE_ATTRIBUTE,
   R1_LEAD_NAME_ATTRIBUTE,
+  R1_READ_TEXT_ATTRIBUTE,
   R1_ROLEPLAY_LEFT_ATTRIBUTE,
   trustedAgentState,
+  trustedReadText,
   trustedSignals,
   type PhaseSource,
   type R1AgentState,
@@ -90,6 +92,7 @@ import {
 import type { R1MeetAudioStatsSource } from './r1-meet-audio-health';
 import type { R1MeetCaptionSegment } from './r1-meet-caption';
 import { R1_ROOM_OPTIONS } from './r1-media';
+import type { R1ReadTextId } from './r1-read-texts';
 import { R1_PHASE_ATTRIBUTE, type R1Phase } from './r1-phase';
 
 /**
@@ -144,6 +147,12 @@ export interface R1MeetRoomHandlers {
   /** Whether at least one AGENT-kind participant is in the room (reported on change). */
   onAgentPresent: (present: boolean) => void;
   onEnded: (reason: R1MeetEndReason) => void;
+  /**
+   * Both tiles: the read-aloud passage id the interviewer publishes (`readtext`, design v2 section
+   * 0.5), or null when it is empty, unknown or the interviewer has left. Optional: a page that does
+   * not pass it shows nothing.
+   */
+  onReadText?: (id: R1ReadTextId | null) => void;
   /** The glow tile only: the interviewer's `lk.agent.state`, or null when absent or gone. */
   onAgentState?: (state: R1AgentState | null) => void;
   /** The glow tile only: the track her voice is played from (to measure, never to touch), or null. */
@@ -288,6 +297,10 @@ export function createR1MeetRoom(
       const state = trustedAgentState(participant);
       feed(() => handlers.onAgentState?.(state));
     }
+    if (moved(R1_READ_TEXT_ATTRIBUTE)) {
+      const id = trustedReadText(participant);
+      feed(() => handlers.onReadText?.(id));
+    }
   }
 
   function syncAgents(target: Room): void {
@@ -357,12 +370,14 @@ export function createR1MeetRoom(
     });
     target.on(RoomEvent.ParticipantDisconnected, (participant) => {
       trackAgent(participant, false);
+      if (isAgentParticipant(participant)) feed(() => handlers.onReadText?.(null));
     });
     target.on(
       RoomEvent.ParticipantAttributesChanged,
       (changed: Record<string, string>, participant: Participant) => {
         const watched = R1_AGENT_ATTRIBUTES.some((key) => key in changed);
-        if (!watched && !(R1_AGENT_STATE_ATTRIBUTE in changed)) return;
+        const tileOnly = R1_AGENT_STATE_ATTRIBUTE in changed || R1_READ_TEXT_ATTRIBUTE in changed;
+        if (!watched && !tileOnly) return;
         applySignals(participant, changed);
       },
     );
