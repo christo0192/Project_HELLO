@@ -760,6 +760,9 @@ class IdentityHub:
         self._fsims: deque[float] = deque(maxlen=TIMELINE_MAX)
         self._buckets: dict[str, dict[int, list[tuple[float, bool]]]] = {"voice": {}, "face": {}}
         self._visual: deque[TimedSample] = deque()
+        #: the episode ends ``stop_live`` already produced: kept if it raises after them, so
+        #: ``force_today`` returns them; emptied by every clean ``stop_live`` and by ``force_today``
+        self._stop_closed: list[IdentityOut] = []
         self._video_t: int | None = None
         self._last_voiced_t: int | None = None
         self._last_check_frame: int | None = None
@@ -1268,12 +1271,15 @@ class IdentityHub:
         first (``superseded``, as ``stop_live`` would; a failure there is swallowed and gives no
         events), so its flag ends and its span leaves the timeline; then every live switch is off
         and today's rules are rebuilt, so today's path runs clean. If even that fails, the voice
-        and face rules are off for the call. Returns the closing events, for the caller to emit."""
-        out: list[IdentityOut] = []
+        and face rules are off for the call. Returns the closing events, for the caller to emit:
+        first the ends the failed ``stop_live`` had already produced (lost with its exception
+        otherwise), then those of any episode still open."""
+        out: list[IdentityOut] = list(self._stop_closed)
+        self._stop_closed = []
         try:
-            out = self._close_open(now, "superseded")
+            out += self._close_open(now, "superseded")
         except Exception:  # noqa: BLE001 - the fallback below must still run
-            out = []
+            pass
         self.live = False
         self._live_voice = self._live_face = self._guarded = self._guard_wanted = False
         self._cache = None
@@ -1301,9 +1307,12 @@ class IdentityHub:
         if not self.live:
             return []
         out: list[IdentityOut] = []
+        self._stop_closed = out  # review: a later step that raises cannot lose these ends
         for modality, rule in (("voice", self.voice_rule), ("face", self.face_rule)):
             if rule is not None and rule.open is not None:
-                out += self._fuse_events(rule.close(now, "superseded"), modality, now)
+                events = rule.close(now, "superseded")
+                out += events  # kept before fusing; ``_fuse_events`` completes the same objects
+                self._fuse_events(events, modality, now)
         self.live = False
         self._live_voice = self._live_face = self._guarded = self._guard_wanted = False
         self._voice_sim = float(self._vt["sim"]) if self._vt is not None else 0.30
@@ -1322,6 +1331,7 @@ class IdentityHub:
         self._enrol_seen = []
         self._adapt_buf = []
         self._visual.clear()
+        self._stop_closed = []  # a clean stop leaves nothing for a later ``force_today``
         return out
 
     def on_visual(self, ts: TimedSample) -> None:

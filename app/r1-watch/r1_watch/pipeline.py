@@ -423,6 +423,18 @@ class CallPipeline:
             except Exception:  # noqa: BLE001
                 self.identity.live = False
                 self.identity.voice_rule = self.identity.face_rule = None
+            if was_on:
+                # the live voice checks of each span, as ``_with_voice_checks`` adds them on the clean
+                # path (read here directly, never through ``_live``, so nothing can re-enter)
+                for ev in closed:
+                    if isinstance(ev, RuleEvent):
+                        ep = ev.episode
+                        try:
+                            extra = self.identity.voice_checks_in(ep.started_ms, ep.ended_ms if ep.ended_ms is not None else ep.started_ms)
+                        except Exception:  # noqa: BLE001 - numbers only; the end still goes out
+                            extra = {}
+                        if extra:
+                            ep.measured = {**ep.measured, **extra}
             self._drop_live_extras()
             if closed and self.media_now is not None:
                 try:
