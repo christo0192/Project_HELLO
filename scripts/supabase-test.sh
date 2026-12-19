@@ -1253,6 +1253,20 @@ fi
 log '0220: PASS — sessions are service-role only, follow the chat, and go with a candidate erasure or 30 idle days.'
 
 # =====================================================================
+# 0225: candidate buckets - posture, the one 404 for everybody without access, sharing by the
+# confirmed login email, the chat, notifications, limits, move, scope, audit and erasure in one
+# rolled-back transaction, then two real sessions (an unshare that races a post, two simultaneous
+# posts). Its fixture is committed for the race and always deleted again.
+# =====================================================================
+log '0225: candidate buckets assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-buckets.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0225 candidate buckets assertions FAILED.'
+  exit 1
+fi
+log '0225: PASS - candidate buckets assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
