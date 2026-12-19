@@ -39,6 +39,8 @@ const REPO = path.resolve(HERE, '../../../../../..');
 const MIGRATION = readFileSync(path.join(REPO, 'app/supabase/migrations/0201_hiku_read_access.sql'), 'utf8');
 /** Calibration slice 3: 0223 adds three views and one column at the end of application_progress. */
 const MIGRATION_0223 = readFileSync(path.join(REPO, 'app/supabase/migrations/0223_hiku_read_ta_reasons.sql'), 'utf8');
+/** M047 own reviews: 0229 adds two views (Hiku's stored review of a call and its criteria). */
+const MIGRATION_0229 = readFileSync(path.join(REPO, 'app/supabase/migrations/0229_hiku_candidate_reviews.sql'), 'utf8');
 const ASSERT = readFileSync(path.join(REPO, 'app/supabase/tests/hiku_read_assert.sql'), 'utf8');
 
 const UUID = '11111111-1111-4111-8111-111111111111';
@@ -318,7 +320,7 @@ describe('query: the structured query compiler', () => {
 
 // ── the catalogue ──
 
-describe('catalog: the hiku_read views as migrations 0201 and 0223 create them', () => {
+describe('catalog: the hiku_read views as migrations 0201, 0223 and 0229 create them', () => {
   const parse = (sql: string) => [...sql.matchAll(/create or replace view hiku_read\.(\w+) as\nselect\n([\s\S]*?)\nfrom /g)].map((m) => ({
     name: m[1],
     columns: m[2].split('\n').map((line) => (/ as (\w+),?$/.exec(line.trimEnd()) as RegExpExecArray)[1]),
@@ -327,6 +329,11 @@ describe('catalog: the hiku_read views as migrations 0201 and 0223 create them',
   // A later migration's view replaces the earlier one in place; a new view goes at the end.
   const parsed = parse(MIGRATION);
   for (const v of parse(MIGRATION_0223)) {
+    const at = parsed.findIndex((p) => p.name === v.name);
+    if (at >= 0) parsed[at] = v;
+    else parsed.push(v);
+  }
+  for (const v of parse(MIGRATION_0229)) {
     const at = parsed.findIndex((p) => p.name === v.name);
     if (at >= 0) parsed[at] = v;
     else parsed.push(v);
@@ -341,7 +348,7 @@ describe('catalog: the hiku_read views as migrations 0201 and 0223 create them',
   });
 
   it('lists exactly the migrations\' views, columns (in order) and comments', () => {
-    expect(parsed.length).toBe(25);
+    expect(parsed.length).toBe(27);
     expect(HIKU_READ_VIEWS.map((v) => ({ name: v.name, columns: [...v.columns], comment: v.comment }))).toEqual(parsed);
   });
 
@@ -410,6 +417,37 @@ describe('catalog: the hiku_read views as migrations 0201 and 0223 create them',
     // their link still belongs to the card's candidate.
     expect(MIGRATION_0223).toContain('and l.external_candidate_id = n.external_candidate_id');
     expect(MIGRATION_0223).toContain('and l.candidate_id = f.candidate_id');
+  });
+
+  it('own reviews (0229): the review views carry the decision-use block, the restriction fence and the current-row rule', () => {
+    expect(columnClass('candidate_reviews', 'summary')).toBe('free');
+    expect(columnClass('candidate_reviews', 'metrics')).toBe('free');
+    expect(columnClass('candidate_reviews', 'confidence_basis')).toBe('free');
+    expect(columnClass('candidate_review_criteria', 'finding')).toBe('free');
+    expect(columnClass('candidate_review_criteria', 'evidence')).toBe('free');
+    expect(columnClass('candidate_review_criteria', 'label')).toBe('free');
+    for (const [view, col] of [['candidate_reviews', 'verdict'], ['candidate_reviews', 'agreement'], ['candidate_reviews', 'confidence'], ['candidate_reviews', 'scorer_recommendation'], ['candidate_review_criteria', 'result'], ['candidate_review_criteria', 'criterion_key']] as const) {
+      expect(columnClass(view, col), `${view}.${col}`).toBe('structured');
+    }
+    // The written text needs a key filter; the verdict columns do not.
+    expect(compileHikuQuery({ from: 'candidate_reviews', select: [{ column: 'summary' }] })).toEqual({ ok: false, reason: 'text_needs_key_filter:summary' });
+    expect(compileHikuQuery({ from: 'candidate_reviews', select: [{ column: 'summary' }], where: [{ column: 'candidate_id', op: 'in', value: [UUID] }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'candidate_reviews', select: [{ column: 'verdict' }, { agg: 'count' }], where: [{ column: 'stale', op: 'eq', value: false }] }).ok).toBe(true);
+    expect(compileHikuQuery({ from: 'candidate_review_criteria', join: [{ view: 'candidate_reviews' }], select: [{ column: 'result' }, { column: 'candidate_reviews.verdict' }], where: [{ column: 'candidate_review_criteria.candidate_id', op: 'eq', value: UUID }] }).ok).toBe(true);
+    // The migration text: only current rows, the block nulls every verdict field, the restriction fence in both views.
+    expect(MIGRATION_0229.match(/where r\.superseded_at is null\n/g)?.length).toBe(2);
+    expect(MIGRATION_0229.match(/d\.request_type in \('restrict', 'delete'\)/g)?.length).toBe(2);
+    expect(MIGRATION_0229.match(/d\.request_status in \('pending', 'in_progress', 'fulfilled'\)/g)?.length).toBe(2);
+    for (const col of ['scorer_recommendation', 'verdict', 'agreement', 'confidence', 'confidence_basis', 'metrics', 'summary']) {
+      expect(MIGRATION_0229).toContain(`case when c.decision_use_blocked_at is null then r.${col} end as ${col},`);
+    }
+    for (const col of ['result', 'finding', 'evidence', 'confidence']) {
+      expect(MIGRATION_0229).toContain(`case when c.decision_use_blocked_at is null then k.${col} end as ${col}`);
+    }
+    // The latest non-R1 assessment, by the Candidates list's rule, decides staleness.
+    expect(MIGRATION_0229).toContain('s.interview_round_id is null order by a.created_at desc, a.id asc limit 1) is distinct from r.assessment_id');
+    // Hashes stay out of the views.
+    expect(MIGRATION_0229.replace(/--[^\n]*/g, '')).not.toMatch(/as (packet_sha256|reviewer_prompt_sha256)\b/);
   });
 
   it('exposes no secret-looking column and no hiku_* or auth view', () => {

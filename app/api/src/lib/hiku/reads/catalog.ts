@@ -1,5 +1,5 @@
 /**
- * Ask Hiku reads: the hiku_read views (migrations 0201 and 0223) as the model is told about them. The migrations
+ * Ask Hiku reads: the hiku_read views (migrations 0201, 0223 and 0229) as the model is told about them. The migrations
  * are the source: a test parses their CREATE VIEW blocks and COMMENT lines (a later file's view replaces an earlier one's) and holds this list equal to them
  * (names, columns in order, comments), and the SQL assert file checks the views themselves. So the
  * description the model reads (db.schema) cannot drift from what the database exposes.
@@ -214,6 +214,23 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'check_error_code'],
     freeText: [],
     comment: "How complete and fresh HIKU's copy of the TA feedback and notes is, per application (application_id = applications.id): when it was last read from Ashby, whether that read had every feedback form (feedback_complete) and every note (notes_complete), and its last error code. Only applications whose Christy scorecard reached Ashby are copied. Under a decision-use block every field but the flag is null (the copy is withheld).",
+  },
+  // M047 own reviews (migration 0229): Hiku's stored review of a candidate's screening call.
+  {
+    name: 'candidate_reviews',
+    columns: ['id', 'candidate_id', 'session_id', 'assessment_id', 'assessment_revision', 'scorecard_version_id',
+      'role_id', 'job_mapping_id', 'decision_use_blocked', 'scorer_recommendation', 'verdict', 'agreement',
+      'confidence', 'confidence_basis', 'metrics', 'summary', 'quotes_dropped', 'injection_seen', 'blind',
+      'packet_version', 'model', 'effort', 'created_at', 'created_on_ist', 'stale'],
+    freeText: ['confidence_basis', 'metrics', 'summary'],
+    comment: "Ask Hiku's OWN review of a candidate's screening call (candidate_id = candidates.id, assessment_id = assessments.id): its verdict (select, borderline, reject or cannot_judge), the scorer's recommendation it was set against (advance, hold or reject), agreement (agrees, more_positive, more_negative, uncertain or not_comparable; only more_positive and more_negative are an override), confidence (high, medium or low) with the inputs it came from, the metrics with their levels and quoted evidence, and a summary. Only the current review of each assessment. It changes no scorecard, verdict, status or Ashby field. stale is true when a newer non-R1 assessment exists or the review is over 90 days old; check with the reviewer before reusing it. summary, metrics and confidence_basis are text from the review, built from the candidate's own words. Under a decision-use block the verdict, agreement, confidence, metrics and summary are null. Left out: a candidate under a restriction or erasure request.",
+  },
+  {
+    name: 'candidate_review_criteria',
+    columns: ['id', 'review_id', 'candidate_id', 'decision_use_blocked', 'criterion_key', 'label', 'result',
+      'finding', 'evidence', 'confidence'],
+    freeText: ['label', 'finding', 'evidence'],
+    comment: "How Ask Hiku's review answered each criterion of the request (review_id = candidate_reviews.id): criterion_key (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance or custom:<hex>), the user's own label, the result (meets, does_not_meet, unclear or not_asked; not_asked is never a no), the finding and the quoted evidence, and the confidence. label, finding and evidence are text built from the user's words and the candidate's own words. Only criteria of a current review. Under a decision-use block the result, finding, evidence and confidence are null. Left out: a candidate under a restriction or erasure request.",
   },
 ]);
 
