@@ -23,7 +23,10 @@ THE RULES:
 * ``unknown`` (any word but the bad one and ``ok``, no ``identity`` in the packet, or no packet for
   ``PACKET_SILENCE_S``): no line, no repeat, no thanks, no hold.  The episode's timers are suspended
   (shifted by the unknown span when the state comes back).  Unknown for ``PACKET_SILENCE_S`` ends
-  the episode without a word (``unknown``); a later bad state is a new episode, said again.
+  the episode without a word (``unknown``).  The same watcher episode (kind, epoch, number)
+  reporting bad again continues it: the first line is never said twice, the repeats keep their
+  schedule (the unknown time paused it) and the 60 s hold budget is the watcher episode's, spent
+  once.  A new number or a new epoch is a fresh episode.
 * The watcher stops asserting (all three ``unknown`` with ``tmpl`` ``off``: its rollback object)
   or a new watcher epoch: every open episode ends at once, without a word (``rollback``, ``epoch``).
 * The wrong-face hold lasts at most ``FACE_HOLD_CAP_S`` of hold time after her first line: the
@@ -48,6 +51,8 @@ BACK_HOLD_S = 1.0
 #: no identity line within this long after any other integrity, face or scene line ended
 OTHER_LINE_GAP_S = 3.0
 COMBINE_S = 2.0
+#: the watcher episodes ended by ``unknown`` that may continue (the most recent ones only)
+UNSETTLED_KEEP = 16
 PACKET_SILENCE_S = 15.0
 #: a wrong-face episode holds answering and scoring for at most this long after her first line
 FACE_HOLD_CAP_S = 60.0
@@ -150,6 +155,8 @@ class IdentityEpisodes:
         self.media_since: float | None = None
         #: silent ends found by ``refresh`` (unknown too long), read once by ``take_ended``
         self._ended_silently: list[tuple[str, IdentityEpisode]] = []
+        #: (kind, epoch, number) -> the episode ``unknown`` ended: continued if it reports bad again
+        self._unsettled: dict[tuple[str, int, int], IdentityEpisode] = {}
 
     # -------------------------------------------------------------------------------- input
 
@@ -171,7 +178,9 @@ class IdentityEpisodes:
             str(getattr(ident, "tmpl", "")) == "off"
             and all(str(getattr(ident, kind, "unknown")) == "unknown" for kind in KINDS)
         ):
-            # The watcher's last word after a rollback: it asserts nothing any more.
+            # The watcher's last word after a rollback: it asserts nothing any more, and nothing
+            # carries over it.
+            self._unsettled.clear()
             for kind in KINDS:
                 ep = self.open_episode(kind)
                 if ep is not None:
@@ -196,6 +205,12 @@ class IdentityEpisodes:
                     number = _number_of(ident, kind)
                     if (kind, epoch, number) in self._closed:
                         continue  # that watcher episode was settled already
+                    ep = self._unsettled.pop((kind, epoch, number), None)
+                    if ep is not None:
+                        self._continue(ep, now, mode, _evidence_of(ident, kind))
+                        self.episodes[kind] = ep
+                        events.append(("continued", ep))
+                        continue
                     ep = IdentityEpisode(
                         kind=kind, epoch=epoch, number=number, mode=mode, opened_at=now,
                         due_at=now + FIRST_DELAY_S, repeat_gap=self._gap(),
@@ -245,6 +260,9 @@ class IdentityEpisodes:
                 ep.unknown_since = None
                 self._end(ep, now, "unknown", settled=False)
                 self._ended_silently.append(("unknown", ep))
+                self._unsettled[(ep.kind, ep.epoch, ep.number)] = ep
+                while len(self._unsettled) > UNSETTLED_KEEP:
+                    self._unsettled.pop(next(iter(self._unsettled)))
                 continue
             if not unknown and ep.unknown_since is not None:
                 span = max(0.0, now - ep.unknown_since)
@@ -307,6 +325,20 @@ class IdentityEpisodes:
         assert ep.first_line_at is not None
         after = ep.suspended + self._open_span(ep, now) - ep.suspended_at_first
         return ep.first_line_at + FACE_HOLD_CAP_S + max(0.0, after)
+
+    def _continue(self, ep: IdentityEpisode, now: float, mode: str, evidence: int) -> None:
+        """The same watcher episode reports bad again after an ``unknown`` end: the episode goes
+        on.  The time it was over counts as suspended (no hold time, the repeat timer paused); a
+        first line not yet said is due ``FIRST_DELAY_S`` from now."""
+        assert ep.ended_at is not None
+        self._shift(ep, max(0.0, now - ep.ended_at))
+        if not ep.first_said:
+            ep.due_at = now + FIRST_DELAY_S
+        ep.ended_at = ep.ended_by = None
+        ep.ok_since = ep.unknown_since = None
+        ep.speaking = False
+        ep.mode = mode
+        ep.evidence = evidence
 
     @staticmethod
     def _shift(ep: IdentityEpisode, span: float) -> None:
