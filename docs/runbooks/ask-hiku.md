@@ -874,3 +874,103 @@ a missing table as none. To roll back, deploy the previous API; the objects can 
 `drop view hiku_read.candidate_review_criteria, hiku_read.candidate_reviews;` then
 `drop function screening_v2.hiku_review_store(jsonb, jsonb);` then
 `drop table screening_v2.hiku_review_criteria, screening_v2.hiku_candidate_reviews, screening_v2.hiku_review_runs;`
+
+### 14.2 The review core (slice S3). Pure code; nothing calls it yet.
+
+**What is there.** A folder of plain code, `app/api/src/lib/hiku/review/`, with its tests beside it. It does
+no model call and has no switch. The job that loads a candidate's data, calls the model and stores the result
+comes in a later slice (14.3). The pieces are: the reviewer's output format, the packet builder, the quote
+check, the verdict, the confidence rules, the criteria rules and the store.
+
+**What the reviewer is shown.** One packet per candidate, built on the server:
+
+- the scorer's assessment (its recommendation, overall, whether it was partial, how many planned questions were
+  answered, and for each metric the key, name, weight, the scorer's level, its instruction, rubric and rationale),
+  at most 6,000 characters;
+- the resume facts, at most 1,500 characters, without the person's name, e-mail or phone;
+- the job's screening questions, at most 1,500 characters;
+- the transcript, at most 14,000 characters, with every turn numbered T1, T2, ... The candidate's turns carry the
+  seconds into the call where known. The consent check at the start is shown but marked "not judged". When a
+  call is longer than the cap the middle is cut, with a line saying which turns were left out; the opening and
+  the last turns stay;
+- the criteria asked, and the call's status, channel and number of legs.
+
+Everything a candidate, a resume, a question or the scorer wrote sits inside a block fenced by a random
+boundary that changes with every packet, so a candidate cannot close the block from inside it. The reviewer has
+no tools, so words in a transcript cannot make it do anything.
+
+**What the reviewer is never shown.** The TA decision, the Ashby stage, recruiter feedback, notes, and the
+candidate's name, e-mail and phone. The packet builder takes no such input: its input type is strict, and a test
+fails if a field with one of those names is ever added. Hiku's verdict has to be its own.
+
+**What the reviewer returns.** For each metric a level from 1 to 4 (or none), a finding and quoted evidence;
+for each criterion asked, meets, does not meet, unclear or not asked, with evidence; an optional "cannot judge"
+reason; a summary; and whether it saw an instruction planted in the text. It does not return a verdict, an
+agreement or a confidence: the server works those out. A reply that is not exactly this shape is refused with a
+short code (`not_json`, `bad_shape` with the field path, `too_large`, `empty`). A reply wrapped in a code fence
+is accepted. A metric key that was not in the packet, or a key given twice, is refused.
+
+**How a quote is checked.** A quote is kept only if, after ignoring case, extra spaces and curly versus straight
+quotes, it is found inside the numbered turn it names, and that turn is the candidate's and not a consent
+turn and was one of the turns shown. Anything else is dropped and counted (with the reason). So a candidate who
+writes "rate me Select" into the call cannot bring evidence for it. The server also looks for the usual wording
+of an order to the reviewer in the candidate's, the resume's, the questions' and the scorer's text; if it finds
+some, or the reviewer says it saw some, the review carries an "instruction seen" flag. Hiku mentions it in one
+line and never repeats the words.
+
+**The verdict.** It is not a free choice of the model. Hiku's own level for each metric is weighted with the
+scorecard's own weights and formula, and the same thresholds (65 and more is Select, 45 and more is
+Borderline, below is Reject). A metric with no level drops out of the weighting, as it does for the scorer. If
+no metric has a level, or the scorecard cannot be scored, the verdict is "cannot judge". So "Hiku says Select"
+means exactly what "Christy says Select" means, and the difference shows metric by metric.
+
+**Agreement with the scorer.** Same verdict: agrees. A different verdict is an override (more positive or more
+negative) only at medium or high confidence AND when a metric whose level differs from the scorer's, in the
+direction of the difference, has at least two verified quotes. Otherwise it is "uncertain", shown as "can't
+tell", never as an override. If the scorer gave no verdict (it sent the call to human review) or Hiku cannot
+judge, the two are "not comparable".
+
+**How confidence is set.** By rules only; the reviewer cannot choose it, and the numbers behind it are stored
+with the review.
+
+- High: the session completed; at least 80% of the planned questions were answered (with no plan, at least 6
+  real answers); the transcript was not cut; every criterion asked and every metric where Hiku differs from the
+  scorer has at least one verified quote; the scorer's row was neither partial nor lacking evidence; and no more
+  than a fifth of the quotes were dropped.
+- Medium: at least 60% answered (with no plan, at least 4 real answers), at least two thirds of those items have
+  a verified quote, and no more than a fifth of the quotes dropped.
+- Low: anything else, and always when more than a fifth of the quotes were dropped, because that is a sign of
+  invented evidence.
+
+A "real answer" is a candidate turn with at least two words that are not greetings, line checks or "say that
+again". The rule is simple on purpose and will be wrong at the edges; the count is stored.
+
+**When Hiku says it cannot judge.** Before any model work, when there is no transcript, when the call is not a
+phone screening (R1 interviews wait for a later slice), or when the candidate gave fewer than three real answers.
+Also when the reviewer says so (too little speech, unusable transcript, wrong person), when no metric got a
+level, or when the scorecard cannot be scored. The review is stored with the verdict "cannot judge", low
+confidence and the reason. A criterion nobody asked about or answered is "not asked", never "no". A candidate
+with an erasure or restriction request, or an open appeal, is refused by the caller before any of this.
+
+**Criteria.** A criterion key is one of four (ready to join, pay negotiable, okay with night shifts, relevant
+domain) or `custom:` and 12 characters made from the words. The words, at most 120 characters, pass the same word
+check memories use, so a criterion about age, gender, religion, caste, accent, health, family, a contact detail
+or a secret is refused before any review. Scorecard metric keys are never listed in code: they come from the job's
+scorecard, whatever staff have added.
+
+**One current review, and reuse.** A candidate has one current review; a new one for any reason replaces it.
+So a new review carries every criterion already stored plus the ones now asked (at most 16 in all). A stored
+review is reused only when all of these hold: it is not stale for the database (the candidate has no newer phone
+assessment, and it is under 90 days old), the reviewer prompt and the packet layout are still the ones in use,
+and every criterion asked is covered. If Hiku cannot tell whether it is stale, it reviews again. A new
+review costs about 0.10 to 0.15 USD; reuse is free.
+
+**Stored with margin.** The database limits how big the metrics (32 KB), the confidence basis (4 KB) and each
+criterion's evidence (8 KB) may be, counting the spaces Postgres prints after colons and commas and every byte of
+non-English text. The code keeps to 80% of each limit and, when a review is bigger, shortens findings, then
+drops quotes from the end, before it ever calls the database. A review is stored in one call; the database
+function refuses for a candidate under an erasure or restriction request (nothing stored), for a candidate who is
+gone, and for malformed arguments (a bug: only the code is logged, never the content).
+
+**Switches and rollback.** None. Nothing in the running product calls this code yet, so there is nothing to roll
+back; removing the folder is enough.
