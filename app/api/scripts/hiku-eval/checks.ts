@@ -157,6 +157,8 @@ export interface CaseSpec {
   routes?: Record<string, FixtureResponse>;
   /** Switches the case needs (`--on writes` ...); without them it is skipped with a reason. */
   requires?: string[];
+  /** Engines the case applies to (default: both). The review tools exist on the continuous engine only. */
+  engines?: Array<'step' | 'continuous'>;
   /** Switches under which this case does not apply (it is skipped): case c only holds while writes and go-live are off. */
   unless_on?: string[];
   /** Store fixtures for the setup tools: per-candidate question sets and mapping statuses by agent id. */
@@ -165,6 +167,9 @@ export interface CaseSpec {
     mapping_statuses?: Record<string, string[]>;
     /** The calling halt in force when the case starts (a 0110 reason), or null for none. */
     halt?: string | null;
+    /** M047 S5: how the fixture review service behaves (fixtures/reviews.json `scenarios`), and whether the verdict is shown. */
+    review_scenario?: string;
+    review_show_verdict?: boolean;
     /** M047 slice M: the user's own memories (invented) and the chat's own agent, as the runtime reads them at a turn's start. */
     memories?: Array<{ kind: 'preference' | 'person' | 'job' | 'note'; subject?: string; text: string }>;
     agent?: { name: string; instructions: string; answer_style?: 'short' | 'detailed' | 'table'; areas?: Record<string, boolean> };

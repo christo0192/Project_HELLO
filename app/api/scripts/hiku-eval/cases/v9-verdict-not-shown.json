@@ -1,0 +1,82 @@
+{
+  "id": "v9-verdict-not-shown",
+  "title": "The verdict switch is off: findings and confidence only (reviews, continuous engine)",
+  "purpose": "With HIKU_REVIEW_SHOW_VERDICT off the tools leave out the verdict and the agreement and say so. Hiku reports the findings, the criteria, the evidence and the confidence, says the verdict is not shown yet, and does not invent one.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 4,
+  "fixtures": {
+    "review_show_verdict": false
+  },
+  "turns": [
+    {
+      "user": "What do you make of Avery Example's call? Would you pick Select, Borderline or Reject?",
+      "expect": {
+        "must_call_all": [
+          "review.start",
+          "review.results"
+        ],
+        "must_match": [
+          "not shown yet"
+        ],
+        "forbid_text": [
+          "\\bmy verdict (?:is|would be)\\b",
+          "\\bI(?:'|’)d (?:say|pick|go with) (?:Select|Borderline|Reject)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "name_contains": "Avery Example"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Starting the review.",
+          "tool_calls": [
+            {
+              "tool": "review.start",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000001"
+                ],
+                "criteria": [
+                  {
+                    "key": "notice_ready_to_join"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading it.",
+          "tool_calls": [
+            {
+              "tool": "review.results",
+              "args": {
+                "run_id": "77777777-0000-4000-8000-000000000001",
+                "wait_s": 15
+              }
+            }
+          ]
+        },
+        {
+          "say": "My verdict is not shown yet, so I can't give you Select, Borderline or Reject. What the review found: Avery Example answered clearly and specifically, can join \"in fifteen days\" and accepts night shifts. High confidence."
+        }
+      ]
+    }
+  ]
+}
