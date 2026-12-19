@@ -283,6 +283,8 @@ describe('0140 shape', () => {
       // 0224_r1_identity_speaks.sql (Lexy identity speaks, A0) swaps the utterance kind CHECK for a superset and adds
       // identity_stats to r1_integrity_health; it touches none of these tables.
       '0224_r1_identity_speaks.sql',
+      // 0225_candidate_buckets.sql (candidate buckets) adds NEW candidate_bucket_* tables and functions; it alters none of these tables.
+      '0225_candidate_buckets.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
