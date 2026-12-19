@@ -354,13 +354,16 @@ class TestReadAloudAndTheMediaPause(OpeningCase):
         sim = await self.boot_opening(None, "on")
         await self.wait_said(sim, r1_script.READ_REQUEST)
         interview = sim.interview
-        handed_back: list[float] = []  # the manual clock each time a pause hands the listening back
+        # Measured on LOOP time, the clock the listening and its ceiling run on: loop time is the
+        # manual clock plus real time, so real time (slow CI) can never shorten what is measured.
+        loop = asyncio.get_running_loop()
+        handed_back: list[float] = []  # loop time each time a pause hands the listening back
         handle = interview._media_handle_attention
 
         async def handle_spy(*args: Any, **kwargs: Any) -> Any:
             result = await handle(*args, **kwargs)
             if interview._read_open:
-                handed_back.append(sim.clock.value)
+                handed_back.append(loop.time())
             return result
 
         interview._media_handle_attention = handle_spy  # type: ignore[method-assign]
@@ -373,10 +376,19 @@ class TestReadAloudAndTheMediaPause(OpeningCase):
             await self.tick_until(sim, lambda n=cycle: len(handed_back) > n, step=0.5, limit=30,
                                   what="the listening handed back")
             self.assertNotIn(r1_script.READ_THANKS, self.lexy(sim), cycle)
-        await self.tick_until(sim, lambda: r1_script.READ_THANKS in self.lexy(sim), step=0.5,
+        start_text = interview._start_text
+        thanks_seen: list[float] = []
+
+        def start_text_spy(text: str, **kwargs: Any) -> Any:
+            if text == r1_script.READ_THANKS:
+                thanks_seen.append(loop.time())  # the moment she starts it, on loop time
+            return start_text(text, **kwargs)
+
+        interview._start_text = start_text_spy  # type: ignore[method-assign]
+        await self.tick_until(sim, lambda: bool(thanks_seen), step=0.25,
                               limit=r1_session.READ_CEILING_SECONDS + 10, what="the thanks")
         interview._user_state = "listening"
-        thanks_at = next(at for at, who, t in sim.transcript if who == "Lexy" and t == r1_script.READ_THANKS)
+        thanks_at = thanks_seen[0]
         self.assertEqual(len(handed_back), 4, handed_back)
         third, fourth = handed_back[2], handed_back[3]
         ceiling = r1_session.READ_CEILING_SECONDS

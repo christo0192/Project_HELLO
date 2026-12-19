@@ -762,8 +762,17 @@ class TestEpisodeEndsWithoutThanks(unittest.TestCase):
         ended = [event for event, _ep in run.engine.take_ended()]
         self.assertIn("unknown", ended)
         self.assertEqual(len(run.lines), said)  # never thanked
-        # the same watcher episode reporting bad again is a new episode with a first line again
-        run.packet(Ident(face="mismatch", fe=1))
+        # the same watcher episode reporting bad again continues (no second first line, 5d01ecc8);
+        # a new watcher episode number is a fresh episode with a first line
+        lines = len(run.lines)
+        events = run.packet(Ident(face="mismatch", fe=1))
+        self.assertEqual([e for e, _ep in events], ["continued"])
+        run.run(3)
+        self.assertFalse([line for _t, line in run.lines[lines:] if line.line == "first"])
+        run.packet(Ident(face="unknown", fe=1))
+        run.run(ip.PACKET_SILENCE_S + 1.0)
+        events = run.packet(Ident(face="mismatch", fe=2))
+        self.assertEqual([e for e, _ep in events], ["opened"])
         run.run(3)
         self.assertEqual(run.lines[-1][1].line, "first")
 
@@ -784,49 +793,189 @@ class TestEpisodeEndsWithoutThanks(unittest.TestCase):
 
 
 class TestUnsettledEndsAskAgainButNeverLoop(unittest.TestCase):
-    """D (builder's decision): an episode ended by ``unknown``, ``rollback`` or ``epoch`` is not
-    settled, so the same watcher episode reporting bad again opens a fresh episode and she asks
-    again.  That must never become a loop of first lines when the signal flickers between
-    ``mismatch`` and ``unknown``."""
+    """D (orchestrator's decision, 5d01ecc8): the hold budget and the line sequence belong to the
+    WATCHER episode (kind + epoch + number).  The same number reporting bad again after an
+    ``unknown`` end CONTINUES the episode: no second first line, the time it was over counts as
+    suspended, the hold never exceeds 60 s, and she speaks again as a repeat on the normal
+    schedule.  A new number or a new epoch is fresh; nothing carries over a rollback."""
 
-    def test_the_same_watcher_episode_after_an_unknown_end_is_asked_again(self) -> None:
+    @staticmethod
+    def kinds(run: Run) -> list[str]:
+        return [line.line for _t, line in run.lines]
+
+    def _ended_by_unknown(self, run: Run, kind: str = "face", **bad: Any) -> ip.IdentityEpisode:
+        ep = run.engine.open_episode(kind)
+        assert ep is not None
+        run.packet(Ident(**{kind: "unknown"}, **{k: v for k, v in bad.items() if k != kind}))
+        run.run(ip.PACKET_SILENCE_S + 1.0)
+        self.assertIsNone(run.engine.open_episode(kind))
+        self.assertEqual(ep.ended_by, "unknown")
+        return ep
+
+    def test_the_same_watcher_episode_after_an_unknown_end_continues_with_a_repeat(self) -> None:
         run = Run()
         run.packet(Ident(face="mismatch", fe=1))
         run.run(5)
-        self.assertEqual([line.line for _t, line in run.lines], ["first"])
-        run.packet(Ident(face="unknown", fe=1))
-        run.run(ip.PACKET_SILENCE_S + 1.0)
+        self.assertEqual(self.kinds(run), ["first"])
+        ep = self._ended_by_unknown(run)
+        back = run.now
+        events = run.packet(Ident(face="mismatch", fe=1))  # the same watcher episode number
+        self.assertEqual([(e, x is ep) for e, x in events], [("continued", True)])
+        self.assertEqual(ep.episode_id, "id-face-1-1")
+        run.run(20)
+        self.assertEqual(self.kinds(run), ["first", "repeat"])  # never a second first line
+        repeat_at = run.lines[-1][0]
+        # on the normal repeat schedule (15 +/- 1 s after her line, the time it was over not counted)
+        self.assertGreaterEqual(repeat_at - back, 11.0, run.lines)
+        self.assertLessEqual(repeat_at - back, ip.REPEAT_S + ip.REPEAT_JITTER_S + 0.1, run.lines)
+        # a later ok ends it with the acknowledgement
+        run.packet(Ident(face="ok", fe=1))
+        run.run(6)
+        self.assertEqual(self.kinds(run)[-1], "ack")
         self.assertIsNone(run.engine.open_episode("face"))
-        run.packet(Ident(face="mismatch", fe=1))  # the same watcher episode number
-        run.run(5)
-        self.assertEqual([line.line for _t, line in run.lines], ["first", "first"])
 
-    def _flicker(self, period: float, seconds: float = 300.0) -> tuple[Counter, Stepper]:
-        run = Stepper(1)
+    def test_a_first_line_not_yet_said_continues_as_one_first_line_1_s_after_the_return(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(0.5)
+        self.assertEqual(run.lines, [])  # due at 1.0 s: not said yet
+        self._ended_by_unknown(run)
+        self.assertEqual(run.lines, [])  # nothing said while unknown
+        back = run.now
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(20)
+        firsts = [t for t, line in run.lines if line.line == "first"]
+        self.assertEqual(len(firsts), 1, run.lines)
+        self.assertAlmostEqual(firsts[0] - back, ip.FIRST_DELAY_S, delta=0.1)
+
+    def test_the_ledger_is_bounded_and_an_evicted_episode_returns_fresh(self) -> None:
+        run = Run()
+        for number in range(1, 18):  # 17 distinct watcher episodes, each ended by unknown
+            run.packet(Ident(face="mismatch", fe=number))
+            run.run(5)
+            self._ended_by_unknown(run, fe=number)
+            self.assertLessEqual(len(run.engine._unsettled), ip.UNSETTLED_KEEP)
+        self.assertEqual(len(run.engine._unsettled), ip.UNSETTLED_KEEP)
+        self.assertNotIn(("face", 1, 1), run.engine._unsettled)  # the oldest was dropped
+        # the oldest returns: harmless, a fresh episode with a first line and a fresh 60 s
+        events = run.packet(Ident(face="mismatch", fe=1))
+        self.assertEqual([e for e, _ep in events], ["opened"])
+        first_count = self.kinds(run).count("first")
+        run.run(3)
+        self.assertEqual(self.kinds(run).count("first"), first_count + 1)
+        fresh = run.engine.open_episode("face")
+        assert fresh is not None and fresh.first_line_at is not None
+        self.assertTrue(run.engine.face_hold_active(run.now))
+        self.assertAlmostEqual(run.engine._cap_end(fresh, run.now), fresh.first_line_at + ip.FACE_HOLD_CAP_S,
+                               delta=0.01)  # a fresh 60 s
+        # a recent one still continues
+        self._ended_by_unknown(run, fe=1)
+        events = run.packet(Ident(face="mismatch", fe=17))
+        self.assertEqual([e for e, _ep in events], ["continued"])
+        # many more never grow the ledger
+        for number in range(100, 160):
+            run.packet(Ident(face="mismatch", fe=number))
+            run.run(2)
+            self._ended_by_unknown(run, fe=number)
+        self.assertLessEqual(len(run.engine._unsettled), ip.UNSETTLED_KEEP)
+
+    def test_after_a_rollback_the_same_number_is_a_fresh_episode(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        self._ended_by_unknown(run)
+        off = Ident(face="unknown", voice="unknown", lips="unknown")
+        off.tmpl = "off"
+        run.packet(off)
+        self.assertEqual(run.engine._unsettled, {})
+        events = run.packet(Ident(face="mismatch", fe=1))
+        self.assertEqual([e for e, _ep in events], ["opened"])
+        run.run(3)
+        self.assertEqual(self.kinds(run), ["first", "first"])
+
+    def test_a_new_epoch_with_the_same_number_is_a_fresh_episode(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        self._ended_by_unknown(run)
+        events = run.engine.observe(Ident(face="mismatch", fe=1), 2, run.now)
+        self.assertEqual([(e, ep.episode_id) for e, ep in events], [("opened", "id-face-2-1")])
+        line = run.engine.due(run.now + ip.FIRST_DELAY_S, mode="say")
+        assert line is not None
+        self.assertEqual((line.line, line.episode_id), ("first", "id-face-2-1"))
+
+    def test_the_kinds_do_not_share_a_ledger_entry(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        self._ended_by_unknown(run)  # face 1 is in the ledger
+        events = run.packet(Ident(voice="mismatch", ve=1, vn=4))  # voice number 1: its own episode
+        self.assertEqual([(e, ep.kind) for e, ep in events], [("opened", "voice")])
+        self.assertIn(("face", 1, 1), run.engine._unsettled)  # face 1 untouched by voice 1
+        run.run(3)
+        self.assertEqual(run.lines[-1][1].line, "first")
+        self.assertEqual(run.lines[-1][1].kinds, ("voice",))
+        events = run.packet(Ident(face="mismatch", voice="mismatch", fe=1, ve=1, vn=6))
+        self.assertEqual([(e, ep.kind) for e, ep in events], [("continued", "face")])
+
+    def _flicker(self, schedule: dict[float, list[str]], seconds: float, seed: int = 1
+                 ) -> tuple[Counter, list[tuple[str, float]], Stepper]:
+        run = Stepper(seed)
         said: Counter = Counter()
+        starts: list[tuple[str, float]] = []
         started = run.engine.line_started
 
         def line_started(line: ip.IdentityLine, now: float) -> None:
             said[line.line] += 1
+            starts.append((line.line, now))
             started(line, now)
 
         run.engine.line_started = line_started  # type: ignore[method-assign]
+        run.run(seconds, schedule)
+        return said, starts, run
+
+    @staticmethod
+    def regular(period: float, seconds: float) -> dict[float, list[str]]:
         schedule: dict[float, list[str]] = {}
         at, bad = 0.0, True
         while at < seconds:
             schedule[round(at, 2)] = ["mismatch" if bad else "unknown"]
             bad, at = not bad, at + period
-        run.run(seconds, schedule)
-        return said, run
+        return schedule
+
+    @staticmethod
+    def irregular(seed: int, seconds: float) -> dict[float, list[str]]:
+        rng = random.Random(seed)
+        schedule: dict[float, list[str]] = {}
+        at, bad = 0.0, True
+        while at < seconds:
+            schedule[round(at, 2)] = ["mismatch" if bad else "unknown"]
+            bad, at = not bad, at + rng.uniform(3.0, 40.0)
+        return schedule
+
+    def _check(self, said: Counter, starts: list[tuple[str, float]], run: Stepper, why: Any) -> None:
+        self.assertLessEqual(said["first"], 1, (dict(said), why))
+        self.assertLessEqual(run.held, ip.FACE_HOLD_CAP_S + Stepper.STEP + 1e-6, (run.held, why))
+        # no two lines closer than the steady-mismatch schedule (her line, then 15 - 1 s after its end)
+        spoken = [at for kind, at in starts if kind in ("first", "repeat")]
+        for before, after in zip(spoken, spoken[1:]):
+            self.assertGreaterEqual(after - (before + Stepper.LINE_S), ip.REPEAT_S - ip.REPEAT_JITTER_S - 1e-6,
+                                    (starts, why))
 
     def test_a_flickering_signal_never_loops_first_lines_or_holds_past_the_cap(self) -> None:
         # the signal alternates mismatch / unknown every ``period`` seconds for 5 minutes, all
-        # under ONE watcher episode (fe=1): at most one re-ask, and no more than the 60 s cap
+        # under ONE watcher episode (fe=1)
         for period in (5.0, 16.0, 31.0):
             with self.subTest(period=period):
-                said, run = self._flicker(period)
-                self.assertLessEqual(said["first"], 2, (dict(said), run.per_episode))
-                self.assertLessEqual(run.held, ip.FACE_HOLD_CAP_S + 0.15, (dict(said), run.held))
+                said, starts, run = self._flicker(self.regular(period, 300.0), 300.0)
+                self._check(said, starts, run, period)
+
+    def test_an_irregular_flicker_never_loops_first_lines_or_holds_past_the_cap(self) -> None:
+        for seed in range(12):
+            with self.subTest(seed=seed):
+                schedule = self.irregular(seed, 600.0)
+                said, starts, run = self._flicker(schedule, 600.0, seed)
+                self._check(said, starts, run, schedule)
 
 
 # ================================================================== the lines (V8, V9, V11)

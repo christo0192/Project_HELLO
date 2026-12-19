@@ -1294,9 +1294,18 @@ class TestEpisodeEndsReleaseTheHold(IdentCase):
         self.assertIsNone(sim.interview._ident.ident.open_episode("face"))
         self._no_thanks(sim, said)
         self.assertTrue(await self.candidate(sim, "I have worked in retail for three years now."))
-        # a later mismatch is a new episode: her first line again
+        # the same watcher episode bad again continues: no second first line (5d01ecc8) ...
+        said_now = len(self.ident_said(sim))
         self.ipacket(sim, face="mismatch", fe=1)
         await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+        self.assertFalse([t for t in self.ident_said(sim)[said_now:]
+                          if t in r1_script.IDENTITY_LINES["face"]["first"]])
+        # ... while a new watcher episode number is a fresh episode: her first line again
+        while sim.interview._ident.ident.open_episode("face") is not None:
+            self.send(sim, "present", mode=None)
+            await self.tick(sim, 2, step=0.5)
+        self.ipacket(sim, face="mismatch", fe=2)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=2)
         self.assertIn(self.ident_said(sim)[-1], r1_script.IDENTITY_LINES["face"]["first"])
 
     async def test_a_new_watcher_epoch_releases_the_hold_and_carries_nothing_over(self) -> None:
