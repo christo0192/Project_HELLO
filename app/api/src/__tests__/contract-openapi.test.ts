@@ -852,7 +852,10 @@ describe('OpenAPI document integrity', () => {
     //   .../scene/look and .../scene/keep (worker; forwarded to the watcher machine), .../scene/still-url
     //   and .../scene/still-done (watcher; the kept note's frame and its one row). Inline bodies, no new
     //   schema. 267 + 5 = 272.
-    expect(Object.keys(paths).length).toBe(272);
+    // Candidate buckets (0225) add TEN: /api/buckets, /api/buckets/{id}, .../members, .../move, .../shares,
+    //   .../shares/{shareId}, .../candidates/{candidateId}/messages, /api/buckets/for-candidate/{candidateId},
+    //   /api/bucket-notifications and /api/bucket-notifications/seen. Inline bodies, no new schema. 272 + 10 = 282.
+    expect(Object.keys(paths).length).toBe(282);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -2413,7 +2416,7 @@ describe('live handler shapes match documented schemas', () => {
     // 0203: then blanks the person in the Ask Hiku change log (fails closed too).
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'mark_ashby_application_links_erased'
       ? { data: { status: 'ok', listed: 0, added: 0 }, error: null }
-      : fn === 'hiku_change_log_erase_candidate'
+      : fn === 'hiku_change_log_erase_candidate' || fn === 'hiku_sessions_erase_all'
         ? { data: 0, error: null }
         : { data: null, error: { message: 'unknown rpc' } }));
     const app = createContractApp();

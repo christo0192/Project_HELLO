@@ -45,6 +45,11 @@ export interface HikuAdmissionInput {
   /** Today's usage; null skips the budget checks (only for the cheapest pre-checks). */
   usage: HikuBudgetUsage | null;
   nowMs: number;
+  /**
+   * Calibration slice 2 (decision 4): the continuous engine counts USD only (one step row per question is
+   * not a step), and a run needs at least this much of the day left (its own cap is then what is left).
+   */
+  usdOnly?: { reserveUsd: number };
 }
 
 /** Whether an allowance reading still describes the current window. */
@@ -93,11 +98,12 @@ export function checkAdmission(input: HikuAdmissionInput): HikuAdmission {
   if (usage) {
     // R32: the next step may cost up to the per-step cap, so a step starts only when even that worst
     // case stays within the day's USD budget (it can never be overshot, failed steps included).
-    const reserve = config.budgets.stepMaxUsd;
-    if (usage.userSteps >= config.budgets.userDailySteps || usage.userCostUsd + reserve > config.budgets.userDailyUsd + 1e-9) {
+    const reserve = input.usdOnly ? input.usdOnly.reserveUsd : config.budgets.stepMaxUsd;
+    const countSteps = !input.usdOnly;
+    if ((countSteps && usage.userSteps >= config.budgets.userDailySteps) || usage.userCostUsd + reserve > config.budgets.userDailyUsd + 1e-9) {
       return refuse('user_daily_limit', HIKU_TEXT.userDailyLimit);
     }
-    if (usage.globalSteps >= config.budgets.globalDailySteps || usage.globalCostUsd + reserve > config.budgets.globalDailyUsd + 1e-9) {
+    if ((countSteps && usage.globalSteps >= config.budgets.globalDailySteps) || usage.globalCostUsd + reserve > config.budgets.globalDailyUsd + 1e-9) {
       return refuse('global_daily_limit', HIKU_TEXT.globalDailyLimit);
     }
   }

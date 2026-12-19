@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const PARSER_ASSETS = Object.freeze([
   'src/lib/resume-parser-child.mjs',
   'src/lib/hiku/prompt/system.md',
+  // Calibration slice 2: the continuous engine's prompt (HIKU_ENGINE=continuous).
+  'src/lib/hiku/prompt/system-continuous.md',
 ]);
 
 /** Copy every asset from `apiRoot` into `outRoot` (default `<apiRoot>/dist`), keeping its path. */

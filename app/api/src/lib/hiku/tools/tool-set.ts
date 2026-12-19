@@ -71,6 +71,8 @@ export interface HikuToolSetDeps {
   mine: Omit<HikuMineToolDeps, 'routes' | 'clock'>;
   /** Calibration slice 1: the phone facts of a job's "In process" people (pipeline-store.ts). */
   pipeline: { facts: HikuPipelineReader };
+  /** Calibration slice 2: db.query / ashby.read calls per question (the continuous engine lifts the cap). */
+  readsPerTurn?: number;
   /** TEST SEAM ONLY: extra tool definitions appended last (production passes none). */
   extraTools?: readonly HikuToolDefinition[];
 }
@@ -93,7 +95,7 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
     ...createDiallerTools({ routes, clock }),
     // M047 reads (R69): db.schema, db.query (HIKU_DB_QUERY_ENABLED) and ashby.read (HIKU_ASHBY_READ_ENABLED), off by default.
-    ...createReadAccessTools({ routes, turnMemo }),
+    ...createReadAccessTools({ routes, turnMemo, ...(deps.readsPerTurn !== undefined ? { readsPerTurn: deps.readsPerTurn } : {}) }),
     // M047 slice M: attention.today (on `reads`), memory.propose and agents_mine.propose (their own switches, off).
     ...createMineTools({ routes, clock, ...deps.mine }),
     // R71: ashby.add_note and ashby.move_stage (HIKU_ASHBY_WRITE_ENABLED, off) and changes.list (reads).

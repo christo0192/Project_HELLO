@@ -288,6 +288,9 @@ describe('0138 shape', () => {
       // append-only triggers, and replaces 0173's erase_r1_integrity_rows with one more delete; it touches
       // none of these tables.
       '0219_r1_integrity_utterances.sql',
+      // 0220_hiku_sessions.sql (Ask Hiku continuous runs) adds hiku_sessions and hiku_session_epoch with their
+      // functions; it touches none of these tables.
+      '0220_hiku_sessions.sql',
       // 0221_r1_lexy_scene_notes.sql (Lexy vision bundle) adds r1_integrity_scene_notes and two utterance kinds; it touches none of these tables.
       '0221_r1_lexy_scene_notes.sql',
       // 0222_whatsapp_lexy.sql (M052, Lexy on WhatsApp) adds NEW whatsapp_* tables and functions, widens
@@ -299,6 +302,8 @@ describe('0138 shape', () => {
       // 0224_r1_identity_speaks.sql (Lexy identity speaks, A0) swaps the utterance kind CHECK for a superset and adds
       // identity_stats to r1_integrity_health; it touches none of these tables.
       '0224_r1_identity_speaks.sql',
+      // 0225_candidate_buckets.sql (candidate buckets) adds NEW candidate_bucket_* tables and functions; it alters none of these tables.
+      '0225_candidate_buckets.sql',
     ]);
   });
 

@@ -235,3 +235,16 @@ test('tool path (F2): a tool_use or server_tool_use block in an otherwise succes
     assert.deepEqual(result, { ok: false, code: 'isolation_breach', detail: `${type}:web_search` });
   }
 });
+
+// Calibration slice 2: the shape of 2.1.347 / 2.1.351 has no top-level utilization; the windows carry it.
+test('the allowance reading is read from unifiedWindows when the top level has none; the fullest window wins', async () => {
+  const { toRateLimit } = await import('../src/runner.mjs');
+  assert.deepEqual(toRateLimit({ status: 'allowed', unifiedWindows: { seven_day: { utilization: 0.61, resetsAt: 1900000000 } } }), {
+    utilization: 0.61, type: 'seven_day', resets_at: new Date(1900000000 * 1000).toISOString(), status: 'allowed', is_using_overage: null, overage_status: null,
+  });
+  const both = toRateLimit({ unifiedWindows: { five_hour: { utilization: 0.9, resetsAt: 1800000000 }, seven_day: { utilization: 0.4 } } });
+  assert.equal(both.utilization, 0.9);
+  assert.equal(both.type, 'five_hour');
+  assert.equal(toRateLimit({ utilization: 0.3, unifiedWindows: { seven_day: { utilization: 0.9 } } }).utilization, 0.3, 'the old shape still wins when present');
+  assert.equal(toRateLimit({ status: 'allowed' }).utilization, null, 'nothing to read: null, said as missing by the API');
+});

@@ -53,8 +53,8 @@ function tools() {
   const call = vi.fn(async (..._args: unknown[]) => ({ status: 'ok' as const, raw: {}, httpStatus: 200 }));
   const status = vi.fn(async () => ({
     brain_configured: false, login_state: 'unknown', halted: false, model: 'claude-opus-5-5', effort: 'requested: medium',
-    allowance: { utilization: 0.42, resets_at: '2026-12-14T10:00:00.000Z', using_overage: false, stop_at: 0.95 },
-    today: { steps_used: 3, steps_limit: 100, usd_used: 0.05, usd_limit: 5 }, capabilities_on: ['reads'], unresolved_actions: 0,
+    allowance: { utilization: 0.42, resets_at: '2026-12-14T10:00:00.000Z', using_overage: false, stop_at: 0.95, reading: 'present' as const },
+    today: { steps_used: 3, steps_limit: 100, usd_used: 0.05, usd_limit: 5, counts: 'steps_and_usd' as const, runs_used: 3, usd_needed_to_start: 0.5 }, capabilities_on: ['reads'], unresolved_actions: 0,
   }));
   const list = createReadTools({ routes: { call }, status });
   return { list, call, status, registry: new HikuToolRegistry(list) };
@@ -151,7 +151,9 @@ describe('the read tool catalogue', () => {
     const result = await t.handler({}, ctx);
     const shaped = t.shaper((result as { raw: unknown }).raw, {});
     expect(shaped.data).toMatchObject({ effort: 'requested: medium', allowance: { utilization: 0.42 }, capabilities_on: ['reads'] });
-    expect(t.shaper({ effort: 'requested: max', model: `x${AT}y`, login_state: 'Ok Now', extra: PII }, {}).data).toMatchObject({ effort: null, model: null, login_state: 'unknown' });
+    expect(t.shaper({ effort: 'requested: extreme', model: `x${AT}y`, login_state: 'Ok Now', extra: PII }, {}).data).toMatchObject({ effort: null, model: null, login_state: 'unknown' });
+    // Calibration slice 2 (decision 8): the effort is one setting, so any of the CLI's levels reads back.
+    expect(t.shaper({ effort: 'requested: high' }, {}).data).toMatchObject({ effort: 'requested: high' });
   });
 
   it('hiku.status rounds money to two decimals (run 7: "0.3238" was read out as spend)', () => {

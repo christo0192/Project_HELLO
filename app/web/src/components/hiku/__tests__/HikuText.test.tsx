@@ -109,3 +109,39 @@ describe('HikuText: what it does support', () => {
     noActiveContent(container);
   });
 });
+
+describe('HikuText: headings and tables (calibration slice 2)', () => {
+  it('parses # to ### as headings and a |---| table with its header row', () => {
+    expect(parseBlocks('# Top\n## Mid\n### Low\n#### four')).toEqual([
+      { type: 'h', level: 1, text: 'Top' },
+      { type: 'h', level: 2, text: 'Mid' },
+      { type: 'h', level: 3, text: 'Low' },
+      { type: 'p', lines: ['#### four'] },
+    ]);
+    expect(parseBlocks('| Name | State |\n|---|:---:|\n| Data Analyst | **live** |\n| Sales | paused |')).toEqual([
+      { type: 'table', head: ['Name', 'State'], rows: [['Data Analyst', '**live**'], ['Sales', 'paused']], cut: 0 },
+    ]);
+    // One pipe line alone is text, and a table with no rule line has no header row.
+    expect(parseBlocks('| alone |')).toEqual([{ type: 'p', lines: ['| alone |'] }]);
+    expect(parseBlocks('| a | b |\n| c | d |')).toEqual([{ type: 'table', head: null, rows: [['a', 'b'], ['c', 'd']], cut: 0 }]);
+  });
+
+  it('renders headings below the page headings and a real table, still with no active content', () => {
+    const { container } = render(<HikuText text={'## Pipeline\n\n| Job | People |\n|---|---|\n| [x](https://evil.example) | <img src=x> |'} />);
+    expect(container.querySelector('h4')?.textContent).toBe('Pipeline');
+    expect(container.querySelectorAll('h1, h2')).toHaveLength(0);
+    expect([...container.querySelectorAll('th')].map((th) => th.textContent)).toEqual(['Job', 'People']);
+    expect(container.querySelector('th')?.getAttribute('scope')).toBe('col');
+    expect([...container.querySelectorAll('td')].map((td) => td.textContent)).toEqual(['[x](https://evil.example)', '<img src=x>']);
+    noActiveContent(container);
+  });
+
+  it('caps a table at 12 columns and 200 rows, and says how many rows were cut', () => {
+    const wide = `|${Array.from({ length: 20 }, (_, i) => ` c${i} `).join('|')}|`;
+    const rows = Array.from({ length: 205 }, (_, i) => `| r${i} | x |`).join('\n');
+    expect((parseBlocks(`${wide}\n${wide}`)[0] as { rows: string[][] }).rows[0]).toHaveLength(12);
+    const { container } = render(<HikuText text={rows} />);
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(200);
+    expect(container.textContent).toContain('5 more rows not shown.');
+  });
+});

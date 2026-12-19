@@ -67,8 +67,17 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-/** R16: the effort is requested, never reported. The engine always requests medium. */
+/** R16: the effort is requested, never reported. Medium unless HIKU_EFFORT says otherwise (slice 2 decision 8). */
 export const HIKU_EFFORT_REQUESTED = 'medium' as const;
+export type HikuEffort = (typeof HIKU_EFFORTS)[number];
+
+/** Calibration slice 2: the step loop (`step`, the default) or one continuous run per question. */
+export const HIKU_ENGINES = ['step', 'continuous'] as const;
+export type HikuEngineKind = (typeof HIKU_ENGINES)[number];
+/** Design 2: tool calls of one continuous run, numbered onto the 0196 checks (step 1..50 x idx 0..50). */
+export const HIKU_CONTINUOUS_MAX_CALLS = 2_550;
+/** A continuous run needs at least this much of the day's USD left to start (its own cap is then what is left). */
+export const HIKU_CONTINUOUS_MIN_RUN_USD = 0.1;
 
 export type HikuPilot =
   | { readonly mode: 'none' }
@@ -79,7 +88,18 @@ export interface HikuConfig {
   readonly enabled: boolean;
   readonly pilot: HikuPilot;
   readonly model: string;
-  readonly effort: typeof HIKU_EFFORT_REQUESTED;
+  readonly effort: HikuEffort;
+  /** Calibration slice 2: HIKU_ENGINE, read once per process; `step` unless set to `continuous`. */
+  readonly engine: HikuEngineKind;
+  /** Calibration slice 2: the backstops of one continuous run (design 5). */
+  readonly continuous: {
+    /** The run's wall clock (API timer and the brain's timeout_ms). */
+    readonly maxMs: number;
+    /** One question's USD cap (the brain's --max-budget-usd, also bounded by what is left today). */
+    readonly maxUsd: number;
+    /** Tool calls in one run before the model is told to answer with what it has. */
+    readonly maxCalls: number;
+  };
   readonly brain: {
     readonly url: string | null;
     readonly secret: string | null;
@@ -197,6 +217,22 @@ class Reader {
   }
 }
 
+function readEffort(reader: Reader): HikuEffort {
+  const value = reader.raw('HIKU_EFFORT') ?? '';
+  if (value === '') return HIKU_EFFORT_REQUESTED;
+  if ((HIKU_EFFORTS as readonly string[]).includes(value)) return value as HikuEffort;
+  reader.problems.push(`HIKU_EFFORT must be one of ${HIKU_EFFORTS.join(', ')}; using ${HIKU_EFFORT_REQUESTED}`);
+  return HIKU_EFFORT_REQUESTED;
+}
+
+function readEngine(reader: Reader): HikuEngineKind {
+  const value = reader.raw('HIKU_ENGINE') ?? '';
+  if (value === '' || value === 'step') return 'step';
+  if (value === 'continuous') return 'continuous';
+  reader.problems.push('HIKU_ENGINE must be step or continuous; using step');
+  return 'step';
+}
+
 function readPilot(reader: Reader): HikuPilot {
   const value = reader.raw('HIKU_PILOT_USER_IDS');
   if (value === undefined || value === '') return { mode: 'none' };
@@ -272,7 +308,13 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
     enabled,
     pilot,
     model,
-    effort: HIKU_EFFORT_REQUESTED,
+    effort: readEffort(reader),
+    engine: readEngine(reader),
+    continuous: {
+      maxMs: reader.int('HIKU_CONTINUOUS_MAX_MS', 600_000, 60_000, 600_000),
+      maxUsd: reader.decimal('HIKU_CONTINUOUS_MAX_USD', 2, 0.1, 5),
+      maxCalls: HIKU_CONTINUOUS_MAX_CALLS,
+    },
     brain: {
       url,
       secret,

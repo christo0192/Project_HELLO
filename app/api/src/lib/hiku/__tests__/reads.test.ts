@@ -32,7 +32,7 @@ import {
 import { HIKU_READ_TEXT_SOURCES, HIKU_TEXT_MARKER, HIKU_UNTRUSTED_SHOWN_MAX, shapeAshbyAnswer, shapeDbAnswer } from '../reads/shape.js';
 import { hikuTestConfig } from './helpers.js';
 import { CANDIDATE_TEXT_SOURCES } from '../tools/candidate-shapers.js';
-import { hashSpecValues } from '../tools/read-access-tools.js';
+import { createReadAccessTools, hashSpecValues, HIKU_READS_PER_TURN } from '../tools/read-access-tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../../../../../..');
@@ -899,5 +899,24 @@ describe('no Ashby write is reachable from Hiku', () => {
     for (const f of walk(dir).filter((f) => !f.includes(`${path.sep}__tests__${path.sep}`))) {
       expect(readFileSync(f, 'utf8'), path.basename(f)).not.toMatch(/from ['"][^'"]*phone-screening/);
     }
+  });
+});
+
+describe('the per-reply cap in the read tools\' descriptions', () => {
+  const descriptions = (readsPerTurn?: number): Record<string, string> => Object.fromEntries(
+    createReadAccessTools({ routes: { call: async () => { throw new Error('not called'); } }, turnMemo: () => null, ...(readsPerTurn !== undefined ? { readsPerTurn } : {}) })
+      .map((t) => [t.name, t.description]));
+
+  it('states the step engine\'s real cap', () => {
+    const d = descriptions();
+    expect(d['db.query']).toContain(`${HIKU_READS_PER_TURN} queries a reply`);
+    expect(d['ashby.read']).toContain(`${HIKU_READS_PER_TURN} reads a reply`);
+  });
+
+  it('states no cap when the continuous engine lifted it', () => {
+    const d = descriptions(1_000_000);
+    expect(d['db.query']).not.toMatch(/a reply|a turn/);
+    expect(d['ashby.read']).not.toMatch(/a reply|a turn/);
+    expect(d['db.query']).toContain('At most 200 rows');
   });
 });
