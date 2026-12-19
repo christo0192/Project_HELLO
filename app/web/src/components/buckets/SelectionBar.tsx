@@ -47,7 +47,7 @@ export function SelectionBar({ selection }: { selection: BucketSelection }) {
       data-bucket-bar=""
       role="region"
       aria-label="Selected candidates"
-      className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-line-strong bg-surface-secondary px-3 py-2"
+      className="sticky top-14 z-20 mb-3 flex flex-wrap lg:top-2 items-center gap-x-3 gap-y-2 rounded-control border border-line-strong bg-surface-secondary px-3 py-2"
     >
       {selection.size > 0 && (
         <>

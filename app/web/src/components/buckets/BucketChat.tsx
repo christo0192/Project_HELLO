@@ -13,7 +13,9 @@ import { Button } from '../design/Button';
 import { TextArea } from '../design/Field';
 import { InlineNotice } from '../design/Notice';
 import { cx } from '../design/cx';
-import { MARKS, MARK_WORDS, bucketErrorWords, bucketTime, nudgeBell } from '../../lib/buckets';
+import { useAuthUserId } from '../../lib/auth';
+import { MARKS, MARK_WORDS, bucketErrorWords, bucketTime, drafts, nudgeBell } from '../../lib/buckets';
+import type { BucketDraft } from '../../lib/buckets';
 import type { BucketMark, BucketMessage } from '../../lib/buckets-types';
 
 const POLL_MS = 20_000;
@@ -62,28 +64,36 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
   const [messages, setMessages] = useState<BucketMessage[] | null>(null);
   const [canPost, setCanPost] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [mark, setMark] = useState<BucketMark | null>(null);
-  const [body, setBody] = useState('');
+  const person = useAuthUserId();
+  const key = `${person}:${bucketId}:${candidateId}`;
+  const [mark, setMarkState] = useState<BucketMark | null>(() => drafts.get(key)?.mark ?? null);
+  const [body, setBodyState] = useState(() => drafts.get(key)?.body ?? '');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => drafts.has(key));
   const sendingRef = useRef(false);
   const logRef = useRef<HTMLOListElement | null>(null);
   const headingId = useId();
   const commentId = useId();
 
-  const key = `${bucketId}:${candidateId}`;
   const [heldKey, setHeldKey] = useState(key);
   if (heldKey !== key) {
-    // Another candidate or bucket: nothing of the last conversation stays, and no draft crosses over.
+    // Another candidate or bucket: nothing of the last conversation stays; each keeps its own draft.
     setHeldKey(key);
     setMessages(null);
     setCanPost(false);
     setLoadError(null);
-    setMark(null);
-    setBody('');
+    setMarkState(drafts.get(key)?.mark ?? null);
+    setBodyState(drafts.get(key)?.body ?? '');
     setSendError(null);
-    setOpen(false);
+    setOpen(drafts.has(key));
+  }
+
+  function keepDraft(next: BucketDraft) {
+    setMarkState(next.mark);
+    setBodyState(next.body);
+    if (next.mark === null && next.body === '') drafts.delete(key);
+    else drafts.set(key, next);
   }
 
   const read = useCallback(async () => {
@@ -137,8 +147,7 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
         ...(text ? { body: text } : {}),
       });
       setMessages((held) => [...(held ?? []).filter((m) => m.id !== sent.message.id), sent.message]);
-      setMark(null);
-      setBody('');
+      keepDraft({ mark: null, body: '' });
       setOpen(false);
       onPosted?.();
       void read();
@@ -160,7 +169,7 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
                 type="button"
                 aria-pressed={mark === m}
                 disabled={sending}
-                onClick={() => setMark(mark === m ? null : m)}
+                onClick={() => keepDraft({ mark: mark === m ? null : m, body })}
                 className={cx(
                   'h-8 min-w-[4.25rem] rounded-control border px-3 text-label font-medium transition-colors duration-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-50',
                   mark === m
@@ -188,7 +197,7 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
               placeholder={compact ? 'Add your view' : 'Write a comment for your colleagues'}
               onFocus={() => setOpen(true)}
               onClick={() => setOpen(true)}
-              onChange={(event) => setBody(event.target.value)}
+              onChange={(event) => keepDraft({ mark, body: event.target.value })}
               className={cx(compact ? '' : 'mt-1.5', compact && !open ? '!h-9 !min-h-0 resize-none overflow-hidden' : '!min-h-[4.5rem]')}
             />
           </div>

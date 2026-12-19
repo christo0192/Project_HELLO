@@ -60,13 +60,14 @@ export function NotificationBell({ bell, align = 'left', variant = 'icon', onNav
   const shown = unread > 9 ? '9+' : String(unread);
   const name = unread > 0 ? `Notifications, ${unread >= 99 ? '99+' : unread} unread` : 'Notifications';
 
-  async function go(event: MouseEvent<HTMLAnchorElement>, item: (typeof bell.items)[number]) {
+  function go(event: MouseEvent<HTMLAnchorElement>, item: (typeof bell.items)[number]) {
     // A new tab or window keeps the link's own behaviour.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
     event.preventDefault();
     setOpen(false);
     onNavigate?.();
-    await bell.markSeen(item.bucket_id, item.candidate_id);
+    // A share is marked seen by opening the bucket; asking for the whole bucket here would also clear its comments.
+    if (item.candidate_id) void bell.markSeen(item.bucket_id, item.candidate_id);
     navigate(notificationTarget(item));
   }
 
@@ -159,7 +160,7 @@ export function NotificationBell({ bell, align = 'left', variant = 'icon', onNav
                 <li key={item.key}>
                   <Link
                     to={notificationTarget(item)}
-                    onClick={(event) => void go(event, item)}
+                    onClick={(event) => go(event, item)}
                     className="block rounded-control px-2.5 py-2 text-sm text-ink hover:bg-ink/[0.05] focus:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--ink)]"
                   >
                     <span className={cx('block [overflow-wrap:anywhere]', item.unread ? 'font-semibold' : 'font-normal text-ink-secondary')}>

@@ -2247,10 +2247,11 @@ export function CandidatesPage() {
               <div className="mt-3"><LoadingPanel label="Loading candidates…" /></div>
             )}
 
+            {/* Outside the table's own block: it stays while a filter matches nobody, and stays in view down the list. */}
+            {bucketsOn && <SelectionBar selection={bucketSelection} />}
             {(serverMode ? serverRows.length > 0 : visible.length > 0) && (
               // Server mode keeps the rows on screen while the next page or filter is read: busy, not blank.
               <div ref={tableTopRef} className="scroll-mt-4" aria-busy={serverMode && server.page.loading ? true : undefined}>
-                {bucketsOn && <SelectionBar selection={bucketSelection} />}
                 {/* COLUMN WIDTHS. Every cell states the width it needs, so the
                     table's own min-content width is a real layout rather than
                     whatever the browser squeezes out of nine auto columns: from

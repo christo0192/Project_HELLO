@@ -39,6 +39,8 @@ export function BucketsMenu({ className }: { className?: string }) {
   const owner = useAuthUserId();
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState(false);
+  // The control moves along the row with the window's width: the panel opens toward the side with room.
+  const [side, setSide] = useState<'left' | 'right'>('right');
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const panelId = useId();
@@ -81,7 +83,11 @@ export function BucketsMenu({ className }: { className?: string }) {
         aria-label={name}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          const box = rootRef.current?.getBoundingClientRect();
+          if (box) setSide(box.left + box.width / 2 < window.innerWidth / 2 ? 'left' : 'right');
+          setOpen((v) => !v);
+        }}
         className={cx(
           'flex min-h-9 w-full min-w-0 items-center gap-2 rounded-control border bg-surface px-2.5 py-1 text-left text-sm font-medium text-ink',
           open ? 'border-[var(--ink)]' : 'border-[var(--control)]',
@@ -107,7 +113,10 @@ export function BucketsMenu({ className }: { className?: string }) {
         <div
           id={panelId}
           data-buckets-panel=""
-          className="glass-modal absolute right-0 top-full z-30 mt-2 w-[22rem] max-w-[calc(100vw-2rem)] rounded-control p-1.5 text-left"
+          className={cx(
+            'glass-modal absolute top-full z-30 mt-2 w-[22rem] max-w-[calc(100vw-3.5rem)] rounded-control p-1.5 text-left',
+            side === 'left' ? 'left-0' : 'right-0',
+          )}
         >
           {buckets.length === 0 ? (
             <p className="px-2.5 py-2 text-label text-ink-secondary">

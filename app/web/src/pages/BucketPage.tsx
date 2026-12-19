@@ -137,17 +137,26 @@ function Row({
 
 /* ── The page ──────────────────────────────────────────────────────── */
 
+/** One page per person and bucket: nothing of the last one, and no late answer for it, can stay on screen. */
 export function BucketPage() {
   const { id = '' } = useParams<{ id: string }>();
+  const owner = useAuthUserId();
+  return <OneBucket key={`${owner}:${id}`} id={id} />;
+}
+
+function OneBucket({ id }: { id: string }) {
   const shared = useIsSharedViewer();
   const owner = useAuthUserId();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const mine = useBuckets();
   const [data, setData] = useState<BucketOpenResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
-  const [picked, setPicked] = useState<string | null>(searchParams.get('candidate'));
+  // The address says whose chat is open, so a notification pressed on this very page opens its candidate.
+  const picked = searchParams.get('candidate');
+  const [opened, setOpened] = useState(0);
+  const chatRef = useRef<HTMLElement | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -190,6 +199,20 @@ export function BucketPage() {
   }, [read]);
 
   const rows = useMemo(() => data?.rows ?? [], [data]);
+  const loaded = data !== null;
+
+  function openChat(candidateId: string) {
+    setSearchParams({ candidate: candidateId }, { replace: true });
+    setOpened((n) => n + 1);
+  }
+
+  // Below 1024px the chat sits under the rows: opening one brings it into view and moves focus to it.
+  useEffect(() => {
+    if (!loaded || !picked || window.matchMedia?.('(min-width: 1024px)').matches) return;
+    chatRef.current?.scrollIntoView?.({ block: 'start' });
+    chatRef.current?.focus({ preventScroll: true });
+  }, [loaded, picked, opened]);
+
   const selectedRow = rows.find((r) => r.candidate_id === picked) ?? rows[0] ?? null;
   const bucket = data?.bucket ?? null;
   const isOwner = bucket?.mine === true && !shared;
@@ -333,7 +356,7 @@ export function BucketPage() {
                     key={row.candidate_id}
                     row={row}
                     selected={selectedRow?.candidate_id === row.candidate_id}
-                    onSelect={() => setPicked(row.candidate_id)}
+                    onSelect={() => openChat(row.candidate_id)}
                     bucketId={id}
                     owner={isOwner}
                     others={others}
@@ -346,7 +369,7 @@ export function BucketPage() {
           </section>
         </div>
 
-        <aside aria-label="Chat" className="min-w-0 rounded-card border border-line-strong bg-surface p-4 lg:sticky lg:top-4">
+        <aside ref={chatRef} tabIndex={-1} aria-label="Chat" className="scroll-mt-16 outline-none min-w-0 rounded-card border border-line-strong bg-surface p-4 lg:sticky lg:top-4">
           {selectedRow ? (
             <BucketChat
               key={`${id}:${selectedRow.candidate_id}`}
@@ -375,8 +398,8 @@ export function BucketPage() {
       <Dialog
         open={deleting}
         onClose={() => setDeleting(false)}
-        title="Delete this bucket?"
-        description="Everyone it is shared with loses access, and the marks and comments in it are deleted for good. The candidates themselves are not changed."
+        title={`Delete ${bucket.name}?`}
+        description="Everyone it is shared with loses access, and the marks and comments in it can no longer be opened by anyone. The candidates themselves are not changed."
         idPrefix="bucket-delete"
         returnFocusRef={deleteRef}
         busy={deleteBusy}

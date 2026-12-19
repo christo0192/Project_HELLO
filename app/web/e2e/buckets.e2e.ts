@@ -221,7 +221,7 @@ test.describe('widths', () => {
 });
 
 test.describe('the 36 px checkbox column at both desk sizes', () => {
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }]) {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }, { width: 1100, height: 768 }, { width: 1024, height: 768 }]) {
     test(`at ${viewport.width} the Candidates table, with its checkbox column and the longest status label, fits its panel`, async ({ app, page }) => {
       await page.setViewportSize(viewport);
       enableBuckets(app.db, true);
@@ -311,7 +311,7 @@ test.describe('the bucket page rows and its Delete button', () => {
     enableBuckets(app.db, true);
     await app.goto(`/buckets/${SEEDED_BUCKET}`);
     await page.getByRole('button', { name: 'Delete bucket' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Delete this bucket?' });
+    const dialog = page.getByRole('dialog', { name: 'Delete Strong on APIs?' });
     await expect(dialog).toContainText('Everyone it is shared with loses access');
     await dialog.getByRole('button', { name: 'Keep it' }).click();
     await expect(dialog).toHaveCount(0);
@@ -370,6 +370,53 @@ test.describe('the notifications row in the side panel', () => {
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
     await expect(row).toBeFocused();
+    app.expectHealthy();
+  });
+});
+
+test.describe('opening a chat', () => {
+  test.skip(({ isMobile }) => isMobile, 'fixed windows in the desktop project');
+
+  test('a notification pressed on the bucket page itself opens its candidate', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    enableBuckets(app.db, true);
+    const [, second] = app.db.candidates;
+    app.db.buckets.messages.push({ id: 'm-new', bucketId: SEEDED_BUCKET, candidateId: second.id, author: 'b', mark: 'no', body: 'Not this time.', at: new Date(0).toISOString() });
+    await app.goto(`/buckets/${SEEDED_BUCKET}`);
+    const chat = page.getByRole('complementary', { name: 'Chat' });
+    // The newest added is open first; the notification is about another person.
+    await expect(chat).toContainText('Unnamed candidate');
+    await page.locator('#app-sidebar').getByRole('button', { name: /^Notifications/ }).click();
+    await page.getByRole('dialog', { name: 'Notifications' }).getByRole('link', { name: new RegExp(`commented on ${second.name}`) }).click();
+    await expect(chat).toContainText('Not this time.');
+    await expect(chat).toContainText(second.name!);
+    app.expectHealthy();
+  });
+
+  test('at 375 the Chat button brings the chat into view', async ({ app, page }) => {
+    await page.setViewportSize({ width: 375, height: 600 });
+    enableBuckets(app.db, true);
+    await app.goto(`/buckets/${SEEDED_BUCKET}`);
+    const chat = page.getByRole('complementary', { name: 'Chat' });
+    await expect(chat).not.toBeInViewport();
+    await page.getByRole('button', { name: 'Chat about Meera Iyer' }).click();
+    await expect(chat.getByRole('heading', { name: 'Meera Iyer' })).toBeInViewport();
+    await expect(chat).toBeFocused();
+    app.expectHealthy();
+  });
+
+  test('the selection bar stays in view down a long list', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1440, height: 500 });
+    enableBuckets(app.db, true);
+    await app.goto('/candidates');
+    await page.getByRole('checkbox', { name: 'Select Meera Iyer' }).check();
+    await page.mouse.move(700, 300);
+    await page.mouse.wheel(0, 2000);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
+    await expect(page.getByRole('region', { name: 'Selected candidates' }).getByText('1 selected')).toBeInViewport();
+    await look(page, 'selection-bar-scrolled');
+    await page.getByRole('region', { name: 'Selected candidates' }).getByRole('button', { name: 'Add to bucket' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Strong on APIs' })).toBeInViewport();
     app.expectHealthy();
   });
 });
@@ -492,6 +539,22 @@ test.describe('the Candidates toolbar, two rows (picture A)', () => {
       await look(page, `toolbar-custom-range-${width}`);
       app.expectHealthy();
     });
+  }
+
+  for (const width of [375, 640, 768, 1023, 1024, 1200]) {
+    for (const jobs of [true, false]) {
+      test(`at ${width}, ${jobs ? 'with' : 'without'} the job filter, the open Buckets menu is inside the window`, async ({ app, page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        enableBuckets(app.db, true);
+        if (!jobs) app.db.ashby.mappings = [];
+        await app.goto('/candidates');
+        await page.getByRole('button', { name: /^Buckets, / }).click();
+        const pb = (await page.locator('[data-buckets-panel]').boundingBox())!;
+        expect(pb.x).toBeGreaterThanOrEqual(0);
+        expect(pb.x + pb.width).toBeLessThanOrEqual(width);
+        await noSideways(app);
+      });
+    }
   }
 
   test('at 375: search on its own full row, the others two to a row, nothing sideways', async ({ app, page }) => {

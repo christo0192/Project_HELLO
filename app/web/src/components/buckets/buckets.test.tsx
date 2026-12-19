@@ -180,6 +180,26 @@ describe('the bell', () => {
     await waitFor(() => expect(screen.getByTestId('here')).toHaveTextContent(`/buckets/${BUCKET}?candidate=${CAND}`));
   });
 
+  it('a share line opens the bucket and does not mark its comments read', async () => {
+    m.getBucketNotifications.mockResolvedValue({ unread: 1, items: [item({ key: 'shared:1', kind: 'shared', candidate_id: null, candidate_name: null })] });
+    renderBell();
+    await userEvent.click(await screen.findByRole('button', { name: 'Notifications, 1 unread' }));
+    await userEvent.click(screen.getByRole('link', { name: /shared the bucket/ }));
+    expect(screen.getByTestId('here')).toHaveTextContent(`/buckets/${BUCKET}`);
+    expect(m.markBucketNotificationsSeen).not.toHaveBeenCalled();
+  });
+
+  it('stays through a failed network read', async () => {
+    m.getBucketNotifications.mockResolvedValueOnce({ unread: 1, items: [item()] }).mockRejectedValue(Object.assign(new Error('network'), { status: 0 }));
+    renderBell();
+    await screen.findByRole('button', { name: 'Notifications, 1 unread' });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(m.getBucketNotifications).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: 'Notifications, 1 unread' })).toBeInTheDocument();
+  });
+
   it('draws no bell when this API has no notifications (404)', async () => {
     m.getBucketNotifications.mockRejectedValue(notFound());
     renderBell();
@@ -238,6 +258,17 @@ describe('the chat', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Your message was not sent. What you typed is still here.');
     expect(screen.getByLabelText('Comment (optional)')).toHaveValue('Strong on design');
     expect(screen.getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('an unsent comment waits for its own candidate and never shows on another', async () => {
+    m.getBucketThread.mockResolvedValue({ messages: [], can_post: true });
+    const chat = (id: string) => <BucketChat key={id} bucketId={BUCKET} candidateId={id} candidateName="Meera Iyer" />;
+    const { rerender } = render(chat(CAND));
+    await userEvent.type(await screen.findByLabelText('Comment (optional)'), 'Half a thought');
+    rerender(chat('c0000000-0000-4000-8000-000000000002'));
+    expect(await screen.findByLabelText('Comment (optional)')).toHaveValue('');
+    rerender(chat(CAND));
+    expect(await screen.findByLabelText('Comment (optional)')).toHaveValue('Half a thought');
   });
 
   it('a compact composer is one line until it is focused, then shows Yes / No / Maybe with a pressed state', async () => {

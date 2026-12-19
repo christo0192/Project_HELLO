@@ -2,7 +2,7 @@
  * Candidate buckets, the web side: words, colours, the shared list of the person's buckets and the bell's
  * notifications.
  *
- * The feature hides itself on an API that lacks it: a 404, 403, any refusal or a network error on the two
+ * The feature hides itself on an API that lacks it: a 404, a 403 or a first read that fails on the two
  * reads means "no buckets here", and nothing of the feature is drawn (no strip, checkbox, button or bell).
  * A call that is missing from a test's `api` mock is the same answer.
  */
@@ -72,7 +72,7 @@ export function bucketTime(iso: string | null): string {
 /** What a read that is "not on this API" looks like. Everything else is a real failure to say. */
 function unavailable(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
-  return typeof status !== 'number' || status === 0 || status === 404 || status === 403 || status === 405 || status === 501;
+  return typeof status !== 'number' || status === 404 || status === 403 || status === 405 || status === 501;
 }
 
 /* ── The person's buckets (one shared list: the strip, the menus and the bar read it) ── */
@@ -124,8 +124,16 @@ export function refreshBuckets(owner: string | null): Promise<void> {
   return run;
 }
 
+/** What a person typed in a chat and did not send, kept while they look at another candidate; keyed by person too. */
+export interface BucketDraft {
+  mark: BucketMark | null;
+  body: string;
+}
+export const drafts = new Map<string, BucketDraft>();
+
 /** Test seam: forget everything held. */
 export function resetBucketsForTests(): void {
+  drafts.clear();
   inflight = null;
   publish({ owner: null, state: 'loading', buckets: [], at: 0 });
 }
