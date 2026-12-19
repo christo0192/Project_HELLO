@@ -4310,6 +4310,8 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
         # read-aloud too.
         self._read_tail_ms: int | None = None
         self._read_tail_until = 0.0
+        # The candidate was speaking when her thanks ended: a row with no start time is the passage.
+        self._read_tail_speaking = False
         # Design v2 O3-O5: while the small talk runs, and its reply rows (kept from every model).
         self._small_talk_open = False
         self._history_skip_rows: set[int] = set()
@@ -12173,7 +12175,11 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
         if self._read_tail_ms is None or self._clock() > self._read_tail_until:
             return False
         started = row.started_at_ms
-        return started is None or started <= self._read_tail_ms
+        if started is None:
+            # No speaking event of its own (a VAD miss, or speech carried across her thanks): the
+            # passage only if the candidate was still speaking when the thanks ended.
+            return self._read_tail_speaking
+        return started <= self._read_tail_ms
 
     def _set_readtext(self, value: str) -> None:
         """Design v2 section 0.5: the tile's ``readtext`` attribute (an id or empty, never the text)."""
@@ -12253,6 +12259,7 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
             self._read_open = False
             self._read_tail_ms = int(time.time() * 1000)
             self._read_tail_until = self._clock() + READ_TAIL_GRACE_SECONDS
+            self._read_tail_speaking = self._user_state == "speaking"
             self._take_queued_turns()
 
     async def _opening_read_aloud_inner(self, text_id: str) -> str | None:
