@@ -22,6 +22,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase as defaultSupabase } from './supabase.js';
+import { chunkIds } from './id-batches.js';
 import { createLogger } from './logger.js';
 import type { EventName } from './logger.js';
 import {
@@ -365,13 +366,15 @@ async function listCandidateHikuReviews(candidateId: string, client: SupabaseCli
   }
   const rows = (reviews ?? []) as Array<Record<string, any>>;
   if (rows.length === 0) return [];
-  const { data: criteria, error: criteriaError } = await client
-    .from('hiku_review_criteria')
-    .select('*')
-    .in('review_id', rows.map((r) => r.id));
-  if (criteriaError) throw new Error('dsar_hiku_reviews_read_failed');
+  // One candidate's reviews, superseded ones included: read their criteria in id batches (lib/id-batches.ts).
+  const criteria: Array<Record<string, any>> = [];
+  for (const chunk of chunkIds(rows.map((r) => String(r.id)))) {
+    const { data, error: criteriaError } = await client.from('hiku_review_criteria').select('*').in('review_id', chunk);
+    if (criteriaError) throw new Error('dsar_hiku_reviews_read_failed');
+    criteria.push(...((data ?? []) as Array<Record<string, any>>));
+  }
   const byReview = new Map<string, Array<Record<string, unknown>>>();
-  for (const k of (criteria ?? []) as Array<Record<string, any>>) {
+  for (const k of criteria) {
     const list = byReview.get(k.review_id) ?? [];
     list.push({
       criterion_key: k.criterion_key,

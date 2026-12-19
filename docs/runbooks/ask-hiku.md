@@ -715,6 +715,45 @@ What changed, all behind the existing switches (nothing new to turn on, no migra
 - Candidate rows (`candidates.search`) carry the page's group, the Ashby decision (null = unknown) and the
   phone reason. "Needs you today" counts only Selects whose Ashby decision is pending or unknown, and shows
   the unknown ones apart ("N with no Ashby decision on record").
+- `candidates.search` takes the Candidates page's own filters (no migration, no new switch; same `reads`
+  capability, same roles, same owner scoping, so an interviewer still sees their own candidates only). In plain
+  words, besides agent, job, verdict, status and name it can now ask for:
+  - `scored_from` and `scored_to`: the scorecard date, as India days (YYYY-MM-DD). They go together: a window of
+    at most 92 days, both ends counted.
+  - `rubric`: up to 8 scorecard metrics, each with the ratings that count (1 Poor, 2 Average, 3 Good, 4
+    Excellent). Several ratings of one metric match any of them; several metrics must all match. A rating given
+    under an earlier version of the metric's definition does not match, as on the page. It needs a job
+    (`job_id`): without one the tool refuses `rubric_needs_job`. The Candidates list itself never refuses a tick:
+    it silently drops a key the job's agent does not have, every tick of a job with no agent or no rubric, and a
+    retired metric nobody rated, and answers the job's whole set. So whenever `rubric` is given the tool first
+    reads the list's own facets (`POST /api/candidates/facets`, the Rubric group: one extra read) and checks the
+    ticks against what it answers: a key the job's agent does not have is refused `rubric_key_unknown` (the
+    refusal lists the job's metric keys, at most seven and their number); a job with no agent or no rubric is
+    refused `rubric_unavailable_for_job`; a tick at levels nobody in the job holds (this includes a retired metric
+    nobody rated) is answered empty without reading the page, since dropping it would have returned everyone.
+    The facets give metric keys and counts, not names (names are in `scorecard.get`).
+  - `ta`: accepted, rejected or pending (what the talent team did in Ashby). While the page's TA filter is off
+    (`CANDIDATE_TA_DECISION=off`) the list answers 422 and the tool refuses with `ta_unavailable`.
+  - `page`: 1 to 40. Every page now holds 50 candidates (the page size no longer follows `limit`), so page 40
+    ends at the list's 2,000-row reach; a bigger match says `beyond_page_reach` and the filters must be narrowed.
+    A page number beyond the last says `past_last_page`.
+  The answer adds `total` (same as `matched`), `page`, `pages`, `rows_on_page`, `page_complete`, `pending_refresh`
+  and `facts_as_of_ist`. With `rubric` it also carries `rubric_applied` (each tick, as the list's facets resolved it
+  against the job's agent, with `rated_in_job`: how many of the job's candidates hold those ratings under the
+  current definition), `job_metrics` (the job's metric keys), `rated_in_job` and `earlier_version_agent_wide`
+  (the facets count, for the agent as a whole and not per metric, the candidates with a rating given under an
+  earlier definition of one of its metrics; they never match a tick). `limit` (default 20, at most 50) still
+  decides how many of the page are shown: set `limit` 50 to see every row of a page; with `limit` under the rows
+  on the page, `page_complete` is false and the next page does not repeat the unshown rows. The request is built
+  from the list's own keys and encodings (the rubric travels as `rubric=<key>:<levels>;<key>:<levels>`, levels
+  joined by `.`), so the result is what the Candidates page shows for the same filters.
+  Two things to remember when reading it. First, the scored-date, rubric, verdict and TA filters read a table the
+  list refreshes in the background, so a count is as of `facts_as_of_ist`, with `pending_refresh` candidates not
+  yet updated (a candidate under a decision-use block can still match a rubric filter until that refresh, as on
+  the page). Second, the list can change between two page reads (new arrivals shift the rows), so a caller walking
+  pages must de-duplicate by candidate id and may see `total` change. The stored call keeps a ticked key readable
+  (`rubric_ticks`) only once the list has named it as one of a job's metric keys in this process; before that, and
+  for any key the list never names, the key is stored as a digest, because the call is stored before it can be checked.
 
 Review fixes (owner, 2026-12-17: "looking things up let it keeps going until it has the answer"; this overrides
 R17's per-turn numbers): per turn 12 model steps, 25 tool calls, 100 loopback requests, 300 s wall clock (defaults
