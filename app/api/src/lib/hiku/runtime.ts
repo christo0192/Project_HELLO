@@ -74,7 +74,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
   process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
-  process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
+  process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
   process.env.HIKU_REVIEW_WAIT_MAX, process.env.HIKU_REVIEW_SHOW_VERDICT,
   process.env.HIKU_ENGINE, process.env.HIKU_EFFORT, process.env.HIKU_CONTINUOUS_MAX_MS, process.env.HIKU_CONTINUOUS_MAX_USD,
   process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED, process.env.HIKU_ASHBY_WRITE_ENABLED,
