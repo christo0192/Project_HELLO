@@ -194,6 +194,14 @@ class IdentityEpisodeMixin:
         except Exception:  # noqa: BLE001 - the failure path itself never raises
             pass
 
+    def _ident_say_failed(self) -> None:
+        """Her line could not be started: one more on identity's own failure count (the episode
+        goes on and tries again); at the limit identity speech is off for the session."""
+        with contextlib.suppress(Exception):
+            self._ident_failures = int(getattr(self, "_ident_failures", 0) or 0) + 1
+            if self._ident_failures >= IDENT_MAX_FAILURES:
+                self._ident_off()
+
     def _ident_off(self) -> None:
         rt = self._ident
         if rt is None or rt.dead:
@@ -531,8 +539,10 @@ class IdentityEpisodeMixin:
         """Hold the interview for identity lines (the driver only).  Returns a stop outcome; never
         raises: a failure releases the hold and the interview goes on."""
         try:
+            before = int(getattr(self, "_ident_failures", 0) or 0)
             outcome = await self._ident_hold_inner()
-            self._ident_failures = 0  # "three in a row"
+            if self._ident_failures == before:
+                self._ident_failures = 0  # "three in a row": a hold with no failure in it
             return outcome
         except Exception as exc:  # noqa: BLE001 - the identity code never ends the interview
             self._ident_fail("hold", exc)
@@ -673,6 +683,8 @@ class IdentityEpisodeMixin:
                             rt.hold_kind, rt.hold_episode_id = "reply", reply_episode
                     started = await self._ident_speak(line, resume_phase)
                     heard = heard or started
+                    if rt.dead:
+                        break  # identity switched itself off (failed starts): the hold ends now
                     progress = self._clock()  # type: ignore[attr-defined]
                     if asks and started:
                         window_until = progress + REPLY_WINDOW_S
@@ -803,6 +815,7 @@ class IdentityEpisodeMixin:
             # Never counted as said (a first line that failed is not her first line heard); it is
             # tried again on the repeat pace, not at once.
             rt.ident.line_failed(line, self._clock())  # type: ignore[attr-defined]
+            self._ident_say_failed()
             return False
         now = self._clock()  # type: ignore[attr-defined]
         rt.ident.line_started(line, now)
