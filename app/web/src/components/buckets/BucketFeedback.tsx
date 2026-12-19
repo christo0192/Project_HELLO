@@ -36,7 +36,19 @@ function BucketName({ bucket }: { bucket: BucketForCandidate['visible'][number] 
   );
 }
 
-export function BucketFeedback({ candidateId, candidateName, fromBucket = null, shared = false, refreshKey = 0 }: BucketFeedbackProps) {
+export function BucketFeedback({ shared = false, fromBucket = null, ...rest }: BucketFeedbackProps) {
+  if (!shared) return <StaffFeedback {...rest} />;
+  // A shared viewer reads the one chat they came for, and no list of buckets.
+  if (!fromBucket) return null;
+  return (
+    <section aria-label="Bucket feedback" data-bucket-feedback="" className="mt-6 rounded-card border border-line-strong bg-surface p-4">
+      <h2 className="mb-2 text-section text-ink">Bucket feedback</h2>
+      <BucketChat bucketId={fromBucket} candidateId={rest.candidateId} candidateName={rest.candidateName} />
+    </section>
+  );
+}
+
+function StaffFeedback({ candidateId, candidateName, refreshKey = 0 }: Omit<BucketFeedbackProps, 'shared' | 'fromBucket'>) {
   const { state } = useBuckets();
   const [visible, setVisible] = useState<BucketForCandidate['visible'] | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -51,18 +63,8 @@ export function BucketFeedback({ candidateId, candidateName, fromBucket = null, 
   }, [candidateId]);
 
   useEffect(() => {
-    if (!shared && state === 'ready') void load();
-  }, [shared, state, load, refreshKey]);
-
-  if (shared) {
-    if (!fromBucket) return null;
-    return (
-      <section aria-label="Bucket feedback" data-bucket-feedback="" className="mt-6 rounded-card border border-line-strong bg-surface p-4">
-        <h2 className="mb-2 text-section text-ink">Bucket feedback</h2>
-        <BucketChat bucketId={fromBucket} candidateId={candidateId} candidateName={candidateName} />
-      </section>
-    );
-  }
+    if (state === 'ready') void load();
+  }, [state, load, refreshKey]);
 
   if (state !== 'ready' || visible === null || visible.length === 0) return null;
   const current = visible.find((b) => b.id === picked) ?? visible[0];

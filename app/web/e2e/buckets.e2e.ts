@@ -306,6 +306,22 @@ test.describe('the bucket page rows and its Delete button', () => {
     app.expectHealthy();
   });
 
+  test('the colour is a choice of named swatches, saved with the name', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    enableBuckets(app.db, true);
+    await app.goto(`/buckets/${SEEDED_BUCKET}`);
+    await page.getByRole('button', { name: 'Rename or recolour' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Rename or recolour' });
+    await expect(dialog.getByRole('radio', { name: 'Terracotta' })).toBeChecked();
+    await dialog.getByText('Navy').click();
+    await expect(dialog.getByRole('radio', { name: 'Navy' })).toBeChecked();
+    await look(page, 'bucket-form');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(app.db.buckets.buckets.find((b) => b.id === SEEDED_BUCKET)?.colour).toBe('violet');
+    app.expectHealthy();
+  });
+
   test('Delete bucket asks first and says what happens to the people it is shared with', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     enableBuckets(app.db, true);

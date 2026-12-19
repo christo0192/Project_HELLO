@@ -7,7 +7,7 @@ import { useState } from 'react';
 import type { RefObject } from 'react';
 import { Button } from '../design/Button';
 import { Dialog } from '../design/Dialog';
-import { Field, SelectField, TextField } from '../design/Field';
+import { Field, TextField } from '../design/Field';
 import { InlineNotice } from '../design/Notice';
 import { BUCKET_COLOURS, bucketErrorWords, bucketColourCss } from '../../lib/buckets';
 import type { BucketColour } from '../../lib/buckets-types';
@@ -84,24 +84,21 @@ function Form({
             />
           )}
         </Field>
-        <Field label="Colour">
-          {({ id }) => (
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="h-3 w-3 shrink-0 rounded-full"
-                style={{ background: bucketColourCss(colour) }}
-              />
-              <SelectField id={id} value={colour} onChange={(event) => setColour(event.target.value as BucketColour)}>
-                {BUCKET_COLOURS.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </SelectField>
-            </div>
-          )}
-        </Field>
+        <fieldset>
+          <legend className="form-label">Colour</legend>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {BUCKET_COLOURS.map((c) => (
+              <label
+                key={c.value}
+                className="flex min-h-8 cursor-pointer items-center gap-1.5 rounded-control border border-[var(--control)] px-2.5 text-label text-ink hover:bg-surface-secondary has-[:checked]:border-ink has-[:checked]:font-medium has-[:checked]:shadow-[0_0_0_1px_var(--ink)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ink has-[:focus-visible]:ring-offset-2 [@media(pointer:coarse)]:min-h-11"
+              >
+                <input type="radio" name={`${idPrefix}-colour`} value={c.value} checked={colour === c.value} onChange={() => setColour(c.value)} className="sr-only" />
+                <span aria-hidden="true" className="h-3 w-3 shrink-0 rounded-full" style={{ background: bucketColourCss(c.value) }} />
+                {c.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
         {error && (
           <InlineNotice tone="danger" role="alert">
             {error}
