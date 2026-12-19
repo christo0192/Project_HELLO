@@ -609,10 +609,14 @@ class IdentityEpisodeMixin:
             first = engine.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
             live = self._media_in_live_phase()  # type: ignore[attr-defined]
             held_again = first is None and engine.face_hold_active(now)  # V7: no line due yet
+            # Her last question is asked again only after a hold the candidate heard (an identity
+            # line started, or the wrong-face hold back in force); whatever was cut is replayed
+            # either way (the cut scripted lines, a cut model reply).
+            heard = held_again
             if (first is None and not held_again) or self._ident_higher_busy() or not live:
                 released = True
                 self._face_release(rt=rt)  # type: ignore[attr-defined]
-                await self._face_replay(resume_phase, rt=rt)  # type: ignore[attr-defined]
+                await self._face_replay(resume_phase, nothing_else=True, rt=rt)  # type: ignore[attr-defined]
                 return self._stop_outcome()  # type: ignore[attr-defined]
             in_transition = machine.phase is R1Phase.TRANSITION
             loop_started = loop.time()
@@ -668,6 +672,7 @@ class IdentityEpisodeMixin:
                         if rt.hold_kind != "face":
                             rt.hold_kind, rt.hold_episode_id = "reply", reply_episode
                     started = await self._ident_speak(line, resume_phase)
+                    heard = heard or started
                     progress = self._clock()  # type: ignore[attr-defined]
                     if asks and started:
                         window_until = progress + REPLY_WINDOW_S
@@ -735,7 +740,7 @@ class IdentityEpisodeMixin:
                     engine_rp.wrap_question_lapsed(machine.roleplay_elapsed)
             released = True
             self._face_release(rt=rt)  # type: ignore[attr-defined]
-            await self._face_replay(resume_phase, rt=rt)  # type: ignore[attr-defined]
+            await self._face_replay(resume_phase, nothing_else=not heard, rt=rt)  # type: ignore[attr-defined]
             self._restart_silence_window()  # type: ignore[attr-defined]
             return self._stop_outcome()  # type: ignore[attr-defined]
         finally:
