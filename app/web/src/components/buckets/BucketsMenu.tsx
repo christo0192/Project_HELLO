@@ -101,7 +101,7 @@ export function BucketsMenu({ className }: { className?: string }) {
         </span>
         {anyNew && (
           // The word, not colour alone; the button's name says it too.
-          <span aria-hidden="true" data-buckets-new="" className="shrink-0 rounded-chip bg-ink px-1 py-px text-[0.6875rem] font-medium leading-4 text-surface">
+          <span aria-hidden="true" data-buckets-new="" className="shrink-0 rounded-chip bg-ink px-1 py-px text-meta font-medium text-surface">
             New
           </span>
         )}

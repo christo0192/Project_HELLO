@@ -97,7 +97,7 @@ export function NotificationBell({ bell, align = 'left', variant = 'icon', onNav
             <span
               aria-hidden="true"
               data-bell-count=""
-              className="ml-auto inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-ink px-1.5 text-[11px] font-semibold leading-[1.1rem] text-surface"
+              className="ml-auto inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-ink px-1.5 text-meta font-semibold text-surface"
             >
               {shown}
             </span>
@@ -119,7 +119,7 @@ export function NotificationBell({ bell, align = 'left', variant = 'icon', onNav
             <span
               aria-hidden="true"
               data-bell-count=""
-              className="absolute -right-0.5 -top-0.5 inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-ink px-1 text-[11px] font-semibold leading-[1.1rem] text-surface"
+              className="absolute -right-0.5 -top-0.5 inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-ink px-1 text-meta font-semibold text-surface"
             >
               {shown}
             </span>

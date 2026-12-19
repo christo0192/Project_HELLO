@@ -17,13 +17,13 @@ import type { Bucket, BucketColour, BucketMark, BucketNotificationItem } from '.
 export const MARK_WORDS: Record<BucketMark, string> = { yes: 'Yes', no: 'No', maybe: 'Maybe' };
 export const MARKS: readonly BucketMark[] = ['yes', 'no', 'maybe'];
 
-/** The owner's own colour names, printed beside every dot: colour is never the only signal. */
+/** The palette's own colours under the API's keys; the name is printed beside every dot, so colour is never the only signal. */
 export const BUCKET_COLOURS: ReadonlyArray<{ value: BucketColour; label: string; css: string }> = [
   { value: 'terracotta', label: 'Terracotta', css: 'var(--voice-mark)' },
   { value: 'blue', label: 'Blue', css: 'var(--moving)' },
   { value: 'green', label: 'Green', css: 'var(--ready)' },
-  { value: 'olive', label: 'Olive', css: 'var(--unresolved)' },
-  { value: 'violet', label: 'Violet', css: '#7a5bb0' },
+  { value: 'olive', label: 'Amber', css: 'var(--unresolved)' },
+  { value: 'violet', label: 'Navy', css: 'var(--moving-deep)' },
   { value: 'grey', label: 'Grey', css: 'var(--closed)' },
 ];
 
