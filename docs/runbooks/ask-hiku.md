@@ -795,3 +795,70 @@ days, or delete them with `delete from screening_v2.hiku_sessions;` (they rebuil
 ### Evaluation
 
 `scripts/hiku-eval/run.ts --engine both` runs the cases on both engines (README "Both engines").
+
+## 14. Hiku's own reviews (design: "its own verdict over a filtered list")
+
+Hiku will be able to read a candidate's screening call itself and give its own view: select, borderline,
+reject, or "cannot judge", set against what Christy's scorecard said. That is built in slices. This section
+grows with them; each subsection says what is live.
+
+### 14.1 Storage (migration 0229, slice S1). Nothing writes yet.
+
+**What is there.** Three new tables in the `screening_v2` schema and two read views for Hiku. No existing table
+was changed.
+
+- `hiku_candidate_reviews`: one row per reviewed candidate per assessment (the scored call) per reviewer
+  version. It holds Hiku's verdict, the scorer's recommendation as it was at the time, whether the two agree,
+  how sure Hiku is and what that rests on, the metrics with their levels and quoted evidence, a short summary,
+  which model and prompt produced it (as hashes and names) and who asked, in which chat, in which run, at what
+  cost. When a newer review replaces an older one, the older row gets a `superseded_at` time and stays for
+  audit.
+- `hiku_review_criteria`: one row per criterion of the request ("ready to join", "okay with night shifts") per
+  review, with the result (meets, does not meet, unclear, not asked), the finding and the evidence. A criterion
+  that was never asked is "not asked", never "no".
+- `hiku_review_runs`: one row per request to review a list of candidates: who asked, how many, which
+  criteria, its status and its cost.
+
+**Who can read it.** Only the API's service role can read or write the three tables (row security is on and
+there is no policy; the browser roles have no privilege). Hiku reads them only through the two views
+`hiku_read.candidate_reviews` and `hiku_read.candidate_review_criteria`, which `db.query` can use for admins,
+like the other views (section 9). The views show only the current review of each assessment. What they hide:
+
+- A candidate with an open appeal (a decision-use block): the row is there, but the scorer's recommendation, the
+  verdict, the agreement, the confidence, the metrics, the summary and every criterion result read as empty, as
+  for scores in `hiku_read.assessments`.
+- A candidate with a restriction or deletion request (pending, in progress or done): their reviews and criteria
+  are left out entirely.
+- The hashes of what the reviewer was given stay in the table; the views do not show them.
+
+**Stale.** The `stale` column of `hiku_read.candidate_reviews` is true when the candidate has a newer screening
+assessment than the one reviewed (the same "latest phone assessment" rule the Candidates list uses; an R1
+interview assessment does not count), or when the review is older than 90 days. The database cannot know whether
+the reviewer prompt or the packet layout has moved on since; the API will check that itself before it reuses a
+review. A stale review is not wrong, it is old: Hiku should say so.
+
+**Erasure.** A review belongs to the candidate. When a candidate is erased (a delete request), their reviews go
+with them through the database key, and their criteria go with the reviews. The run rows have no candidate key
+and stay; they hold counts and a cost, never a name or an id of a candidate. The data-subject export lists the
+candidate's reviews (current and superseded) with their criteria, and leaves out who asked, the chat, the run,
+the cost, the hashes and the model. If the export cannot read them it fails; it never hands over a quietly
+incomplete file.
+
+**What it can never do.** A review changes no scorecard, no recommendation, no status, no dial decision and
+no Ashby field. `hiku-review-readers.test.ts` names the only code allowed to mention the three tables (the
+review code of the later slices, the read catalogue and the export); a scorer, a prompt builder, a route, a
+page or the voice worker that mentions them fails the build.
+
+**Switches.** None in this slice, and nothing writes to the tables yet: the reviewer job, its tools and its
+switches come in later slices (14.2 onward).
+
+**Retention.** Not built yet. The plan (an owner decision still to be confirmed) is to delete superseded rows
+after 90 days and current rows after 365. The tables are indexed by `superseded_at` and `created_at` so the
+sweeper that does it will read by index.
+
+**Deploy and rollback.** Migration 0229 is additive and can be applied at any time, before or after the API;
+the API (which does not read these tables yet, except the export, which treats a missing table as none) works
+either way. To roll back, deploy the previous API; the three tables and two views can be dropped later:
+`drop view hiku_read.candidate_review_criteria, hiku_read.candidate_reviews;` then
+`drop table screening_v2.hiku_review_criteria, screening_v2.hiku_candidate_reviews, screening_v2.hiku_review_runs;`
+(drop the views first).
