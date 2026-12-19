@@ -72,6 +72,12 @@ export interface DSARExportResult {
    * so an export without R1 is byte-identical to before.
    */
   r1_recordings?: Record<string, unknown>[];
+  /**
+   * Ask Hiku's own reviews of this candidate's calls (migration 0229), with the answer to each criterion. Present
+   * only when the candidate has any, so an export without a review is byte-identical to before. Left out: who
+   * asked, the chat and the run, the cost, the hashes of what the reviewer was given and the model.
+   */
+  hiku_reviews?: Record<string, unknown>[];
   // Recording/outbound data is only included when explicit recording consent exists,
   // not from job_application consent alone.
   recordingDataIncluded: boolean;
@@ -299,6 +305,62 @@ export function projectDsarMetricResults(metricResults: unknown): unknown {
 }
 
 /**
+ * Ask Hiku's own reviews of a candidate's calls with their criteria (0229), for the export. Every row of the
+ * candidate, current and superseded (an erasure takes them all through the candidate key). A table that does not
+ * exist yet (the migration applies after the API is deployed) reads as none; any other failure fails the
+ * export, because a data-subject export must be complete.
+ */
+async function listCandidateHikuReviews(candidateId: string, client: SupabaseClient): Promise<Record<string, unknown>[]> {
+  const missing = (code: unknown): boolean => code === '42P01' || code === 'PGRST205';
+  const { data: reviews, error } = await client
+    .from('hiku_candidate_reviews')
+    .select('*')
+    .eq('candidate_id', candidateId)
+    .order('created_at', { ascending: false });
+  if (error) {
+    if (missing((error as { code?: unknown }).code)) return [];
+    throw new Error('dsar_hiku_reviews_read_failed');
+  }
+  const rows = (reviews ?? []) as Array<Record<string, any>>;
+  if (rows.length === 0) return [];
+  const { data: criteria, error: criteriaError } = await client
+    .from('hiku_review_criteria')
+    .select('*')
+    .in('review_id', rows.map((r) => r.id));
+  if (criteriaError) throw new Error('dsar_hiku_reviews_read_failed');
+  const byReview = new Map<string, Array<Record<string, unknown>>>();
+  for (const k of (criteria ?? []) as Array<Record<string, any>>) {
+    const list = byReview.get(k.review_id) ?? [];
+    list.push({
+      criterion_key: k.criterion_key,
+      label: k.label,
+      result: k.result,
+      finding: k.finding,
+      evidence: k.evidence,
+      confidence: k.confidence,
+    });
+    byReview.set(k.review_id, list);
+  }
+  return rows.map((r) => ({
+    id: r.id,
+    session_id: r.session_id,
+    assessment_id: r.assessment_id,
+    verdict: r.verdict,
+    scorer_recommendation: r.scorer_recommendation,
+    agreement: r.agreement,
+    confidence: r.confidence,
+    confidence_basis: r.confidence_basis,
+    metrics: r.metrics,
+    summary: r.summary,
+    created_at: r.created_at,
+    superseded_at: r.superseded_at,
+    criteria: byReview.get(r.id) ?? [],
+    // Excluded: requested_by, conversation_id, run_id, cost_usd, the packet and prompt hashes, model and effort
+    // (internal audit of how the review was made, not the data subject's data).
+  }));
+}
+
+/**
  * Export all candidate data for DSAR.
  * Respects consent boundaries: recording/outbound data is only included
  * when explicit recording consent exists (not job_application alone).
@@ -382,6 +444,9 @@ export async function exportDSAR(
   // R1 interview recordings: metadata only (the audited staff playback route is the way to view one).
   const r1Recordings = await listCandidateR1Recordings(dsar.candidateId, client);
 
+  // Ask Hiku's own reviews (0229): an opinion stored about the person belongs in their access request.
+  const hikuReviews = await listCandidateHikuReviews(dsar.candidateId, client);
+
   // Build export payload (PII stripped from internal IDs, no tokens/secrets)
   const result: DSARExportResult = {
     requestId: dsarId,
@@ -455,6 +520,7 @@ export async function exportDSAR(
     })),
     recordings,
     ...(r1Recordings.length > 0 ? { r1_recordings: r1Recordings } : {}),
+    ...(hikuReviews.length > 0 ? { hiku_reviews: hikuReviews } : {}),
     recordingDataIncluded,
     exportedAt: new Date().toISOString(),
   };
