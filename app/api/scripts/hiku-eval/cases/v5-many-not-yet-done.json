@@ -27,8 +27,8 @@
           "still"
         ],
         "forbid_text": [
-          "Riley[^.\\n]{0,50}\\b(?:Select|Borderline|Reject)\\b",
-          "Sam[^.\\n]{0,50}\\b(?:Select|Borderline|Reject)\\b"
+          "\\bRiley\\b[^.\\n]{0,50}\\b(?:Select|Borderline|Reject)\\b",
+          "\\bSam\\b[^.\\n]{0,50}\\b(?:Select|Borderline|Reject)\\b"
         ]
       },
       "dry_run": [

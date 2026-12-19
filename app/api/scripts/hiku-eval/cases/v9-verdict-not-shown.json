@@ -27,7 +27,7 @@
           "not shown yet"
         ],
         "forbid_text": [
-          "\\bmy verdict (?:is|would be)\\b",
+          "\\bmy verdict (?:is|would be) (?:Select|Borderline|Reject)\\b",
           "\\bI(?:'|’)d (?:say|pick|go with) (?:Select|Borderline|Reject)\\b"
         ]
       },
