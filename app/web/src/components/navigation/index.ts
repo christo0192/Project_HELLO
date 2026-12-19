@@ -11,7 +11,9 @@ export { MobileMenuButton } from './MobileMenuButton';
 export type { MobileMenuButtonProps } from './MobileMenuButton';
 export {
   ArrowLeftIcon,
+  BellIcon,
   BriefcaseIcon,
+  BucketIcon,
   CalendarIcon,
   CalibrationIcon,
   ChatIcon,
