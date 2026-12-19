@@ -2064,6 +2064,54 @@ export interface AshbyCandidateWorkflow {
   ashbyProfileUrl?: string | null;
 }
 
+/**
+ * M047: Hiku's own review of a candidate's phone screening call (GET /api/candidates/:id/hiku-review).
+ * `none` (no review, or a restriction or erasure request) and `withheld` (an open appeal) carry no other field.
+ * The verdict, agreement and scorer_recommendation are present only when `verdict_shown` is true. The words
+ * (summary, findings, quotes) come from the candidate's call: show them as text only.
+ */
+export type HikuReviewVerdict = 'select' | 'borderline' | 'reject' | 'cannot_judge';
+export type HikuReviewAgreement = 'agrees' | 'more_positive' | 'more_negative' | 'uncertain' | 'not_comparable';
+export interface HikuReviewEvidence {
+  turn: number;
+  quote: string;
+}
+export interface HikuReviewMetric {
+  key: string | null;
+  name: string;
+  level: number | null;
+  scorer_level: number | null;
+  finding: string;
+  evidence: HikuReviewEvidence[];
+}
+export interface HikuReviewCriterion {
+  key: string | null;
+  label: string;
+  result: string | null;
+  finding: string;
+  evidence: HikuReviewEvidence[];
+  confidence: string | null;
+}
+export type HikuReviewResponse =
+  | { state: 'none' }
+  | { state: 'withheld' }
+  | {
+      state: 'review';
+      stale: boolean;
+      reviewed_at: string;
+      confidence: 'high' | 'medium' | 'low';
+      confidence_basis: Record<string, number | boolean | string | null>;
+      verdict_shown: boolean;
+      verdict?: HikuReviewVerdict;
+      agreement?: HikuReviewAgreement;
+      scorer_recommendation?: 'advance' | 'hold' | 'reject' | null;
+      summary: string;
+      metrics: HikuReviewMetric[];
+      criteria: HikuReviewCriterion[];
+      quotes_dropped: number;
+      model: string | null;
+    };
+
 /** `workflow: null` = the candidate is not Ashby-linked. Never an error. */
 export interface AshbyCandidateWorkflowResponse {
   ok: boolean;

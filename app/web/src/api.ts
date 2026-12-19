@@ -30,6 +30,7 @@ import type {
   AshbyFeedbackFormResponse,
   AshbyScorecardBindingPreviewResponse,
   AshbyCandidateWorkflowResponse,
+  HikuReviewResponse,
   AdminMaintenanceInput,
   AdminAuditListResponse,
   AdminMember,
@@ -967,6 +968,9 @@ export const api = {
     request<AshbyCandidateWorkflowResponse>(
       `/api/candidates/${encodeURIComponent(candidateId)}/ashby-workflow`,
     ),
+  // M047: Hiku's own review of the phone screening call (admins; 404 while the reviews switch is off).
+  getCandidateHikuReview: (candidateId: string) =>
+    request<HikuReviewResponse>(`/api/candidates/${encodeURIComponent(candidateId)}/hiku-review`),
   // M050 (W15): Christy's WhatsApp threads for the candidate page's read-only panel, parsed closed.
   getCandidateWhatsapp: (candidateId: string, signal?: AbortSignal): Promise<WhatsappThread[]> =>
     request<unknown>(`/api/candidates/${encodeURIComponent(candidateId)}/whatsapp`, { signal }).then(

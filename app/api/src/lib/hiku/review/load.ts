@@ -34,6 +34,11 @@ export interface LoadedCandidate {
 export interface ReviewPrecheck {
   code: ReviewRefusal | null;
   latestAssessmentId: string | null;
+  /**
+   * The separate facts behind `code`, which names only the first refusal (an appeal before a restriction). The
+   * candidate page needs them apart: a restriction or erasure request outranks an appeal. Absent in a scripted loader.
+   */
+  facts?: { exists: boolean; blocked: boolean; restricted: boolean };
 }
 
 export type LoadResult = LoadedCandidate | { ok: false; code: ReviewRefusal };
@@ -145,7 +150,10 @@ export function createSupabaseReviewLoader(client: SupabaseClient): ReviewLoader
   return {
     async precheck(candidateIds) {
       const base = await readBase(candidateIds);
-      return new Map(candidateIds.map((id) => [id, { code: refusalOf(base.get(id)!), latestAssessmentId: base.get(id)!.latest?.id ?? null }]));
+      return new Map(candidateIds.map((id) => {
+        const b = base.get(id)!;
+        return [id, { code: refusalOf(b), latestAssessmentId: b.latest?.id ?? null, facts: { exists: b.exists, blocked: b.blocked, restricted: b.restricted } }];
+      }));
     },
 
     async load(candidateId) {
