@@ -25,6 +25,7 @@ import type { HikuToolContext, HikuToolDefinition } from './registry.js';
 import { createPipelineTools, HIKU_PIPELINE_ROUTES } from './pipeline-tools.js';
 import type { HikuPipelineReader } from '../pipeline-store.js';
 import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
+import { createReviewTools, type HikuReviewToolDeps } from './review-tools.js';
 import { createSetupTools, HIKU_TOOL_ROUTES, type HikuSetupToolDeps } from './setup-tools.js';
 
 /**
@@ -71,6 +72,11 @@ export interface HikuToolSetDeps {
   mine: Omit<HikuMineToolDeps, 'routes' | 'clock'>;
   /** Calibration slice 1: the phone facts of a job's "In process" people (pipeline-store.ts). */
   pipeline: { facts: HikuPipelineReader };
+  /**
+   * M047 S5: review.start / review.results. Passed ONLY for the continuous engine: without it the tools do not
+   * exist (the step engine's catalogue and prompt never mention them). Their route is candidate.transcript's own.
+   */
+  reviews?: Omit<HikuReviewToolDeps, 'routes'>;
   /** Calibration slice 2: db.query / ashby.read calls per question (the continuous engine lifts the cap). */
   readsPerTurn?: number;
   /** TEST SEAM ONLY: extra tool definitions appended last (production passes none). */
@@ -102,6 +108,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     ...createAshbyWriteTools({ routes, postCard: deps.reports.postCard }),
     // Calibration slice 1: job.pipeline (reads), where everyone in one job is and why.
     ...createPipelineTools({ routes, clock, facts: deps.pipeline.facts }),
+    // M047 S5: Hiku's own review of a screening call (HIKU_REVIEWS_ENABLED, off; continuous engine only).
+    ...(deps.reviews ? createReviewTools({ routes, ...deps.reviews }) : []),
     ...(deps.extraTools ?? []),
   ];
 }
