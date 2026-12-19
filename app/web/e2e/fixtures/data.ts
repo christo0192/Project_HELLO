@@ -72,6 +72,7 @@ import type { R1MeetBooking } from '../../src/lib/r1-meet-bookings-types';
 import { FROZEN_NOW_MS } from './env';
 import { defaultImpactState, type ImpactFixtureState } from './impact';
 import { defaultHikuState, type HikuFixtureState } from './hiku';
+import { defaultBucketsState, type BucketsFixtureState } from './buckets';
 
 /* ── Time + id helpers ────────────────────────────────────────────────── */
 
@@ -2043,6 +2044,11 @@ export interface Dataset {
    * (the chat is off), so this is read only by a spec or route that calls `enableHiku(db)` first.
    */
   hiku: HikuFixtureState;
+  /**
+   * Candidate buckets (buckets.ts). `enabled: false` (the default) is an API without them: both reads
+   * answer 404 and the pages draw nothing of the feature. A spec calls `enableBuckets(db)` before `goto`.
+   */
+  buckets: BucketsFixtureState;
 }
 
 /** A fresh, independently mutable copy of the synthetic world. */
@@ -2071,6 +2077,7 @@ export function createDataset(): Dataset {
     impact: defaultImpactState(),
     reviewMarks: { enabled: false, phone: {}, r1: {} },
     hiku: defaultHikuState(CANDIDATES[0].id),
+    buckets: defaultBucketsState(),
   });
   return {
     ...d,

@@ -36,6 +36,8 @@ let mockAuth: MockAuth;
 
 vi.mock('./lib/auth', () => ({
   useAuth: () => mockAuth,
+  useAuthUserId: () => 'user-1',
+  useIsSharedViewer: () => true,
   ALLOWED_EMAIL_DOMAINS: ['interviewkickstart.com', 'dexity.com'],
   COMPANY_EMAIL_DOMAINS_LABEL: '@interviewkickstart.com or @dexity.com',
   isCompanyEmail: () => false,
@@ -393,7 +395,6 @@ describe('App route wiring: the shared viewer (M039)', () => {
   });
 
   it.each([
-    '/',
     '/dashboard',
     '/candidates',
     '/impact',
@@ -422,6 +423,15 @@ describe('App route wiring: the shared viewer (M039)', () => {
     expectNoShell();
     expect(screen.queryByTestId('page-candidate-detail')).not.toBeInTheDocument();
     expect(screen.queryByTestId('page-r1-review')).not.toBeInTheDocument();
+  });
+
+  it('lands a shared viewer at / on "Shared with you", which says the same line when nothing is shared', async () => {
+    renderApp('/');
+    expect(
+      await screen.findByText('You only have access to shared candidate links. Open the link you were sent.'),
+    ).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/buckets');
+    expectNoShell();
   });
 
   it.each([`/candidates/${UUID}`, `/candidates/${UUID}/`])('keeps staff on their pages at %s (unchanged)', async (path) => {

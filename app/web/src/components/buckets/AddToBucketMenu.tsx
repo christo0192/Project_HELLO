@@ -1,0 +1,196 @@
+/**
+ * "Add to bucket": the one menu, in two places.
+ *
+ *  - `AddToBucketBulk`, in the Candidates list's selection bar: add the selected people to one of my
+ *    buckets, or make a new bucket of them.
+ *  - `AddToBucketOne`, in a candidate's own header: my buckets with a tick where this person already is
+ *    (choose one to add or remove), and "New bucket".
+ *
+ * Both use the shared design menu (keyboard, Escape, focus return) and the one name-and-colour dialog.
+ * Nothing is drawn on an API without buckets. A refusal is said in words next to the button.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../../api';
+import { OverflowMenu } from '../design/OverflowMenu';
+import type { OverflowMenuItem } from '../design/OverflowMenu';
+import { BucketFormDialog } from './BucketFormDialog';
+import { bucketErrorWords, refreshBuckets, useBuckets } from '../../lib/buckets';
+import { useAuthUserId } from '../../lib/auth';
+import type { BucketColour, BucketForCandidate } from '../../lib/buckets-types';
+
+const NEW_KEY = 'new';
+
+function plural(n: number, one: string, many: string): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+/**
+ * What a bulk add says: how many went in, and, when some did not, that they were left out. People already
+ * in the bucket count neither as added nor as left out, so an add of only those says they are there.
+ */
+function addedLine(added: number, skipped: number, bucket: string): string {
+  if (added === 0 && skipped === 0) return `Nothing to add: they are already in ${bucket}.`;
+  const base = `Added ${plural(added, 'candidate', 'candidates')} to ${bucket}.`;
+  return skipped > 0 ? `${base} ${plural(skipped, 'was', 'were')} left out (not found, or not yours to add).` : base;
+}
+
+export interface BulkMessage {
+  text: string;
+  tone: 'ok' | 'error';
+  openId?: string;
+  openName?: string;
+}
+
+export interface AddToBucketBulkProps {
+  candidateIds: string[];
+  /** Called after a change that took the selection into a bucket. */
+  onAdded: () => void;
+  /** What happened, said by the bar (it outlives the selection, which an add clears). */
+  onMessage: (message: BulkMessage | null) => void;
+}
+
+export function AddToBucketBulk({ candidateIds, onAdded, onMessage }: AddToBucketBulkProps) {
+  const { state, buckets } = useBuckets();
+  const owner = useAuthUserId();
+  const [dialog, setDialog] = useState(false);
+  const setMessage = onMessage;
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const mine = buckets.filter((b) => b.mine);
+
+  const addTo = useCallback(
+    async (id: string, name: string) => {
+      setMessage(null);
+      try {
+        const done = await api.editBucketMembers(id, { add: candidateIds });
+        setMessage({ text: addedLine(done.added, done.skipped, name), tone: 'ok', openId: id, openName: name });
+        void refreshBuckets(owner);
+        onAdded();
+      } catch (error) {
+        setMessage({ text: bucketErrorWords(error, 'These candidates were not added. Try again.'), tone: 'error' });
+      }
+    },
+    [candidateIds, onAdded, owner, setMessage],
+  );
+
+  if (state !== 'ready') return null;
+
+  const items: OverflowMenuItem[] = [
+    ...mine.map((b) => ({
+      key: b.id,
+      label: b.name,
+      onSelect: () => void addTo(b.id, b.name),
+    })),
+    { key: NEW_KEY, label: 'New bucket…', haspopup: 'dialog' as const, onSelect: () => setDialog(true) },
+  ];
+
+  async function create(name: string, colour: BucketColour) {
+    const made = await api.createBucket({ name, colour, candidate_ids: candidateIds });
+    setDialog(false);
+    setMessage({ text: addedLine(made.added, made.skipped, made.bucket.name), tone: 'ok', openId: made.bucket.id, openName: made.bucket.name });
+    void refreshBuckets(owner);
+    onAdded();
+  }
+
+  return (
+    <>
+      <OverflowMenu
+        ref={triggerRef}
+        label="Add to bucket"
+        triggerText="Add to bucket"
+        items={items}
+      />
+      <BucketFormDialog
+        open={dialog}
+        onClose={() => setDialog(false)}
+        title="New bucket"
+        description={`${plural(candidateIds.length, 'candidate goes', 'candidates go')} into it.`}
+        idPrefix="bucket-new-bulk"
+        submitLabel="Create bucket"
+        returnFocusRef={triggerRef}
+        onSubmit={create}
+      />
+    </>
+  );
+}
+
+export interface AddToBucketOneProps {
+  candidateId: string;
+  /** Called after any change, so the labels and chats beside it read again. */
+  onChanged?: () => void;
+}
+
+export function AddToBucketOne({ candidateId, onChanged }: AddToBucketOneProps) {
+  const { state } = useBuckets();
+  const owner = useAuthUserId();
+  const [mine, setMine] = useState<BucketForCandidate['mine'] | null>(null);
+  const [dialog, setDialog] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const answer = await api.getBucketsForCandidate(candidateId);
+      setMine(Array.isArray(answer.mine) ? answer.mine : []);
+    } catch {
+      setMine(null);
+    }
+  }, [candidateId]);
+
+  useEffect(() => {
+    if (state === 'ready') void load();
+  }, [state, load]);
+
+  if (state !== 'ready' || mine === null) return null;
+
+  async function toggle(id: string, inBucket: boolean) {
+    setError(null);
+    try {
+      await api.editBucketMembers(id, inBucket ? { remove: [candidateId] } : { add: [candidateId] });
+      await load();
+      void refreshBuckets(owner);
+      onChanged?.();
+    } catch (e) {
+      setError(bucketErrorWords(e, 'The bucket was not changed. Try again.'));
+    }
+  }
+
+  async function create(name: string, colour: BucketColour) {
+    await api.createBucket({ name, colour, candidate_ids: [candidateId] });
+    setDialog(false);
+    await load();
+    void refreshBuckets(owner);
+    onChanged?.();
+  }
+
+  const items: OverflowMenuItem[] = [
+    ...mine.map((b) => ({
+      key: b.id,
+      label: b.name,
+      checked: b.in,
+      onSelect: () => void toggle(b.id, b.in),
+    })),
+    { key: NEW_KEY, label: 'New bucket…', haspopup: 'dialog' as const, onSelect: () => setDialog(true) },
+  ];
+
+  return (
+    <>
+      <OverflowMenu ref={triggerRef} label="Add to bucket" triggerText="Add to bucket" items={items} align="start" />
+      {error && (
+        <span role="alert" className="text-label text-error-text">
+          {error}
+        </span>
+      )}
+      <BucketFormDialog
+        open={dialog}
+        onClose={() => setDialog(false)}
+        title="New bucket"
+        description="This candidate goes into it."
+        idPrefix="bucket-new-one"
+        submitLabel="Create bucket"
+        returnFocusRef={triggerRef}
+        onSubmit={create}
+      />
+    </>
+  );
+}

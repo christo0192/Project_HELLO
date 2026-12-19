@@ -175,7 +175,7 @@ export function CandidateFiltersButton(props: CandidateFiltersPanelProps & { row
         onClick={() => setOpen((was) => !was)}
         data-filters-button=""
         className={cx(
-          'inline-flex min-h-9 w-full items-center justify-center gap-2 rounded-control border border-[var(--c-control-border)] bg-[var(--c-surface)] px-3 text-label font-medium text-[var(--c-ink)] sm:w-auto',
+          'inline-flex min-h-9 w-full items-center justify-center gap-2 rounded-control border border-[var(--c-control-border)] bg-[var(--c-surface)] px-3 text-label font-medium text-[var(--c-ink)] min-[1280px]:w-auto',
           'transition-colors duration-hover hover:bg-[var(--c-border-light)] [@media(pointer:coarse)]:min-h-11',
           'focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
         )}
