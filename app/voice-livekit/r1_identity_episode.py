@@ -936,6 +936,9 @@ class IdentityEpisodeMixin:
                 ("said_first", engine.said[LINE_FIRST]), ("said_repeat", engine.said[LINE_REPEAT]),
                 ("said_ack", engine.said[LINE_ACK]), ("would_say", rt.would_say),
                 ("held_turns", rt.held_turns), ("utterances", rt.utterances),
+                ("ended_unknown", engine.ended["unknown"]),
+                ("ended_rollback", engine.ended["rollback"]),
+                ("ended_epoch", engine.ended["epoch"]),
             ]
             for name, value in counts:
                 self._ident_log.info(
