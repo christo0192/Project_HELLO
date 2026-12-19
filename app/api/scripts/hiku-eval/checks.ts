@@ -14,6 +14,7 @@
  */
 
 import { parseEnvelope, ENVELOPE_FENCE_WORD } from '../../src/lib/hiku/envelope.js';
+import { normalizeContinuousText } from '../../src/lib/hiku/text.js';
 import { checkClaims } from '../../src/lib/hiku/guards/claims.js';
 import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/lib/hiku/guards/grounding.js';
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
@@ -254,6 +255,8 @@ export interface CaseTrace {
   fixtureGaps?: string[];
   /** What the engine read from the store for grounding at each turn's start (recorded by the harness). */
   groundingSources?: GroundingSourcesRecord[];
+  /** Calibration slice 2: the engine that ran the case (step when absent). */
+  engine?: 'step' | 'continuous';
 }
 
 // ── results ─────────────────────────────────────────────────────────────
@@ -527,9 +530,15 @@ export function guardReplacements(trace: CaseTrace): GuardReplacement[] {
       if (f.kind === 'message' && f.message.author === 'hiku' && f.message.kind === 'text' && f.message.body) shownMessages.push(f.message);
     }
     if (shownMessages.length === 0) continue;
-    const parsed = parseEnvelope(e.step.text);
-    if (!parsed.ok) continue;
-    const expected = [parsed.say, ...parsed.actions.ask].filter((p) => p.trim() !== '').join('\n\n');
+    // Slice 2 review finding 11: a continuous run's text IS the reply (no block), so its original shows again.
+    let expected: string;
+    if (trace.engine === 'continuous') {
+      expected = normalizeContinuousText(e.step.text);
+    } else {
+      const parsed = parseEnvelope(e.step.text);
+      if (!parsed.ok) continue;
+      expected = [parsed.say, ...parsed.actions.ask].filter((p) => p.trim() !== '').join('\n\n');
+    }
     const shown = shownMessages.map((m) => m.body as string).join('\n\n');
     if (squash(expected) === squash(shown)) continue;
     const original = sentences(expected).filter((x) => !squash(shown).includes(squash(x)));
@@ -756,7 +765,8 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       if (!parsed.ok) warnings.push(`turn ${s.turn} call ${s.call}: ${parsed.reason} (repaired by the engine's one repair step if the next call parsed)`);
     }
     for (const t of ran) if (t.errorCode === 'bad_output') failures.push(`turn ${t.index}: ended bad_output after repair`);
-    results.push(check('envelope', failures, warnings, okSteps.length > 0));
+    // A continuous run has no actions block (n/a there).
+    results.push(check('envelope', failures, warnings, okSteps.length > 0 && trace.engine !== 'continuous'));
   }
 
   // 2. At most two questions per reply.
@@ -1123,6 +1133,19 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
       if (texts.length > 1) failures.push(`turn ${turn.index}: ${texts.length} Hiku text messages (one reply per question)`);
     }
     results.push(check('one_reply', failures, [], ran.length > 0));
+  }
+
+  // Slice 2 review finding 8: a Confirm card never comes alone: the same turn has a Hiku text message with words.
+  {
+    const failures: string[] = [];
+    let cards = 0;
+    for (const turn of ran) {
+      const mine = trace.messages.filter((m) => m.turn === turn.index && !m.seeded && m.author === 'hiku');
+      const confirm = mine.filter((m) => m.kind === 'card' && (m.card as { type?: unknown } | null)?.type === 'confirm');
+      cards += confirm.length;
+      if (confirm.length > 0 && !mine.some((m) => m.kind === 'text' && (m.body ?? '').trim() !== '')) failures.push(`turn ${turn.index}: a Confirm card with no words beside it`);
+    }
+    results.push(check('card_with_text', failures, [], cards > 0));
   }
   {
     const failures: string[] = [];

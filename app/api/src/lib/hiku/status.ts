@@ -8,7 +8,7 @@
  */
 
 import { displayUtilization } from './budget.js';
-import { HIKU_CAPABILITIES, HIKU_EFFORT_REQUESTED, type HikuConfig } from './config.js';
+import { HIKU_CAPABILITIES, HIKU_CONTINUOUS_MIN_RUN_USD, type HikuConfig } from './config.js';
 import type { HikuStore } from './store.js';
 
 export interface HikuStatusView {
@@ -18,8 +18,22 @@ export interface HikuStatusView {
   model: string;
   /** R16: what Hiku asks for; the CLI never reports the effort it used. */
   effort: string;
-  allowance: { utilization: number | null; resets_at: string | null; using_overage: boolean | null; stop_at: number };
-  today: { steps_used: number; steps_limit: number; usd_used: number; usd_limit: number } | null;
+  allowance: { utilization: number | null; resets_at: string | null; using_overage: boolean | null; stop_at: number; reading: 'present' | 'missing' };
+  /**
+   * Today's use for this user. Calibration slice 2 (review finding 7): `counts` says how the day is counted. The
+   * step engine counts model steps and USD; the continuous engine USD only, with one model run per question (two
+   * when a session was rebuilt), so `steps_limit` is null there. `runs_used` is the same number as `steps_used`,
+   * named for what it is; a new question needs `usd_needed_to_start` of the day left.
+   */
+  today: {
+    steps_used: number;
+    steps_limit: number | null;
+    usd_used: number;
+    usd_limit: number;
+    counts: 'steps_and_usd' | 'usd_only';
+    runs_used: number;
+    usd_needed_to_start: number;
+  } | null;
   capabilities_on: string[];
   /** This user's live actions confirmed but with an outcome nobody could tell yet (S4 review S4). */
   unresolved_actions: number;
@@ -35,11 +49,15 @@ export async function buildHikuStatus(input: { config: HikuConfig; store: HikuSt
   let today: HikuStatusView['today'] = null;
   try {
     const usage = await store.budgetUsage(userId, new Date(nowMs).toISOString());
+    const usdOnly = config.engine === 'continuous';
     today = {
       steps_used: usage.userSteps,
-      steps_limit: config.budgets.userDailySteps,
+      steps_limit: usdOnly ? null : config.budgets.userDailySteps,
       usd_used: round4(usage.userCostUsd),
       usd_limit: config.budgets.userDailyUsd,
+      counts: usdOnly ? 'usd_only' : 'steps_and_usd',
+      runs_used: usage.userSteps,
+      usd_needed_to_start: usdOnly ? HIKU_CONTINUOUS_MIN_RUN_USD : config.budgets.stepMaxUsd,
     };
   } catch {
     today = null;
@@ -56,12 +74,15 @@ export async function buildHikuStatus(input: { config: HikuConfig; store: HikuSt
     login_state: runtime.loginState,
     halted: runtime.halted,
     model: config.model,
-    effort: `requested: ${HIKU_EFFORT_REQUESTED}`,
+    effort: `requested: ${config.effort}`,
     allowance: {
       utilization: utilization === null ? null : round4(utilization),
       resets_at: utilization === null ? null : runtime.allowanceResetsAt,
       using_overage: runtime.allowanceUsingOverage,
       stop_at: config.allowanceStopAt,
+      // Calibration slice 2: a reading the CLI did not give is said, never shown as 0 % (the R18 stop has
+      // nothing to act on while it is missing).
+      reading: utilization === null ? 'missing' : 'present',
     },
     today,
     capabilities_on: HIKU_CAPABILITIES.filter((c) => config.capabilities[c] === true),

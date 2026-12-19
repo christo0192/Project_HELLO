@@ -120,7 +120,11 @@ function blockFromHealth(health: HikuHealthResponse | undefined): Block | null {
     return { text: HIKU_COPY.usageLimit, tone: 'warning' };
   }
   const today = health.today;
-  if (today && (today.steps_used >= today.steps_limit || today.usd_used >= today.usd_limit)) {
+  // Calibration slice 2: the continuous engine counts USD only (a question is one model run, not a step).
+  const outOfBudget = today && (today.counts === 'usd_only'
+    ? today.usd_used + (today.usd_needed_to_start ?? 0) > today.usd_limit + 1e-9
+    : (today.steps_limit !== null && today.steps_used >= today.steps_limit) || today.usd_used >= today.usd_limit);
+  if (outOfBudget) {
     return { text: HIKU_COPY.userDailyLimit, tone: 'warning' };
   }
   return null;

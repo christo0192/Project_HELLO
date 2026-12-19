@@ -149,13 +149,31 @@ function isHookEvent(event) {
     || (event.type === 'system' && typeof event.subtype === 'string' && event.subtype.startsWith('hook_'));
 }
 
-function toRateLimit(info) {
+/**
+ * The allowance windows a reading carries (calibration slice 2, proven on 2.1.347 and 2.1.351: there is
+ * no top-level `utilization`; it sits in `unifiedWindows.<window>.utilization`, and only `seven_day` was
+ * present). Every window found is read; the fullest one decides.
+ */
+export function fullestWindow(info) {
+  const windows = info && typeof info.unifiedWindows === 'object' && info.unifiedWindows !== null ? info.unifiedWindows : {};
+  let best = null;
+  for (const [name, w] of Object.entries(windows)) {
+    if (!w || typeof w !== 'object' || !Number.isFinite(w.utilization)) continue;
+    if (!best || w.utilization > best.utilization) best = { name, utilization: w.utilization, resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt : null };
+  }
+  return best;
+}
+
+export function toRateLimit(info) {
   if (!info || typeof info !== 'object') return null;
-  const utilization = Number.isFinite(info.utilization) ? info.utilization : null;
-  const resetsAt = Number.isFinite(info.resetsAt) ? new Date(info.resetsAt * 1000).toISOString() : null;
+  const fullest = fullestWindow(info);
+  // The older top-level shape first, then the fullest window; null only when neither exists.
+  const utilization = Number.isFinite(info.utilization) ? info.utilization : fullest ? fullest.utilization : null;
+  const resetsAtS = Number.isFinite(info.resetsAt) ? info.resetsAt : fullest?.resetsAt ?? null;
+  const resetsAt = resetsAtS !== null ? new Date(resetsAtS * 1000).toISOString() : null;
   return {
     utilization,
-    type: typeof info.rateLimitType === 'string' ? info.rateLimitType : null,
+    type: typeof info.rateLimitType === 'string' ? info.rateLimitType : fullest ? fullest.name.slice(0, 64) : null,
     resets_at: resetsAt,
     status: typeof info.status === 'string' ? info.status : null,
     // Passed through as reported; the API decides what to do with them (no policy here).
@@ -325,6 +343,8 @@ export function classify(state, run, config) {
 // ── the runner ──
 
 const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
+/** Calibration slice 2: a continuous run (one question, many lookups) may print more (design 5). */
+export const TURN_MAX_STDOUT_BYTES = 64 * 1024 * 1024;
 
 /** U+0040 COMMERCIAL AT and its stand-in, U+FF20 FULLWIDTH COMMERCIAL AT. */
 export const AT = '\u0040';
@@ -368,7 +388,8 @@ export function createRunner({
   const childEnv = () => buildChildEnv(config, parentEnv);
 
   // onStderr exists for the image self-check only (src/selfcheck.mjs); steps never pass it.
-  function runOnce(args, { stdinText = '', timeoutMs, signal, onLine, onStderr }) {
+  // `env` (calibration slice 2): only CLAUDE_CONFIG_DIR, for a continuous run's own config folder.
+  function runOnce(args, { stdinText = '', timeoutMs, signal, onLine, onStderr, maxStdoutBytes = MAX_STDOUT_BYTES, env = null }) {
     return new Promise((resolve) => {
       const run = { spawnError: null, cancelled: false, timedOut: false, outputLimit: false, hardStopped: false, exitCode: null, signal: null, durationMs: 0, signalsSent: [] };
       const started = now();
@@ -376,7 +397,7 @@ export function createRunner({
       try {
         child = spawnImpl(command, [...prefixArgs, ...args], {
           cwd: config.paths.workDir,
-          env: childEnv(),
+          env: env && typeof env.CLAUDE_CONFIG_DIR === 'string' ? { ...childEnv(), CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR } : childEnv(),
           stdio: ['pipe', 'pipe', 'pipe'],
           shell: false,
           windowsHide: true,
@@ -449,7 +470,7 @@ export function createRunner({
       child.stderr.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
         stdoutBytes += Buffer.byteLength(chunk, 'utf8');
-        if (stdoutBytes > MAX_STDOUT_BYTES) {
+        if (stdoutBytes > maxStdoutBytes) {
           if (!run.outputLimit) { run.outputLimit = true; terminate(); }
           return;
         }

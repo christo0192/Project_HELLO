@@ -19,6 +19,12 @@ describe('the API loads in real Node', () => {
     'integrations/ashby/runtime-workers.ts',
     'integrations/ashby/runtime-health.ts',
     'integrations/ashby/runtime.ts',
+    // Calibration slice 2: the continuous engine's new modules, each entered first.
+    'lib/hiku/continuous-engine.ts',
+    'lib/hiku/turn-client.ts',
+    'lib/hiku/session-store.ts',
+    'lib/hiku/scripted-turn-driver.ts',
+    'lib/hiku/runtime.ts',
     // Lexy vision (0219): the utterance route and the assessment, each entered first.
     'routes/r1-integrity-utterances.ts',
     'services/r1-assessment.ts',
