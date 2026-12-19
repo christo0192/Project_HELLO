@@ -79,6 +79,8 @@ import {
   UsersIcon,
 } from './navigation';
 import { WhatsAppIcon } from './whatsapp/WhatsAppIcon';
+import { NotificationBell } from './buckets/NotificationBell';
+import { useBucketNotifications } from '../lib/buckets';
 
 const DESKTOP_QUERY = '(min-width: 1024px)';
 
@@ -186,6 +188,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/calibration/, 'Calibration'],
   [/^\/candidates\/./, 'Candidate'],
   [/^\/candidates/, 'Candidates'],
+  [/^\/buckets/, 'Buckets'],
   [/^\/interviews\/meet-bookings/, 'Meet bookings'],
   [/^\/roles/, 'Agents'],
   [/^\/phone-calendar/, 'Phone calendar'],
@@ -211,6 +214,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
   [/^\/calibration/, 'Calibration'],
   [/^\/candidates\/[^/]+/, 'Candidate'],
   [/^\/candidates/, 'Candidates'],
+  [/^\/buckets/, 'Buckets'],
   [/^\/interviews\/meet-bookings/, 'Meet bookings'],
   [/^\/interviews\//, 'R1 review'],
   [/^\/interviews/, 'R1 interviews'],
@@ -275,6 +279,8 @@ export function Layout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const isDesktop = useIsDesktop();
   const showR1 = useR1Item();
+  // Candidate buckets: the bell, one read loop for the shell. Nothing is drawn on an API without it.
+  const bell = useBucketNotifications(user?.id ?? null, isAuthenticated);
   const haltLine = useCallingHaltLine(role, location.pathname, cachePrefix);
   // M047: the Ask Hiku item only when /api/me says so (absent = off) and the role may chat.
   const showHiku = hikuEnabledFor(me);
@@ -380,7 +386,7 @@ export function Layout() {
       <aside
         id="app-sidebar"
         inert={sidebarInert || undefined}
-        className={`fixed inset-y-0 left-0 z-40 flex w-[232px] shrink-0 lg:w-[212px] flex-col bg-surface-tertiary px-3 pb-3 pt-4 transition-transform duration-[220ms] ease-out lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100vh/var(--app-zoom,1))] lg:translate-x-0 lg:self-start lg:transition-none ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[232px] shrink-0 lg:w-[212px] flex-col bg-surface-tertiary px-3 pb-3 pt-4 transition-transform duration-[220ms] ease-out lg:sticky lg:top-0 lg:z-30 lg:h-[calc(100vh/var(--app-zoom,1))] lg:translate-x-0 lg:self-start lg:transition-none ${
           drawerOpen
             ? 'translate-x-0 shadow-pop lg:shadow-none'
             : '-translate-x-full lg:translate-x-0'
@@ -538,6 +544,9 @@ export function Layout() {
           </p>
         )}
 
+        {/* Notifications: a row like the navigation rows, just above the user details; its list opens upward and to the right. */}
+        <NotificationBell bell={bell} variant="row" onNavigate={closeDrawer} className="mt-2" />
+
         <div className="mt-3 border-t border-line-strong px-2.5 pt-3">
           {isAuthenticated && user ? (
             <div className="flex items-center gap-2">
@@ -610,6 +619,7 @@ export function Layout() {
           >
             {pageTitle}
           </p>
+          {!isDesktop && <NotificationBell bell={bell} align="right" className="ml-auto" />}
         </header>
 
         {/* A narrow screen folds the sidebar away, so the line sits under the bar. */}

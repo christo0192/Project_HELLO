@@ -22,17 +22,19 @@ const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-
 
 /**
  * M039: the two links a candidate's scorecards are shared by, exactly: the
- * candidate page and the R1 review of one of their rounds. A shared viewer
+ * candidate page and the R1 review of one of their rounds (and a shared bucket, below). A shared viewer
  * (lib/auth `principal`) is shown the shared scorecard page on these two and
  * nowhere else (components/ProtectedRoute.tsx), and both survive the sign-in
  * round trip. Capture group 1 is the id.
  */
 export const SHARED_CANDIDATE_LINK = new RegExp(`^/candidates/(${UUID})$`);
 export const SHARED_INTERVIEW_LINK = new RegExp(`^/interviews/(${UUID})$`);
+/** Candidate buckets: a bucket shared with a colleague's email is opened at `/buckets/<uuid>`. */
+export const SHARED_BUCKET_LINK = new RegExp(`^/buckets/(${UUID})$`);
 
 /** Which shared scorecard link a path is, exactly, or null for anything else. */
 export interface SharedLinkTarget {
-  kind: 'candidate' | 'interview_round';
+  kind: 'candidate' | 'interview_round' | 'bucket';
   id: string;
 }
 
@@ -42,6 +44,8 @@ export function sharedLinkTarget(path: unknown): SharedLinkTarget | null {
   if (candidate) return { kind: 'candidate', id: candidate[1] };
   const round = SHARED_INTERVIEW_LINK.exec(path);
   if (round) return { kind: 'interview_round', id: round[1] };
+  const bucket = SHARED_BUCKET_LINK.exec(path);
+  if (bucket) return { kind: 'bucket', id: bucket[1] };
   return null;
 }
 
@@ -59,6 +63,7 @@ const ALLOWED_RETURN_TO: readonly RegExp[] = [
   new RegExp(`^/ashby/review/${UUID}$`),
   SHARED_CANDIDATE_LINK,
   SHARED_INTERVIEW_LINK,
+  SHARED_BUCKET_LINK,
   new RegExp(`^/candidates/${UUID}[?]tab=${CANDIDATE_TABS}$`),
   new RegExp(`^/interviews/${UUID}[?]tab=${REVIEW_TABS}$`),
 ];

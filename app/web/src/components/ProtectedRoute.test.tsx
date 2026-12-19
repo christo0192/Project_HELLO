@@ -59,6 +59,15 @@ vi.mock('../pages/CandidateDetailPage', async () => {
     },
   };
 });
+// Candidate buckets: the shell's bell asks the API, and the bucket pages have their own suites.
+vi.mock('../api', () => ({ api: {} }));
+vi.mock('../pages/BucketPage', async () => {
+  const { useParams } = await import('react-router-dom');
+  return {
+    BucketPage: () => <div data-testid="shared-page">{`bucket:${useParams().id}`}</div>,
+    BucketsListPage: () => <div data-testid="shared-buckets">Shared with you</div>,
+  };
+});
 vi.mock('../pages/R1ReviewPage', async () => {
   const { useParams, useSearchParams } = await import('react-router-dom');
   return {
@@ -330,6 +339,8 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
               <Route path="/impact" element={page('impact')} />
               <Route path="/candidates" element={page('candidates')} />
               <Route path="/candidates/:id" element={page('candidate')} />
+              <Route path="/buckets" element={page('buckets')} />
+              <Route path="/buckets/:id" element={page('bucket')} />
               <Route path="/interviews" element={page('interviews')} />
               <Route path="/interviews/meet-bookings" element={page('meet-bookings')} />
               <Route path="/interviews/:roundId" element={page('review')} />
@@ -488,16 +499,38 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
     expect(await screen.findByTestId('shared-page')).toHaveTextContent(`interview_round:${UUID}`);
   });
 
-  it('sends / with no parked link, or a parked scoped review, to /shared-only', async () => {
+  it('sends / with no parked link, or a parked scoped review, to /buckets: "Shared with you", in the bare shell', async () => {
     sharedViewer();
     renderApp('/');
-    expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
+    expect(await screen.findByTestId('shared-buckets')).toBeInTheDocument();
+    expect(document.querySelector('[data-shared-viewer-shell]')).not.toBeNull();
     cleanup();
     resetReturnToReplay();
     rememberReturnTo(`/ashby/review/${UUID}`);
     renderApp('/');
-    expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
+    expect(await screen.findByTestId('shared-buckets')).toBeInTheDocument();
+    expect(screen.queryByTestId('layout')).not.toBeInTheDocument();
+  });
+
+  it('follows a parked shared bucket link from /, and opens /buckets/<uuid> directly', async () => {
+    sharedViewer();
+    rememberReturnTo(`/buckets/${UUID}`);
+    renderApp('/');
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`bucket:${UUID}`);
+    cleanup();
+    resetReturnToReplay();
+    renderApp(`/buckets/${UUID}`);
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`bucket:${UUID}`);
     expectNoShell();
+  });
+
+  it('sends an upper-case bucket link to the same link in lower case, and refuses /buckets/<not a uuid>', async () => {
+    sharedViewer();
+    renderApp(`/buckets/${UUID.toUpperCase()}`);
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`bucket:${UUID}`);
+    cleanup();
+    renderApp('/buckets/not-a-uuid');
+    expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
   });
 
   it('shows nothing while the access check is still out, even for a shared link', () => {

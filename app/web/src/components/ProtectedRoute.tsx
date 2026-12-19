@@ -27,6 +27,8 @@ import type { ReactNode } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, type MembershipRole } from '../lib/auth';
 import { consumeReturnTo, returnToFor, sharedLinkTarget } from '../lib/return-to';
+import { useBucketNotifications } from '../lib/buckets';
+import { NotificationBell } from './buckets/NotificationBell';
 import type { SharedLinkTarget } from '../lib/return-to';
 import { Button, ErrorPanel, LoadingPanel } from './design';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -37,6 +39,13 @@ const CandidateDetailPage = lazy(async () => ({
 }));
 const R1ReviewPage = lazy(async () => ({
   default: (await import('../pages/R1ReviewPage')).R1ReviewPage,
+}));
+// Candidate buckets: a shared viewer sees the bucket shared with them and the list of what is.
+const BucketPage = lazy(async () => ({
+  default: (await import('../pages/BucketPage')).BucketPage,
+}));
+const BucketsListPage = lazy(async () => ({
+  default: (await import('../pages/BucketPage')).BucketsListPage,
 }));
 
 /** Where a shared viewer goes on anything that is not a shared candidate link. */
@@ -61,7 +70,9 @@ function SharedLanding() {
   const target = useMemo(() => consumeReturnTo(), []);
   // A parked link may carry its allowlisted `?tab=` (lib/return-to.ts); the path decides.
   const path = target === null ? null : target.split('?')[0];
-  return <Navigate to={target !== null && sharedLinkTarget(path) ? target : SHARED_ONLY_PATH} replace />;
+  // No parked link and no other word from the server: a shared viewer's home is "Shared with you", which says the
+  // shared-only line itself when nothing is shared.
+  return <Navigate to={target !== null && sharedLinkTarget(path) ? target : '/buckets'} replace />;
 }
 
 /**
@@ -71,6 +82,8 @@ function SharedLanding() {
 function SharedViewerShell({ resetKey, children }: { resetKey: string; children: ReactNode }) {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
+  // Candidate buckets: the bell sits left of Sign out, and is not drawn on an API without it.
+  const bell = useBucketNotifications(user?.id ?? null);
   const signOutAndLeave = async () => {
     await signOut();
     navigate('/login', { replace: true });
@@ -83,6 +96,7 @@ function SharedViewerShell({ resetKey, children }: { resetKey: string; children:
     >
       <header className="flex flex-wrap items-center justify-end gap-3 border-b border-line-strong bg-surface-tertiary px-4 py-2 sm:px-6">
         {user?.email && <span className="min-w-0 truncate text-label text-ink-secondary">Signed in as {user.email}</span>}
+        <NotificationBell bell={bell} align="right" />
         <Button variant="secondary" size="sm" onClick={() => void signOutAndLeave()}>
           Sign out
         </Button>
@@ -103,7 +117,13 @@ function SharedViewerPage({ target }: { target: SharedLinkTarget }) {
   const key = `${target.kind}:${target.id}`;
   return (
     <SharedViewerShell resetKey={key}>
-      {target.kind === 'candidate' ? <CandidateDetailPage key={key} /> : <R1ReviewPage key={key} />}
+      {target.kind === 'candidate' ? (
+        <CandidateDetailPage key={key} />
+      ) : target.kind === 'bucket' ? (
+        <BucketPage key={key} />
+      ) : (
+        <R1ReviewPage key={key} />
+      )}
     </SharedViewerShell>
   );
 }
@@ -117,11 +137,19 @@ function SharedViewerRoute({ pathname, search }: { pathname: string; search: str
   const target = sharedLinkTarget(sharedLinkPath(pathname));
   // The API matches a shared viewer's ids in lower case only: the same link, its query kept.
   if (target && target.id !== target.id.toLowerCase()) {
-    const base = target.kind === 'candidate' ? '/candidates/' : '/interviews/';
+    const base = target.kind === 'candidate' ? '/candidates/' : target.kind === 'bucket' ? '/buckets/' : '/interviews/';
     return <Navigate to={`${base}${target.id.toLowerCase()}${search}`} replace />;
   }
   if (target) return <SharedViewerPage target={target} />;
   if (pathname === '/') return <SharedLanding />;
+  // The "Shared with you" page: the buckets colleagues shared with this person's email.
+  if (sharedLinkPath(pathname) === '/buckets') {
+    return (
+      <SharedViewerShell resetKey="buckets">
+        <BucketsListPage />
+      </SharedViewerShell>
+    );
+  }
   return <Navigate to={SHARED_ONLY_PATH} replace />;
 }
 
