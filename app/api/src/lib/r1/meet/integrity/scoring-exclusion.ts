@@ -28,8 +28,13 @@ import { R1_INTEGRITY_BACKSTOP_TEXTS } from './lines.js';
 const BACKSTOP: ReadonlySet<string> = new Set(R1_INTEGRITY_BACKSTOP_TEXTS);
 /** The intervention row read the assessment makes: these two columns only. */
 export const R1_INTEGRITY_EXCLUSION_COLUMNS = 'line_turn_index,reply_turn_indexes';
-/** The utterance row read the assessment makes (0219): these two columns only, never the text. */
-export const R1_INTEGRITY_UTTERANCE_COLUMNS = 'speaker,transcript_turn_index';
+/**
+ * The utterance row read the assessment makes (0219): these three columns only, never the text. The
+ * `episode_id` groups the held rows for the per-kind cap (A0 P5: `id-` = identity, else face).
+ */
+export const R1_INTEGRITY_UTTERANCE_COLUMNS = 'speaker,transcript_turn_index,episode_id';
+/** A0 P5: an identity episode's id starts with this (contract 0.7: `id-face-…`, `id-voice-…`, …). */
+export const R1_INTEGRITY_IDENTITY_EPISODE_PREFIX = 'id-';
 
 export interface R1IntegrityExcludedTurns {
   /** Bot rows (Lexy's lines). */
@@ -141,19 +146,29 @@ const SCORED_PHASES: ReadonlySet<unknown> = new Set(['roleplay', 'icebreaker', '
  *  - A row whose `transcript_turn_index` names no transcript row (`unknownIndex`), or a row of the
  *    other speaker (`speakerMismatch`), is ignored and counted, never an error.
  *  - Bot rows (her face and camera lines) are always left out.
- *  - `candidate_held` rows are left out only while they are plausible: at most HALF of the
- *    candidate's role-play turns (the scored phase), and never every candidate turn the scorer could
- *    use (role-play, icebreaker, wrap-up). Beyond that the whole held exclusion is ignored for the
- *    session (`heldApplied: false`; those turns are scored as normal) and the assessment records
- *    `implausible` with `heldTurns` and `candidateTurns` (the role-play counts).
+ *  - `candidate_held` rows are left out only while they are plausible, per group (A0 P5): the rows
+ *    of identity episodes (`episode_id` starting `id-`) and every other row (face; a row without an
+ *    `episode_id` is face) are capped apart, each at most HALF of the candidate's role-play turns (the
+ *    scored phase). A group past its cap is ignored ALONE (those turns are scored as normal), so a long
+ *    identity episode never takes the face-missing exclusions with it. The groups that passed must
+ *    never leave out every candidate turn the scorer could use (role-play, icebreaker, wrap-up); if
+ *    they would, no held row is left out. When any held row is ignored (`heldApplied: false`) the
+ *    assessment records `implausible` with `heldTurns` and `candidateTurns` (the role-play counts).
+ *    With no identity rows this is exactly the single cap of before.
  */
 export interface R1IntegrityUtteranceAudit {
+  /** Every held group applied (`heldAppliedFace && heldAppliedIdentity`). */
   readonly heldApplied: boolean;
-  /** Held rows on the candidate's role-play turns, and those turns. */
+  /** Held rows on the candidate's role-play turns (both groups), and those turns. */
   readonly heldTurns: number;
   readonly candidateTurns: number;
   readonly unknownIndex: number;
   readonly speakerMismatch: number;
+  /** A0 P5: whether each group's held rows were left out (an empty group counts as applied). */
+  readonly heldAppliedFace: boolean;
+  readonly heldAppliedIdentity: boolean;
+  /** A0 P5: the identity group's held rows on role-play turns. */
+  readonly heldTurnsIdentity: number;
 }
 
 /**
@@ -177,12 +192,15 @@ export function r1IntegrityTurnsToScore<T extends R1IntegrityTurnRowLike>(
     speakers.add(row.speaker);
     speakersAt.set(index, speakers);
   }
-  const held = new Set<number>();
+  // A0 P5: each held index in its group (the first row read for an index decides; the table holds one
+  // row per session, speaker and turn, so an index never has two).
+  const heldFace = new Set<number>();
+  const heldIdentity = new Set<number>();
   let unknownIndex = 0;
   let speakerMismatch = 0;
   for (const row of utteranceRows ?? []) {
     if (typeof row !== 'object' || row === null) continue;
-    const { speaker, transcript_turn_index: value } = row as Record<string, unknown>;
+    const { speaker, transcript_turn_index: value, episode_id: episodeId } = row as Record<string, unknown>;
     const index = turnIndex(value);
     if (index === null || (speaker !== 'bot' && speaker !== 'candidate')) continue;
     const speakers = speakersAt.get(index);
@@ -192,34 +210,57 @@ export function r1IntegrityTurnsToScore<T extends R1IntegrityTurnRowLike>(
       speakerMismatch += 1;
     } else if (speaker === 'bot') {
       bot.add(index);
-    } else {
-      held.add(index);
+    } else if (!heldFace.has(index) && !heldIdentity.has(index)) {
+      if (r1IntegrityIdentityEpisode(episodeId)) heldIdentity.add(index);
+      else heldFace.add(index);
     }
   }
   let candidateTurns = 0;
-  let heldTurns = 0;
+  let heldTurnsFace = 0;
+  let heldTurnsIdentity = 0;
+  for (const row of rows) {
+    if (row.speaker !== 'candidate' || row.phase !== 'roleplay') continue;
+    const index = turnIndex(row.turn_index);
+    candidateTurns += 1;
+    if (index !== null && heldFace.has(index)) heldTurnsFace += 1;
+    else if (index !== null && heldIdentity.has(index)) heldTurnsIdentity += 1;
+  }
+  // Each group capped on its own (an empty group passes, as the single cap did with no held row).
+  const faceUnderCap = heldTurnsFace * 2 <= candidateTurns;
+  const identityUnderCap = heldTurnsIdentity * 2 <= candidateTurns;
+  const passed = new Set<number>([...(faceUnderCap ? heldFace : []), ...(identityUnderCap ? heldIdentity : [])]);
+  // Never every scored candidate turn, checked on the union of the groups that passed.
   let scoredTurns = 0;
   let scoredLeft = 0;
   for (const row of rows) {
-    if (row.speaker !== 'candidate') continue;
+    if (row.speaker !== 'candidate' || !SCORED_PHASES.has(row.phase)) continue;
     const index = turnIndex(row.turn_index);
-    const isHeld = index !== null && held.has(index);
-    if (row.phase === 'roleplay') {
-      candidateTurns += 1;
-      if (isHeld) heldTurns += 1;
-    }
-    if (SCORED_PHASES.has(row.phase)) {
-      scoredTurns += 1;
-      if (!isHeld && !(index !== null && candidate.has(index))) scoredLeft += 1;
-    }
+    scoredTurns += 1;
+    if (!(index !== null && (passed.has(index) || candidate.has(index)))) scoredLeft += 1;
   }
-  const heldApplied = heldTurns * 2 <= candidateTurns && !(scoredTurns > 0 && scoredLeft === 0 && held.size > 0);
-  if (heldApplied) for (const index of held) candidate.add(index);
+  const unionOk = !(scoredTurns > 0 && scoredLeft === 0 && passed.size > 0);
+  const heldAppliedFace = faceUnderCap && unionOk;
+  const heldAppliedIdentity = identityUnderCap && unionOk;
+  if (unionOk) for (const index of passed) candidate.add(index);
   const turns: R1IntegrityExcludedTurns = { bot, candidate };
   return {
     rows: rows.filter((row) => !excluded(row, turns)),
-    audit: { heldApplied, heldTurns, candidateTurns, unknownIndex, speakerMismatch },
+    audit: {
+      heldApplied: heldAppliedFace && heldAppliedIdentity,
+      heldTurns: heldTurnsFace + heldTurnsIdentity,
+      candidateTurns,
+      unknownIndex,
+      speakerMismatch,
+      heldAppliedFace,
+      heldAppliedIdentity,
+      heldTurnsIdentity,
+    },
   };
+}
+
+/** A0 P5: whether an utterance row's `episode_id` is an identity episode's (`id-…`). Pure. */
+export function r1IntegrityIdentityEpisode(episodeId: unknown): boolean {
+  return typeof episodeId === 'string' && episodeId.startsWith(R1_INTEGRITY_IDENTITY_EPISODE_PREFIX);
 }
 
 /** Whether one row is left out (see the header). */
