@@ -33,6 +33,11 @@
 --       append-only, the erase guard, the erase (no row of the session left in ANY r1_integrity_* table
 --       with a session_id, found through information_schema), the utterance kind swap and the
 --       note_id / subject pairings, the cascades and the privileges.
+--   I14 0224 identity speaks: the kind CHECK swapped to the 14-kind superset (identity_first,
+--       identity_repeat and identity_ack stored as her lines; an unknown kind, a candidate identity row
+--       and an identity row with a note id or subject refused) and r1_integrity_health.identity_stats
+--       (null or an object of at most 4096 bytes as text: exactly 4096 accepted, 4097 refused, an array,
+--       a string, a number and a JSON null refused), on insert and on update.
 --
 -- Fixture ids live in 7d000000-0000-4000-8000-<kind:4><n:8>; candidate names are "integrity assert
 -- <n>"; no real data.
@@ -1251,6 +1256,110 @@ begin
     format($q$insert into screening_v2.r1_integrity_scene_notes (session_id, round_id, note_id, epoch, reason, note, frame_key, frame_bytes, model, latency_ms, tokens_in, tokens_out)
 select %1$L, a.round_id, '1-1', 1, 'look', '{}'::jsonb, 'k', 1, 'm', 0, 0, 0 from screening_v2.interview_round_attempts a where a.session_id = %1$L
 on conflict (session_id, note_id) do nothing$q$, p));
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------------
+-- I14. 0224 identity speaks: three utterance kinds and r1_integrity_health.identity_stats
+-- ---------------------------------------------------------------------------------------------
+-- Catalog: the swapped kind CHECK and the new column with its named CHECK.
+do $$
+declare
+  k text;
+  v_def text := (select pg_get_constraintdef(c.oid) from pg_constraint c
+                  where c.conrelid = 'screening_v2.r1_integrity_utterances'::regclass
+                    and c.conname = 'chk_r1_integrity_utterances_kind');
+begin
+  perform _r1_int_tests.assert('I14 chk_r1_integrity_utterances_kind is in place and 0219''s inline kind check is gone',
+    v_def is not null
+    and not exists (select 1 from pg_constraint c where c.conrelid = 'screening_v2.r1_integrity_utterances'::regclass
+                     and c.conname = 'r1_integrity_utterances_kind_check'), coalesce(v_def, 'no constraint'));
+  foreach k in array array['face_first', 'face_repeat', 'face_past', 'face_answer', 'face_ack', 'video_stopped',
+                           'second_person_ask', 'step_out', 'candidate_held', 'scene_answer', 'compliment',
+                           'identity_first', 'identity_repeat', 'identity_ack']
+  loop
+    perform _r1_int_tests.assert('I14 the kind CHECK lists ' || k, strpos(v_def, '''' || k || '''') > 0, v_def);
+  end loop;
+  perform _r1_int_tests.assert('I14 r1_integrity_health.identity_stats is a nullable jsonb column',
+    (select c.data_type = 'jsonb' and c.is_nullable = 'YES' from information_schema.columns c
+      where c.table_schema = 'screening_v2' and c.table_name = 'r1_integrity_health' and c.column_name = 'identity_stats'));
+  perform _r1_int_tests.assert('I14 chk_r1_integrity_health_identity_stats is in place',
+    exists (select 1 from pg_constraint c where c.conrelid = 'screening_v2.r1_integrity_health'::regclass
+             and c.conname = 'chk_r1_integrity_health_identity_stats' and c.contype = 'c'));
+  perform _r1_int_tests.assert('I14 service_role reads, inserts and updates identity_stats (the 0173 table grant)',
+    has_column_privilege('service_role', 'screening_v2.r1_integrity_health', 'identity_stats', 'select, insert, update'));
+end;
+$$;
+
+-- The three identity kinds are her lines; everything else about them is refused.
+do $$
+declare
+  s uuid := _r1_int_tests.attempt(40);
+begin
+  perform _r1_int_tests.assert('I14 an identity_first row is stored',
+    _r1_int_tests.utterance(s, '{"kind":"identity_first","episode_id":"id-face-1-1","transcript_turn_index":20}') is not null);
+  perform _r1_int_tests.assert('I14 an identity_repeat row is stored',
+    _r1_int_tests.utterance(s, '{"kind":"identity_repeat","episode_id":"id-voice-2-1","transcript_turn_index":22}') is not null);
+  perform _r1_int_tests.assert('I14 an identity_ack row is stored',
+    _r1_int_tests.utterance(s, '{"kind":"identity_ack","episode_id":"id-lips-3-1","transcript_turn_index":24}') is not null);
+  perform _r1_int_tests.assert('I14 the three identity rows are her lines of the session',
+    (select count(*) = 3 and bool_and(u.speaker = 'bot' and u.text is not null and u.source is not null)
+       from screening_v2.r1_integrity_utterances u
+      where u.session_id = s and u.kind in ('identity_first', 'identity_repeat', 'identity_ack')));
+  perform _r1_int_tests.raises('I14 an unknown kind is refused by the kind CHECK',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s, '{"kind":"identity_bogus","transcript_turn_index":26}'),
+    '23514', 'chk_r1_integrity_utterances_kind');
+  perform _r1_int_tests.raises('I14 an identity kind is never a candidate row',
+    format('select _r1_int_tests.utterance(%L, %L::jsonb)', s,
+      '{"kind":"identity_first","speaker":"candidate","text":null,"source":null,"transcript_turn_index":27}'), '23514');
+  perform _r1_int_tests.raises('I14 an identity line carries no note id',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 28, %L, null)', s, 'identity_first', '1-1'), '23514');
+  perform _r1_int_tests.raises('I14 an identity line carries no subject',
+    format('select _r1_int_tests.scene_utterance(%L, %L, 30, null, %L)', s, 'identity_ack', 'glasses'), '23514');
+end;
+$$;
+
+-- identity_stats: null, or an object of at most 4096 bytes as text; on insert and on update.
+do $$
+declare
+  b uuid := _r1_int_tests.booking(14);
+  bot uuid := _r1_int_tests.id(30, 14);
+  -- jsonb's text form of {"pad": "<n x>"} is n + 11 bytes.
+  at_cap jsonb := jsonb_build_object('pad', repeat('x', 4085));
+  over_cap jsonb := jsonb_build_object('pad', repeat('x', 4086));
+  bad text;
+begin
+  perform _r1_int_tests.assert('I14 the fixtures are exactly 4096 and 4097 bytes as identity_stats::text',
+    octet_length(at_cap::text) = 4096 and octet_length(over_cap::text) = 4097,
+    octet_length(at_cap::text)::text || ' / ' || octet_length(over_cap::text)::text);
+  perform screening_v2.r1_integrity_bind(b, bot, true, null, now());
+  insert into screening_v2.r1_integrity_health (booking_id, epoch, status, identity_stats) values (b, 1, 'bound', at_cap);
+  perform _r1_int_tests.assert('I14 an object of exactly 4096 bytes is accepted on insert',
+    (select octet_length(x.identity_stats::text) = 4096 from screening_v2.r1_integrity_health x where x.booking_id = b and x.epoch = 1));
+  perform screening_v2.r1_integrity_bind(b, bot, true, null, now());  -- epoch 2
+  perform _r1_int_tests.raises('I14 an object of 4097 bytes is refused on insert',
+    format('insert into screening_v2.r1_integrity_health (booking_id, epoch, status, identity_stats) values (%L, 2, %L, %L::jsonb)',
+      b, 'bound', over_cap::text), '23514', 'chk_r1_integrity_health_identity_stats');
+  insert into screening_v2.r1_integrity_health (booking_id, epoch, status) values (b, 2, 'bound');
+  perform _r1_int_tests.assert('I14 a row without identity_stats is accepted (null)',
+    (select x.identity_stats is null from screening_v2.r1_integrity_health x where x.booking_id = b and x.epoch = 2));
+  perform _r1_int_tests.raises('I14 an object of 4097 bytes is refused on update',
+    format('update screening_v2.r1_integrity_health set identity_stats = %L::jsonb where booking_id = %L and epoch = 2', over_cap::text, b),
+    '23514', 'chk_r1_integrity_health_identity_stats');
+  update screening_v2.r1_integrity_health set identity_stats = at_cap where booking_id = b and epoch = 2;
+  perform _r1_int_tests.assert('I14 an object of exactly 4096 bytes is accepted on update',
+    (select octet_length(x.identity_stats::text) = 4096 from screening_v2.r1_integrity_health x where x.booking_id = b and x.epoch = 2));
+  foreach bad in array array['[1, 2]', '"voice"', '42', 'true', 'null']
+  loop
+    perform _r1_int_tests.raises('I14 identity_stats that is not an object is refused: ' || bad,
+      format('update screening_v2.r1_integrity_health set identity_stats = %L::jsonb where booking_id = %L and epoch = 2', bad, b),
+      '23514', 'chk_r1_integrity_health_identity_stats');
+  end loop;
+  update screening_v2.r1_integrity_health set identity_stats = '{}'::jsonb where booking_id = b and epoch = 1;
+  update screening_v2.r1_integrity_health set identity_stats = null where booking_id = b and epoch = 2;
+  perform _r1_int_tests.assert('I14 an empty object and a SQL null are accepted on update',
+    (select count(*) = 2 from screening_v2.r1_integrity_health x
+      where x.booking_id = b and ((x.epoch = 1 and x.identity_stats = '{}'::jsonb) or (x.epoch = 2 and x.identity_stats is null))));
 end;
 $$;
 

@@ -344,7 +344,8 @@ describe('rows short of the session facts count: a poll every 2 s for at most 20
   it('the utterance read asks for the two exclusion columns only (never the text), this session, at most 2,000 rows', async () => {
     let scripted: Scripted | undefined;
     await run(tables({ count: 1, utterances: 1 }), (db) => { scripted = script(db, UTTERANCES, always('ok')); });
-    expect(scripted!.selects).toEqual(['speaker,transcript_turn_index']);
+    // A0 P5 (0224): plus `episode_id`, for the per-kind held cap.
+    expect(scripted!.selects).toEqual(['speaker,transcript_turn_index,episode_id']);
     expect(scripted!.limits).toEqual([2000]);
     expect(scripted!.eqs).toEqual([['session_id', SESSION_ID]]);
   });
