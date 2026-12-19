@@ -632,8 +632,10 @@ class FaceEpisodeMixin:
 
     def _face_protected_queued(self, rt: Any = None) -> bool:
         face = self._face if rt is None else rt
+        replays = getattr(face, "replays", ())  # IDENTITY: a line it said again is not cut again
         return face is not None and any(
-            not entry.finished and is_protected(entry.marker) for entry in face.queue
+            not entry.finished and (is_protected(entry.marker) or id(entry.handle) in replays)
+            for entry in face.queue
         )
 
     # --------------------------------------------------------------------------- the cut
@@ -716,11 +718,13 @@ class FaceEpisodeMixin:
         while it plays is handled the same way (``r1_identity_episode``); with no identity runtime
         this is the face path alone, as before."""
         face = self._face
-        ident = self._ident_live() if getattr(self, "_ident", None) is not None else None  # type: ignore[attr-defined]
+        ident = self._ident_guard(lambda: self._ident_live(), None, "playout_live")  # type: ignore[attr-defined]
         assert face is not None or ident is not None
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         ignore_due = is_protected(marker)  # a protected line is never cut: it plays to its end
+        # IDENTITY: a line an identity hold said again is never cut by identity a second time
+        ignore_ident = False
         while True:
             wait_for_playout = getattr(handle, "wait_for_playout", None)
             if not callable(wait_for_playout):
@@ -728,7 +732,10 @@ class FaceEpisodeMixin:
             play = asyncio.ensure_future(_await_value(wait_for_playout()))
             watch_due = face is not None and not ignore_due and self._face_may_hold()
             due = asyncio.ensure_future(face.due.wait()) if watch_due else None  # type: ignore[union-attr]
-            watch_ident = ident is not None and not ignore_due and self._ident_may_hold()  # type: ignore[attr-defined]
+            watch_ident = (
+                ident is not None and not ignore_due and not ignore_ident
+                and self._ident_guard(lambda: self._ident_may_hold(), False, "playout_may")  # type: ignore[attr-defined]
+            )
             idue = asyncio.ensure_future(ident.due.wait()) if watch_ident else None  # type: ignore[union-attr]
             waiting = {play} | ({due} if due is not None else set()) | ({idue} if idue is not None else set())
             try:
@@ -758,6 +765,7 @@ class FaceEpisodeMixin:
                     return
                 handle, deadline = replacement, loop.time() + timeout
                 ignore_due = is_protected(marker)
+                ignore_ident = ident is not None and id(handle) in getattr(ident, "replays", ())
                 continue
             if not done:
                 play.cancel()
@@ -771,14 +779,12 @@ class FaceEpisodeMixin:
             if due is None or due not in done:
                 # IDENTITY: an identity episode became due while this line plays (r1_identity_episode).
                 ignore_due = True  # once per line, as for the face
-                # A hold back in force without a line never cuts her line (only a due line does).
-                if not self._ident_may_hold() or not self._ident_line_due(hold=False):  # type: ignore[attr-defined]
-                    continue
-                if asyncio.current_task() is self._face_driver:
-                    await self._ident_hold()  # type: ignore[attr-defined]
-                else:
-                    await self._face_cut(ident.due_loop, rt=ident)  # type: ignore[union-attr]
-                    self._wake()  # type: ignore[attr-defined]
+                try:
+                    await self._ident_playout_due(ident)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - counted as identity's, never the face's
+                    self._ident_fail("playout", exc)  # type: ignore[attr-defined]
                 continue
             # A face episode became due while this line plays.
             assert face is not None
@@ -794,6 +800,28 @@ class FaceEpisodeMixin:
             else:
                 await self._face_cut(face.due_loop)
                 self._wake()  # type: ignore[attr-defined]
+
+    def _ident_guard(self, call: Callable[[], Any], default: Any, where: str) -> Any:
+        """IDENTITY: run an identity check from the face path; a failure is counted on identity's
+        own counter (``_ident_fail``), never on the face's, and reads as ``default``."""
+        if getattr(self, "_ident", None) is None:
+            return default
+        try:
+            return call()
+        except Exception as exc:  # noqa: BLE001
+            self._ident_fail(where, exc)  # type: ignore[attr-defined]
+            return default
+
+    async def _ident_playout_due(self, ident: Any) -> None:
+        """IDENTITY: a due identity line while one of her lines plays: the hold (the driver), else
+        the cut.  A hold back in force without a line never cuts her line (only a due line does)."""
+        if not self._ident_may_hold() or not self._ident_line_due(hold=False):  # type: ignore[attr-defined]
+            return
+        if asyncio.current_task() is self._face_driver:
+            await self._ident_hold()  # type: ignore[attr-defined]
+        else:
+            await self._face_cut(ident.due_loop, rt=ident)
+            self._wake()  # type: ignore[attr-defined]
 
     async def _face_replacement(self, handle: Any) -> Any:
         """The line that replaces ``handle`` after a hold (None: it was not cut, or not replayed)."""
@@ -1015,6 +1043,14 @@ class FaceEpisodeMixin:
             record = face.remap.get(id(entry.handle))
             if record is not None:
                 record[1] = new
+            replays = getattr(face, "replays", None)  # IDENTITY: its replays are cut at most once
+            if replays is not None and new is not None:
+                key = id(new)
+                replays.add(key)
+                add = getattr(new, "add_done_callback", None)
+                if callable(add):
+                    with contextlib.suppress(Exception):
+                        add(lambda _h=None, key=key: replays.discard(key))
         face.requeued += len(pending)
         self._face_log.info("unknown_event", error_type=_rt_event(face, "replay"), error_category="scripted",
                             option_count=len(pending))
