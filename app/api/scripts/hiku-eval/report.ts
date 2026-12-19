@@ -45,6 +45,8 @@ export interface RunInfo {
   marker?: string;
   /** The capabilities switched on for this run (reads is always on). */
   switches?: string[];
+  /** Calibration slice 2: the engine under test (step when absent). */
+  engine?: 'step' | 'continuous';
 }
 
 // ── scrubbing ───────────────────────────────────────────────────────────
@@ -130,7 +132,9 @@ function toolNote(t: TraceTool): string {
  * heading, a quote or a speaker label is escaped, so no reply can pass itself off as the harness.
  */
 export function bodyText(text: string): string {
-  return text.replace(/^(\s*)(>|#|\*\*You|\*\*Hiku|harness\b)/gim, '$1\\$2');
+  // Only the speaker labels themselves ("**You:**", "**Hiku:**"), not any bold line that starts "**Your…"
+  // (slice 2 review 13: the evaluation report showed "\**Your…"; the user never saw a backslash).
+  return text.replace(/^(\s*)(>|#|\*\*(?:You|Hiku):|harness\b)/gim, '$1\\$2');
 }
 
 function messageBlock(event: Extract<TimelineEvent, { kind: 'message' }>): string {
@@ -248,7 +252,8 @@ export function renderCaseMarkdown(result: CaseResult, run: RunInfo): string {
         break;
       }
       case 'step': {
-        const parsed = event.step.ok && event.step.text !== null ? parseEnvelope(event.step.text) : null;
+        // A continuous run has no actions block: its text is the reply, never "did not parse".
+        const parsed = run.engine !== 'continuous' && event.step.ok && event.step.text !== null ? parseEnvelope(event.step.text) : null;
         const raw = parsed && !parsed.ok ? `\n\nthe output did not parse (${parsed.reason}); the user never saw it. Raw output:\n\n${fence(event.step.text ?? '')}` : '';
         out.push(hb(`${stepNote(event.step)}${raw}`), '');
         for (const r of repairs.filter((x) => x.turn === event.turn && x.call === event.step.call)) out.push(hb(repairNote(r)), '');

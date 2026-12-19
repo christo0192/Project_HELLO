@@ -18,12 +18,15 @@ import type { HikuEventBus } from './events.js';
 import { HIKU_TEXT } from './messages.js';
 import type { HikuStore } from './store.js';
 import type { HikuChangeLogStore } from './change-log.js';
+import { HIKU_SESSION_IDLE_DAYS, type HikuSessionStore } from './session-store.js';
 
 export interface HikuSweepResult {
   turnsInterrupted: number;
   toolCallsUnknown: number;
   pendingExpired: number;
   noticesPosted: number;
+  /** Calibration slice 2 (0220): stored CLI sessions idle 30 days, deleted. */
+  sessionsDropped: number;
   errors: number;
 }
 
@@ -35,13 +38,15 @@ export interface HikuSweepOptions {
   executingGraceMs?: number;
   /** R71: change-log rows still `started` after the same grace become `unclear` (every account). */
   changeLog?: Pick<HikuChangeLogStore, 'markStale'>;
+  /** Calibration slice 2 (0220): sessions idle HIKU_SESSION_IDLE_DAYS are dropped. */
+  sessions?: Pick<HikuSessionStore, 'dropIdle'>;
 }
 
 export async function sweepHiku(options: HikuSweepOptions): Promise<HikuSweepResult> {
   const { store, events } = options;
   const clock = options.clock ?? (() => Date.now());
   const grace = options.executingGraceMs ?? 15 * 60 * 1000;
-  const result: HikuSweepResult = { turnsInterrupted: 0, toolCallsUnknown: 0, pendingExpired: 0, noticesPosted: 0, errors: 0 };
+  const result: HikuSweepResult = { turnsInterrupted: 0, toolCallsUnknown: 0, pendingExpired: 0, noticesPosted: 0, sessionsDropped: 0, errors: 0 };
 
   let swept: Awaited<ReturnType<HikuStore['interruptLapsedTurns']>> = [];
   try {
@@ -70,6 +75,14 @@ export async function sweepHiku(options: HikuSweepOptions): Promise<HikuSweepRes
     try {
       // Counted with the tool calls: a stale row is the same event, seen from the change log.
       result.toolCallsUnknown += await options.changeLog.markStale(null, new Date(clock() - grace).toISOString());
+    } catch {
+      result.errors += 1;
+    }
+  }
+
+  if (options.sessions) {
+    try {
+      result.sessionsDropped = await options.sessions.dropIdle(new Date(clock() - HIKU_SESSION_IDLE_DAYS * 86_400_000).toISOString());
     } catch {
       result.errors += 1;
     }

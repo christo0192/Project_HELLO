@@ -225,7 +225,16 @@ export interface HikuHealthResponse {
   model: string;
   effort: string;
   allowance: { utilization: number | null; resets_at: string | null; using_overage: boolean | null; stop_at: number };
-  today: { steps_used: number; steps_limit: number; usd_used: number; usd_limit: number } | null;
+  /** `counts`, `runs_used` and `usd_needed_to_start` are absent on older APIs (steps and USD then). */
+  today: {
+    steps_used: number;
+    steps_limit: number | null;
+    usd_used: number;
+    usd_limit: number;
+    counts?: 'steps_and_usd' | 'usd_only';
+    runs_used?: number;
+    usd_needed_to_start?: number;
+  } | null;
   capabilities_on: string[];
   /** Confirmed actions with no result yet (not shown). */
   unresolved_actions?: number;

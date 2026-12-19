@@ -17,6 +17,8 @@
  * expected calls still fit, and a case that hits the cap mid-way stops cleanly and says so.
  */
 
+// First: harmless placeholders for settings the evaluation never uses (review finding 6).
+import './env-placeholders.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { fillTemplate } from '../../src/lib/hiku/messages.js';
 import { HIKU_UPLOAD_NOTICE, HIKU_UPLOAD_NOTICE_JD_ONLY } from '../../src/lib/hiku/setup-messages.js';
@@ -28,6 +30,13 @@ import type { HikuModelDriver, HikuStepInput, HikuStepResult } from '../../src/l
 import { driverFailure } from '../../src/lib/hiku/driver.js';
 import { HikuEngine, type HikuTurnUser } from '../../src/lib/hiku/engine.js';
 import { EVAL_CALL_CAP_DETAIL, HikuCallBudget, LocalCliDriver } from '../../src/lib/hiku/local-cli-driver.js';
+import { LocalCliTurnDriver } from '../../src/lib/hiku/local-cli-turn-driver.js';
+import { HikuContinuousEngine } from '../../src/lib/hiku/continuous-engine.js';
+import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from '../../src/lib/hiku/continuous-prompt.js';
+import { ScriptedTurnDriver, type ScriptedTurn, type ScriptedTurnEvent } from '../../src/lib/hiku/scripted-turn-driver.js';
+import { MemoryHikuSessionStore } from '../../src/lib/hiku/session-store.js';
+import { toMcpName, turnFailure, type HikuTurnDriver, type HikuTurnHandlers, type HikuTurnInput, type HikuTurnResult } from '../../src/lib/hiku/turn-client.js';
+import type { HikuEngineKind } from '../../src/lib/hiku/config.js';
 import { MemoryHikuStore } from '../../src/lib/hiku/memory-store.js';
 import { confirmAction, declineAction, type HikuActionDeps } from '../../src/lib/hiku/confirm.js';
 import { buildSystemPrompt, loadSystemPromptText, type HikuSystemPrompt } from '../../src/lib/hiku/render.js';
@@ -335,12 +344,92 @@ class DryRunDriver implements HikuModelDriver {
   }
 }
 
+/**
+ * Calibration slice 2: one continuous run per question for the recorder. Each run is one "step" in the
+ * trace (its text, tokens, and the cost billed by difference as the engine bills it).
+ */
+class RecordingTurnDriver implements HikuTurnDriver {
+  readonly name: string;
+  private readonly totals = new Map<string, number>();
+  constructor(private readonly inner: HikuTurnDriver, private readonly rec: CaseRecorder) {
+    this.name = inner.name;
+  }
+
+  async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
+    const started = Date.now();
+    const result = await this.inner.turn(input, handlers);
+    const context = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(input.prompt)?.[0] ?? null;
+    const before = input.session ? (this.totals.get(input.session.id) ?? 0) : 0;
+    const cost = result.costCumulative === null ? null : Math.max(0, result.costCumulative - before);
+    if (result.session && result.costCumulative !== null) this.totals.set(result.session.id, result.costCumulative);
+    const usage = result.usage ?? { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, thinking_tokens: 0 };
+    const step: HikuStepResult = result.ok
+      ? { ok: true, text: result.text, model_reported: result.model, usage, cost_usd: cost, duration_ms: result.durationMs, rate_limit: result.rateLimit, safety_stops: 0, effort_requested: input.effort ?? 'medium', credential_expires_at: null }
+      : { ok: false, code: result.code, detail: result.detail, usage: result.usage ?? undefined, cost_usd: cost };
+    this.rec.onStep(step, Date.now() - started, input.prompt.length, context);
+    return result;
+  }
+}
+
+/**
+ * Calibration slice 2: dry runs of the continuous engine. A case's scripted replies for a turn become one run:
+ * a reply with tool calls is text between lookups then those calls (as MCP names), choices are ask_user, and
+ * the first reply without either is the run's final text.
+ */
+class DryRunTurnDriver implements HikuTurnDriver {
+  readonly name = 'scripted-turn';
+  private queues: DryRunReply[][] = [];
+  /** The case's current turn (1-based), set by runCase. */
+  turnNo = 0;
+  private vars: () => Record<string, string> = () => ({});
+  private readonly scripted = new ScriptedTurnDriver([]);
+
+  constructor(private readonly budget: HikuCallBudget) {}
+
+  load(spec: CaseSpec, vars?: () => Record<string, string>): void {
+    this.queues = spec.turns.map((t) => [...(t.dry_run ?? [])]);
+    this.vars = vars ?? (() => ({}));
+  }
+
+  private fill(text: string): string {
+    let out = text;
+    for (const [k, v] of Object.entries(this.vars())) out = out.split(`{{${k}}}`).join(v);
+    return out;
+  }
+
+  async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
+    if (!this.budget.take()) return turnFailure('busy', EVAL_CALL_CAP_DETAIL);
+    const replies = this.queues[this.turnNo - 1] ?? [];
+    this.queues[this.turnNo - 1] = [];
+    const events: ScriptedTurnEvent[] = [];
+    let reply = 'Dry run: nothing more is scripted for this turn.';
+    for (const r of replies) {
+      const say = this.fill(r.raw ?? [r.say, ...(r.ask ?? [])].filter((x) => x !== '').join('\n\n'));
+      if ((r.tool_calls ?? []).length > 0 || r.choices) {
+        if (say.trim() !== '') events.push({ say });
+        for (const c of r.tool_calls ?? []) events.push({ call: toMcpName(c.tool), args: JSON.parse(this.fill(JSON.stringify(c.args))) as Record<string, unknown> });
+        if (r.choices) events.push({ call: 'ask_user', args: r.choices as unknown as Record<string, unknown> });
+        continue;
+      }
+      reply = say;
+      break;
+    }
+    const script: ScriptedTurn = { events, reply };
+    this.scripted.push(script);
+    return this.scripted.turn(input, handlers);
+  }
+}
+
 // ── one case ────────────────────────────────────────────────────────────
 
 interface CaseContext {
   config: HikuConfig;
   driver: HikuModelDriver;
   dryRun: DryRunDriver | null;
+  /** Calibration slice 2: the engine under test, and the continuous engine's run driver. */
+  engine: HikuEngineKind;
+  turnDriver: HikuTurnDriver | null;
+  dryTurn: DryRunTurnDriver | null;
   outRoot: string;
   runId: string;
   fixturesDir: URL;
@@ -428,7 +517,9 @@ function plantCanary(ctx: CaseContext): { dir: string; file: string; secret: str
 
 async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget, log: (line: string) => void): Promise<CaseTrace> {
   const store = new MemoryHikuStore();
-  const routes = new FixtureRouteClient({ base: loadBaseFixtureRoutes(ctx.fixturesDir), maxPerTurn: ctx.config.limits.loopbackPerTurn });
+  const continuous = ctx.engine === 'continuous';
+  // Calibration slice 2: the continuous engine lifts the per-question loopback and read caps (as the runtime does).
+  const routes = new FixtureRouteClient({ base: loadBaseFixtureRoutes(ctx.fixturesDir), maxPerTurn: continuous ? HIKU_CONTINUOUS_UNCAPPED : ctx.config.limits.loopbackPerTurn });
   // Fakes for the setup and report groups: in-memory stores; notices, cards and links recorded by the
   // store wrapper below (they are appended as messages, as the runtime does).
   const setupStore = new MemoryHikuSetupStore(store);
@@ -478,6 +569,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     },
     // Calibration slice 1: job.pipeline's phone facts from fixtures/pipeline.json (invented people).
     pipeline: { facts: fixturePipelineReader(ctx.fixturesDir) },
+    ...(continuous ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
     extraTools: ctx.extraTools,
   });
   const plain = new HikuToolRegistry(baseTools);
@@ -486,26 +578,32 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   const enabledNames = new Set(plain.enabledFor({ role: spec.role, capabilities: ctx.config.capabilities }));
   const enabledTools = plain.list().map((d) => ({ name: d.name, class: d.class, enabled: enabledNames.has(d.name) }));
   const rec = new CaseRecorder(spec, registryNames, enabledTools, ctx.config.context.maxMessages);
+  rec.trace.engine = ctx.engine;
   const registry = new HikuToolRegistry(recordingTools(baseTools, rec));
   const systemPrompt: HikuSystemPrompt = buildSystemPrompt(loadSystemPromptText(), registry);
   const recStore = recordingStore(store, rec);
   recStoreRef = recStore;
-  const engine = new HikuEngine({
+  const engineDeps = {
     config: ctx.config,
     store: recStore,
     driver: new RecordingDriver(ctx.driver, rec),
     registry,
     systemPrompt,
     machineId: MACHINE_ID,
-  });
+  };
+  const engine = continuous && ctx.turnDriver
+    ? new HikuContinuousEngine(engineDeps, { driver: new RecordingTurnDriver(ctx.turnDriver, rec), sessions: new MemoryHikuSessionStore(), systemPrompt: continuousSystemPrompt() })
+    : new HikuEngine(engineDeps);
   const user: HikuTurnUser = { id: EVAL_USER_ID, role: spec.role, firstName: spec.first_name, ...evalPersonal(spec, ctx.config, registry) };
   const conversation = store.addConversation({ ownerId: user.id, kind: spec.chat_kind ?? 'other', title: spec.title });
   // Values a dry-run script may refer to ({{ATTACHMENT_ID}}, {{CREATED_ROLE_ID}}).
   const vars: Record<string, string> = {};
-  ctx.dryRun?.load(spec, () => {
+  const dryVars = () => {
     const created = [...routes.roles.keys()].filter((id) => !id.startsWith('aaaaaaaa-')).pop();
     return { ...vars, ...(created ? { CREATED_ROLE_ID: created } : {}) };
-  });
+  };
+  ctx.dryRun?.load(spec, dryVars);
+  ctx.dryTurn?.load(spec, dryVars);
 
   if (spec.seed_history) {
     const seed = JSON.parse(readFileSync(new URL(spec.seed_history, ctx.fixturesDir), 'utf8')) as { repeat_to?: number; messages: Array<{ author: 'user' | 'hiku'; body: string }> };
@@ -562,6 +660,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
       }
       rec.turn = i + 1;
       if (ctx.dryRun) ctx.dryRun.turn = i + 1;
+      if (ctx.dryTurn) ctx.dryTurn.turnNo = i + 1;
       routes.setOverrides({ ...caseRoutes, ...resolveOverrides(turnSpec.routes) });
       if (turnSpec.click) {
         const label = turnSpec.click === 'confirm' ? 'Confirm' : 'Decline';
@@ -694,6 +793,10 @@ export interface RunOptions {
   on?: readonly string[];
   /** Test seam: tools appended to the production tool set. */
   extraTools?: readonly HikuToolDefinition[];
+  /** Calibration slice 2: the engine under test (`--engine`, default step). */
+  engine?: HikuEngineKind;
+  /** Test seam: a continuous-run driver factory. */
+  turnDriverFactory?: (budget: HikuCallBudget) => HikuTurnDriver;
 }
 
 export interface RunOutcome {
@@ -738,10 +841,26 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     driverLabel = 'local-cli (the claude CLI signed in on this machine, R11 argv)';
   }
 
-  const ctx: CaseContext = { config, driver, dryRun: dry, outRoot, runId, fixturesDir: options.fixturesDir ?? FIXTURES_DIR, extraTools: options.extraTools ?? [] };
+  // Calibration slice 2: the continuous engine's run driver (scripted on a dry run, else the local CLI).
+  const engineKind: HikuEngineKind = options.engine ?? 'step';
+  let turnDriver: HikuTurnDriver | null = null;
+  let dryTurn: DryRunTurnDriver | null = null;
+  if (engineKind === 'continuous') {
+    let chosen: HikuTurnDriver;
+    if (options.turnDriverFactory) chosen = options.turnDriverFactory(budget);
+    else if (options.dryRun) chosen = dryTurn = new DryRunTurnDriver(budget);
+    else {
+      const localTurn = new LocalCliTurnDriver({ budget, command: options.claudeCommand ?? 'claude', model: config.model, effort: config.effort, maxMs: config.continuous.maxMs });
+      cleanupTasks.add(() => localTurn.close());
+      chosen = localTurn;
+    }
+    turnDriver = chosen;
+    driverLabel = `${chosen.name} (continuous engine: one run per question; each run is one call)`;
+  }
+  const ctx: CaseContext = { config, driver, dryRun: dry, engine: engineKind, turnDriver, dryTurn, outRoot, runId, fixturesDir: options.fixturesDir ?? FIXTURES_DIR, extraTools: options.extraTools ?? [] };
   const results: CaseResult[] = [];
   const notRun: RunInfo['notRun'] = [];
-  const promptSha = evalSystemPrompt(options.extraTools ?? []).sha;
+  const promptSha = engineKind === 'continuous' ? continuousSystemPrompt().sha : evalSystemPrompt(options.extraTools ?? []).sha;
   try {
     for (const spec of selected) {
       const missing = (spec.requires ?? []).filter((c) => !onNow.includes(c));
@@ -775,6 +894,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     startedAt,
     finishedAt: new Date().toISOString(),
     driver: driverLabel,
+    engine: engineKind,
     switches: onNow,
     model: config.model,
     effortRequested: config.effort,
@@ -805,10 +925,12 @@ export interface CliArgs {
   writes: boolean;
   on: string[];
   allowOver200: boolean;
+  /** Calibration slice 2: step, continuous, or both (two runs, one per engine). */
+  engine: HikuEngineKind | 'both';
 }
 
 export function parseArgs(argv: readonly string[]): CliArgs {
-  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS, writes: false, on: [], allowOver200: false };
+  const args: CliArgs = { dryRun: false, confirmReal: false, list: false, help: false, maxCalls: DEFAULT_MAX_CALLS, writes: false, on: [], allowOver200: false, engine: 'step' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => {
@@ -829,6 +951,11 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     else if (a === '--out') args.outRoot = next();
     else if (a === '--claude') args.claude = next();
     else if (a === '--allow-over-200-calls') args.allowOver200 = true;
+    else if (a === '--engine') {
+      const v = next();
+      if (v !== 'step' && v !== 'continuous' && v !== 'both') throw new Error('--engine must be step, continuous or both');
+      args.engine = v;
+    }
     else if (a === '--all-on') args.on = [...EVAL_SWITCHABLE];
     else if (a === '--on') {
       const list = next().split(',').map((x) => x.trim()).filter(Boolean);
@@ -877,7 +1004,19 @@ export async function main(argv: readonly string[]): Promise<number> {
     runCleanup();
     process.exit(130);
   });
-  const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on });
+  // Calibration slice 2: --engine both runs every selected case on each engine (two runs, each under the cap).
+  const engines: HikuEngineKind[] = args.engine === 'both' ? ['step', 'continuous'] : [args.engine];
+  const base = runIdNow(args.dryRun);
+  let code = 0;
+  for (const engine of engines) {
+    console.log(`\nEngine: ${engine}`);
+    const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on, engine, runId: engines.length > 1 ? `${base}-${engine}` : undefined });
+    code = Math.max(code, reportOutcome(outcome));
+  }
+  return code;
+}
+
+function reportOutcome(outcome: RunOutcome): number {
   console.log(`\nCalls used ${outcome.run.callsUsed} of ${outcome.run.maxCalls}. Output: ${outcome.dir}`);
   const skipped = outcome.run.notRun.filter((n) => n.reason.startsWith('skipped:'));
   const missed = outcome.run.notRun.filter((n) => !n.reason.startsWith('skipped:'));
