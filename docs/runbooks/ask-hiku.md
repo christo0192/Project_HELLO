@@ -704,6 +704,29 @@ What changed, all behind the existing switches (nothing new to turn on, no migra
 - Candidate rows (`candidates.search`) carry the page's group, the Ashby decision (null = unknown) and the
   phone reason. "Needs you today" counts only Selects whose Ashby decision is pending or unknown, and shows
   the unknown ones apart ("N with no Ashby decision on record").
+- `candidates.search` takes the Candidates page's own filters (no migration, no new switch; same `reads`
+  capability, same roles, same owner scoping, so an interviewer still sees their own candidates only). In plain
+  words, besides agent, job, verdict, status and name it can now ask for:
+  - `scored_from` and `scored_to`: the scorecard date, as India days (YYYY-MM-DD), both ends included. They go
+    together, at most 92 days apart.
+  - `rubric`: up to 8 scorecard metrics, each with the ratings that count (1 Poor, 2 Average, 3 Good, 4
+    Excellent). Several ratings of one metric match any of them; several metrics must all match. The metric key
+    is only checked for its shape (lower case letters, digits and `_`), never against a list: the model takes
+    the keys from `scorecard.get` for that job. A rating given under an earlier version of the metric's
+    definition does not match, as on the page. It needs a job (`job_id`): the page ignores rubric ticks without
+    one, so the tool refuses with `rubric_needs_job` instead of quietly returning an unfiltered list.
+  - `ta`: accepted, rejected or pending (what the talent team did in Ashby). While the page's TA filter is off
+    (`CANDIDATE_TA_DECISION=off`) the list answers 422 and the tool refuses with `ta_unavailable`.
+  - `page`: 1 to 40. Every page now holds 50 candidates (the page size no longer follows `limit`), so page 40
+    ends at the list's 2,000-row reach; a bigger match says `beyond_page_reach` and the filters must be narrowed.
+  The answer adds `total` (same as `matched`), `page`, `pages`, `rows_on_page` and `page_complete`. `limit`
+  (default 20, at most 50) still decides how many of the page are shown: with `limit` under the rows on the
+  page, `page_complete` is false and the next page does not repeat the unshown rows, so to read a long list
+  page by page, leave `limit` out of the way at 50. The request is built from the list's own keys and
+  encodings (the rubric travels as `rubric=<key>:<levels>;<key>:<levels>`, levels joined by `.`), so the result
+  is what the Candidates page shows for the same filters. The stored call keeps the ticks as that text
+  (`rubric_ticks`). Not in this answer: how many candidates were left out because their rating was given under an
+  earlier definition (the list gives that count in its facets, not in the page read).
 
 Review fixes (owner, 2026-12-17: "looking things up let it keeps going until it has the answer"; this overrides
 R17's per-turn numbers): per turn 12 model steps, 25 tool calls, 100 loopback requests, 300 s wall clock (defaults
