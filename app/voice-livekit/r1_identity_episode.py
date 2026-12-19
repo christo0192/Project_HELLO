@@ -817,6 +817,7 @@ class IdentityEpisodeMixin:
             ended = self._clock()  # type: ignore[attr-defined]
             rt.ident.line_ended(line, ended)
             rt.last_line_end = ended
+        return True
 
     # --------------------------------------------------------------------- held turns (V7)
 
