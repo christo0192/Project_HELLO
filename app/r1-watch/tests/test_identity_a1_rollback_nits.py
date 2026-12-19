@@ -20,7 +20,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from test_identity_a1_hub import A_HZ, B_HZ, Call, locked_call, open_by_lips, starts
+from test_identity_a1_hub import A_HZ, B_HZ, Call, ends, locked_call, open_by_lips, starts
 from test_identity_a1_pipeline import call, drive, presence_identities
 from test_identity_a1_review import SCENE, _raise_on_stop, make, session
 from test_presence_independent import API_KEYS
@@ -281,10 +281,10 @@ def test_control_emitting_before_the_extras_are_dropped_would_reenter(monkeypatc
 
 
 def test_stop_live_that_raises_after_ending_the_episode_still_ends_it_on_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:
-    """DEFECT (kept failing on purpose). ``stop_live`` can raise after it already closed the open
-    episode (here the voice rule's rebuild fails on its first try, which is the failure
-    ``force_today`` itself guards against). The close events are lost with the exception and
-    ``force_today`` finds nothing open, so the live flag is never ended, not even at the call's end."""
+    """``stop_live`` can raise after it already closed the open episode (here the voice rule's
+    rebuild fails on its first try). Found failing on 2ddad0e92 (the end was lost with the exception
+    and the live flag never ended); c11d757de keeps the ends on the hub for ``force_today``. The end
+    goes out once, before the final identity object, and the call's end adds no second one."""
     pipe, outs, det = _on_with_open_voice()
     h = pipe.identity
     orig = h._new_voice_rule
@@ -300,8 +300,188 @@ def test_stop_live_that_raises_after_ending_the_episode_still_ends_it_on_the_wir
     n = len(outs)
     pipe._rollback_identity()
     assert pipe.identity_errors == 1 and h.live is False  # stop_live did raise
+    got = _voice_ends(outs[n:], det)
+    assert len(got) == 1 and got[0].episode.measured["ended_by"] == "superseded"
+    finals = _finals(outs[n:])
+    assert len(finals) == 1 and outs[n:].index(got[0]) < finals[0]  # (f) the end first
+    assert h._stop_closed == [] and _open_spans(h.voice_tl) == []
     pipe.finish()
-    assert len(_voice_ends(outs[n:], det)) == 1, "the open live flag is never ended"
+    assert len(_voice_ends(outs[n:], det)) == 1, "the call's end ended it again"
+
+
+# ── c11d757de: the ends a failing stop_live already produced, exactly once ──────────────────────
+
+
+def _raise_once(target: Any, name: str, monkeypatch: pytest.MonkeyPatch, on_call: int = 1) -> dict[str, int]:
+    """``target.name`` raises on its ``on_call``-th call only."""
+    orig = getattr(target, name)
+    tries = {"n": 0}
+
+    def flaky(*a: Any, **k: Any) -> Any:
+        tries["n"] += 1
+        if tries["n"] == on_call:
+            raise RuntimeError("injected")
+        return orig(*a, **k)
+
+    monkeypatch.setattr(target, name, flaky)
+    return tries
+
+
+def _end_ids(out: list[Any]) -> list[tuple[str, str]]:
+    return sorted((e.episode.rule_id, e.episode.detection_id) for e in out if e.kind == "end")
+
+
+def test_a_clean_stop_leaves_nothing_for_a_later_force_today() -> None:
+    """(a) a clean ``stop_live``, then the fallback or the call's end: no end comes twice."""
+    c = _both_open()
+    h = c.h
+    first = h.stop_live(c.t)
+    assert len(_end_ids(first)) == 2 and h._stop_closed == []
+    assert h.force_today(c.t + 1_000) == [] and h._stop_closed == []
+    assert ends(h.finish(c.t + 2_000), "voice_mismatch") == [] and ends(h.finish(c.t + 2_000), "face_mismatch") == []
+
+
+def test_a_clean_rollback_then_a_second_rollback_and_the_calls_end_add_no_end() -> None:
+    """(a) at the pipeline: a clean rollback by re-bind, a second re-bind without the block, then
+    ``finish``: the live episode ended once."""
+    pipe, outs, det = _on_with_open_voice()
+    n = len(outs)
+    pipe.update_bind(replace(pipe.bind, identity=None))
+    pipe.update_bind(replace(pipe.bind, identity=None))
+    pipe._rollback_identity()
+    pipe.finish()
+    assert len(_voice_ends(outs[n:], det)) == 1 and pipe.identity._stop_closed == []
+
+
+def test_stop_live_raising_before_any_close_lets_force_today_end_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(b) the first close raises: nothing was kept; ``force_today`` ends both, each once."""
+    c = _both_open()
+    h = c.h
+    assert h.voice_rule is not None
+    _raise_once(h.voice_rule, "close", monkeypatch)
+    with pytest.raises(RuntimeError):
+        h.stop_live(c.t)
+    assert h._stop_closed == []
+    out = h.force_today(c.t)
+    assert [r for r, _ in _end_ids(out)] == ["face_mismatch", "voice_mismatch"]
+    assert all(e.episode.measured["ended_by"] == "superseded" for e in out)
+    assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == [] and h._stop_closed == []
+
+
+def test_stop_live_raising_after_the_first_of_two_closes_ends_both_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(c) the voice episode closed (and fused), the face close raises: two ends, each once."""
+    c = _both_open()
+    h = c.h
+    assert h.face_rule is not None
+    _raise_once(h.face_rule, "close", monkeypatch)
+    with pytest.raises(RuntimeError):
+        h.stop_live(c.t)
+    assert [e.episode.rule_id for e in h._stop_closed] == ["voice_mismatch"]
+    out = h.force_today(c.t)
+    assert [r for r, _ in _end_ids(out)] == ["face_mismatch", "voice_mismatch"]
+    assert len(set(_end_ids(out))) == 2
+    assert all(e.episode.measured["ended_by"] == "superseded" for e in out)
+    assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == [] and h._stop_closed == []
+    assert h.force_today(c.t + 1_000) == []
+
+
+@pytest.mark.parametrize("fails", [1, 2], ids=["voice_fuse", "face_fuse"])
+def test_fusing_that_raises_after_the_close_ends_both_once(fails: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(d) ``_fuse_events`` raises after a close: each end still comes out once, ``superseded``.
+    What an unfused end carries: its own ``duration_s`` and ``ended_by`` and, for ``other_*``, the
+    values its START was fused with (``fuse`` never ran on the end)."""
+    c = _both_open()
+    h = c.h
+    starts_other = {
+        "voice_mismatch": h.voice_rule.open.measured["other_modality"],  # type: ignore[union-attr]
+        "face_mismatch": h.face_rule.open.measured["other_modality"],  # type: ignore[union-attr]
+    }
+    _raise_once(h, "_fuse_events", monkeypatch, on_call=fails)
+    with pytest.raises(RuntimeError):
+        h.stop_live(c.t)
+    out = h.force_today(c.t)
+    assert [r for r, _ in _end_ids(out)] == ["face_mismatch", "voice_mismatch"] and len(set(_end_ids(out))) == 2
+    unfused = "voice_mismatch" if fails == 1 else "face_mismatch"
+    for e in out:
+        m = e.episode.measured
+        assert m["ended_by"] == "superseded" and isinstance(m["duration_s"], float) and _flat_ok(dict(m))
+        if e.episode.rule_id == unfused:
+            assert m["other_modality"] == starts_other[unfused]  # the start's word, not the span's
+    assert h.force_today(c.t + 1_000) == [] and h._stop_closed == []
+
+
+@pytest.mark.parametrize("fails", [1, 2], ids=["voice_fuse", "face_fuse"])
+def test_fusing_that_raises_leaves_no_open_span_behind(fails: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEFECT (kept failing on purpose). ``_fuse_events`` is what closes the episode's span in its
+    timeline. When it raises after the close, ``force_today`` returns the kept end but never closes
+    that span, so the original leftover-span defect comes back: every later episode of the other
+    modality reads ``differs``."""
+    c = _both_open()
+    h = c.h
+    _raise_once(h, "_fuse_events", monkeypatch, on_call=fails)
+    with pytest.raises(RuntimeError):
+        h.stop_live(c.t)
+    h.force_today(c.t)
+    assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == []
+
+
+def test_stop_live_raising_twice_duplicates_nothing_and_keeps_the_list_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(e) two raising ``stop_live`` calls in a row (no ``force_today`` between): no end is returned
+    twice and the kept list never holds more than the open episodes."""
+    c = _both_open()
+    h = c.h
+    monkeypatch.setattr(h, "_fuse_events", _boom)
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            h.stop_live(c.t)
+        assert len(h._stop_closed) <= 2
+    out = h.force_today(c.t)
+    assert len(set(_end_ids(out))) == len(out) and h._stop_closed == []
+    assert h.force_today(c.t + 1_000) == []
+
+
+def test_stop_live_raising_twice_still_returns_the_first_attempts_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEFECT, hub level only (kept failing on purpose). The second raising ``stop_live`` replaces the
+    kept list, so the voice end the first attempt closed is lost: only the face end comes back and
+    the voice flag would never end. The pipeline cannot reach this today (every failed ``stop_live`` is
+    followed by ``force_today``, and a second rollback never calls ``stop_live`` again)."""
+    c = _both_open()
+    h = c.h
+    monkeypatch.setattr(h, "_fuse_events", _boom)
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            h.stop_live(c.t)
+    assert [r for r, _ in _end_ids(h.force_today(c.t))] == ["face_mismatch", "voice_mismatch"]
+
+
+def test_a_pipeline_rollback_twice_with_stop_live_raising_ends_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(e) at the pipeline: the second rollback attempt finds the mode off and adds nothing."""
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    n = len(outs)
+    pipe._rollback_identity()
+    errors = pipe.identity_errors
+    pipe._rollback_identity()
+    pipe.update_bind(replace(pipe.bind, identity=None))
+    assert len(_voice_ends(outs[n:], det)) == 1 and len(_finals(outs[n:])) == 1
+    assert pipe.identity_errors == errors and pipe.identity._stop_closed == []
+
+
+def test_voice_checks_raising_on_the_double_fault_path_still_sends_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(g) reading the span's voice checks raises: the end still goes out, without the span's
+    numbers. ``identity_errors`` goes up by one in all (the failed ``stop_live``): the failed read is
+    swallowed uncounted, and the end keeps the ``vc_n`` its START carried (0 here)."""
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    monkeypatch.setattr(pipe.identity, "voice_checks_in", _boom)
+    errors = pipe.identity_errors
+    n = len(outs)
+    pipe._rollback_identity()
+    got = _voice_ends(outs[n:], det)
+    assert len(got) == 1 and got[0].episode.measured["ended_by"] == "superseded"
+    assert got[0].episode.measured["vc_n"] == 0 and not (_VC_MORE & set(got[0].episode.measured))
+    assert pipe.identity_errors == errors + 1
+    assert len(_finals(outs[n:])) == 1
 
 
 # ── FIX 1: what an episode end of the double-fault path carries (W-N1 voice-check numbers) ──────
@@ -326,11 +506,10 @@ def _flat_ok(measured: dict[str, object]) -> bool:
     return True
 
 
-def test_a_double_fault_end_carries_the_start_time_vc_n_and_no_other_voice_check_numbers() -> None:
-    """A normal rollback end carries the live voice checks of the episode's whole span; the
-    double-fault end (emitted after the live hub is dropped) keeps what the START carried (here
-    ``vc_n: 0``, the checks at the start instant) and none of the other ``vc_*`` keys. The API's
-    flat-object schema accepts both."""
+def test_a_double_fault_end_carries_the_spans_real_voice_check_numbers_as_a_clean_end_does() -> None:
+    """Decision (c11d757de): a double-fault end carries the live voice checks of its whole span,
+    the same five ``vc_*`` keys with the same values as a clean rollback end of the same call. The
+    API's flat-object schema accepts both."""
     normal, outs_n, det_n = _on_with_open_voice()
     normal.update_bind(replace(normal.bind, identity=None))
     end_n = _voice_ends(outs_n, det_n)[0].episode.measured
@@ -340,7 +519,8 @@ def test_a_double_fault_end_carries_the_start_time_vc_n_and_no_other_voice_check
     _raise_on_stop(fault)
     fault.update_bind(replace(fault.bind, identity=None))
     end_f = _voice_ends(outs_f, det_f)[0].episode.measured
-    assert end_f["vc_n"] == 0 and not (_VC_MORE & set(end_f))
+    vc = {"vc_n"} | _VC_MORE
+    assert {k: end_f.get(k) for k in vc} == {k: end_n[k] for k in vc}
     assert end_f["ended_by"] == "superseded" and end_f["live"] == 1
     assert _flat_ok(dict(end_n)) and _flat_ok(dict(end_f))
 
