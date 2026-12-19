@@ -208,7 +208,7 @@ export const RUBRIC_GROUP_VALUES = ['0', '1'] as const;
 
 /** Most ticked metrics the server takes; more than any agent has (the SQL refuses more than 64). */
 export const RUBRIC_MAX_CHOICES = 50;
-const METRIC_KEY_RE = /^[a-z][a-z0-9_]{1,62}$/;
+export const METRIC_KEY_RE = /^[a-z][a-z0-9_]{1,62}$/;
 const RUBRIC_LEVELS: ReadonlySet<string> = new Set(['1', '2', '3', '4']);
 
 /**
