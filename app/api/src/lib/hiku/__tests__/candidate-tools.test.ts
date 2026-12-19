@@ -7,12 +7,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { CANDIDATE_STATUS_ORDER } from '../../candidate-list-query.js';
+import { CANDIDATE_STATUS_ORDER, LIST_OFFSET_CAP, parseRubricParam, TA_ORDER, unsupportedListKeys } from '../../candidate-list-query.js';
 import { HikuRouteClient } from '../route-client.js';
 import { HikuToolRegistry } from '../tools/registry.js';
-import { createCandidateTools, HIKU_CANDIDATE_ROUTES, HIKU_CANDIDATE_STATUSES } from '../tools/candidate-tools.js';
+import { createCandidateTools, encodeRubricParam, HIKU_CANDIDATE_ROUTES, HIKU_CANDIDATE_STATUSES, HIKU_TA_DECISIONS, METRIC_ID_RE } from '../tools/candidate-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from '../tools/monitor-tools.js';
-import { shapeCandidateBrief, shapeCandidatesScored, shapeCandidateSearch, shapeCandidateTranscript, TRANSCRIPT_MAX_CHARS } from '../tools/candidate-shapers.js';
+import { SEARCH_PAGE_MAX, SEARCH_PAGE_SIZE, shapeCandidateBrief, shapeCandidatesScored, shapeCandidateSearch, shapeCandidateTranscript, TRANSCRIPT_MAX_CHARS } from '../tools/candidate-shapers.js';
 import { AT, CAND, execute, ROLE, JOB, timeIt, USER } from './s7-helpers.js';
 
 const NAME = 'Avery Example';
@@ -165,7 +165,7 @@ describe('candidates.search', () => {
     const { seen, registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
     const { outcome, recorder } = await execute(registry, 'candidates.search', { role_id: ROLE, verdict: ['select', 'borderline'], status: ['screened'], name_contains: 'Avery', limit: 20 });
     expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['POST /api/candidates/page', 'GET /api/roles', 'GET /api/candidates/ashby-jobs']);
-    expect(seen[0].body).toEqual({ page: '1', size: '25', recommendation: 'advance,hold', status: 'screened', role: ROLE, q: 'Avery' });
+    expect(seen[0].body).toEqual({ page: '1', size: '50', recommendation: 'advance,hold', status: 'screened', role: ROLE, q: 'Avery' });
     expect(outcome.kind).toBe('ok');
     const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
     expect(data).toMatchObject({ matched: 7, shown: 2, more_not_shown: true, order: 'newest_arrival_first' });
@@ -215,10 +215,161 @@ describe('candidates.search', () => {
     }
   });
 
+  it('the page size is always 50, and 40 pages of it are the list\'s own 2,000-row reach', () => {
+    expect(SEARCH_PAGE_SIZE).toBe(50);
+    expect(SEARCH_PAGE_MAX * SEARCH_PAGE_SIZE).toBe(LIST_OFFSET_CAP);
+  });
+
+  it('the TA values and the metric key shape are the list\'s own', () => {
+    expect([...HIKU_TA_DECISIONS]).toEqual([...TA_ORDER]);
+    for (const good of ['communication', 'shift_fitment', 'ab', 'a_1']) expect(METRIC_ID_RE.test(good), good).toBe(true);
+    for (const bad of ['', 'a', 'Communication', '1abc', 'night-shift', 'has space', `a${'b'.repeat(63)}`]) expect(METRIC_ID_RE.test(bad), bad).toBe(false);
+  });
+
+  it('the rubric goes to the list as the page writes it: levels ascending joined by a dot, metrics joined by a semicolon', () => {
+    expect(encodeRubricParam([{ key: 'communication', levels: [4, 3] }, { key: 'shift_fitment', levels: [1, 2, 3, 3] }])).toBe('communication:3.4;shift_fitment:1.2.3');
+    // The list reads exactly what was meant (its own parser, the page's).
+    expect(parseRubricParam(encodeRubricParam([{ key: 'stability', levels: [4, 2] }, { key: 'communication', levels: [3] }]))).toEqual([
+      { key: 'stability', levels: [2, 4] }, { key: 'communication', levels: [3] },
+    ]);
+  });
+
+  it('sends the list\'s own keys for the scorecard window, two rubric ticks, the TA decision and the page', async () => {
+    const { seen, registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    const { outcome } = await execute(registry, 'candidates.search', {
+      job_id: JOB, scored_from: '2026-12-09', scored_to: '2026-12-15', ta: 'pending', page: 3, limit: 50,
+      rubric: [{ key: 'communication', levels: [4, 3] }, { key: 'shift_fitment', levels: [2, 3, 4] }],
+    });
+    expect(outcome.kind).toBe('ok');
+    expect(seen[0].body).toEqual({ page: '3', size: '50', job: JOB, scored_from: '2026-12-09', scored_to: '2026-12-15', rubric: 'communication:3.4;shift_fitment:2.3.4', ta: 'pending' });
+    // Every key sent is one the list understands while its TA switch is on (it answers 422 for any it does not).
+    expect(unsupportedListKeys(seen[0].body as Record<string, unknown>)).toEqual([]);
+  });
+
+  it('a search with none of the new inputs sends none of the new keys (page 1, size 50)', async () => {
+    const { seen, registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    await execute(registry, 'candidates.search', { verdict: ['select'] });
+    expect(seen[0].body).toEqual({ page: '1', size: '50', recommendation: 'advance' });
+  });
+
+  it('refuses rubric_needs_job before any request when no job is given; a role alone is not a job', async () => {
+    const { seen, registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer } });
+    for (const args of [{ rubric: [{ key: 'communication', levels: [3, 4] }] }, { role_id: ROLE, rubric: [{ key: 'communication', levels: [4] }] }]) {
+      expect((await execute(registry, 'candidates.search', args)).outcome, JSON.stringify(args)).toMatchObject({ kind: 'failed', code: 'rubric_needs_job' });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it('ta_unavailable when the list does not understand ta (422 unsupported_filter); other 422s and a ta search without ta stay as they were', async () => {
+    const off = routes({ 'POST /api/candidates/page': { status: 422, body: { error: 'unsupported_filter', keys: ['ta'] } } });
+    expect((await execute(off.registry, 'candidates.search', { ta: 'accepted' })).outcome).toMatchObject({ kind: 'failed', code: 'ta_unavailable' });
+    expect(off.seen).toHaveLength(1);
+    const other = routes({ 'POST /api/candidates/page': { status: 422, body: { error: 'unsupported_filter', keys: ['x'] } } });
+    expect((await execute(other.registry, 'candidates.search', { verdict: ['select'] })).outcome).toMatchObject({ kind: 'failed', code: 'bad_request' });
+  });
+
+  it('refuses a bad window, rubric, ta or page before any request', () => {
+    const { registry } = routes({});
+    const access = { role: 'admin' as const, capabilities: { reads: true } as never };
+    const ok = { key: 'communication', levels: [3] };
+    const nine = Array.from({ length: 9 }, (_, i) => ({ key: `metric_${String.fromCharCode(97 + i)}`, levels: [3] }));
+    const bad: unknown[] = [
+      // scored_from / scored_to: a calendar day, together, in order, at most 92 days
+      { scored_from: '2026-12-09' }, { scored_to: '2026-12-09' }, { scored_from: '2026-12-15', scored_to: '2026-12-09' },
+      { scored_from: '2026-12-32', scored_to: '2026-12-33' }, { scored_from: '12/09/2026', scored_to: '12/15/2026' }, { scored_from: '2026-09-14', scored_to: '2026-12-15' },
+      // rubric: a metric key's shape, levels 1..4 and not empty, at most 8 items, a key once, no stray keys
+      { job_id: JOB, rubric: [] }, { job_id: JOB, rubric: nine }, { job_id: JOB, rubric: [{ key: 'Communication', levels: [3] }] }, { job_id: JOB, rubric: [{ key: 'night-shift', levels: [3] }] },
+      { job_id: JOB, rubric: [{ key: 'communication', levels: [] }] }, { job_id: JOB, rubric: [{ key: 'communication', levels: [0] }] }, { job_id: JOB, rubric: [{ key: 'communication', levels: [5] }] },
+      { job_id: JOB, rubric: [{ key: 'communication', levels: [2.5] }] }, { job_id: JOB, rubric: [ok, ok] }, { job_id: JOB, rubric: [{ ...ok, name: 'x' }] }, { job_id: JOB, rubric: [{ key: 'communication' }] },
+      // ta and page
+      { ta: 'maybe' }, { ta: ['accepted'] }, { page: 0 }, { page: 41 }, { page: 1.5 }, { page: '2' },
+    ];
+    for (const args of bad) expect(registry.check({ tool: 'candidates.search', args }, access), JSON.stringify(args)).toMatchObject({ ok: false, code: 'invalid_args' });
+  });
+
+  it('accepts the edges: a 92-day window, 8 ticks, one level, page 1 and page 40, every TA value', () => {
+    const { registry } = routes({});
+    const access = { role: 'admin' as const, capabilities: { reads: true } as never };
+    const eight = Array.from({ length: 8 }, (_, i) => ({ key: `metric_${String.fromCharCode(97 + i)}`, levels: [1, 2, 3, 4] }));
+    const good: unknown[] = [
+      { scored_from: '2026-09-15', scored_to: '2026-12-15' }, { scored_from: '2026-12-15', scored_to: '2026-12-15' },
+      { job_id: JOB, rubric: eight }, { job_id: JOB, rubric: [{ key: 'stability', levels: [4] }] },
+      { page: 1 }, { page: 40 }, { ta: 'accepted' }, { ta: 'rejected' }, { ta: 'pending' },
+    ];
+    for (const args of good) expect(registry.check({ tool: 'candidates.search', args }, access), JSON.stringify(args)).toMatchObject({ ok: true });
+  });
+
+  it('the stored call keeps the ticks as readable text, not hashed; the name searched for stays a digest', async () => {
+    const { registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    const { recorder } = await execute(registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [3, 4] }], name_contains: 'Avery', page: 2 });
+    expect(recorder.rows[0].args).toMatchObject({ rubric_ticks: 'communication:3.4', page: 2, name_contains: { chars: 5 } });
+    expect(recorder.rows[0].args).not.toHaveProperty('rubric');
+  });
+
+  it('an interviewer may search with the new filters (same roles as before); a viewer is still refused', () => {
+    const { registry } = routes({});
+    const caps = { reads: true } as never;
+    const args = { job_id: JOB, rubric: [{ key: 'communication', levels: [3] }], page: 2 };
+    expect(registry.check({ tool: 'candidates.search', args }, { role: 'interviewer', capabilities: caps })).toMatchObject({ ok: true });
+    expect(registry.check({ tool: 'candidates.search', args }, { role: 'viewer' as never, capabilities: caps })).toMatchObject({ ok: false });
+  });
+
   it('shows at most the limit asked for', () => {
     const rows = Array.from({ length: 60 }, (_, i) => ({ id: `88888888-8888-4888-8888-${String(i).padStart(12, '0')}`, name: `Person ${String.fromCharCode(65 + (i % 26))}`, latest_recommendation: 'advance' }));
     const s = shapeCandidateSearch({ page: { rows, total: 60 }, limit: 5 }, {});
     expect(s.data).toMatchObject({ matched: 60, shown: 5, more_not_shown: true });
+  });
+
+  const listRows = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ id: `88888888-8888-4888-8888-${String(from + i).padStart(12, '0')}`, name: `Person ${String.fromCharCode(65 + ((from + i) % 26))}`, latest_recommendation: 'advance' }));
+
+  it('total, page and pages come from the list\'s own answer (page size 50)', () => {
+    const s = shapeCandidateSearch({ page: { rows: listRows(50, 50), page: 2, size: 50, total: 140, page_limit: 40 }, limit: 50, asked_page: 2 }, { page: 2, limit: 50 });
+    expect(s.data).toMatchObject({ matched: 140, total: 140, page: 2, pages: 3, page_size: 50, rows_on_page: 50, page_complete: true, shown: 50, more_not_shown: true });
+    expect(s.data).not.toHaveProperty('beyond_page_reach');
+    expect(s.summary).toMatchObject({ matched: 140, page: 2, pages: 3 });
+  });
+
+  it('the last page holds the rest and nothing more is unshown; one small set is one page', () => {
+    const last = shapeCandidateSearch({ page: { rows: listRows(40, 100), page: 3, size: 50, total: 140 }, limit: 50 }, { page: 3, limit: 50 });
+    expect(last.data).toMatchObject({ page: 3, pages: 3, rows_on_page: 40, page_complete: true, shown: 40, more_not_shown: false });
+    const small = shapeCandidateSearch({ page: { rows: listRows(7), page: 1, size: 50, total: 7 }, limit: 20 }, {});
+    expect(small.data).toMatchObject({ total: 7, page: 1, pages: 1, rows_on_page: 7, shown: 7, page_complete: true, more_not_shown: false });
+    const none = shapeCandidateSearch({ page: { rows: [], page: 1, size: 50, total: 0 }, limit: 20 }, {});
+    expect(none.data).toMatchObject({ total: 0, pages: 1, shown: 0, more_not_shown: false });
+  });
+
+  it('a limit under the page says the rest of the page is not shown (page_complete false), so a model does not page past rows it never saw', () => {
+    const s = shapeCandidateSearch({ page: { rows: listRows(50), page: 1, size: 50, total: 140 }, limit: 20 }, {});
+    expect(s.data).toMatchObject({ rows_on_page: 50, shown: 20, page_complete: false, more_not_shown: true });
+    const whole = shapeCandidateSearch({ page: { rows: listRows(30), page: 1, size: 50, total: 30 }, limit: 20 }, {});
+    expect(whole.data).toMatchObject({ rows_on_page: 30, shown: 20, page_complete: false, more_not_shown: true });
+  });
+
+  it('more matches than 40 pages can reach: pages stops at the list\'s reach and beyond_page_reach says to narrow the filters', () => {
+    const s = shapeCandidateSearch({ page: { rows: listRows(50), page: 40, size: 50, total: 2600, page_limit: 40 }, limit: 50 }, { page: 40 });
+    expect(s.data).toMatchObject({ total: 2600, page: 40, pages: 40, beyond_page_reach: true, more_not_shown: true });
+  });
+
+  it('a total the list did not give is null, not a guess; has_more still says more follows', () => {
+    const s = shapeCandidateSearch({ page: { rows: listRows(50), page: 1, size: 50, has_more: true }, limit: 50 }, {});
+    expect(s.data).toMatchObject({ total: null, matched: null, pages: null, more_not_shown: true });
+  });
+
+  it('echoes the new filters in data and in the stored summary (keys and levels only, never a name)', () => {
+    const s = shapeCandidateSearch({ page: { rows: listRows(2), page: 1, size: 50, total: 2 }, limit: 20 }, {
+      job_id: JOB, scored_from: '2026-12-09', scored_to: '2026-12-15', ta: 'pending', rubric: [{ key: 'communication', levels: [4, 3] }],
+    });
+    const want = { scored_from: '2026-12-09', scored_to: '2026-12-15', ta: 'pending', rubric: [{ key: 'communication', levels: [3, 4] }] };
+    expect((s.data as { filters: unknown }).filters).toMatchObject(want);
+    expect((s.summary as { filters: unknown }).filters).toMatchObject(want);
+    expect(JSON.stringify(s.summary)).not.toMatch(/Person/);
+    const plain = shapeCandidateSearch({ page: { rows: [], total: 0 } }, {});
+    expect((plain.data as { filters: unknown }).filters).toMatchObject({ scored_from: null, scored_to: null, ta: null, rubric: [] });
+  });
+
+  it('R51: the shaper stays under 50 ms on worst-case paging input', () => {
+    const rows = Array.from({ length: 5_000 }, (_, i) => ({ id: `88888888-8888-4888-8888-${String(i).padStart(12, '0')}`, name: 'x'.repeat(100_000) }));
+    expect(timeIt(() => shapeCandidateSearch({ page: { rows, page: 1e15, size: 50, total: 1e15, page_limit: 1e9 }, limit: 50 }, {}))).toBeLessThan(50);
   });
 });
 

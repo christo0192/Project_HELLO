@@ -28,7 +28,7 @@ import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import type { HikuHandlerResult, HikuToolContext, HikuToolDefinition } from './registry.js';
 import { HIKU_MONITOR_ROUTES } from './monitor-tools.js';
-import { SCORED_SHOWN_MAX, SEARCH_DEFAULT_SHOWN, SEARCH_SHOWN_MAX, shapeCandidateSearch, shapeCandidatesScored, shapeCandidateTranscript } from './candidate-shapers.js';
+import { SCORED_SHOWN_MAX, SEARCH_DEFAULT_SHOWN, SEARCH_PAGE_MAX, SEARCH_PAGE_SIZE, SEARCH_SHOWN_MAX, shapeCandidateSearch, shapeCandidatesScored, shapeCandidateTranscript } from './candidate-shapers.js';
 import { daySchema, spanDays } from './monitor-tools.js';
 import { mArr, mObj, mUuid } from './monitor-shapers.js';
 
@@ -69,6 +69,22 @@ export const HIKU_CANDIDATE_STATUSES = [
 
 export const NAME_SEARCH_MAX = 80;
 
+/** The Candidates list's TA decision filter values (lib/candidate-ta-decision.ts TA_DECISIONS, copied; a test pins them together). */
+export const HIKU_TA_DECISIONS = ['accepted', 'rejected', 'pending'] as const;
+/** Most ticked scorecard metrics one search takes (the list takes 50; a job's agent has a handful). */
+export const SEARCH_RUBRIC_MAX = 8;
+/** The longest scorecard-date window of one search, in days (inclusive). */
+export const SEARCH_SCORED_MAX_DAYS = 92;
+/** A metric key as the list reads it (lib/candidate-list-query.ts METRIC_KEY_RE, copied; a test pins them together). Shape only: never checked against a list of keys. */
+export const METRIC_ID_RE = /^[a-z][a-z0-9_]{1,62}$/;
+
+const rubricItem = z
+  .object({
+    key: z.string().regex(METRIC_ID_RE),
+    levels: z.array(z.number().int().min(1).max(4)).min(1).max(4),
+  })
+  .strict();
+
 const searchInput = z
   .object({
     role_id: uuid.optional(),
@@ -76,9 +92,26 @@ const searchInput = z
     verdict: z.array(z.enum(['select', 'borderline', 'reject'])).min(1).max(3).optional(),
     status: z.array(z.enum(HIKU_CANDIDATE_STATUSES)).min(1).max(HIKU_CANDIDATE_STATUSES.length).optional(),
     name_contains: z.string().trim().min(2).max(NAME_SEARCH_MAX).refine((v) => !v.includes('\u0000'), 'no NUL').optional(),
+    scored_from: daySchema.optional(),
+    scored_to: daySchema.optional(),
+    rubric: z.array(rubricItem).min(1).max(SEARCH_RUBRIC_MAX).optional(),
+    ta: z.enum(HIKU_TA_DECISIONS).optional(),
+    page: z.number().int().min(1).max(SEARCH_PAGE_MAX).optional(),
     limit: z.number().int().min(1).max(SEARCH_SHOWN_MAX).optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => (v.scored_from === undefined) === (v.scored_to === undefined), { message: 'scored_from and scored_to go together' })
+  .refine((v) => !v.scored_from || !v.scored_to || v.scored_from <= v.scored_to, { message: 'scored_from must not be after scored_to' })
+  .refine((v) => !v.scored_from || !v.scored_to || spanDays(v.scored_from, v.scored_to) <= SEARCH_SCORED_MAX_DAYS, { message: `at most ${SEARCH_SCORED_MAX_DAYS} days` })
+  .refine((v) => !v.rubric || new Set(v.rubric.map((r) => r.key)).size === v.rubric.length, { message: 'a metric key once' });
+
+/**
+ * The list's own `rubric` text (rubricFilter.ts: `<key>:<levels>;<key>:<levels>`, levels 1..4 ascending,
+ * joined by `.`): the encoding the page writes to its address, so the list reads it as a user's ticks.
+ */
+export function encodeRubricParam(rubric: ReadonlyArray<{ key: string; levels: readonly number[] }>): string {
+  return rubric.map((r) => `${r.key}:${[...new Set(r.levels)].sort((a, b) => a - b).join('.')}`).join(';');
+}
 
 type SearchArgs = z.infer<typeof searchInput>;
 
@@ -104,11 +137,6 @@ type ScoredArgs = z.infer<typeof scoredInput>;
 /** Today's IST calendar day. */
 function istToday(nowMs: number): string {
   return new Date(nowMs + 330 * 60 * 1000).toISOString().slice(0, 10);
-}
-
-/** The list's page size that holds `limit` rows (its sizes are 10, 25 and 50). */
-function pageSize(limit: number): string {
-  return limit <= 10 ? '10' : limit <= 25 ? '25' : '50';
 }
 
 /** A read that may fail without failing the tool (names only): the answer, or null. */
@@ -155,27 +183,45 @@ export function createCandidateTools(deps: HikuCandidateToolDeps): HikuToolDefin
       class: 'read',
       roles: STAFF,
       capability: 'reads',
-      description: `Finds candidates you may see, newest arrivals first: by agent (role_id), Ashby job (job_id), Christy verdict (select, borderline, reject), status, or name (name_contains: part of a name). Returns how many matched and at most ${SEARCH_SHOWN_MAX} (default ${SEARCH_DEFAULT_SHOWN}) with name, cand: reference, verdict, score, on_screen_group (the Candidates page's group), ashby_decision (accepted, rejected, pending, or null = unknown), status, phone_state, phone_reason, agent, job (and job_id for job.pipeline) and the IST day they entered HIKU. The verdict is each candidate's LATEST Christy screening, not one from a given day: who was scored on which days is candidates.scored. A null verdict means not scored yet or withheld (an appeal, as on the page); candidate.brief tells which. Use this for "who are the Selects for this agent" and "find a candidate by name".`,
+      description: `Finds candidates you may see, newest arrivals first: by agent (role_id), Ashby job (job_id), Christy verdict (select, borderline, reject), status, name (name_contains: part of a name), or with the Candidates page's own filters: scored_from and scored_to (the scorecard date as YYYY-MM-DD India days, inclusive, given together, at most ${SEARCH_SCORED_MAX_DAYS} days apart), rubric (up to ${SEARCH_RUBRIC_MAX} items of {key, levels}: key is a metric key of that job's scorecard, taken from scorecard.get and never guessed, levels the ratings that count out of 1 Poor, 2 Average, 3 Good, 4 Excellent; several levels of one metric match any, several metrics must all match; a rating given under an earlier version of the metric's definition never matches; needs job_id, else it is refused rubric_needs_job), ta (accepted, rejected or pending: what the talent team did in Ashby; refused ta_unavailable while the page's own TA filter is off) and page (1 to ${SEARCH_PAGE_MAX}; every page holds ${SEARCH_PAGE_SIZE} candidates, so a longer list is read page by page, with limit left out or ${SEARCH_SHOWN_MAX}). Returns how many matched (total, matched), page and pages, and at most ${SEARCH_SHOWN_MAX} (default ${SEARCH_DEFAULT_SHOWN}) of that page with name, cand: reference, verdict, score, on_screen_group (the Candidates page's group), ashby_decision (accepted, rejected, pending, or null = unknown), status, phone_state, phone_reason, agent, job (and job_id for job.pipeline) and the IST day they entered HIKU; rows_on_page says when limit left some of the page unshown. The result is what the Candidates page shows for the same filters, as this user sees it. The verdict is each candidate's LATEST Christy screening, not one from a given day: who was scored on which days is candidates.scored. A null verdict means not scored yet or withheld (an appeal, as on the page); candidate.brief tells which. Use this for "who are the Selects for this agent", "find a candidate by name" and a job's candidates by scorecard rating or scored dates.`,
       input: searchInput,
       label: 'Searching the candidates',
+      // The stored call keeps the ticks as the list's own text (the registry would digest every value under `rubric`).
+      storedArgsOf: (raw: unknown) => {
+        const { rubric, ...rest } = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const ticks = Array.isArray(rubric) ? encodeRubricParam(rubric.filter((r): r is { key: string; levels: number[] } => !!r && typeof r === 'object' && typeof (r as { key?: unknown }).key === 'string' && Array.isArray((r as { levels?: unknown }).levels))) : null;
+        return ticks ? { ...rest, rubric_ticks: ticks } : rest;
+      },
       handler: async (args: SearchArgs, ctx) => {
+        // The list ignores rubric ticks without a job (the metrics are the job's agent's); a silent no-op would mislead.
+        if (args.rubric && !args.job_id) return { status: 'failed', code: 'rubric_needs_job' };
         const limit = args.limit ?? SEARCH_DEFAULT_SHOWN;
-        const body: Record<string, string> = { page: '1', size: pageSize(limit) };
+        // One page size, always: a page number then means the same rows however many of them `limit` shows.
+        const body: Record<string, string> = { page: String(args.page ?? 1), size: String(SEARCH_PAGE_SIZE) };
         if (args.verdict) body.recommendation = [...new Set(args.verdict.map((v) => VERDICT_FILTER[v]))].join(',');
         if (args.status) body.status = [...new Set(args.status)].join(',');
         if (args.role_id) body.role = args.role_id.toLowerCase();
         if (args.job_id) body.job = args.job_id.toLowerCase();
         if (args.name_contains) body.q = args.name_contains;
+        if (args.scored_from && args.scored_to) {
+          body.scored_from = args.scored_from;
+          body.scored_to = args.scored_to;
+        }
+        if (args.rubric) body.rubric = encodeRubricParam(args.rubric);
+        if (args.ta) body.ta = args.ta;
         const page = await call(R.listPage, {}, body, ctx);
         if (page.status !== 'ok') {
           // The server list answers 404 while it is switched off or not ready (routes/candidate-list.ts).
-          return page.status === 'failed' && page.code === 'not_found' ? { status: 'failed', code: 'list_unavailable' } : page;
+          if (page.status === 'failed' && page.code === 'not_found') return { status: 'failed', code: 'list_unavailable' };
+          // It answers 422 unsupported_filter for `ta` while CANDIDATE_TA_DECISION is off (every other key sent is always understood).
+          if (args.ta && page.status === 'failed' && page.httpStatus === 422) return { status: 'failed', code: 'ta_unavailable' };
+          return page;
         }
         const roles = await optional(call(R.rolesList, {}, undefined, ctx));
         if (roles.stop) return roles.stop;
         const jobs = await optional(call(R.ashbyJobs, {}, undefined, ctx));
         if (jobs.stop) return jobs.stop;
-        return { status: 'ok', httpStatus: page.httpStatus, raw: { page: page.raw, roles: roles.raw, jobs: jobs.raw, limit } };
+        return { status: 'ok', httpStatus: page.httpStatus, raw: { page: page.raw, roles: roles.raw, jobs: jobs.raw, limit, asked_page: args.page ?? 1 } };
       },
       shaper: (raw, args) => shapeCandidateSearch(raw, args as SearchArgs),
     },

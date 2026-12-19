@@ -85,6 +85,9 @@ export function onScreenGroup(group: unknown, sub: unknown): { on_screen_group: 
 
 export const SEARCH_SHOWN_MAX = 50;
 export const SEARCH_DEFAULT_SHOWN = 20;
+/** The size of every page candidates.search reads (the list's largest), and the highest page number: 40 x 50 = the list's 2,000-row reach (LIST_OFFSET_CAP). */
+export const SEARCH_PAGE_SIZE = 50;
+export const SEARCH_PAGE_MAX = 40;
 
 /** Titles by id, for the ids wanted only (`/api/roles` rows, `/api/candidates/ashby-jobs` jobs). */
 function titlesById(rows: unknown, key: 'title' | 'name', wanted: ReadonlySet<string>): Map<string, string> {
@@ -104,9 +107,14 @@ function titlesById(rows: unknown, key: 'title' | 'name', wanted: ReadonlySet<st
 /**
  * POST /api/candidates/page (the server-side Candidates list, the user's own scope) plus the agents'
  * titles and the jobs' names: who matched, newest arrivals first, with name, verdict and score.
- * `raw` is `{ page, roles, jobs, limit }` as the handler assembled it.
+ * `raw` is `{ page, roles, jobs, limit, asked_page }` as the handler assembled it.
+ *
+ * Paging (the list's own, page size SEARCH_PAGE_SIZE): `total` is the whole match (`matched`, its old name,
+ * stays), `page` the page read, `pages` how many pages the list can open (never past its 2,000-row reach),
+ * `rows_on_page` how many candidates the page held and `page_complete` whether all of them are shown (a
+ * `limit` under the page's rows leaves the rest of that page unshown: the next page does not repeat them).
  */
-export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job_id?: string; verdict?: string[]; status?: string[]; name_contains?: string; limit?: number }): HikuShapedResult {
+export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job_id?: string; verdict?: string[]; status?: string[]; name_contains?: string; scored_from?: string; scored_to?: string; rubric?: Array<{ key: string; levels: number[] }>; ta?: string; page?: number; limit?: number }): HikuShapedResult {
   const r = mObj(raw) ?? {};
   const page = mObj(r.page) ?? {};
   const limit = Math.min(SEARCH_SHOWN_MAX, Math.max(1, mCount(r.limit) ?? args.limit ?? SEARCH_DEFAULT_SHOWN));
@@ -157,19 +165,38 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
     });
   }
   const matched = mCount(page.total);
+  const size = mCount(page.size) || SEARCH_PAGE_SIZE;
+  const pageLimit = mCount(page.page_limit) || SEARCH_PAGE_MAX;
+  const pageNumber = mCount(page.page) ?? mCount(r.asked_page) ?? args.page ?? 1;
+  const rowsOnPage = Math.min(rows.length, size);
+  const pages = matched === null ? null : Math.min(Math.max(1, Math.ceil(matched / size)), pageLimit);
+  const rubric = (args.rubric ?? []).map((t) => ({ key: t.key, levels: [...new Set(t.levels)].sort((x, y) => x - y) }));
   const filters = {
     role_id: args.role_id ? args.role_id.toLowerCase() : null,
     job_id: args.job_id ? args.job_id.toLowerCase() : null,
     verdict: args.verdict ?? [],
     status: args.status ?? [],
     name_searched: typeof args.name_contains === 'string' && args.name_contains.trim() !== '',
+    scored_from: args.scored_from ?? null,
+    scored_to: args.scored_to ?? null,
+    rubric,
+    ta: args.ta ?? null,
   };
   return {
     data: {
       matched,
+      total: matched,
       matched_capped: page.total_capped === true,
+      page: pageNumber,
+      pages,
+      page_size: size,
+      // More matches than the list can open by page number: narrow the filters, there is no page 41.
+      ...(matched !== null && matched > pageLimit * size ? { beyond_page_reach: true } : {}),
+      rows_on_page: rowsOnPage,
+      page_complete: shown.length >= rowsOnPage,
       shown: shown.length,
-      more_not_shown: matched !== null ? matched > shown.length : page.has_more === true,
+      // Whether any match lies outside what is shown (a later page, or the rest of this one).
+      more_not_shown: matched !== null ? (pageNumber - 1) * size + shown.length < matched : page.has_more === true || shown.length < rowsOnPage,
       order: 'newest_arrival_first',
       verdict_is: 'each candidate\'s latest Christy screening; who was scored on which day: candidates.scored',
       group_is: GROUP_IS,
@@ -179,7 +206,7 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
     },
     ...(untrusted.length > 0 ? { untrusted } : {}),
     // Stored (and a later turn's grounding source): counts and filters only, never a name (R68).
-    summary: { matched, shown: shown.length, by_verdict_shown: byVerdict, by_ashby_decision_shown: byDecision, filters },
+    summary: { matched, page: pageNumber, pages, shown: shown.length, by_verdict_shown: byVerdict, by_ashby_decision_shown: byDecision, filters },
   };
 }
 
