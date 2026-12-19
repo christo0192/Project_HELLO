@@ -1306,7 +1306,6 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'integrations/ashby/stage-catalog.ts', values: 'planIds', sites: 1, why: 'the interview plans those Christy stages name, at most one per enabled mapping (50)' },
   { file: 'lib/attempt-consent-stage.ts', values: 'ids', sites: 2, why: "one candidate's call legs, and past the limit the read fails closed to unknown" },
   { file: 'lib/dsar.ts', values: 'sessionIds', sites: 1, why: "one data subject's sessions" },
-  { file: 'lib/dsar.ts', values: 'rows.map((r) => r.id)', sites: 1, why: "one data subject's Hiku reviews: one current and the few superseded ones kept until the 90-day sweep" },
   { file: 'lib/phone-runtime/read.ts', values: 'ids', sites: 1, why: 'one due pass, at most PHONE_RUNTIME_MAX_ROWS (200) candidates' },
   { file: 'lib/question-parts-store.ts', values: '[DERIVER_VERSION, ...PREVIOUS_DERIVER_VERSIONS]', sites: 1, why: 'the current deriver version and the fixed list of older ones (S27 K8): two values' },
   { file: 'lib/r1/queue.ts', values: '[...ids]', sites: 1, why: 'M045 S13: one page of a SQL search, at most R1_QUEUE_MAX_PAGE_SIZE (50) round ids' },

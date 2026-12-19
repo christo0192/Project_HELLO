@@ -235,7 +235,9 @@ export class ReviewService {
     const wanted = [...new Set((input.candidateIds ?? [...made.keys()]).map((i) => i.toLowerCase()))];
     const found = run ? made : await this.d.db.current(wanted);
     const started = run ? Date.parse(run.createdAt) : null;
-    const gaveUp = run !== null && (run.status === 'failed' || run.status === 'cancelled' || (started !== null && now - started > REVIEW_RUN_GIVE_UP_MS));
+    // One candidate's failure marks the run `failed`, but the others may still be queued: only a cancelled run or
+    // the time limit turns a candidate that is not stored yet into `failed`.
+    const gaveUp = run !== null && (run.status === 'cancelled' || (started !== null && now - started > REVIEW_RUN_GIVE_UP_MS));
     const latest = found.size > 0 ? await this.d.loader.precheck([...found.keys()]) : new Map();
     const items: ReviewItem[] = wanted.map((id) => {
       const r = found.get(id) ?? null;
