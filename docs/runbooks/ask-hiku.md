@@ -109,6 +109,7 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status) and `calc.compute`, the only arithmetic Hiku may do. |
 | `HIKU_WRITES_ENABLED` | off | Draft writes (create, change, copy agents; set scorecards; the JD upload), each read back after saving. Built (S6). |
 | `HIKU_REPORTS_ENABLED` | off | Job, agent and funnel reports with CSV and print. Built (S7). |
+| `HIKU_BUCKETS_ENABLED` | off | Candidate buckets: `bucket.create` and `bucket.add_candidates`, each after one click on a card (15). `bucket.list` is a plain read and needs only `HIKU_READS_ENABLED`. |
 | `HIKU_REVIEWS_ENABLED` | off | Hiku's own review of a candidate's screening call: `review.start` and `review.results`, admins only, continuous engine only (14.3). Needs `HIKU_ENGINE=continuous`. |
 | `HIKU_REVIEW_CONCURRENCY` | 1 (at most 2) | Reviews run at once on the brain, out of its 3 slots shared with the chat. |
 | `HIKU_REVIEW_DAILY_USD` | 3 | USD of reviews per IST day (about 25). Counted in the global daily figure the chat budget uses. |
@@ -1089,3 +1090,36 @@ reviews. Only after the replay (design A6) shows the verdict is good enough set 
 **Switching off.** `HIKU_REVIEWS_ENABLED=false` and a restart: the tools disappear, queued jobs end without work and the
 loop is not built. Stored reviews stay (they are the candidate's, 14.1). `HIKU_ENGINE=step` also removes the tools.
 Nothing in the scorecard, the verdict or Ashby ever depended on a review.
+
+## 15. Buckets (candidate buckets, owner 2026-12-19)
+
+A bucket is a person's own saved set of candidates on the Candidates page (`routes/buckets.ts`; sharing and the
+Yes / No / Maybe chat are the product's). Hiku had no bucket tool and said so ("I can't create buckets"); the owner
+asked for a copilot that helps with this.
+
+**What Hiku can do.** Three tools, all through the product's own routes with the user's own token (never a table),
+so the route and the database decide what that user may do:
+- `bucket.list` (read): the user's buckets and those shared with them: how many candidates, whether the user owns it
+  (names are untrusted text).
+- `bucket.create` (live, one click): a new bucket of the user's own with a name (200 characters at most) and, optionally,
+  all the candidates for it (500 at most, the route's own limits).
+- `bucket.add_candidates` (live, one click): adds candidates to a bucket the user owns. Add only.
+
+**One card per bucket action, however many candidates.** The card names the bucket and how many candidates (and, for an
+add, what it holds now). After the click confirm.ts writes the change-log row (account, bucket name, before and after),
+calls the route once, then reads the bucket list back and compares the size. A name the user already has, or a
+bucket that is not theirs, is refused before any card with a plain sentence; a route refusal at the click (a shared
+viewer, a taken name, a full bucket) says nothing was changed. The reply may not say the bucket exists before the
+click (the claims guard watches "I've created the bucket" and the third-person forms).
+
+**What Hiku cannot do, by construction.** Share a bucket by e-mail, remove candidates, rename or recolour, archive,
+move candidates between buckets, post a mark or a message. A test lists the only three route templates the tools file
+may call (`GET /api/buckets`, `POST /api/buckets`, `POST /api/buckets/:id/members` with `add`); the model is told to
+say the user does the rest on the Candidates page. A bucket changes nothing in Ashby or on a scorecard.
+
+**Roles and switch.** Interviewers and admins (the chat's own roles); a shared viewer has no chat and the route refuses
+them anyway. `HIKU_BUCKETS_ENABLED` (default off) gates the two writes; both are `live` tools on a live capability, so
+they can only ever be carded. No migration: the change log keeps its own columns (the target kind is left empty).
+
+**Switch on / off.** On the API app set `HIKU_BUCKETS_ENABLED=true` and restart; off: unset it and restart (the buckets
+stay; `bucket.list` keeps reading). Evaluation case `x1-bucket-create` (`--on buckets`) in section 6.
