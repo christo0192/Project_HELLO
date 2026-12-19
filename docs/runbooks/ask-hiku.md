@@ -1089,3 +1089,31 @@ reviews. Only after the replay (design A6) shows the verdict is good enough set 
 **Switching off.** `HIKU_REVIEWS_ENABLED=false` and a restart: the tools disappear, queued jobs end without work and the
 loop is not built. Stored reviews stay (they are the candidate's, 14.1). `HIKU_ENGINE=step` also removes the tools.
 Nothing in the scorecard, the verdict or Ashby ever depended on a review.
+
+### 14.4 The review on the candidate page
+
+**Who sees it.** Admins only, and only on the Phone screening tab of the candidate page. An interviewer, a viewer and a
+shared view-only visitor never see it and their pages never ask for it (the route is admin only and is not on the shared
+viewer list). The page reads it with `GET /api/candidates/:id/hiku-review` (no-store), for a candidate the signed-in
+admin can see, only while that tab is open.
+
+**What it shows.** A panel titled "Hiku's review" below the transcript and scorecard, closed by default to one line: Hiku's
+verdict (or, while the verdict is not shown, the confidence), the date of the review and, when the review may be out of
+date, a "May be out of date" badge. "Show review" opens it: a note that it changes nothing in the scorecard or in Ashby;
+when the verdict is shown, Hiku's verdict beside Christy's with the agreement in plain words and "Not yet measured
+against TA decisions."; the confidence (High, Medium, Low) with a short reason (for example "89% of the planned answers
+covered; every finding has a quote"); the summary; per scorecard metric Hiku's level beside Christy's, the finding and
+the quotes ("T12: "..."", as text; a quote does not jump to the transcript); and "Questions asked", each question with
+its result (Meets, Does not meet, Answered, Unclear, Not asked), finding and quotes. Every word of a review comes from the
+candidate's call, so the page shows it as text and never as HTML or markdown.
+
+**What it never shows or does.** The answer carries no audit field (who asked, the chat, the run, the cost) and no prompt
+or packet hash. The verdict, the agreement and Christy's recommendation are sent only when `HIKU_REVIEW_SHOW_VERDICT` is
+on. Under an open appeal (decision-use block) the answer is `withheld` and the page says only "Hiku's review is withheld
+while an appeal is open."; under an open restriction or erasure request, or with no review, it is `none` and the page
+shows nothing at all. A review is stale when a newer non-R1 assessment exists, or it is older than 90 days, or the reviewer
+prompt or the packet version changed since. It changes nothing in the scorecard, a recommendation, a status or Ashby.
+
+**Hiding it.** There is no separate switch. `HIKU_REVIEWS_ENABLED=false` (and a restart) makes the route answer 404 and the
+panel disappears (a 404 renders nothing). The stored reviews stay (14.1). The code is `lib/hiku/review/page.ts` (the one
+read), `routes/candidates.ts` (the thin route) and `components/talent/HikuReviewPanel.tsx` (the panel).

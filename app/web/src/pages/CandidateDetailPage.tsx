@@ -56,6 +56,7 @@ import { IntakeBadge } from "../components/talent/ResumeReviewBadge";
 import { LeadLaneBadge } from "../components/talent/LeadLaneBadge";
 import { ashbyWorkflowOf, type AshbyWorkflowRead } from "../components/talent/ashbyWorkflowRead";
 import { ExportReportButton } from "../components/talent/ExportReportButton";
+import { HikuReviewPanel } from "../components/talent/HikuReviewPanel";
 import { PhoneReviewMark } from "../components/review/PhoneReviewMark";
 import { sessionsCarryReviewMark } from "../lib/review-marks";
 import { nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark } from "../lib/review-queue";
@@ -705,6 +706,7 @@ export function CandidateDetailPage() {
               id: "phone",
               label: "Phone screening",
               panel: (
+                <>
                 <TranscriptionSyncWorkspace
                   sessions={sessions}
                   assessments={assessments}
@@ -746,6 +748,13 @@ export function CandidateDetailPage() {
                     ) : null
                   }
                 />
+                {/* M047: Hiku's own reading of the call, below the transcript and scorecard. Admins only, and
+                    read only while this tab is open (the panel stays mounted when another tab opens). */}
+                <HikuReviewPanel
+                  candidateId={candidate.id}
+                  enabled={tab === "phone" && !shared && me.role === "admin" && candidate.id === id}
+                />
+                </>
               ),
             },
             {
