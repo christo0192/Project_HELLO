@@ -720,6 +720,8 @@ class _SceneRuntime:
     m044_at: float | None = None
     tags: dict[str, _Tag] = field(default_factory=dict)
     pending_tag: tuple[str, _Tag] | None = None
+    #: the small-talk compliment picked for the acknowledgement: given once it was spoken (O5)
+    small_talk_pick: tuple[str, str | None] | None = None
     step_out_note_id: str | None = None
     step_out_source: str = "fixed"
     kept_notes: set[str] = field(default_factory=set)
@@ -1655,7 +1657,7 @@ class SceneMixin:
                 if said != line or kept != subject:
                     continue
                 rt.compliments.offers += 1
-                rt.compliments.record(subject, True, packet.note_id)
+                rt.small_talk_pick = (subject, packet.note_id)  # given when spoken (_said)
                 rt.pending_tag = (SMALL_TALK_ACK_MARKER, _Tag(
                     kind="compliment", source="fixed", note_id=packet.note_id, episode_id="cp-1",
                     subject=subject,
@@ -1669,6 +1671,20 @@ class SceneMixin:
         except Exception as exc:  # noqa: BLE001 - the acknowledgement is said without it
             self._scene_fail("small_talk", exc)
             return None
+
+    def _scene_small_talk_said(self) -> None:
+        """O5: the acknowledgement with the compliment has been spoken: the compliment is given
+        (one per interview).  Never raises."""
+        try:
+            rt = self._scene
+            pick = None if rt is None else rt.small_talk_pick
+            if rt is None or pick is None:
+                return
+            rt.small_talk_pick = None
+            if not rt.compliments.given:
+                rt.compliments.record(pick[0], True, pick[1])
+        except Exception as exc:  # noqa: BLE001
+            self._scene_fail("small_talk", exc)
 
     def _scene_record(self, row: dict[str, Any]) -> None:
         """Post one row in the background (never awaited), once per (speaker, turn), then keep
