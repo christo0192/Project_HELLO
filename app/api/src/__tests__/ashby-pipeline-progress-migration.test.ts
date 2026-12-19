@@ -299,6 +299,9 @@ describe('0138 shape', () => {
       // 0223_hiku_read_ta_reasons.sql (Ask Hiku calibration slice 3) replaces hiku_read.application_progress and adds
       // three hiku_read views over the TA feedback copy; it alters none of these tables.
       '0223_hiku_read_ta_reasons.sql',
+      // 0224_r1_identity_speaks.sql (Lexy identity speaks, A0) swaps the utterance kind CHECK for a superset and adds
+      // identity_stats to r1_integrity_health; it touches none of these tables.
+      '0224_r1_identity_speaks.sql',
     ]);
   });
 

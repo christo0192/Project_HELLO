@@ -283,14 +283,15 @@ describe('3. scoring reads only speaker and turn index; scene rows leave her tur
     { speaker: 'bot', transcript_turn_index: 6, kind: 'second_person_ask', note_id: '1-4', subject: null },
   ];
 
-  it('the scorer still reads only speaker and transcript_turn_index', () => {
-    expect(R1_INTEGRITY_UTTERANCE_COLUMNS).toBe('speaker,transcript_turn_index');
+  // A0 P5 (0224): the read also takes `episode_id`, to cap identity-held rows apart from face-held ones.
+  it('the scorer still reads only speaker, transcript_turn_index and episode_id (never the text)', () => {
+    expect(R1_INTEGRITY_UTTERANCE_COLUMNS).toBe('speaker,transcript_turn_index,episode_id');
   });
 
   it('her scene, compliment and second-person turns are left out; every candidate turn stays; the held audit is untouched', () => {
     const { rows, audit } = r1IntegrityTurnsToScore(transcript, [], sceneRows);
     expect(rows.map((r) => r.turn_index)).toEqual([0, 1, 3, 5, 7]);
-    expect(audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 0 });
+    expect(audit).toEqual({ heldApplied: true, heldTurns: 0, candidateTurns: 4, unknownIndex: 0, speakerMismatch: 0, heldAppliedFace: true, heldAppliedIdentity: true, heldTurnsIdentity: 0 });
   });
 
   it('scene rows never count towards the held-turn cap; held rows past half still make the exclusion implausible', () => {

@@ -232,6 +232,129 @@ export function r1LexyComplimentsSwitch(
   return onOff(source, 'R1_LEXY_COMPLIMENTS');
 }
 
+/**
+ * Lexy identity speaks (A0): `R1_LEXY_IDENTITY_FACE`, `R1_LEXY_IDENTITY_VOICE` and
+ * `R1_LEXY_IDENTITY_LIPS`, each read per request.
+ *   unset, blank, `off`   OFF (the default): the bind sends no `identity` block and `/presence` drops
+ *                         any `identity` the watcher posts (every answer is byte-identical to before)
+ *   `log`                 every booking where the camera truth is effective: `log`
+ *   `staff`               staff-trial bookings only (a trial value): `say`; every other booking off
+ *   `on`                  every booking where the camera truth is effective: `say`
+ *   anything else         OFF, fail safe, with one closed alert per read
+ *                         (`r1_lexy_identity_face_invalid`, `..._voice_invalid`, `..._lips_invalid`)
+ * Trimmed, any case. Each adds to `R1_MEET_INTEGRITY` (the booking's mode must be `on` or `observe`)
+ * and to `R1_LEXY_CAMERA_TRUTH` (it must be effective): otherwise the mode is off.
+ */
+export const R1_LEXY_IDENTITY_FACE_INVALID = 'r1_lexy_identity_face_invalid';
+export const R1_LEXY_IDENTITY_VOICE_INVALID = 'r1_lexy_identity_voice_invalid';
+export const R1_LEXY_IDENTITY_LIPS_INVALID = 'r1_lexy_identity_lips_invalid';
+
+export type R1LexyIdentitySetting = 'off' | 'log' | 'staff' | 'on';
+/** One booking's identity mode for one channel: computed by the API only. */
+export type R1LexyIdentityMode = 'off' | 'log' | 'say';
+
+export interface R1LexyIdentityModes {
+  readonly face: R1LexyIdentityMode;
+  readonly voice: R1LexyIdentityMode;
+  readonly lips: R1LexyIdentityMode;
+}
+
+const IDENTITY_SETTINGS: ReadonlySet<string> = new Set(['off', 'log', 'staff', 'on']);
+
+function identitySetting(
+  source: NodeJS.ProcessEnv | undefined,
+  name: string,
+): { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean } {
+  const word = readWord(source, name);
+  if (word.invalid) return Object.freeze({ setting: 'off', invalid: true });
+  if (word.value === null) return Object.freeze({ setting: 'off', invalid: false });
+  if (IDENTITY_SETTINGS.has(word.value)) return Object.freeze({ setting: word.value as R1LexyIdentitySetting, invalid: false });
+  return Object.freeze({ setting: 'off', invalid: true });
+}
+
+/** `R1_LEXY_IDENTITY_FACE` as read now (see above). Never throws. */
+export function r1LexyIdentityFaceSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean } {
+  return identitySetting(source, 'R1_LEXY_IDENTITY_FACE');
+}
+
+/** `R1_LEXY_IDENTITY_VOICE` as read now (see above). Never throws. */
+export function r1LexyIdentityVoiceSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean } {
+  return identitySetting(source, 'R1_LEXY_IDENTITY_VOICE');
+}
+
+/** `R1_LEXY_IDENTITY_LIPS` as read now (see above). Never throws. */
+export function r1LexyIdentityLipsSwitch(
+  source: NodeJS.ProcessEnv = process.env,
+): { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean } {
+  return identitySetting(source, 'R1_LEXY_IDENTITY_LIPS');
+}
+
+/** One channel's mode for one booking (see above). Pure. */
+export function r1LexyIdentityMode(
+  setting: R1LexyIdentitySetting,
+  staffTrial: boolean,
+  cameraTruthEffective: boolean,
+  integrityMode: R1IntegrityMode = 'on',
+): R1LexyIdentityMode {
+  if (cameraTruthEffective !== true || (integrityMode !== 'on' && integrityMode !== 'observe')) return 'off';
+  switch (setting) {
+    case 'log':
+      return 'log';
+    case 'staff':
+      return staffTrial === true ? 'say' : 'off';
+    case 'on':
+      return 'say';
+    default:
+      return 'off';
+  }
+}
+
+/**
+ * The three identity modes of one booking (`{face, voice, lips}`, each `off|log|say`). The three
+ * switches are ALWAYS read, so an invalid one raises its alert (`onInvalid`, once per read) even while
+ * the camera truth or the integrity mode makes every mode off. `integrityMode` defaults to `on`: the
+ * routes that call it have already refused a booking whose integrity mode is off. Never throws.
+ */
+export function r1LexyIdentityModes(
+  staffTrial: boolean,
+  cameraTruthEffective: boolean,
+  options: {
+    readonly source?: NodeJS.ProcessEnv;
+    readonly integrityMode?: R1IntegrityMode;
+    readonly onInvalid?: (category: string) => void;
+  } = {},
+): R1LexyIdentityModes {
+  const source = options.source ?? process.env;
+  const integrityMode = options.integrityMode ?? 'on';
+  const read = (
+    value: { readonly setting: R1LexyIdentitySetting; readonly invalid: boolean },
+    category: string,
+  ): R1LexyIdentityMode => {
+    if (value.invalid && options.onInvalid !== undefined) {
+      try {
+        options.onInvalid(category);
+      } catch {
+        // an alert never breaks a request
+      }
+    }
+    return r1LexyIdentityMode(value.setting, staffTrial, cameraTruthEffective, integrityMode);
+  };
+  return Object.freeze({
+    face: read(r1LexyIdentityFaceSwitch(source), R1_LEXY_IDENTITY_FACE_INVALID),
+    voice: read(r1LexyIdentityVoiceSwitch(source), R1_LEXY_IDENTITY_VOICE_INVALID),
+    lips: read(r1LexyIdentityLipsSwitch(source), R1_LEXY_IDENTITY_LIPS_INVALID),
+  });
+}
+
+/** True when any of the three identity modes is not off. Pure. */
+export function r1LexyIdentityAnyOn(modes: R1LexyIdentityModes): boolean {
+  return modes.face !== 'off' || modes.voice !== 'off' || modes.lips !== 'off';
+}
+
 /** One booking's face mode (see above). Pure. */
 export function r1LexyFaceMode(setting: R1LexyFaceEveryTimeSetting, staffTrial: boolean, cameraTruthEffective: boolean): R1LexyFaceMode {
   if (cameraTruthEffective !== true) return 'off';
