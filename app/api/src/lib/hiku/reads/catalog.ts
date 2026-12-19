@@ -230,7 +230,7 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
     columns: ['id', 'review_id', 'candidate_id', 'decision_use_blocked', 'criterion_key', 'label', 'result',
       'finding', 'evidence', 'confidence'],
     freeText: ['label', 'finding', 'evidence'],
-    comment: "How Ask Hiku's review answered each criterion of the request (review_id = candidate_reviews.id): criterion_key (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance or custom:<hex>), the user's own label, the result (meets, does_not_meet, unclear or not_asked; not_asked is never a no), the finding and the quoted evidence, and the confidence. label, finding and evidence are text built from the user's words and the candidate's own words. Only criteria of a current review. Under a decision-use block the result, finding, evidence and confidence are null. Left out: a candidate under a restriction or erasure request.",
+    comment: "How Ask Hiku's review answered each criterion of the request (review_id = candidate_reviews.id): criterion_key (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance or custom:<hex>), the user's own label, the result (meets, does_not_meet, answered, unclear or not_asked; answered is a question whose answer is in finding; not_asked is never a no), the finding and the quoted evidence, and the confidence. label, finding and evidence are text built from the user's words and the candidate's own words. Only criteria of a current review. Under a decision-use block the result, finding, evidence and confidence are null. Left out: a candidate under a restriction or erasure request.",
   },
 ]);
 
