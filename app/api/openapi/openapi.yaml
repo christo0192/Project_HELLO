@@ -7124,6 +7124,146 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
+  /api/candidates/{id}/hiku-review:
+    get:
+      tags: [candidates]
+      operationId: getCandidateHikuReview
+      summary: Hiku's own review of the candidate's phone screening call, for the candidate page (M047). Admin only; 404 while Ask Hiku or its reviews switch is off.
+      description: "state is none (an open restriction or erasure request, which wins over everything; or no review), withheld (a review exists but an appeal is open: no opinion field is sent) or review. The verdict, the agreement and Christy's recommendation are sent only when verdict_shown is true (HIKU_REVIEW_SHOW_VERDICT); the per-metric levels beside Christy's are always sent. The words (findings, quotes, summary, criteria labels) come from the candidate's call and from whatever any admin asked Hiku, and are shown as text only. No audit id (who asked, the chat, the run, the cost) and no prompt or packet hash is ever sent. A review changes nothing in the scorecard or in Ashby. Not for shared viewers. Cache-Control: no-store."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The page's view of the review.
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [state]
+                    properties:
+                      state: { type: string, enum: [none] }
+                  - type: object
+                    additionalProperties: false
+                    required: [state]
+                    properties:
+                      state: { type: string, enum: [withheld] }
+                  - type: object
+                    additionalProperties: false
+                    required: [state, stale, reviewed_at, confidence, confidence_basis, verdict_shown, summary, metrics, criteria, quotes_dropped, model]
+                    properties:
+                      state: { type: string, enum: [review] }
+                      stale: { type: boolean, description: "A newer non-R1 assessment exists, or the review is older than 90 days, or the reviewer prompt or packet version changed since." }
+                      reviewed_at: { type: string, format: date-time }
+                      confidence: { type: string, enum: [high, medium, low] }
+                      confidence_basis:
+                        type: object
+                        description: "Numbers, booleans and one short code only: answered_ratio, substantive_turns, transcript_cut, session_completed, scorer_partial, decisive_total, decisive_with_quote, quotes_kept, quotes_dropped, dropped_share, cannot_judge_reason."
+                        additionalProperties:
+                          oneOf:
+                            - { type: number }
+                            - { type: boolean }
+                            - { type: string, nullable: true }
+                      verdict_shown: { type: boolean }
+                      verdict: { type: string, enum: [select, borderline, reject, cannot_judge], description: "Only when verdict_shown." }
+                      agreement: { type: string, enum: [agrees, more_positive, more_negative, uncertain, not_comparable], description: "Only when verdict_shown." }
+                      scorer_recommendation: { type: string, enum: [advance, hold, reject], nullable: true, description: "Only when verdict_shown." }
+                      summary: { type: string, maxLength: 2000 }
+                      metrics:
+                        type: array
+                        maxItems: 20
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [key, name, level, scorer_level, finding, evidence]
+                          properties:
+                            key: { type: string, nullable: true }
+                            name: { type: string }
+                            level: { type: integer, minimum: 1, maximum: 4, nullable: true }
+                            scorer_level: { type: integer, minimum: 1, maximum: 4, nullable: true }
+                            finding: { type: string, maxLength: 600 }
+                            evidence:
+                              type: array
+                              maxItems: 6
+                              items:
+                                type: object
+                                additionalProperties: false
+                                required: [turn, quote]
+                                properties:
+                                  turn: { type: integer }
+                                  quote: { type: string, maxLength: 400 }
+                      criteria:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [key, label, result, finding, evidence, confidence]
+                          properties:
+                            key: { type: string, nullable: true }
+                            label: { type: string, maxLength: 120 }
+                            result: { type: string, nullable: true, description: "meets, does_not_meet, answered, unclear or not_asked." }
+                            finding: { type: string, maxLength: 600 }
+                            evidence:
+                              type: array
+                              maxItems: 6
+                              items:
+                                type: object
+                                additionalProperties: false
+                                required: [turn, quote]
+                                properties:
+                                  turn: { type: integer }
+                                  quote: { type: string, maxLength: 400 }
+                            confidence: { type: string, nullable: true }
+                      quotes_dropped: { type: integer, minimum: 0 }
+                      model: { type: string, nullable: true }
+        '400':
+          description: Request validation failed (the id is not a UUID).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Below admin, or a shared view-only visitor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '404':
+          description: The candidate does not exist or is outside the caller's scope, or Ask Hiku or its reviews switch is off (a route that does not exist).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+        '429':
+          description: Rate limited (the candidates bucket).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: hiku_review_read_error. Sanitized; a code is logged, never the error text.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
   /api/whatsapp/overview:
     get:
       tags: [whatsapp]

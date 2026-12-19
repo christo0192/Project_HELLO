@@ -59,7 +59,7 @@ export type HikuToolRefusal = (typeof HIKU_TOOL_REFUSALS)[number];
 
 /** Capabilities whose tools touch candidates, Ashby or dialling: only `live` tools may use them (F10). */
 export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
-  'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits', 'ashby_write',
+  'test_calls', 'ashby_go_live', 'lexy_go_live', 'dialler_control', 'dialler_resume', 'live_edits', 'ashby_write', 'buckets',
 ];
 
 /** Capabilities only `read` tools may use (and every read tool uses one of them). */
@@ -220,6 +220,23 @@ export interface HikuLiveTool<A = Record<string, unknown>> extends HikuToolBase<
    */
   stopAgainNote?: string;
   failedNotice?: string;
+  /**
+   * A fixed sentence for a definite failure with a particular code (a route's own reason), used instead of
+   * `failedNotice` for that code. Each is a fixed sentence (one line, at most 300 characters, no at sign).
+   */
+  failedNotices?: Readonly<Record<string, string>>;
+  /**
+   * After a successful call: a short snake_case code of what really happened (counts), kept as the change-log
+   * row's outcome code when the read-back is not different. Never model text; null for none.
+   */
+  outcomeCode?: (raw: unknown, args: Record<string, unknown>) => string | null;
+  /**
+   * A confirmed action whose outcome stays unknown is read back (reconcile) this many times, then CLOSED as
+   * unclear with `giveUpNotice` (a fixed sentence) and no longer blocks a new action of the chat. Absent: it
+   * stays open (the default for every other live tool).
+   */
+  reconcileGiveUpAfter?: number;
+  giveUpNotice?: string;
   expiredNotice?: string;
   refusedNotice?: string;
   /** S10 review S1: this tool's own card life in seconds (shorter than the default only). */
@@ -322,6 +339,12 @@ export class HikuToolRegistry {
         }
         if (def.checkWhere !== undefined && !fixedLabel(def.checkWhere)) throw new Error(`hiku_tool_check_where_invalid:${def.name}`);
         if (def.previewFailedNotice !== undefined && !fixedSentence(def.previewFailedNotice)) throw new Error(`hiku_tool_preview_notice_invalid:${def.name}`);
+        for (const [code, sentence] of Object.entries(def.failedNotices ?? {})) {
+          if (!/^[a-z][a-z0-9_]{0,63}$/.test(code) || !fixedSentence(sentence)) throw new Error(`hiku_tool_notice_invalid:${def.name}:failedNotices`);
+        }
+        if (def.reconcileGiveUpAfter !== undefined && (!Number.isInteger(def.reconcileGiveUpAfter) || def.reconcileGiveUpAfter < 1 || def.reconcileGiveUpAfter > 20 || !fixedSentence(def.giveUpNotice))) {
+          throw new Error(`hiku_tool_give_up_invalid:${def.name}`);
+        }
         for (const key of ['unknownNotice', 'failedNotice', 'expiredNotice', 'refusedNotice'] as const) {
           if (def[key] !== undefined && !fixedSentence(def[key])) throw new Error(`hiku_tool_notice_invalid:${def.name}:${key}`);
         }

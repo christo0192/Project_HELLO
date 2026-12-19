@@ -59,6 +59,8 @@ const MULTI: Readonly<Record<string, ReadonlyArray<Exclude<HikuAgentArea, 'actio
 const PREFIX: ReadonlyArray<readonly [string, Exclude<HikuAgentArea, 'actions'>]> = [
   ['candidates.', 'candidates'],
   ['candidate.', 'candidates'],
+  // A bucket is a saved set of candidates. Its two writes are live tools, so under a "My Hiku agent" they also need Actions.
+  ['bucket.', 'candidates'],
   ['agents.', 'agents'],
   ['scorecard.', 'agents'],
   ['scorebar.', 'agents'],

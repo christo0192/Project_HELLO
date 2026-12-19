@@ -554,6 +554,12 @@ export class FixtureRouteClient {
   /** The halt state answer (GET /api/phone/halt-state), changed by halt and clear (0110's rule). */
   haltState: { admission: { control_present: boolean; halted: boolean; halt_reason: string | null } } & Record<string, unknown> = { ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null } };
   readonly scorecards = new Map<string, unknown>();
+  /** The user's candidate buckets (routes/buckets.ts), changed by create and add-members like the database behind them. */
+  readonly buckets: Array<Record<string, unknown>> = [
+    { id: 'bbbbbbbb-0000-4000-8000-000000000001', name: 'Week one shortlist', colour: 'blue', kind: 'picked', owner_name: 'Dana Example', mine: true, size: 2, marked: 0, messages: 0, last_message_at: null, shared_with: 0, is_new: false, shared_at: null },
+    { id: 'bbbbbbbb-0000-4000-8000-000000000002', name: 'Colleague favourites', colour: 'green', kind: 'picked', owner_name: 'Sam Colleague', mine: false, size: 4, marked: 1, messages: 2, last_message_at: null, shared_with: null, is_new: false, shared_at: '2026-12-10T08:00:00.000Z' },
+  ];
+  private readonly bucketMembers = new Map<string, Set<string>>();
   /**
    * M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). Calibration slice 3: a
    * query `from` a view listed in db_query_by_from gets that view's answer (the TA's stored reasons); the
@@ -759,6 +765,30 @@ export class FixtureRouteClient {
       health.admission = { ...this.haltState.admission };
       if (this.haltState.admission.halted && health.engagements_by_state) health.engagements_by_state = { ...health.engagements_by_state, dialing: 0 };
       return { status: 200, body: health };
+    }
+    // Candidate buckets (routes/buckets.ts): the list, create (409 name_taken), and add-only members.
+    if (method === 'GET' && path === '/api/buckets') return { status: 200, body: { buckets: this.buckets } };
+    if (method === 'POST' && path === '/api/buckets') {
+      const name = typeof b.name === 'string' ? b.name.trim() : '';
+      if (name === '') return { status: 422, body: { error: 'invalid_name' } };
+      if (this.buckets.some((x) => x.mine === true && String(x.name).toLowerCase() === name.toLowerCase())) return { status: 409, body: { error: 'name_taken' } };
+      const ids = Array.isArray(b.candidate_ids) ? [...new Set(b.candidate_ids as string[])] : [];
+      const row = { id: randomUUID(), name, colour: 'terracotta', kind: 'picked', owner_name: 'Dana Example', mine: true, size: ids.length, marked: 0, messages: 0, last_message_at: null, shared_with: 0, is_new: false, shared_at: null };
+      this.buckets.push(row);
+      this.bucketMembers.set(row.id, new Set(ids));
+      return { status: 201, body: { bucket: row, added: ids.length, skipped: 0 } };
+    }
+    const bm = /^\/api\/buckets\/([0-9a-f-]{36})\/members$/.exec(path);
+    if (bm && method === 'POST') {
+      const row = this.buckets.find((x) => x.id === bm[1] && x.mine === true);
+      if (!row) return { status: 404, body: { error: 'not_found' } };
+      const members = this.bucketMembers.get(bm[1]) ?? new Set<string>();
+      const before = members.size;
+      for (const id of Array.isArray(b.add) ? (b.add as string[]) : []) members.add(id);
+      this.bucketMembers.set(bm[1], members);
+      const size = Number(row.size) + (members.size - before);
+      row.size = size;
+      return { status: 200, body: { added: members.size - before, removed: 0, skipped: 0, size } };
     }
     const m = MAPPING_WRITE_RE.exec(path);
     if (m && method === 'POST') {

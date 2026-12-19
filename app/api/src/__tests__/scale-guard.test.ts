@@ -1042,6 +1042,8 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/candidates/:id/ashby-workflow': ONE_CANDIDATE,
   // 0216 (M050): one database function keyed by the candidate (their WhatsApp threads); no id-list read.
   '/api/candidates/:id/whatsapp': ONE_CANDIDATE,
+  // M047: one candidate's one current review (a key read) and its criteria; the chunked reads are in lib/hiku/review/.
+  '/api/candidates/:id/hiku-review': ONE_CANDIDATE,
   // M050: Meta's subscription handshake compares a token and echoes a challenge; it reads no data at all.
   '/api/integrations/whatsapp/webhook': 'a handshake: compares one token, echoes one value; no database read',
   // 0222 (M052 WhatsApp page, dark): each is ONE database function call that pages or bounds in SQL

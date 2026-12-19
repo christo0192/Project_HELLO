@@ -24,6 +24,7 @@ import { createReadTools } from './read-tools.js';
 import type { HikuToolContext, HikuToolDefinition } from './registry.js';
 import { createPipelineTools, HIKU_PIPELINE_ROUTES } from './pipeline-tools.js';
 import type { HikuPipelineReader } from '../pipeline-store.js';
+import { createBucketTools, HIKU_BUCKET_ROUTE_LIST } from './bucket-tools.js';
 import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
 import { createReviewTools, type HikuReviewToolDeps } from './review-tools.js';
 import { createSetupTools, HIKU_TOOL_ROUTES, type HikuSetupToolDeps } from './setup-tools.js';
@@ -48,6 +49,8 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...HIKU_ASHBY_WRITE_ROUTE_LIST,
   // Calibration slice 1: job.pipeline (the list's facets and page, the halt state, the jobs' names).
   ...Object.values(HIKU_PIPELINE_ROUTES),
+  // Candidate buckets: the list, create, and add-only members (nothing else of /api/buckets).
+  ...HIKU_BUCKET_ROUTE_LIST,
 ]);
 
 export interface HikuToolSetDeps {
@@ -109,6 +112,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     // Calibration slice 1: job.pipeline (reads), where everyone in one job is and why.
     ...createPipelineTools({ routes, clock, facts: deps.pipeline.facts }),
     // M047 S5: Hiku's own review of a screening call (HIKU_REVIEWS_ENABLED, off; continuous engine only).
+    // Candidate buckets (HIKU_BUCKETS_ENABLED, off; bucket.list is a read): both engines.
+    ...createBucketTools({ routes }),
     ...(deps.reviews ? createReviewTools({ routes, ...deps.reviews }) : []),
     ...(deps.extraTools ?? []),
   ];

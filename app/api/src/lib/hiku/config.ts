@@ -46,6 +46,8 @@ export const HIKU_CAPABILITIES = [
   'ashby_write',
   // M047 S5: Hiku's own review of a candidate's screening call (the reviewer job and review.start / review.results).
   'reviews',
+  // Candidate buckets (owner, 2026-12-19): bucket.create and bucket.add_candidates, each after one click.
+  'buckets',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -66,6 +68,7 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   user_agents: { name: 'HIKU_USER_AGENTS_ENABLED', default: false },
   ashby_write: { name: 'HIKU_ASHBY_WRITE_ENABLED', default: false },
   reviews: { name: 'HIKU_REVIEWS_ENABLED', default: false },
+  buckets: { name: 'HIKU_BUCKETS_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

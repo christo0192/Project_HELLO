@@ -266,10 +266,12 @@ export interface StoredReview {
   quotesDropped: number;
   injectionSeen: boolean;
   createdAt: string;
+  /** The model that wrote the review (display only), when the read carries it. */
+  model?: string | null;
   criteria: StoredReviewCriterion[];
 }
 
-const REVIEW_COLUMNS = 'id, candidate_id, session_id, assessment_id, assessment_revision, packet_sha256, packet_version, reviewer_prompt_sha256, verdict, scorer_recommendation, agreement, confidence, confidence_basis, metrics, summary, quotes_dropped, injection_seen, created_at';
+const REVIEW_COLUMNS = 'id, candidate_id, session_id, assessment_id, assessment_revision, packet_sha256, packet_version, reviewer_prompt_sha256, verdict, scorer_recommendation, agreement, confidence, confidence_basis, metrics, summary, quotes_dropped, injection_seen, model, created_at';
 const CRITERION_COLUMNS = 'criterion_key, label, result, finding, evidence, confidence';
 
 type Row = Record<string, unknown>;
@@ -304,6 +306,7 @@ function toStoredReview(row: Row, criteriaRows: readonly Row[]): StoredReview {
     quotesDropped: typeof row.quotes_dropped === 'number' ? row.quotes_dropped : 0,
     injectionSeen: row.injection_seen === true,
     createdAt: created,
+    ...(str(row.model) ? { model: str(row.model) } : {}),
     criteria: criteriaRows.flatMap((c) => {
       const key = str(c.criterion_key);
       const label = str(c.label);
