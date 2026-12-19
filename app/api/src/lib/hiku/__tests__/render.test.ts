@@ -27,7 +27,7 @@ import { fakeTools, hikuTestConfig, newToolState } from './helpers.js';
 // offering it) and the TA's stored reasons read first for the whole group (READS). Slice 3 review: no per-step number
 // of its own, refusals' own limits quoted, only a check that answers the question asked is run rather than offered,
 // counts by aggregate and text in small batches (a result has no next page), "No other live action is retried".
-const SYSTEM_MD_SHA256 = '5b33fe49678d4bfe8f36cbc570106eef2cef5706fa2434fa7142b2c029ac17fa';
+const SYSTEM_MD_SHA256 = '4a1b49f966cf26a7679980e0a5ed34b5d82d66da7aa9b7b19f8d471ad1c4a7ac';
 
 const AT = String.fromCharCode(64);
 

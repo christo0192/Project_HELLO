@@ -280,6 +280,8 @@ export function shapeChanges(raw: unknown): { data: Rec; untrusted?: Array<{ sou
       source: x.source ?? null,
       target_kind: x.targetKind ?? null,
       outcome: x.outcome ?? null,
+      // What really happened, when the tool kept it (the bucket tools: added, skipped, already there).
+      outcome_code: typeof x.outcomeCode === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(x.outcomeCode) ? x.outcomeCode : null,
     };
   });
   const lines = rows.slice(0, 50).map((r, i) => {

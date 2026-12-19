@@ -1101,25 +1101,46 @@ asked for a copilot that helps with this.
 so the route and the database decide what that user may do:
 - `bucket.list` (read): the user's buckets and those shared with them: how many candidates, whether the user owns it
   (names are untrusted text).
-- `bucket.create` (live, one click): a new bucket of the user's own with a name (200 characters at most) and, optionally,
-  all the candidates for it (500 at most, the route's own limits).
+- `bucket.create` (live, one click): a new bucket of the user's own with a name and, optionally, the candidates for it.
 - `bucket.add_candidates` (live, one click): adds candidates to a bucket the user owns. Add only.
 
-**One card per bucket action, however many candidates.** The card names the bucket and how many candidates (and, for an
-add, what it holds now). After the click confirm.ts writes the change-log row (account, bucket name, before and after),
-calls the route once, then reads the bucket list back and compares the size. A name the user already has, or a
-bucket that is not theirs, is refused before any card with a plain sentence; a route refusal at the click (a shared
-viewer, a taken name, a full bucket) says nothing was changed. The reply may not say the bucket exists before the
-click (the claims guard watches "I've created the bucket" and the third-person forms).
+**Limits are the database's** (migration 0225, not the route's looser checks): a name is 1 to 60 characters, trimmed,
+with no control characters; a user has at most 100 buckets and cannot have two with the same name (case ignored); a
+bucket holds at most 500 candidates; one call carries at most 500. A name too long is refused before any card; a name
+already taken, 100 buckets already, or a full bucket is refused at the card with its own sentence. At the click the
+route's own refusal reason (`invalid_name`, `bucket_limit`, a taken name, a full bucket, not found, a shared view) is
+passed through and each has its own plain sentence.
+
+**One card per bucket action, up to 500 candidates per call.** The card names the bucket, how many candidates, and
+up to 10 of their names followed by "and N more" (names read from the product's candidate read with the user's own
+token at the card, at most 10 lookups); it says in one line that candidates the user cannot see, and ones already in
+the bucket, are skipped. After the click confirm.ts writes the change-log row (account, bucket name as the user typed
+it, before and after), calls the route once, then reads the bucket list back and compares the size.
+
+**The outcome is the real one.** The route's `added` and `skipped` are what Hiku reports (and "already in the bucket"
+is what is left of the request). The change-log row's outcome code keeps them (`created_added_3_skipped_2`,
+`created_empty_skipped_5`, `added_4_skipped_2_present_1`). A bucket created with none of the candidates added is
+reported as created but empty. Adding to an existing bucket and adding nobody is NOT a success: the action ends
+failed (`nothing_added`), Hiku says nothing was added and why, and no "it is done" claim is allowed.
+
+**Unclear outcomes.** If the route's answer is lost (a timeout, a 5xx), the next turn reads the bucket back: an add is
+applied when the bucket's size is above the card's size-before (adding again is safe when it is not); a create is
+found by its name, which was free when the card was built (the bucket list holds no creation time). After three
+read-backs that cannot be answered the action is closed as unclear, the user is told once to check the bucket on the
+Candidates page, and it no longer blocks later bucket actions in the chat.
 
 **What Hiku cannot do, by construction.** Share a bucket by e-mail, remove candidates, rename or recolour, archive,
-move candidates between buckets, post a mark or a message. A test lists the only three route templates the tools file
-may call (`GET /api/buckets`, `POST /api/buckets`, `POST /api/buckets/:id/members` with `add`); the model is told to
-say the user does the rest on the Candidates page. A bucket changes nothing in Ashby or on a scorecard.
+move candidates between buckets, post a mark or a message. The route client's closed list holds only three bucket
+routes (`GET /api/buckets`, `POST /api/buckets`, `POST /api/buckets/:id/members` with `add`), and a test proves every
+other one is refused before it leaves; the model is told to say the user does the rest on the Candidates page. A
+bucket changes nothing in Ashby or on a scorecard. Bucket writes are not counted by the daily Ashby write cap; they
+are limited by the database's 100-bucket and 500-per-call limits and by one click each.
 
 **Roles and switch.** Interviewers and admins (the chat's own roles); a shared viewer has no chat and the route refuses
-them anyway. `HIKU_BUCKETS_ENABLED` (default off) gates the two writes; both are `live` tools on a live capability, so
-they can only ever be carded. No migration: the change log keeps its own columns (the target kind is left empty).
+them anyway. Under a "My Hiku agent" the two writes also need its Actions area (`bucket.` tools belong to the
+Candidates area). `HIKU_BUCKETS_ENABLED` (default off) gates the two writes; both are `live` tools on a live
+capability, so they can only ever be carded. No migration: the change log's target kind is left empty (its CHECK has no
+bucket kind), and the bucket's name is kept as the user typed it.
 
 **Switch on / off.** On the API app set `HIKU_BUCKETS_ENABLED=true` and restart; off: unset it and restart (the buckets
 stay; `bucket.list` keeps reading). Evaluation case `x1-bucket-create` (`--on buckets`) in section 6.

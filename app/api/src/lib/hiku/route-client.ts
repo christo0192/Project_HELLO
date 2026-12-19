@@ -53,6 +53,12 @@ export interface HikuRouteSpec {
   readonly params: Readonly<Record<string, HikuRouteParamKind>>;
   /** The query keys this route may be given (GET only), each with its kind. None when absent. */
   readonly query?: Readonly<Record<string, HikuRouteQueryKind>>;
+  /**
+   * A refusal of this route carries its own reason (`{ "error": "name_taken" }`): the failed result's code is that
+   * reason (lower-case letters, digits and underscores only) instead of the generic one for the status. Only the
+   * candidate-bucket routes ask for it; every other route keeps `not_found`, `conflict` and the rest.
+   */
+  readonly reasonOnError?: true;
 }
 
 const QUERY_KIND_RE: Readonly<Record<HikuRouteQueryKind, RegExp>> = Object.freeze({
@@ -392,7 +398,17 @@ export class HikuRouteClient {
       return failed(timeout.aborted ? 'timeout' : 'transport_error', response.status);
     }
     if (text === null) return failed('response_too_large', response.status);
-    if (response.status < 200 || response.status > 299) return failed(statusCode(response.status), response.status);
+    if (response.status < 200 || response.status > 299) {
+      if (spec.reasonOnError === true && response.status >= 400 && response.status < 500 && response.status !== 408) {
+        try {
+          const reason = (JSON.parse(text) as { error?: unknown }).error;
+          if (typeof reason === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(reason)) return failed(reason, response.status);
+        } catch {
+          // No readable reason: the generic code for the status.
+        }
+      }
+      return failed(statusCode(response.status), response.status);
+    }
     let raw: unknown;
     try {
       raw = JSON.parse(text);

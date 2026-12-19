@@ -63,6 +63,8 @@ export interface HikuVerifyInput<A = Record<string, unknown>> {
   /** The handler's raw answer; null when reconciling a confirmed action with no result (R30). */
   raw: unknown;
   ctx: HikuToolContext;
+  /** The card the user confirmed (its stored preview), for a read-back that compares with what the card said. */
+  preview?: Record<string, unknown>;
   /**
    * `after_execute`: right after a successful handler; `reconcile`: read-back only, for an action whose
    * outcome is not known (a crash or an indeterminate answer). In `reconcile` an answer of `pending`

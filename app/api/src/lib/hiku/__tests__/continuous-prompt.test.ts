@@ -16,7 +16,7 @@ import { ScriptedTurnDriver } from '../scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../session-store.js';
 
 /** Change only with the prompt, in the same commit, saying why. (M047 S5/S7: the REVIEWS paragraph and the CANDIDATES line on hearing calls.) */
-const SYSTEM_CONTINUOUS_MD_SHA256 = 'af4f7e10d2d39284a4a1df706aec9cb8a3758fc6a91afedabcf3882e5b3c679a';
+const SYSTEM_CONTINUOUS_MD_SHA256 = 'eb3808a6783b2add9bf13d7f5f11aefb1f4f0d1b78735698500136b8d7316c56';
 
 /** The system.md lines the continuous prompt leaves out or rewrites, and why. */
 const LIFTED: ReadonlyArray<[string, string]> = [
