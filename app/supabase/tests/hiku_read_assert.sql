@@ -595,6 +595,7 @@ select '02290000-0000-4000-8000-0000000000a3', a.candidate_id, a.session_id, a.i
   from screening_v2.assessments a left join screening_v2.call_sessions s on s.id = a.session_id
  where a.candidate_id = '02010000-0000-4000-8000-0000000000c3' and s.interview_round_id is null
  order by a.created_at desc, a.id asc limit 1;
+update screening_v2.hiku_candidate_reviews set injection_seen = true where id = '02290000-0000-4000-8000-0000000000a2';
 insert into screening_v2.hiku_review_criteria (review_id, criterion_key, label, result, finding, evidence, confidence)
 values
   ('02290000-0000-4000-8000-0000000000a1', 'night_shift_ok', 'Okay with night shifts', 'meets', 'Said yes to nights.', '[{"turn":4,"quote":"night is fine"}]'::jsonb, 'high'),
@@ -609,16 +610,18 @@ declare j json;
 begin
   -- Reviews: c1's current one in full, c2's with every verdict field null, c4 (restriction request) and the
   -- superseded row left out.
-  j := screening_v2.hiku_read_query($q$select t0.candidate_id as candidate_id, t0.decision_use_blocked as decision_use_blocked, t0.scorer_recommendation as scorer_recommendation, t0.verdict as verdict, t0.agreement as agreement, t0.confidence as confidence, t0.confidence_basis as confidence_basis, t0.metrics as metrics, left(t0.summary, 2000) as summary, t0.quotes_dropped as quotes_dropped, t0.stale as stale from hiku_read.candidate_reviews t0 where t0.candidate_id in ('02010000-0000-4000-8000-0000000000c1'::uuid, '02010000-0000-4000-8000-0000000000c2'::uuid, '02010000-0000-4000-8000-0000000000c4'::uuid) order by 1 asc nulls last limit 51$q$);
+  j := screening_v2.hiku_read_query($q$select t0.candidate_id as candidate_id, t0.decision_use_blocked as decision_use_blocked, t0.scorer_recommendation as scorer_recommendation, t0.verdict as verdict, t0.agreement as agreement, t0.confidence as confidence, t0.confidence_basis as confidence_basis, t0.metrics as metrics, left(t0.summary, 2000) as summary, t0.quotes_dropped as quotes_dropped, t0.injection_seen as injection_seen, t0.stale as stale from hiku_read.candidate_reviews t0 where t0.candidate_id in ('02010000-0000-4000-8000-0000000000c1'::uuid, '02010000-0000-4000-8000-0000000000c2'::uuid, '02010000-0000-4000-8000-0000000000c4'::uuid) order by 1 asc nulls last limit 51$q$);
   perform _hkr.eq('reviews: c1 and c2 only (c4 restricted, the superseded row left out)', json_array_length(j -> 'rows')::text, '2');
   perform _hkr.eq('c1 review in full',
     (j -> 'rows' -> 0 ->> 'decision_use_blocked') || '/' || (j -> 'rows' -> 0 ->> 'scorer_recommendation') || '/' || (j -> 'rows' -> 0 ->> 'verdict') || '/' || (j -> 'rows' -> 0 ->> 'agreement') || '/' || (j -> 'rows' -> 0 ->> 'confidence')
-      || '/' || (j -> 'rows' -> 0 ->> 'summary') || '/' || (j -> 'rows' -> 0 -> 'metrics' -> 0 ->> 'key'),
-    'false/advance/select/agrees/high/Clear and direct answers./communication');
+      || '/' || (j -> 'rows' -> 0 ->> 'summary') || '/' || (j -> 'rows' -> 0 -> 'metrics' -> 0 ->> 'key')
+      || '/' || (j -> 'rows' -> 0 ->> 'quotes_dropped') || '/' || (j -> 'rows' -> 0 ->> 'injection_seen'),
+    'false/advance/select/agrees/high/Clear and direct answers./communication/0/false');
   perform _hkr.eq('c2 (decision-use block): the row stays, every verdict field is null',
     (j -> 'rows' -> 1 ->> 'decision_use_blocked') || '/' || coalesce(j -> 'rows' -> 1 ->> 'scorer_recommendation', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'verdict', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'agreement', '-')
-      || '/' || coalesce(j -> 'rows' -> 1 ->> 'confidence', '-') || '/' || coalesce((j -> 'rows' -> 1 ->> 'confidence_basis'), '-') || '/' || coalesce((j -> 'rows' -> 1 ->> 'metrics'), '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'summary', '-'),
-    'true/-/-/-/-/-/-/-');
+      || '/' || coalesce(j -> 'rows' -> 1 ->> 'confidence', '-') || '/' || coalesce((j -> 'rows' -> 1 ->> 'confidence_basis'), '-') || '/' || coalesce((j -> 'rows' -> 1 ->> 'metrics'), '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'summary', '-')
+      || '/' || coalesce(j -> 'rows' -> 1 ->> 'quotes_dropped', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'injection_seen', '-'),
+    'true/-/-/-/-/-/-/-/-/-');
   perform _hkr.eq('no text of a blocked, restricted or superseded review reaches the result',
     (select count(*)::text from json_array_elements(j -> 'rows') r where position('Hidden' in r::text) > 0 or position('Restricted' in r::text) > 0 or position('Superseded' in r::text) > 0), '0');
   perform _hkr.eq('c1 is current at first', (j -> 'rows' -> 0 ->> 'stale'), 'false');

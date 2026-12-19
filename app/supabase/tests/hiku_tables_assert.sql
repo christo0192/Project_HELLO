@@ -911,13 +911,13 @@ end $$;
 --    candidate's erasure (reviews and criteria go, the run row stays); no key to sessions or assessments.
 --    The views over them are asserted in hiku_read_assert.sql.
 -- ═══════════════════════════════════════════════════════════════════════
-create table _hks.t26 (name text primary key);
-insert into _hks.t26 values ('hiku_candidate_reviews'), ('hiku_review_criteria'), ('hiku_review_runs');
+create table _hks.review_tables (name text primary key);
+insert into _hks.review_tables values ('hiku_candidate_reviews'), ('hiku_review_criteria'), ('hiku_review_runs');
 
 do $$
 declare r record;
 begin
-  for r in select name from _hks.t26 loop
+  for r in select name from _hks.review_tables loop
     if not exists (
       select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
        where n.nspname = 'screening_v2' and c.relname = r.name and c.relkind = 'r' and c.relrowsecurity
@@ -954,27 +954,49 @@ begin
           join pg_class src on src.oid = k.conrelid
           join pg_class dst on dst.oid = k.confrelid
          where k.contype = 'f'
-           and k.conrelid in (select ('screening_v2.' || name)::regclass from _hks.t26)) keys)
+           and k.conrelid in (select ('screening_v2.' || name)::regclass from _hks.review_tables)) keys)
      is distinct from 'hiku_candidate_reviews->candidates:c,hiku_review_criteria->hiku_candidate_reviews:c' then
     raise exception '0229 posture: unexpected key set';
   end if;
   -- Nothing existing points at these tables.
   if exists (
     select 1 from pg_constraint k
-     where k.contype = 'f' and k.confrelid in (select ('screening_v2.' || name)::regclass from _hks.t26)
-       and k.conrelid not in (select ('screening_v2.' || name)::regclass from _hks.t26)
+     where k.contype = 'f' and k.confrelid in (select ('screening_v2.' || name)::regclass from _hks.review_tables)
+       and k.conrelid not in (select ('screening_v2.' || name)::regclass from _hks.review_tables)
   ) then
     raise exception '0229 posture: an existing table has a key to a review table';
   end if;
   -- The indexes the later sweeper and the reads rely on.
   if (select count(*) from pg_indexes where schemaname = 'screening_v2' and indexname in (
-        'uq_hiku_candidate_reviews_current', 'idx_hiku_candidate_reviews_candidate', 'idx_hiku_candidate_reviews_superseded',
-        'idx_hiku_candidate_reviews_created', 'idx_hiku_review_runs_created')) <> 5 then
+        'uq_hiku_candidate_reviews_one_current', 'idx_hiku_candidate_reviews_candidate', 'idx_hiku_candidate_reviews_superseded',
+        'idx_hiku_candidate_reviews_created', 'idx_hiku_candidate_reviews_run', 'idx_hiku_review_runs_requester',
+        'idx_hiku_review_runs_created')) <> 7 then
     raise exception '0229 posture: an index is missing';
   end if;
-  if not exists (select 1 from pg_indexes where schemaname = 'screening_v2' and indexname = 'uq_hiku_candidate_reviews_current'
+  if not exists (select 1 from pg_indexes where schemaname = 'screening_v2' and indexname = 'uq_hiku_candidate_reviews_one_current'
+                  and indexdef like 'CREATE UNIQUE INDEX%' and indexdef like '%(candidate_id)%'
                   and indexdef like '%WHERE (superseded_at IS NULL)%') then
-    raise exception '0229 posture: the unique index is not partial on superseded_at is null';
+    raise exception '0229 posture: the unique index is not one current review per candidate (unique on candidate_id where superseded_at is null)';
+  end if;
+  -- The two partial indexes have the shape the sweeper and the run progress read through.
+  if not exists (select 1 from pg_indexes where schemaname = 'screening_v2' and indexname = 'idx_hiku_candidate_reviews_run'
+                  and indexdef like '%(run_id)%' and indexdef like '%WHERE (run_id IS NOT NULL)%')
+     or not exists (select 1 from pg_indexes where schemaname = 'screening_v2' and indexname = 'idx_hiku_review_runs_requester'
+                  and indexdef like '%(requested_by, created_at DESC)%') then
+    raise exception '0229 posture: a run or requester index has the wrong shape';
+  end if;
+  -- The one write path: plain plpgsql, SECURITY INVOKER, no SET clause (the migration role is not a superuser),
+  -- executable by service_role only.
+  if not exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'screening_v2' and p.proname = 'hiku_review_store'
+       and p.prolang = (select oid from pg_language where lanname = 'plpgsql')
+       and not p.prosecdef and p.proconfig is null
+       and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
+       and has_function_privilege('service_role', p.oid, 'execute')
+       and not exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0)
+  ) then
+    raise exception '0229 posture: hiku_review_store is not a plain invoker function executable by service_role only';
   end if;
   raise notice 'hiku 0229: posture ok (3 tables RLS on, no policy, service_role select/insert/update/delete only; keys: candidate and review only; indexes)';
 end $$;
@@ -986,9 +1008,11 @@ set local role anon;
 select _hks.rejects('anon reads reviews', 'select count(*) from screening_v2.hiku_candidate_reviews', '42501', null);
 select _hks.rejects('anon reads criteria', 'select count(*) from screening_v2.hiku_review_criteria', '42501', null);
 select _hks.rejects('anon reads runs', 'select count(*) from screening_v2.hiku_review_runs', '42501', null);
+select _hks.rejects('anon stores a review', $q$select screening_v2.hiku_review_store('{}'::jsonb, '[]'::jsonb)$q$, '42501', null);
 reset role;
 set local role authenticated;
 select _hks.rejects('authenticated reads reviews', 'select count(*) from screening_v2.hiku_candidate_reviews', '42501', null);
+select _hks.rejects('authenticated stores a review', $q$select screening_v2.hiku_review_store('{}'::jsonb, '[]'::jsonb)$q$, '42501', null);
 select _hks.rejects('authenticated writes runs', 'insert into screening_v2.hiku_review_runs (requested_by, candidate_count) values (gen_random_uuid(), 1)', '42501', null);
 reset role;
 
@@ -1031,6 +1055,7 @@ begin
   perform _hks.rejects('agreement', format('update screening_v2.hiku_candidate_reviews set agreement = %L where id = %L', 'override', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_agreement');
   perform _hks.rejects('confidence', format('update screening_v2.hiku_candidate_reviews set confidence = %L where id = %L', 'certain', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_confidence');
   perform _hks.rejects('basis not an object', format('update screening_v2.hiku_candidate_reviews set confidence_basis = %L::jsonb where id = %L', '[]', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_basis');
+  perform _hks.rejects('basis over 4 KB', format('update screening_v2.hiku_candidate_reviews set confidence_basis = jsonb_build_object(%L, repeat(%L, 4100)) where id = %L', 'k', 'x', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_basis');
   perform _hks.rejects('metrics not an array', format('update screening_v2.hiku_candidate_reviews set metrics = %L::jsonb where id = %L', '{}', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_metrics');
   perform _hks.rejects('metrics over 32 KB', format('update screening_v2.hiku_candidate_reviews set metrics = (select jsonb_agg(repeat(%L, 100)) from generate_series(1, 400)) where id = %L', 'x', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_metrics');
   perform _hks.rejects('criteria seen', format('update screening_v2.hiku_candidate_reviews set criteria_seen = array_fill(%L::text, array[17]) where id = %L', 'night_shift_ok', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_criteria_seen');
@@ -1039,8 +1064,10 @@ begin
   perform _hks.rejects('cost', format('update screening_v2.hiku_candidate_reviews set cost_usd = -0.01 where id = %L', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_cost');
   perform _hks.rejects('superseded before created', format('update screening_v2.hiku_candidate_reviews set superseded_at = created_at - interval %L where id = %L', '1 second', v_rev), 'check_violation', 'chk_hiku_candidate_reviews_superseded');
   -- The limits themselves are allowed.
-  update screening_v2.hiku_candidate_reviews set summary = repeat('x', 600), metrics = (select jsonb_agg(repeat('x', 100)) from generate_series(1, 300)) where id = v_rev::uuid;
-  update screening_v2.hiku_candidate_reviews set summary = 'Answered every question clearly.', metrics = '[{"key":"communication","level":3,"finding":"Clear.","evidence":[]}]'::jsonb where id = v_rev::uuid;
+  update screening_v2.hiku_candidate_reviews set summary = repeat('x', 600), metrics = (select jsonb_agg(repeat('x', 100)) from generate_series(1, 300)),
+         confidence_basis = jsonb_build_object('k', repeat('x', 4000)) where id = v_rev::uuid;
+  update screening_v2.hiku_candidate_reviews set summary = 'Answered every question clearly.', metrics = '[{"key":"communication","level":3,"finding":"Clear.","evidence":[]}]'::jsonb,
+         confidence_basis = '{}'::jsonb where id = v_rev::uuid;
 
   perform _hks.rejects('criterion key outside the list', format('update screening_v2.hiku_review_criteria set criterion_key = %L where review_id = %L and criterion_key = %L', 'age_under_30', v_crit, 'night_shift_ok'), 'check_violation', 'chk_hiku_review_criteria_key');
   perform _hks.rejects('custom key must be 12 hex', format('update screening_v2.hiku_review_criteria set criterion_key = %L where review_id = %L and criterion_key = %L', 'custom:xyz', v_crit, 'night_shift_ok'), 'check_violation', 'chk_hiku_review_criteria_key');
@@ -1049,33 +1076,32 @@ begin
   perform _hks.rejects('result', format('update screening_v2.hiku_review_criteria set result = %L where review_id = %L and criterion_key = %L', 'no', v_crit, 'night_shift_ok'), 'check_violation', 'chk_hiku_review_criteria_result');
   perform _hks.rejects('finding over 300', format('update screening_v2.hiku_review_criteria set finding = repeat(%L, 301) where review_id = %L and criterion_key = %L', 'x', v_crit, 'night_shift_ok'), 'check_violation', 'chk_hiku_review_criteria_finding');
   perform _hks.rejects('evidence not an array', format('update screening_v2.hiku_review_criteria set evidence = %L::jsonb where review_id = %L and criterion_key = %L', '{}', v_crit, 'night_shift_ok'), 'check_violation', 'chk_hiku_review_criteria_evidence');
+  perform _hks.rejects('evidence over 8 KB', format('update screening_v2.hiku_review_criteria set evidence = (select jsonb_agg(repeat(%L, 100)) from generate_series(1, 90)) where review_id = %L and criterion_key = %L', 'x', v_crit, 'night_shift_ok'), 'check_violation', 'chk_hiku_review_criteria_evidence');
   perform _hks.rejects('criteria confidence', format('update screening_v2.hiku_review_criteria set confidence = %L where review_id = %L and criterion_key = %L', 'sure', v_crit, 'night_shift_ok'), 'check_violation', 'chk_hiku_review_criteria_confidence');
 
   perform _hks.rejects('run count over 100', format('update screening_v2.hiku_review_runs set candidate_count = 101 where id = %L', v_run), 'check_violation', 'chk_hiku_review_runs_count');
   perform _hks.rejects('run criteria not an array', format('update screening_v2.hiku_review_runs set criteria = %L::jsonb where id = %L', '{}', v_run), 'check_violation', 'chk_hiku_review_runs_criteria');
+  perform _hks.rejects('run criteria over 8 KB', format('update screening_v2.hiku_review_runs set criteria = (select jsonb_agg(repeat(%L, 100)) from generate_series(1, 90)) where id = %L', 'x', v_run), 'check_violation', 'chk_hiku_review_runs_criteria');
   perform _hks.rejects('run status', format('update screening_v2.hiku_review_runs set status = %L where id = %L', 'paused', v_run), 'check_violation', 'chk_hiku_review_runs_status');
   perform _hks.rejects('run cost', format('update screening_v2.hiku_review_runs set cost_usd = -1 where id = %L', v_run), 'check_violation', 'chk_hiku_review_runs_cost');
   raise notice 'hiku 0229: every CHECK rejects a bad value, and the limits themselves are allowed';
 end $$;
 
--- Uniqueness: one current review per candidate, assessment, reviewer prompt and packet layout; a superseded
--- row frees the place; one row per criterion of a review.
+-- Uniqueness: ONE current review per candidate, whatever else differs (assessment, reviewer prompt, packet layout);
+-- a superseded row frees the place; one row per criterion of a review.
 do $$
 declare v_dup text := $q$
   insert into screening_v2.hiku_candidate_reviews
     (candidate_id, session_id, assessment_id, assessment_revision, packet_sha256, packet_version, reviewer_prompt_sha256, model, effort, verdict, agreement, confidence)
-  values ('02290000-0000-4000-8000-0000000000c1', gen_random_uuid(), '02290000-0000-4000-8000-0000000000b1', 1, repeat('c', 64), 1, repeat('b', 64),
+  values ('02290000-0000-4000-8000-0000000000c1', gen_random_uuid(), gen_random_uuid(), 3, repeat('c', 64), 2, repeat('d', 64),
           'claude-opus-5-5', 'medium', 'reject', 'agrees', 'medium') $q$;
 begin
-  perform _hks.rejects('a second current review of the same inputs', v_dup, 'unique_violation', 'uq_hiku_candidate_reviews_current');
-  -- A different reviewer prompt is a different review.
-  insert into screening_v2.hiku_candidate_reviews
-    (candidate_id, session_id, assessment_id, assessment_revision, packet_sha256, packet_version, reviewer_prompt_sha256, model, effort, verdict, agreement, confidence)
-  values ('02290000-0000-4000-8000-0000000000c1', gen_random_uuid(), '02290000-0000-4000-8000-0000000000b1', 1, repeat('c', 64), 1, repeat('d', 64),
-          'claude-opus-5-5', 'medium', 'reject', 'agrees', 'medium');
-  -- Superseding the first frees its place.
+  perform _hks.rejects('a second current review of the same candidate (new assessment, prompt and packet version too)', v_dup, 'unique_violation', 'uq_hiku_candidate_reviews_one_current');
+  -- Superseding the first frees the place.
   update screening_v2.hiku_candidate_reviews set superseded_at = now() where id = '02290000-0000-4000-8000-0000000000a1';
   execute v_dup;
+  -- ... and the new row is now the one current review: a third is refused again.
+  perform _hks.rejects('a third current review while the second stands', v_dup, 'unique_violation', 'uq_hiku_candidate_reviews_one_current');
   perform _hks.rejects('a criterion twice in one review',
     $q$insert into screening_v2.hiku_review_criteria (review_id, criterion_key, label, result, confidence)
        values ('02290000-0000-4000-8000-0000000000a1', 'night_shift_ok', 'Night shifts', 'meets', 'high')$q$,
@@ -1084,7 +1110,7 @@ begin
   delete from screening_v2.hiku_candidate_reviews
    where candidate_id = '02290000-0000-4000-8000-0000000000c1' and id <> '02290000-0000-4000-8000-0000000000a1';
   update screening_v2.hiku_candidate_reviews set superseded_at = null where id = '02290000-0000-4000-8000-0000000000a1';
-  raise notice 'hiku 0229: one current review per inputs, a superseded row frees the place, one row per criterion';
+  raise notice 'hiku 0229: one current review per candidate, a superseded row frees the place, one row per criterion';
 end $$;
 
 -- A candidate's erasure: their reviews and, through the review key, their criteria go; another candidate's stay;
@@ -1102,6 +1128,91 @@ begin
     || (select count(*) from screening_v2.hiku_review_runs where id = '02290000-0000-4000-8000-0000000000d1')::text, '1/0/1');
   raise notice 'hiku 0229: a candidate''s erasure cascades to their reviews and criteria and leaves the run row';
 end $$;
+
+-- hiku_review_store: the one write path (as the API's role, service_role).
+create function _hks.rv(p_candidate uuid, p_n int) returns jsonb language sql as $$
+  select jsonb_build_object(
+    'candidate_id', p_candidate, 'session_id', gen_random_uuid(), 'assessment_id', gen_random_uuid(), 'assessment_revision', 1,
+    'packet_sha256', repeat('a', 64), 'packet_version', p_n, 'reviewer_prompt_sha256', repeat('b', 64),
+    'model', 'claude-opus-5-5', 'effort', 'medium', 'verdict', 'select', 'scorer_recommendation', 'advance',
+    'agreement', 'agrees', 'confidence', 'high', 'confidence_basis', jsonb_build_object('answered_ratio', 1),
+    'metrics', '[{"key":"communication","level":3,"finding":"Clear.","evidence":[]}]'::jsonb,
+    'criteria_seen', jsonb_build_array('night_shift_ok'), 'summary', 'Review ' || p_n, 'quotes_dropped', 0,
+    'injection_seen', false, 'run_id', gen_random_uuid(), 'cost_usd', 0.12)
+$$;
+create function _hks.crit(p_key text) returns jsonb language sql as $$
+  select jsonb_build_array(
+    jsonb_build_object('criterion_key', 'night_shift_ok', 'label', 'Okay with night shifts', 'result', 'meets', 'finding', 'Said yes.', 'evidence', '[{"turn":4,"quote":"night is fine"}]'::jsonb, 'confidence', 'high'),
+    jsonb_build_object('criterion_key', p_key, 'label', 'Ready to join soon', 'result', 'not_asked', 'confidence', 'low'))
+$$;
+grant usage on schema _hks to service_role;
+grant execute on all functions in schema _hks to service_role;
+grant insert on _hks.exercised to service_role;
+
+insert into screening_v2.candidates (id, name, email, status) values
+  ('02290000-0000-4000-8000-0000000000c3', 'Store Example', 'store.example@example.test', 'screened'),
+  ('02290000-0000-4000-8000-0000000000c4', 'Erasure Example', 'erasure.example@example.test', 'screened'),
+  ('02290000-0000-4000-8000-0000000000c5', 'Restricted Example', 'restricted.example@example.test', 'screened');
+insert into screening_v2.data_subject_requests (candidate_id, request_type, request_status, requested_by)
+values ('02290000-0000-4000-8000-0000000000c4', 'delete', 'pending', '02290000-0000-4000-8000-0000000000a1'),
+       ('02290000-0000-4000-8000-0000000000c5', 'restrict', 'in_progress', '02290000-0000-4000-8000-0000000000a1');
+
+set local role service_role;
+do $$
+declare
+  v_first uuid;
+  v_second uuid;
+  v_c3 text := '02290000-0000-4000-8000-0000000000c3';
+begin
+  -- Happy path: one current review with its two criteria, created and (not yet) superseded by the database clock.
+  v_first := screening_v2.hiku_review_store(_hks.rv(v_c3::uuid, 1), _hks.crit('notice_ready_to_join'));
+  perform _hks.eq('store: one current review and two criteria',
+    (select count(*) from screening_v2.hiku_candidate_reviews where candidate_id = v_c3::uuid and superseded_at is null and id = v_first)::text || '/'
+    || (select count(*) from screening_v2.hiku_review_criteria where review_id = v_first)::text, '1/2');
+  perform _hks.eq('store: columns as sent (defaults for the rest)',
+    (select r.verdict || '/' || r.packet_version || '/' || r.summary || '/' || r.blind::text || '/' || r.injection_seen::text || '/' || array_to_string(r.criteria_seen, ',') from screening_v2.hiku_candidate_reviews r where r.id = v_first),
+    'select/1/Review 1/true/false/night_shift_ok');
+
+  -- A second store supersedes the first and keeps its criteria as history; exactly one row stays current.
+  v_second := screening_v2.hiku_review_store(_hks.rv(v_c3::uuid, 2), '[]'::jsonb);
+  perform _hks.eq('store: the second supersedes the first', (select count(*) from screening_v2.hiku_candidate_reviews where candidate_id = v_c3::uuid and superseded_at is null)::text || '/'
+    || (select (superseded_at is not null and superseded_at >= created_at)::text from screening_v2.hiku_candidate_reviews where id = v_first) || '/'
+    || (select (superseded_at is null)::text from screening_v2.hiku_candidate_reviews where id = v_second) || '/'
+    || (select count(*) from screening_v2.hiku_review_criteria where review_id = v_first)::text || '/'
+    || (v_first <> v_second)::text, '1/true/true/2/true');
+  -- Null criteria are none.
+  perform screening_v2.hiku_review_store(_hks.rv(v_c3::uuid, 3), null);
+  perform _hks.eq('store: still one current review after a third', (select count(*) from screening_v2.hiku_candidate_reviews where candidate_id = v_c3::uuid and superseded_at is null)::text || '/'
+    || (select count(*) from screening_v2.hiku_candidate_reviews where candidate_id = v_c3::uuid)::text, '1/3');
+
+  -- Refusals store nothing: a pending deletion request, a fulfilled restriction, a candidate that does not exist, bad arguments.
+  perform _hks.rejects('store for a candidate with a pending deletion request', format('select screening_v2.hiku_review_store(%L::jsonb, %L::jsonb)', _hks.rv('02290000-0000-4000-8000-0000000000c4', 1), '[]'), '55000', null);
+  perform _hks.rejects('store for a candidate with an in-progress restriction', format('select screening_v2.hiku_review_store(%L::jsonb, %L::jsonb)', _hks.rv('02290000-0000-4000-8000-0000000000c5', 1), '[]'), '55000', null);
+  perform _hks.rejects('store for a candidate that does not exist', format('select screening_v2.hiku_review_store(%L::jsonb, %L::jsonb)', _hks.rv(gen_random_uuid(), 1), '[]'), 'P0002', null);
+  perform _hks.rejects('store without a candidate', $q$select screening_v2.hiku_review_store('{"verdict":"select"}'::jsonb, '[]'::jsonb)$q$, '22023', null);
+  perform _hks.rejects('store with criteria that are not an array', format('select screening_v2.hiku_review_store(%L::jsonb, %L::jsonb)', _hks.rv(v_c3::uuid, 4), '{}'), '22023', null);
+  perform _hks.eq('the refusals stored nothing, and the erased candidates have no review',
+    (select count(*) from screening_v2.hiku_candidate_reviews where candidate_id in ('02290000-0000-4000-8000-0000000000c4', '02290000-0000-4000-8000-0000000000c5'))::text || '/'
+    || (select count(*) from screening_v2.hiku_candidate_reviews where candidate_id = v_c3::uuid and superseded_at is null)::text, '0/1');
+end $$;
+
+-- A bad criteria row rolls the whole store back: the current review stays current and no new row exists.
+do $$
+declare
+  v_c3 uuid := '02290000-0000-4000-8000-0000000000c3';
+  v_before uuid := (select id from screening_v2.hiku_candidate_reviews where candidate_id = '02290000-0000-4000-8000-0000000000c3' and superseded_at is null);
+  v_rows int := (select count(*) from screening_v2.hiku_candidate_reviews where candidate_id = '02290000-0000-4000-8000-0000000000c3');
+  v_crit int := (select count(*) from screening_v2.hiku_review_criteria);
+begin
+  perform _hks.rejects('a criteria row outside the closed list', format('select screening_v2.hiku_review_store(%L::jsonb, %L::jsonb)', _hks.rv(v_c3, 5), _hks.crit('age_under_30')), 'check_violation', 'chk_hiku_review_criteria_key');
+  perform _hks.rejects('a review row that breaks a CHECK', format('select screening_v2.hiku_review_store(%L::jsonb, %L::jsonb)', (_hks.rv(v_c3, 5) || '{"verdict":"maybe"}'::jsonb), '[]'), 'check_violation', 'chk_hiku_candidate_reviews_verdict');
+  perform _hks.eq('nothing changed: same current review, same number of rows and criteria',
+    ((select id from screening_v2.hiku_candidate_reviews where candidate_id = v_c3 and superseded_at is null) = v_before)::text || '/'
+    || ((select count(*) from screening_v2.hiku_candidate_reviews where candidate_id = v_c3) = v_rows)::text || '/'
+    || ((select count(*) from screening_v2.hiku_review_criteria) = v_crit)::text, 'true/true/true');
+  raise notice 'hiku 0229: hiku_review_store stores, supersedes, refuses during an erasure and rolls back as a whole';
+end $$;
+reset role;
 
 do $$ begin raise notice 'hiku 0196: ALL ASSERTIONS PASSED'; end $$;
 

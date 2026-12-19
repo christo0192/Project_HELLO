@@ -436,9 +436,10 @@ describe('catalog: the hiku_read views as migrations 0201, 0223 and 0229 create 
     expect(compileHikuQuery({ from: 'candidate_review_criteria', join: [{ view: 'candidate_reviews' }], select: [{ column: 'result' }, { column: 'candidate_reviews.verdict' }], where: [{ column: 'candidate_review_criteria.candidate_id', op: 'eq', value: UUID }] }).ok).toBe(true);
     // The migration text: only current rows, the block nulls every verdict field, the restriction fence in both views.
     expect(MIGRATION_0229.match(/where r\.superseded_at is null\n/g)?.length).toBe(2);
-    expect(MIGRATION_0229.match(/d\.request_type in \('restrict', 'delete'\)/g)?.length).toBe(2);
-    expect(MIGRATION_0229.match(/d\.request_status in \('pending', 'in_progress', 'fulfilled'\)/g)?.length).toBe(2);
-    for (const col of ['scorer_recommendation', 'verdict', 'agreement', 'confidence', 'confidence_basis', 'metrics', 'summary']) {
+    // Two views and the store function (which refuses the same candidates).
+    expect(MIGRATION_0229.match(/d\.request_type in \('restrict', 'delete'\)/g)?.length).toBe(3);
+    expect(MIGRATION_0229.match(/d\.request_status in \('pending', 'in_progress', 'fulfilled'\)/g)?.length).toBe(3);
+    for (const col of ['scorer_recommendation', 'verdict', 'agreement', 'confidence', 'confidence_basis', 'metrics', 'summary', 'quotes_dropped', 'injection_seen']) {
       expect(MIGRATION_0229).toContain(`case when c.decision_use_blocked_at is null then r.${col} end as ${col},`);
     }
     for (const col of ['result', 'finding', 'evidence', 'confidence']) {
