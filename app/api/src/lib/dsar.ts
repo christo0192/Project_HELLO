@@ -75,7 +75,7 @@ export interface DSARExportResult {
   /**
    * Ask Hiku's own reviews of this candidate's calls (migration 0229), with the answer to each criterion. Present
    * only when the candidate has any, so an export without a review is byte-identical to before. Left out: who
-   * asked, the chat and the run, the cost, the hashes of what the reviewer was given and the model.
+   * asked, the chat and the run, the cost, the hashes of what the reviewer was given, the model and the effort.
    */
   hiku_reviews?: Record<string, unknown>[];
   // Recording/outbound data is only included when explicit recording consent exists,
@@ -304,6 +304,48 @@ export function projectDsarMetricResults(metricResults: unknown): unknown {
   });
 }
 
+/** The quoted evidence of a review: the turn and the candidate's own words, nothing else a writer may have added. */
+function projectDsarHikuEvidence(evidence: unknown): Array<{ turn: number | null; quote: string | null }> {
+  if (!Array.isArray(evidence)) return [];
+  return evidence.map((e) => {
+    const entry = (e && typeof e === 'object' ? e : {}) as { turn?: unknown; quote?: unknown };
+    return {
+      turn: typeof entry.turn === 'number' ? entry.turn : null,
+      quote: typeof entry.quote === 'string' ? entry.quote : null,
+    };
+  });
+}
+
+/**
+ * The per-metric findings of a review, projected to the fields the data subject is entitled to see (key, level,
+ * finding, evidence) the way projectDsarMetricResults projects the scorer's results: an explicit list, so a later
+ * writer cannot leak a rubric snapshot, an instruction or any other internal field into an export.
+ */
+function projectDsarHikuMetrics(metrics: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(metrics)) return [];
+  return metrics.map((m) => {
+    const entry = (m && typeof m === 'object' ? m : {}) as { key?: unknown; level?: unknown; finding?: unknown; evidence?: unknown };
+    return {
+      key: typeof entry.key === 'string' ? entry.key : null,
+      level: typeof entry.level === 'number' ? entry.level : null,
+      finding: typeof entry.finding === 'string' ? entry.finding : null,
+      evidence: projectDsarHikuEvidence(entry.evidence),
+    };
+  });
+}
+
+/** The inputs a review's confidence was worked out from: plain values only (numbers, flags, short words), no nesting. */
+function projectDsarHikuConfidenceBasis(basis: unknown): Record<string, number | boolean | string | null> {
+  const out: Record<string, number | boolean | string | null> = {};
+  if (!basis || typeof basis !== 'object' || Array.isArray(basis)) return out;
+  for (const [key, value] of Object.entries(basis as Record<string, unknown>).slice(0, 24)) {
+    if (!/^[a-z][a-z0-9_]{0,48}$/.test(key)) continue;
+    if (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) out[key] = value;
+    else if (typeof value === 'string' && value.length <= 120) out[key] = value;
+  }
+  return out;
+}
+
 /**
  * Ask Hiku's own reviews of a candidate's calls with their criteria (0229), for the export. Every row of the
  * candidate, current and superseded (an erasure takes them all through the candidate key). A table that does not
@@ -336,7 +378,7 @@ async function listCandidateHikuReviews(candidateId: string, client: SupabaseCli
       label: k.label,
       result: k.result,
       finding: k.finding,
-      evidence: k.evidence,
+      evidence: projectDsarHikuEvidence(k.evidence),
       confidence: k.confidence,
     });
     byReview.set(k.review_id, list);
@@ -345,18 +387,25 @@ async function listCandidateHikuReviews(candidateId: string, client: SupabaseCli
     id: r.id,
     session_id: r.session_id,
     assessment_id: r.assessment_id,
+    assessment_revision: r.assessment_revision,
+    packet_version: r.packet_version,
     verdict: r.verdict,
     scorer_recommendation: r.scorer_recommendation,
     agreement: r.agreement,
     confidence: r.confidence,
-    confidence_basis: r.confidence_basis,
-    metrics: r.metrics,
+    confidence_basis: projectDsarHikuConfidenceBasis(r.confidence_basis),
+    metrics: projectDsarHikuMetrics(r.metrics),
+    criteria_seen: Array.isArray(r.criteria_seen) ? r.criteria_seen.filter((x: unknown) => typeof x === 'string') : [],
     summary: r.summary,
+    quotes_dropped: r.quotes_dropped,
+    injection_seen: r.injection_seen,
+    blind: r.blind,
     created_at: r.created_at,
     superseded_at: r.superseded_at,
     criteria: byReview.get(r.id) ?? [],
     // Excluded: requested_by, conversation_id, run_id, cost_usd, the packet and prompt hashes, model and effort
-    // (internal audit of how the review was made, not the data subject's data).
+    // (internal audit of how the review was made, not the data subject's data). metrics, confidence_basis and the
+    // evidence are projected through explicit field lists above.
   }));
 }
 

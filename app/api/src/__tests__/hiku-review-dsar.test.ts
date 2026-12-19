@@ -27,7 +27,11 @@ const review = (n: number, candidate: string, extra: Row = {}): Row => ({
   candidate_id: candidate,
   session_id: uid('b', n),
   assessment_id: uid('d', n),
-  assessment_revision: 1,
+  assessment_revision: 2,
+  packet_version: 1,
+  quotes_dropped: 1,
+  injection_seen: true,
+  blind: true,
   packet_sha256: 'a'.repeat(64),
   reviewer_prompt_sha256: 'b'.repeat(64),
   model: 'claude-opus-5-5',
@@ -36,8 +40,8 @@ const review = (n: number, candidate: string, extra: Row = {}): Row => ({
   scorer_recommendation: 'advance',
   agreement: 'agrees',
   confidence: 'high',
-  confidence_basis: { answered_ratio: 1 },
-  metrics: [{ key: 'communication', level: 3, finding: 'Clear.', evidence: [] }],
+  confidence_basis: { answered_ratio: 1, transcript_cut: false, scorer_status: 'complete', nested: { internal: 'hidden-basis' }, 'Bad Key': 'x' },
+  metrics: [{ key: 'communication', level: 3, finding: 'Clear.', evidence: [{ turn: 4, quote: 'night is fine', note: 'hidden-evidence-field' }], rubric: 'hidden-rubric', instruction: 'hidden-instruction', weightBps: 2500 }],
   criteria_seen: ['night_shift_ok'],
   summary: 'Clear and direct answers.',
   requested_by: 'staff-1',
@@ -100,7 +104,23 @@ describe('the DSAR export of Hiku reviews', () => {
       criteria: [{ criterion_key: 'night_shift_ok', label: 'Okay with night shifts', result: 'meets', finding: 'Said yes.', evidence: [{ turn: 4, quote: 'night is fine' }], confidence: 'high' }],
     });
     expect(reviews[1]).toMatchObject({ verdict: 'reject', criteria: [] });
+    // The record is complete enough to understand: what it was reviewed against and what was found about the person.
+    expect(reviews[0]).toMatchObject({ assessment_revision: 2, packet_version: 1, quotes_dropped: 1, injection_seen: true, blind: true, criteria_seen: ['night_shift_ok'] });
     expect(JSON.stringify(reviews)).not.toContain('someone else');
+  });
+
+  it('projects metrics, evidence and confidence inputs through explicit field lists: an unknown field never appears', async () => {
+    const db = createRecordingFakeDb(tables({
+      hiku_candidate_reviews: [review(1, CANDIDATE)],
+      hiku_review_criteria: [{ id: 'k1', review_id: uid('a', 1), criterion_key: 'night_shift_ok', label: 'Nights', result: 'meets', finding: '', evidence: [{ turn: 2, quote: 'yes', secret_field: 'hidden-criteria-field' }], confidence: 'high' }],
+    }), { now: () => FIXTURE_NOW_MS });
+    const result = await exportDSAR(DSAR_ID, db.client as never);
+    const [exported] = (result as unknown as { hiku_reviews: Array<Record<string, any>> }).hiku_reviews;
+    expect(exported.metrics).toEqual([{ key: 'communication', level: 3, finding: 'Clear.', evidence: [{ turn: 4, quote: 'night is fine' }] }]);
+    expect(exported.confidence_basis).toEqual({ answered_ratio: 1, transcript_cut: false, scorer_status: 'complete' });
+    expect(exported.criteria[0].evidence).toEqual([{ turn: 2, quote: 'yes' }]);
+    const text = JSON.stringify(exported);
+    for (const hidden of ['hidden-rubric', 'hidden-instruction', 'weightBps', 'hidden-evidence-field', 'hidden-basis', 'hidden-criteria-field', 'Bad Key']) expect(text, hidden).not.toContain(hidden);
   });
 
   it('leaves out who asked, the chat, the run, the cost, the hashes and the model', async () => {
