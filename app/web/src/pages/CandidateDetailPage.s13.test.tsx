@@ -40,6 +40,7 @@ const mockApi = {
   issueLiveKitInvite: vi.fn(),
   getSession: vi.fn(),
   getCandidateAshbyWorkflow: vi.fn(),
+  getCandidateHikuReview: vi.fn().mockResolvedValue({ state: 'none' }),
   listR1Rounds: vi.fn(),
   getR1Availability: vi.fn(),
   getCandidatePhoneAttempts: vi.fn(),

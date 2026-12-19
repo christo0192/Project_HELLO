@@ -1109,11 +1109,14 @@ candidate's call, so the page shows it as text and never as HTML or markdown.
 
 **What it never shows or does.** The answer carries no audit field (who asked, the chat, the run, the cost) and no prompt
 or packet hash. The verdict, the agreement and Christy's recommendation are sent only when `HIKU_REVIEW_SHOW_VERDICT` is
-on. Under an open appeal (decision-use block) the answer is `withheld` and the page says only "Hiku's review is withheld
-while an appeal is open."; under an open restriction or erasure request, or with no review, it is `none` and the page
-shows nothing at all. A review is stale when a newer non-R1 assessment exists, or it is older than 90 days, or the reviewer
+on. The fences are checked in this order: an open restriction or erasure request wins over everything and the answer is
+`none`; then no current review is `none`; only then an open appeal (decision-use block) answers `withheld`, and the page
+says only "Hiku's review is withheld while an appeal is open." So "withheld" is shown only when a review exists, and a
+candidate with both an appeal and a restriction shows nothing at all. With the verdict hidden the per-metric levels beside
+Christy's stay visible, as in the chat. The "Questions asked" are whatever any admin asked Hiku about this candidate, and
+they are visible to every admin. A review is stale when a newer non-R1 assessment exists, or it is older than 90 days, or the reviewer
 prompt or the packet version changed since. It changes nothing in the scorecard, a recommendation, a status or Ashby.
 
-**Hiding it.** There is no separate switch. `HIKU_REVIEWS_ENABLED=false` (and a restart) makes the route answer 404 and the
-panel disappears (a 404 renders nothing). The stored reviews stay (14.1). The code is `lib/hiku/review/page.ts` (the one
+**Hiding it.** There is no separate switch. `HIKU_REVIEWS_ENABLED=false`, or Ask Hiku's master switch `HIKU_ENABLED=false` (and a
+restart), makes the route answer 404 and the panel disappears (a 404 renders nothing). The stored reviews stay (14.1). The code is `lib/hiku/review/page.ts` (the one
 read), `routes/candidates.ts` (the thin route) and `components/talent/HikuReviewPanel.tsx` (the panel).

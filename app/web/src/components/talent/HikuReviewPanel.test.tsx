@@ -21,8 +21,12 @@ vi.mock('../../api', () => ({
 }));
 
 let client: QueryClient;
+let errorSpy: ReturnType<typeof vi.spyOn>;
+let warnSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   vi.clearAllMocks();
+  errorSpy = vi.spyOn(console, 'error');
+  warnSpy = vi.spyOn(console, 'warn');
   client = createAppQueryClient();
 });
 afterEach(() => client.clear());
@@ -63,6 +67,10 @@ describe('HikuReviewPanel', () => {
     await waitFor(() => expect(mockApi.getCandidateHikuReview).toHaveBeenCalledTimes(1));
     await new Promise((r) => setTimeout(r, 20));
     expect(container).toBeEmptyDOMElement();
+    // Not retried, and nothing logged by the page's own code.
+    expect(mockApi.getCandidateHikuReview).toHaveBeenCalledTimes(1);
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('renders nothing for none', async () => {
@@ -124,7 +132,7 @@ describe('HikuReviewPanel', () => {
     expect(within(questions).getByText('Not asked')).toBeInTheDocument();
     // Quotes are text, with the turn number.
     expect(within(body).getByText('T12:')).toBeInTheDocument();
-    expect(within(body).getByText('“I can start in a month”')).toBeInTheDocument();
+    expect(within(body).getByText('I can start in a month')).toBeInTheDocument();
     expect(within(body).queryAllByRole('button')).toHaveLength(0);
   });
 
@@ -157,10 +165,32 @@ describe('HikuReviewPanel', () => {
     }));
     const { container } = renderPanel();
     await screen.findByRole('heading', { level: 2, name: "Hiku’s review" });
-    expect(screen.getByText('“I am <b>ready</b> to join”')).toBeInTheDocument();
+    expect(screen.getByText('I am <b>ready</b> to join')).toBeInTheDocument();
     expect(screen.getByText('Said <b>hello</b> and **bold**')).toBeInTheDocument();
     expect(screen.getByText('<i>finding</i>')).toBeInTheDocument();
     expect(container.querySelector('b, i, strong')).toBeNull();
     expect(screen.getByText(/Christy: not scored/)).toBeInTheDocument();
+  });
+
+  it('isolates and wraps the candidate\u2019s words', async () => {
+    const long = 'x'.repeat(300);
+    mockApi.getCandidateHikuReview.mockResolvedValue(review({
+      summary: long,
+      metrics: [{ key: 'communication', name: long, level: 2, scorer_level: 3, finding: long, evidence: [{ turn: 3, quote: `\u202Eevil ${long}` }] }],
+      criteria: [{ key: 'c', label: long, result: 'unclear', finding: long, evidence: [], confidence: 'low' }],
+    }));
+    const { container } = renderPanel();
+    await screen.findByRole('heading', { level: 2, name: "Hiku\u2019s review" });
+    // Every element holding the candidate's words is its own isolated, wrapping box.
+    const holders = Array.from(container.querySelectorAll('[dir="auto"]'));
+    expect(holders.length).toBeGreaterThanOrEqual(6);
+    for (const el of holders) {
+      const wraps = el.matches('.break-words') || el.closest('.break-words') !== null;
+      expect(wraps).toBe(true);
+    }
+    // The quote's words sit in their own isolate, outside the quote marks and the turn label.
+    const quote = Array.from(container.querySelectorAll('[data-hiku-quotes] [dir="auto"]'))[0] as HTMLElement;
+    expect(quote.textContent?.startsWith('\u202Eevil')).toBe(true);
+    expect(quote.parentElement?.textContent?.startsWith('T3: \u201C')).toBe(true);
   });
 });

@@ -17,7 +17,6 @@ import { scoreLabel } from '../../types';
 import type { HikuReviewAgreement, HikuReviewCriterion, HikuReviewEvidence, HikuReviewMetric, HikuReviewResponse, HikuReviewVerdict } from '../../types';
 import { formatIstDateTime } from '../../lib/ist-datetime';
 import { useCandidateHikuReviewQuery } from '../../lib/query/candidate-detail';
-import { cx } from '../design/cx';
 import { GlassPanel } from '../design/GlassPanel';
 import { StatusBadge } from '../design/StatusBadge';
 import { recommendationMeta } from '../session/scorecard-read';
@@ -86,10 +85,13 @@ function Quotes({ evidence }: { evidence: readonly HikuReviewEvidence[] }) {
   return (
     <ul className="mt-1 flex flex-col gap-0.5" data-hiku-quotes="">
       {evidence.map((e, i) => (
-        <li key={`${e.turn}-${i}`} className="text-label leading-5 text-[var(--c-ink-secondary)]">
-          {/* Text, never HTML: the words are the candidate's. */}
+        <li key={`${e.turn}-${i}`} className="min-w-0 break-words text-label leading-5 text-[var(--c-ink-secondary)]">
+          {/* Text, never HTML: the words are the candidate's. `dir="auto"` isolates them, so a control
+              character in them cannot reorder the text beside them. */}
           <span className="tabular-nums font-medium">{`T${e.turn}: `}</span>
-          <span>{`“${e.quote}”`}</span>
+          {'\u201C'}
+          <span dir="auto">{e.quote}</span>
+          {'\u201D'}
         </li>
       ))}
     </ul>
@@ -104,7 +106,7 @@ function MetricRow({ metric }: { metric: HikuReviewMetric }) {
   return (
     <li className="border-b border-rule py-2 last:border-b-0" data-hiku-metric={metric.key ?? undefined}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h4 className="text-sm font-medium text-[var(--c-ink)]">{metric.name}</h4>
+        <h4 dir="auto" className="min-w-0 break-words text-sm font-medium text-[var(--c-ink)]">{metric.name}</h4>
         <span className="text-label text-[var(--c-ink-secondary)]">
           {`Hiku: ${levelWord(metric.level, 'not judged')}`}
           <span aria-hidden="true">{' · '}</span>
@@ -112,7 +114,7 @@ function MetricRow({ metric }: { metric: HikuReviewMetric }) {
           {`Christy: ${levelWord(metric.scorer_level, 'not scored')}`}
         </span>
       </div>
-      {metric.finding !== '' && <p className="mt-1 text-label leading-5 text-[var(--c-ink)]">{metric.finding}</p>}
+      {metric.finding !== '' && <p dir="auto" className="mt-1 break-words text-label leading-5 text-[var(--c-ink)]">{metric.finding}</p>}
       <Quotes evidence={metric.evidence} />
     </li>
   );
@@ -123,10 +125,10 @@ function CriterionRow({ criterion }: { criterion: HikuReviewCriterion }) {
   return (
     <li className="border-b border-rule py-2 last:border-b-0" data-hiku-criterion={criterion.key ?? undefined}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h4 className="text-sm font-medium text-[var(--c-ink)]">{criterion.label}</h4>
+        <h4 dir="auto" className="min-w-0 break-words text-sm font-medium text-[var(--c-ink)]">{criterion.label}</h4>
         <span className="text-label text-[var(--c-ink-secondary)]">{result}</span>
       </div>
-      {criterion.finding !== '' && <p className="mt-1 text-label leading-5 text-[var(--c-ink)]">{criterion.finding}</p>}
+      {criterion.finding !== '' && <p dir="auto" className="mt-1 break-words text-label leading-5 text-[var(--c-ink)]">{criterion.finding}</p>}
       <Quotes evidence={criterion.evidence} />
     </li>
   );
@@ -165,7 +167,7 @@ function ReviewBody({ review, bodyId, open }: { review: Review; bodyId: string; 
       {review.summary !== '' && (
         <div className="mt-3">
           <h3 className="text-label font-medium text-[var(--c-ink)]">Summary</h3>
-          <p className="mt-1 text-sm leading-5 text-[var(--c-ink)]" data-hiku-summary="">{review.summary}</p>
+          <p dir="auto" className="mt-1 break-words text-sm leading-5 text-[var(--c-ink)]" data-hiku-summary="">{review.summary}</p>
         </div>
       )}
 
@@ -196,7 +198,7 @@ function ReviewCard({ review }: { review: Review }) {
   const bodyId = useId();
   const verdict = review.verdict_shown ? verdictMeta(review.verdict) : null;
   return (
-    <GlassPanel level="ruled" as="section" aria-labelledby={headingId} padding="none" className={cx('mt-4 py-1')} data-hiku-review="">
+    <GlassPanel level="ruled" as="section" aria-labelledby={headingId} padding="none" className="mt-4 min-w-0 py-1" data-hiku-review="">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h2 id={headingId} className="text-section text-[var(--c-ink)]">Hiku&rsquo;s review</h2>
         <button
