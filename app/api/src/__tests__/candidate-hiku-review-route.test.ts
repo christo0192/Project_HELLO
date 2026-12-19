@@ -12,10 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, unknown>;
 const db: { candidates: Row[] } = { candidates: [] };
-const script: { precheck: { code: string | null; latestAssessmentId: string | null }; current: Row | null; reads: number } = {
+const warn = vi.fn();
+const script: { precheck: { code: string | null; latestAssessmentId: string | null; facts?: { exists: boolean; blocked: boolean; restricted: boolean } }; current: Row | null; reads: number; breakVisibility: boolean; breakReview: boolean } = {
   precheck: { code: null, latestAssessmentId: null },
   current: null,
   reads: 0,
+  breakVisibility: false,
+  breakReview: false,
 };
 
 function builder(table: string): unknown {
@@ -25,6 +28,7 @@ function builder(table: string): unknown {
   b.select = self(() => undefined);
   b.eq = self((c: string, v: unknown) => { filters.push((r) => r[c] === v); });
   b.maybeSingle = () => {
+    if (script.breakVisibility) throw new Error('boom: candidate@example.test 9999999999');
     const rows = (table === 'candidates' ? db.candidates : []).filter((r) => filters.every((f) => f(r)));
     return Promise.resolve({ data: rows[0] ?? null, error: null });
   };
@@ -35,9 +39,13 @@ vi.mock('../lib/supabase.js', () => ({
   supabase: { from: (table: string) => builder(table), rpc: async () => ({ data: null, error: null }) },
   RESUME_BUCKET: 'resumes_v2',
 }));
+vi.mock('../lib/logger.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/logger.js')>()),
+  createLogger: () => ({ debug: () => undefined, info: () => undefined, warn, error: () => undefined }),
+}));
 vi.mock('../lib/hiku/review/load.js', () => ({
   createSupabaseReviewLoader: () => ({
-    precheck: async (ids: string[]) => { script.reads += 1; return new Map(ids.map((id) => [id, script.precheck])); },
+    precheck: async (ids: string[]) => { script.reads += 1; if (script.breakReview) throw new Error('boom: candidate@example.test'); return new Map(ids.map((id) => [id, script.precheck])); },
   }),
 }));
 vi.mock('../lib/hiku/review/store.js', async (importOriginal) => {
@@ -118,19 +126,23 @@ const storedReview = (over: Row = {}): Row => ({
   ...over,
 });
 
-const ENV_KEYS = ['HIKU_REVIEWS_ENABLED', 'HIKU_REVIEW_SHOW_VERDICT'] as const;
+const ENV_KEYS = ['HIKU_ENABLED', 'HIKU_REVIEWS_ENABLED', 'HIKU_REVIEW_SHOW_VERDICT'] as const;
 const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-20T10:00:00.000Z'));
   for (const k of ENV_KEYS) saved[k] = process.env[k];
+  process.env.HIKU_ENABLED = 'true';
   process.env.HIKU_REVIEWS_ENABLED = 'true';
   process.env.HIKU_REVIEW_SHOW_VERDICT = 'true';
   db.candidates = [{ id: CAND, owner_id: INTERVIEWER }, { id: CAND_OTHER, owner_id: '0c000000-0000-4000-8000-0000000000b2' }];
   script.precheck = { code: null, latestAssessmentId: ASSESSMENT_ID };
   script.current = storedReview();
   script.reads = 0;
+  script.breakVisibility = false;
+  script.breakReview = false;
+  warn.mockClear();
 });
 
 afterEach(() => {
@@ -187,6 +199,16 @@ describe('scoping and the switch', () => {
     expect(script.reads).toBe(0);
   });
 
+  it('answers 404 while Ask Hiku itself is off, even with the reviews switch on', async () => {
+    process.env.HIKU_ENABLED = 'false';
+    const res = await get(AS.admin);
+    expect(res.status).toBe(404);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(script.reads).toBe(0);
+    delete process.env.HIKU_ENABLED;
+    expect((await get(AS.admin)).status).toBe(404);
+  });
+
   it('answers 404 with the switch unset', async () => {
     delete process.env.HIKU_REVIEWS_ENABLED;
     expect((await get(AS.admin)).status).toBe(404);
@@ -197,17 +219,52 @@ describe('scoping and the switch', () => {
   });
 });
 
+describe('a failure', () => {
+  it('answers 503 and logs a code only when the review read throws', async () => {
+    script.breakReview = true;
+    const res = await get(AS.admin);
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: 'hiku_review_read_error' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/boom|example\.test|9999/);
+  });
+
+  it('answers 503, not a hang, when the visibility check throws', async () => {
+    script.breakVisibility = true;
+    const res = await get(AS.admin);
+    expect(res.status).toBe(503);
+    expect(JSON.stringify(res.body)).not.toMatch(/boom|example\.test/);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/boom|example\.test|9999/);
+  });
+});
+
 describe('what the page gets', () => {
-  it('withheld under a decision-use block, with no opinion field', async () => {
-    script.precheck = { code: 'decision_blocked', latestAssessmentId: ASSESSMENT_ID };
+  it('withheld under a decision-use block when a review exists, with no opinion field', async () => {
+    script.precheck = { code: 'decision_blocked', latestAssessmentId: ASSESSMENT_ID, facts: { exists: true, blocked: true, restricted: false } };
     const res = await get(AS.admin);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ state: 'withheld' });
   });
 
-  it('none under a restriction or erasure request, even with a stored review', async () => {
-    script.precheck = { code: 'restricted', latestAssessmentId: ASSESSMENT_ID };
+  it('none under a decision-use block when there is no review (withheld says a review exists)', async () => {
+    script.precheck = { code: 'decision_blocked', latestAssessmentId: ASSESSMENT_ID, facts: { exists: true, blocked: true, restricted: false } };
+    script.current = null;
     expect((await get(AS.admin)).body).toEqual({ state: 'none' });
+  });
+
+  it('none under a restriction or erasure request, even with a stored review', async () => {
+    script.precheck = { code: 'restricted', latestAssessmentId: ASSESSMENT_ID, facts: { exists: true, blocked: false, restricted: true } };
+    expect((await get(AS.admin)).body).toEqual({ state: 'none' });
+  });
+
+  it('none when an appeal AND a restriction are both open (the loader names only the appeal)', async () => {
+    // refusalOf answers `decision_blocked` first; the page reads the separate facts and lets the restriction win.
+    script.precheck = { code: 'decision_blocked', latestAssessmentId: ASSESSMENT_ID, facts: { exists: true, blocked: true, restricted: true } };
+    const res = await get(AS.admin);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ state: 'none' });
+    expect(JSON.stringify(res.body)).not.toContain('withheld');
   });
 
   it('none for a candidate without a review', async () => {

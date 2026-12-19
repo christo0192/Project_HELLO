@@ -4,8 +4,10 @@
  * `reviewPageView` is the page's view of ONE candidate's current review. It reads through the review loader
  * (the refusal facts) and the review store (the one current review), and answers one of three states:
  *
- *   none      no review, or an open restriction or erasure request, or no such candidate: the page shows nothing
- *   withheld  the decision-use block (an open appeal): the page says so in one line and carries no opinion field
+ *   none      an open restriction or erasure request (it wins over everything), no such candidate, or no review: the
+ *             page shows nothing
+ *   withheld  a review exists but the decision-use block (an open appeal) is on: the page says so in one line and
+ *             carries no opinion field
  *   review    the review as the page shows it
  *
  * The answer is built field by field (an allow-list), so it never carries an audit id (who asked, which
@@ -128,10 +130,15 @@ export function shapeStoredReview(r: StoredReview, stale: boolean, showVerdict: 
 export async function reviewPageView(candidateId: string, deps: ReviewPageDeps): Promise<ReviewPageView> {
   const id = candidateId.toLowerCase();
   const pre = (await deps.loader.precheck([id])).get(id);
-  if (!pre || pre.code === 'not_found' || pre.code === 'restricted') return { state: 'none' };
-  if (pre.code === 'decision_blocked') return { state: 'withheld' };
+  const exists = pre?.facts ? pre.facts.exists : pre?.code !== 'not_found';
+  const restricted = pre?.facts ? pre.facts.restricted : pre?.code === 'restricted';
+  const blocked = pre?.facts ? pre.facts.blocked : pre?.code === 'decision_blocked';
+  // The order of the fences: an open restriction or erasure request wins over everything; then no review at all;
+  // only then an appeal. So "withheld" is said only when a review exists, and a candidate with both shows nothing.
+  if (!pre || !exists || restricted) return { state: 'none' };
   const review = (await deps.db.current([id])).get(id) ?? null;
   if (!review) return { state: 'none' };
+  if (blocked) return { state: 'withheld' };
   const stale = isReviewStale(review, pre.latestAssessmentId, deps.now)
     || review.packetVersion !== PACKET_VERSION
     || (deps.promptSha !== null && review.reviewerPromptSha256 !== deps.promptSha);

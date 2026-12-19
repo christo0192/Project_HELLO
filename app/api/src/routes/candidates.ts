@@ -1319,19 +1319,11 @@ candidatesRouter.delete(
   },
 );
 
-// Phone-cycle history is deliberately a separate, bounded projection. It is
-// candidate-owned rather than a generic phone-calendar read, so the interviewer
-// ownership check happens before any service-role phone query.
-// M050 (ruling W15): the read-only WhatsApp panel. Same staff access as the page's phone attempts.
-// Our first messages and fixed replies are stored as codes and rendered here from texts.ts; the chat
-// words and the candidate's words are shown as text. An empty list when nothing exists.
-// M052: every lane (Christy's warm and cold, Lexy's), and `lexy`, the invite button's state for the
-// candidate's newest open application (null until 0222 is applied: the 0216 read answers then, F9).
 // M047: Hiku's own review of the candidate's phone screening call, for the candidate page. Admins only, like
 // the call's transcript. It changes nothing in the scorecard or in Ashby. 404 (a route that does not exist)
-// while HIKU_REVIEWS_ENABLED is off, and the same 404 as an unknown candidate outside the caller's scope.
-// Under an appeal the answer is `withheld`; with no review, or a restriction or erasure request, `none`.
-// All reading of the review is in lib/hiku/review/page.ts.
+// while Ask Hiku (HIKU_ENABLED) or its reviews (HIKU_REVIEWS_ENABLED) are off, and the same 404 as an unknown
+// candidate outside the caller's scope. A restriction or erasure request, or no review: `none`; under an
+// appeal, with a review stored: `withheld`. All reading of the review is in lib/hiku/review/page.ts.
 candidatesRouter.get(
   '/:id/hiku-review',
   requireRole('admin'),
@@ -1339,12 +1331,12 @@ candidatesRouter.get(
   async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const { config } = readHikuConfig(process.env);
-    if (!config.capabilities.reviews) return res.status(404).json({ error: 'Not found' });
-    const user = req.authUser;
-    if (!user || !(await candidateVisibleToRecruiter(req.params.id, user))) {
-      return res.status(404).json({ error: 'Candidate not found' });
-    }
+    if (!config.enabled || !config.capabilities.reviews) return res.status(404).json({ error: 'Not found' });
     try {
+      const user = req.authUser;
+      if (!user || !(await candidateVisibleToRecruiter(req.params.id, user))) {
+        return res.status(404).json({ error: 'Candidate not found' });
+      }
       const client = supabase as unknown as SupabaseClient;
       const view = await reviewPageView(req.params.id, {
         loader: createSupabaseReviewLoader(client),
@@ -1355,11 +1347,21 @@ candidatesRouter.get(
       });
       return res.json(view);
     } catch {
+      // A code only: never the error text, never a candidate's data.
+      candidateLogger.warn('unknown_event', { error_category: 'hiku_review_page', error_type: 'read_failed' });
       return res.status(503).json({ error: 'hiku_review_read_error' });
     }
   },
 );
 
+// Phone-cycle history is deliberately a separate, bounded projection. It is
+// candidate-owned rather than a generic phone-calendar read, so the interviewer
+// ownership check happens before any service-role phone query.
+// M050 (ruling W15): the read-only WhatsApp panel. Same staff access as the page's phone attempts.
+// Our first messages and fixed replies are stored as codes and rendered here from texts.ts; the chat
+// words and the candidate's words are shown as text. An empty list when nothing exists.
+// M052: every lane (Christy's warm and cold, Lexy's), and `lexy`, the invite button's state for the
+// candidate's newest open application (null until 0222 is applied: the 0216 read answers then, F9).
 candidatesRouter.get(
   '/:id/whatsapp',
   requireRole('viewer'),
