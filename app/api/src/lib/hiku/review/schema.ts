@@ -3,14 +3,15 @@
  * parser that never throws on model text.
  *
  * The reviewer returns metrics (a level 1..4 or null, a finding and quoted evidence), the criteria of the
- * request (meets, does_not_meet, unclear, not_asked), an optional "cannot judge" reason, a summary and an
+ * request (meets, does_not_meet, answered, unclear, not_asked), an optional "cannot judge" reason, a summary and an
  * injection flag. It does NOT return a verdict, an agreement or a confidence: the server works those out
  * (verdict.ts, confidence.ts), so the model cannot choose them.
  *
  * Metric keys are NOT listed here: they come from the job's scorecard (in production today communication,
  * compensation_fit, profile_relevance, shift_fitment, stability, work_from_office_fitment, and staff can add
- * more), so verify.ts checks them against the keys the packet carried. Only CRITERION keys are a closed list
- * (criteria.ts).
+ * more), so verify.ts checks them against the keys the packet carried. A CRITERION is whatever the user asked, in
+ * their words (a check or an open question): four common ones have a stable id, every other one is
+ * `custom:<12 hex>` (criteria.ts).
  */
 
 import { z } from 'zod';
@@ -33,12 +34,13 @@ export const REVIEW_BOUNDS = Object.freeze({
 
 /** A metric key as the scorecard names them (lib/scorecards/domain.ts validateRoleMetrics). */
 export const METRIC_KEY_RE = /^[a-z][a-z0-9_]{1,62}$/;
-/** The closed list of criterion keys, or `custom:` and 12 hex characters (migration 0229's CHECK). */
+/** The stable ids of the commonest criteria; any other criterion is `custom:` and 12 hex characters (migration 0229's CHECK). */
 export const CLOSED_CRITERION_KEYS = ['notice_ready_to_join', 'compensation_negotiable', 'night_shift_ok', 'domain_relevance'] as const;
 export type ClosedCriterionKey = (typeof CLOSED_CRITERION_KEYS)[number];
 export const CRITERION_KEY_RE = /^(?:notice_ready_to_join|compensation_negotiable|night_shift_ok|domain_relevance|custom:[0-9a-f]{12})$/;
 
-export const CRITERION_RESULTS = ['meets', 'does_not_meet', 'unclear', 'not_asked'] as const;
+/** meets / does_not_meet answer a check; `answered` is an open question whose answer is in the finding; unclear and not_asked apply to both. */
+export const CRITERION_RESULTS = ['meets', 'does_not_meet', 'answered', 'unclear', 'not_asked'] as const;
 export type CriterionResult = (typeof CRITERION_RESULTS)[number];
 export const CANNOT_JUDGE_REASONS = ['too_little_speech', 'transcript_unusable', 'wrong_person', 'other'] as const;
 export type CannotJudgeReason = (typeof CANNOT_JUDGE_REASONS)[number];

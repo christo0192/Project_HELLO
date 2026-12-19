@@ -31,6 +31,20 @@ describe('criterion keys', () => {
   });
 });
 
+describe('a criterion is whatever the user asked', () => {
+  it('open questions and checks in the user\'s words become custom criteria, one key each, beyond the four named ones', () => {
+    const labels = ['What notice period did they mention?', 'Their current and expected pay', 'Why are they leaving their current job?', 'Has experience selling to colleges', 'Okay with Saturday working'];
+    const keys = labels.map((label) => {
+      const r = parseCriterion({ label });
+      expect(r.ok, label).toBe(true);
+      return r.ok ? r.criterion.key : '';
+    });
+    expect(new Set(keys).size).toBe(labels.length);
+    for (const k of keys) expect(k).toMatch(/^custom:[0-9a-f]{12}$/);
+    expect(parseCriteria(labels.map((label) => ({ label }))).ok).toBe(true);
+  });
+});
+
 describe('criterion labels go through the shared protected-words check, before any review', () => {
   const refused = [
     'Candidate should be under 30 years old', 'Only male candidates', 'must be a woman', 'Hindu candidates preferred', 'from a particular caste',

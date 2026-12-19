@@ -11,7 +11,8 @@
  *          verified quote at least two thirds, dropped quotes at most 20%.
  *  low     anything else, and always when more than 20% of the quotes were dropped (a sign of invented evidence).
  *
- * A "decisive item" is every criterion asked, and every metric where Hiku's level differs from the scorer's by
+ * A "decisive item" is every criterion asked (a check or an open question: an `answered` criterion counts only with
+ * a verified quote of the candidate's words), and every metric where Hiku's level differs from the scorer's by
  * at least one level (both being scored).
  *
  * Choices where the design is silent: with no plan the medium floor is 4 substantive turns (3 is the "cannot

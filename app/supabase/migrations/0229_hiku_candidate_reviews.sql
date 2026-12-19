@@ -145,7 +145,7 @@ create table if not exists screening_v2.hiku_review_criteria (
   confidence    text not null,
   constraint chk_hiku_review_criteria_key check (criterion_key ~ '^(notice_ready_to_join|compensation_negotiable|night_shift_ok|domain_relevance|custom:[0-9a-f]{12})$'),
   constraint chk_hiku_review_criteria_label check (char_length(label) between 1 and 120),
-  constraint chk_hiku_review_criteria_result check (result in ('meets', 'does_not_meet', 'unclear', 'not_asked')),
+  constraint chk_hiku_review_criteria_result check (result in ('meets', 'does_not_meet', 'answered', 'unclear', 'not_asked')),
   constraint chk_hiku_review_criteria_finding check (char_length(finding) <= 300),
   constraint chk_hiku_review_criteria_evidence check (jsonb_typeof(evidence) = 'array' and octet_length(evidence::text) <= 8192),
   constraint chk_hiku_review_criteria_confidence check (confidence in ('high', 'medium', 'low')),
@@ -334,7 +334,7 @@ where r.superseded_at is null
      where d.candidate_id = r.candidate_id
        and d.request_type in ('restrict', 'delete')
        and d.request_status in ('pending', 'in_progress', 'fulfilled'));
-comment on view hiku_read.candidate_review_criteria is 'How Ask Hiku''s review answered each criterion of the request (review_id = candidate_reviews.id): criterion_key (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance or custom:<hex>), the user''s own label, the result (meets, does_not_meet, unclear or not_asked; not_asked is never a no), the finding and the quoted evidence, and the confidence. label, finding and evidence are text built from the user''s words and the candidate''s own words. Only criteria of a current review. Under a decision-use block the result, finding, evidence and confidence are null. Left out: a candidate under a restriction or erasure request.';
+comment on view hiku_read.candidate_review_criteria is 'How Ask Hiku''s review answered each criterion of the request (review_id = candidate_reviews.id): criterion_key (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance or custom:<hex>), the user''s own label, the result (meets, does_not_meet, answered, unclear or not_asked; answered is a question whose answer is in finding; not_asked is never a no), the finding and the quoted evidence, and the confidence. label, finding and evidence are text built from the user''s words and the candidate''s own words. Only criteria of a current review. Under a decision-use block the result, finding, evidence and confidence are null. Left out: a candidate under a restriction or erasure request.';
 
 -- Only hiku_reader reads the views (0201's statements, re-run for the new views).
 revoke all on all tables in schema hiku_read from public, anon, authenticated, service_role;

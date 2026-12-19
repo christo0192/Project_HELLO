@@ -47,7 +47,8 @@ const criteriaMatchPacket = (packet: BuiltPacket, asked: readonly Criterion[]): 
 
 /** The three-step floor of a criterion's own confidence: the review's, lowered by how many quotes back it. */
 function criterionConfidence(result: string, verifiedQuotes: number, review: Confidence): Confidence {
-  if (result !== 'meets' && result !== 'does_not_meet') return 'low';
+  // A check (meets, does_not_meet) or an open question (answered) is only as sure as its verified quotes.
+  if (result !== 'meets' && result !== 'does_not_meet' && result !== 'answered') return 'low';
   if (verifiedQuotes >= 2) return review;
   if (verifiedQuotes === 1) return review === 'high' ? 'medium' : review;
   return 'low';

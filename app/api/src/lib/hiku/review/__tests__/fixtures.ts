@@ -80,7 +80,7 @@ export function packetOf(over: Partial<ReviewPacketInput> = {}): BuiltPacket {
 /** A reviewer output that quotes real candidate turns of `baseInput`. Turn numbers: T4 notice, T6 pay, T8 night, T10 domain. */
 export function goodOutput(): {
   metrics: Array<{ key: string; level: number | null; finding: string; evidence: Array<{ turn: number; quote: string }> }>;
-  criteria: Array<{ key: string; result: 'meets' | 'does_not_meet' | 'unclear' | 'not_asked'; finding: string; evidence: Array<{ turn: number; quote: string }> }>;
+  criteria: Array<{ key: string; result: 'meets' | 'does_not_meet' | 'answered' | 'unclear' | 'not_asked'; finding: string; evidence: Array<{ turn: number; quote: string }> }>;
   cannot_judge: null;
   summary: string;
   injection_seen: boolean;

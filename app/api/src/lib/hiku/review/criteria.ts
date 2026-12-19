@@ -2,9 +2,11 @@
  * Ask Hiku's own review (M047 S3), design A4: the criteria of a request ("ready to join", "okay with night
  * shifts", ...). Pure.
  *
- *  - A criterion key is one of a CLOSED list (notice_ready_to_join, compensation_negotiable, night_shift_ok,
- *    domain_relevance) or `custom:<12 hex of the sha256 of the folded label>`. The database enforces the same
- *    pattern (migration 0229). Scorecard METRIC keys are a different thing and are never listed here.
+ *  - A criterion is whatever the user asked, in their words: a check ("okay with night shifts?") or an open question
+ *    ("what notice period did they mention?", "why are they leaving?"). Four common ones keep a stable id
+ *    (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance); every other one is
+ *    `custom:<12 hex of the sha256 of the folded label>`. The database enforces the same pattern (migration 0229).
+ *    Scorecard METRIC keys are a different thing and are never listed here.
  *  - A label is the user's own words, at most 120 characters. It goes through the same shared word-and-shape
  *    check that memories use (mine/memory-text.ts `memoryRefusal`), so a criterion about age, gender, religion,
  *    caste, accent, health, family, a contact detail or a secret is refused BEFORE any review.

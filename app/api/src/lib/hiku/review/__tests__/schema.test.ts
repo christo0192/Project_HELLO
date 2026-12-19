@@ -76,6 +76,14 @@ describe('reviewer output schema', () => {
     expect(parseReviewerOutput(json(c)).ok).toBe(true);
   });
 
+  it('a criterion result may be answered (an open question, the answer in the finding); anything else is refused', () => {
+    const o = goodOutput();
+    o.criteria[0]!.result = 'answered';
+    expect(parseReviewerOutput(json(o)).ok).toBe(true);
+    (o.criteria[0] as { result: string }).result = 'maybe';
+    expect(parseReviewerOutput(json(o)).ok).toBe(false);
+  });
+
   it('the cannot_judge reasons are the four of the design, and a failure path holds no model text', () => {
     for (const reason of ['too_little_speech', 'transcript_unusable', 'wrong_person', 'other']) {
       expect(parseReviewerOutput(json({ ...goodOutput(), cannot_judge: reason })).ok).toBe(true);

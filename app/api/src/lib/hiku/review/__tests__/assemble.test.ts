@@ -4,6 +4,7 @@ import { buildPacket } from '../packet.js';
 import { parseReviewerOutput, type ReviewerOutput } from '../schema.js';
 import { reviewArguments, type NewReview } from '../store.js';
 import { sha256Hex } from '../../canonical.js';
+import { criterionKeyFor } from '../criteria.js';
 import { baseInput, BOUNDARY, goodOutput, packetOf } from './fixtures.js';
 
 const criteria = [{ key: 'notice_ready_to_join', label: 'Ready to join (notice period)' }, { key: 'night_shift_ok', label: 'Okay with night shifts' }];
@@ -145,6 +146,55 @@ describe('assembling a review', () => {
       requestedBy: null, conversationId: null, runId: null, costUsd: 0.1,
     };
     expect(reviewArguments(review, r.criteria)).not.toBeNull();
+  });
+});
+
+describe('open questions (a criterion is whatever the user asked)', () => {
+  const askedLabel = 'What notice period did they mention?';
+  const withQuestion = (): { packet: ReturnType<typeof packetOf>; criteria: Array<{ key: string; label: string }> } => {
+    const key = criterionKeyFor(askedLabel);
+    const criteria = [{ key: 'night_shift_ok', label: 'Okay with night shifts' }, { key, label: askedLabel }];
+    const built = buildPacket(baseInput({ criteria }), { boundary: BOUNDARY });
+    if (!built.ok) throw new Error('fixture');
+    return { packet: built, criteria };
+  };
+
+  it('an answered question keeps its answer in the finding and its quote, at high confidence when the quote checks out', () => {
+    const { packet, criteria: asked } = withQuestion();
+    const o = goodOutput();
+    o.criteria = [
+      { key: 'night_shift_ok', result: 'meets', finding: 'Fine with nights.', evidence: [{ turn: 8, quote: 'Night shifts are fine' }] },
+      { key: asked[1]!.key, result: 'answered', finding: 'Fifteen days after the notice period ends.', evidence: [{ turn: 4, quote: 'fifteen days after my notice period' }] },
+    ];
+    const r = assembleReview(packet, out(o), asked);
+    if (!r.ok) throw new Error(r.code);
+    expect(r.review.criteria[1]).toMatchObject({ key: asked[1]!.key, label: askedLabel, result: 'answered', finding: 'Fifteen days after the notice period ends.', confidence: 'medium' });
+    expect(r.review.criteria[1]!.evidence).toEqual([{ turn: 4, quote: 'fifteen days after my notice period' }]);
+    expect(r.review.confidence).toBe('high');
+    expect(r.review.confidenceBasis).toMatchObject({ decisive_total: 2, decisive_with_quote: 2 });
+  });
+
+  it('an answered question with no verified quote does not count as evidence: low criterion confidence, and the review cannot be high', () => {
+    const { packet, criteria: asked } = withQuestion();
+    const o = goodOutput();
+    o.criteria = [
+      { key: 'night_shift_ok', result: 'meets', finding: 'Fine with nights.', evidence: [{ turn: 8, quote: 'Night shifts are fine' }] },
+      { key: asked[1]!.key, result: 'answered', finding: 'Sixty days.', evidence: [{ turn: 4, quote: 'sixty days of notice' }] },
+    ];
+    const r = assembleReview(packet, out(o), asked);
+    if (!r.ok) throw new Error(r.code);
+    expect(r.review.criteria[1]).toMatchObject({ result: 'answered', confidence: 'low', evidence: [] });
+    expect(r.review.confidence).not.toBe('high');
+    expect(r.review.quotesDropped).toBe(1);
+  });
+
+  it('a question the call never covered reads not_asked, never a made-up answer', () => {
+    const { packet, criteria: asked } = withQuestion();
+    const o = goodOutput();
+    o.criteria = [{ key: 'night_shift_ok', result: 'meets', finding: 'Fine.', evidence: [{ turn: 8, quote: 'Night shifts are fine' }] }];
+    const r = assembleReview(packet, out(o), asked);
+    if (!r.ok) throw new Error(r.code);
+    expect(r.review.criteria[1]).toMatchObject({ result: 'not_asked', finding: '', evidence: [] });
   });
 });
 
