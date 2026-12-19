@@ -205,4 +205,3 @@ bucketsRouter.post('/:id/candidates/:candidateId/messages', async (req: Request,
   if (!answer || refused(res, answer)) return;
   res.status(201).json(pick(answer, ['message']));
 });
-

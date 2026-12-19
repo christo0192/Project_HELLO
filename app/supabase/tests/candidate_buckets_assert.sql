@@ -119,6 +119,15 @@ begin
   perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), '   ', null, null, null) = '{"ok":false,"code":"invalid_name"}', 'blank name');
   perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), repeat('x', 61), null, null, null)->>'code' = 'invalid_name', '61 characters');
   perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), 'bad' || chr(9) || 'name', null, null, null)->>'code' = 'invalid_name', 'control character');
+  -- Names that show nothing, or that flip the text direction, are refused; real Indian-language and emoji names are not.
+  perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), U&'\200B', null, null, null)->>'code' = 'invalid_name', 'zero-width name');
+  perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), U&'\00A0', null, null, null)->>'code' = 'invalid_name', 'nbsp name');
+  perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), U&'\00A0\200B\FEFF\2060 ', null, null, null)->>'code' = 'invalid_name', 'mixed invisible name');
+  perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), U&'ab\202Ecd', null, null, null)->>'code' = 'invalid_name', 'bidi override in a name');
+  perform _bk.ok(screening_v2.candidate_bucket_create(_bk.uid(1), U&'ab\2067cd', null, null, null)->>'code' = 'invalid_name', 'bidi isolate in a name');
+  perform _bk.ok((screening_v2.candidate_bucket_create(_bk.uid(1), U&'\0939\093F\0902\0926\0940 \091F\0940\092E', null, null, null)->>'ok')::boolean, 'a Hindi name');
+  perform _bk.ok((screening_v2.candidate_bucket_create(_bk.uid(1), U&'\+01F468\200D\+01F469\200D\+01F467 family', null, null, null)->>'ok')::boolean, 'a name with a joined emoji');
+  delete from screening_v2.candidate_buckets where owner_id = _bk.uid(1) and (name = U&'\0939\093F\0902\0926\0940 \091F\0940\092E' or name = U&'\+01F468\200D\+01F469\200D\+01F467 family');
   r := screening_v2.candidate_bucket_create(_bk.uid(1), '  Strong  ', 'blue', array[_bk.cid(1), _bk.cid(2), _bk.cid(2), gen_random_uuid()], null);
   perform _bk.ok((r->>'ok')::boolean and (r->>'added')::int = 2 and (r->>'skipped')::int = 1, 'create adds known ids, skips unknown: ' || r::text);
   a := (r->'bucket'->>'id')::uuid;
@@ -138,6 +147,8 @@ begin
   insert into _bk.ctx values ('B', b);
   perform _bk.ok(screening_v2.candidate_bucket_update(_bk.uid(1), b, 'strong', null)->>'code' = 'name_taken', 'rename onto a taken name');
   perform _bk.ok(screening_v2.candidate_bucket_update(_bk.uid(1), b, ' ', null)->>'code' = 'invalid_name', 'rename blank');
+  perform _bk.ok(screening_v2.candidate_bucket_update(_bk.uid(1), b, U&'\200B\00A0', null)->>'code' = 'invalid_name', 'rename to invisible');
+  perform _bk.ok(screening_v2.candidate_bucket_update(_bk.uid(1), b, U&'x\202Ey', null)->>'code' = 'invalid_name', 'rename with a bidi override');
   r := screening_v2.candidate_bucket_update(_bk.uid(1), b, 'Renamed', 'olive');
   perform _bk.ok(r->'bucket'->>'name' = 'Renamed' and r->'bucket'->>'colour' = 'olive', 'rename and recolour');
   r := screening_v2.candidate_bucket_update(_bk.uid(1), b, null, 'grey');
@@ -284,11 +295,26 @@ end $$;
 
 -- ── 7. The chat ───────────────────────────────────────────────────────
 do $$
-declare a uuid := (select v from _bk.ctx where k = 'A'); r jsonb; t jsonb;
+declare a uuid := (select v from _bk.ctx where k = 'A'); r jsonb; t jsonb; tb uuid; x text;
 begin
   perform _bk.ok(screening_v2.candidate_bucket_post(_bk.uid(2), a, _bk.cid(3), null, null)->>'code' = 'empty_message', 'empty');
   perform _bk.ok(screening_v2.candidate_bucket_post(_bk.uid(2), a, _bk.cid(3), null, '   ')->>'code' = 'empty_message', 'blank');
   perform _bk.ok(screening_v2.candidate_bucket_post(_bk.uid(2), a, _bk.cid(3), 'sure', null)->>'code' = 'empty_message', 'bad mark');
+  -- Comments that show nothing, or flip the text direction, are refused (a mark alone is fine); real text is kept.
+  tb := (screening_v2.candidate_bucket_create(_bk.uid(1), 'Texts', null, array[_bk.cid(1)], null)->'bucket'->>'id')::uuid;
+  foreach x in array array[E'\n\t\n', U&'\00A0', U&'\200B', U&'\200D\200C', U&'\FEFF \2060', U&'\3000', U&'\202Eevil', U&'a\202Ab', U&'hi \2066', U&'x\2069'] loop
+    perform _bk.ok(screening_v2.candidate_bucket_post(_bk.uid(1), tb, _bk.cid(1), null, x)->>'code' = 'empty_message', 'refused comment: ' || encode(convert_to(x, 'UTF8'), 'hex'));
+    perform _bk.ok(screening_v2.candidate_bucket_post(_bk.uid(1), tb, _bk.cid(1), 'yes', x)->>'code' = 'empty_message', 'refused comment with a mark: ' || encode(convert_to(x, 'UTF8'), 'hex'));
+  end loop;
+  perform _bk.ok((select count(*) from screening_v2.candidate_bucket_messages where bucket_id = tb) = 0, 'nothing was stored');
+  perform _bk.ok((screening_v2.candidate_bucket_post(_bk.uid(1), tb, _bk.cid(1), 'yes', ' ')->>'ok')::boolean, 'a mark with a blank body is a mark only');
+  r := screening_v2.candidate_bucket_post(_bk.uid(1), tb, _bk.cid(1), null, U&'\0928\092E\0938\094D\0924\0947 \2014 \092F\0939 \0905\091A\094D\091B\093E \0909\092E\094D\092E\0940\0926\0935\093E\0930 \0939\0948');
+  perform _bk.ok((r->>'ok')::boolean and r->'message'->>'body' = U&'\0928\092E\0938\094D\0924\0947 \2014 \092F\0939 \0905\091A\094D\091B\093E \0909\092E\094D\092E\0940\0926\0935\093E\0930 \0939\0948', 'a Hindi comment is kept: ' || r::text);
+  r := screening_v2.candidate_bucket_post(_bk.uid(1), tb, _bk.cid(1), null, U&'\+01F468\200D\+01F469\200D\+01F467\200D\+01F466');
+  perform _bk.ok((r->>'ok')::boolean and r->'message'->>'body' = U&'\+01F468\200D\+01F469\200D\+01F467\200D\+01F466', 'a family emoji (joiners) is kept');
+  r := screening_v2.candidate_bucket_post(_bk.uid(1), tb, _bk.cid(1), null, E'line one\nline two\r\n\tline three');
+  perform _bk.ok((r->>'ok')::boolean and r->'message'->>'body' = E'line one\nline two\r\n\tline three', 'line breaks in a comment are kept');
+  perform screening_v2.candidate_bucket_archive(_bk.uid(1), tb);
   r := screening_v2.candidate_bucket_post(_bk.uid(2), a, _bk.cid(3), 'yes', ' secrettext one ');
   perform _bk.ok((r->>'ok')::boolean and r->'message'->>'author_name' = 'Cole Colleague' and r->'message'->>'body' = 'secrettext one'
              and r->'message'->>'mark' = 'yes' and (r->'message'->>'mine')::boolean, 'colleague posts under the Google name: ' || r::text);
@@ -396,9 +422,60 @@ begin
   perform _bk.ok(screening_v2.candidate_bucket_notifications(_bk.uid(4)) = '{"ok":true,"unread":0,"items":[]}', 'unconfirmed login: nothing');
 end $$;
 
+-- ── 9b. The owner's CURRENT email, the bell's order and its bounds ───────
+do $$
+declare b uuid; r jsonb; m uuid; i int;
+begin
+  -- The owner's email changes after the bucket was made: they still hear of a comment, and cannot share to themselves.
+  b := (screening_v2.candidate_bucket_create(_bk.uid(1), 'Stale', null, array[_bk.cid(1)], null)->'bucket'->>'id')::uuid;
+  perform screening_v2.candidate_bucket_share(_bk.uid(1), b, 'col.two@dexity.com');
+  update auth.users set email = 'owner.renamed@interviewkickstart.com' where id = _bk.uid(1);
+  perform screening_v2.candidate_bucket_post(_bk.uid(2), b, _bk.cid(1), 'yes', 'stale check');
+  r := screening_v2.candidate_bucket_notifications(_bk.uid(1));
+  perform _bk.ok((select count(*) from jsonb_array_elements(r->'items') e where e->>'bucket_name' = 'Stale' and (e->>'unread')::boolean) = 1,
+                 'the owner hears after changing their email: ' || r::text);
+  perform _bk.ok(screening_v2.candidate_bucket_share(_bk.uid(1), b, 'owner.renamed@interviewkickstart.com')->>'code' = 'cannot_share_with_self', 'cannot share to the current own email');
+  perform screening_v2.candidate_bucket_post(_bk.uid(1), b, _bk.cid(1), null, 'owner answers');
+  perform _bk.ok((select count(*) from screening_v2.candidate_bucket_notifications n where n.recipient_email = 'col.two@dexity.com' and n.bucket_id = b and n.kind = 'message' and n.seen_at is null) = 1,
+                 'the colleague hears the owner''s answer');
+  update auth.users set email = 'owner.one@interviewkickstart.com' where id = _bk.uid(1);
+
+  -- Order: an older unread item comes before many newer read ones, and the list is cut at 30.
+  b := (screening_v2.candidate_bucket_create(_bk.uid(3), 'Order', null, array[_bk.cid(1)], null)->'bucket'->>'id')::uuid;
+  perform screening_v2.candidate_bucket_share(_bk.uid(3), b, 'col.two@dexity.com');
+  perform screening_v2.candidate_bucket_post(_bk.uid(2), b, _bk.cid(1), 'yes', 'order check');
+  m := (select g.id from screening_v2.candidate_bucket_messages g where g.bucket_id = b limit 1);
+  insert into screening_v2.candidate_bucket_notifications (recipient_email, kind, bucket_id, candidate_id, message_id, actor_id, actor_name, created_at, seen_at)
+    select 'admin.three@interviewkickstart.com', 'message', b, _bk.cid(1), m, _bk.uid(2), 'Cole', clock_timestamp() + (n || ' seconds')::interval, now()
+      from generate_series(1, 35) n;
+  r := screening_v2.candidate_bucket_notifications(_bk.uid(3));
+  perform _bk.ok(jsonb_array_length(r->'items') = 30 and (r->'items'->0->>'unread')::boolean and (r->>'unread')::int = 1
+             and (select count(*) from jsonb_array_elements(r->'items') e where (e->>'unread')::boolean) = 1,
+                 'unread first, then newest; cut at 30: ' || jsonb_array_length(r->'items') || ' ' || (r->'items'->0)::text);
+  -- Bounds: only the newest 60 read rows are considered; rows the person cannot see do not hide the visible ones.
+  insert into screening_v2.candidate_bucket_notifications (recipient_email, kind, bucket_id, candidate_id, message_id, actor_id, actor_name, created_at, seen_at)
+    select 'admin.three@interviewkickstart.com', 'message', b, _bk.cid(1), m, _bk.uid(2), 'Cole', clock_timestamp() - (n || ' hours')::interval, now()
+      from generate_series(1, 100) n;
+  insert into screening_v2.candidate_bucket_notifications (recipient_email, kind, bucket_id, candidate_id, message_id, actor_id, actor_name, created_at)
+    select 'admin.three@interviewkickstart.com', 'message', (select v from _bk.ctx where k = 'A'), _bk.cid(3),
+           (select g.id from screening_v2.candidate_bucket_messages g where g.bucket_id = (select v from _bk.ctx where k = 'A') limit 1),
+           _bk.uid(2), 'Cole', clock_timestamp() + interval '1 hour'
+      from generate_series(1, 120) n;   -- unread rows on a bucket this login cannot open
+  r := screening_v2.candidate_bucket_notifications(_bk.uid(3));
+  perform _bk.ok((r->>'unread')::int = 1 and jsonb_array_length(r->'items') = 30 and (r->'items'->0->>'unread')::boolean
+             and r->'items'->0->>'bucket_name' = 'Order', 'rows of a bucket without access are never shown or counted: ' || r::text);
+  -- The count is capped at 99.
+  insert into screening_v2.candidate_bucket_notifications (recipient_email, kind, bucket_id, candidate_id, message_id, actor_id, actor_name, created_at)
+    select 'admin.three@interviewkickstart.com', 'message', b, _bk.cid(1), m, _bk.uid(2), 'Cole', clock_timestamp() + (n || ' minutes')::interval
+      from generate_series(1, 150) n;
+  perform _bk.ok(screening_v2.candidate_bucket_unread_count(_bk.uid(3), 'admin.three@interviewkickstart.com') = 99, 'unread is capped at 99');
+  perform screening_v2.candidate_bucket_notifications_seen(_bk.uid(3), null, null, true);
+  delete from screening_v2.candidate_bucket_notifications where recipient_email = 'admin.three@interviewkickstart.com';
+end $$;
+
 -- ── 10. Rows and answers carry no phone or email; blocked decisions are hidden ─
 do $$
-declare a uuid := (select v from _bk.ctx where k = 'A'); r jsonb; e jsonb; txt text;
+declare a uuid := (select v from _bk.ctx where k = 'A'); r jsonb; e jsonb; txt text; m jsonb; o jsonb;
 begin
   perform screening_v2.candidate_bucket_edit_members(_bk.uid(1), a, array[_bk.cid(1), _bk.cid(4), _bk.cid(5)], null, null);
   r := screening_v2.candidate_bucket_open(_bk.uid(1), a, true, null);
@@ -415,6 +492,22 @@ begin
   perform _bk.ok((select (x->>'pending')::boolean from jsonb_array_elements(r->'rows') x where x->>'candidate_id' = _bk.cid(5)::text), 'no facts row = pending');
   perform _bk.ok((select (x->>'can_open')::boolean from jsonb_array_elements(screening_v2.candidate_bucket_open(_bk.uid(1), a, true, _bk.uid(7))->'rows') x
                    where x->>'candidate_id' = _bk.cid(1)::text) = false, 'an interviewer cannot open a candidate they do not own');
+  -- An interviewer's view: a candidate that is not theirs shows only the name and role (plus the bucket's own marks and
+  -- count); their own candidate shows everything.
+  perform screening_v2.candidate_bucket_edit_members(_bk.uid(1), a, array[_bk.cid(2)], null, null);
+  perform screening_v2.candidate_bucket_post(_bk.uid(1), a, _bk.cid(1), 'yes', null);
+  r := screening_v2.candidate_bucket_open(_bk.uid(1), a, true, _bk.uid(7));
+  select x into m from jsonb_array_elements(r->'rows') x where x->>'candidate_id' = _bk.cid(1)::text;
+  select x into o from jsonb_array_elements(r->'rows') x where x->>'candidate_id' = _bk.cid(2)::text;
+  perform _bk.ok(m->>'can_open' = 'false' and m->>'name' = 'Zed Candidate'
+             and m->'recommendation' = 'null'::jsonb and m->'score' = 'null'::jsonb and m->'status' = 'null'::jsonb
+             and m->'group' = 'null'::jsonb and m->'group_sub' = 'null'::jsonb and m->'experience_years' = 'null'::jsonb
+             and m->'lead_lane' = 'null'::jsonb, 'a candidate that is not theirs: facts are null: ' || m::text);
+  perform _bk.ok(jsonb_array_length(m->'marks') = 1 and (m->>'message_count')::int = 1 and m ? 'role_title' and m ? 'created_at',
+                 'the bucket''s own marks and count stay on a masked row: ' || m::text);
+  perform _bk.ok(o->>'can_open' = 'true' and o->>'recommendation' = 'advance' and (o->>'score')::numeric = 80
+             and o->>'status' = 'staff_key' and (o->>'experience_years')::numeric = 4, 'their own candidate shows everything: ' || o::text);
+  perform _bk.ok((select count(*) from jsonb_array_elements(r->'rows') x where x->>'can_open' = 'false' and x->'score' <> 'null'::jsonb) = 0, 'no masked row carries a score');
   txt := r::text || screening_v2.candidate_bucket_list(_bk.uid(1))::text || screening_v2.candidate_bucket_for_candidate(_bk.uid(1), _bk.cid(1), null)::text
       || screening_v2.candidate_bucket_thread(_bk.uid(1), a, _bk.cid(1))::text || screening_v2.candidate_bucket_notifications(_bk.uid(1))::text;
   perform _bk.ok(txt !~ 'cand[0-9]@example' and txt !~ '\+1555000', 'no candidate email or phone in any answer');

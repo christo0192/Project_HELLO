@@ -104,8 +104,11 @@ create table if not exists screening_v2.candidate_bucket_notifications (
     (kind = 'shared' and candidate_id is null and message_id is null)
     or (kind = 'message' and candidate_id is not null and message_id is not null))
 );
+-- The two newest-first scans of the bell (unread, read): each reads its newest rows straight off an index.
 create index if not exists idx_candidate_bucket_notifications_unread
-  on screening_v2.candidate_bucket_notifications (recipient_email, created_at desc) where seen_at is null;
+  on screening_v2.candidate_bucket_notifications (recipient_email, created_at desc, id desc) where seen_at is null;
+create index if not exists idx_candidate_bucket_notifications_read
+  on screening_v2.candidate_bucket_notifications (recipient_email, created_at desc, id desc) where seen_at is not null;
 create index if not exists idx_candidate_bucket_notifications_thread
   on screening_v2.candidate_bucket_notifications (recipient_email, bucket_id, candidate_id);
 create index if not exists idx_candidate_bucket_notifications_candidate
@@ -181,6 +184,20 @@ begin
   end if;
   return query select coalesce(v_name, 'Someone'), v_email;
 end;
+$$;
+
+-- True when a name or comment shows something: not only whitespace, NBSP, zero-width or invisible marks,
+-- and no bidi override or isolate (U+202A-202E, U+2066-2069). A joiner (U+200D) inside real text is fine.
+create or replace function screening_v2.candidate_bucket_text_ok(p_text text)
+returns boolean
+language sql
+immutable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select p_text is not null
+     and regexp_replace(p_text, '[\s\u00a0\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202f\u205f-\u206f\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0]', '', 'g') <> ''
+     and p_text !~ '[\u202a-\u202e\u2066-\u2069]'
 $$;
 
 -- 'owner' | 'shared' | null. Every function calls this first.
@@ -353,19 +370,19 @@ begin
                'candidate_id', m.candidate_id,
                'name', c.name,
                'role_title', ro.title,
-               'experience_years', c.experience_years,
-               'recommendation', case when c.decision_use_blocked_at is not null or coalesce(f.decision_blocked, false)
-                                      then null else f.latest_recommendation end,
-               'score', case when c.decision_use_blocked_at is not null or coalesce(f.decision_blocked, false)
-                             then null else f.latest_score end,
-               'status', case when p_staff then f.status_key else f.status_key_viewer end,
-               'group', case when p_staff then f.candidate_group else f.candidate_group_viewer end,
-               'group_sub', case when p_staff then f.group_sub else f.group_sub_viewer end,
-               'lead_lane', screening_v2.candidate_lead_lane(c.id),
+               'experience_years', case when o.can then c.experience_years end,
+               'recommendation', case when o.can and not (c.decision_use_blocked_at is not null or coalesce(f.decision_blocked, false))
+                                      then f.latest_recommendation end,
+               'score', case when o.can and not (c.decision_use_blocked_at is not null or coalesce(f.decision_blocked, false))
+                             then f.latest_score end,
+               'status', case when not o.can then null when p_staff then f.status_key else f.status_key_viewer end,
+               'group', case when not o.can then null when p_staff then f.candidate_group else f.candidate_group_viewer end,
+               'group_sub', case when not o.can then null when p_staff then f.group_sub else f.group_sub_viewer end,
+               'lead_lane', case when o.can then screening_v2.candidate_lead_lane(c.id) end,
                'added_at', m.added_at,
                'created_at', c.created_at,
                'pending', f.candidate_id is null,
-               'can_open', (p_scope_owner is null or coalesce(c.owner_id = p_scope_owner, false)),
+               'can_open', o.can,
                'marks', (select coalesce(jsonb_agg(jsonb_build_object('author_name', k.author_name, 'mark', k.mark, 'at', k.created_at)
                                                   order by k.created_at, k.id), '[]'::jsonb)
                            from (select distinct on (g.author_id) g.id, g.author_name, g.mark, g.created_at
@@ -379,6 +396,7 @@ begin
         join screening_v2.candidates c on c.id = m.candidate_id
         left join screening_v2.roles ro on ro.id = c.role_id
         left join screening_v2.candidate_list_facts f on f.candidate_id = c.id
+        cross join lateral (select (p_scope_owner is null or coalesce(c.owner_id = p_scope_owner, false)) as can) o
        where m.bucket_id = p_bucket
        order by m.added_at desc, m.candidate_id
        limit 500
@@ -413,7 +431,7 @@ declare
   v_id uuid;
   v_added integer := 0;
 begin
-  if v_name is null or char_length(v_name) not between 1 and 60 or v_name ~ '[[:cntrl:]]' then
+  if not screening_v2.candidate_bucket_text_ok(v_name) or char_length(v_name) not between 1 and 60 or v_name ~ '[[:cntrl:]]' then
     return jsonb_build_object('ok', false, 'code', 'invalid_name');
   end if;
   select * into v_actor from screening_v2.candidate_bucket_actor(p_user);
@@ -456,7 +474,7 @@ begin
   if screening_v2.candidate_bucket_access(p_user, p_bucket) is distinct from 'owner' then
     return jsonb_build_object('ok', false, 'code', 'not_found');
   end if;
-  if p_name is not null and (v_name = '' or char_length(v_name) > 60 or v_name ~ '[[:cntrl:]]') then
+  if p_name is not null and (not screening_v2.candidate_bucket_text_ok(v_name) or char_length(v_name) > 60 or v_name ~ '[[:cntrl:]]') then
     return jsonb_build_object('ok', false, 'code', 'invalid_name');
   end if;
   perform 1 from screening_v2.candidate_buckets b
@@ -643,7 +661,7 @@ begin
     return jsonb_build_object('ok', false, 'code', 'invalid_email');
   end if;
   select * into v_actor from screening_v2.candidate_bucket_actor(p_user);
-  if v_email = v_actor.email or v_email = (select b.owner_email from screening_v2.candidate_buckets b where b.id = p_bucket) then
+  if v_email = v_actor.email then
     return jsonb_build_object('ok', false, 'code', 'cannot_share_with_self');
   end if;
   if exists (select 1 from screening_v2.candidate_bucket_shares s where s.bucket_id = p_bucket and s.email = v_email) then
@@ -728,7 +746,9 @@ as $$
 declare
   v_access text;
   v_actor record;
-  v_body text := nullif(btrim(p_body), '');
+  v_body text := case when screening_v2.candidate_bucket_text_ok(p_body) then btrim(p_body) end;
+  v_owner uuid;
+  v_owner_email text;
   v_msg screening_v2.candidate_bucket_messages;
 begin
   v_access := screening_v2.candidate_bucket_access(p_user, p_bucket);
@@ -758,6 +778,7 @@ begin
   end if;
 
   if (p_mark is null and v_body is null)
+     or (btrim(p_body) <> '' and v_body is null)
      or (p_mark is not null and p_mark not in ('yes', 'no', 'maybe'))
      or char_length(v_body) > 2000
      or v_body ~ '[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]' then
@@ -776,18 +797,22 @@ begin
   returning * into v_msg;
 
   -- The owner, plus earlier participants of this thread who still have access; never the author.
+  -- Each one's CURRENT confirmed email is read now (the snapshots on the rows can be stale).
+  select b.owner_id into v_owner from screening_v2.candidate_buckets b where b.id = p_bucket;
+  select a.email into v_owner_email from screening_v2.candidate_bucket_actor(v_owner) a;
   insert into screening_v2.candidate_bucket_notifications
     (recipient_email, kind, bucket_id, candidate_id, message_id, actor_id, actor_name)
   select r.email, 'message', p_bucket, p_candidate, v_msg.id, p_user, v_actor.name
     from (
-      select b.owner_email as email from screening_v2.candidate_buckets b where b.id = p_bucket and b.owner_id <> p_user
+      select v_owner_email as email where v_owner <> p_user
       union
-      select g.author_email from screening_v2.candidate_bucket_messages g
-       where g.bucket_id = p_bucket and g.candidate_id = p_candidate and g.id <> v_msg.id
-         and g.author_id <> p_user and g.author_email is not null
+      select (select a.email from screening_v2.candidate_bucket_actor(d.author_id) a)
+        from (select distinct g.author_id from screening_v2.candidate_bucket_messages g
+               where g.bucket_id = p_bucket and g.candidate_id = p_candidate and g.id <> v_msg.id
+                 and g.author_id <> p_user) d
     ) r
-   where r.email <> '' and r.email is distinct from v_actor.email
-     and (r.email = (select b.owner_email from screening_v2.candidate_buckets b where b.id = p_bucket)
+   where r.email is not null and r.email is distinct from v_actor.email
+     and (r.email = v_owner_email
           or exists (select 1 from screening_v2.candidate_bucket_shares s where s.bucket_id = p_bucket and s.email = r.email));
 
   perform screening_v2.candidate_bucket_audit(p_user, 'resource_create', p_bucket,
@@ -844,6 +869,7 @@ end;
 $$;
 
 -- The unread rows this login may still see (access kept, candidate still in the bucket), capped at 99.
+-- Only the newest 300 unread rows are looked at (index scan), then the visibility checks run on those.
 create or replace function screening_v2.candidate_bucket_unread_count(p_user uuid, p_email text)
 returns integer
 language sql
@@ -852,16 +878,21 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
   select least(99, count(*))::integer
-    from screening_v2.candidate_bucket_notifications n
+    from (select n.id, n.kind, n.bucket_id, n.candidate_id
+            from screening_v2.candidate_bucket_notifications n
+           where p_email is not null and n.recipient_email = p_email and n.seen_at is null
+           order by n.created_at desc, n.id desc
+           limit 300) n
     join screening_v2.candidate_buckets b on b.id = n.bucket_id and b.archived_at is null
-   where p_email is not null and n.recipient_email = p_email and n.seen_at is null
-     and (b.owner_id = p_user
+   where (b.owner_id = p_user
           or exists (select 1 from screening_v2.candidate_bucket_shares s where s.bucket_id = b.id and s.email = p_email))
      and (n.kind = 'shared'
           or exists (select 1 from screening_v2.candidate_bucket_members m
                       where m.bucket_id = n.bucket_id and m.candidate_id = n.candidate_id))
 $$;
 
+-- The bell: unread first, then newest. Rows are picked first through the indexes (newest 300 unread, newest 60
+-- read of this recipient), then checked for access; the work never grows with the rows a person ever got.
 create or replace function screening_v2.candidate_bucket_notifications(p_user uuid)
 returns jsonb
 language plpgsql
@@ -877,13 +908,22 @@ begin
   if v_email is null then
     return jsonb_build_object('ok', true, 'unread', 0, 'items', '[]'::jsonb);
   end if;
-  with vis as (
+  with pick as (
+    (select n.id, n.kind, n.bucket_id, n.candidate_id, n.actor_name, n.created_at, n.seen_at
+       from screening_v2.candidate_bucket_notifications n
+      where n.recipient_email = v_email and n.seen_at is null
+      order by n.created_at desc, n.id desc limit 300)
+    union all
+    (select n.id, n.kind, n.bucket_id, n.candidate_id, n.actor_name, n.created_at, n.seen_at
+       from screening_v2.candidate_bucket_notifications n
+      where n.recipient_email = v_email and n.seen_at is not null
+      order by n.created_at desc, n.id desc limit 60)
+  ), vis as (
     select n.id, n.kind, n.bucket_id, n.candidate_id, n.actor_name, n.created_at, n.seen_at, b.name as bucket_name, c.name as candidate_name
-      from screening_v2.candidate_bucket_notifications n
+      from pick n
       join screening_v2.candidate_buckets b on b.id = n.bucket_id and b.archived_at is null
       left join screening_v2.candidates c on c.id = n.candidate_id
-     where n.recipient_email = v_email
-       and (b.owner_id = p_user
+     where (b.owner_id = p_user
             or exists (select 1 from screening_v2.candidate_bucket_shares s where s.bucket_id = b.id and s.email = v_email))
        and (n.kind = 'shared'
             or exists (select 1 from screening_v2.candidate_bucket_members m
@@ -903,9 +943,10 @@ begin
   select coalesce(jsonb_agg(jsonb_build_object(
            'key', i.key, 'kind', i.kind, 'bucket_id', i.bucket_id, 'bucket_name', i.bucket_name,
            'candidate_id', i.candidate_id, 'candidate_name', i.candidate_name, 'actor_name', i.actor_name,
-           'count', i.cnt, 'unread', i.unread, 'created_at', i.created_at) order by i.created_at desc, i.key), '[]'::jsonb)
+           'count', i.cnt, 'unread', i.unread, 'created_at', i.created_at)
+           order by i.unread desc, i.created_at desc, i.key), '[]'::jsonb)
     into v_items
-    from (select * from items order by created_at desc, key limit 30) i;
+    from (select * from items order by unread desc, created_at desc, key limit 30) i;
   return jsonb_build_object('ok', true, 'unread', screening_v2.candidate_bucket_unread_count(p_user, v_email), 'items', v_items);
 end;
 $$;

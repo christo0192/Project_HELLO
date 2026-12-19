@@ -165,6 +165,8 @@ describe('strict request bodies', () => {
     ['POST', `/api/buckets/${B}/shares`, { email: 'a@dexity.com', extra: true }],
     ['POST', `/api/buckets/${B}/candidates/${C}/messages`, {}],
     ['POST', `/api/buckets/${B}/candidates/${C}/messages`, { mark: 'sure' }],
+    ['POST', `/api/buckets/${B}/candidates/${C}/messages`, { body: 'x'.repeat(2001) }],
+    ['POST', `/api/buckets/${B}/candidates/${C}/messages`, { mark: 'yes', body: 'y'.repeat(4000) }],
     ['POST', '/api/bucket-notifications/seen', {}],
     ['POST', '/api/bucket-notifications/seen', { all: false }],
     ['POST', '/api/bucket-notifications/seen', { all: true, bucket_id: B }],
@@ -187,6 +189,7 @@ describe('strict request bodies', () => {
     db.answers.candidate_bucket_share = { ok: true, share: { id: S, email: 'a@dexity.com', shared_at: 'x', opened: false } };
     db.answers.candidate_bucket_unshare = { ok: true };
     db.answers.candidate_bucket_thread = { ok: true, messages: [], can_post: true };
+    db.answers.candidate_bucket_post = { ok: true, message: { id: S } };
     db.answers.candidate_bucket_for_candidate = { ok: true, mine: [], visible: [] };
     db.answers.candidate_bucket_notifications = { ok: true, unread: 2, items: [] };
     db.answers.candidate_bucket_notifications_seen = { ok: true, unread: 0 };
@@ -197,6 +200,7 @@ describe('strict request bodies', () => {
       ['POST', `/api/buckets/${B}/members`, { remove: [C] }, 200],
       ['POST', `/api/buckets/${B}/move`, { candidate_ids: [C], to: S }, 200],
       ['POST', `/api/buckets/${B}/shares`, { email: 'a@dexity.com' }, 201],
+      ['POST', `/api/buckets/${B}/candidates/${C}/messages`, { body: 'z'.repeat(2000) }, 201],
       ['DELETE', `/api/buckets/${B}/shares/${S}`, undefined, 200],
       ['GET', `/api/buckets/${B}/candidates/${C}/messages`, undefined, 200],
       ['GET', `/api/buckets/for-candidate/${C}`, undefined, 200],

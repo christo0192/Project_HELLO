@@ -41,7 +41,7 @@ export const bucketShareBody = z.object({ email: z.string().max(320) }).strict()
 
 export const bucketMessageBody = z.object({
   mark: z.enum(BUCKET_MARKS).optional(),
-  body: z.string().max(4000).optional(),
+  body: z.string().max(2000).optional(),
 }).strict().refine((b) => b.mark !== undefined || b.body !== undefined);
 
 export const bucketNotificationsSeenBody = z.union([

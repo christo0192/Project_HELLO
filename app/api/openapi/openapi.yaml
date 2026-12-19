@@ -16149,7 +16149,7 @@ paths:
                 properties:
                   error: { type: string }
         '422':
-          description: invalid_name.
+          description: 'invalid_name: empty, over 60 characters, a control character, only invisible characters (NBSP, zero-width), or a bidi override or isolate.'
           content:
             application/json:
               schema:
@@ -16326,7 +16326,7 @@ paths:
                 properties:
                   error: { type: string }
         '422':
-          description: invalid_name.
+          description: 'invalid_name: empty, over 60 characters, a control character, only invisible characters (NBSP, zero-width), or a bidi override or isolate.'
           content:
             application/json:
               schema:
@@ -16929,7 +16929,7 @@ paths:
               additionalProperties: false
               properties:
                 mark: { type: string, enum: [yes, no, maybe] }
-                body: { type: string, maxLength: 4000 }
+                body: { type: string, maxLength: 2000 }
       responses:
         '201':
           description: OK.
@@ -16971,7 +16971,7 @@ paths:
                 properties:
                   error: { type: string }
         '422':
-          description: empty_message.
+          description: 'empty_message: no mark and no comment, or a comment that shows nothing (only spaces, line breaks, NBSP or zero-width characters), or one with a bidi override or isolate (U+202A-202E, U+2066-2069). Comments above 2000 characters are 400 invalid_request.'
           content:
             application/json:
               schema:
@@ -17086,8 +17086,8 @@ paths:
     get:
       tags: [buckets]
       operationId: listBucketNotifications
-      summary: The bell: the unread count (at most 99) and up to 30 items, newest first.
-      description: A shared viewer may call it. Unread messages of one candidate in one bucket are one item with a count. Items of a bucket the caller can no longer open are hidden at once. No comment text is in an item.
+      summary: The bell: the unread count (at most 99) and up to 30 items, unread first and then newest first.
+      description: A shared viewer may call it. Unread messages of one candidate in one bucket are one item with a count. Items of a bucket the caller can no longer open are hidden at once. No comment text is in an item. Only the newest 300 unread and the newest 60 read rows of the login are looked at.
       security:
         - bearerAuth: []
       responses:

@@ -6,8 +6,9 @@
 #    404 for everybody without access, sharing by the confirmed login email, the chat, notifications,
 #    limits, move, scope, audit rows without names or comments, and erasure.
 # 2. Two real sessions (a committed fixture, always deleted again):
-#    a. an unshare that is still open (its DELETE holds the share row) while a colleague posts: the
-#       post waits, then finds no share and answers not_found; no message lands after the unshare;
+#    a. an unshare that is still open (its DELETE holds the share row; polled until it really does) while
+#       a colleague posts: the post waits (at least 500 ms), then finds no share and answers not_found;
+#       no message lands after the unshare;
 #    b. two posts at the same moment both land (one thread, two messages).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -64,18 +65,32 @@ SHARE="$(psql_v "select screening_v2.candidate_bucket_share('${OWNER}', '${BUCKE
   || fail 'control: the colleague cannot post without contention'
 psql_q -c "delete from screening_v2.candidate_bucket_messages where bucket_id = '${BUCKET}'"
 
-log 'Session A: an unshare still open (its DELETE holds the share row for 4 seconds)...'
+log 'Session A: an unshare still open (its DELETE holds the share row for 6 seconds)...'
 docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<SQL &
 begin;
 delete from screening_v2.candidate_bucket_shares where id = '${SHARE}';
-select pg_sleep(4);
+select pg_sleep(6);
 commit;
 SQL
 holder=$!
-sleep 1
+# Poll (at most 4 seconds, 20 x 0.2) until session A really is inside its sleep, i.e. its DELETE has run and holds
+# the share row. If session A died or never got there, fail loudly instead of racing nothing.
+held=0
+for _ in $(seq 1 20); do
+  kill -0 "$holder" 2>/dev/null || fail 'session A ended before it held the share row'
+  if [ "$(psql_v "select count(*) from pg_stat_activity where datname = 'postgres' and state = 'active' and pid <> pg_backend_pid() and query like 'select pg_sleep(6)%'")" -ge 1 ]; then
+    held=1
+    break
+  fi
+  sleep 0.2
+done
+[ "$held" = 1 ] || fail 'session A never reached the point where it holds the share row'
 log 'Session B: the colleague posts meanwhile...'
+started=$(date +%s%N)
 answer="$(psql_v "select screening_v2.candidate_bucket_post('${COLLEAGUE}', '${BUCKET}', '${CAND}', 'yes', 'late')->>'code'")"
+waited_ms=$(( ($(date +%s%N) - started) / 1000000 ))
 wait "$holder" || true
+[ "$waited_ms" -ge 500 ] || fail "the post did not wait for the open unshare (answered after ${waited_ms} ms)"
 [ "$answer" = not_found ] || fail "a post that raced an unshare answered '${answer}', expected not_found"
 [ "$(psql_v "select count(*) from screening_v2.candidate_bucket_messages where bucket_id = '${BUCKET}'")" = 0 ] \
   || fail 'a message landed after the unshare'
