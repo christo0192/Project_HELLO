@@ -1238,14 +1238,6 @@ fi
 log '0215: PASS — get_phone_assessment_state keeps 1,500 characters of the job description.'
 
 # =====================================================================
-log '0225: candidate buckets assertions...'
-env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-buckets.sh 2>&1 | tee -a "$RESULTS_FILE"
-if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0225 candidate buckets assertions FAILED.'
-  exit 1
-fi
-log '0225: PASS - candidate buckets assertions ran against the complete migration chain in supabase-check.'
-=======
 # 0220: Ask Hiku stored CLI sessions (calibration slice 2): posture, checks,
 # the chat-delete cascade, a candidate's erasure and the 30-day idle sweep.
 # One rolled-back transaction.
@@ -1265,7 +1257,15 @@ log '0220: PASS — sessions are service-role only, follow the chat, and go with
 # confirmed login email, the chat, notifications, limits, move, scope, audit and erasure in one
 # rolled-back transaction, then two real sessions (an unshare that races a post, two simultaneous
 # posts). Its fixture is committed for the race and always deleted again.
-# ==============================================================
+# =====================================================================
+log '0225: candidate buckets assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-buckets.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0225 candidate buckets assertions FAILED.'
+  exit 1
+fi
+log '0225: PASS - candidate buckets assertions ran against the complete migration chain in supabase-check.'
+
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
