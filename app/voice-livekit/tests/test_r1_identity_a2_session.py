@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -1521,6 +1522,219 @@ class TestMediaWaitInsideAHold(IdentCase):
         self.assertTrue(still and max(still) >= r1_identity_episode.MEDIA_WAIT_S - 0.5, holding)
         self.assertLessEqual(max(still), r1_identity_episode.MEDIA_WAIT_S + 0.75, holding)
         self.assertTrue(await self.candidate(sim, "Sorry, my camera just switched itself off."))
+
+
+# ================================================================== last review round: N1-N3
+
+
+class TestIdentityLineFailsToStart(IdentCase):
+    """N1 (1ea10f2e, 1f61f148): a speech start that fails counts nothing as said, opens no reply
+    window and leaves no hold; it is tried again one repeat gap later, and then it is the FIRST line."""
+
+    def fail_identity_starts(self, sim: SimpleNamespace, times: int | None) -> list[float]:
+        """Every identity line's start raises (``times`` of them, or all with None)."""
+        failed: list[float] = []
+        start = sim.interview._start_text
+
+        def start_text(text: str, *, interruptible: bool, marker: str, voice: str) -> Any:
+            if marker.startswith("L-IDENT-") and (times is None or len(failed) < times):
+                failed.append(sim.clock.value)
+                raise RuntimeError("tts start failed")
+            return start(text, interruptible=interruptible, marker=marker, voice=voice)
+
+        sim.interview._start_text = start_text  # type: ignore[method-assign]
+        return failed
+
+    async def test_a_failed_first_line_holds_nothing_and_returns_as_the_first_line(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        failed = self.fail_identity_starts(sim, 1)
+        with capture_r1_logs() as logs:
+            self.ipacket(sim, face="mismatch", fe=1)
+            await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(self.ident_said(sim), [])
+            self.assertFalse(sim.interview._ident.holding)  # no hold left by a line never heard
+            self.assertTrue(await self.candidate(sim, "I have worked in retail for three years now."))
+            for step in range(100):  # up to 25 s, a packet every 2 s
+                if self.ident_said(sim):
+                    break
+                if step % 8 == 0:
+                    self.ipacket(sim, face="mismatch", fe=1)
+                await self.tick(sim, 0.25, step=0.25)
+            self.assertTrue(self.ident_said(sim), "the line tried again")
+        said_at, text = self.ident_timed(sim)[0]
+        self.assertIn(text, r1_script.IDENTITY_LINES["face"]["first"])  # the FIRST line, not a repeat
+        self.assertGreaterEqual(said_at - failed[0], ip_repeat_low() - 0.3)
+        self.assertLessEqual(said_at - failed[0], ip_repeat_high() + 0.5)
+        failures = [line for line in logs if line.get("error_type") == "r1_identity_say_failed"]
+        self.assertEqual([line.get("error_category") for line in failures], ["first"])
+        ep = sim.interview._ident.ident.open_episode("face")
+        assert ep is not None
+        self.assertEqual((ep.lines["first"], ep.lines["repeat"]), (1, 0))
+        await self.tick(sim, 1)
+        kinds = [row.get("kind") for row in self.ident_rows(sim) if row.get("speaker") == "bot"]
+        self.assertEqual(kinds, ["identity_first"])
+
+    async def test_a_failed_voice_line_opens_no_reply_window(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.fail_identity_starts(sim, 1)
+        self.ipacket(sim, voice="mismatch", ve=1, vn=4)
+        await self.ibeat(sim, 3, step=0.25, voice="mismatch", ve=1, vn=4)
+        self.assertEqual(self.ident_said(sim), [])
+        self.assertFalse(sim.interview._ident.holding)
+        self.assertTrue(await self.candidate(sim, "Yes that is me, sorry, the line is a bit noisy here."))
+        self.assertFalse([row for row in self.rows(sim) if row.get("kind") == "candidate_held"])
+
+    async def test_a_failed_line_says_nothing_else_in_its_place(self) -> None:
+        # nothing of hers was cut and no identity line was heard: her last question is not said
+        # again (the replay after a hold is for a hold the candidate actually heard)
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        failed = self.fail_identity_starts(sim, 1)
+        before = [t for _a, w, t in sim.transcript if w == "Lexy"]
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 4, step=0.25, face="mismatch", fe=1)
+        self.assertEqual(len(failed), 1)
+        after = [t for _a, w, t in sim.transcript if w == "Lexy"][len(before):]
+        self.assertEqual(after, [], after)
+
+    async def test_three_failed_starts_count_on_identity_and_switch_it_off(self) -> None:
+        sim = await self.boot_ident("on", face="on")
+        await self.in_icebreaker(sim)
+        failed = self.fail_identity_starts(sim, None)
+        interview = sim.interview
+        answered = []
+        with capture_r1_logs() as logs:
+            self.ipacket(sim, face="mismatch", fe=1)
+            for _ in range(4):  # about 60 s: a try about every 15 s
+                await self.ibeat(sim, 15, step=0.5, face="mismatch", fe=1)
+                answered.append(await self.candidate(sim, "I have worked in retail for three years now."))
+        # what the candidate experiences: nothing said, never held, every turn answered
+        self.assertEqual(self.ident_said(sim), [])
+        self.assertEqual(answered, [True] * 4)
+        self.assertGreaterEqual(len(failed), 3, failed)
+        self.assertEqual(getattr(interview, "_face_failures", 0), 0)
+        self.assertFalse([line for line in logs if line.get("error_type") == "r1_face_failed"])
+        # three failures in a row are identity's own failures: identity speech is off
+        self.assertGreaterEqual(int(getattr(interview, "_ident_failures", 0) or 0), 3, len(failed))
+        self.assertIsNone(interview._ident_live())
+
+
+class TestCloseSummaryEndedCounts(IdentCase):
+    """N2 (cc58f499): the close summary logs how many episodes unknown, a rollback and a new
+    epoch ended (log only)."""
+
+    async def test_one_of_each_is_logged_once(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+        start = sim.clock.value
+        while sim.clock.value - start < ip_packet_silence() + 1.0:  # identity gone: unknown end
+            self.send(sim, "present", mode=None)
+            await self.tick(sim, 2, step=0.5)
+        self.ipacket(sim, face="mismatch", fe=2)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=2)
+        body = ident(face="unknown", voice="unknown", lips="unknown")
+        body["tmpl"] = "off"
+        self.send(sim, "present", mode=None, identity=body)  # rollback
+        await self.tick(sim, 0.5, step=0.25)
+        self.ipacket(sim, face="mismatch", fe=3)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=3)
+        self.send(sim, "present", mode=None, epoch=2, identity=ident())  # a new epoch
+        await self.tick(sim, 0.5, step=0.25)
+        with capture_r1_logs() as logs:
+            sim.interview._ident_close()
+        summary = {line.get("schema"): line.get("option_count") for line in logs
+                   if line.get("error_type") == "r1_identity_summary"}
+        self.assertEqual((summary.get("ended_unknown"), summary.get("ended_rollback"), summary.get("ended_epoch")),
+                         (1, 1, 1), summary)
+
+
+class TestReadTailRowWithoutAStart(IdentCase):
+    """N3 (efc7b391): after her thanks, a row with no start time is the passage only if the
+    candidate was still speaking when the thanks ended; a row begun before the thanks ended is the
+    passage; a row begun after it is a normal answered turn."""
+
+    TAIL = "and watch the street wake up in the morning light."
+
+    async def _thanks_held(self) -> SimpleNamespace:
+        sim = await self.boot_ident(None, session="queue", extra_env={"R1_LEXY_READ_ALOUD": "on"})
+        sim.session.held.add(r1_script.READ_THANKS)
+        await self.tick_until(sim, lambda: r1_script.READ_REQUEST in [t for _a, _w, t in sim.transcript],
+                              what="the read request")
+        sim.interview._user_state = "speaking"
+        await self.tick(sim, 8, step=0.5)
+        sim.interview._user_state = "listening"
+        await self.tick_until(sim, lambda: r1_script.READ_THANKS in self.plays(sim), step=0.5,
+                              limit=10, what="her thanks (held)")
+        return sim
+
+    async def _thanks_ends(self, sim: SimpleNamespace) -> None:
+        sim.session.held.clear()
+        sim.session.release()
+        await self.until(lambda: not sim.interview._read_open and sim.interview._read_tail_ms is not None, 10)
+
+    def emit_state(self, sim: SimpleNamespace, new: str) -> None:
+        old = "listening" if new == "speaking" else "speaking"
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state=old, new_state=new, created_at=time.time()))
+
+    def in_history(self, sim: SimpleNamespace, text: str) -> bool:
+        return text in [item.get("text") for item in sim.interview._history]
+
+    async def test_no_start_time_and_still_speaking_at_the_thanks_end_is_the_passage(self) -> None:
+        sim = await self._thanks_held()
+        sim.interview._user_state = "speaking"  # their reading carries across her thanks (no VAD event)
+        await self._thanks_ends(sim)
+        self.assertTrue(sim.interview._read_tail_speaking)
+        sim.interview._user_state = "listening"
+        self.assertFalse(await self.candidate(sim, self.TAIL))
+        self.assertFalse(self.in_history(sim, self.TAIL))
+
+    async def test_no_start_time_and_quiet_at_the_thanks_end_is_a_normal_answered_turn(self) -> None:
+        sim = await self._thanks_held()
+        await self._thanks_ends(sim)
+        self.assertFalse(sim.interview._read_tail_speaking)
+        answer = "I sold mobile phones at a store in Pune for two years."
+        self.assertTrue(await self.candidate(sim, answer))
+        self.assertTrue(self.in_history(sim, answer))
+
+    async def test_speech_begun_before_the_thanks_ended_is_the_passage(self) -> None:
+        sim = await self._thanks_held()
+        self.emit_state(sim, "speaking")  # a real start, before her thanks ends
+        self.emit_state(sim, "listening")
+        await self.settle()
+        await self._thanks_ends(sim)
+        self.assertFalse(sim.interview._read_tail_speaking)  # only the start time decides here
+        self.assertFalse(await self.candidate(sim, self.TAIL))
+        self.assertFalse(self.in_history(sim, self.TAIL))
+
+    async def test_speech_begun_after_the_thanks_ended_is_a_normal_answered_turn(self) -> None:
+        sim = await self._thanks_held()
+        await self._thanks_ends(sim)
+        tail_ms = sim.interview._read_tail_ms
+        while int(time.time() * 1000) <= tail_ms:  # a start strictly after the thanks ended
+            await asyncio.sleep(0.005)
+        self.emit_state(sim, "speaking")
+        self.emit_state(sim, "listening")
+        await self.settle()
+        answer = "I sold mobile phones at a store in Pune for two years."
+        self.assertTrue(await self.candidate(sim, answer))
+        self.assertTrue(self.in_history(sim, answer))
+
+
+def ip_repeat_low() -> float:
+    import r1_identity_presence
+
+    return r1_identity_presence.REPEAT_S - r1_identity_presence.REPEAT_JITTER_S
+
+
+def ip_repeat_high() -> float:
+    import r1_identity_presence
+
+    return r1_identity_presence.REPEAT_S + r1_identity_presence.REPEAT_JITTER_S
 
 
 def ip_packet_silence() -> float:

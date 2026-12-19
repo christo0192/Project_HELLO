@@ -978,6 +978,271 @@ class TestUnsettledEndsAskAgainButNeverLoop(unittest.TestCase):
                 self._check(said, starts, run, schedule)
 
 
+class TestContinuationDuringAMediaPause(unittest.TestCase):
+    """S1 (e770a8b8): a watcher episode that continues while a media pause is open shifts its
+    timers once; the 60 s of hold time per watcher episode is never extended by a pause that
+    overlaps the gap."""
+
+    TICK = Stepper.STEP
+
+    def _held(self, schedule: dict[float, list[str]], seconds: float = 220.0, seed: int = 3) -> Stepper:
+        run = Stepper(seed)
+        firsts: list[float] = []
+        started = run.engine.line_started
+
+        def line_started(line: ip.IdentityLine, now: float) -> None:
+            if line.line == "first":
+                firsts.append(now)
+            started(line, now)
+
+        run.engine.line_started = line_started  # type: ignore[method-assign]
+        run.run(seconds, schedule)
+        self.assertEqual(len(firsts), 1, (firsts, schedule))  # one watcher episode, one first line
+        self.assertEqual(len(run.per_episode), 1, run.per_episode)
+        return run
+
+    def assertSixty(self, run: Stepper, why: Any) -> None:
+        held = max(run.per_episode.values())
+        self.assertLessEqual(held, ip.FACE_HOLD_CAP_S + self.TICK + 1e-6, (held, why))
+        self.assertGreaterEqual(held, ip.FACE_HOLD_CAP_S - 3 * self.TICK, (held, why))
+
+    def test_the_reviewer_scenario_holds_60_s_not_70(self) -> None:
+        # unknown from 10.5 (ends at 25.5), pause opens at 30, mismatch at 40, resume at 50
+        schedule = {0.0: ["mismatch"], 10.5: ["unknown"], 30.0: ["media_off"], 40.0: ["mismatch"],
+                    50.0: ["media_on", "mismatch"]}
+        run = self._held(schedule)
+        self.assertSixty(run, schedule)
+
+    def test_variants_of_a_pause_overlapping_the_gap(self) -> None:
+        variants = {
+            "pause opens before the unknown end": {
+                0.0: ["mismatch"], 10.5: ["unknown"], 20.0: ["media_off"], 35.0: ["media_on"],
+                60.0: ["mismatch"]},
+            "pause opens and closes inside the gap": {
+                0.0: ["mismatch"], 10.5: ["unknown"], 30.0: ["media_off"], 35.0: ["media_on"],
+                40.0: ["mismatch"]},
+            "two pauses in the gap, one after the return": {
+                0.0: ["mismatch"], 10.5: ["unknown"], 28.0: ["media_off"], 31.0: ["media_on"],
+                33.0: ["media_off"], 38.0: ["media_on"], 45.0: ["mismatch"], 60.0: ["media_off"],
+                70.0: ["media_on", "mismatch"]},
+            "the return during a pause that spans the unknown end": {
+                0.0: ["mismatch"], 10.5: ["unknown"], 22.0: ["media_off"], 60.0: ["mismatch"],
+                70.0: ["media_on", "mismatch"]},
+            "the return exactly at resume (resume first)": {
+                0.0: ["mismatch"], 10.5: ["unknown"], 30.0: ["media_off"], 40.0: ["media_on", "mismatch"]},
+            "the return exactly at resume (return first)": {
+                0.0: ["mismatch"], 10.5: ["unknown"], 30.0: ["media_off"], 40.0: ["mismatch", "media_on"]},
+        }
+        for name, schedule in variants.items():
+            with self.subTest(name):
+                run = self._held(schedule)
+                self.assertSixty(run, schedule)
+
+    def test_random_unknown_media_and_returns_never_hold_a_watcher_episode_past_60_s(self) -> None:
+        for seed in range(60):
+            with self.subTest(seed=seed):
+                rng = random.Random(seed)
+                schedule: dict[float, list[str]] = {0.0: ["mismatch"]}
+                # the signal: mismatch / unknown spans, some long enough to end the episode
+                at, bad = rng.uniform(2.0, 20.0), False
+                while at < 260.0:
+                    schedule.setdefault(round(at, 2), []).append("mismatch" if bad else "unknown")
+                    bad = not bad
+                    at += rng.uniform(16.0, 30.0) if not bad else rng.uniform(1.0, 25.0)
+                # media pauses laid over it independently (they overlap gaps and returns)
+                at = rng.uniform(5.0, 30.0)
+                while at < 260.0:
+                    span = rng.uniform(1.0, 25.0)
+                    schedule.setdefault(round(at, 2), []).insert(0, "media_off")
+                    schedule.setdefault(round(at + span, 2), []).insert(0, "media_on")
+                    at += span + rng.uniform(1.0, 40.0)
+                run = Stepper(seed)
+                run.run(400.0, schedule)
+                for held in run.per_episode.values():
+                    self.assertLessEqual(held, ip.FACE_HOLD_CAP_S + self.TICK + 1e-6, schedule)
+
+
+class _LineDriver:
+    """Engine calls with lines of any length (the line may still play when the episode ends)."""
+
+    STEP = 0.05
+
+    def __init__(self, seed: int = 1) -> None:
+        self.engine = ip.IdentityEpisodes(rng=random.Random(seed))
+        self.now = 0.0
+        self.packet: Ident | None = None
+        self.since = 0.0
+        self.line: ip.IdentityLine | None = None
+        self.line_end = 0.0
+        self.starts: list[tuple[str, float]] = []
+        self.ends: list[float] = []
+
+    def send(self, packet: Ident) -> list:
+        self.packet, self.since = packet, 0.0
+        return self.engine.observe(packet, 1, self.now)
+
+    def start(self, line: ip.IdentityLine, length: float) -> None:
+        self.engine.line_started(line, self.now)
+        self.starts.append((line.line, self.now))
+        self.line, self.line_end = line, self.now + length
+
+    def run(self, until: float, *, speak: float | None = 3.0) -> None:
+        """Advance to ``until``; with ``speak``, every due line is started and lasts ``speak`` s."""
+        while self.now < until - 1e-9:
+            if self.line is not None and self.now >= self.line_end - 1e-9:
+                self.engine.line_ended(self.line, self.now)
+                self.ends.append(self.now)
+                self.line = None
+            self.engine.refresh(self.now)
+            if self.line is None and speak is not None:
+                line = self.engine.due(self.now, mode="say")
+                if line is not None:
+                    self.start(line, speak)
+            self.now = round(self.now + self.STEP, 6)
+            self.since += self.STEP
+            if self.packet is not None and self.since >= 4.0 - 1e-9:
+                self.since = 0.0
+                self.engine.observe(self.packet, 1, self.now)
+
+
+class TestUnknownEndWhileHerLinePlays(unittest.TestCase):
+    """S2 (79c90e3a): the unknown end lands while her line plays; the same episode returns: the
+    repeats resume on the normal spacing from when it was live again after her line really ended."""
+
+    def _first_line_20_s(self) -> tuple[_LineDriver, ip.IdentityEpisode]:
+        drv = _LineDriver()
+        drv.send(Ident(face="mismatch", fe=1))
+        drv.run(1.0, speak=None)
+        line = drv.engine.due(drv.now, mode="say")
+        assert line is not None and line.line == "first"
+        drv.start(line, 20.0)  # her first line: 1 s to 21 s
+        drv.run(1.3, speak=None)
+        drv.send(Ident(face="unknown", fe=1))
+        ep = drv.engine.open_episode("face")
+        assert ep is not None
+        drv.run(17.0, speak=None)
+        self.assertEqual(ep.ended_by, "unknown")
+        self.assertAlmostEqual(ep.ended_at, 1.3 + ip.PACKET_SILENCE_S, delta=0.06)  # 16.3, mid-line
+        return drv, ep
+
+    def test_the_repeats_resume_on_the_normal_spacing_after_the_return(self) -> None:
+        drv, ep = self._first_line_20_s()
+        drv.run(30.0, speak=None)
+        self.assertEqual(drv.ends, [21.0])  # her line really ended at 21 s, in the gap
+        events = drv.send(Ident(face="mismatch", fe=1))
+        self.assertEqual([(e, x is ep) for e, x in events], [("continued", True)])
+        drv.run(130.0)
+        kinds = [kind for kind, _at in drv.starts]
+        self.assertEqual(kinds[0], "first")
+        self.assertNotIn("first", kinds[1:])
+        repeats = [at for kind, at in drv.starts if kind == "repeat"]
+        self.assertGreaterEqual(len(repeats), 3, drv.starts)
+        low, high = ip.REPEAT_S - ip.REPEAT_JITTER_S, ip.REPEAT_S + ip.REPEAT_JITTER_S
+        # the first repeat: 15 +/- 1 s after the episode was live again (30 s), not after 16.3 or 21
+        self.assertGreaterEqual(repeats[0] - 30.0, low - 0.06, drv.starts)
+        self.assertLessEqual(repeats[0] - 30.0, high + 0.06, drv.starts)
+        for before, after in zip(repeats, repeats[1:]):  # then from each line's end, as always
+            self.assertGreaterEqual(after - (before + 3.0), low - 0.06, drv.starts)
+            self.assertLessEqual(after - (before + 3.0), high + 0.06, drv.starts)
+
+    def test_a_return_before_her_line_ends_waits_for_its_end(self) -> None:
+        drv = _LineDriver()
+        drv.send(Ident(face="mismatch", fe=1))
+        drv.run(1.0, speak=None)
+        line = drv.engine.due(drv.now, mode="say")
+        assert line is not None
+        drv.start(line, 34.0)  # 1 s to 35 s
+        drv.run(1.3, speak=None)
+        drv.send(Ident(face="unknown", fe=1))
+        drv.run(30.0, speak=None)
+        drv.send(Ident(face="mismatch", fe=1))  # back at 30 s, her line still playing
+        drv.run(120.0)
+        self.assertEqual(drv.ends[0], 35.0)
+        repeats = [at for kind, at in drv.starts if kind == "repeat"]
+        self.assertTrue(repeats, drv.starts)
+        self.assertGreaterEqual(repeats[0] - 35.0, ip.REPEAT_S - ip.REPEAT_JITTER_S - 0.06, drv.starts)
+
+    def test_a_line_ending_in_the_ledger_of_an_episode_that_never_returns_fires_nothing(self) -> None:
+        drv, ep = self._first_line_20_s()
+        drv.run(300.0)  # unknown packets go on, then the episode never returns
+        self.assertEqual(drv.ends, [21.0])
+        self.assertEqual([kind for kind, _at in drv.starts], ["first"])  # nothing ever fires later
+        self.assertIsNone(drv.engine.open_episode("face"))
+        self.assertFalse(drv.engine.face_hold_active(drv.now))
+        kept = drv.engine._unsettled.get(("face", 1, 1))
+        self.assertIs(kept, ep)
+        self.assertFalse(kept.ended_speaking)
+
+    def test_an_ok_in_the_gap_gives_no_acknowledgement_and_no_later_line(self) -> None:
+        drv, _ep = self._first_line_20_s()
+        drv.run(25.0, speak=None)
+        self.assertEqual(drv.send(Ident(face="ok", fe=1)), [])
+        drv.run(300.0)
+        self.assertEqual([kind for kind, _at in drv.starts], ["first"])  # no ack, no repeat
+        self.assertIsNone(drv.engine.open_episode("face"))
+
+
+class TestALineThatFailsToStart(unittest.TestCase):
+    """N1 (1ea10f2e): a line that could not be started counts nothing as said and is due again one
+    repeat gap later; a first line stays the first line."""
+
+    def test_a_failed_first_line_is_the_first_line_again_a_repeat_gap_later(self) -> None:
+        drv = _LineDriver()
+        drv.send(Ident(face="mismatch", fe=1))
+        drv.run(1.0, speak=None)
+        line = drv.engine.due(drv.now, mode="say")
+        assert line is not None and line.line == "first"
+        drv.engine.line_failed(line, drv.now)
+        ep = drv.engine.open_episode("face")
+        assert ep is not None
+        self.assertFalse(ep.first_said)
+        self.assertEqual(sum(ep.lines.values()), 0)
+        self.assertFalse(drv.engine.face_hold_active(drv.now))  # nothing heard: no wrong-face hold
+        failed_at = drv.now
+        drv.run(failed_at + 40.0)
+        self.assertEqual(drv.starts[0][0], "first")
+        gap = drv.starts[0][1] - failed_at
+        self.assertGreaterEqual(gap, ip.REPEAT_S - ip.REPEAT_JITTER_S - 0.06)
+        self.assertLessEqual(gap, ip.REPEAT_S + ip.REPEAT_JITTER_S + 0.06)
+        self.assertEqual(drv.engine.said["first"], 1)
+
+    def test_a_failed_repeat_is_tried_again_a_repeat_gap_later(self) -> None:
+        drv = _LineDriver()
+        drv.send(Ident(face="mismatch", fe=1))
+        drv.run(5.0)
+        self.assertEqual([k for k, _a in drv.starts], ["first"])
+        drv.run(30.0, speak=None)
+        line = drv.engine.due(drv.now, mode="say")
+        assert line is not None and line.line == "repeat"
+        drv.engine.line_failed(line, drv.now)
+        failed_at = drv.now
+        self.assertIsNone(drv.engine.due(failed_at + ip.REPEAT_S - ip.REPEAT_JITTER_S - 0.1, mode="say"))
+        drv.run(failed_at + 20.0)
+        self.assertEqual([k for k, _a in drv.starts], ["first", "repeat"])
+        self.assertEqual(drv.engine.said["repeat"], 1)
+
+
+class TestEndedCounters(unittest.TestCase):
+    """N2 (cc58f499): the engine counts ends by reason (the close summary logs them)."""
+
+    def test_one_unknown_one_rollback_and_one_epoch_end_are_counted(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        run.packet(Ident(face="unknown", fe=1))
+        run.run(ip.PACKET_SILENCE_S + 1.0)
+        run.packet(Ident(face="mismatch", fe=2))
+        run.run(5)
+        off = Ident(face="unknown", voice="unknown", lips="unknown")
+        off.tmpl = "off"
+        run.packet(off)
+        run.packet(Ident(face="mismatch", fe=3))
+        run.run(2, beat=None)
+        run.engine.observe(Ident(face="ok"), 2, run.now)
+        ended = run.engine.ended
+        self.assertEqual((ended["unknown"], ended["rollback"], ended["epoch"]), (1, 1, 1), dict(ended))
+
+
 # ================================================================== the lines (V8, V9, V11)
 
 
