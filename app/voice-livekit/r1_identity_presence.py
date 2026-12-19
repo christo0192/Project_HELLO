@@ -94,6 +94,8 @@ class IdentityEpisode:
     suspended: float = 0.0
     #: ``suspended`` when her first line started (only time suspended after it extends the cap)
     suspended_at_first: float = 0.0
+    #: it ended while her line about it was still playing (that line's end still counts)
+    ended_speaking: bool = False
     ended_at: float | None = None
     ended_by: str | None = None
     lines: Counter = field(default_factory=Counter)
@@ -150,6 +152,8 @@ class IdentityEpisodes:
         self.opened: Counter = Counter()
         self.fixed_before_line: Counter = Counter()
         self.said: Counter = Counter()
+        #: episodes ended, by why (``unknown``, ``rollback``, ``epoch``, ``ack``, ...): the summary
+        self.ended: Counter = Counter()
         #: V1: when the candidate's camera or microphone went off (the media pause outranks every
         #: identity line), or None.  While set nothing is due and no timer runs.
         self.media_since: float | None = None
@@ -500,6 +504,13 @@ class IdentityEpisodes:
         for kind in line.kinds:
             ep = self.open_episode(kind)
             if ep is None:
+                # Ended (``unknown``) while this line played: the episode waiting in the ledger
+                # measures its next repeat from when the line really ended.
+                for kept in self._unsettled.values():
+                    if kept.kind == kind and kept.ended_speaking:
+                        kept.ended_speaking = False
+                        kept.last_end = now
+                        kept.repeat_gap = self._gap()
                 continue
             ep.speaking = False
             ep.last_end = now
@@ -520,8 +531,10 @@ class IdentityEpisodes:
         """End ``ep``.  ``settled``: that watcher episode never opens again (thanks, fixed, mode
         off, close, error); an episode that ended because the watcher stopped asserting it (unknown
         too long, rollback, a new epoch) may open again if the same number reports bad later."""
+        ep.ended_speaking = ep.speaking
         ep.speaking = False
         ep.ended_at = now
+        self.ended[ended_by] += 1
         ep.ended_by = ended_by
         ep.unknown_since = None
         if settled:
