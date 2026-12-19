@@ -218,6 +218,8 @@ export async function installHarness(
     // does, and the shell falls back to `/api/phone/health` by design (src/lib/phone-halt-read.ts).
     // Chromium logs that expected 404 as a console error; only that one line is let through.
     if (/^Failed to load resource: .*\b404\b/.test(message.text()) && message.location().url.endsWith('/api/phone/halt-state')) return;
+    // Candidate buckets: an API without them answers both reads 404 and the pages draw nothing of the feature.
+    if (/^Failed to load resource: .*\b404\b/.test(message.text()) && /\/api\/(buckets|bucket-notifications)$/.test(message.location().url)) return;
     consoleErrors.push(message.text());
   });
   page.on('pageerror', (error) => consoleErrors.push(`Uncaught: ${error.message}`));

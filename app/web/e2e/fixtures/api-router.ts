@@ -51,6 +51,7 @@ import { candidateStatusKeyOf } from '../../src/components/talent/status-key';
 import { fixtureDef } from './rubric';
 import { hikuRoutes } from './hiku';
 import { whatsappRoutes } from './whatsapp';
+import { bucketRoutes } from './buckets';
 
 export interface MockRequest {
   method: string;
@@ -1000,6 +1001,8 @@ const ROUTES: Array<[string, string, Handler]> = [
   ...hikuRoutes(),
   // M052: the staff WhatsApp page.
   ...whatsappRoutes(),
+  // Candidate buckets: both reads answer 404 until a spec enables them (buckets.ts).
+  ...bucketRoutes(),
 
   // ── Scorecards: metric library ("Scorebar") + role scorecards ──────
   ['GET', '/api/scorecards/metrics', (_r, db) => ok(db.metrics)],
