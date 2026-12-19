@@ -1090,6 +1090,430 @@ class TestHoldBackAfterPause(FastIdentCase):
 
 
 
+# ======================================================================== review round: B-G
+
+
+def held_rows(case: Any, sim: SimpleNamespace) -> list[dict]:
+    return [row for row in case.rows(sim) if row.get("kind") == "candidate_held"]
+
+
+class TestEveryHeldTurnIsRecorded(IdentCase):
+    """B: every turn an identity hold keeps from an answer is a ``candidate_held`` row (so it is
+    never scored), and none of them is answered: in the cut, during her first line, and every
+    extra reply in a voice or lips window."""
+
+    QUESTION = "Tell me about a time you had to persuade a customer to change their mind."
+
+    async def test_turns_in_the_cut_and_during_her_first_face_line_are_held_and_recorded(self) -> None:
+        sim = await self.boot_ident("on", session="queue")
+        await self.in_icebreaker(sim)
+        session, interview = sim.session, sim.interview
+        session.held.add(self.QUESTION)
+        session.held.update(r1_script.IDENTITY_LINES["face"]["first"])
+        task = asyncio.ensure_future(
+            interview._say_text(self.QUESTION, interruptible=True, marker="L-TEST-Q", voice=INTERVIEWER)
+        )
+        await self.settle()
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick_until(sim, lambda: interview._ident.holding, step=0.1, limit=3, what="the hold")
+        self.assertEqual(self.ident_said(sim), [])  # the cut: her line has not started yet
+        in_cut = await self.candidate(sim, "Sorry, could you say the question again please?")
+        await self.tick_until(sim, lambda: bool(self.ident_said(sim)), step=0.1, limit=3, what="her first line")
+        during_line = await self.candidate(sim, "Yes it is me, I only moved my chair a little.")
+        self.assertFalse(in_cut)
+        self.assertFalse(during_line)
+        rows = held_rows(self, sim)
+        self.assertEqual(len(rows), 2, rows)
+        self.assertEqual({row["episode_id"] for row in rows}, {"id-face-1-1"})
+        history = [item.get("text") for item in interview._history]
+        self.assertNotIn("Sorry, could you say the question again please?", history)
+        self.assertNotIn("Yes it is me, I only moved my chair a little.", history)
+        session.held.clear()
+        session.release()
+        await self.ibeat(sim, 5, face="mismatch", fe=1)
+        await self.until(task.done, 10)
+
+    async def test_extra_replies_in_a_voice_or_lips_window_are_recorded_when_held(self) -> None:
+        cases = {
+            "voice": dict(voice="mismatch", ve=1, vn=4),
+            "lips": dict(lips="still", le=1, ln=6),
+        }
+        for kind, packet_kwargs in cases.items():
+            with self.subTest(kind=kind):
+                sim = await self.boot_ident("on")
+                await self.in_icebreaker(sim)
+                self.ipacket(sim, **packet_kwargs)
+                await self.ibeat(sim, 2, step=0.25, **packet_kwargs)
+                self.assertEqual(len(self.ident_said(sim)), 1)
+                before = len(held_rows(self, sim))
+                texts = [
+                    "Yes that is me, sorry, the line is a bit noisy here.",
+                    "And just to add, nobody else is in the room with me.",
+                    "Shall we carry on with the question you asked before?",
+                ]
+                answered = []
+                for text in texts:  # back to back, inside the window
+                    answered.append(await self.candidate(sim, text))
+                rows = held_rows(self, sim)[before:]
+                self.assertFalse(answered[0])  # the reply to her line is held
+                # every held reply is recorded, and none recorded was answered
+                self.assertEqual(len(rows), answered.count(False), (answered, rows))
+                self.assertEqual({row["episode_id"] for row in rows}, {f"id-{kind}-1-1"})
+                history = [item.get("text") for item in sim.interview._history]
+                for text, was_answered in zip(texts, answered):
+                    self.assertEqual(text in history, was_answered, text)
+                await self.stop(sim)
+
+
+class TestIdentityFailuresOnTheFacePath(IdentCase):
+    """C: an exception in the identity branch of the face playout path is identity's failure (its
+    counter only); three switch identity off while the face-missing lines still work."""
+
+    LINE = "Tell me what you enjoy most about talking to customers every day."
+
+    async def _line_with_identity_due(self, sim: SimpleNamespace, number: int) -> None:
+        session, interview = sim.session, sim.interview
+        session.held.add(self.LINE)
+        task = asyncio.ensure_future(
+            interview._say_text(self.LINE, interruptible=True, marker=f"L-TEST-{number}", voice=INTERVIEWER)
+        )
+        await self.settle()
+        self.ipacket(sim, face="mismatch", fe=number)
+        await self.tick(sim, 3, step=0.25)
+        session.held.discard(self.LINE)
+        session.release()
+        await self.until(task.done, 10)
+        await self.tick(sim, 1, step=0.25)
+
+    async def _face_lines_still_work(self, sim: SimpleNamespace) -> None:
+        self.send(sim, "absent", episode="41-1")
+        await self.beat(sim, 6, "absent", episode="41-1")
+        self.assertTrue(self.face_said(sim), self.plays(sim))
+
+    async def test_the_playout_branch_raising_counts_on_identity_and_three_switch_it_off(self) -> None:
+        sim = await self.boot_ident("on", face="on", session="queue")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim)  # a say packet: identity is live before the first line
+        await self.tick(sim, 0.5, step=0.25)
+        interview = sim.interview
+        due = interview._ident_due
+
+        def due_never_held_by_the_driver() -> bool:
+            due()  # sets or clears the due event as always
+            return False  # so only her playing line meets it (the face playout path)
+
+        async def boom(ident: Any) -> None:
+            raise RuntimeError("identity branch")
+
+        interview._ident_due = due_never_held_by_the_driver  # type: ignore[method-assign]
+        interview._ident_playout_due = boom  # type: ignore[method-assign]
+        with capture_r1_logs() as logs:
+            for number in (1, 2, 3):
+                await self._line_with_identity_due(sim, number)
+        failed = [line for line in logs if line.get("error_type") == "r1_identity_failed"]
+        self.assertEqual([line.get("schema") for line in failed], ["playout"] * 3)
+        self.assertEqual(interview._ident_failures, 3)
+        self.assertEqual(getattr(interview, "_face_failures", 0), 0)
+        self.assertFalse([line for line in logs if line.get("error_type") == "r1_face_failed"])
+        self.assertIsNone(interview._ident_live())
+        self.assertEqual(self.ident_said(sim), [])
+        await self._face_lines_still_work(sim)
+        self.assertEqual(getattr(interview, "_face_failures", 0), 0)
+
+    async def test_an_identity_check_raising_inside_the_playout_is_identity_s_too(self) -> None:
+        sim = await self.boot_ident("on", face="on", session="queue")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim)
+        await self.tick(sim, 0.5, step=0.25)
+        interview = sim.interview
+        may_hold, due = interview._ident_may_hold, interview._ident_due
+
+        def due_never_held_by_the_driver() -> bool:
+            due()
+            return False  # only the face playout path meets identity
+
+        interview._ident_due = due_never_held_by_the_driver  # type: ignore[method-assign]
+
+        def boom() -> bool:
+            # only the face playout's guarded check raises (``_ident_guard``'s lambda calls it)
+            if sys._getframe(1).f_code.co_name == "<lambda>":
+                raise RuntimeError("identity check")
+            return may_hold()
+
+        interview._ident_may_hold = boom  # type: ignore[method-assign]
+        with capture_r1_logs() as logs:
+            await self._line_with_identity_due(sim, 1)
+            await self._line_with_identity_due(sim, 2)
+            await self._line_with_identity_due(sim, 3)
+        failed = [line for line in logs if line.get("error_type") == "r1_identity_failed"]
+        self.assertEqual([line.get("schema") for line in failed], ["playout_may"] * 3)
+        self.assertEqual(getattr(interview, "_face_failures", 0), 0)
+        self.assertFalse([line for line in logs if line.get("error_type") == "r1_face_failed"])
+        self.assertIsNone(interview._ident_live())
+        await self._face_lines_still_work(sim)
+
+
+class TestEpisodeEndsReleaseTheHold(IdentCase):
+    """D: the watcher stops asserting (all unknown with ``tmpl`` off), identity absent for the
+    silence limit, or a new watcher epoch: the hold is released at once, no thanks is said, and
+    nothing carries over."""
+
+    async def _held(self, sim: SimpleNamespace) -> int:
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+        self.assertTrue(sim.interview._ident.holding)
+        self.assertFalse(await self.candidate(sim, "Yes it is still me here, honestly."))
+        return len(self.ident_said(sim))
+
+    def _no_thanks(self, sim: SimpleNamespace, said: int) -> None:
+        later = self.ident_said(sim)[said:]
+        self.assertFalse([t for t in later if t in r1_script.IDENTITY_ACK_LINES], later)
+
+    async def test_all_unknown_with_the_template_off_releases_the_hold_at_once(self) -> None:
+        sim = await self.boot_ident("on")
+        said = await self._held(sim)
+        body = ident(face="unknown", voice="unknown", lips="unknown")
+        body["tmpl"] = "off"
+        self.send(sim, "present", mode=None, identity=body)
+        await self.tick(sim, 0.5, step=0.25)
+        self.assertFalse(sim.interview._ident.holding)
+        self.assertTrue(await self.candidate(sim, "I have worked in retail for three years now."))
+        await self.tick(sim, 20, step=0.5)
+        self._no_thanks(sim, said)
+        self.assertEqual(len(self.ident_said(sim)), said)
+
+    async def test_identity_absent_for_the_silence_limit_ends_the_episode_without_thanks(self) -> None:
+        sim = await self.boot_ident("on")
+        said = await self._held(sim)
+        start = sim.clock.value
+        while sim.clock.value - start < ip_packet_silence() + 1.0:  # presence goes on, identity gone
+            self.send(sim, "present", mode=None)
+            await self.tick(sim, 2, step=0.5)
+        self.assertFalse(sim.interview._ident.holding)
+        self.assertIsNone(sim.interview._ident.ident.open_episode("face"))
+        self._no_thanks(sim, said)
+        self.assertTrue(await self.candidate(sim, "I have worked in retail for three years now."))
+        # a later mismatch is a new episode: her first line again
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+        self.assertIn(self.ident_said(sim)[-1], r1_script.IDENTITY_LINES["face"]["first"])
+
+    async def test_a_new_watcher_epoch_releases_the_hold_and_carries_nothing_over(self) -> None:
+        sim = await self.boot_ident("on")
+        said = await self._held(sim)
+        self.send(sim, "present", mode=None, epoch=2, identity=ident(fe=0))
+        await self.tick(sim, 0.5, step=0.25)
+        self.assertFalse(sim.interview._ident.holding)
+        self.assertTrue(await self.candidate(sim, "I have worked in retail for three years now."))
+        await self.tick(sim, 5, step=0.5)
+        self._no_thanks(sim, said)
+        self.send(sim, "present", mode=None, epoch=2, identity=ident(face="mismatch", fe=1))
+        for _ in range(6):
+            await self.tick(sim, 0.5, step=0.25)
+            self.send(sim, "present", mode=None, epoch=2, identity=ident(face="mismatch", fe=1))
+        self.assertIn(self.ident_said(sim)[-1], r1_script.IDENTITY_LINES["face"]["first"])
+        rows = [row for row in self.ident_rows(sim) if row.get("speaker") == "bot"]
+        await self.tick(sim, 1)
+        self.assertIn("id-face-2-1", {row["episode_id"] for row in self.ident_rows(sim)}, rows)
+
+
+class TestReadAloudEnds(IdentCase):
+    """E: a departure during the read-aloud means nothing more is said into the empty room; speech
+    after a 2.5 s pause or past the 35 s ceiling is still the passage until her thanks."""
+
+    def lexy(self, sim: SimpleNamespace) -> list[str]:
+        return [text for _at, who, text in sim.transcript if who == "Lexy"]
+
+    async def _reading(self, sim: SimpleNamespace) -> None:
+        await self.tick_until(sim, lambda: r1_script.READ_REQUEST in self.lexy(sim), what="the read request")
+        sim.interview._user_state = "speaking"
+        await self.tick(sim, 2, step=0.5)
+
+    async def test_a_departure_during_the_read_aloud_says_nothing_more(self) -> None:
+        sim = await self.boot_ident(None, extra_env={"R1_LEXY_READ_ALOUD": "on"})
+        await self._reading(sim)
+        said = len(self.lexy(sim))
+        sim.interview._user_state = "listening"
+        sim.ctx.room.remote_participants.pop(sim.bridge.identity, None)
+        sim.ctx.room.emit("participant_disconnected", sim.bridge)
+        await self.tick(sim, 120, step=1)  # past the 90 s rejoin grace
+        self.assertEqual(self.lexy(sim)[said:], [])  # no fallback, no sentence, no thanks, no goodbye
+
+    async def test_speech_after_the_listening_ended_is_the_passage_until_her_thanks(self) -> None:
+        for reading in (8.0, r1_session.READ_CEILING_SECONDS + 2.0):  # a 2.5 s pause / the ceiling
+            with self.subTest(reading=reading):
+                sim = await self.boot_ident(None, session="queue", extra_env={"R1_LEXY_READ_ALOUD": "on"})
+                session, interview = sim.session, sim.interview
+                session.held.add(r1_script.READ_THANKS)
+                await self._reading(sim)
+                generated = len(session.generated)
+                await self.tick(sim, reading - 2.0, step=0.5)
+                interview._user_state = "listening"
+                await self.tick_until(sim, lambda: r1_script.READ_THANKS in self.plays(sim), step=0.5,
+                                      limit=10, what="her thanks (held)")
+                tail = "and watch the street wake up in the morning light."
+                self.assertFalse(await self.candidate(sim, tail))
+                self.assertNotIn(tail, [item.get("text") for item in interview._history])
+                self.assertEqual(len(session.generated), generated)
+                session.held.clear()
+                session.release()
+                await self.until(lambda: not interview._read_open, 10)
+                self.assertFalse(interview._read_open)
+                await self.through_agenda(sim)
+                answer = "I sold mobile phones at a store in Pune for two years."
+                self.assertTrue(await self.candidate(sim, answer))  # the first real answer: a normal turn
+                self.assertIn(answer, [item.get("text") for item in interview._history])
+                await self.stop(sim)
+
+    async def through_agenda(self, sim: SimpleNamespace) -> None:
+        agenda = sim.interview.render_line("L-OPEN-AGENDA-PLAIN")
+        await self.tick_until(sim, lambda: agenda in self.lexy(sim), step=0.5, limit=60, what="the agenda")
+        await self.played_out(sim)
+
+
+class TestFirstLineWaitsForAPause(IdentCase):
+    """F: her first line waits up to 1.0 s past due for a pause in the candidate's speech; a line
+    that is due but blocked does not spin the timer."""
+
+    async def _speaking(self, sim: SimpleNamespace, on: bool) -> None:
+        old, new = ("listening", "speaking") if on else ("speaking", "listening")
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state=old, new_state=new))
+        await self.settle()
+
+    async def test_mid_sentence_she_waits_1_0_s_past_due_then_speaks(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        await self._speaking(sim, True)
+        t0 = sim.clock.value
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick_until(sim, lambda: bool(self.ident_said(sim)), step=0.1, limit=4, what="her first line")
+        at = self.ident_timed(sim)[0][0]
+        # not at due (1.0 s): she waited for a pause (nominally 2.0 s; the cut wait runs on loop
+        # time, which real time can only bring forward, so the bound is loose below, tight above)
+        self.assertGreaterEqual(at - t0, 1.5)
+        self.assertLessEqual(at - t0, 2.25)  # and no more than 1.0 s past due
+
+    async def test_a_pause_after_due_lets_her_speak_at_once(self) -> None:
+        sim = await self.boot_ident("on")
+        await self.in_icebreaker(sim)
+        await self._speaking(sim, True)
+        t0 = sim.clock.value
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.tick(sim, 1.4, step=0.1)
+        self.assertEqual(self.ident_said(sim), [])
+        await self._speaking(sim, False)
+        await self.tick_until(sim, lambda: bool(self.ident_said(sim)), step=0.1, limit=1, what="her first line")
+        at = self.ident_timed(sim)[0][0]
+        self.assertLessEqual(at - t0, 1.4 + 0.25)
+
+    async def test_a_due_line_blocked_by_the_read_aloud_polls_at_the_hold_pace(self) -> None:
+        sim = await self.boot_ident("on", extra_env={"R1_LEXY_READ_ALOUD": "on"})
+        interview = sim.interview
+        await self.tick_until(sim, lambda: r1_script.READ_REQUEST in [t for _a, _w, t in sim.transcript],
+                              what="the read request")
+        fires: list[float] = []
+        fire = interview._ident_timer_fire
+
+        def fire_spy() -> None:
+            fires.append(sim.clock.value)
+            fire()
+
+        interview._ident_timer_fire = fire_spy  # type: ignore[method-assign]
+        interview._user_state = "speaking"
+        self.ipacket(sim, face="mismatch", fe=1)
+        start = sim.clock.value
+        await self.ibeat(sim, 10, step=0.1, face="mismatch", fe=1)
+        self.assertTrue(interview._read_open)
+        self.assertEqual(self.ident_said(sim), [])  # never over the read-aloud
+        in_window = [at for at in fires if at >= start + 2.0]  # due from about 1 s after the packet
+        self.assertLessEqual(len(in_window), 10, fires)  # about once a second, never 10 a second
+
+
+class TestAReplayIsCutOnce(IdentCase):
+    """G: a line said again after an identity hold (here the learner line of the mock call) is not
+    cut a second time in the same episode: the next identity line waits for it."""
+
+    async def test_the_replayed_learner_line_plays_to_its_end_through_a_repeat(self) -> None:
+        sim = await self.boot_ident("on", session="queue")
+        await self.in_icebreaker(sim)
+        await self.advance_to_roleplay(SimpleNamespace(clock=sim.clock, interview=sim.interview, session=sim.session))
+        await self.played_out(sim)
+        session, interview = sim.session, sim.interview
+        learner = "Honestly I'm not sure I have the time for a course like this right now."
+        session.held.add(learner)  # the first play AND its replay are held until released
+        task = asyncio.ensure_future(
+            interview._say_text(learner, interruptible=True, marker="L-TEST-LEARNER", voice=LEARNER)
+        )
+        await self.settle()
+        vn = 4
+        self.ipacket(sim, voice="mismatch", ve=1, vn=vn)
+        await self.tick_until(sim, lambda: self.plays(sim).count(learner) == 2, step=0.25, limit=30,
+                              what="the replay")
+        interrupts, said = session.interrupts, len(self.ident_said(sim))
+        for _ in range(30):  # 30 s past the replay start: a repeat is due on the 15 s cadence
+            vn += 2
+            self.ipacket(sim, voice="mismatch", ve=1, vn=vn)
+            await self.tick(sim, 1, step=0.25)
+        self.assertEqual(session.interrupts, interrupts)  # the replay is never cut again
+        self.assertEqual(self.plays(sim).count(learner), 2)
+        self.assertEqual(len(self.ident_said(sim)), said)  # her next line waits for the replay
+        session.held.discard(learner)
+        session.release()
+        await self.until(task.done, 10)
+        for _ in range(10):
+            vn += 2
+            self.ipacket(sim, voice="mismatch", ve=1, vn=vn)
+            await self.tick(sim, 1, step=0.25)
+        self.assertGreater(len(self.ident_said(sim)), said)  # then the repeat comes
+        self.assertEqual(session.interrupts, interrupts)  # and still nothing of hers was cut again
+
+
+class TestMediaWaitInsideAHold(IdentCase):
+    """A: a hold waits for the media pause at most ``MEDIA_WAIT_S`` (10 s).  The camera off for
+    longer than that during a hold: the media pause (due after 5 s) takes over and stays in force;
+    only the identity hold may lapse, never the media pause."""
+
+    async def _held_then_camera_off(self) -> tuple[SimpleNamespace, float]:
+        sim = await self.boot_ident("on", media="on", mic="on", cam="on")
+        await self.in_icebreaker(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        await self.ibeat(sim, 3, step=0.25, face="mismatch", fe=1)
+        self.assertTrue(sim.interview._ident.holding)
+        self.media(sim, cam="off")
+        return sim, sim.clock.value
+
+    async def test_the_camera_off_for_40_s_in_a_hold_the_media_pause_holds_throughout(self) -> None:
+        from tests.test_r1_meet_media import PAUSE_LINES
+
+        sim, off_at = await self._held_then_camera_off()
+        interview = sim.interview
+        samples = []
+        while sim.clock.value - off_at < 40:
+            await self.ibeat(sim, 1, step=0.5, face="mismatch", fe=1)
+            samples.append((round(sim.clock.value - off_at, 1), interview._media_holding, interview._ident.holding))
+        lexy = [t for _a, w, t in sim.transcript if w == "Lexy"]
+        self.assertIn(PAUSE_LINES["cam"], lexy)
+        # from 8 s on (the pause is due at 5 s and her pause line has played) the media pause holds
+        self.assertTrue(all(media for at, media, _i in samples if at >= 8), samples)
+        self.assertFalse([t for t in lexy[lexy.index(PAUSE_LINES["cam"]) + 1:] if is_ident(t)])
+
+    async def test_a_media_pause_that_cannot_come_lets_the_identity_hold_lapse_after_10_s(self) -> None:
+        sim, off_at = await self._held_then_camera_off()
+        interview = sim.interview
+        tracker = interview._media
+        tracker.pause_due = lambda *a, **k: False  # type: ignore[method-assign]
+        tracker.kind_due = lambda *a, **k: False  # type: ignore[method-assign]
+        holding = []
+        while sim.clock.value - off_at < 14:
+            await self.ibeat(sim, 0.25, step=0.25, face="mismatch", fe=1)
+            holding.append((round(sim.clock.value - off_at, 2), interview._ident.holding))
+        still = [at for at, held in holding if held]
+        self.assertTrue(still and max(still) >= r1_identity_episode.MEDIA_WAIT_S - 0.5, holding)
+        self.assertLessEqual(max(still), r1_identity_episode.MEDIA_WAIT_S + 0.75, holding)
+        self.assertTrue(await self.candidate(sim, "Sorry, my camera just switched itself off."))
+
+
 def ip_packet_silence() -> float:
     import r1_identity_presence
 

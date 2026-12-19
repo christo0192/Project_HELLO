@@ -13,6 +13,7 @@ import os
 import random
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -589,6 +590,243 @@ class TestFaceHold(unittest.TestCase):
         run.run(10, mode="log")
         self.assertGreaterEqual(len(run.lines), 1)
         self.assertFalse(run.engine.face_hold_active(run.now))
+
+
+class Stepper:
+    """A fine-grained engine driver for the hold cap: every 0.05 s it applies the scheduled
+    events, re-sends the current packet every 4 s (unless silent), speaks each due line over
+    ``LINE_S`` and samples ``face_hold_active``."""
+
+    STEP, LINE_S = 0.05, 3.0
+
+    def __init__(self, seed: int = 3) -> None:
+        self.engine = ip.IdentityEpisodes(rng=random.Random(seed))
+        self.now = 0.0
+        self.current: Ident | None = None
+        self.silent = False
+        self.since_beat = 0.0
+        self.line: ip.IdentityLine | None = None
+        self.line_end = 0.0
+        self.first_at: float | None = None
+        self.held = 0.0  # seconds the wrong-face hold was in force
+        self.held_after_first = 0.0
+        self.per_episode: dict[int, float] = {}  # hold seconds per face episode (a new one may follow)
+
+    def send(self, ident: Ident | None) -> None:
+        self.current, self.silent, self.since_beat = ident, False, 0.0
+        self.engine.observe(ident, 1 if ident is not None else None, self.now)
+
+    def apply(self, action: str) -> None:
+        if action == "mismatch":
+            self.send(Ident(face="mismatch", fe=1))
+        elif action == "unknown":
+            self.send(Ident(face="unknown", fe=1))
+        elif action == "absent":
+            self.send(None)  # a packet without identity
+        elif action == "silence":
+            self.silent = True  # no packet at all from here
+        elif action == "media_off":
+            self.engine.media_suspend(self.now)
+        elif action == "media_on":
+            self.engine.media_resume(self.now)
+        else:  # pragma: no cover
+            raise AssertionError(action)
+
+    def run(self, until: float, schedule: dict[float, list[str]]) -> None:
+        pending = sorted(schedule.items())
+        while self.now < until - 1e-9:
+            while pending and pending[0][0] <= self.now + 1e-9:
+                for action in pending.pop(0)[1]:
+                    self.apply(action)
+            if self.line is not None and self.now >= self.line_end - 1e-9:
+                self.engine.line_ended(self.line, self.now)
+                self.line = None
+            if self.line is None:
+                line = self.engine.due(self.now, mode="say")
+                if line is not None:
+                    self.engine.line_started(line, self.now)
+                    if line.line == "first" and self.first_at is None:
+                        self.first_at = self.now
+                    self.line, self.line_end = line, self.now + self.LINE_S
+            if self.engine.face_hold_active(self.now):
+                self.held += self.STEP
+                ep = self.engine.open_episode("face")
+                self.per_episode[id(ep)] = self.per_episode.get(id(ep), 0.0) + self.STEP
+                if self.first_at is not None:
+                    self.held_after_first += self.STEP
+            self.now += self.STEP
+            self.since_beat += self.STEP
+            if not self.silent and self.current is not None and self.since_beat >= 4.0 - 1e-9:
+                self.since_beat = 0.0
+                self.engine.observe(self.current, 1, self.now)
+
+
+class TestHoldCapIsHoldTime(unittest.TestCase):
+    """A: the wrong-face hold lasts at most 60 s of HOLD time after her first line; time suspended
+    before that line (unknown, media, face missing) never extends it, and no sequence of unknown,
+    media or silence stretches the time in force beyond the cap."""
+
+    CAP = ip.FACE_HOLD_CAP_S
+
+    def test_an_unknown_span_before_her_first_line_does_not_extend_the_cap(self) -> None:
+        run = Stepper()
+        run.run(200, {0.0: ["mismatch"], 0.5: ["unknown"], 10.5: ["mismatch"]})
+        self.assertIsNotNone(run.first_at)
+        assert run.first_at is not None
+        self.assertGreater(run.first_at, 10.5)  # the first line waited out the unknown span
+        self.assertAlmostEqual(run.held, self.CAP, delta=0.15)
+
+    def test_a_media_pause_before_her_first_line_does_not_extend_the_cap(self) -> None:
+        run = Stepper()
+        run.run(200, {0.0: ["mismatch"], 0.5: ["media_off"], 12.5: ["media_on", "mismatch"]})
+        assert run.first_at is not None
+        self.assertGreater(run.first_at, 12.5)
+        self.assertAlmostEqual(run.held, self.CAP, delta=0.15)
+
+    def test_unknown_and_media_after_her_first_line_pause_the_hold_but_never_add_to_it(self) -> None:
+        schedule = {
+            0.0: ["mismatch"],
+            10.0: ["unknown"], 20.0: ["mismatch"],          # 10 s unknown inside the hold
+            30.0: ["media_off"], 42.0: ["media_on", "mismatch"],  # a 12 s media pause
+            50.0: ["absent"], 60.0: ["mismatch"],           # 10 s without identity
+        }
+        run = Stepper()
+        run.run(250, schedule)
+        self.assertAlmostEqual(run.held, self.CAP, delta=0.15)
+
+    def test_no_sequence_of_unknown_media_or_silence_holds_longer_than_the_cap(self) -> None:
+        actions = ["unknown", "absent", "silence", "media_off"]
+        for seed in range(40):
+            with self.subTest(seed=seed):
+                rng = random.Random(seed)
+                schedule: dict[float, list[str]] = {0.0: ["mismatch"]}
+                at = rng.uniform(0.2, 3.0)  # some before her first line
+                for _ in range(rng.randint(2, 8)):
+                    action = rng.choice(actions)
+                    span = rng.uniform(0.5, 20.0)
+                    schedule.setdefault(round(at, 2), []).append(action)
+                    back = ["media_on", "mismatch"] if action == "media_off" else ["mismatch"]
+                    schedule.setdefault(round(at + span, 2), []).extend(back)
+                    at += span + rng.uniform(0.5, 25.0)
+                run = Stepper(seed)
+                run.run(at + 120, schedule)
+                # unknown for 15 s ends an episode; a later mismatch is a new one with its own hold
+                self.assertTrue(run.per_episode)
+                self.assertLessEqual(max(run.per_episode.values()), self.CAP + 0.15, schedule)
+
+
+class TestEpisodeEndsWithoutThanks(unittest.TestCase):
+    """D: an episode the watcher stops asserting ends at once, without a word, and releases the hold."""
+
+    def _held(self) -> Run:
+        run = Run()
+        run.packet(Ident(face="mismatch", voice="mismatch", fe=1, ve=1, vn=4))
+        run.run(5)
+        self.assertTrue(run.engine.face_hold_active(run.now))
+        return run
+
+    def test_all_unknown_with_the_template_off_ends_every_episode_at_once(self) -> None:
+        run = self._held()
+        said = len(run.lines)
+        off = Ident(face="unknown", voice="unknown", lips="unknown")
+        off.tmpl = "off"
+        events = run.packet(off)
+        self.assertEqual(sorted(event for event, _ep in events), ["rollback", "rollback"])
+        self.assertFalse(run.engine.face_hold_active(run.now))
+        self.assertIsNone(run.engine.open_episode("face"))
+        self.assertIsNone(run.engine.open_episode("voice"))
+        run.run(30)
+        self.assertEqual(len(run.lines), said)  # no thanks, no repeat
+        self.assertFalse([line for line in run.lines if line[1].line == "ack"])
+
+    def test_all_unknown_with_the_template_still_locked_only_suspends(self) -> None:
+        run = self._held()
+        events = run.packet(Ident(face="unknown", voice="unknown", lips="unknown"))
+        self.assertEqual(events, [])
+        self.assertIsNotNone(run.engine.open_episode("face"))
+
+    def test_identity_absent_for_the_silence_limit_ends_the_episode_silently(self) -> None:
+        run = self._held()
+        said = len(run.lines)
+        face_ep = run.engine.open_episode("face")
+        run.packet(None)  # presence packets go on, without identity
+        start = run.now
+        run.run(ip.PACKET_SILENCE_S - 1.0, beat=None)
+        self.assertIsNotNone(run.engine.open_episode("face"))
+        self.assertFalse(run.engine.face_hold_active(run.now))  # unknown: no hold meanwhile
+        run.run(2.0, beat=None)
+        self.assertIsNone(run.engine.open_episode("face"))
+        assert face_ep is not None and face_ep.ended_at is not None
+        self.assertAlmostEqual(face_ep.ended_at - start, ip.PACKET_SILENCE_S, delta=0.1)
+        self.assertEqual(face_ep.ended_by, "unknown")
+        ended = [event for event, _ep in run.engine.take_ended()]
+        self.assertIn("unknown", ended)
+        self.assertEqual(len(run.lines), said)  # never thanked
+        # the same watcher episode reporting bad again is a new episode with a first line again
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(3)
+        self.assertEqual(run.lines[-1][1].line, "first")
+
+    def test_a_new_watcher_epoch_carries_no_episode_over(self) -> None:
+        run = self._held()
+        said = len(run.lines)
+        events = run.engine.observe(Ident(face="ok", voice="ok"), 2, run.now)
+        self.assertEqual(sorted(event for event, _ep in events), ["epoch", "epoch"])
+        self.assertIsNone(run.engine.open_episode("face"))
+        self.assertFalse(run.engine.face_hold_active(run.now))
+        run.run(5, beat=None)
+        self.assertEqual(len(run.lines), said)  # no thanks for the old epoch's episodes
+        events = run.engine.observe(Ident(face="mismatch", fe=1), 2, run.now)
+        self.assertEqual([(e, ep.episode_id) for e, ep in events], [("opened", "id-face-2-1")])
+        line = run.engine.due(run.now + 1.0, mode="say")
+        assert line is not None
+        self.assertEqual((line.line, line.episode_id), ("first", "id-face-2-1"))
+
+
+class TestUnsettledEndsAskAgainButNeverLoop(unittest.TestCase):
+    """D (builder's decision): an episode ended by ``unknown``, ``rollback`` or ``epoch`` is not
+    settled, so the same watcher episode reporting bad again opens a fresh episode and she asks
+    again.  That must never become a loop of first lines when the signal flickers between
+    ``mismatch`` and ``unknown``."""
+
+    def test_the_same_watcher_episode_after_an_unknown_end_is_asked_again(self) -> None:
+        run = Run()
+        run.packet(Ident(face="mismatch", fe=1))
+        run.run(5)
+        self.assertEqual([line.line for _t, line in run.lines], ["first"])
+        run.packet(Ident(face="unknown", fe=1))
+        run.run(ip.PACKET_SILENCE_S + 1.0)
+        self.assertIsNone(run.engine.open_episode("face"))
+        run.packet(Ident(face="mismatch", fe=1))  # the same watcher episode number
+        run.run(5)
+        self.assertEqual([line.line for _t, line in run.lines], ["first", "first"])
+
+    def _flicker(self, period: float, seconds: float = 300.0) -> tuple[Counter, Stepper]:
+        run = Stepper(1)
+        said: Counter = Counter()
+        started = run.engine.line_started
+
+        def line_started(line: ip.IdentityLine, now: float) -> None:
+            said[line.line] += 1
+            started(line, now)
+
+        run.engine.line_started = line_started  # type: ignore[method-assign]
+        schedule: dict[float, list[str]] = {}
+        at, bad = 0.0, True
+        while at < seconds:
+            schedule[round(at, 2)] = ["mismatch" if bad else "unknown"]
+            bad, at = not bad, at + period
+        run.run(seconds, schedule)
+        return said, run
+
+    def test_a_flickering_signal_never_loops_first_lines_or_holds_past_the_cap(self) -> None:
+        # the signal alternates mismatch / unknown every ``period`` seconds for 5 minutes, all
+        # under ONE watcher episode (fe=1): at most one re-ask, and no more than the 60 s cap
+        for period in (5.0, 16.0, 31.0):
+            with self.subTest(period=period):
+                said, run = self._flicker(period)
+                self.assertLessEqual(said["first"], 2, (dict(said), run.per_episode))
+                self.assertLessEqual(run.held, ip.FACE_HOLD_CAP_S + 0.15, (dict(said), run.held))
 
 
 # ================================================================== the lines (V8, V9, V11)

@@ -386,6 +386,117 @@ class TestReadAloudAndTheMediaPause(OpeningCase):
         self.assertLess(thanks_at - fourth, ceiling - 1.0, (handed_back, thanks_at))
 
 
+class TestOpeningExtrasStayOutOfTheModel(OpeningCase):
+    """Review nits: the read request, fallback, thanks, small-talk question and acknowledgement and
+    the candidate's small-talk reply are not in the model history; the icebreaker that follows is
+    unaffected; the stored transcript still holds what was actually said."""
+
+    def history_texts(self, sim: SimpleNamespace) -> list[str]:
+        return [str(item.get("text", "")) for item in sim.interview._history]
+
+    async def test_with_the_fallback_none_of_the_extras_is_context_and_all_are_stored(self) -> None:
+        sim = await self.boot_opening("on", "on")
+        await self.wait_said(sim, r1_script.SMALL_TALK_QUESTIONS)
+        small = "I'm doing well, thank you for asking."
+        await self.reply(sim, small)
+        await self.through_opening(sim)  # the read request is ignored: one fallback, then thanks
+        lexy = self.lexy(sim)
+        extras = [lexy[1], lexy[2], r1_script.READ_REQUEST, r1_script.READ_FALLBACK, r1_script.READ_THANKS_SHORT]
+        self.assertIn(r1_script.READ_FALLBACK, lexy)
+        history = self.history_texts(sim)
+        for text in [*extras, small]:
+            self.assertFalse([h for h in history if text and text in h], (text, history))
+        agenda = r1_script_line(sim, "L-OPEN-AGENDA-PLAIN")
+        self.assertTrue([h for h in history if agenda in h], history)
+        # the icebreaker answer is a normal turn: answered, in the history after the agenda
+        answer = "I worked in retail sales for three years at an electronics store."
+        await self.reply(sim, answer)
+        await sim.session.agent.on_user_turn_completed(
+            None, SimpleNamespace(text_content=answer, id="msg_icebreaker_1")
+        )
+        await self.settle()
+        history = self.history_texts(sim)
+        self.assertIn(answer, history)
+        self.assertGreater(history.index(answer), max(i for i, h in enumerate(history) if agenda in h))
+        # the stored transcript keeps every extra she said and the candidate's small-talk reply
+        await self.until(lambda: any(row["text"] == small for row in self.writer.saved), 10)
+        stored = [row["text"] for row in self.writer.saved]
+        for text in extras:
+            self.assertIn(text, stored)
+
+
+class TestComplimentGivenOnlyWhenSpoken(OpeningCase):
+    """Review nit: the small-talk compliment counts as given only once its acknowledgement was
+    spoken; a session that ends in the acknowledgement gives none (no later one blocked wrongly)
+    and none is ever given twice."""
+
+    async def _boot_with_compliment(self) -> tuple[SimpleNamespace, Any]:
+        """A real scene runtime (compliments on) whose small-talk pick is fixed; ``records`` spies on
+        ``Compliments.record`` (the moment a compliment counts as given)."""
+        from r1_lexy_compliment import Compliments
+        from r1_lexy_scene import SceneReceiver, _SceneRuntime
+
+        sim = await self.boot_opening("on", None)
+        interview = sim.interview
+
+        async def poster(*_a: Any, **_k: Any) -> tuple[int, str]:
+            return 200, "ok"
+
+        async def looker(*_a: Any, **_k: Any) -> tuple[int, dict]:
+            return 200, {}
+
+        scene = _SceneRuntime(receiver=SceneReceiver(interview._clock), compliments=Compliments(enabled=True),
+                              poster=poster, looker=looker)
+        scene.records = []  # type: ignore[attr-defined]
+        record = scene.compliments.record
+
+        def record_spy(*args: Any, **kwargs: Any) -> Any:
+            scene.records.append(args)  # type: ignore[attr-defined]
+            return record(*args, **kwargs)
+
+        scene.compliments.record = record_spy
+
+        async def compliment(look: Any, wait_s: float) -> str:
+            scene.small_talk_pick = ("plant", "note-1")
+            return "I like the plant behind you."
+
+        interview._scene = scene
+        mock.patch.object(interview, "_scene_small_talk_look", lambda: None).start()
+        mock.patch.object(interview, "_scene_small_talk_compliment", compliment).start()
+        self.addCleanup(mock.patch.stopall)
+        return sim, scene
+
+    async def test_spoken_acknowledgement_gives_it_once(self) -> None:
+        sim, scene = await self._boot_with_compliment()
+        await self.wait_said(sim, r1_script.SMALL_TALK_QUESTIONS)
+        await self.reply(sim, "I'm doing well, thank you for asking.")
+        await self.wait_said(sim, [a + " I like the plant behind you." for a in r1_script.SMALL_TALK_ACKS])
+        await self.played_out(sim)
+        await self.tick(sim, 2, step=0.5)
+        self.assertEqual(scene.records, [("plant", True, "note-1")])
+        self.assertTrue(scene.compliments.given)
+        sim.interview._scene_small_talk_said()  # a second call never records it again
+        self.assertEqual(len(scene.records), 1)
+        self.assertIsNone(scene.small_talk_pick)
+
+    async def test_a_session_ending_in_the_acknowledgement_gives_none(self) -> None:
+        sim, scene = await self._boot_with_compliment()
+        interview = sim.interview
+        say = interview._say_opening_extra
+
+        async def say_then_end(text: str, marker: str, *, interruptible: bool) -> None:
+            await say(text, marker, interruptible=interruptible)
+            if marker == r1_script.SMALL_TALK_ACK_MARKER:
+                interview._provider_abort = True  # the session ends as the acknowledgement plays
+
+        mock.patch.object(interview, "_say_opening_extra", say_then_end).start()
+        await self.wait_said(sim, r1_script.SMALL_TALK_QUESTIONS)
+        await self.reply(sim, "I'm doing well, thank you for asking.")
+        await self.until(lambda: sim.task.done(), 30)
+        self.assertEqual(scene.records, [])
+        self.assertFalse(scene.compliments.given)  # nothing blocks a compliment it never gave
+
+
 def machine_in_icebreaker(sim: SimpleNamespace) -> bool:
     return sim.interview.machine.phase is R1Phase.ICEBREAKER
 
