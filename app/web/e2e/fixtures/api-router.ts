@@ -614,6 +614,8 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/candidates/:id/ashby-workflow', ({ params }, db) => ok({ ok: true, workflow: db.ashbyWorkflowFor(params.id) })],
   // M050: with WhatsApp switched off every candidate answers an empty list, and the page shows no panel.
   ['GET', '/api/candidates/:id/whatsapp', () => ok({ threads: [] })],
+  // Ask Hiku's review of a candidate: with no stored review every candidate answers `none`, and the page shows no panel.
+  ['GET', '/api/candidates/:id/hiku-review', () => ok({ state: 'none' })],
 
   // ── Screening sessions, recordings, assessment ─────────────────────
   ['POST', '/api/screening/start', () => ok({ session_id: mintId(), message: 'Hello! Could you walk me through your current role?', done: false })],
