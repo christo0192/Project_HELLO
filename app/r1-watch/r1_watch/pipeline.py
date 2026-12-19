@@ -405,7 +405,8 @@ class CallPipeline:
 
     def _rollback_identity(self) -> None:
         """Review R1/R2: the rollback can never stop the call. If ``stop_live`` fails, the call's hub
-        is forced back to today's rules (``force_today``) and the extras are dropped. Review R3: a
+        is forced back to today's rules (``force_today``, which still ends an open live episode as
+        ``superseded``; those ends are emitted once the extras are dropped). Review R3: a
         rollback in ``on`` while the bind still carries the block posts ONE last identity object
         (every word ``unknown``, ``tmpl`` off, the same episode numbers), urgently, then none."""
         was_on = self.identity_mode == "on"
@@ -415,12 +416,19 @@ class CallPipeline:
         except Exception:  # noqa: BLE001 - see the docstring
             self.identity_errors += 1
             self.shadow = None
+            closed: list[object] = []
             try:
-                self.identity.force_today()
+                # the open live episode ends (``superseded``) as in ``_stop_live_identity``
+                closed = list(self.identity.force_today(self.media_now or 0))
             except Exception:  # noqa: BLE001
                 self.identity.live = False
                 self.identity.voice_rule = self.identity.face_rule = None
             self._drop_live_extras()
+            if closed and self.media_now is not None:
+                try:
+                    self._emit_identity(closed)
+                except Exception:  # noqa: BLE001 - see the docstring
+                    self.identity_errors += 1
         if was_on and self.bind.identity is not None and self.bind.presence and self.media_now is not None:
             final = IdentityState(
                 face="unknown",

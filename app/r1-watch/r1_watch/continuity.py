@@ -1263,10 +1263,17 @@ class IdentityHub:
         if self.origin_ms is None:
             self.origin_ms = t_ms
 
-    def force_today(self) -> None:
-        """Review R2: the last resort when ``stop_live`` itself failed. No events (any open live
-        episode is left to the call's end); every live switch off and today's rules rebuilt, so
-        today's path runs clean. If even that fails, the voice and face rules are off for the call."""
+    def force_today(self, now: int) -> list[IdentityOut]:
+        """Review R2: the last resort when ``stop_live`` itself failed. An open live episode ends
+        first (``superseded``, as ``stop_live`` would; a failure there is swallowed and gives no
+        events), so its flag ends and its span leaves the timeline; then every live switch is off
+        and today's rules are rebuilt, so today's path runs clean. If even that fails, the voice
+        and face rules are off for the call. Returns the closing events, for the caller to emit."""
+        out: list[IdentityOut] = []
+        try:
+            out = self._close_open(now, "superseded")
+        except Exception:  # noqa: BLE001 - the fallback below must still run
+            out = []
         self.live = False
         self._live_voice = self._live_face = self._guarded = self._guard_wanted = False
         self._cache = None
@@ -1282,6 +1289,7 @@ class IdentityHub:
         except Exception:  # noqa: BLE001 - see the docstring
             self.voice_rule = None
             self.face_rule = None
+        return out
 
     def stop_live(self, now: int) -> list[IdentityOut]:
         """A1 rollback (a re-bind without the identity block): this hub carries on as today's.
