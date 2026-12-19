@@ -42,6 +42,7 @@ from typing import Any, Mapping
 from r1_face_episode import (
     FACE_LINE_PLAYOUT_SECONDS,
     FACE_PAUSE_PHASE,
+    FIRST_WAIT_S,
     HOLD_BACKSTOP_SECONDS,
     HOLD_POLL_SECONDS,
     IDENT_MARKER,
@@ -76,6 +77,9 @@ SMALL_TALK_SWITCH = "R1_LEXY_SMALL_TALK"
 #: three failures in a row switch identity speech off for the session (not the face counter)
 IDENT_MAX_FAILURES = 3
 LOG_TICK_S = 0.25
+#: a hold that waits for the media pause to become due (camera or microphone off) waits this long
+#: at most: the media pause has its own hold, and an identity hold never blocks the interview
+MEDIA_WAIT_S = 10.0
 #: no compliment, scene opener or second-person ask within this long after an identity line
 SCENE_QUIET_S = 30.0
 #: the utterance kinds (design v2 section 0.7)
@@ -129,7 +133,14 @@ class _IdentRuntime(_FaceRuntime):
     last_line_end: float | None = None
     hold_kind: str | None = None
     hold_episode_id: str | None = None
+    #: the episode a held turn is recorded under when no line has set ``hold_episode_id`` yet
+    last_episode_id: str | None = None
     reply_left: int = 0
+    reply_kinds: tuple[str, ...] = ()
+    #: the line became due while the candidate spoke and waited its 1.0 s already (V3)
+    late: bool = False
+    #: lines this runtime said again after a hold: never cut a second time (they play to the end)
+    replays: set[int] = field(default_factory=set)
     timer: Any = None
     turns: dict[str, int] = field(default_factory=dict)
     frame_turns: int = 0
@@ -227,14 +238,45 @@ class IdentityEpisodeMixin:
                         "unknown_event", error_type="r1_identity_mode",
                         error_category="-".join(modes),
                     )
-            for event, ep in events:
-                self._ident_log.info(
-                    "unknown_event", error_type="r1_identity_episode", error_category=event,
-                    schema=ep.episode_id, method=ep.mode,
-                )
+            self._ident_log_events(events)
+            if rt.holding and any(event != "opened" for event, _ep in events):
+                # An ended episode releases its hold at once.
+                self._wake()  # type: ignore[attr-defined]
             self._ident_refresh_due()
         except Exception as exc:  # noqa: BLE001 - presence never breaks the interview
             self._ident_fail("packet", exc)
+
+    def _ident_log_events(self, events: list[tuple[str, Any]]) -> None:
+        rt = self._ident
+        if rt is not None and rt.ident is not None:
+            events = [*events, *rt.ident.take_ended()]
+        for event, ep in events:
+            self._ident_log.info(
+                "unknown_event", error_type="r1_identity_episode", error_category=event,
+                schema=ep.episode_id, method=ep.mode,
+            )
+
+    def _ident_cue(self, rt: _IdentRuntime, due: bool) -> bool:
+        """Set or clear the due event; a line that already waited its 1.0 s for the candidate to
+        pause is cut for at once (``_face_cut`` counts from ``due_loop``)."""
+        if due and not rt.due.is_set():
+            rt.due_loop = asyncio.get_running_loop().time() - (FIRST_WAIT_S if rt.late else 0.0)
+            rt.due.set()
+            return True
+        if not due:
+            rt.due.clear()
+        return False
+
+    def _ident_user_quiet(self) -> None:
+        """From ``_on_user_state_changed``: the candidate paused; a first line waiting for it is due
+        now (V3).  Never raises."""
+        rt = self._ident_live()
+        if rt is None or rt.holding:
+            return
+        try:
+            self._ident_refresh_due()
+        except Exception as exc:  # noqa: BLE001
+            self._ident_fail("quiet", exc)
 
     def _ident_refresh_due(self) -> None:
         """Set or clear the due event (the driver's cue) and schedule the next timed look."""
@@ -243,10 +285,9 @@ class IdentityEpisodeMixin:
             return
         now = self._clock()  # type: ignore[attr-defined]
         due = self._ident_line_due(now)
+        self._ident_log_events([])
         if due and not rt.holding:
-            if not rt.due.is_set():
-                rt.due_loop = asyncio.get_running_loop().time()
-                rt.due.set()
+            if self._ident_cue(rt, True):
                 self._wake()  # type: ignore[attr-defined]
         elif not due:
             rt.due.clear()
@@ -259,11 +300,15 @@ class IdentityEpisodeMixin:
         if rt.timer is not None:
             rt.timer.cancel()
             rt.timer = None
-        wake = rt.ident.wake_in(now, mode="say")
+        wake = rt.ident.wake_in(now, mode="say", busy=self._ident_candidate_busy())
         if rt.ident.media_since is not None:
             wake = 1.0  # V1: look again for the media coming back (its attributes wake nobody)
         if wake is None:
             return
+        if wake <= 1e-3:
+            # Due by time but not started (a higher item, a thank-you waiting for quiet, not a live
+            # phase): look again at the hold pace, not 20 times a second.
+            wake = HOLD_POLL_SECONDS
         with contextlib.suppress(RuntimeError):
             rt.timer = asyncio.get_running_loop().call_later(max(0.05, wake), self._ident_timer_fire)
 
@@ -366,6 +411,11 @@ class IdentityEpisodeMixin:
             rt.ident.media_resume(now)
         return due
 
+    def _ident_candidate_busy(self) -> bool:
+        """V3: the candidate is mid-sentence (her first line waits up to 1.0 s past due for a
+        pause; her own speech is cut by ``_face_cut`` as for the face lines)."""
+        return getattr(self, "_user_state", None) == "speaking"
+
     def _ident_may_hold(self) -> bool:
         rt = self._ident_live()
         return (
@@ -387,11 +437,14 @@ class IdentityEpisodeMixin:
             return False
         now = self._clock() if now is None else now  # type: ignore[attr-defined]
         self._ident_media_sync(now)
-        line = rt.ident.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
+        busy = self._ident_candidate_busy()
+        line = rt.ident.due(now, mode="say", busy=busy, quiet_until=rt.quiet_until)
         if line is None:
+            rt.late = False
             return hold and not rt.holding and rt.ident.face_hold_active(now)
         if line.line == LINE_ACK and self._face_busy():  # type: ignore[attr-defined]
             return False
+        rt.late = busy
         return True
 
     def _ident_due(self) -> bool:
@@ -402,11 +455,7 @@ class IdentityEpisodeMixin:
             due = self._ident_line_due()
             rt = self._ident
             if rt is not None:
-                if due and not rt.due.is_set():
-                    rt.due_loop = asyncio.get_running_loop().time()
-                    rt.due.set()
-                elif not due:
-                    rt.due.clear()
+                self._ident_cue(rt, due)
             return due
         except Exception as exc:  # noqa: BLE001
             self._ident_fail("due", exc)
@@ -434,7 +483,7 @@ class IdentityEpisodeMixin:
             rt = self._ident
             if rt is None or rt.dead or rt.ident is None:
                 return False
-            if self._ident_truth_key() is not None or rt.holding or rt.tagged:
+            if self._ident_truth_key() is not None or rt.holding:
                 return True
             now = self._clock()  # type: ignore[attr-defined]
             if any(
@@ -512,6 +561,21 @@ class IdentityEpisodeMixin:
         with contextlib.suppress(Exception):
             self._restart_silence_window()  # type: ignore[attr-defined]
 
+    def _ident_hold_episode(self, engine: IdentityEpisodes) -> str | None:
+        """The episode a hold starting now is for: the due line's, else the wrong-face episode
+        whose hold is back in force, else any open ``say`` episode."""
+        rt = self._ident
+        now = self._clock()  # type: ignore[attr-defined]
+        quiet = 0.0 if rt is None else rt.quiet_until
+        line = engine.due(now, mode="say", busy=False, quiet_until=quiet)
+        if line is not None:
+            return line.episode_id
+        for kind in (FACE, LIPS, VOICE):
+            ep = engine.open_episode(kind)
+            if ep is not None and ep.mode == "say":
+                return ep.episode_id
+        return None if rt is None else rt.last_episode_id
+
     async def _ident_hold_inner(self) -> str | None:
         rt = self._ident_live()
         if rt is None or rt.ident is None:
@@ -526,6 +590,11 @@ class IdentityEpisodeMixin:
         rt.hold_started.set()
         rt.hold_kind = rt.hold_episode_id = None
         rt.reply_left = 0
+        rt.reply_kinds = ()
+        # V7: a turn committed from here on (the cut, her first line) is held and recorded under the
+        # episode this hold is for.
+        rt.hold_kind = "start"
+        rt.hold_episode_id = rt.last_episode_id = self._ident_hold_episode(engine)
         entered = released = False
         outcome: str | None = None
         departed = False
@@ -560,6 +629,7 @@ class IdentityEpisodeMixin:
             window_until: float | None = None
             reply_episode: str | None = None
             takeover = False
+            media_wait_since: float | None = None
             while True:
                 stop = self._stop_outcome()  # type: ignore[attr-defined]
                 if stop is not None:
@@ -573,15 +643,27 @@ class IdentityEpisodeMixin:
                 if self._ident_media_sync(now):
                     takeover = True  # V1: the media pause outranks identity speech, at once
                     break
-                media_off = self._ident_media(now)[0]  # waits for the media pause, not for a face hold
+                # Waits for the media pause (not for a face hold), and only so long: the media
+                # pause has its own hold.
+                media_off = self._ident_media(now)[0]
+                if not media_off:
+                    media_wait_since = None
+                elif media_wait_since is None:
+                    media_wait_since = now
+                elif now - media_wait_since >= MEDIA_WAIT_S:
+                    media_off = False
                 line = engine.due(now, mode="say", busy=False, quiet_until=rt.quiet_until)
                 if line is not None:
                     asks = line.line != LINE_ACK and any(kind in (VOICE, LIPS) for kind in line.kinds)
                     if line.line == LINE_ACK and rt.hold_kind == "reply":
                         window_until, rt.reply_left, rt.hold_kind = None, 0, None
+                    rt.last_episode_id = line.episode_id
+                    if rt.hold_kind in (None, "start"):
+                        rt.hold_kind, rt.hold_episode_id = "line", line.episode_id
                     if asks:  # V7: her line plus one reply window; the one reply may come in the line
                         window_until = None
                         rt.reply_left = 1
+                        rt.reply_kinds = line.kinds
                         reply_episode = line.episode_id
                         if rt.hold_kind != "face":
                             rt.hold_kind, rt.hold_episode_id = "reply", reply_episode
@@ -592,7 +674,11 @@ class IdentityEpisodeMixin:
                     continue
                 now = self._clock()  # type: ignore[attr-defined]
                 face_hold = engine.face_hold_active(now)
-                window = window_until is not None and now < window_until and rt.reply_left > 0
+                window = (
+                    window_until is not None and now < window_until and rt.reply_left > 0
+                    # an episode that ended (thanks, rollback, a new epoch) has no reply window
+                    and any(engine.open_episode(kind) is not None for kind in rt.reply_kinds)
+                )
                 if face_hold:
                     ep = engine.open_episode(FACE)
                     rt.hold_kind = "face"
@@ -602,6 +688,7 @@ class IdentityEpisodeMixin:
                     rt.hold_episode_id = reply_episode
                 else:
                     rt.hold_kind = None  # past the 60 s, ended, or the reply came: answered again
+                    rt.hold_episode_id = None
                 if not face_hold and not window and not media_off:
                     break
                 if now - progress >= HOLD_BACKSTOP_SECONDS:
@@ -746,15 +833,16 @@ class IdentityEpisodeMixin:
                 with contextlib.suppress(Exception):
                     self._discard_spec(spec, "discarded_mode")  # type: ignore[attr-defined]
             index = getattr(turn, "index", None)
-            recorded = rt.hold_kind in ("face", "reply") and rt.hold_episode_id is not None
+            # V7: every turn an identity hold keeps from an answer is recorded as held (the cut,
+            # her line, the reply window and any extra reply), so none is scored as an answer.
+            episode_id = rt.hold_episode_id or rt.last_episode_id
+            recorded = episode_id is not None
             if rt.hold_kind == "reply":
-                if rt.reply_left <= 0:
-                    recorded = False
                 rt.reply_left = max(0, rt.reply_left - 1)
             if recorded and isinstance(index, int):
                 rt.held_turns += 1
                 self._face_record({  # type: ignore[attr-defined]
-                    "episode_id": rt.hold_episode_id,
+                    "episode_id": episode_id,
                     "flag_id": None,
                     "transcript_turn_index": index,
                     "spoken_at": _iso_ms(self._face_wall()),  # type: ignore[attr-defined]
