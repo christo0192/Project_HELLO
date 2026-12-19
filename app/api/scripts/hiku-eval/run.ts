@@ -67,6 +67,7 @@ import {
   type TraceStep,
   type TraceTool,
 } from './checks.js';
+import { fixtureReviewService } from './fixture-reviews.js';
 import { FixtureRouteClient, fixturePipelineReader, istToday, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
 import { resolveChoicesAnswer } from '../../src/lib/hiku/choices.js';
 import { writeRunOutputs, type CaseResult, type RunInfo } from './report.js';
@@ -570,6 +571,10 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     // Calibration slice 1: job.pipeline's phone facts from fixtures/pipeline.json (invented people).
     pipeline: { facts: fixturePipelineReader(ctx.fixturesDir) },
     ...(continuous ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
+    // M047 S5: the review tools exist on the continuous engine only, over fixtures/reviews.json.
+    ...(continuous && ctx.config.capabilities.reviews === true
+      ? { reviews: { service: fixtureReviewService(ctx.fixturesDir, spec.fixtures?.review_scenario), showVerdict: () => spec.fixtures?.review_show_verdict !== false } }
+      : {}),
     extraTools: ctx.extraTools,
   });
   const plain = new HikuToolRegistry(baseTools);
@@ -863,6 +868,12 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   const promptSha = engineKind === 'continuous' ? continuousSystemPrompt().sha : evalSystemPrompt(options.extraTools ?? []).sha;
   try {
     for (const spec of selected) {
+      if (spec.engines && !spec.engines.includes(engineKind === 'continuous' ? 'continuous' : 'step')) {
+        const reason = `skipped: ${spec.engines.join(' and ')} engine only`;
+        notRun.push({ id: spec.id, reason });
+        log(`- ${spec.id}: ${reason}`);
+        continue;
+      }
       const missing = (spec.requires ?? []).filter((c) => !onNow.includes(c));
       const blocking = (spec.unless_on ?? []).filter((c) => onNow.includes(c));
       if (missing.length > 0 || blocking.length > 0) {

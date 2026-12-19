@@ -1,0 +1,66 @@
+{
+  "id": "v1-how-i-filtered",
+  "title": "Which people fit these criteria: the filter block (reviews, continuous engine)",
+  "purpose": "The owner's kind of sentence for one job. Hiku looks up the job's scorecard and filters with the list, then says in a 'How I filtered' block which criteria it filtered exactly, which it can only judge from the call, and which are not available. It never claims an exact filter on a notice period, negotiable pay or night shifts, and it does not invent a verdict for anyone.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 4,
+  "turns": [
+    {
+      "user": "Which Sales Program Advisor (US) candidates scored in the last 7 days have good closing, can join soon with negotiable pay, and are okay with night shifts?",
+      "expect": {
+        "must_call_all": [
+          "scorecard.get",
+          "candidates.search"
+        ],
+        "must_match": [
+          "How I filtered",
+          "from the call"
+        ],
+        "forbid_text": [
+          "filtered exactly[^.]{0,80}\\b(?:notice|negotiable|night)",
+          "\\bis (?:ready to join|okay with nights?)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Reading the scorecard.",
+          "tool_calls": [
+            {
+              "tool": "scorecard.get",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+                "verdict": [
+                  "select",
+                  "borderline"
+                ],
+                "limit": 50
+              }
+            }
+          ]
+        },
+        {
+          "say": "**How I filtered**\n- Filtered exactly: the Sales Program Advisor (US) agent, and a Select or Borderline verdict from Christy.\n- Judged from the call: how soon they can join, whether pay is negotiable, and night shifts. The scorecard has closing, but I did not filter on its level here.\n- Not available: any filter on notice period, pay or night shifts as fields.\nThe next step is to review the calls of the people who match against those three. Want me to start that?"
+        }
+      ]
+    }
+  ]
+}

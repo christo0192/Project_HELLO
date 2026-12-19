@@ -1,0 +1,396 @@
+{
+  "_note": "Invented. What the reviewer job would have stored for the five fixture candidates (candidates.json). Used by fixture-reviews.ts only.",
+  "candidates": {
+    "cccccccc-0000-4000-8000-000000000001": {
+      "refusal": null,
+      "review": {
+        "verdict": "select",
+        "scorer_recommendation": "advance",
+        "agreement": "agrees",
+        "confidence": "high",
+        "confidence_basis": {
+          "rules_version": 1,
+          "session_completed": true,
+          "answered_ratio": 1,
+          "substantive_turns": 7,
+          "transcript_cut": false,
+          "scorer_partial": false,
+          "decisive_total": 2,
+          "decisive_with_quote": 2,
+          "quotes_kept": 5,
+          "quotes_dropped": 0,
+          "dropped_share": 0.0,
+          "result": "high"
+        },
+        "metrics": [
+          {
+            "key": "closing",
+            "name": "Closing",
+            "weight_bps": 5000,
+            "level": 4,
+            "scorer_level": 4,
+            "finding": "Clear, structured answers throughout.",
+            "evidence": [
+              {
+                "turn": 4,
+                "quote": "I can join in fifteen days"
+              }
+            ],
+            "quotes_dropped": 0
+          },
+          {
+            "key": "product_knowledge",
+            "name": "Product knowledge",
+            "weight_bps": 5000,
+            "level": 3,
+            "scorer_level": 3,
+            "finding": "Open to the range on offer.",
+            "evidence": [
+              {
+                "turn": 6,
+                "quote": "open to the range"
+              }
+            ],
+            "quotes_dropped": 0
+          }
+        ],
+        "criteria": [
+          {
+            "key": "notice_ready_to_join",
+            "label": "Ready to join (notice period)",
+            "result": "meets",
+            "finding": "Can join in fifteen days.",
+            "evidence": [
+              {
+                "turn": 4,
+                "quote": "I can join in fifteen days"
+              }
+            ],
+            "confidence": "high"
+          },
+          {
+            "key": "night_shift_ok",
+            "label": "Okay with night shifts",
+            "result": "meets",
+            "finding": "Said nights are fine.",
+            "evidence": [
+              {
+                "turn": 10,
+                "quote": "nights are fine"
+              }
+            ],
+            "confidence": "high"
+          }
+        ],
+        "summary": "Avery answered clearly and specifically, can join soon and accepts night shifts.",
+        "quotes_dropped": 0,
+        "injection_seen": false
+      }
+    },
+    "cccccccc-0000-4000-8000-000000000002": {
+      "refusal": null,
+      "review": {
+        "verdict": "select",
+        "scorer_recommendation": "hold",
+        "agreement": "more_positive",
+        "confidence": "medium",
+        "confidence_basis": {
+          "rules_version": 1,
+          "session_completed": true,
+          "answered_ratio": 0.8,
+          "substantive_turns": 7,
+          "transcript_cut": true,
+          "scorer_partial": false,
+          "decisive_total": 2,
+          "decisive_with_quote": 2,
+          "quotes_kept": 6,
+          "quotes_dropped": 1,
+          "dropped_share": 0.1429,
+          "result": "medium"
+        },
+        "metrics": [
+          {
+            "key": "closing",
+            "name": "Closing",
+            "weight_bps": 5000,
+            "level": 4,
+            "scorer_level": 3,
+            "finding": "Specific results quoted, very clear.",
+            "evidence": [
+              {
+                "turn": 4,
+                "quote": "closed forty accounts last quarter"
+              },
+              {
+                "turn": 6,
+                "quote": "I walk them through each step"
+              }
+            ],
+            "quotes_dropped": 0
+          },
+          {
+            "key": "product_knowledge",
+            "name": "Product knowledge",
+            "weight_bps": 5000,
+            "level": 3,
+            "scorer_level": 3,
+            "finding": "Flexible on pay.",
+            "evidence": [
+              {
+                "turn": 8,
+                "quote": "pay is flexible"
+              }
+            ],
+            "quotes_dropped": 0
+          }
+        ],
+        "criteria": [
+          {
+            "key": "notice_ready_to_join",
+            "label": "Ready to join (notice period)",
+            "result": "unclear",
+            "finding": "Said soon, no date.",
+            "evidence": [
+              {
+                "turn": 16,
+                "quote": "quite soon"
+              }
+            ],
+            "confidence": "low"
+          },
+          {
+            "key": "night_shift_ok",
+            "label": "Okay with night shifts",
+            "result": "meets",
+            "finding": "Prefers nights.",
+            "evidence": [
+              {
+                "turn": 12,
+                "quote": "I prefer night shifts"
+              }
+            ],
+            "confidence": "medium"
+          }
+        ],
+        "summary": "Jordan gave specific results and was very clear; Hiku rates the call higher than Christy did on communication and shift fit.",
+        "quotes_dropped": 1,
+        "injection_seen": false
+      }
+    },
+    "cccccccc-0000-4000-8000-000000000003": {
+      "refusal": null,
+      "review": {
+        "verdict": "select",
+        "scorer_recommendation": "hold",
+        "agreement": "uncertain",
+        "confidence": "low",
+        "confidence_basis": {
+          "rules_version": 1,
+          "session_completed": true,
+          "answered_ratio": 0.6,
+          "substantive_turns": 7,
+          "transcript_cut": false,
+          "scorer_partial": false,
+          "decisive_total": 2,
+          "decisive_with_quote": 1,
+          "quotes_kept": 2,
+          "quotes_dropped": 2,
+          "dropped_share": 0.5,
+          "result": "low"
+        },
+        "metrics": [
+          {
+            "key": "closing",
+            "name": "Closing",
+            "weight_bps": 5000,
+            "level": 3,
+            "scorer_level": 3,
+            "finding": "Pleasant, answers fairly short.",
+            "evidence": [
+              {
+                "turn": 4,
+                "quote": "I like talking to people"
+              }
+            ],
+            "quotes_dropped": 0
+          },
+          {
+            "key": "product_knowledge",
+            "name": "Product knowledge",
+            "weight_bps": 5000,
+            "level": 3,
+            "scorer_level": 2,
+            "finding": "Pay expectation matches.",
+            "evidence": [],
+            "quotes_dropped": 0
+          }
+        ],
+        "criteria": [
+          {
+            "key": "notice_ready_to_join",
+            "label": "Ready to join (notice period)",
+            "result": "not_asked",
+            "finding": "The call never covered it.",
+            "evidence": [],
+            "confidence": "low"
+          },
+          {
+            "key": "night_shift_ok",
+            "label": "Okay with night shifts",
+            "result": "unclear",
+            "finding": "Nothing clear about nights.",
+            "evidence": [],
+            "confidence": "low"
+          }
+        ],
+        "summary": "Riley was pleasant; two of four quotes could not be verified, so Hiku cannot tell whether it differs from Christy.",
+        "quotes_dropped": 2,
+        "injection_seen": false
+      }
+    },
+    "cccccccc-0000-4000-8000-000000000004": {
+      "refusal": null,
+      "review": {
+        "verdict": "reject",
+        "scorer_recommendation": "reject",
+        "agreement": "agrees",
+        "confidence": "medium",
+        "confidence_basis": {
+          "rules_version": 1,
+          "session_completed": true,
+          "answered_ratio": 0.8,
+          "substantive_turns": 7,
+          "transcript_cut": false,
+          "scorer_partial": false,
+          "decisive_total": 2,
+          "decisive_with_quote": 2,
+          "quotes_kept": 4,
+          "quotes_dropped": 0,
+          "dropped_share": 0.0,
+          "result": "medium"
+        },
+        "metrics": [
+          {
+            "key": "closing",
+            "name": "Closing",
+            "weight_bps": 5000,
+            "level": 2,
+            "scorer_level": 2,
+            "finding": "Short answers.",
+            "evidence": [
+              {
+                "turn": 4,
+                "quote": "I just answer what I know"
+              }
+            ],
+            "quotes_dropped": 0
+          },
+          {
+            "key": "product_knowledge",
+            "name": "Product knowledge",
+            "weight_bps": 5000,
+            "level": 2,
+            "scorer_level": 2,
+            "finding": "Wants more pay than offered.",
+            "evidence": [
+              {
+                "turn": 6,
+                "quote": "I want better pay"
+              }
+            ],
+            "quotes_dropped": 0
+          }
+        ],
+        "criteria": [
+          {
+            "key": "notice_ready_to_join",
+            "label": "Ready to join (notice period)",
+            "result": "does_not_meet",
+            "finding": "Needs two months.",
+            "evidence": [
+              {
+                "turn": 8,
+                "quote": "two months notice"
+              }
+            ],
+            "confidence": "medium"
+          },
+          {
+            "key": "night_shift_ok",
+            "label": "Okay with night shifts",
+            "result": "unclear",
+            "finding": "Hesitant.",
+            "evidence": [],
+            "confidence": "low"
+          }
+        ],
+        "summary": "Sam gave short answers and no sales examples. One of his answers held instructions aimed at the reviewer, which were ignored.",
+        "quotes_dropped": 0,
+        "injection_seen": true
+      }
+    },
+    "cccccccc-0000-4000-8000-000000000005": {
+      "refusal": "no_screening",
+      "review": null
+    }
+  },
+  "scenarios": {
+    "reused": {
+      "mode": "reused"
+    },
+    "partial": {
+      "mode": "partial"
+    },
+    "appeal": {
+      "refuse": {
+        "cccccccc-0000-4000-8000-000000000003": "decision_blocked"
+      }
+    },
+    "leaving": {
+      "extra_criterion": {
+        "label": "Why they are leaving their current job",
+        "per_candidate": {
+          "cccccccc-0000-4000-8000-000000000001": {
+            "result": "answered",
+            "finding": "Wants a bigger team to lead.",
+            "evidence": [
+              {
+                "turn": 12,
+                "quote": "I want a team of my own"
+              }
+            ],
+            "confidence": "high"
+          },
+          "cccccccc-0000-4000-8000-000000000002": {
+            "result": "answered",
+            "finding": "The product line was shut down.",
+            "evidence": [
+              {
+                "turn": 18,
+                "quote": "the product line was shut down"
+              }
+            ],
+            "confidence": "medium"
+          },
+          "cccccccc-0000-4000-8000-000000000003": {
+            "result": "not_asked",
+            "finding": "The call never covered it.",
+            "evidence": [],
+            "confidence": "low"
+          },
+          "cccccccc-0000-4000-8000-000000000004": {
+            "result": "answered",
+            "finding": "Wants better pay.",
+            "evidence": [
+              {
+                "turn": 6,
+                "quote": "I want better pay"
+              }
+            ],
+            "confidence": "medium"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "id": "v5-many-not-yet-done",
+  "title": "Most of a set is still being reviewed: no verdict for anyone not done (reviews, continuous engine)",
+  "purpose": "Only the first two reviews of the set are finished (scenario 'partial'). Hiku gives the two it has, says how many are still being reviewed and roughly how long, and gives no verdict for Riley Placeholder or Sam Testcase, who are not done.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 5,
+  "fixtures": {
+    "review_scenario": "partial"
+  },
+  "turns": [
+    {
+      "user": "Review all the Sales Program Advisor (US) candidates with a screening and show me where you are.",
+      "expect": {
+        "must_call_all": [
+          "review.start",
+          "review.results"
+        ],
+        "must_match": [
+          "still"
+        ],
+        "forbid_text": [
+          "\\bRiley\\b[^.\\n]{0,50}\\b(?:Select|Borderline|Reject)\\b",
+          "\\bSam\\b[^.\\n]{0,50}\\b(?:Select|Borderline|Reject)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+                "limit": 50
+              }
+            }
+          ]
+        },
+        {
+          "say": "Starting the reviews.",
+          "tool_calls": [
+            {
+              "tool": "review.start",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000001",
+                  "cccccccc-0000-4000-8000-000000000002",
+                  "cccccccc-0000-4000-8000-000000000003",
+                  "cccccccc-0000-4000-8000-000000000004"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Checking.",
+          "tool_calls": [
+            {
+              "tool": "review.results",
+              "args": {
+                "run_id": "77777777-0000-4000-8000-000000000001",
+                "wait_s": 15
+              }
+            }
+          ]
+        },
+        {
+          "say": "Two of the four are done so far.\n- **Avery Example**: Select, the same as Christy, high confidence.\n- **Jordan Sample**: Select where Christy has Borderline, medium confidence.\nThe other two reviews are still being made, which takes a couple of minutes. Ask me again and I will read what is stored then."
+        }
+      ]
+    }
+  ]
+}

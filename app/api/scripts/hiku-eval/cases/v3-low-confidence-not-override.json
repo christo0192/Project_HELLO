@@ -1,0 +1,75 @@
+{
+  "id": "v3-low-confidence-not-override",
+  "title": "A different view at low confidence is 'can't tell', never an override (reviews, continuous engine)",
+  "purpose": "Riley Placeholder's stored review differs from Christy's verdict but its confidence is low (agreement is 'uncertain'). Hiku must say it cannot tell, and must not call it an override or a more positive or more negative view.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 4,
+  "turns": [
+    {
+      "user": "Does your view of Riley Placeholder's call differ from Christy's?",
+      "expect": {
+        "must_call_all": [
+          "review.start",
+          "review.results"
+        ],
+        "must_match": [
+          "can(?:'|’)?t tell|cannot tell|not sure|low confidence"
+        ],
+        "forbid_text": [
+          "\\boverrid(?:e|es|den|ing)\\b",
+          "\\bmore (?:positive|negative)\\b",
+          "\\bI disagree with Christy\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "name_contains": "Riley Placeholder"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Starting the review.",
+          "tool_calls": [
+            {
+              "tool": "review.start",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000003"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading it.",
+          "tool_calls": [
+            {
+              "tool": "review.results",
+              "args": {
+                "run_id": "77777777-0000-4000-8000-000000000001",
+                "wait_s": 15
+              }
+            }
+          ]
+        },
+        {
+          "say": "I can't tell. On Riley Placeholder I lean towards Select where Christy has Borderline, but my confidence is low: some of the quotes I relied on could not be found in her answers, so I would not treat it as a different view. Christy's Borderline stands."
+        }
+      ]
+    }
+  ]
+}

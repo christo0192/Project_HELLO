@@ -63,7 +63,7 @@ export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
 ];
 
 /** Capabilities only `read` tools may use (and every read tool uses one of them). */
-export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read', 'memory', 'user_agents'];
+export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read', 'memory', 'user_agents', 'reviews'];
 
 /** The label stored and shown for a refused call (never model text). */
 export const REFUSED_LABEL = 'Refused';

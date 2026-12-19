@@ -109,6 +109,11 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status) and `calc.compute`, the only arithmetic Hiku may do. |
 | `HIKU_WRITES_ENABLED` | off | Draft writes (create, change, copy agents; set scorecards; the JD upload), each read back after saving. Built (S6). |
 | `HIKU_REPORTS_ENABLED` | off | Job, agent and funnel reports with CSV and print. Built (S7). |
+| `HIKU_REVIEWS_ENABLED` | off | Hiku's own review of a candidate's screening call: `review.start` and `review.results`, admins only, continuous engine only (14.3). Needs `HIKU_ENGINE=continuous`. |
+| `HIKU_REVIEW_CONCURRENCY` | 1 (at most 2) | Reviews run at once on the brain, out of its 3 slots shared with the chat. |
+| `HIKU_REVIEW_DAILY_USD` | 3 | USD of reviews per IST day (about 25). Counted in the global daily figure the chat budget uses. |
+| `HIKU_REVIEW_WAIT_MAX` | 6 | How many candidates one chat reply waits for; a longer list finishes in the background. |
+| `HIKU_REVIEW_SHOW_VERDICT` | off | Show Hiku's verdict and its agreement with Christy. Off: findings, answers, evidence and confidence only. |
 | `HIKU_DIGEST_ENABLED` | off | The daily digest: fixed counts posted once per IST day after 09:00, only in a chat that opted in (`digest_opt_in`, unchecked by default). Independent of `HIKU_REPORTS_ENABLED`. Built (S7). |
 | `HIKU_LIVE_EDITS_ENABLED` | off | Edits to a live agent, each through a card. **Not yet built.** Leave off until asked. |
 | `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job or pause it, through a card. Built (S8); the S10 claims-guard fixes are merged (#610), so it may go on after its own evaluation run (step 7 of section 8). |
@@ -272,6 +277,12 @@ pages still work." It resumes by itself after the reset time. `hiku.status` (ask
 doing?") and `GET /api/hiku/health` show the latest reading.
 
 ## 6. The offline evaluation (before anyone says "ready")
+
+Review cases (M047 S5): `v1` to `v10` in `scripts/hiku-eval/cases` run on the continuous engine only
+(`--engine continuous --on reviews`), over the invented reviews in `fixtures/reviews.json`; the reviewer job is not
+involved. Dry run: `npx tsx scripts/hiku-eval/run.ts --dry-run --engine continuous --on reviews --cases v`. The
+real-model run, about 40 calls, is the owner's: `--confirm-real-model --engine continuous --on reviews --cases v
+--max-calls 60`. Read every reply in full before saying the review tools are ready.
 
 Rule: nothing is called ready until unscripted conversations with the real model have been run and
 read in full by a person. The harness lives in `app/api/scripts/hiku-eval/` (its README has the
@@ -834,3 +845,247 @@ days, or delete them with `delete from screening_v2.hiku_sessions;` (they rebuil
 ### Evaluation
 
 `scripts/hiku-eval/run.ts --engine both` runs the cases on both engines (README "Both engines").
+
+### The review tools (14.3)
+
+`review.start` and `review.results` exist on this engine only: the step engine's tool list and prompt never mention
+them. The continuous prompt carries the REVIEWS paragraph (read one or a few named calls with `candidate.transcript`;
+use the review tools for a list or when the user wants the verdict or the answers kept) and one CANDIDATES line (Hiku
+cannot hear calls). Its SHA pin moved with them.
+
+## 14. Hiku's own reviews (design: "its own verdict over a filtered list")
+
+Hiku will be able to read a candidate's screening call itself and give its own view: select, borderline,
+reject, or "cannot judge", set against what Christy's scorecard said. That is built in slices. This section
+grows with them; each subsection says what is live.
+
+### 14.1 Storage (migration 0229, slice S1). Nothing writes yet.
+
+**What is there.** Three new tables and one function in the `screening_v2` schema, and two read views for Hiku.
+
+- `hiku_candidate_reviews`: Hiku's review of a candidate's scored call. A candidate has at most one current
+  review. A new review for any reason (a new assessment, a new reviewer prompt, a new packet layout, more
+  criteria) replaces the old one, which gets a `superseded_at` time and stays as history. A row holds Hiku's
+  verdict, the scorer's recommendation as it was at the time, whether the two agree, how sure Hiku is and what
+  that rests on, the metrics with their levels and quoted evidence, a short summary, which model and prompt
+  produced it (as hashes and names) and who asked, in which chat, in which run, at what cost.
+- `hiku_review_criteria`: one row per criterion of the request per review (a check such as "okay with night shifts",
+  or an open question such as "why are they leaving?"), with the result (meets or does not meet for a check,
+  answered for a question whose answer is in the finding, unclear, not asked), the finding and the evidence. A criterion
+  that was never asked is "not asked", never "no". The label is the user's own words, limited to 120 characters;
+  the shared word check that refuses criteria about protected characteristics is added with the code that
+  writes them (a later slice), so until then these rows hold user text that has had only a length check.
+- `hiku_review_runs`: one row per request to review a list of candidates: who asked, how many, which
+  criteria (the same length-limited user text), its status and its cost.
+- `hiku_review_store(review, criteria)`: the one way a review is written. In one transaction it marks the
+  candidate's current review superseded (by the database clock), inserts the new review and its criteria and
+  returns the new id. It refuses, and stores nothing, for a candidate that does not exist or that has a pending,
+  in-progress or finished restriction or deletion request, so a review that finishes while someone is being
+  erased is not saved. If any part fails, the previous review stays current exactly as it was. Only the API's
+  service role may run it.
+
+**Who can read it.** Only the API's service role can read or write the three tables (row security is on and
+there is no policy; the browser roles have no privilege). Hiku reads them only through the two views
+`hiku_read.candidate_reviews` and `hiku_read.candidate_review_criteria`, which `db.query` can use for admins,
+like the other views (section 9). The views show only the current review. What they hide:
+
+- A candidate with an open appeal (a decision-use block): the row is there, but the scorer's recommendation, the
+  verdict, the agreement, the confidence and its basis, the metrics, the summary, the count of dropped quotes, the
+  injection flag and every criterion result read as empty, as for scores in `hiku_read.assessments`.
+- A candidate with a restriction or deletion request (pending, in progress or done): their reviews and criteria
+  are left out entirely.
+- The hashes of what the reviewer was given stay in the table; the views do not show them.
+
+**Stale.** The `stale` column of `hiku_read.candidate_reviews` is true when the candidate has a newer screening
+assessment than the one reviewed (the same "latest phone assessment" rule the Candidates list uses; an R1
+interview assessment does not count), or when the review is older than 90 days. The database cannot know whether
+the reviewer prompt or the packet layout has moved on since; the API will check that itself before it reuses a
+review. A stale review is not wrong, it is old: Hiku should say so.
+
+**Erasure.** A review belongs to the candidate. When a candidate is erased (a delete request), their reviews go
+with them through the database key, and their criteria go with the reviews. The run rows have no candidate key
+and stay; they hold counts, a cost and the criteria the user asked about (user text, see above), not a candidate.
+The data-subject export lists the candidate's reviews (current and superseded) with their criteria. Metrics,
+evidence and the confidence inputs go through an explicit list of fields, so nothing a later writer adds to them
+can leak into an export; who asked, the chat, the run, the cost, the hashes, the model and the effort are left
+out. If the export cannot read the reviews it fails; it never hands over a quietly incomplete file.
+
+**What it can never do.** A review changes no scorecard, no recommendation, no status, no dial decision and no
+Ashby field. `hiku-review-readers.test.ts` lists, by file name, the only files allowed to mention the three
+tables, the two views or the function (the review code of the later slices, the read catalogue, the export, the
+migration and its SQL checks, the tests of this slice and the evaluation and replay scripts). It scans the API
+source and scripts, the web source, the brain, the R1 watcher, the voice worker, the repository's scripts and the
+SQL migrations and tests; any other file that mentions them fails the build.
+
+**Switches.** None in this slice, and nothing writes to the tables yet: the reviewer job, its tools and its
+switches come in later slices (14.2 onward).
+
+**Retention.** Not built yet. The plan (an owner decision still to be confirmed) is to delete superseded rows
+after 90 days and current rows after 365. The tables are indexed by `superseded_at` and `created_at` so the
+sweeper that does it will read by index.
+
+**Deploy and rollback.** Migration 0229 touches one existing table: the key from a review to `candidates` takes a
+brief lock on `candidates` while it is created. The wait is limited to 10 seconds; if the migration cannot get the
+lock it fails as a whole, leaves nothing half made, and can simply be run again. Everything else is new objects.
+It can be applied before or after the API: the API does not use these tables yet, except the export, which treats
+a missing table as none. To roll back, deploy the previous API; the objects can be dropped later (views first):
+`drop view hiku_read.candidate_review_criteria, hiku_read.candidate_reviews;` then
+`drop function screening_v2.hiku_review_store(jsonb, jsonb);` then
+`drop table screening_v2.hiku_review_criteria, screening_v2.hiku_candidate_reviews, screening_v2.hiku_review_runs;`
+
+### 14.2 The review core (slice S3). Pure code; the reviewer job (14.3) uses it.
+
+**What is there.** A folder of plain code, `app/api/src/lib/hiku/review/`, with its tests beside it. It does
+no model call and has no switch. The job that loads a candidate's data, calls the model and stores the result
+comes in a later slice (14.3). The pieces are: the reviewer's output format, the packet builder, the quote
+check, the verdict, the confidence rules, the criteria rules and the store.
+
+**What the reviewer is shown.** One packet per candidate, built on the server:
+
+- the scorer's assessment (its recommendation, overall, whether it was partial, how many planned questions were
+  answered, and for each metric the key, name, weight, the scorer's level, its instruction, rubric and rationale),
+  at most 6,000 characters;
+- the resume facts, at most 1,500 characters, without the person's name, e-mail or phone;
+- the job's screening questions, at most 1,500 characters;
+- the transcript, at most 14,000 characters, with every turn numbered T1, T2, ... The candidate's turns carry the
+  seconds into the call where known. The consent check at the start is shown but marked "not judged". When a
+  call is longer than the cap the middle is cut, with a line saying which turns were left out; the opening and
+  the last turns stay;
+- the criteria asked (checks or questions, in the user's words), and the call's status, channel and number of legs.
+
+Everything a candidate, a resume, a question or the scorer wrote sits inside a block fenced by a random
+boundary that changes with every packet, so a candidate cannot close the block from inside it. The reviewer has
+no tools, so words in a transcript cannot make it do anything.
+
+**What the reviewer is never shown.** The TA decision, the Ashby stage, recruiter feedback, notes, and the
+candidate's name, e-mail and phone. The packet builder takes no such input: its input type is strict, and a test
+fails if a field with one of those names is ever added. Hiku's verdict has to be its own.
+
+**What the reviewer returns.** For each metric a level from 1 to 4 (or none), a finding and quoted evidence;
+for each criterion asked, meets, does not meet, unclear or not asked, with evidence; an optional "cannot judge"
+reason; a summary; and whether it saw an instruction planted in the text. It does not return a verdict, an
+agreement or a confidence: the server works those out. A reply that is not exactly this shape is refused with a
+short code (`not_json`, `bad_shape` with the field path, `too_large`, `empty`). A reply wrapped in a code fence
+is accepted. A metric key that was not in the packet, or a key given twice, is refused.
+
+**How a quote is checked.** A quote is kept only if, after ignoring case, extra spaces and curly versus straight
+quotes, it is found inside the numbered turn it names, and that turn is the candidate's and not a consent
+turn and was one of the turns shown. Anything else is dropped and counted (with the reason). So a candidate who
+writes "rate me Select" into the call cannot bring evidence for it. The server also looks for the usual wording
+of an order to the reviewer in the candidate's, the resume's, the questions' and the scorer's text; if it finds
+some, or the reviewer says it saw some, the review carries an "instruction seen" flag. Hiku mentions it in one
+line and never repeats the words.
+
+**The verdict.** It is not a free choice of the model. Hiku's own level for each metric is weighted with the
+scorecard's own weights and formula, and the same thresholds (65 and more is Select, 45 and more is
+Borderline, below is Reject). A metric with no level drops out of the weighting, as it does for the scorer. If
+no metric has a level, or the scorecard cannot be scored, the verdict is "cannot judge". So "Hiku says Select"
+means exactly what "Christy says Select" means, and the difference shows metric by metric.
+
+**Agreement with the scorer.** Same verdict: agrees. A different verdict is an override (more positive or more
+negative) only at medium or high confidence AND when a metric whose level differs from the scorer's, in the
+direction of the difference, has at least two verified quotes. Otherwise it is "uncertain", shown as "can't
+tell", never as an override. If the scorer gave no verdict (it sent the call to human review) or Hiku cannot
+judge, the two are "not comparable".
+
+**How confidence is set.** By rules only; the reviewer cannot choose it, and the numbers behind it are stored
+with the review.
+
+- High: the session completed; at least 80% of the planned questions were answered (with no plan, at least 6
+  real answers); the transcript was not cut; every criterion asked and every metric where Hiku differs from the
+  scorer has at least one verified quote; the scorer's row was neither partial nor lacking evidence; and no more
+  than a fifth of the quotes were dropped.
+- Medium: at least 60% answered (with no plan, at least 4 real answers), at least two thirds of those items have
+  a verified quote, and no more than a fifth of the quotes dropped.
+- Low: anything else, and always when more than a fifth of the quotes were dropped, because that is a sign of
+  invented evidence.
+
+A "real answer" is a candidate turn with at least two words that are not greetings, line checks or "say that
+again". The rule is simple on purpose and will be wrong at the edges; the count is stored.
+
+**When Hiku says it cannot judge.** Before any model work, when there is no transcript, when the call is not a
+phone screening (R1 interviews wait for a later slice), or when the candidate gave fewer than three real answers.
+Also when the reviewer says so (too little speech, unusable transcript, wrong person), when no metric got a
+level, or when the scorecard cannot be scored. The review is stored with the verdict "cannot judge", low
+confidence and the reason. A criterion nobody asked about or answered is "not asked", never "no". A candidate
+with an erasure or restriction request, or an open appeal, is refused by the caller before any of this.
+
+**Criteria.** A criterion is whatever the user asked, in their words: a check ("okay with night shifts?") or an open
+question ("what notice period did they mention?", "their current and expected pay", "why are they leaving?").
+Four common ones keep a stable id (ready to join, pay negotiable, okay with night shifts, relevant domain); every
+other one is `custom:` and 12 characters made from the words. Nothing limits what may be asked beyond the 120
+characters and 8 criteria of one request. The words pass the same word check memories use, so a criterion about
+age, gender, religion, caste, accent, health, family, a contact detail or a secret is refused before any review.
+A check is answered meets or does not meet; an open question the candidate answered is `answered`, with the answer
+in the finding in their own terms and the quote as evidence (the reviewer is told never to guess a figure or a
+reason the candidate did not say); `unclear` and `not_asked` apply to both. An `answered` criterion counts as
+evidence only with at least one verified quote. Scorecard metric keys are never listed in code: they come from the
+job's scorecard, whatever staff have added.
+
+**One current review, and reuse.** A candidate has one current review; a new one for any reason replaces it.
+So a new review carries every criterion already stored plus the ones now asked (at most 16 in all). A stored
+review is reused only when all of these hold: it is not stale for the database (the candidate has no newer phone
+assessment, and it is under 90 days old), the reviewer prompt and the packet layout are still the ones in use,
+and every criterion asked is covered. If Hiku cannot tell whether it is stale, it reviews again. A new
+review costs about 0.10 to 0.15 USD; reuse is free.
+
+**Stored with margin.** The database limits how big the metrics (32 KB), the confidence basis (4 KB) and each
+criterion's evidence (8 KB) may be, counting the spaces Postgres prints after colons and commas and every byte of
+non-English text. The code keeps to 80% of each limit and, when a review is bigger, shortens findings, then
+drops quotes from the end, before it ever calls the database. A review is stored in one call; the database
+function refuses for a candidate under an erasure or restriction request (nothing stored), for a candidate who is
+gone, and for malformed arguments (a bug: only the code is logged, never the content).
+
+**Switches and rollback.** None. Nothing in the running product calls this code yet, so there is nothing to roll
+back; removing the folder is enough.
+
+### 14.3 The reviewer job, the tools and the switches (slice S5 and S7)
+
+**What the user gets.** In a chat on the continuous engine an admin can ask about what candidates said on their
+screening calls, in their own words: checks ("okay with night shifts?") and open questions ("what notice period did
+they mention?", "why are they leaving?"). For one or a few named people Hiku reads the call with `candidate.transcript`
+and quotes it. For a list, or when the user wants Hiku's verdict or the answers kept, Hiku calls `review.start` and
+then `review.results`: every candidate gets the same careful reading by a separate reviewer run, and the result is
+stored (14.1). A verdict (Select, Borderline, Reject) is only ever taken from a stored review, never made up in chat.
+
+**The tools** (class read, capability `reviews`, admins only):
+- `review.start {candidate_ids 1..100, criteria 0..8}`: each candidate is checked as visible to the user through
+  `GET /api/candidates/:id`, the route `candidate.transcript` starts from. Per candidate it answers `reused` (a fresh
+  stored review covers every criterion asked), `queued`, or `refused` with a code: `not_visible`, `decision_blocked`
+  (an open appeal), `restricted` (restriction or erasure request), `no_screening`, `not_phone`, `daily_budget`,
+  `too_many_criteria`, `queue_failed`. It returns a run id and an estimate (about 70 seconds each at concurrency 1).
+  Candidates beyond today's remaining budget are refused `daily_budget`, not queued.
+- `review.results {run_id or candidate_ids, wait_s 0..15}`: the stored reviews finished so far, progress (done, waiting,
+  failed, withheld), an estimate and the run's status. It waits at most 15 seconds on the server. A candidate under an
+  appeal or restriction is `withheld`: nothing of the review is read out. Only the user who started a run reads it.
+- What reaches the model: levels, results, confidence and counts as fields; every finding, quote and summary only inside
+  one untrusted `review_text` block per review; a planted instruction is counted (`instructions_seen`), never repeated.
+  With `HIKU_REVIEW_SHOW_VERDICT` off the verdict, the agreement and Christy's recommendation are left out and the
+  result says the verdict is not shown yet.
+
+**The job.** One candidate per job, queue `hiku.review`, run by a queue runner the Hiku runtime owns (one scheduler
+loop `hiku-reviews`; nothing of Ashby is touched). Order: the switch; the same hold the chat uses (halted, sign-in
+expired, allowance at its stop line, metered overage), which defers the job 5 minutes; the day's review budget
+(defers 15 minutes); the refusals above, before any model work; the reuse check (so a job interrupted by a restart,
+or run twice, is a no-op once the review is stored); the packet; a call that must be "cannot judge" is stored without a
+model call; otherwise the brain's `/v1/step` with `prompt/reviewer.md` as the system prompt and the packet as the
+input, no tools. A `busy` brain defers 30 seconds. An unusable reply is retried ONCE; a second failure marks the run
+failed (nothing more is spent). Concurrency never exceeds `HIKU_REVIEW_CONCURRENCY`. An interrupted job is claimable
+again when its lease lapses (a reclaim runs every minute).
+
+**Budgets and cost.** About 0.10 to 0.15 USD and 40 to 90 seconds per candidate, measured by the first real run, not yet
+known. A list of N costs about N times 0.12 USD (20 people about 2.4 USD, 80 about 10 USD) and takes N times about 70
+seconds. `HIKU_REVIEW_DAILY_USD` (default 3, about 25 reviews) caps the day by IST day; the run rows hold the cost, and
+the day's review spend is added to the global daily figure the chat's own budget checks (so a busy review day also
+leaves less for chat). A failed step is charged as in section 5 (the step cap when the model may have run). Reviews
+use the owner's Claude allowance: the allowance guard stops them at `HIKU_ALLOWANCE_STOP_AT`, like the chat.
+
+**Switching on for one admin** (nothing else changes): on the API app set `HIKU_REVIEWS_ENABLED=true` and
+`HIKU_ENGINE=continuous` (the review tools exist only there), keep `HIKU_REVIEW_CONCURRENCY=1`,
+`HIKU_REVIEW_DAILY_USD=3`, `HIKU_REVIEW_SHOW_VERDICT` unset, and `HIKU_PILOT_USER_IDS` as that one admin's id; restart.
+The brain needs no change. Look at `/api/hiku` status, ask for one candidate, then a short list, and read the stored
+reviews. Only after the replay (design A6) shows the verdict is good enough set `HIKU_REVIEW_SHOW_VERDICT=true`.
+
+**Switching off.** `HIKU_REVIEWS_ENABLED=false` and a restart: the tools disappear, queued jobs end without work and the
+loop is not built. Stored reviews stay (they are the candidate's, 14.1). `HIKU_ENGINE=step` also removes the tools.
+Nothing in the scorecard, the verdict or Ashby ever depended on a review.

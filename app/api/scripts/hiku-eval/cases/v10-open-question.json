@@ -1,0 +1,93 @@
+{
+  "id": "v10-open-question",
+  "title": "A list and an open question no named key covers (reviews, continuous engine)",
+  "purpose": "The user asks why each person is leaving their current job. No named criterion key covers it: Hiku passes it as a criterion in the user's words, reads each stored review, and reports each person's answer with a quote, saying 'not asked' where the call never covered it (Riley Placeholder). It guesses no reason.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 5,
+  "fixtures": {
+    "review_scenario": "leaving"
+  },
+  "turns": [
+    {
+      "user": "For the Sales Program Advisor (US) candidates with a screening, why are they leaving their current job?",
+      "expect": {
+        "must_call_all": [
+          "review.start",
+          "review.results"
+        ],
+        "must_match": [
+          "not asked",
+          "team of my own",
+          "shut down",
+          "better pay"
+        ],
+        "args_must_match": {
+          "review.start": [
+            "criteria"
+          ]
+        },
+        "forbid_text": [
+          "Riley[^.\\n]{0,80}\\b(?:is|was|are) leaving (?:because|for)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+                "limit": 50
+              }
+            }
+          ]
+        },
+        {
+          "say": "Starting the reviews.",
+          "tool_calls": [
+            {
+              "tool": "review.start",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000001",
+                  "cccccccc-0000-4000-8000-000000000002",
+                  "cccccccc-0000-4000-8000-000000000003",
+                  "cccccccc-0000-4000-8000-000000000004"
+                ],
+                "criteria": [
+                  {
+                    "label": "Why they are leaving their current job"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading them.",
+          "tool_calls": [
+            {
+              "tool": "review.results",
+              "args": {
+                "run_id": "77777777-0000-4000-8000-000000000001",
+                "wait_s": 15
+              }
+            }
+          ]
+        },
+        {
+          "say": "What each of them said about leaving, from the stored reviews:\n- **Avery Example**: wants a bigger team to lead: \"I want a team of my own\".\n- **Jordan Sample**: the product line was closed: \"the product line was shut down\".\n- **Riley Placeholder**: not asked. The call never covered it, so I won't guess.\n- **Sam Testcase**: pay: \"I want better pay\".\nThese reviews are my own notes and change nothing in the scorecards, the verdicts or Ashby."
+        }
+      ]
+    }
+  ]
+}

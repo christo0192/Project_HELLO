@@ -20,6 +20,9 @@
 --      blocked words, non-ASCII inside literals;
 --   7b. calibration slice 3 (0223): the archive reason text, the TA's feedback, notes and read state, with a
 --      decision-use block, a restriction request, a private note, HIKU's own bot card and note, and a gone card.
+--   7c. own reviews (0229): the current review and its criteria; null verdict fields under a decision-use block;
+--      rows left out under a restriction request and once superseded; stale after a newer non-R1 assessment
+--      (an R1 one does not count) and after 90 days.
 -- The 5 s statement timeout cancelling a running query (through PostgREST, and in SQL with the timeout
 -- set before the call as PostgREST sets it) needs a real server clock: scripts/test-hiku-read.sh.
 
@@ -147,8 +150,8 @@ end $$;
 do $$
 declare v record; t record;
 begin
-  -- 0201's 22 and 0223's three (ta_feedback, ta_notes, ta_feedback_reads).
-  perform _hkr.expect('25 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '25');
+  -- 0201's 22, 0223's three (ta_feedback, ta_notes, ta_feedback_reads) and 0229's two (candidate_reviews, candidate_review_criteria).
+  perform _hkr.expect('27 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '27');
   perform _hkr.expect('only views (and nothing else) in hiku_read',
     (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read' and c.relkind <> 'v'), '0');
   perform _hkr.expect('no function in hiku_read',
@@ -564,13 +567,125 @@ begin
 end $$;
 reset role;
 
+-- ── 7c. own reviews (0229): Hiku's stored review of a call and its criteria ──
+-- c1 open (assessment e1), c2 under a decision-use block, c4 under a restriction request, c3 (Fan, three assessments).
+-- Written as the table owner (nothing else writes them yet); read the way Hiku reads them, through hiku_read_query.
+insert into screening_v2.hiku_candidate_reviews
+  (id, candidate_id, session_id, assessment_id, assessment_revision, packet_sha256, packet_version, reviewer_prompt_sha256,
+   model, effort, verdict, scorer_recommendation, agreement, confidence, confidence_basis, metrics, summary, quotes_dropped, superseded_at)
+values
+  ('02290000-0000-4000-8000-0000000000a1', '02010000-0000-4000-8000-0000000000c1', '02010000-0000-4000-8000-0000000000d1', '02010000-0000-4000-8000-0000000000e1',
+   1, repeat('a', 64), 1, repeat('b', 64), 'claude-opus-5-5', 'medium', 'select', 'advance', 'agrees', 'high',
+   '{"answered_ratio":1}'::jsonb, '[{"key":"communication","level":3,"finding":"Clear.","evidence":[]}]'::jsonb, 'Clear and direct answers.', 0, null),
+  ('02290000-0000-4000-8000-0000000000a2', '02010000-0000-4000-8000-0000000000c2', '02010000-0000-4000-8000-0000000000d2', '02010000-0000-4000-8000-0000000000e2',
+   1, repeat('a', 64), 1, repeat('b', 64), 'claude-opus-5-5', 'medium', 'reject', 'advance', 'more_negative', 'medium',
+   '{"answered_ratio":0.7}'::jsonb, '[{"key":"communication","level":1,"finding":"Hidden when blocked.","evidence":[]}]'::jsonb, 'Hidden when blocked.', 1, null),
+  ('02290000-0000-4000-8000-0000000000a4', '02010000-0000-4000-8000-0000000000c4', gen_random_uuid(), gen_random_uuid(),
+   1, repeat('a', 64), 1, repeat('b', 64), 'claude-opus-5-5', 'medium', 'select', null, 'not_comparable', 'low',
+   '{}'::jsonb, '[]'::jsonb, 'Restricted candidate.', 0, null),
+  -- The older review of c1's same assessment under another reviewer prompt, superseded: never shown.
+  ('02290000-0000-4000-8000-0000000000a5', '02010000-0000-4000-8000-0000000000c1', '02010000-0000-4000-8000-0000000000d1', '02010000-0000-4000-8000-0000000000e1',
+   1, repeat('a', 64), 1, repeat('c', 64), 'claude-opus-5-5', 'medium', 'reject', 'advance', 'more_negative', 'low',
+   '{}'::jsonb, '[]'::jsonb, 'Superseded review.', 0, now());
+insert into screening_v2.hiku_candidate_reviews
+  (id, candidate_id, session_id, assessment_id, assessment_revision, packet_sha256, packet_version, reviewer_prompt_sha256,
+   model, effort, verdict, scorer_recommendation, agreement, confidence, summary)
+select '02290000-0000-4000-8000-0000000000a3', a.candidate_id, a.session_id, a.id, 1, repeat('a', 64), 1, repeat('b', 64),
+       'claude-opus-5-5', 'medium', 'borderline', 'hold', 'agrees', 'medium', 'Fan review.'
+  from screening_v2.assessments a left join screening_v2.call_sessions s on s.id = a.session_id
+ where a.candidate_id = '02010000-0000-4000-8000-0000000000c3' and s.interview_round_id is null
+ order by a.created_at desc, a.id asc limit 1;
+update screening_v2.hiku_candidate_reviews set injection_seen = true where id = '02290000-0000-4000-8000-0000000000a2';
+insert into screening_v2.hiku_review_criteria (review_id, criterion_key, label, result, finding, evidence, confidence)
+values
+  ('02290000-0000-4000-8000-0000000000a1', 'night_shift_ok', 'Okay with night shifts', 'meets', 'Said yes to nights.', '[{"turn":4,"quote":"night is fine"}]'::jsonb, 'high'),
+  ('02290000-0000-4000-8000-0000000000a1', 'notice_ready_to_join', 'Ready to join soon', 'not_asked', '', '[]'::jsonb, 'low'),
+  ('02290000-0000-4000-8000-0000000000a2', 'night_shift_ok', 'Okay with night shifts', 'does_not_meet', 'Hidden when blocked.', '[]'::jsonb, 'medium'),
+  ('02290000-0000-4000-8000-0000000000a4', 'night_shift_ok', 'Okay with night shifts', 'meets', 'Restricted candidate.', '[]'::jsonb, 'low'),
+  ('02290000-0000-4000-8000-0000000000a5', 'night_shift_ok', 'Okay with night shifts', 'does_not_meet', 'Superseded review.', '[]'::jsonb, 'low');
+
+set local role service_role;
+do $$
+declare j json;
+begin
+  -- Reviews: c1's current one in full, c2's with every verdict field null, c4 (restriction request) and the
+  -- superseded row left out.
+  j := screening_v2.hiku_read_query($q$select t0.candidate_id as candidate_id, t0.decision_use_blocked as decision_use_blocked, t0.scorer_recommendation as scorer_recommendation, t0.verdict as verdict, t0.agreement as agreement, t0.confidence as confidence, t0.confidence_basis as confidence_basis, t0.metrics as metrics, left(t0.summary, 2000) as summary, t0.quotes_dropped as quotes_dropped, t0.injection_seen as injection_seen, t0.stale as stale from hiku_read.candidate_reviews t0 where t0.candidate_id in ('02010000-0000-4000-8000-0000000000c1'::uuid, '02010000-0000-4000-8000-0000000000c2'::uuid, '02010000-0000-4000-8000-0000000000c4'::uuid) order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('reviews: c1 and c2 only (c4 restricted, the superseded row left out)', json_array_length(j -> 'rows')::text, '2');
+  perform _hkr.eq('c1 review in full',
+    (j -> 'rows' -> 0 ->> 'decision_use_blocked') || '/' || (j -> 'rows' -> 0 ->> 'scorer_recommendation') || '/' || (j -> 'rows' -> 0 ->> 'verdict') || '/' || (j -> 'rows' -> 0 ->> 'agreement') || '/' || (j -> 'rows' -> 0 ->> 'confidence')
+      || '/' || (j -> 'rows' -> 0 ->> 'summary') || '/' || (j -> 'rows' -> 0 -> 'metrics' -> 0 ->> 'key')
+      || '/' || (j -> 'rows' -> 0 ->> 'quotes_dropped') || '/' || (j -> 'rows' -> 0 ->> 'injection_seen'),
+    'false/advance/select/agrees/high/Clear and direct answers./communication/0/false');
+  perform _hkr.eq('c2 (decision-use block): the row stays, every verdict field is null',
+    (j -> 'rows' -> 1 ->> 'decision_use_blocked') || '/' || coalesce(j -> 'rows' -> 1 ->> 'scorer_recommendation', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'verdict', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'agreement', '-')
+      || '/' || coalesce(j -> 'rows' -> 1 ->> 'confidence', '-') || '/' || coalesce((j -> 'rows' -> 1 ->> 'confidence_basis'), '-') || '/' || coalesce((j -> 'rows' -> 1 ->> 'metrics'), '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'summary', '-')
+      || '/' || coalesce(j -> 'rows' -> 1 ->> 'quotes_dropped', '-') || '/' || coalesce(j -> 'rows' -> 1 ->> 'injection_seen', '-'),
+    'true/-/-/-/-/-/-/-/-/-');
+  perform _hkr.eq('no text of a blocked, restricted or superseded review reaches the result',
+    (select count(*)::text from json_array_elements(j -> 'rows') r where position('Hidden' in r::text) > 0 or position('Restricted' in r::text) > 0 or position('Superseded' in r::text) > 0), '0');
+  perform _hkr.eq('c1 is current at first', (j -> 'rows' -> 0 ->> 'stale'), 'false');
+
+  -- Criteria: c1's two with their results, c2's row with the result and finding null, c4's and the superseded
+  -- review's left out.
+  j := screening_v2.hiku_read_query($q$select t0.candidate_id as candidate_id, t0.criterion_key as criterion_key, t0.label as label, t0.result as result, left(t0.finding, 2000) as finding, t0.evidence as evidence, t0.confidence as confidence, t0.decision_use_blocked as decision_use_blocked from hiku_read.candidate_review_criteria t0 where t0.candidate_id in ('02010000-0000-4000-8000-0000000000c1'::uuid, '02010000-0000-4000-8000-0000000000c2'::uuid, '02010000-0000-4000-8000-0000000000c4'::uuid) order by 1 asc nulls last, 2 asc nulls last limit 51$q$);
+  perform _hkr.eq('criteria: c1 two, c2 one', json_array_length(j -> 'rows')::text, '3');
+  perform _hkr.eq('c1 criteria in full',
+    (j -> 'rows' -> 0 ->> 'criterion_key') || '/' || (j -> 'rows' -> 0 ->> 'result') || '/' || (j -> 'rows' -> 0 ->> 'finding') || '/' || (j -> 'rows' -> 0 -> 'evidence' -> 0 ->> 'quote')
+      || '|' || (j -> 'rows' -> 1 ->> 'criterion_key') || '/' || (j -> 'rows' -> 1 ->> 'result'),
+    'night_shift_ok/meets/Said yes to nights./night is fine|notice_ready_to_join/not_asked');
+  perform _hkr.eq('c2 criterion: the label stays, result, finding, evidence and confidence are null',
+    (j -> 'rows' -> 2 ->> 'decision_use_blocked') || '/' || (j -> 'rows' -> 2 ->> 'label') || '/' || coalesce(j -> 'rows' -> 2 ->> 'result', '-') || '/' || coalesce(j -> 'rows' -> 2 ->> 'finding', '-')
+      || '/' || coalesce(j -> 'rows' -> 2 ->> 'evidence', '-') || '/' || coalesce(j -> 'rows' -> 2 ->> 'confidence', '-'),
+    'true/Okay with night shifts/-/-/-/-');
+  perform _hkr.eq('no criterion text of a blocked, restricted or superseded review',
+    (select count(*)::text from json_array_elements(j -> 'rows') r where position('Hidden' in r::text) > 0 or position('Restricted' in r::text) > 0 or position('Superseded' in r::text) > 0), '0');
+  raise notice 'hiku 0229: the review views show the current review, null every verdict under a block, and leave out restricted and superseded rows';
+end $$;
+reset role;
+
+-- stale: a newer R1 assessment does not make a phone review stale; a newer non-R1 one does; so does age.
+insert into screening_v2.call_sessions (id, candidate_id, mode, status, interview_round_id)
+select '02290000-0000-4000-8000-0000000000e1', '02010000-0000-4000-8000-0000000000c1', 'live', 'created', r.id
+  from screening_v2.interview_rounds r where r.candidate_id = '02010000-0000-4000-8000-0000000000c1' limit 1;
+insert into screening_v2.assessments (session_id, candidate_id, source, overall_score, recommendation, provenance, created_at)
+values ('02290000-0000-4000-8000-0000000000e1', '02010000-0000-4000-8000-0000000000c1', 'browser', 80, 'advance',
+        '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb,
+        now());
+set local role service_role;
+do $$
+declare j json;
+begin
+  j := screening_v2.hiku_read_query($q$select t0.candidate_id as candidate_id, t0.stale as stale from hiku_read.candidate_reviews t0 where t0.candidate_id in ('02010000-0000-4000-8000-0000000000c1'::uuid, '02010000-0000-4000-8000-0000000000c3'::uuid) order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('a newer R1 assessment leaves the review current (c1) and c3 is current',
+    (select string_agg(r ->> 'stale', ',') from json_array_elements(j -> 'rows') r), 'false,false');
+end $$;
+reset role;
+insert into screening_v2.call_sessions (id, candidate_id, mode, status)
+values ('02290000-0000-4000-8000-0000000000e2', '02010000-0000-4000-8000-0000000000c1', 'live', 'created');
+insert into screening_v2.assessments (session_id, candidate_id, source, overall_score, recommendation, provenance, created_at)
+values ('02290000-0000-4000-8000-0000000000e2', '02010000-0000-4000-8000-0000000000c1', 'browser', 55, 'hold',
+        '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb,
+        now());
+update screening_v2.hiku_candidate_reviews set created_at = now() - interval '91 days' where id = '02290000-0000-4000-8000-0000000000a3';
+set local role service_role;
+do $$
+declare j json;
+begin
+  j := screening_v2.hiku_read_query($q$select t0.candidate_id as candidate_id, t0.stale as stale from hiku_read.candidate_reviews t0 where t0.candidate_id in ('02010000-0000-4000-8000-0000000000c1'::uuid, '02010000-0000-4000-8000-0000000000c3'::uuid) order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('a newer non-R1 assessment (c1) and a review older than 90 days (c3) are stale',
+    (select string_agg(r ->> 'stale', ',') from json_array_elements(j -> 'rows') r), 'true,true');
+  raise notice 'hiku 0229: stale after a newer non-R1 assessment and after 90 days, not after a newer R1 one';
+end $$;
+reset role;
+
 -- ── 8. the compiler's type listing matches the views (lib/hiku/reads/types.ts) ──
 do $$
 begin
   perform _hkr.eq('type listing md5',
     (select md5(string_agg(table_name || '.' || column_name || ':' || data_type, ',' order by table_name collate "C", ordinal_position))
        from information_schema.columns where table_schema = 'hiku_read'),
-    '740b10e6a1e7b9c852a9571698913c59');
+    'd40b19a80db2aabc1a5f2e0f7795fcd5');
 end $$;
 
 do $$ begin raise notice 'hiku 0201: ALL ASSERTIONS PASSED'; end $$;
