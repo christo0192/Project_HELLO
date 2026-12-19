@@ -22,6 +22,7 @@
  * every list is cut before it is walked (R51).
  */
 
+import { METRIC_KEY_RE } from '../../candidate-list-query.js';
 import { CANDIDATE_GROUP_LABEL, disconnectedSubLabel, isCandidateGroup } from '../../candidate-facts/candidate-group.js';
 import type { HikuShapedResult } from './registry.js';
 import { candRef, istDayOf, mArr, mCode, mCount, mFlag, mNum, mObj, mUuid } from './monitor-shapers.js';
@@ -107,12 +108,15 @@ function titlesById(rows: unknown, key: 'title' | 'name', wanted: ReadonlySet<st
 /**
  * POST /api/candidates/page (the server-side Candidates list, the user's own scope) plus the agents'
  * titles and the jobs' names: who matched, newest arrivals first, with name, verdict and score.
- * `raw` is `{ page, roles, jobs, limit, asked_page }` as the handler assembled it.
+ * `raw` is `{ page, roles, jobs, limit, asked_page, rubric }` as the handler assembled it (`rubric`: what the list's own
+ * facets said of the job's agent when metrics were ticked, else null).
  *
  * Paging (the list's own, page size SEARCH_PAGE_SIZE): `total` is the whole match (`matched`, its old name,
  * stays), `page` the page read, `pages` how many pages the list can open (never past its 2,000-row reach),
  * `rows_on_page` how many candidates the page held and `page_complete` whether all of them are shown (a
- * `limit` under the page's rows leaves the rest of that page unshown: the next page does not repeat them).
+ * `limit` under the page's rows leaves the rest of that page unshown: the next page does not repeat them), and
+ * `past_last_page` whether the page asked for is beyond the last. `pending_refresh` and `facts_as_of_ist` are the list's
+ * own staleness: the filters on scored date, rubric, verdict and TA read a table that can lag.
  */
 export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job_id?: string; verdict?: string[]; status?: string[]; name_contains?: string; scored_from?: string; scored_to?: string; rubric?: Array<{ key: string; levels: number[] }>; ta?: string; page?: number; limit?: number }): HikuShapedResult {
   const r = mObj(raw) ?? {};
@@ -171,6 +175,20 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
   const rowsOnPage = Math.min(rows.length, size);
   const pages = matched === null ? null : Math.min(Math.max(1, Math.ceil(matched / size)), pageLimit);
   const rubric = (args.rubric ?? []).map((t) => ({ key: t.key, levels: [...new Set(t.levels)].sort((x, y) => x - y) }));
+  const pending = mCount(page.pending_refresh);
+  const asOf = istStamp(page.facts_as_of);
+  const asOfIso = typeof page.facts_as_of === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]{8,16}Z$/.test(page.facts_as_of) ? page.facts_as_of : null;
+  // What the list's facets resolved for the ticked metrics (never the model's own arguments).
+  const facet = mObj(r.rubric);
+  const applied: Obj[] = [];
+  for (const item of mArr(facet?.applied, 8)) {
+    const t = mObj(item);
+    const key = typeof t?.key === 'string' && METRIC_KEY_RE.test(t.key) ? t.key : null;
+    if (!t || !key) continue;
+    applied.push({ key, levels: mArr(t.levels, 4).filter((l): l is number => typeof l === 'number'), rated_in_job: mCount(t.rated_in_job) });
+  }
+  const jobKeys = mArr(facet?.keys, 100).filter((k): k is string => typeof k === 'string' && METRIC_KEY_RE.test(k)).map((key) => ({ key }));
+  const earlier = mCount(facet?.earlier_version);
   const filters = {
     role_id: args.role_id ? args.role_id.toLowerCase() : null,
     job_id: args.job_id ? args.job_id.toLowerCase() : null,
@@ -190,6 +208,9 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
       page: pageNumber,
       pages,
       page_size: size,
+      pending_refresh: pending,
+      facts_as_of_ist: asOf,
+      ...(pages !== null && pageNumber > pages ? { past_last_page: true } : {}),
       // More matches than the list can open by page number: narrow the filters, there is no page 41.
       ...(matched !== null && matched > pageLimit * size ? { beyond_page_reach: true } : {}),
       rows_on_page: rowsOnPage,
@@ -202,11 +223,21 @@ export function shapeCandidateSearch(raw: unknown, args: { role_id?: string; job
       group_is: GROUP_IS,
       ashby_decision_is: ASHBY_DECISION_IS,
       filters,
+      ...(facet ? {
+        // The ticks as the list resolved them against this job's agent; rated_in_job counts the job's candidates (as this
+        // user sees them, before any other filter) holding a rating at those levels under the metric's current definition.
+        rubric_applied: applied,
+        job_metrics: jobKeys,
+        rated_in_job: mCount(facet.rated_total),
+        // The list counts these for the job's agent as a whole, not per metric: candidates with a rating given under an
+        // earlier definition of one of its metrics. They never match a tick.
+        earlier_version_agent_wide: earlier,
+      } : {}),
       candidates: shown,
     },
     ...(untrusted.length > 0 ? { untrusted } : {}),
     // Stored (and a later turn's grounding source): counts and filters only, never a name (R68).
-    summary: { matched, page: pageNumber, pages, shown: shown.length, by_verdict_shown: byVerdict, by_ashby_decision_shown: byDecision, filters },
+    summary: { matched, page: pageNumber, pages, pending_refresh: pending, facts_as_of: asOfIso, rubric_applied: applied, earlier_version_agent_wide: earlier, shown: shown.length, by_verdict_shown: byVerdict, by_ashby_decision_shown: byDecision, filters },
   };
 }
 

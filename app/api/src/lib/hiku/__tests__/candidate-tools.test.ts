@@ -7,10 +7,10 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { CANDIDATE_STATUS_ORDER, LIST_OFFSET_CAP, parseRubricParam, TA_ORDER, unsupportedListKeys } from '../../candidate-list-query.js';
+import { CANDIDATE_STATUS_ORDER, LIST_OFFSET_CAP, parseRubricParam, unsupportedListKeys } from '../../candidate-list-query.js';
 import { HikuRouteClient } from '../route-client.js';
 import { HikuToolRegistry } from '../tools/registry.js';
-import { createCandidateTools, encodeRubricParam, HIKU_CANDIDATE_ROUTES, HIKU_CANDIDATE_STATUSES, HIKU_TA_DECISIONS, METRIC_ID_RE } from '../tools/candidate-tools.js';
+import { createCandidateTools, encodeRubricParam, forgetKnownMetricKeys, HIKU_CANDIDATE_ROUTES, HIKU_CANDIDATE_STATUSES } from '../tools/candidate-tools.js';
 import { createMonitorTools, HIKU_MONITOR_ROUTES } from '../tools/monitor-tools.js';
 import { SEARCH_PAGE_MAX, SEARCH_PAGE_SIZE, shapeCandidateBrief, shapeCandidatesScored, shapeCandidateSearch, shapeCandidateTranscript, TRANSCRIPT_MAX_CHARS } from '../tools/candidate-shapers.js';
 import { AT, CAND, execute, ROLE, JOB, timeIt, USER } from './s7-helpers.js';
@@ -51,6 +51,13 @@ const pageAnswer = {
   page: 1, size: 25, total: 7, total_capped: false, has_more: true, capped: false, page_limit: 1, anchor_missing: false, facts_as_of: null, pending_refresh: 0,
 };
 const recorderSummary = (recorder: { rows: Array<{ resultSummary: unknown }> }) => recorder.rows[0].resultSummary as Record<string, unknown>;
+/** The list's facets for a job whose agent has a rubric: every metric of the agent with its counts per level (1..4). */
+const facetsAnswer = {
+  rubric: { role_id: ROLE, rated_total: 12, earlier_version: 2, metrics: [
+    { key: 'communication', counts: [1, 2, 3, 4] }, { key: 'shift_fitment', counts: [0, 2, 2, 1] }, { key: 'legacy_pitch', counts: [0, 0, 0, 0] },
+  ] },
+  facts_as_of: '2026-12-15T09:00:00.000Z', pending_refresh: 3,
+};
 const rolesAnswer = [{ id: ROLE, title: 'Sales Program Advisor US', jd: 'long text' }];
 const jobsAnswer = { jobs: [{ id: JOB, name: 'Sales Program Advisor (US)', status: 'enabled', role_id: ROLE }] };
 
@@ -220,12 +227,6 @@ describe('candidates.search', () => {
     expect(SEARCH_PAGE_MAX * SEARCH_PAGE_SIZE).toBe(LIST_OFFSET_CAP);
   });
 
-  it('the TA values and the metric key shape are the list\'s own', () => {
-    expect([...HIKU_TA_DECISIONS]).toEqual([...TA_ORDER]);
-    for (const good of ['communication', 'shift_fitment', 'ab', 'a_1']) expect(METRIC_ID_RE.test(good), good).toBe(true);
-    for (const bad of ['', 'a', 'Communication', '1abc', 'night-shift', 'has space', `a${'b'.repeat(63)}`]) expect(METRIC_ID_RE.test(bad), bad).toBe(false);
-  });
-
   it('the rubric goes to the list as the page writes it: levels ascending joined by a dot, metrics joined by a semicolon', () => {
     expect(encodeRubricParam([{ key: 'communication', levels: [4, 3] }, { key: 'shift_fitment', levels: [1, 2, 3, 3] }])).toBe('communication:3.4;shift_fitment:1.2.3');
     // The list reads exactly what was meant (its own parser, the page's).
@@ -235,15 +236,94 @@ describe('candidates.search', () => {
   });
 
   it('sends the list\'s own keys for the scorecard window, two rubric ticks, the TA decision and the page', async () => {
-    const { seen, registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    const { seen, registry } = routes({ 'POST /api/candidates/facets': { status: 200, body: facetsAnswer }, 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
     const { outcome } = await execute(registry, 'candidates.search', {
       job_id: JOB, scored_from: '2026-12-09', scored_to: '2026-12-15', ta: 'pending', page: 3, limit: 50,
       rubric: [{ key: 'communication', levels: [4, 3] }, { key: 'shift_fitment', levels: [2, 3, 4] }],
     });
     expect(outcome.kind).toBe('ok');
-    expect(seen[0].body).toEqual({ page: '3', size: '50', job: JOB, scored_from: '2026-12-09', scored_to: '2026-12-15', rubric: 'communication:3.4;shift_fitment:2.3.4', ta: 'pending' });
+    // The Rubric group first (the job only), then the page with every key the list reads.
+    expect(seen.map((x) => `${x.method} ${x.path}`).slice(0, 2)).toEqual(['POST /api/candidates/facets', 'POST /api/candidates/page']);
+    expect(seen[0].body).toEqual({ job: JOB, rubric_group: '1' });
+    expect(seen[1].body).toEqual({ page: '3', size: '50', job: JOB, scored_from: '2026-12-09', scored_to: '2026-12-15', rubric: 'communication:3.4;shift_fitment:2.3.4', ta: 'pending' });
     // Every key sent is one the list understands while its TA switch is on (it answers 422 for any it does not).
-    expect(unsupportedListKeys(seen[0].body as Record<string, unknown>)).toEqual([]);
+    expect(unsupportedListKeys(seen[1].body as Record<string, unknown>)).toEqual([]);
+    expect(unsupportedListKeys(seen[0].body as Record<string, unknown>, ['rubric_group'])).toEqual([]);
+  });
+
+  it('rubric_applied is what the list resolved (keys and ratings from its facets), with the job\'s metric keys and the earlier-definition count named as agent-wide', async () => {
+    const { registry } = routes({ 'POST /api/candidates/facets': { status: 200, body: facetsAnswer }, 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    const { outcome, recorder } = await execute(registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [4, 3] }, { key: 'shift_fitment', levels: [2, 4] }] });
+    const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(data.rubric_applied).toEqual([{ key: 'communication', levels: [3, 4], rated_in_job: 7 }, { key: 'shift_fitment', levels: [2, 4], rated_in_job: 3 }]);
+    expect(data.job_metrics).toEqual([{ key: 'communication' }, { key: 'shift_fitment' }, { key: 'legacy_pitch' }]);
+    expect(data).toMatchObject({ earlier_version_agent_wide: 2, rated_in_job: 12 });
+    expect(recorder.rows[0].resultSummary).toMatchObject({ rubric_applied: [{ key: 'communication', levels: [3, 4], rated_in_job: 7 }, { key: 'shift_fitment', levels: [2, 4], rated_in_job: 3 }], earlier_version_agent_wide: 2 });
+  });
+
+  it('rubric_key_unknown: a key the job\'s agent does not have is refused before the page is read, listing the job\'s keys; the unknown key is not stored readable', async () => {
+    forgetKnownMetricKeys();
+    const { seen, registry } = routes({ 'POST /api/candidates/facets': { status: 200, body: facetsAnswer }, 'POST /api/candidates/page': { status: 200, body: pageAnswer } });
+    const { outcome, recorder } = await execute(registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [3] }, { key: 'night_shift_fit', levels: [3, 4] }] });
+    expect(outcome).toMatchObject({ kind: 'failed', code: 'rubric_key_unknown', detail: { job_metric_count: 3, job_metric_1: 'communication', job_metric_2: 'shift_fitment', job_metric_3: 'legacy_pitch' } });
+    expect(seen.map((x) => x.path)).toEqual(['/api/candidates/facets']);
+    // The call is stored before anything can check it: no key it named is readable (a key is text from the model until the list names it).
+    const stored = JSON.stringify(recorder.rows[0].args);
+    expect(stored).not.toContain('night_shift_fit');
+    expect(stored).not.toContain('communication');
+    expect(JSON.stringify(recorder.rows[0].resultSummary)).not.toContain('night_shift_fit');
+  });
+
+  it('a job whose agent has no rubric (the list answers rubric null), or whose agent the list cannot find, is refused rubric_unavailable_for_job before the page', async () => {
+    for (const body of [{ rubric: null, facts_as_of: null }, {}, { rubric: { role_id: ROLE, metrics: [] } }]) {
+      const { seen, registry } = routes({ 'POST /api/candidates/facets': { status: 200, body }, 'POST /api/candidates/page': { status: 200, body: pageAnswer } });
+      expect((await execute(registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [3] }] })).outcome, JSON.stringify(body)).toMatchObject({ kind: 'failed', code: 'rubric_unavailable_for_job' });
+      expect(seen.map((x) => x.path)).toEqual(['/api/candidates/facets']);
+    }
+  });
+
+  it('a tick nobody holds (a retired metric nobody rated, which the list would drop and answer with the whole job) answers empty without reading the page', async () => {
+    const { seen, registry } = routes({ 'POST /api/candidates/facets': { status: 200, body: facetsAnswer }, 'POST /api/candidates/page': { status: 200, body: pageAnswer } });
+    const { outcome } = await execute(registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [3] }, { key: 'legacy_pitch', levels: [3, 4] }] });
+    expect(seen.map((x) => x.path)).toEqual(['/api/candidates/facets']);
+    const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(data).toMatchObject({ total: 0, shown: 0, candidates: [], pending_refresh: 3, rubric_applied: [{ key: 'communication', levels: [3], rated_in_job: 3 }, { key: 'legacy_pitch', levels: [3, 4], rated_in_job: 0 }] });
+  });
+
+  it('the facets read failing (404 list off, 429) stops the search the way the page read does', async () => {
+    const off = routes({});
+    expect((await execute(off.registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [3] }] })).outcome).toMatchObject({ kind: 'failed', code: 'list_unavailable' });
+    const busy = routes({ 'POST /api/candidates/facets': { status: 429 } });
+    expect((await execute(busy.registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [3] }] })).outcome).toMatchObject({ kind: 'rate_limited' });
+  });
+
+  it('a search without rubric reads no facets and carries no rubric answer', async () => {
+    const { seen, registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    const { outcome } = await execute(registry, 'candidates.search', { job_id: JOB });
+    expect(seen.map((x) => x.path)).not.toContain('/api/candidates/facets');
+    const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(data).not.toHaveProperty('rubric_applied');
+    expect(data).not.toHaveProperty('job_metrics');
+  });
+
+  it('passes the list\'s staleness through: pending_refresh and facts_as_of_ist in the result and the stored summary', async () => {
+    const { registry } = routes({ 'POST /api/candidates/page': { status: 200, body: { ...pageAnswer, pending_refresh: 4, facts_as_of: '2026-12-15T09:00:00.000Z' } }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    const { outcome, recorder } = await execute(registry, 'candidates.search', {});
+    const data = (outcome as unknown as { result: { data: Record<string, unknown> } }).result.data;
+    expect(data).toMatchObject({ pending_refresh: 4, facts_as_of_ist: '2026-12-15 14:30' });
+    expect(recorder.rows[0].resultSummary).toMatchObject({ pending_refresh: 4, facts_as_of: '2026-12-15T09:00:00.000Z' });
+  });
+
+  it('the description says what the code does: limit 50 for a whole page, the 92-day window with both ends counted, walking pages, staleness, how to find a job\'s keys', () => {
+    const { registry } = routes({});
+    const text = registry.get('candidates.search')!.description;
+    expect(text).toContain('set limit 50 to see every row of a page');
+    expect(text).not.toContain('left out');
+    expect(text).toContain('a window of at most 92 days, both ends counted');
+    expect(text).toContain('de-duplicate by cand: reference');
+    expect(text).toContain('facts_as_of_ist');
+    expect(text).toContain('job_metrics');
+    for (const code of ['rubric_needs_job', 'rubric_key_unknown', 'rubric_unavailable_for_job', 'ta_unavailable', 'past_last_page']) expect(text, code).toContain(code);
   });
 
   it('a search with none of the new inputs sends none of the new keys (page 1, size 50)', async () => {
@@ -287,7 +367,7 @@ describe('candidates.search', () => {
     for (const args of bad) expect(registry.check({ tool: 'candidates.search', args }, access), JSON.stringify(args)).toMatchObject({ ok: false, code: 'invalid_args' });
   });
 
-  it('accepts the edges: a 92-day window, 8 ticks, one level, page 1 and page 40, every TA value', () => {
+  it('accepts the edges: a window of 92 days with both ends counted, 8 ticks, one level, page 1 and page 40, every TA value', () => {
     const { registry } = routes({});
     const access = { role: 'admin' as const, capabilities: { reads: true } as never };
     const eight = Array.from({ length: 8 }, (_, i) => ({ key: `metric_${String.fromCharCode(97 + i)}`, levels: [1, 2, 3, 4] }));
@@ -299,9 +379,15 @@ describe('candidates.search', () => {
     for (const args of good) expect(registry.check({ tool: 'candidates.search', args }, access), JSON.stringify(args)).toMatchObject({ ok: true });
   });
 
-  it('the stored call keeps the ticks as readable text, not hashed; the name searched for stays a digest', async () => {
-    const { registry } = routes({ 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
-    const { recorder } = await execute(registry, 'candidates.search', { job_id: JOB, rubric: [{ key: 'communication', levels: [3, 4] }], name_contains: 'Avery', page: 2 });
+  it('the stored call keeps a ticked key readable once the list has named it, and never before; the name searched for stays a digest', async () => {
+    forgetKnownMetricKeys();
+    const { registry } = routes({ 'POST /api/candidates/facets': { status: 200, body: facetsAnswer }, 'POST /api/candidates/page': { status: 200, body: pageAnswer }, 'GET /api/roles': { status: 200, body: rolesAnswer }, 'GET /api/candidates/ashby-jobs': { status: 200, body: jobsAnswer } });
+    const args = { job_id: JOB, rubric: [{ key: 'communication', levels: [3, 4] }], name_contains: 'Avery', page: 2 };
+    // The first time a key is asked for it is not yet known to be the job's: stored as a digest.
+    const first = await execute(registry, 'candidates.search', args);
+    expect(JSON.stringify(first.recorder.rows[0].args)).not.toContain('communication');
+    // Once the list has named it (the first call's facets read), the same key is stored readable.
+    const { recorder } = await execute(registry, 'candidates.search', args);
     expect(recorder.rows[0].args).toMatchObject({ rubric_ticks: 'communication:3.4', page: 2, name_contains: { chars: 5 } });
     expect(recorder.rows[0].args).not.toHaveProperty('rubric');
   });
@@ -348,6 +434,13 @@ describe('candidates.search', () => {
   it('more matches than 40 pages can reach: pages stops at the list\'s reach and beyond_page_reach says to narrow the filters', () => {
     const s = shapeCandidateSearch({ page: { rows: listRows(50), page: 40, size: 50, total: 2600, page_limit: 40 }, limit: 50 }, { page: 40 });
     expect(s.data).toMatchObject({ total: 2600, page: 40, pages: 40, beyond_page_reach: true, more_not_shown: true });
+  });
+
+  it('a page beyond the last says past_last_page (and the last page does not)', () => {
+    const past = shapeCandidateSearch({ page: { rows: [], page: 5, size: 50, total: 140, page_limit: 40 }, limit: 50, asked_page: 5 }, { page: 5 });
+    expect(past.data).toMatchObject({ total: 140, page: 5, pages: 3, past_last_page: true, shown: 0, more_not_shown: false });
+    const last = shapeCandidateSearch({ page: { rows: listRows(40, 100), page: 3, size: 50, total: 140 }, limit: 50 }, { page: 3 });
+    expect(last.data).not.toHaveProperty('past_last_page');
   });
 
   it('a total the list did not give is null, not a guess; has_more still says more follows', () => {
