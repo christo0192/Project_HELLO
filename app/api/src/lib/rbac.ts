@@ -117,6 +117,17 @@ const VIEWER_READ_POSTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Candidate buckets: any staff role, a viewer included ("any user"), may create and use their own buckets.
+ * Exact shape only: a write method on /api/buckets or /api/bucket-notifications, nothing wider. It does not
+ * widen a shared viewer: the shared-viewer gate (lib/shared-viewer-routes.ts) has already cut that principal
+ * to its six entries, and every mutating bucket route refuses a shared principal itself.
+ */
+const BUCKET_WRITE_PATH = /^\/api\/(buckets|bucket-notifications)(\/|$)/;
+export function isViewerBucketWrite(method: string, path: string): boolean {
+  return (method === 'POST' || method === 'PATCH' || method === 'DELETE') && BUCKET_WRITE_PATH.test(path);
+}
+
+/**
  * Viewer mutation guard: rejects non-GET/HEAD for viewers, but for VIEWER_READ_POSTS.
  * Must be used after requireAuth and requireViewer.
  */
@@ -126,7 +137,8 @@ export function viewerReadOnly(req: Request, res: Response, next: NextFunction):
     res.status(403).json(forbiddenBody());
     return;
   }
-  const readOnly = req.method === 'GET' || req.method === 'HEAD' || (req.method === 'POST' && VIEWER_READ_POSTS.has(req.path));
+  const readOnly = req.method === 'GET' || req.method === 'HEAD' || (req.method === 'POST' && VIEWER_READ_POSTS.has(req.path))
+    || isViewerBucketWrite(req.method, req.path);
   if (user.appRole === 'viewer' && !readOnly) {
     res.status(403).json(forbiddenBody());
     return;

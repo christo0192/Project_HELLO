@@ -191,11 +191,62 @@ export interface R1LexyPresence {
     readonly episode: string | null;
     readonly machine: string | null;
   };
+  /**
+   * Lexy identity speaks (A0, contract 0.4), only while an identity mode is not off and the watcher
+   * posted a valid `identity`: the watcher's object (contract 0.1) plus the booking's three `modes`.
+   * Absent: the packet is exactly as before.
+   */
+  readonly identity?: R1LexyPresenceIdentity;
+}
+
+/** Contract 0.1's object, as validated by `r1LexyPresenceIdentitySchema`, plus the modes (0.4). */
+export interface R1LexyPresenceIdentity {
+  readonly v: 1;
+  readonly face: 'ok' | 'mismatch' | 'unknown';
+  readonly voice: 'ok' | 'mismatch' | 'unknown' | 'enrolling';
+  readonly lips: 'ok' | 'still' | 'unknown';
+  readonly tmpl: 'off' | 'collecting' | 'locked' | 'late';
+  readonly fe: number;
+  readonly ve: number;
+  readonly le: number;
+  readonly vn: number;
+  readonly ln: number;
+  readonly modes: {
+    readonly face: 'off' | 'log' | 'say';
+    readonly voice: 'off' | 'log' | 'say';
+    readonly lips: 'off' | 'log' | 'say';
+  };
+}
+
+/** Contract 0.4: the relayed `identity` (with `modes`) is at most this many bytes serialised. */
+export const R1_LEXY_PRESENCE_IDENTITY_MAX_BYTES = 220;
+/** The voice's `SIGHT_MAX_PACKET_BYTES` (voice-livekit/r1_lexy_sight.py): the whole packet's bound. */
+export const R1_LEXY_PRESENCE_PACKET_MAX_BYTES = 512;
+
+/**
+ * The relayed `identity`, built key by key (never a spread of what the watcher posted), so the packet
+ * keeps a fixed key set whatever the body held.
+ */
+function identityOfPresence(identity: R1LexyPresenceIdentity): Record<string, unknown> {
+  return {
+    v: identity.v,
+    face: identity.face,
+    voice: identity.voice,
+    lips: identity.lips,
+    tmpl: identity.tmpl,
+    fe: identity.fe,
+    ve: identity.ve,
+    le: identity.le,
+    vn: identity.vn,
+    ln: identity.ln,
+    modes: { face: identity.modes.face, voice: identity.modes.voice, lips: identity.modes.lips },
+  };
 }
 
 /**
  * The pinned packet: version 1, the presence fields and nothing else (no ids, no times of day). With
- * the face mode on it also carries `face_mode`, `episode` and `machine` (a fixed key set).
+ * the face mode on it also carries `face_mode`, `episode` and `machine` (a fixed key set). With an
+ * identity mode on and a valid watcher `identity`, it also carries `identity` (contract 0.4).
  */
 export function r1LexyPresencePacket(presence: R1LexyPresence): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({
@@ -213,6 +264,7 @@ export function r1LexyPresencePacket(presence: R1LexyPresence): Uint8Array {
       episode: presence.face_every_time.episode,
       machine: presence.face_every_time.machine,
     }),
+    ...(presence.identity === undefined ? {} : { identity: identityOfPresence(presence.identity) }),
   }));
 }
 

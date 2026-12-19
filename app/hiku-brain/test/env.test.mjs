@@ -9,14 +9,15 @@ import { APP_DIR, TEST_SECRET, TEST_TOKEN } from './helpers.mjs';
 
 const BASE = { HIKU_BRAIN_SECRET: TEST_SECRET };
 
-test('defaults: switched off, Opus 5.5 at medium effort, 0.50 USD per step, concurrency 2, 30 s queue wait', () => {
+test('defaults: switched off, Opus 5.5 at medium effort, 0.50 USD per step, concurrency 3 (slice 2), 30 s queue wait, the turn route off', () => {
   const { config, problems } = readConfig(BASE);
   assert.deepEqual(problems, []);
   assert.equal(config.enabled, false, 'HIKU_BRAIN_ENABLED defaults to off');
   assert.equal(config.model, 'claude-opus-5-5');
   assert.equal(config.effort, 'medium');
   assert.equal(config.stepMaxUsd, '0.50');
-  assert.equal(config.concurrency, 2);
+  assert.equal(config.concurrency, 3);
+  assert.deepEqual({ ...config.turn }, { enabled: false, maxMs: 600000, stallMs: 45000, configDir: 'per_run', maxBodyBytes: 8 * 1024 * 1024, machineId: 'local' });
   assert.equal(config.queueWaitMs, 30000);
   assert.equal(config.port, 8080);
   assert.deepEqual(config.paths, {

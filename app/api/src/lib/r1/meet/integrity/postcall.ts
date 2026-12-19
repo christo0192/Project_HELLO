@@ -17,7 +17,8 @@
  *   - it matches a post-call flag already stored (an earlier try of the pass): the same flag answers;
  *   - nothing matches: a new flag with origin `post_call` (no epoch, the booking's mode).
  * When the job ends `done`: every live flag still without a match becomes `not_confirmed` when it lies
- * inside the pass's coverage, else `not_covered`; events-made rules (participant_joined,
+ * inside the pass's coverage, else `not_covered` (A0 P6: a speech-gated video rule is covered only
+ * when the pass also had audio); events-made rules (participant_joined,
  * candidate_unclear) are never re-detected and become `not_covered`. When every try failed: the
  * pending flags become `not_covered`. Ruling R16: the staff read maps pending and not_covered to none.
  *
@@ -35,6 +36,14 @@ export const R1_POSTCALL_MATCH_SLACK_MS = 10_000;
 export const R1_POSTCALL_VIDEO_RULES: ReadonlySet<R1IntegrityRuleId> = new Set([
   'face_absent', 'faces_multiple', 'still_face_in_view', 'head_turned_while_speaking', 'eyes_away_while_speaking',
   'speech_without_lip_movement', 'face_mismatch', 'identity_after_rejoin',
+]);
+/**
+ * A0 P6: the video rules that only fire while the candidate speaks. The pass needs the worker's audio
+ * to find speech, so without audio it could not have re-detected them: covered only when the video
+ * covers the window AND the pass had audio (`audioS > 0`); else `not_covered`, never `not_confirmed`.
+ */
+export const R1_POSTCALL_SPEECH_GATED_RULES: ReadonlySet<R1IntegrityRuleId> = new Set([
+  'speech_without_lip_movement', 'head_turned_while_speaking', 'eyes_away_while_speaking',
 ]);
 /** Rules the pass re-detects from the worker's audio alone. */
 export const R1_POSTCALL_AUDIO_RULES: ReadonlySet<R1IntegrityRuleId> = new Set(['voice_mismatch', 'other_participant_speech']);
@@ -203,6 +212,7 @@ export async function finalizeR1PostCallCoverage(
       const reference = video ? outcome.videoStartMs : audio ? outcome.audioStartMs : null;
       const window = windowOf(row.startedAt, row.endedAt);
       covered = seconds > 0 && reference !== null && window.start >= reference && window.end - reference <= seconds * 1000;
+      if (video && R1_POSTCALL_SPEECH_GATED_RULES.has(row.ruleId) && !(outcome.audioS > 0)) covered = false;
     }
     const to = covered ? 'not_confirmed' : 'not_covered';
     if (await jobs.setPostCallStatus(row.id, ['none', 'pending'], to)) {

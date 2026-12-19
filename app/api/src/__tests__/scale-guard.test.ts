@@ -1022,6 +1022,14 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/admin/r1/settings': ONE_RECORD,
   '/api/admin/r1/usage': ONE_RECORD,
   '/api/appeals': ONE_CANDIDATE,
+  // 0225 (candidate buckets): ONE SQL function per read, the limit inside it (a person's buckets 200, a bucket's
+  // rows 500 and shares 50, a thread 300 messages, the bell 30 items); the candidate id and the login are keys;
+  // no id-list read.
+  '/api/bucket-notifications': 'one SQL function answers at most 30 items for the login; no id-list read',
+  '/api/buckets': 'one SQL function answers at most 200 buckets for the login; no id-list read',
+  '/api/buckets/:id': 'one SQL function answers one bucket: at most 500 rows and 50 shares, by key; no id-list read',
+  '/api/buckets/:id/candidates/:candidateId/messages': 'one SQL function answers one thread, at most 300 messages, by key; no id-list read',
+  '/api/buckets/for-candidate/:candidateId': 'one SQL function answers at most 100 + 100 buckets for one candidate and the login; no id-list read',
   // 0206 (bot calibration, 404 unless CALIBRATION_PAGE=on): ONE database function keyed by one
   // application link (calibration_detail): its stages, TA cards and notes, shaped at most 200, 500 and
   // 1,000 a link; no id-list read.

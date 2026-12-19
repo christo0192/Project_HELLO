@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
+from .contracts import IdentityRule
 from .observations import Face, FaceSample, is_present
 from .vad import Answer, VoicedRun
 
@@ -626,6 +627,14 @@ def _in_runs(t_ms: int, runs: list[VoicedRun]) -> bool:
     return any(r.start_ms <= t_ms <= r.end_ms for r in runs)
 
 
+def lips_moving(t_ms: int, lip_open: float, prev: tuple[int, float] | None) -> bool:
+    """One lip sample counts as movement: open wide on its own, or a big enough change from the
+    previous measured sample within ``LIP_PAIR_MS`` (the after-call and live rules share this)."""
+    if lip_open >= LIP_OPEN:
+        return True
+    return prev is not None and t_ms - prev[0] <= LIP_PAIR_MS and abs(lip_open - prev[1]) >= LIP_DELTA
+
+
 class LipMovementRule(_RuleBase):
     """The candidate's own audio carries speech while one face is in view and the lips stay still."""
 
@@ -649,10 +658,7 @@ class LipMovementRule(_RuleBase):
                 prev = None
                 continue
             measured += dt
-            is_moving = f.lip_open >= LIP_OPEN
-            if prev is not None and ts.t_ms - prev[0] <= LIP_PAIR_MS and abs(f.lip_open - prev[1]) >= LIP_DELTA:
-                is_moving = True
-            if is_moving:
+            if lips_moving(ts.t_ms, f.lip_open, prev):
                 moving += dt
             prev = (ts.t_ms, f.lip_open)
         if measured < LIP_MIN_COVERAGE * voiced or measured <= 0:
@@ -672,6 +678,211 @@ class LipMovementRule(_RuleBase):
                 },
             )
         ]
+
+
+# ── Lexy identity speaks (A1, W-L1): the live lip rule (no flag) ─────────────
+
+LIVE_LIP_KEEP_MS = 60_000
+LIVE_LIP_SECOND_MS = 1_000
+#: A1 review M3 (watcher-side, not a bind value): an open live lip episode closes to ``unknown``
+#: after this long without measurable voiced lips (silence, a face too small, no lip reading)
+LIVE_LIP_STALE_MS = 10_000
+#: measured voiced lip time below this over ``LIVE_LIP_STALE_MS`` counts as "not measurable"
+LIVE_LIP_STALE_MEASURED_MS = 500
+
+
+class LiveLipRule:
+    """Speech on the candidate's own audio while the one visible face keeps its lips still, decided
+    live over the last ``lip_window_s`` (no answer end needed). It never makes a flag: the
+    answer-based ``LipMovementRule`` keeps recording the flag exactly as before. It only drives the
+    ``lips`` word of the identity state and its counters.
+
+    Inputs on Recall's clock: every candidate audio frame's voiced flag (``on_voiced``) and every
+    candidate face sample (``on_sample``). ``evaluate(upto_ms, camera_on)`` looks only up to
+    ``upto_ms`` = the earlier of the latest audio and the latest video, so late video never reads as
+    still lips. A sample counts only when it falls in voiced audio, shows exactly one face with a
+    known lip opening at least ``lip_min_face_px`` tall, and is not excluded (share, interviewer).
+    """
+
+    def __init__(self, rule: IdentityRule) -> None:
+        self.window_ms = int(rule.lip_window_s * 1000)
+        self.min_voiced_ms = int(rule.lip_min_voiced_s * 1000)
+        self.max_ratio = float(rule.lip_max_ratio)
+        self.min_coverage = float(rule.lip_min_coverage)
+        self.min_face_px = float(rule.lip_min_face_px)
+        self.clear_ms = int(rule.lip_clear_voiced_s * 1000)
+        self.clear_ratio = float(rule.lip_clear_ratio)
+        self._spans: deque[list[int]] = deque()
+        self._samples: deque[TimedSample] = deque()
+        self.audio_t: int | None = None
+        self.open = False
+        self.opened_ms: int | None = None
+        self._closed_ms: int | None = None
+        self._next_second: int | None = None
+        #: episodes opened on this socket (the ``le`` number) and the open one's evidence (``ln``)
+        self.episodes = 0
+        self.evidence = 0
+        self.total_ms = 0
+        self.measurable = False
+
+    # ── inputs ──────────────────────────────────────────────────────────
+
+    def on_voiced(self, t_ms: int, voiced: bool, frame_ms: int = 32) -> None:
+        self.audio_t = t_ms + frame_ms if self.audio_t is None else max(self.audio_t, t_ms + frame_ms)
+        if not voiced:
+            return
+        if self._spans and t_ms - self._spans[-1][1] <= frame_ms:
+            self._spans[-1][1] = t_ms + frame_ms
+        else:
+            self._spans.append([t_ms, t_ms + frame_ms])
+        while self._spans and self._spans[0][1] < t_ms - LIVE_LIP_KEEP_MS:
+            self._spans.popleft()
+
+    def on_sample(self, ts: TimedSample) -> None:
+        if self._samples and ts.t_ms < self._samples[-1].t_ms:
+            return  # out of order: never rewrites what was already judged
+        self._samples.append(ts)
+        while self._samples and self._samples[0].t_ms < ts.t_ms - LIVE_LIP_KEEP_MS:
+            self._samples.popleft()
+
+    # ── measurement ─────────────────────────────────────────────────────
+
+    def _voiced_in(self, a: int, b: int) -> int:
+        return sum(max(0, min(e, b) - max(s, a)) for s, e in self._spans if e > a and s < b)
+
+    def _in_voiced(self, t_ms: int) -> bool:
+        return any(s <= t_ms <= e for s, e in self._spans)
+
+    def measure(self, a: int, b: int) -> tuple[int, int, int]:
+        """(voiced ms, measured voiced ms, moving ms) over [a, b]."""
+        voiced = self._voiced_in(a, b)
+        sel = [s for s in self._samples if a <= s.t_ms <= b]
+        measured = moving = 0
+        prev: tuple[int, float] | None = None
+        for i, ts in enumerate(sel):
+            nxt = sel[i + 1].t_ms if i + 1 < len(sel) else b
+            dt = min(LIP_MAX_DT_MS, max(0, nxt - ts.t_ms))
+            if not self._in_voiced(ts.t_ms):
+                continue
+            if ts.excluded is not None:
+                prev = None
+                continue
+            f = ts.sample.primary
+            if ts.faces_in_view != 1 or f is None or f.lip_open is None or f.height_px < self.min_face_px:
+                prev = None
+                continue
+            measured += dt
+            if lips_moving(ts.t_ms, f.lip_open, prev):
+                moving += dt
+            prev = (ts.t_ms, f.lip_open)
+        return voiced, measured, moving
+
+    def _recent_moving_ratio(self, since: int, upto: int) -> float | None:
+        """The moving share of the most recent ``lip_clear_voiced_s`` of measured voiced time since
+        ``since``, or None while less than that has been measured."""
+        sel = [s for s in self._samples if since < s.t_ms <= upto]
+        parts: list[tuple[int, bool]] = []
+        prev: tuple[int, float] | None = None
+        for i, ts in enumerate(sel):
+            nxt = sel[i + 1].t_ms if i + 1 < len(sel) else upto
+            dt = min(LIP_MAX_DT_MS, max(0, nxt - ts.t_ms))
+            if not self._in_voiced(ts.t_ms):
+                continue
+            f = ts.sample.primary
+            if ts.excluded is not None or ts.faces_in_view != 1 or f is None or f.lip_open is None or f.height_px < self.min_face_px:
+                prev = None
+                continue
+            parts.append((dt, lips_moving(ts.t_ms, f.lip_open, prev)))
+            prev = (ts.t_ms, f.lip_open)
+        total = moving = 0
+        for dt, mv in reversed(parts):
+            total += dt
+            moving += dt if mv else 0
+            if total >= self.clear_ms:
+                return moving / total
+        return None
+
+    def _face_gone(self, upto: int, camera_on: bool) -> bool:
+        if not camera_on:
+            return True
+        recent = [s for s in self._samples if s.t_ms > upto - CAMERA_GAP_MS]
+        return not recent or all(s.faces_in_view == 0 for s in recent)
+
+    # ── decision ────────────────────────────────────────────────────────
+
+    def evaluate(self, upto_ms: int, camera_on: bool) -> str | None:
+        """One step up to ``upto_ms``: ``open``, ``close`` (lips moving again), ``gone`` (the face
+        went: closed with no ack) or None."""
+        if self.open:
+            assert self.opened_ms is not None
+            self._count_evidence(upto_ms)
+            if self._face_gone(upto_ms, camera_on):
+                return self._close(upto_ms, "gone")
+            if upto_ms - self.opened_ms >= LIVE_LIP_STALE_MS:
+                _voiced, measured, _moving = self.measure(upto_ms - LIVE_LIP_STALE_MS, upto_ms)
+                if measured < LIVE_LIP_STALE_MEASURED_MS:
+                    return self._close(upto_ms, "gone")  # nothing to judge any more: unknown, no ack
+            ratio = self._recent_moving_ratio(self.opened_ms, upto_ms)
+            if ratio is not None and ratio >= self.clear_ratio:
+                return self._close(upto_ms, "close")
+            return None
+        a = upto_ms - self.window_ms
+        if self._closed_ms is not None:
+            a = max(a, self._closed_ms)
+        voiced, measured, moving = self.measure(a, upto_ms)
+        self.measurable = voiced >= LIVE_LIP_SECOND_MS and measured > 0 and measured >= self.min_coverage * voiced
+        if voiced < self.min_voiced_ms or not self.measurable:
+            return None
+        if moving / measured > self.max_ratio:
+            return None
+        self.open = True
+        self.opened_ms = upto_ms
+        self._next_second = upto_ms
+        self.episodes += 1
+        self.evidence = 0
+        return "open"
+
+    def _count_evidence(self, upto_ms: int) -> None:
+        """``ln``: one per voiced, measured second with still lips while the episode is open."""
+        assert self._next_second is not None
+        while self._next_second + LIVE_LIP_SECOND_MS <= upto_ms:
+            a = self._next_second
+            self._next_second = a + LIVE_LIP_SECOND_MS
+            _voiced, measured, moving = self.measure(a, a + LIVE_LIP_SECOND_MS)
+            if measured >= LIVE_LIP_SECOND_MS // 2 and moving / measured <= self.max_ratio:
+                self.evidence += 1
+
+    def _close(self, t_ms: int, edge: str) -> str:
+        assert self.opened_ms is not None
+        self.total_ms += max(0, t_ms - self.opened_ms)
+        self.open = False
+        self.opened_ms = None
+        self._closed_ms = t_ms
+        self._next_second = None
+        self.measurable = edge == "close"
+        return edge
+
+    def reset(self, t_ms: int) -> str | None:
+        """Review M4: the candidate participant was replaced. An open episode closes as ``gone``
+        (returned, so the hub notes the close); what was heard and seen goes. The socket's episode
+        numbers (``le``) and total time stay: an episode is named by (epoch, number)."""
+        edge = self._close(t_ms, "gone") if self.open else None
+        self._spans.clear()
+        self._samples.clear()
+        self.audio_t = None
+        self._closed_ms = None
+        self.measurable = False
+        return edge
+
+    @property
+    def word(self) -> str:
+        if self.open:
+            return "still"
+        return "ok" if self.measurable else "unknown"
+
+    def open_ms(self, now_ms: int) -> int:
+        """Total episode time so far, the open one included (numbers for health)."""
+        return self.total_ms + (max(0, now_ms - self.opened_ms) if self.open and self.opened_ms is not None else 0)
 
 
 # ── other_participant_speech ────────────────────────────────────────────────

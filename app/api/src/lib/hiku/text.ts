@@ -36,7 +36,19 @@ const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
  */
 const AT_STAND_INS_RE = /[＠﹫]/g;
 
-export function normalizeModelText(input: string, maxChars: number = SAY_MAX_CHARS): string {
+/** Calibration slice 2: the safety cap of one continuous run's reply (design 3: no 4,000 cap). */
+export const CONTINUOUS_REPLY_MAX_CHARS = 64_000;
+
+/**
+ * Calibration slice 2: a continuous run's final reply. The same cleaning, but headings (`#` to `###` kept as
+ * markdown, deeper ones as `###`) and tables stay: the web renders both. Links, images, HTML and controls go
+ * as before; capped at 64,000 characters.
+ */
+export function normalizeContinuousText(input: string, maxChars: number = CONTINUOUS_REPLY_MAX_CHARS): string {
+  return normalizeModelText(input, maxChars, { keepHeadings: true });
+}
+
+export function normalizeModelText(input: string, maxChars: number = SAY_MAX_CHARS, options: { keepHeadings?: boolean } = {}): string {
   if (typeof input !== 'string' || input === '') return '';
   let text = input.length > maxChars * 4 ? input.slice(0, maxChars * 4) : input;
   text = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ');
@@ -58,7 +70,11 @@ export function normalizeModelText(input: string, maxChars: number = SAY_MAX_CHA
 
   // Block structure.
   text = text.replace(/^\s{0,3}(`{3,}|~{3,}).*$/gm, '');
-  text = text.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+  if (options.keepHeadings) {
+    text = text.replace(/^\s{0,3}(#{1,6})\s+/gm, (_m, hashes: string) => `${'#'.repeat(Math.min(3, hashes.length))} `);
+  } else {
+    text = text.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+  }
   text = text.replace(/^\s{0,3}>\s?/gm, '');
   text = text.replace(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/gm, '');
   text = text.replace(/`([^`\n]{1,500})`/g, '$1');

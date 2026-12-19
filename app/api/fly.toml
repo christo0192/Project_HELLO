@@ -231,7 +231,15 @@ primary_region = "sin"
     soft_limit = 80
     hard_limit = 200
 
+# Dedicated CPU (performance-1x), owner decision 2026-12-18: "make it permanent.
+# i dont want it to scale back down on next release". On a shared CPU a large
+# Ashby upload (about 480 people that day; also 2026-11-04 and 2026-12-09) spent
+# the machine's CPU burst credit, Fly throttled it to about 7 percent, resume
+# scans stopped finishing and every API request slowed to seconds. `fly deploy`
+# applies this block, so a release keeps the size. The comments above that say
+# "shared CPU" describe the machine those timeouts were measured on; the
+# timeouts stay as they are.
 [[vm]]
-  cpu_kind = "shared"
+  cpu_kind = "performance"
   cpus = 1
   memory_mb = 2048

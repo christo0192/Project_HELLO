@@ -704,6 +704,45 @@ What changed, all behind the existing switches (nothing new to turn on, no migra
 - Candidate rows (`candidates.search`) carry the page's group, the Ashby decision (null = unknown) and the
   phone reason. "Needs you today" counts only Selects whose Ashby decision is pending or unknown, and shows
   the unknown ones apart ("N with no Ashby decision on record").
+- `candidates.search` takes the Candidates page's own filters (no migration, no new switch; same `reads`
+  capability, same roles, same owner scoping, so an interviewer still sees their own candidates only). In plain
+  words, besides agent, job, verdict, status and name it can now ask for:
+  - `scored_from` and `scored_to`: the scorecard date, as India days (YYYY-MM-DD). They go together: a window of
+    at most 92 days, both ends counted.
+  - `rubric`: up to 8 scorecard metrics, each with the ratings that count (1 Poor, 2 Average, 3 Good, 4
+    Excellent). Several ratings of one metric match any of them; several metrics must all match. A rating given
+    under an earlier version of the metric's definition does not match, as on the page. It needs a job
+    (`job_id`): without one the tool refuses `rubric_needs_job`. The Candidates list itself never refuses a tick:
+    it silently drops a key the job's agent does not have, every tick of a job with no agent or no rubric, and a
+    retired metric nobody rated, and answers the job's whole set. So whenever `rubric` is given the tool first
+    reads the list's own facets (`POST /api/candidates/facets`, the Rubric group: one extra read) and checks the
+    ticks against what it answers: a key the job's agent does not have is refused `rubric_key_unknown` (the
+    refusal lists the job's metric keys, at most seven and their number); a job with no agent or no rubric is
+    refused `rubric_unavailable_for_job`; a tick at levels nobody in the job holds (this includes a retired metric
+    nobody rated) is answered empty without reading the page, since dropping it would have returned everyone.
+    The facets give metric keys and counts, not names (names are in `scorecard.get`).
+  - `ta`: accepted, rejected or pending (what the talent team did in Ashby). While the page's TA filter is off
+    (`CANDIDATE_TA_DECISION=off`) the list answers 422 and the tool refuses with `ta_unavailable`.
+  - `page`: 1 to 40. Every page now holds 50 candidates (the page size no longer follows `limit`), so page 40
+    ends at the list's 2,000-row reach; a bigger match says `beyond_page_reach` and the filters must be narrowed.
+    A page number beyond the last says `past_last_page`.
+  The answer adds `total` (same as `matched`), `page`, `pages`, `rows_on_page`, `page_complete`, `pending_refresh`
+  and `facts_as_of_ist`. With `rubric` it also carries `rubric_applied` (each tick, as the list's facets resolved it
+  against the job's agent, with `rated_in_job`: how many of the job's candidates hold those ratings under the
+  current definition), `job_metrics` (the job's metric keys), `rated_in_job` and `earlier_version_agent_wide`
+  (the facets count, for the agent as a whole and not per metric, the candidates with a rating given under an
+  earlier definition of one of its metrics; they never match a tick). `limit` (default 20, at most 50) still
+  decides how many of the page are shown: set `limit` 50 to see every row of a page; with `limit` under the rows
+  on the page, `page_complete` is false and the next page does not repeat the unshown rows. The request is built
+  from the list's own keys and encodings (the rubric travels as `rubric=<key>:<levels>;<key>:<levels>`, levels
+  joined by `.`), so the result is what the Candidates page shows for the same filters.
+  Two things to remember when reading it. First, the scored-date, rubric, verdict and TA filters read a table the
+  list refreshes in the background, so a count is as of `facts_as_of_ist`, with `pending_refresh` candidates not
+  yet updated (a candidate under a decision-use block can still match a rubric filter until that refresh, as on
+  the page). Second, the list can change between two page reads (new arrivals shift the rows), so a caller walking
+  pages must de-duplicate by candidate id and may see `total` change. The stored call keeps a ticked key readable
+  (`rubric_ticks`) only once the list has named it as one of a job's metric keys in this process; before that, and
+  for any key the list never names, the key is stored as a digest, because the call is stored before it can be checked.
 
 Review fixes (owner, 2026-12-17: "looking things up let it keeps going until it has the answer"; this overrides
 R17's per-turn numbers): per turn 12 model steps, 25 tool calls, 100 loopback requests, 300 s wall clock (defaults
@@ -739,3 +778,59 @@ large group split by a filter (a result has no next page).
 
 Rollback: deploy the previous API and web. Stored `choices` and `choices_answer` cards stay in old chats;
 an older web shows the choices message as plain text and the answer as an ordinary message.
+
+## 13. Calibration slice 2: one continuous run per question (`HIKU_ENGINE`)
+
+`HIKU_ENGINE=step` (the default) is the step loop of sections 1 to 12, unchanged. `HIKU_ENGINE=continuous` runs
+each question as ONE model run in the brain (`POST /v1/turn`): the model calls Hiku's tools itself over MCP and
+each call comes back to the API through the same registry, checks, recorder, verify, change log and Confirm card.
+
+### What changes for the user and the logs
+
+- Replies may carry headings and tables (`normalizeContinuousText`, 64,000 characters at most); the chat renders both.
+- Text between lookups is the status line only. A Confirm card or choices end the run.
+- The guards only log (`hiku_guard_would_replace`, reason ids), except a sentence saying a live action happened
+  while its card in this chat was not executed: still replaced (`hiku_claims_replaced`).
+- Each chat keeps its CLI session in `screening_v2.hiku_sessions` (migration 0220): `hiku_session_saved` logs its
+  size. Sessions go with the chat, after 30 idle days (the sweeper), and ALL of them on any candidate erasure
+  (`hiku_sessions_erase_all`, in `lib/dsar.ts`): a session may know a person by things that carry no HIKU id.
+  The erasure raises an epoch; a question running during it stores no session (`hiku_session_saved ... stale`).
+  Chats rebuild from their messages.
+- Cost per question is the CLI's cumulative figure minus the stored one. The daily budget counts USD only; a run's
+  cap is `HIKU_CONTINUOUS_MAX_USD` (2) or what is left of the day. Backstops: `HIKU_CONTINUOUS_MAX_MS` (10 minutes),
+  the USD cap, 2,550 calls (the model is told to answer with what it has). The per-question step, lookup,
+  loopback and read caps do not apply; the per-user limiter is waited out.
+- `hiku_turn_retry` (the brain restarted or resumed a stalled run), `hiku_session_rebuilt` (a stored session could
+  not be used: the chat was rebuilt from its messages), `brain_lost` on a turn (the stream died; the plain
+  "something went wrong" sentence).
+- `HIKU_EFFORT` (default medium) is the effort a run asks for.
+
+### Deploy order
+
+1. Brain, with `HIKU_BRAIN_TURN_ENABLED=false` (`fly.toml`): concurrency 3, CLI 2.1.347, exactly one machine (the
+   deploy refuses more).
+2. Migration 0220 (it applies after main's Quality step).
+3. API with `HIKU_ENGINE=step`.
+4. Web (headings and tables).
+5. Prove on the brain, with the route still off for users: the `fly-force-instance-id` header over Flycast, a
+   10-minute stream with heartbeats, the session file path and the plugin list on the Linux image, and that a
+   run signs in with its own config folder (`HIKU_TURN_CONFIG_DIR=per_run`, the default: the CLI gets a fresh
+   `CLAUDE_CONFIG_DIR` under the temp root, removed with everything in it after the run). If a run then fails
+   with `login_expired` while `/v1/step` works, set `HIKU_TURN_CONFIG_DIR=shared` on the brain: runs use the
+   brain's config folder and each run's session file and folder are deleted after it. Either way, after a
+   question `ls -R /run/hiku/tmp` (the temp root) and the config folder's `projects` hold no `.jsonl`; both
+   are emptied at boot.
+6. Brain: `HIKU_BRAIN_TURN_ENABLED=true`.
+7. API: `HIKU_ENGINE=continuous`, then restart.
+
+A brain deploy kills runs in flight (`kill_timeout` 30 s): deploy outside use.
+
+### Rollback
+
+`HIKU_ENGINE=step` on the API and a restart. The step engine ignores stored sessions; they expire after 30 idle
+days, or delete them with `delete from screening_v2.hiku_sessions;` (they rebuild from the messages). Then
+`HIKU_BRAIN_TURN_ENABLED=false` on the brain.
+
+### Evaluation
+
+`scripts/hiku-eval/run.ts --engine both` runs the cases on both engines (README "Both engines").

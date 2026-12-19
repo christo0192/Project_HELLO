@@ -363,3 +363,144 @@ export const R1_LEXY_PRESENCE_RULE: R1LexyPresenceRule = deepFreeze({
   end_hits: 5,
   end_window: 6,
 });
+
+/**
+ * Lexy identity speaks (A0): the IDENTITY rule, the numbers of the watcher's live identity checks
+ * (face, voice, lips) and of its guarded voice enrolment, sent in the bind's `identity.rule` while any
+ * identity mode is not off. Code-only, like the presence rule: never stored in the admin settings,
+ * never part of a rule's thresholds, outside `R1_INTEGRITY_RULESET_VERSION` (which stays
+ * `r1-integrity-v1`) and outside the stored `integrity_rules` schema. The watcher ignores a key it does
+ * not know and takes its own copy of the same default for one that is missing. Numbers only.
+ *   lip_window_s / lip_min_voiced_s          10 / 6     the live lip rule's window and voiced floor
+ *   lip_max_ratio / lip_min_coverage         0.10 / 0.5 opens at or below this moving ratio
+ *   lip_min_face_px                          120        a measured face at least this tall
+ *   lip_clear_voiced_s / lip_clear_ratio     4 / 0.35   closes after this much moving speech
+ *   face_slot_ms / face_enrol_slot_ms        3000 / 5000 face check slots (after / during enrolment)
+ *   face_sim / face_bad / face_clear         0.30 / 3 / 2
+ *   voice_sim / voice_min_net_s / voice_bad_share / voice_min_checks   0.30 / 9 / 0.6 / 4
+ *   voice_corr_checks / voice_corr_bad       3 / 2      the corroborated fast path
+ *   voice_clear_net_s / voice_clear_share    6 / 0.8
+ *   enrol_lock_s / enrol_min_s / enrol_min_windows   20 / 12 / 8
+ *   enrol_trim / enrol_lip_ratio / enrol_lip_coverage   0.15 / 0.40 / 0.6
+ *   enrol_late_s                             240
+ *   adapt_net_s / adapt_max                  9 / 2
+ *   settle_cap_ms / max_window_span_ms       3000 / 4500
+ */
+export interface R1LexyIdentityRule {
+  readonly lip_window_s: number;
+  readonly lip_min_voiced_s: number;
+  readonly lip_max_ratio: number;
+  readonly lip_min_coverage: number;
+  readonly lip_min_face_px: number;
+  readonly lip_clear_voiced_s: number;
+  readonly lip_clear_ratio: number;
+  readonly face_slot_ms: number;
+  readonly face_enrol_slot_ms: number;
+  readonly face_sim: number;
+  readonly face_bad: number;
+  readonly face_clear: number;
+  readonly voice_sim: number;
+  readonly voice_min_net_s: number;
+  readonly voice_bad_share: number;
+  readonly voice_min_checks: number;
+  readonly voice_corr_checks: number;
+  readonly voice_corr_bad: number;
+  readonly voice_clear_net_s: number;
+  readonly voice_clear_share: number;
+  readonly enrol_lock_s: number;
+  readonly enrol_min_s: number;
+  readonly enrol_min_windows: number;
+  readonly enrol_trim: number;
+  readonly enrol_lip_ratio: number;
+  readonly enrol_lip_coverage: number;
+  readonly enrol_late_s: number;
+  readonly adapt_net_s: number;
+  readonly adapt_max: number;
+  readonly settle_cap_ms: number;
+  readonly max_window_span_ms: number;
+}
+
+/** The identity rule's bounds (inclusive); `int`: a whole number. */
+export const R1_LEXY_IDENTITY_RULE_BOUNDS = deepFreeze({
+  lip_window_s: { min: 4, max: 30 },
+  lip_min_voiced_s: { min: 2, max: 30 },
+  lip_max_ratio: { min: 0, max: 0.5 },
+  lip_min_coverage: { min: 0.1, max: 1 },
+  lip_min_face_px: { min: 40, max: 480, int: true },
+  lip_clear_voiced_s: { min: 1, max: 30 },
+  lip_clear_ratio: { min: 0.05, max: 1 },
+  face_slot_ms: { min: 1000, max: 30000, int: true },
+  face_enrol_slot_ms: { min: 1000, max: 30000, int: true },
+  face_sim: { min: 0, max: 1 },
+  face_bad: { min: 1, max: 20, int: true },
+  face_clear: { min: 1, max: 20, int: true },
+  voice_sim: { min: 0, max: 1 },
+  voice_min_net_s: { min: 3, max: 60 },
+  voice_bad_share: { min: 0.1, max: 1 },
+  voice_min_checks: { min: 1, max: 50, int: true },
+  voice_corr_checks: { min: 1, max: 20, int: true },
+  voice_corr_bad: { min: 1, max: 20, int: true },
+  voice_clear_net_s: { min: 1, max: 60 },
+  voice_clear_share: { min: 0.1, max: 1 },
+  enrol_lock_s: { min: 5, max: 120 },
+  enrol_min_s: { min: 3, max: 120 },
+  enrol_min_windows: { min: 1, max: 100, int: true },
+  enrol_trim: { min: 0, max: 1 },
+  enrol_lip_ratio: { min: 0, max: 1 },
+  enrol_lip_coverage: { min: 0, max: 1 },
+  enrol_late_s: { min: 30, max: 900, int: true },
+  adapt_net_s: { min: 3, max: 60 },
+  adapt_max: { min: 0, max: 5, int: true },
+  settle_cap_ms: { min: 500, max: 10000, int: true },
+  max_window_span_ms: { min: 1000, max: 30000, int: true },
+} as const);
+
+export const R1_LEXY_IDENTITY_RULE_KEYS = Object.freeze(Object.keys(R1_LEXY_IDENTITY_RULE_BOUNDS) as (keyof R1LexyIdentityRule)[]);
+
+const identityRuleSchema = z
+  .object(Object.fromEntries(R1_LEXY_IDENTITY_RULE_KEYS.map((key) => [key, presenceField(R1_LEXY_IDENTITY_RULE_BOUNDS[key])])) as
+    Record<keyof R1LexyIdentityRule, ReturnType<typeof presenceField>>)
+  .strict()
+  .refine((value) => value.lip_min_voiced_s <= value.lip_window_s, { path: ['lip_min_voiced_s'] })
+  .refine((value) => value.voice_corr_bad <= value.voice_corr_checks, { path: ['voice_corr_bad'] })
+  .refine((value) => value.enrol_min_s <= value.enrol_lock_s, { path: ['enrol_min_s'] });
+
+/** An identity rule within its bounds, or null. Pure. */
+export function parseR1LexyIdentityRule(value: unknown): R1LexyIdentityRule | null {
+  const parsed = identityRuleSchema.safeParse(value);
+  return parsed.success ? (parsed.data as R1LexyIdentityRule) : null;
+}
+
+export const R1_LEXY_IDENTITY_RULE: R1LexyIdentityRule = deepFreeze({
+  lip_window_s: 10,
+  lip_min_voiced_s: 6,
+  lip_max_ratio: 0.1,
+  lip_min_coverage: 0.5,
+  lip_min_face_px: 120,
+  lip_clear_voiced_s: 4,
+  lip_clear_ratio: 0.35,
+  face_slot_ms: 3000,
+  face_enrol_slot_ms: 5000,
+  face_sim: 0.3,
+  face_bad: 3,
+  face_clear: 2,
+  voice_sim: 0.3,
+  voice_min_net_s: 9,
+  voice_bad_share: 0.6,
+  voice_min_checks: 4,
+  voice_corr_checks: 3,
+  voice_corr_bad: 2,
+  voice_clear_net_s: 6,
+  voice_clear_share: 0.8,
+  enrol_lock_s: 20,
+  enrol_min_s: 12,
+  enrol_min_windows: 8,
+  enrol_trim: 0.15,
+  enrol_lip_ratio: 0.4,
+  enrol_lip_coverage: 0.6,
+  enrol_late_s: 240,
+  adapt_net_s: 9,
+  adapt_max: 2,
+  settle_cap_ms: 3000,
+  max_window_span_ms: 4500,
+});

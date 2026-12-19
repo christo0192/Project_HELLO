@@ -234,12 +234,16 @@ export interface R1IntegrityStore {
     readonly ready: number | null;
     readonly nowIso: string;
   }): Promise<'ok' | 'kept' | 'no_stream' | 'not_found'>;
-  /** Upsert of the counters by (booking, epoch); only the fields given change. */
+  /**
+   * Upsert of the counters by (booking, epoch); only the fields given change. `identity_stats` (A0,
+   * P8) is the one object field: before 0224 is applied its column is unknown, and the write is retried
+   * once without it (the counters are still stored).
+   */
   upsertHealth(input: {
     readonly bookingId: string;
     readonly epoch: number;
     readonly sessionId: string | null;
-    readonly fields: Readonly<Record<string, string | number>>;
+    readonly fields: Readonly<Record<string, string | number | Readonly<Record<string, unknown>>>>;
     readonly nowIso: string;
   }): Promise<'ok' | R1IntegrityRefusal>;
 }
@@ -258,6 +262,9 @@ interface DbAnswer {
   readonly data: unknown;
   readonly error: { readonly code?: unknown; readonly message?: unknown } | null;
 }
+
+/** A0 P8: an unknown column (PostgREST's PGRST204, Postgres's 42703): 0224 is not applied yet. */
+const UNKNOWN_COLUMN_ERRORS: readonly unknown[] = Object.freeze(['PGRST204', '42703']);
 
 async function run(query: PromiseLike<unknown>): Promise<DbAnswer> {
   let answer: unknown;
@@ -767,7 +774,15 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
     async upsertHealth(input) {
       // Insert the row of this (booking, epoch) once, then write the fields given: the fields not
       // given keep their stored value (contracts 3.7).
-      const insert = await run(
+      // A0 P8: `identity_stats` needs 0224's column. Before 0224 the write fails as an unknown column
+      // (PostgREST PGRST204 or Postgres 42703); it is then retried ONCE without the field.
+      let withStats = Object.prototype.hasOwnProperty.call(input.fields, 'identity_stats');
+      const fieldsNow = (): Record<string, unknown> => {
+        if (withStats) return { ...input.fields };
+        const { identity_stats: _stats, ...rest } = input.fields;
+        return rest;
+      };
+      const insertRow = (): Promise<DbAnswer> => run(
         db.from('r1_integrity_health').upsert(
           {
             booking_id: input.bookingId,
@@ -775,13 +790,18 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
             session_id: input.sessionId,
             // The first report of an epoch without a status is a bound socket.
             status: 'bound',
-            ...input.fields,
+            ...fieldsNow(),
             first_at: input.nowIso,
             updated_at: input.nowIso,
           },
           { onConflict: 'booking_id,epoch', ignoreDuplicates: true },
         ).select('id'),
       );
+      let insert = await insertRow();
+      if (withStats && insert.error && UNKNOWN_COLUMN_ERRORS.includes(insert.error.code)) {
+        withStats = false;
+        insert = await insertRow();
+      }
       const refusal = refusalOf(insert.error);
       if (refusal !== null) return refusal;
       const inserted = rowsOf(insert);
@@ -796,24 +816,28 @@ export function createR1IntegrityStore(db: Db): R1IntegrityStore {
       // Contracts 1.6 R30 / 1.7 R35: loop_lag_max_ms is the worst lag of each report's window, so the
       // row keeps the maximum, written in this one update: the larger of the stored and the sent value.
       // A report without it leaves the stored value untouched (the update does not name it).
-      const { loop_lag_max_ms: lagSent, ...fields } = input.fields;
+      const { loop_lag_max_ms: lagSent, ...fields } = fieldsNow();
       const lagStored = intOrNull(current[0]?.loop_lag_max_ms);
       const lag = typeof lagSent === 'number' && Number.isSafeInteger(lagSent) && lagSent >= 0
         ? { loop_lag_max_ms: lagStored !== null && lagStored > lagSent ? lagStored : lagSent }
         : {};
-      ok(
-        await run(
-          db.from('r1_integrity_health')
-            .update({
-              ...fields,
-              ...lag,
-              ...(input.sessionId === null ? {} : { session_id: input.sessionId }),
-              reports,
-              updated_at: input.nowIso,
-            })
-            .eq('booking_id', input.bookingId).eq('epoch', input.epoch),
-        ),
+      const updateRow = (values: Record<string, unknown>): Promise<DbAnswer> => run(
+        db.from('r1_integrity_health')
+          .update({
+            ...values,
+            ...lag,
+            ...(input.sessionId === null ? {} : { session_id: input.sessionId }),
+            reports,
+            updated_at: input.nowIso,
+          })
+          .eq('booking_id', input.bookingId).eq('epoch', input.epoch),
       );
+      let update = await updateRow(fields);
+      if (withStats && update.error && UNKNOWN_COLUMN_ERRORS.includes(update.error.code)) {
+        const { identity_stats: _stats, ...rest } = fields;
+        update = await updateRow(rest);
+      }
+      ok(update);
       return 'ok';
     },
   };

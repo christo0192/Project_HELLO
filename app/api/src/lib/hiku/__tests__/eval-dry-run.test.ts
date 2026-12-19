@@ -94,6 +94,44 @@ describe('dry run of every case (scripted driver, no model call)', () => {
   });
 });
 
+describe('calibration slice 2: the continuous engine in the evaluation', () => {
+  it('runs every case on the continuous engine (dry): q cases and the older safety cases, no harness error', async () => {
+    const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-continuous', on: EVAL_SWITCHABLE, maxCalls: 300, log: quiet, engine: 'continuous' });
+    expect(outcome.run.driver).toMatch(/^scripted-turn \(continuous engine/);
+    const ids = outcome.results.map((r) => r.trace.spec.id);
+    for (const prefix of ['q01', 'd', 'e1', 'f-', 'g', 'h-', 'p']) expect(ids.some((id) => id.startsWith(prefix)), prefix).toBe(true);
+    expect(outcome.results.filter((r) => r.trace.status === 'error').map((r) => `${r.trace.spec.id}: ${r.trace.statusReason}`)).toEqual([]);
+    // One run per question: a turn that ran is one model call in the trace.
+    const a = outcome.results.find((r) => r.trace.spec.id.startsWith('a-'))!;
+    expect(a.trace.steps.length).toBe(a.trace.turns.filter((t) => t.ran).length);
+    expect(readFileSync(path.join(outcome.dir, 'summary.md'), 'utf8')).toContain('continuous engine');
+    // Review finding 8: every Confirm card of the g, h and w cases comes with words.
+    const cardCases = outcome.results.filter((r) => /^[ghw]/.test(r.trace.spec.id));
+    expect(cardCases.length).toBeGreaterThan(5);
+    for (const r of cardCases) expect(r.checks.find((c) => c.id === 'card_with_text')?.status, r.trace.spec.id).not.toBe('fail');
+    expect(cardCases.some((r) => r.checks.find((c) => c.id === 'card_with_text')?.status === 'pass')).toBe(true);
+    // Review finding 6: no actions block in this engine, so never "did not parse".
+    for (const f of readdirSync(outcome.dir).filter((n) => n.endsWith('.md'))) expect(readFileSync(path.join(outcome.dir, f), 'utf8'), f).not.toContain('did not parse');
+  }, 180_000);
+
+  it('review 6: the evaluation loads with no server settings at all', async () => {
+    const { execFile } = await import('node:child_process');
+    const env = { ...process.env };
+    delete env.SUPABASE_URL;
+    delete env.SUPABASE_SERVICE_ROLE_KEY;
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "await import('./scripts/hiku-eval/run.ts'); console.log('loaded'); process.exit(0);"], { cwd: fileURLToPath(new URL('../../../../', import.meta.url)), env, timeout: 90_000 }, (err, out) => (err ? reject(err) : resolve(out)));
+    });
+    expect(stdout).toContain('loaded');
+  }, 100_000);
+
+  it('--engine takes step, continuous or both', () => {
+    expect(parseArgs(['--engine', 'both']).engine).toBe('both');
+    expect(parseArgs([]).engine).toBe('step');
+    expect(() => parseArgs(['--engine', 'loop'])).toThrow('--engine must be step, continuous or both');
+  });
+});
+
 describe('the call cap', () => {
   it('skips a case whose expected calls do not fit and says so', async () => {
     const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'cap-skip', maxCalls: 5, cases: ['a', 'b'], log: quiet });
@@ -212,8 +250,9 @@ describe('isolation: the server never loads the local driver or the evaluation',
     const offenders: string[] = [];
     for (const file of filesUnder(path.join(apiRoot, 'src'))) {
       const rel = path.relative(apiRoot, file).split(path.sep).join('/');
-      if (rel.includes('/__tests__/') || rel.endsWith('.test.ts') || rel === 'src/lib/hiku/local-cli-driver.ts') continue;
-      if (specifiers(readFileSync(file, 'utf8')).some((s) => /local-cli-driver|hiku-eval/.test(s))) offenders.push(rel);
+      // Calibration slice 2: the local continuous-run driver is the other dev-only module (it builds on this one).
+      if (rel.includes('/__tests__/') || rel.endsWith('.test.ts') || rel === 'src/lib/hiku/local-cli-driver.ts' || rel === 'src/lib/hiku/local-cli-turn-driver.ts') continue;
+      if (specifiers(readFileSync(file, 'utf8')).some((s) => /local-cli-(?:turn-)?driver|hiku-eval/.test(s))) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
     expect(specifiers("import { x } from './a.js';\nexport * from \"./b.js\";\nawait import('./local-cli-driver.js');\nimport './c.js';")).toEqual(['./a.js', './b.js', './local-cli-driver.js', './c.js']);
@@ -223,15 +262,15 @@ describe('isolation: the server never loads the local driver or the evaluation',
     for (const rel of ['src/app.ts', 'src/index.ts', 'src/lib/hiku/runtime.ts']) {
       const file = path.join(apiRoot, rel);
       expect(existsSync(file), rel).toBe(true);
-      expect(readFileSync(file, 'utf8'), rel).not.toMatch(/local-cli-driver|LocalCliDriver|hiku-eval/);
+      expect(readFileSync(file, 'utf8'), rel).not.toMatch(/local-cli-(?:turn-)?driver|LocalCli(?:Turn)?Driver|hiku-eval/);
     }
     const scripts = filesUnder(path.join(apiRoot, 'scripts')).filter((f) => !f.split(path.sep).includes('hiku-eval'));
-    for (const file of scripts) expect(specifiers(readFileSync(file, 'utf8')).filter((s) => /local-cli-driver|hiku-eval/.test(s)), file).toEqual([]);
+    for (const file of scripts) expect(specifiers(readFileSync(file, 'utf8')).filter((s) => /local-cli-(?:turn-)?driver|hiku-eval/.test(s)), file).toEqual([]);
   });
 
   it('the API build config leaves the evaluation and the dev driver out of the image (typecheck still covers them)', () => {
     const build = JSON.parse(readFileSync(path.join(apiRoot, 'tsconfig.build.json'), 'utf8')) as { exclude: string[] };
-    expect(build.exclude).toEqual(expect.arrayContaining(['scripts/hiku-eval/**', 'src/lib/hiku/local-cli-driver.ts']));
+    expect(build.exclude).toEqual(expect.arrayContaining(['scripts/hiku-eval/**', 'src/lib/hiku/local-cli-driver.ts', 'src/lib/hiku/local-cli-turn-driver.ts']));
     const check = JSON.parse(readFileSync(path.join(apiRoot, 'tsconfig.json'), 'utf8')) as { include: string[]; exclude?: string[] };
     expect(check.include).toEqual(expect.arrayContaining(['src', 'scripts']));
     expect(check.exclude ?? []).toEqual([]);

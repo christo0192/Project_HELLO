@@ -135,7 +135,8 @@ test('health: version, pinned CLI match, model, effort, token age and renew warn
     assert.equal(json.token_age_days, 340);
     assert.equal(json.renew_within_days, 25);
     assert.equal(json.credential_expires_at, null);
-    assert.deepEqual(json.concurrency, { limit: 2, in_use: 0, waiting: 0 });
+    assert.deepEqual(json.concurrency, { limit: 3, in_use: 0, waiting: 0 }); // decision 3 (slice 2)
+    assert.equal(json.turn_enabled, false, 'slice 2: the turn route is off by default');
     const text = JSON.stringify(json);
     assert.ok(!text.includes(TEST_SECRET) && !text.includes(TEST_TOKEN), 'health never shows the secret or token');
   } finally { await brain.stop(); }

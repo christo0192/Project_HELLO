@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readConfig } from './env.mjs';
 import { loginStateFor } from './errors.mjs';
 import { createRunner } from './runner.mjs';
+import { checkTurnBody, createTurnManager } from './turn.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -125,7 +126,7 @@ function tokenAge(mintedOn, nowMs) {
  * @param {Function} [deps.log]
  * @param {Function} [deps.now]
  */
-export function createBrainServer({ config, runner, cli, log = jsonLogger(), now = Date.now }) {
+export function createBrainServer({ config, runner, cli, log = jsonLogger(), now = Date.now, turns = config.turn ? createTurnManager({ config, runner, cliVersion: cli.found, log }) : null }) {
   const state = {
     loginState: 'unknown',
     loginStateAt: null,
@@ -154,6 +155,8 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
       ...tokenAge(config.tokenMintedOn, now()),
       rate_limit: state.rateLimit,
       concurrency: { limit: runner.semaphore.limit, in_use: runner.semaphore.inUse, waiting: runner.semaphore.waiting },
+      turn_enabled: config.turn?.enabled === true,
+      machine_id: config.turn?.machineId ?? null,
       steps_since_start: state.steps,
       uptime_s: Math.floor((now() - state.startedAt) / 1000),
     };
@@ -223,10 +226,61 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
     send(res, 200, result);
   }
 
+  /** Calibration slice 2: POST /v1/turn, one continuous run per question, streamed as NDJSON. */
+  async function handleTurn(req, res) {
+    if (!config.enabled || !config.turn?.enabled || !turns) {
+      send(res, 503, { ok: false, code: 'disabled', detail: 'the turn route is switched off' });
+      return;
+    }
+    let raw;
+    try {
+      raw = await readBody(req, config.turn.maxBodyBytes);
+    } catch (err) {
+      send(res, err instanceof BodyError ? err.status : 400, { ok: false, code: 'bad_request', detail: err?.code ?? 'body' }, { connection: 'close' });
+      return;
+    }
+    let parsed;
+    try { parsed = JSON.parse(raw.toString('utf8')); } catch { parsed = undefined; }
+    const checked = parsed === undefined ? { error: 'body_not_json' } : checkTurnBody(parsed);
+    if (checked.error) {
+      log('turn_rejected', { status: 400, reason: checked.error });
+      send(res, 400, { ok: false, code: 'bad_request', detail: checked.error });
+      return;
+    }
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    inflight.add(controller);
+    res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+    const emit = (event) => {
+      if (event.type === 'rate_limit' && event.rate_limit) state.rateLimit = event.rate_limit;
+      if (!res.writableEnded && !res.destroyed) res.write(`${JSON.stringify(event)}\n`);
+    };
+    try {
+      await turns.runTurn(checked.value, emit, controller.signal);
+      state.steps += 1;
+    } finally {
+      inflight.delete(controller);
+      if (!res.writableEnded) res.end();
+    }
+  }
+
+  async function handleTurnPost(req, res, runId, action) {
+    let raw;
+    try { raw = await readBody(req, 512 * 1024); } catch { send(res, 413, { ok: false, code: 'bad_request' }); return; }
+    let body;
+    try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { body = null; }
+    const token = typeof body?.run_token === 'string' ? body.run_token : '';
+    const status = action === 'cancel' ? turns.cancel(runId, token) : turns.deliver(runId, token, body);
+    send(res, status, status === 200 ? { ok: true } : { ok: false, code: status === 409 ? 'not_here' : 'refused' });
+  }
+
+  const TURN_ACTION = /^\/v1\/turn\/([A-Za-z0-9_-]{8,64})\/(tool-result|cancel)$/;
+
   const server = http.createServer(async (req, res) => {
     const url = (req.url ?? '').split('?')[0];
     const route = `${req.method} ${url}`;
-    if (route !== 'POST /v1/step' && route !== 'GET /v1/health') {
+    const action = req.method === 'POST' ? TURN_ACTION.exec(url) : null;
+    if (route !== 'POST /v1/step' && route !== 'GET /v1/health' && route !== 'POST /v1/turn' && !action) {
       send(res, 404, { ok: false, code: 'not_found' });
       req.resume();
       return;
@@ -239,7 +293,11 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
     }
     try {
       if (route === 'GET /v1/health') send(res, 200, health());
-      else await handleStep(req, res);
+      else if (route === 'POST /v1/turn') await handleTurn(req, res);
+      else if (action) {
+        if (!turns) send(res, 503, { ok: false, code: 'disabled' });
+        else await handleTurnPost(req, res, action[1], action[2]);
+      } else await handleStep(req, res);
     } catch {
       log('handler_error', { path: url });
       if (!res.headersSent) send(res, 500, { ok: false, code: 'internal' });

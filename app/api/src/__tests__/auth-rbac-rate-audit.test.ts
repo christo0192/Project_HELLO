@@ -1304,3 +1304,57 @@ describe('POST /api/roles/draft is rate limited apart from the rest of /api/role
     expect(res.status).not.toBe(429);
   });
 });
+
+// ===================================================================
+//  CANDIDATE BUCKETS (0225): THE CHAT POST HAS THE STRICT BUCKET, NOTHING ELSE DOES
+// ===================================================================
+
+describe('POST /api/buckets/:id/candidates/:candidateId/messages is rate limited apart from the rest of /api/buckets', () => {
+  const B = '20000000-0000-4000-8000-000000000002';
+  const C = '30000000-0000-4000-8000-000000000003';
+
+  beforeEach(() => {
+    setRateLimitStore(new MemoryRateLimitStore(1000));
+  });
+
+  it('advertises the STRICT limit on the chat POST and the default one on every other bucket route', async () => {
+    // Real createApp, real limiter mounting. An empty body is refused (400) after the limiter and before the
+    // database, so the header is what pins which bucket the request fell into.
+    const app = createAuthedApp(makeAdmin());
+    const post = await request(app)
+      .post(`/api/buckets/${B}/candidates/${C}/messages`)
+      .set('Authorization', VALID_TOKEN)
+      .send({});
+    expect(post.status).toBe(400);
+    expect(post.headers['x-ratelimit-limit']).toBe('20');
+    const thread = await request(app)
+      .get(`/api/buckets/${B}/candidates/${C}/messages`)
+      .set('Authorization', VALID_TOKEN);
+    expect(thread.headers['x-ratelimit-limit']).toBe('100');
+    const list = await request(app).get('/api/buckets').set('Authorization', VALID_TOKEN);
+    expect(list.headers['x-ratelimit-limit']).toBe('100');
+    const bell = await request(app).get('/api/bucket-notifications').set('Authorization', VALID_TOKEN);
+    expect(bell.headers['x-ratelimit-limit']).toBe('100');
+  });
+
+  it('REFUSES the chat POST once its own bucket is empty, and still serves the list and the thread', async () => {
+    const { consumeToken } = await import('../lib/rate-limit.js');
+    const bucket = `bucket-messages:user:${makeAdmin().id}`;
+    for (let i = 0; i < 20; i += 1) {
+      consumeToken(bucket, { limit: 20, windowSec: 60, maxKeys: 100_000 }, Date.now());
+    }
+    const app = createAuthedApp(makeAdmin());
+    const post = await request(app)
+      .post(`/api/buckets/${B}/candidates/${C}/messages`)
+      .set('Authorization', VALID_TOKEN)
+      .send({ mark: 'yes' });
+    expect(post.status).toBe(429);
+    expect(post.body.error.type).toBe('rate_limit_exceeded');
+    const thread = await request(app)
+      .get(`/api/buckets/${B}/candidates/${C}/messages`)
+      .set('Authorization', VALID_TOKEN);
+    expect(thread.status).not.toBe(429);
+    const list = await request(app).get('/api/buckets').set('Authorization', VALID_TOKEN);
+    expect(list.status).not.toBe(429);
+  });
+});

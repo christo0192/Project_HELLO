@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeModelText } from '../text.js';
+import { CONTINUOUS_REPLY_MAX_CHARS, normalizeContinuousText, normalizeModelText } from '../text.js';
 
 describe('normalizeModelText (design 5.3, server half)', () => {
   it('keeps plain text, bold and lists', () => {
@@ -55,5 +55,18 @@ describe('normalizeModelText (design 5.3, server half)', () => {
     const out = normalizeModelText('<a href="https://x">x</a> ![i](u) [l](u) <script>s</script>');
     expect(out).not.toMatch(/<\/?[a-z]/i);
     expect(out).not.toMatch(/\]\(/);
+  });
+});
+
+describe('normalizeContinuousText (calibration slice 2)', () => {
+  it('keeps headings (deeper ones as ###) and tables; links, images and HTML still go', () => {
+    const out = normalizeContinuousText('# Top\n#### Deep\n\n| Job | People |\n|---|---|\n| [Sales](https://x.example) | <b>4</b> |\n\n![img](https://x.example/i.png)');
+    expect(out).toBe('# Top\n### Deep\n\n| Job | People |\n|---|---|\n| Sales | 4 |\n\nimg');
+    expect(normalizeModelText('# Top')).toBe('Top');
+  });
+
+  it('caps at 64,000 characters, not 4,000', () => {
+    expect(normalizeContinuousText('a'.repeat(10_000))).toHaveLength(10_000);
+    expect(normalizeContinuousText('a'.repeat(70_000))).toHaveLength(CONTINUOUS_REPLY_MAX_CHARS);
   });
 });
