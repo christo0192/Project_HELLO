@@ -90,6 +90,8 @@ interface FixtureCandidate {
   /** Calibration slice 1: the Candidates page group and the Ashby decision of the row. */
   group?: string | null;
   ta_decision?: string | null;
+  /** S2: metric keys whose rating was given under an earlier definition (the list's rubric filter never counts those). */
+  rated_under_earlier_definition?: string[];
   session_id: string | null;
   summary: string | null;
   metrics: Array<{ key: string; name: string; score: number; rationale: string }>;
@@ -112,6 +114,11 @@ function candidateRoutes(dir: URL): FixtureRoutes {
       role_id: file.role_id, created_at: c.created_at, latest_recommendation: c.verdict, latest_score: c.score, ashby_job_status: 'enabled', ashby_job_id: file.job_id,
       phone_state: c.session_id ? 'completed' : 'queued', review_state: c.verdict ? 'not_reviewed' : null,
       group: c.group ?? null, group_sub: null, ta_decision: c.ta_decision ?? null,
+      // S2: the scorecard date and the rubric ratings as the list's rows carry them (0194: {role_id, ratings: {key: [level, definition]}}).
+      scorecard_at: c.scored_at ?? null,
+      rubric: c.metrics.length > 0
+        ? { role_id: file.role_id, ratings: Object.fromEntries(c.metrics.map((m) => [m.key, [m.score, c.rated_under_earlier_definition?.includes(m.key) ? 'def-earlier' : 'def-current']])) }
+        : null,
     });
     const sessions = c.session_id ? [{ id: c.session_id, status: 'completed', interview_round_id: null, started_at: c.scored_at, candidate_words: 300 }] : [];
     const assessments = c.session_id && c.verdict
@@ -333,10 +340,40 @@ function candidatePage(all: ReadonlyArray<Record<string, unknown>>, b: Record<st
     && (!b.role || r.role_id === b.role)
     && (!b.job || r.ashby_job_id === b.job)
     && (!q || `${String(r.name ?? '')} ${String(r.email ?? '')}`.toLowerCase().includes(q)));
+  // S2: the scorecard date (India days, inclusive) and the rubric ticks (only with a job, as the list: 0194), both as the list reads them.
+  const day = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  const from = day(b.scored_from);
+  const to = day(b.scored_to);
+  const inWindow = (r: Record<string, unknown>): boolean => {
+    if (!from && !to) return true;
+    if (typeof r.scorecard_at !== 'string') return false;
+    const ist = istToday(Date.parse(r.scorecard_at));
+    return (!from || ist >= from) && (!to || ist <= to);
+  };
+  const ticks = b.job && typeof b.rubric === 'string'
+    ? b.rubric.split(';').flatMap((entry) => {
+      const at = entry.indexOf(':');
+      return at < 0 ? [] : [{ key: entry.slice(0, at), levels: entry.slice(at + 1).split('.').map(Number) }];
+    })
+    : [];
+  const rated = (r: Record<string, unknown>): boolean => {
+    const ratings = (r.rubric as { ratings?: Record<string, [number, string]> } | null)?.ratings;
+    return ticks.every((t) => {
+      const entry = ratings?.[t.key];
+      return !!entry && entry[1] === 'def-current' && t.levels.includes(entry[0]);
+    });
+  };
+  const matched = rows.filter((r) => inWindow(r) && rated(r));
   const size = [10, 25, 50].includes(Number(b.size)) ? Number(b.size) : 10;
+  const pageNo = Number.isInteger(Number(b.page)) && Number(b.page) > 0 ? Number(b.page) : 1;
+  const offset = (pageNo - 1) * size;
+  const capped = offset >= 2000;
   return {
     status: 200,
-    body: { rows: rows.slice(0, size), page: 1, size, total: rows.length, total_capped: false, has_more: rows.length > size, capped: false, page_limit: 1, anchor_missing: false, facts_as_of: null, pending_refresh: 0 },
+    body: {
+      rows: capped ? [] : matched.slice(offset, offset + size), page: pageNo, size, total: capped ? null : matched.length, total_capped: false,
+      has_more: !capped && matched.length > offset + size, capped, page_limit: Math.floor(2000 / size), anchor_missing: false, facts_as_of: null, pending_refresh: 0,
+    },
   };
 }
 
