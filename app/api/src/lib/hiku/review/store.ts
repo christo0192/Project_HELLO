@@ -20,6 +20,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { chunkIds } from '../../id-batches.js';
 import { createLogger } from '../../logger.js';
 import { HikuStoreError } from '../store.js';
 import type { ConfidenceBasis } from './confidence.js';
@@ -381,4 +382,120 @@ export function decideReuse(input: ReuseInput): ReuseDecision {
   const missing = [...new Set(input.askedCriterionKeys)].filter((k) => !have.has(k));
   if (missing.length > 0) reasons.push('criteria_missing');
   return reasons.length === 0 ? { action: 'reuse', review } : { action: 'review', reasons, missingCriterionKeys: missing };
+}
+
+// ── runs, bulk reads and the day's spend (the reviewer job and the tools) ──
+
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface ReviewRun {
+  id: string;
+  requestedBy: string;
+  conversationId: string | null;
+  candidateCount: number;
+  criteria: Criterion[];
+  status: RunStatus;
+  costUsd: number;
+  createdAt: string;
+}
+
+/** What the job and the tools need from the review tables (a memory double in tests). */
+export interface ReviewDb {
+  /** The current review of each candidate that has one, with its criteria. */
+  current(candidateIds: readonly string[]): Promise<Map<string, StoredReview>>;
+  /** The current reviews that were made by one run. */
+  ofRun(runId: string): Promise<StoredReview[]>;
+  store(review: NewReview, criteria: readonly NewReviewCriterion[]): Promise<StoreResult>;
+  createRun(input: { requestedBy: string; conversationId: string | null; candidateCount: number; criteria: readonly Criterion[] }): Promise<string>;
+  getRun(runId: string): Promise<ReviewRun | null>;
+  setRunStatus(runId: string, status: RunStatus): Promise<void>;
+  addRunCost(runId: string, usd: number): Promise<void>;
+  /** USD charged by runs created at or after an instant (the day's review spend). */
+  spendSince(sinceIso: string): Promise<number>;
+}
+
+const RUN_COLUMNS = 'id, requested_by, conversation_id, candidate_count, criteria, status, cost_usd, created_at';
+const RUN_STATUSES: readonly string[] = ['queued', 'running', 'done', 'failed', 'cancelled'];
+
+function toRun(row: Row): ReviewRun {
+  const id = str(row.id);
+  const by = str(row.requested_by);
+  const status = str(row.status);
+  const created = str(row.created_at);
+  if (!id || !by || !status || !RUN_STATUSES.includes(status) || !created || typeof row.candidate_count !== 'number') throw new HikuStoreError('hiku_review_bad_row');
+  const criteria = (Array.isArray(row.criteria) ? row.criteria : []).flatMap((c) => {
+    const o = c && typeof c === 'object' ? (c as Row) : null;
+    return o && str(o.key) && str(o.label) ? [{ key: str(o.key)!, label: str(o.label)! }] : [];
+  });
+  return { id, requestedBy: by, conversationId: str(row.conversation_id), candidateCount: row.candidate_count, criteria, status: status as RunStatus, costUsd: Number(row.cost_usd) || 0, createdAt: created };
+}
+
+export function createSupabaseReviewDb(client: SupabaseClient, log?: ReviewStoreLog): ReviewDb {
+  async function withCriteria(rows: readonly Row[]): Promise<StoredReview[]> {
+    const ids = rows.map((r) => str(r.id)).filter((x): x is string => x !== null);
+    const byReview = new Map<string, Row[]>();
+    for (const chunk of chunkIds(ids)) {
+      const { data, error } = await client.from('hiku_review_criteria').select(`review_id, ${CRITERION_COLUMNS}`).in('review_id', chunk);
+      if (error) throw new HikuStoreError('hiku_review_read');
+      for (const c of (data ?? []) as Row[]) {
+        const k = str(c.review_id);
+        if (k) byReview.set(k, [...(byReview.get(k) ?? []), c]);
+      }
+    }
+    return rows.map((r) => toStoredReview(r, byReview.get(String(r.id)) ?? []));
+  }
+  return {
+    async current(candidateIds) {
+      const out = new Map<string, StoredReview>();
+      for (const chunk of chunkIds([...new Set(candidateIds)], 50)) {
+        const { data, error } = await client.from('hiku_candidate_reviews').select(REVIEW_COLUMNS).in('candidate_id', chunk).is('superseded_at', null);
+        if (error) throw new HikuStoreError('hiku_review_read');
+        for (const r of await withCriteria((data ?? []) as Row[])) out.set(r.candidateId, r);
+      }
+      return out;
+    },
+    async ofRun(runId) {
+      const { data, error } = await client.from('hiku_candidate_reviews').select(REVIEW_COLUMNS).eq('run_id', runId).is('superseded_at', null).limit(200);
+      if (error) throw new HikuStoreError('hiku_review_read');
+      return withCriteria((data ?? []) as Row[]);
+    },
+    store: (review, criteria) => storeReview(client, review, criteria, log),
+    async createRun(input) {
+      const { data, error } = await client
+        .from('hiku_review_runs')
+        .insert({ requested_by: input.requestedBy, conversation_id: input.conversationId, candidate_count: input.candidateCount, criteria: input.criteria.map((c) => ({ key: c.key, label: c.label })), status: 'queued' })
+        .select('id')
+        .single();
+      const id = str((data as Row | null)?.id);
+      if (error || !id) throw new HikuStoreError('hiku_review_run_insert');
+      return id;
+    },
+    async getRun(runId) {
+      const { data, error } = await client.from('hiku_review_runs').select(RUN_COLUMNS).eq('id', runId).maybeSingle();
+      if (error) throw new HikuStoreError('hiku_review_read');
+      return data ? toRun(data as Row) : null;
+    },
+    async setRunStatus(runId, status) {
+      const { error } = await client.from('hiku_review_runs').update({ status }).eq('id', runId);
+      if (error) throw new HikuStoreError('hiku_review_run_update');
+    },
+    async addRunCost(runId, usd) {
+      if (!(usd > 0)) return;
+      // Optimistic: two jobs of one run may finish together; retry when the cost moved under us.
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const { data, error } = await client.from('hiku_review_runs').select('cost_usd').eq('id', runId).maybeSingle();
+        if (error || !data) throw new HikuStoreError('hiku_review_run_update');
+        const before = Number((data as Row).cost_usd) || 0;
+        const { data: done, error: err2 } = await client.from('hiku_review_runs').update({ cost_usd: Math.round((before + usd) * 1e6) / 1e6 }).eq('id', runId).eq('cost_usd', (data as Row).cost_usd as number).select('id');
+        if (err2) throw new HikuStoreError('hiku_review_run_update');
+        if (Array.isArray(done) && done.length === 1) return;
+      }
+      throw new HikuStoreError('hiku_review_run_update');
+    },
+    async spendSince(sinceIso) {
+      const { data, error } = await client.from('hiku_review_runs').select('cost_usd').gte('created_at', sinceIso).limit(1_000);
+      if (error) throw new HikuStoreError('hiku_review_read');
+      return ((data ?? []) as Row[]).reduce((n, r) => n + (Number(r.cost_usd) || 0), 0);
+    },
+  };
 }
