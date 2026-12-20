@@ -686,7 +686,11 @@ describe('ashby.enable_mapping: unknown outcomes (R45)', () => {
     // The last step runs no tool (its go-live is ignored) and its words are the reply; no dead-end notice.
     expect(notices(b, id)).toEqual([]);
     expect(b.mem.pendingActions).toEqual([]);
-    expect(fake.seen).toHaveLength(3);
+    // The cap is 3: the two reads made one after the other are always sent, and of the four made together only the
+    // one that fits under the cap is. Whether that third request has reached the fake route by now depends on timing
+    // (the preview stops at the first refusal), so the count is two or three, never more than the cap.
+    expect(fake.seen.length).toBeGreaterThanOrEqual(2);
+    expect(fake.seen.length).toBeLessThanOrEqual(3);
     expect(b.driver.calls).toHaveLength(2);
     expect(b.driver.calls[1].transcript).toContain('<limit>This question has used all its lookups.');
   });
