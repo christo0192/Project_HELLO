@@ -417,12 +417,18 @@ export class BrainTurnClient implements HikuTurnDriver {
             case 'tool_call': {
               if (!run) return failed('bad_output', 'tool_call_before_started');
               toolCalls += 1;
+              // The stream is not read while the tool runs, so its heartbeats cannot be seen: the silence limit
+              // is paused for the tool (the wall timer and the caller's cancel still end the run) and starts
+              // again once the result is delivered. A tool slower than the limit used to end the run as lost.
+              clearTimeout(silence);
               const answer = await handlers.onToolCall(event.call);
               const delivered = await this.deliver(run, event.call.callId, answer);
               if (!delivered) {
                 await this.post(run, 'cancel', {}).catch(() => undefined);
                 return failed('spawn_failed', 'tool_result_not_delivered');
               }
+              if (why) return transport();
+              silence = setTimeout(() => stop('silence'), this.silenceMs);
               break;
             }
             case 'done':

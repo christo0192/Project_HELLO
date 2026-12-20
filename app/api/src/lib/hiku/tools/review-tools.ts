@@ -66,6 +66,10 @@ const ADMIN = ['admin'] as const;
 async function visibleSet(ids: readonly string[], routes: HikuReviewToolDeps['routes'], ctx: HikuToolContext): Promise<{ visible: Set<string> } | { stop: HikuHandlerResult }> {
   const visible = new Set<string>();
   const queue = [...new Set(ids.map((i) => i.toLowerCase()))];
+  // An admin opens every candidate (lib/candidate-scope.ts: only an interviewer is scoped to their own), so there
+  // is nothing to ask the candidate route: whether a candidate exists, is blocked or restricted is decided by the
+  // service's own precheck. One request per candidate made a list of 20 take about 40 s behind the rate limiter.
+  if (ctx.role === 'admin') return { visible: new Set(queue) };
   let stop: HikuHandlerResult | null = null;
   const worker = async (): Promise<void> => {
     for (;;) {

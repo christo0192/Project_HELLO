@@ -95,17 +95,28 @@ describe('the tools', () => {
     return { service, routes: r, start: defs.find((d) => d.name === 'review.start')!, results: defs.find((d) => d.name === 'review.results')! };
   };
 
-  it('review.start checks each candidate through the transcript tool\'s own route and passes only the visible ones as visible', async () => {
+  it('review.start for an admin makes no request per candidate (an admin opens every candidate: lib/candidate-scope.ts); the service decides who exists', async () => {
     const t = tools();
-    const args = t.start.input.parse({ candidate_ids: [uuid(11), uuid(12)], criteria: [{ label: 'Why are they leaving?' }] });
+    const ids = Array.from({ length: 60 }, (_, i) => uuid(100 + i));
+    const args = t.start.input.parse({ candidate_ids: ids, criteria: [{ label: 'Why are they leaving?' }] });
     const out = await t.start.handler(args, ctx);
+    expect(out.status).toBe('ok');
+    expect(t.routes.call).not.toHaveBeenCalled();
+    const passed = (t.service.start.mock.calls as unknown as unknown[][])[0]![0] as unknown as { visible: Set<string>; criteria: Array<{ key: string; label: string }>; userId: string };
+    expect([...passed.visible].sort()).toEqual([...ids].sort());
+    expect(passed.criteria).toEqual([{ key: criterionKeyFor('Why are they leaving?'), label: 'Why are they leaving?' }]);
+    expect(passed.userId).toBe(ctx.userId);
+  });
+
+  it('any other role is checked candidate by candidate through the candidate page\'s own route', async () => {
+    const t = tools();
+    const args = t.start.input.parse({ candidate_ids: [uuid(11), uuid(12)], criteria: [] });
+    const out = await t.start.handler(args, { ...ctx, role: 'interviewer' } as never);
     expect(out.status).toBe('ok');
     expect(t.routes.call).toHaveBeenCalledTimes(2);
     expect(t.routes.call.mock.calls[0]![1]).toBe('/api/candidates/:id');
-    const passed = (t.service.start.mock.calls as unknown as unknown[][])[0]![0] as unknown as { visible: Set<string>; criteria: Array<{ key: string; label: string }>; userId: string };
+    const passed = (t.service.start.mock.calls as unknown as unknown[][])[0]![0] as unknown as { visible: Set<string> };
     expect([...passed.visible]).toEqual([uuid(11)]);
-    expect(passed.criteria).toEqual([{ key: criterionKeyFor('Why are they leaving?'), label: 'Why are they leaving?' }]);
-    expect(passed.userId).toBe(ctx.userId);
   });
 
   it('accepts any question or check, up to 8, and refuses a criterion about a protected characteristic before any call', async () => {
@@ -132,10 +143,16 @@ describe('the tools', () => {
     const t = tools();
     expect(t.results.input.safeParse({ run_id: uuid(5), wait_s: 16 }).success).toBe(false);
     expect(t.results.input.safeParse({}).success).toBe(false);
-    const none = await t.results.handler(t.results.input.parse({ candidate_ids: [uuid(12)] }), ctx);
+    // A scoped role is checked candidate by candidate; an admin opens every candidate and is asked nothing.
+    const scoped = { ...ctx, role: 'interviewer' } as never;
+    const none = await t.results.handler(t.results.input.parse({ candidate_ids: [uuid(12)] }), scoped);
     expect(none).toMatchObject({ status: 'failed', code: 'not_visible' });
-    await t.results.handler(t.results.input.parse({ candidate_ids: [uuid(11), uuid(12)], wait_s: 15 }), ctx);
+    await t.results.handler(t.results.input.parse({ candidate_ids: [uuid(11), uuid(12)], wait_s: 15 }), scoped);
     expect(t.service.results).toHaveBeenCalledWith({ candidateIds: [uuid(11)], waitSeconds: 15, requestedBy: ctx.userId });
+    t.routes.call.mockClear();
+    await t.results.handler(t.results.input.parse({ candidate_ids: [uuid(11), uuid(12)], wait_s: 15 }), ctx);
+    expect(t.routes.call).not.toHaveBeenCalled();
+    expect(t.service.results).toHaveBeenLastCalledWith({ candidateIds: [uuid(11), uuid(12)], waitSeconds: 15, requestedBy: ctx.userId });
   });
 
   it('an unknown run is run_not_found', async () => {
