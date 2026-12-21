@@ -22,6 +22,9 @@
 -- T21-T22  X3: a tap ends the gate's own park, never another hold
 -- T23-T24  M1 (typed "call me now" on an open cold question), M2 (tomorrow / STOP confirmation, then a tap)
 -- T25      X2: a tap notice is not "in flight" until its last 10 minutes, so the planner keeps going
+-- T26-T29  fix round 1: FX-1 the questions grace and an infra backoff are never shortened; FX-4 "missed"
+--          only after a call that rang; FX-5 lapsed outside hours / under a halt; FX-6 a changed number;
+--          FX-7 the button after the switch went off
 -- =====================================================================
 
 set client_min_messages = notice;
@@ -325,6 +328,14 @@ begin
     p_chat, p_at);
 end;
 $$;
+-- The "Call me now" button from the thread's own number (after the candidate's number changed: FX-6).
+create function _wt.tap_btn_old(p_eng uuid, p_at timestamptz) returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in.' || gen_random_uuid()::text),
+    'from_sha', (_wt.thread(p_eng)).recipient_sha256,
+    'kind', 'button', 'choice', 'yes', 'label', 'yes', 'tap', true,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))), false, p_at);
+$$;
 -- The "Call me now" button.
 create function _wt.tap_btn(p_eng uuid, p_at timestamptz) returns jsonb language sql as $$
   select _wt.inbound(p_eng, 'button', 'yes', null, null, p_at, true);
@@ -409,8 +420,9 @@ begin
   r := _wt.tap_btn(e, _wt.at(2, 3));
   perform _wt.ok(s, 'button_ack', _wt.act(r, 'ack') = 1, r::text);
   t := _wt.thread(e);
+  -- FX-7: the (already sent) button after the switch went off gets today's Yes acknowledgement, never silence
   perform _wt.ok(s, 'nothing_written', t.tap_at is null and t.tap_outcome is null and t.tap_count_day = 0
-    and _wt.all_replies(e) = 0);
+    and _wt.all_replies(e) = 1 and _wt.replies(e, 'yes_soon') = 1);
   perform _wt.ok(s, 'still_waits', _wt.gate(e, _wt.at(2, 4)) = 'wa_wait');
   -- a typed "abhi call karo" (class other + tap) goes to the chat as today
   r := _wt.inbound(e, 'text', null, 'other', 'abhi call karo', _wt.at(2, 5), true, true);
@@ -770,14 +782,17 @@ begin
     where m.thread_id = th and m.reply_code = 'chat_tap' and c.body = offer and c.direction = 'out'));
   -- again within 30 minutes: plain, no button
   r := screening_v2.whatsapp_chat_settle_tap(th, _wt.at(16, 20), 'reply', offer, null, _wt.at(16, 21));
-  perform _wt.ok(s, 'gap_plain', not (r->>'tap')::boolean and _wt.replies(e, 'chat_tap') = 1 and _wt.replies(e, 'chat') = 2, r::text);
+  -- FX-2: inside the gap nothing is settled (the API sends other words): never the offer without its button
+  perform _wt.ok(s, 'gap_plain', r->>'status' = 'no_offer' and r->>'reason' = 'gap' and not (r->>'tap')::boolean
+    and _wt.replies(e, 'chat_tap') = 1 and _wt.replies(e, 'chat') = 1, r::text);
   -- after 30 minutes: the button again
   r := screening_v2.whatsapp_chat_settle_tap(th, _wt.at(16, 34), 'reply', offer, null, _wt.at(16, 35));
   perform _wt.ok(s, 'after_gap', (r->>'tap')::boolean and _wt.replies(e, 'chat_tap') = 2, r::text);
   -- switch off: never the button
   perform _wt.tap(false);
   r := screening_v2.whatsapp_chat_settle_tap(th, _wt.at(16, 80), 'reply', offer, null, _wt.at(16, 81));
-  perform _wt.ok(s, 'off_plain', not (r->>'tap')::boolean and _wt.replies(e, 'chat_tap') = 2, r::text);
+  perform _wt.ok(s, 'off_plain', r->>'status' = 'no_offer' and r->>'reason' = 'off' and not (r->>'tap')::boolean
+    and _wt.replies(e, 'chat_tap') = 2 and _wt.replies(e, 'chat') = 1, r::text);
   -- a handoff is today's handoff
   perform _wt.tap(true);
   r := screening_v2.whatsapp_chat_settle_tap(th, _wt.at(16, 120), 'handoff', null, null, _wt.at(16, 121));
@@ -979,6 +994,116 @@ begin
   update screening_v2.phone_engagements set updated_at = _wt.at(25, 110) where id = d;
   r := screening_v2.whatsapp_plan(_wt.at(25, 116), 200, 15, 25);
   perform _wt.ok(s, 'plain_stale_holds', not exists (select 1 from screening_v2.whatsapp_messages where engagement_id = d), r::text);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- T26-T29 fix round 1.
+-- ═══════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'T26_fx1_holds_kept'; e uuid; r jsonb; v timestamptz;
+begin
+  -- 0104's candidate-questions grace on a new cold lead: a Yes tap inside it never ends it (soon, no
+  -- stamp); the Yes is written, so the normal read dials when the grace ends
+  e := _wt.cold('wt-t26', '02601', _wt.at(26));
+  perform _wt.tap(true);
+  r := screening_v2.defer_phone_dial_for_questions(e, 150, _wt.at(26, 1));
+  perform _wt.ok(s, 'grace_set', r->>'status' = 'deferred', r::text);
+  v := _wt.next_at(e);
+  r := _wt.tap_btn(e, _wt.at(26, 2));
+  perform _wt.ok(s, 'grace_soon', _wt.act(r, 'tap_soon') = 1, r::text);
+  perform _wt.ok(s, 'grace_kept', _wt.next_at(e) = v and (_wt.thread(e)).tap_at is null
+    and not _wt.listed(e, _wt.at(26, 2)));
+  perform _wt.ok(s, 'yes_written', (_wt.thread(e)).answer = 'yes' and _wt.gate(e, _wt.at(26, 4)) = 'ok');
+  -- an infra backoff of exactly 15 minutes (0083: updated_at = now, next = now + backoff) is kept
+  e := _wt.warm('wt-t26b', '02602', _wt.at(26, 60), true);
+  perform _wt.attempt(e, _wt.at(26, 61), 'abandoned', null, false);
+  update screening_v2.phone_call_attempts set abandon_reason = 'infra_deferred' where engagement_id = e;
+  update screening_v2.phone_engagements set next_eligible_at = _wt.at(26, 77), updated_at = _wt.at(26, 62) where id = e;
+  r := _wt.tap_btn(e, _wt.at(26, 63));
+  perform _wt.ok(s, 'infra_soon', _wt.act(r, 'tap_soon') = 1 and _wt.next_at(e) = _wt.at(26, 77)
+    and (_wt.thread(e)).tap_at is null, r::text);
+  -- a 15-minute hold some other writer set without updated_at (not the gate's shape) is kept as well
+  e := _wt.warm('wt-t26c', '02603', _wt.at(26, 90), true);
+  update screening_v2.phone_engagements set next_eligible_at = _wt.at(26, 100) where id = e;
+  r := _wt.tap_btn(e, _wt.at(26, 91));
+  perform _wt.ok(s, 'unknown_hold_soon', _wt.act(r, 'tap_soon') = 1 and _wt.next_at(e) = _wt.at(26, 100), r::text);
+  -- (the gate's own park is still ended: T21)
+end;
+$$;
+
+do $$
+declare s constant text := 'T27_fx45_followups'; ep uuid; eh uuid; ew uuid; r jsonb;
+begin
+  perform _wt.quiet();
+  perform _wt.route(false, false);
+  perform _wt.wa(true, false);
+  perform _wt.tap(true);
+  ep := _wt.fx('wt-t27p', '02701'); perform _wt.bare(ep, _wt.at(27, -2));
+  ew := _wt.fx('wt-t27w', '02702'); perform _wt.bare(ew, _wt.at(27, -2));
+  update screening_v2.whatsapp_threads set last_inbound_at = _wt.at(27, -1) where application_link_id in (_wt.link_of(ep), _wt.link_of(ew));
+  perform _wt.ok(s, 'p_stamped', _wt.act(_wt.tap_btn(ep, _wt.at(27, 1)), 'tap_stamped') = 1);
+  -- FX-4: the dial failed at the provider: the phone never rang -> no "Sorry I missed you"
+  perform _wt.attempt(ep, _wt.at(27, 2), 'ended', 'provider_error', false);
+  r := screening_v2.whatsapp_tap_followups(_wt.at(27, 5), 20);
+  perform _wt.ok(s, 'never_rang_not_missed', _wt.replies(ep, 'tap_missed') = 0 and (_wt.thread(ep)).tap_followup_at is null, r::text);
+  r := screening_v2.whatsapp_tap_followups(_wt.at(27, 12), 20);
+  perform _wt.ok(s, 'never_rang_lapsed', _wt.replies(ep, 'tap_missed') = 0 and _wt.replies(ep, 'tap_lapsed') = 1, r::text);
+  -- FX-5: stamped at 20:57 IST, lapsed after 21:00: the out-of-hours text, no "tap again"
+  perform _wt.ok(s, 'w_stamped', _wt.act(_wt.tap_btn(ew, _wt.at(27, 712)), 'tap_stamped') = 1);
+  r := screening_v2.whatsapp_tap_followups(_wt.at(27, 723), 20);
+  perform _wt.ok(s, 'night_lapse_out_of_hours', _wt.replies(ew, 'tap_lapsed') = 0 and _wt.replies(ew, 'tap_out_of_hours') = 1, r::text);
+  -- FX-5: lapsed while dialling is halted: the soon text
+  eh := _wt.fx('wt-t27h', '02703'); perform _wt.bare(eh, _wt.at(28, -2));
+  update screening_v2.whatsapp_threads set last_inbound_at = _wt.at(28, -1) where application_link_id = _wt.link_of(eh);
+  perform _wt.ok(s, 'h_stamped', _wt.act(_wt.tap_btn(eh, _wt.at(28, 1)), 'tap_stamped') = 1);
+  update screening_v2.phone_control set halted_at = _wt.at(28, 2), halt_reason = 'operator_pause', halt_actor_id = _wt.actor()
+   where control_key = 'default';
+  r := screening_v2.whatsapp_tap_followups(_wt.at(28, 12), 20);
+  perform _wt.ok(s, 'halted_lapse_soon', _wt.replies(eh, 'tap_lapsed') = 0 and _wt.replies(eh, 'tap_soon') = 1, r::text);
+  update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null where control_key = 'default';
+end;
+$$;
+
+do $$
+declare s constant text := 'T28_fx6_number_changed'; e uuid; ec uuid; r jsonb; t screening_v2.whatsapp_threads%rowtype; v timestamptz;
+begin
+  e := _wt.warm('wt-t28', '02801', _wt.at(28, 60), true);
+  perform _wt.tap(true);
+  update screening_v2.candidates set phone_e164 = '+919990028019' where id = _wt.cand_of(e);
+  v := _wt.next_at(e);
+  r := _wt.tap_btn_old(e, _wt.at(28, 62));
+  perform _wt.ok(s, 'closed', _wt.act(r, 'tap_closed') = 1, r::text);
+  t := _wt.thread(e);
+  perform _wt.ok(s, 'no_stamp_team', t.tap_at is null and t.needs_team and _wt.replies(e, 'tap_closed') = 1
+    and _wt.next_at(e) is not distinct from v and not _wt.listed(e, _wt.at(28, 63)));
+  -- a cold Yes tap from the old number writes no Yes either
+  ec := _wt.cold('wt-t28c', '02802', _wt.at(28, 90));
+  perform _wt.tap(true);
+  update screening_v2.candidates set phone_e164 = '+919990028029' where id = _wt.cand_of(ec);
+  r := _wt.tap_btn_old(ec, _wt.at(28, 92));
+  perform _wt.ok(s, 'cold_closed', _wt.act(r, 'tap_closed') = 1 and (_wt.thread(ec)).answer is null
+    and (_wt.thread(ec)).tap_at is null, r::text);
+end;
+$$;
+
+do $$
+declare s constant text := 'T29_fx7_button_after_off'; e uuid; r jsonb;
+begin
+  e := _wt.warm('wt-t29', '02901', _wt.at(29, 1), true);
+  perform _wt.tap(false);
+  r := _wt.tap_btn(e, _wt.at(29, 3));
+  perform _wt.ok(s, 'ack', _wt.act(r, 'ack') = 1, r::text);
+  perform _wt.ok(s, 'yes_soon_once', _wt.replies(e, 'yes_soon') = 1 and (_wt.thread(e)).tap_at is null
+    and _wt.gate(e, _wt.at(29, 4)) = 'wa_wait');
+  r := _wt.tap_btn(e, _wt.at(29, 5));
+  perform _wt.ok(s, 'not_twice', _wt.act(r, 'ack') = 1 and _wt.replies(e, 'yes_soon') = 1, r::text);
+  -- after 21:00 IST: today's out-of-hours Yes text
+  r := _wt.tap_btn(e, _wt.at(29, 750));
+  perform _wt.ok(s, 'night', _wt.replies(e, 'yes_out_of_hours') = 1, r::text);
+  -- a typed "call me now" with the switch off is still today's chat / Yes path (not this)
+  r := _wt.inbound(e, 'text', null, 'other', 'call me now', _wt.at(29, 751), true, true);
+  perform _wt.ok(s, 'typed_unchanged', _wt.act(r, 'ack') = 0, r::text);
 end;
 $$;
 

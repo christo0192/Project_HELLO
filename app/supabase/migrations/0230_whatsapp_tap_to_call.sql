@@ -47,6 +47,16 @@
 -- tomorrow; halt, test gate, fleet cap -> soon; nothing is stamped then. admit_phone_attempt still
 -- decides every dial: the stamp only orders the queue.
 --
+-- HALF ON (FX-8): WHATSAPP_TAP_ENABLED (API env) is the deploy arm; whatsapp_control.tap_on the runtime
+-- switch. Roll out env first, switch second; roll back switch first. tap_on true with the env unset
+-- stamps taps the gate honours but no urgent read or follow-up runs: the sender tick logs the code
+-- whatsapp_tap_half_on (once per process), and the staff switch route (next PR) refuses tap_on then.
+-- FIX ROUND 1: FX-1 the press shortens only a hold shaped like the gate's own park (never 0104's
+-- questions grace, never an infra backoff); FX-4 "missed" only after a call that rang; FX-5 a lapsed
+-- tap outside hours / under a hold gets the out-of-hours / soon text; FX-6 a tap from a number that is
+-- no longer the candidate's never stamps, writes no Yes, closes (team looks); FX-7 a warm "Call me now"
+-- button tapped after the switch went off gets today's Yes acknowledgement (yes_soon / yes_out_of_hours).
+--
 -- DEPLOY: additive. Nullable or constant-default columns, constraints added NOT VALID then validated,
 -- function declarations. No custom SET clause (the migration role is not a superuser). Forward only,
 -- re-runnable. ROLLBACK: tap_on off (taps act as today's Yes / ack; a delivered tap notice keeps its
@@ -352,6 +362,10 @@ begin
       v_out := 'closed';
     elsif v_eng.terminal_at is not null then
       v_out := 'closed';
+    elsif v_cand.phone_e164 is null or screening_v2.sha256_hex(v_cand.phone_e164) <> v_thr.recipient_sha256 then
+      -- FX-6: the tap came from a number that is no longer the candidate's (the reply claim's
+      -- number_changed test): never stamp, never dial the new number; the team looks.
+      v_out := 'closed';
     elsif v_eng.state in ('dialing', 'in_call', 'reconnecting') then
       v_out := 'in_call';
     elsif exists (select 1 from screening_v2.phone_suppressions s1
@@ -441,11 +455,23 @@ begin
         -- X3: the WhatsApp gate's own park (admission parks a gated row until the notice wait ends, else
         -- 15 minutes) on a cycle never dialled is the candidate's own wait: a tap ends it. Callback,
         -- pacing and lease holds all follow an attempt, so they are never shortened.
+        -- FX-1: ONLY a hold provably written by that park. The park (0216 gate hunk) writes updated_at =
+        -- its own now and next_eligible_at = that now + 15 minutes or the notice's wait end, so the hold
+        -- must carry one of those two shapes. 0104's candidate-questions grace never writes updated_at
+        -- (so its hold never has the shape); an infra backoff (0083) writes updated_at + 60..3600 s, so
+        -- any cycle with an infra_deferred attempt in the last hour is never shortened. Anything else
+        -- (or a hold whose writer cannot be told) is kept: the tap answers soon.
         v_park := v_eng.state = 'eligible'
                   and v_eng.next_eligible_at is not null
                   and not screening_v2.whatsapp_cycle_announced(v_eng.id, p_now)
                   and v_eng.next_eligible_at <= greatest(p_now + interval '15 minutes',
-                                                         coalesce(screening_v2.whatsapp_wait_until(v_eng.id, p_now), p_now));
+                                                         coalesce(screening_v2.whatsapp_wait_until(v_eng.id, p_now), p_now))
+                  and (v_eng.next_eligible_at = v_eng.updated_at + interval '15 minutes'
+                       or v_eng.next_eligible_at = screening_v2.whatsapp_wait_until(v_eng.id, p_now))
+                  and not exists (select 1 from screening_v2.phone_call_attempts a
+                                   where a.engagement_id = v_eng.id
+                                     and a.abandon_reason = 'infra_deferred'
+                                     and coalesce(a.ended_at, a.admitted_at) > p_now - interval '1 hour');
         if v_eng.state = 'eligible' and v_eng.next_eligible_at > p_now
            and v_eng.state_reason is distinct from 'call_now' and not v_park then
           v_out := 'soon';          -- N18: any other hold is kept
@@ -565,7 +591,11 @@ begin
     update screening_v2.whatsapp_threads set tap_day = v_today, tap_count_day = 0 where id = v_thr.id;
     v_thr.tap_count_day := 0;
   end if;
-  if v_thr.lane = 'cold' and v_thr.answer is null then
+  -- FX-6: a tap from a number that is no longer the candidate's writes no Yes (the press answers closed).
+  if v_thr.lane = 'cold' and v_thr.answer is null
+     and exists (select 1 from screening_v2.candidates c
+                  where c.id = v_eng.candidate_id and c.phone_e164 is not null
+                    and screening_v2.sha256_hex(c.phone_e164) = v_thr.recipient_sha256) then
     update screening_v2.whatsapp_threads
        set answer = 'yes', answer_at = coalesce(p_at, p_now), answer_source = p_source
      where id = v_thr.id;
@@ -656,7 +686,9 @@ $$;
 --   a call since the tap reached the person                 -> reached: no message, marked
 --   a call since the tap that did not (no answer, busy,
 --   voicemail, declined, unanswered)                        -> missed: tap_missed (with the button)
---   no call since the tap and the ttl is over               -> lapsed: tap_lapsed (with the button)
+--   no call that rang since the tap and the ttl is over    -> lapsed: tap_lapsed (with the button);
+--                                                              hours closed: tap_out_of_hours; dialler
+--                                                              halted or held: tap_soon (FX-5)
 --   no call yet, within the ttl                              -> wait
 -- A message only when whatsapp_tap_offerable (switch on, 24-hour window, not opted out, the cycle still
 -- waiting); either way tap_followup_at = p_now. A cycle closed as opted_out / wrong_number gets nothing.
@@ -704,12 +736,19 @@ begin
     elsif exists (select 1 from screening_v2.phone_call_attempts a
                    where a.engagement_id = r.tap_engagement_id and a.created_at >= r.tap_at
                      and a.state in ('ended', 'abandoned')
-                     and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')) then
+                     and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')
+                     -- FX-4: "Sorry I missed you" only when the phone actually rang; an attempt that never
+                     -- rang (provider_error, window_closed, cancelled, infra) is treated like lapsed.
+                     and a.outcome_class in ('no_answer', 'busy', 'voicemail', 'declined')) then
       v_missed := v_missed + 1;
       v_code := 'tap_missed';
     elsif r.tap_at <= p_now - make_interval(mins => screening_v2.whatsapp_tap_ttl_minutes()) then
       v_lapsed := v_lapsed + 1;
-      v_code := 'tap_lapsed';
+      -- FX-5: no "tap again" invitation while no call can be placed: calling hours closed -> the
+      -- out-of-hours text; dialling halted or held (test gate, fleet cap) -> the soon text.
+      v_code := case when not screening_v2.phone_ist_window_open(p_now) then 'tap_out_of_hours'
+                     when screening_v2.whatsapp_warm_hold(p_now) then 'tap_soon'
+                     else 'tap_lapsed' end;
     else
       continue;
     end if;
@@ -731,7 +770,8 @@ $$;
 -- 'chat_tap'), turns that reply into 'chat_tap' (the same words with the Call me now button). One
 -- transaction: the sender never sees the plain row. The answer gains `tap` (true when the button went).
 -- The API calls this only for the model's `now` proposal, with the fixed offer text; a normal chat
--- reply goes through whatsapp_chat_settle and stays plain.
+-- reply goes through whatsapp_chat_settle and stays plain. FX-2: a reply whose button cannot go is not
+-- settled here (no_offer); the API then settles other words through whatsapp_chat_settle.
 create or replace function screening_v2.whatsapp_chat_settle_tap(
   p_thread_id  uuid,
   p_claimed_at timestamptz,
@@ -748,6 +788,19 @@ declare
   v_res jsonb;
   v_msg uuid;
 begin
+  -- FX-2: the offer text names the button, so it never goes without it. When the button cannot go (the
+  -- thread cannot be offered a call, or an offer went within the gap) nothing is settled: the answer is
+  -- no_offer (reason off / gap) and the API settles the model's own words or the gap line instead.
+  if p_kind = 'reply' and p_text is not null and btrim(p_text) <> '' then
+    if not screening_v2.whatsapp_tap_offerable(p_thread_id, p_now) then
+      return jsonb_build_object('status', 'no_offer', 'reason', 'off', 'tap', false);
+    end if;
+    if exists (select 1 from screening_v2.whatsapp_messages m
+                where m.thread_id = p_thread_id and m.purpose = 'reply' and m.reply_code = 'chat_tap'
+                  and m.created_at > p_now - make_interval(mins => screening_v2.whatsapp_tap_offer_gap_minutes())) then
+      return jsonb_build_object('status', 'no_offer', 'reason', 'gap', 'tap', false);
+    end if;
+  end if;
   v_res := screening_v2.whatsapp_chat_settle(p_thread_id, p_claimed_at, p_kind, p_text, p_action, p_now);
   if v_res ->> 'status' = 'ok' and v_res ->> 'sent' = 'chat'
      and screening_v2.whatsapp_tap_offerable(p_thread_id, p_now)
@@ -1372,6 +1425,23 @@ begin
   if screening_v2.whatsapp_tap_takes(p_thread_id, v_action, p_source, p_now) then
     return screening_v2.whatsapp_tap_apply(p_thread_id, v_action, p_source, p_at, p_paused, p_chat_enabled, p_now);
   end if;
+  -- FX-7: the warm "Call me now" button after the switch went off: today's warm Yes (clears a
+  -- confirmation) plus today's Yes acknowledgement text (yes_out_of_hours, else yes_soon: the notice
+  -- keeps its wait, so never "shortly"), at most once per whatsapp_tap_offer_gap_minutes().
+  if v_action = 'tap_off' then
+    update screening_v2.whatsapp_threads
+       set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+     where id = v_thr.id and pending_confirm in ('yes', 'no', 'tomorrow');
+    if v_eng.id is not null and v_eng.terminal_at is null
+       and not exists (select 1 from screening_v2.whatsapp_messages m
+                        where m.thread_id = v_thr.id and m.purpose = 'reply'
+                          and m.reply_code in ('yes_soon', 'yes_out_of_hours')
+                          and m.created_at > p_now - make_interval(mins => screening_v2.whatsapp_tap_offer_gap_minutes())) then
+      perform screening_v2.whatsapp_queue_reply(
+        v_thr.id, case when screening_v2.phone_ist_window_open(p_now) then 'yes_soon' else 'yes_out_of_hours' end, p_now);
+    end if;
+    return 'ack';
+  end if;
   -- ▲ 0230 tap dispatch
   v_open := v_thr.lane = 'cold' and v_thr.answer is null and v_thr.closed_reason is null;
 
@@ -1709,6 +1779,13 @@ begin
        and exists (select 1 from screening_v2.whatsapp_threads t where t.id = v_thr and t.lane in ('warm', 'cold')) then
       v_action := 'now';
     end if;
+    -- FX-7: a "Call me now" button tapped on a warm thread after the switch went off (the button was
+    -- sent while it was on) is acknowledged as a Yes is answered on a cold question, never silence.
+    if v_item ->> 'tap' = 'true' and v_kind = 'button' and v_action = 'yes'
+       and not screening_v2.whatsapp_tap_on()
+       and exists (select 1 from screening_v2.whatsapp_threads t where t.id = v_thr and t.lane = 'warm') then
+      v_action := 'tap_off';
+    end if;
     -- ▲ 0230 tap map
     v_done := screening_v2.whatsapp_apply_action(
       v_thr, v_action, case when v_kind = 'button' then 'button' else 'text' end,
@@ -1738,7 +1815,11 @@ comment on function screening_v2.whatsapp_chat_settle_tap(uuid, timestamptz, tex
   '0230 "Call me now" (R-1): the chat''s offer; whatsapp_chat_settle plus the button at most once per '
   'whatsapp_tap_offer_gap_minutes() per thread.';
 comment on function screening_v2.set_whatsapp_tap_switch(boolean, integer, integer, uuid, timestamptz) is
-  '0230 "Call me now": the owner''s switch and the no-tap wait (10..480 minutes); version checked, audited.';
+  '0230 "Call me now": the owner''s switch and the no-tap wait (10..480 minutes); version checked, audited. '
+  'FX-8: the API env flag WHATSAPP_TAP_ENABLED is the deploy arm, this switch the runtime switch. Turn the '
+  'env on first and this on second; turn this off first. tap_on true with the env unset is half on (taps '
+  'stamped, no urgent read, no follow-ups): the sender logs whatsapp_tap_half_on, and the staff switch '
+  'route (next PR) refuses to set it while the API is not armed.';
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- Privileges (X5): 0222's loop, extended to the two 0230 functions outside the whatsapp_ prefix, so
