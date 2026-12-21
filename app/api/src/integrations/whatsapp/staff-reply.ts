@@ -25,6 +25,7 @@ export const STAFF_REPLY_CODES = [
 export type StaffReplyCode = (typeof STAFF_REPLY_CODES)[number];
 
 // NUL too: Postgres text cannot hold it (0231 starts at U+0001 for that reason).
+// eslint-disable-next-line no-control-regex
 const BAD_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
 const ZERO_WIDTH = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
 const EMAIL = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/;
