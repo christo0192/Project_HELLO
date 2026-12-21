@@ -48,15 +48,17 @@ export interface AddToBucketBulkProps {
   onAdded: () => void;
   /** What happened, said by the bar (it outlives the selection, which an add clears). */
   onMessage: (message: BulkMessage | null) => void;
+  /** A bucket left out of the menu: the one the list is filtered by (its people are already in it). */
+  excludeId?: string | null;
 }
 
-export function AddToBucketBulk({ candidateIds, onAdded, onMessage }: AddToBucketBulkProps) {
+export function AddToBucketBulk({ candidateIds, onAdded, onMessage, excludeId = null }: AddToBucketBulkProps) {
   const { state, buckets } = useBuckets();
   const owner = useAuthUserId();
   const [dialog, setDialog] = useState(false);
   const setMessage = onMessage;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const mine = buckets.filter((b) => b.mine);
+  const mine = buckets.filter((b) => b.mine && b.id.toLowerCase() !== excludeId);
 
   const addTo = useCallback(
     async (id: string, name: string) => {

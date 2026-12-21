@@ -58,7 +58,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, RefObject } from "react";
-import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import type { NavigateOptions } from "react-router-dom";
 import { api, ApiError } from "../api";
 import {
@@ -130,7 +130,7 @@ import {
 import { BucketsMenu } from "../components/buckets/BucketsMenu";
 import { BucketCheckbox, SelectionBar } from "../components/buckets/SelectionBar";
 import { useBucketSelection } from "../lib/bucket-selection";
-import { useBucketsReady } from "../lib/buckets";
+import { useBucketName, useBucketsReady, useBucketsState } from "../lib/buckets";
 import {
   IntakeBadge,
   INTAKE_TYPE_ORDER,
@@ -207,6 +207,7 @@ import {
   serverFilterParams,
   serverListParams,
   serverRubricFits,
+  useBucketFilterRefused,
   useServerCandidateListMode,
   useServerGroupCapability,
   useServerRubricCapability,
@@ -1006,7 +1007,7 @@ export function CandidatesPage() {
    * the counts answer, an unfiltered empty page says the same.
    */
   const serverRawEmpty = sf
-    ? sf.job_state.all === 0 && jobId === null && !filters.lead
+    ? sf.job_state.all === 0 && jobId === null && !filters.lead && !filters.bucket
     : sp !== null && sp.total === 0 && !hasActiveFilters({ ...filters, roleId: null });
 
   /**
@@ -1143,6 +1144,41 @@ export function CandidatesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [writeSearch],
   );
+
+  /**
+   * 0227, A BUCKET AS A FILTER (owner: "make this as well"). `?bucket=<id>` narrows the list with every other
+   * filter, on the server only: the counts, the colour bar and the walk all take it. Choosing a bucket in the
+   * Buckets dropdown filters in place; its "Open" link still goes to the bucket page. Where the list cannot be
+   * narrowed by it (the legacy list, an API or database before 0227 that answers 422, buckets off), the page
+   * never shows a wider list under its name: the bucket is dropped from the address (no error), and a bucket
+   * just chosen opens its page instead. One the reader cannot open (deleted, no longer shared) is an empty list
+   * from the server, and the page says so.
+   */
+  const navigate = useNavigate();
+  const bucket = filters.bucket ?? null;
+  const bucketsState = useBucketsState();
+  const bucketFilterRefused = useBucketFilterRefused();
+  const bucketName = useBucketName(bucket);
+  const bucketFilterOn = serverMode && !bucketFilterRefused && bucketsState !== "off";
+  const bucketShown = bucketFilterOn ? bucket : null;
+  const bucketMissing = bucketShown !== null && bucketsState === "ready" && bucketName === null;
+  const bucketChosenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!bucket || bucketFilterOn) return;
+    const chosen = bucketChosenRef.current === bucket;
+    bucketChosenRef.current = null;
+    writeSearch((base) => withFilters(base, { bucket: null }), { replace: true });
+    if (chosen) navigate(`/buckets/${bucket}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bucket, bucketFilterOn]);
+  const chooseBucket = useCallback(
+    (id: string | null) => {
+      bucketChosenRef.current = id;
+      applyFilters({ bucket: id });
+    },
+    [applyFilters],
+  );
+  const removeBucket = useCallback(() => applyFilters({ bucket: null }), [applyFilters]);
 
   /** Clear the search now (no debounce) and keep the cursor in the box. */
   const clearSearch = useCallback(() => {
@@ -1425,7 +1461,7 @@ export function CandidatesPage() {
   const visibleText = searchCapped ? `${visibleCount.toLocaleString()}+` : String(visibleCount);
 
   // From the EFFECTIVE job, so an unusable `?job=` never leaves a chip-less row.
-  const active = hasActiveFilters({ ...appliedFilters, jobState: null, jobId, review });
+  const active = hasActiveFilters({ ...appliedFilters, jobState: null, jobId, review, bucket: bucketShown });
   const narrowed = active;
   const roleTitle = roles.find((r) => r.id === roleId)?.title;
 
@@ -1779,7 +1815,11 @@ export function CandidatesPage() {
               className="min-[1280px]:w-[12rem] min-[1280px]:flex-none"
             />
             {/* Candidate buckets: mine, and those colleagues shared with me. Nothing on an API without them. */}
-            <BucketsMenu className="min-[1280px]:flex-none" />
+            <BucketsMenu
+              className="min-[1280px]:max-w-[15rem] min-[1280px]:flex-none"
+              activeId={bucketShown}
+              onFilter={bucketFilterOn ? chooseBucket : undefined}
+            />
             {(serverMode ? sf !== null || sp !== null : candidates) && (
               <CandidateFiltersButton
                 rowRef={filterRowRef}
@@ -1964,6 +2004,13 @@ export function CandidatesPage() {
                 keepFocus={keepFocus}
                 label={`Lead type: ${LEAD_LANE_LABEL[filters.lead]}`}
                 onRemove={() => applyFilters({ lead: null })}
+              />
+            )}
+            {bucketShown && (
+              <FilterChip
+                keepFocus={keepFocus}
+                label={bucketName ? `Bucket: ${bucketName}` : bucketMissing ? "Bucket: not available" : "Bucket"}
+                onRemove={removeBucket}
               />
             )}
             {roleTitle && (
@@ -2248,7 +2295,7 @@ export function CandidatesPage() {
             )}
 
             {/* Outside the table's own block: it stays while a filter matches nobody, and stays in view down the list. */}
-            {bucketsOn && <SelectionBar selection={bucketSelection} />}
+            {bucketsOn && <SelectionBar selection={bucketSelection} excludeBucketId={bucketShown} />}
             {(serverMode ? serverRows.length > 0 : visible.length > 0) && (
               // Server mode keeps the rows on screen while the next page or filter is read: busy, not blank.
               <div ref={tableTopRef} className="scroll-mt-4" aria-busy={serverMode && server.page.loading ? true : undefined}>
@@ -2515,7 +2562,18 @@ export function CandidatesPage() {
               rawCandidates !== null &&
               (rawCandidates.length > 0 || filters.query !== "") &&
               visible.length === 0) &&
-          (filters.query && !hasActiveFilters({ ...filters, query: "" }) ? (
+          (bucketMissing ? (
+            // A bucket deleted, or no longer shared: the server answers it as an empty list and never says which.
+            <EmptyPanel
+              title="This bucket is not available"
+              hint="It may have been deleted, or it is no longer shared with you."
+              action={
+                <Button variant="secondary" size="sm" onClick={removeBucket}>
+                  Remove bucket filter
+                </Button>
+              }
+            />
+          ) : filters.query && !hasActiveFilters({ ...filters, query: "" }) ? (
             <EmptyPanel
               title={`No candidates match “${filters.query}”`}
               hint={
