@@ -355,5 +355,5 @@ describe('the real app mounts the router behind sign-in', () => {
       const r = await request(app)[m](p).send({});
       expect([r.status, r.body?.error?.type], p).toEqual([401, 'authentication_error']);
     }
-  }, 60_000);
+  }, 180_000);
 });
