@@ -86,7 +86,8 @@ interface Base {
   restricted: boolean;
   /** The newest non-R1 assessment's light facts, or null. */
   latest: { id: string; sessionId: string; schemaVersion: unknown; scale: unknown } | null;
-  mode: string | null;
+  /** The `source` of that assessment: `phone` for a phone screening. (A session's `mode` is `live` for a phone call, never `phone`.) */
+  source: string | null;
 }
 
 export function createSupabaseReviewLoader(client: SupabaseClient): ReviewLoader {
@@ -97,13 +98,15 @@ export function createSupabaseReviewLoader(client: SupabaseClient): ReviewLoader
   };
 
   async function readBase(ids: readonly string[]): Promise<Map<string, Base>> {
-    const out = new Map<string, Base>(ids.map((id) => [id, { exists: false, blocked: false, restricted: false, latest: null, mode: null }]));
+    const out = new Map<string, Base>(ids.map((id) => [id, { exists: false, blocked: false, restricted: false, latest: null, source: null }]));
     for (const chunk of chunkIds([...new Set(ids)], READ_CHUNK)) {
-      const [candidates, requests, sessions, assessments] = await Promise.all([
+      // The newest non-R1 assessment is told from the assessment's own `source` (`r1` for Lexy's interviews,
+      // `phone` for a phone screening). Sessions are not read here: one candidate can have hundreds of unscored
+      // dial sessions, more than one read returns.
+      const [candidates, requests, assessments] = await Promise.all([
         read<Row[]>(client.from('candidates').select('id,decision_use_blocked_at').in('id', chunk)),
         read<Row[]>(client.from('data_subject_requests').select('candidate_id').in('candidate_id', chunk).in('request_type', ['restrict', 'delete']).in('request_status', ['pending', 'in_progress', 'fulfilled'])),
-        read<Row[]>(client.from('call_sessions').select('id,candidate_id,mode').in('candidate_id', chunk).is('interview_round_id', null).limit(1_000)),
-        read<Row[]>(client.from('assessments').select('id,session_id,candidate_id,created_at,schema_version,score_scale_max').in('candidate_id', chunk).order('created_at', { ascending: false }).order('id', { ascending: true }).limit(1_000)),
+        read<Row[]>(client.from('assessments').select('id,session_id,candidate_id,created_at,source,schema_version,score_scale_max').in('candidate_id', chunk).order('created_at', { ascending: false }).order('id', { ascending: true }).limit(1_000)),
       ]);
       for (const c of candidates) {
         const b = out.get(String(c.id));
@@ -116,13 +119,12 @@ export function createSupabaseReviewLoader(client: SupabaseClient): ReviewLoader
         const b = out.get(String(r.candidate_id));
         if (b) b.restricted = true;
       }
-      const modeOf = new Map<string, string | null>(sessions.map((s) => [String(s.id), str(s.mode)]));
       for (const a of assessments) {
         const b = out.get(String(a.candidate_id));
         const sid = str(a.session_id);
-        if (!b || b.latest || !sid || !modeOf.has(sid)) continue;
+        if (!b || b.latest || !sid || a.source === 'r1') continue;
         b.latest = { id: String(a.id), sessionId: sid, schemaVersion: a.schema_version, scale: a.score_scale_max };
-        b.mode = modeOf.get(sid) ?? null;
+        b.source = str(a.source);
       }
     }
     return out;
@@ -133,7 +135,7 @@ export function createSupabaseReviewLoader(client: SupabaseClient): ReviewLoader
     if (b.blocked) return 'decision_blocked';
     if (b.restricted) return 'restricted';
     if (!b.latest || Number(b.latest.schemaVersion) !== 2 || Number(b.latest.scale) !== 4) return 'no_screening';
-    if (b.mode !== 'phone') return 'not_phone';
+    if (b.source !== 'phone') return 'not_phone';
     return null;
   };
 
