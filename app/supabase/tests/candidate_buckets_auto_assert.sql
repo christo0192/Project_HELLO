@@ -399,11 +399,11 @@ begin
   -- Stale: a job archived; a metric the job's agent no longer offers; a filter the list no longer reads.
   perform _ba.mkauto('J2', 1, 'Job two', jsonb_build_object('job_id', _ba.xid(32)));
   perform _ba.ok(_ba.rows(_ba.open(1, 'J2')) = array[_ba.cid(4)], 'job two lists candidate 4');
-  update screening_v2.ashby_job_mappings set archived_at = now() where id = _ba.xid(32);
+  update screening_v2.ashby_job_mappings set archived_at = now(), status = 'paused' where id = _ba.xid(32);
   v := _ba.open(1, 'J2');
   perform _ba.ok(v->>'stale' = 'job' and jsonb_array_length(v->'rows') = 0 and (v->>'total')::int = 0 and v->'paused' = 'false'::jsonb,
                  'an archived job: stale job, nobody (never the wider list): ' || v::text);
-  update screening_v2.ashby_job_mappings set archived_at = null where id = _ba.xid(32);
+  update screening_v2.ashby_job_mappings set archived_at = null, status = 'enabled' where id = _ba.xid(32);
   perform _ba.mkauto('RUB', 1, 'Stable ones', jsonb_build_object('job_id', _ba.xid(31),
             'rubric', jsonb_build_array(jsonb_build_object('key', 'stability', 'levels', jsonb_build_array(4)))));
   perform _ba.ok(_ba.open(1, 'RUB')->'stale' = 'null'::jsonb, 'an offered metric is not stale');
