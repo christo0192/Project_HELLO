@@ -24,7 +24,8 @@
  * in the candidate's language, and the database adds the one Call me now button (at most one offer per
  * thread in 30 minutes: inside that gap it answers a plain `chat`). Every other result (reply, handoff,
  * confirm, fallback) settles exactly as before, through `chatSettle`, as plain text. A store without
- * `chatSettleTap` settles the offer text as a plain reply.
+ * `chatSettleTap` settles the offer text as a plain reply. FX-11: when the call is already on its way the
+ * database answers `calling` and queues nothing; then only her own checked words go, or nothing.
  */
 import { proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { modelTemplateText, renderReply } from './render.js';
@@ -234,7 +235,18 @@ export async function runChatTick(deps: {
       settled = typeof deps.store.chatSettleTap === 'function'
         ? await deps.store.chatSettleTap(item.thread_id, item.claimed_at, kind, tapOfferText(language), null, now)
         : { status: 'not_deployed' };
-      if (settled.status === 'no_offer' || settled.status === 'not_deployed') {
+      if (settled.status === 'calling') {
+        // FX-11: the call is already on its way ("Calling you now" went, or the phone is ringing). The
+        // database settled the turn without a message. Her own checked words go as plain chat when they
+        // stand without a call promise or the button; otherwise nothing at all (never the gap line).
+        const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
+        if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
+          text = words;
+          settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
+        } else {
+          deps.log?.('whatsapp_chat_tap_calling_quiet', {});
+        }
+      } else if (settled.status === 'no_offer' || settled.status === 'not_deployed') {
         const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
         const gap = tapGapText(language);
         if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
@@ -262,7 +274,7 @@ export async function runChatTick(deps: {
     // M053: an offer that went with the button is counted `chat_tap`; everything else as before.
     const key = settled.status === 'ok'
       ? (settled.tap === true ? 'chat_tap' : String(settled.sent))
-      : `error_${String(settled.status)}`;
+      : settled.status === 'calling' ? 'tap_calling_quiet' : `error_${String(settled.status)}`;
     result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
   }
   return result;

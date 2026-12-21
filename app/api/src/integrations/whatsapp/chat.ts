@@ -230,11 +230,15 @@ export const APPROVED_ANSWERS_RULE = [
 export const TAP_RULE =
   'The candidate can tap Call me now or simply type "call me now" to get your call now. You may say so in '
   + 'your own words when it helps, never in every message (rule 12). When they want the call now or say they '
-  + 'are free now, action "now" (code sends the button). Never give a number of minutes.';
+  + 'are free now, action "now" (code sends the button). Never give a number of minutes. '
+  // FX-13 (simulation D4): she never promises to wait for the candidate's word.
+  + 'Never say or imply you will wait for them to tell you when they are free: if they do not tap, you will '
+  + 'still call at the automatic time (after a Call me now message, about 2 hours after it, within calling '
+  + 'hours); if they are busy today, they can use Call me tomorrow.';
 
-/** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap1` when TAP_RULE was sent. */
+/** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap2` when TAP_RULE was sent. */
 export function chatPromptVersionFor(tap: boolean): string {
-  return tap === true ? `${CHAT_PROMPT_VERSION}-tap1` : CHAT_PROMPT_VERSION;
+  return tap === true ? `${CHAT_PROMPT_VERSION}-tap2` : CHAT_PROMPT_VERSION;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */

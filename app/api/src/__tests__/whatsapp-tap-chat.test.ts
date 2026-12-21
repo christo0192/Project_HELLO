@@ -4,7 +4,7 @@
  *   offerable answer of false or a thrown read): the system prompt, the user prompt, the actions, the
  *   call status, the button names, every proposal result and every settle call are byte for byte the
  *   code before M053 (a sha256 of the whole matrix, computed from that code at dfdc79417);
- * - with `tap`: TAP_RULE appended (prompt version wa-chat-7-tap1, at most 4,000 characters), `now` is an
+ * - with `tap`: TAP_RULE appended (prompt version wa-chat-7-tap2 since FX-13, at most 4,000 characters), `now` is an
  *   action, a `now` proposal is `offer_now` (never a state change), on an open cold question it is
  *   today's Yes confirmation; replies stay plain text;
  * - the worker: a normal reply with tap on still settles through chatSettle as plain text and never calls
@@ -188,15 +188,24 @@ describe('tap on: the prompt', () => {
     expect(seen[0].system).toBe(chatSystemPromptFor(true));
     expect(JSON.parse(seen[0].prompt).call_now).toBe(TAP_RULE);
   });
-  it('version wa-chat-7-tap1 with tap', () => {
-    expect(chatPromptVersionFor(true)).toBe('wa-chat-7-tap1');
+  it('version wa-chat-7-tap2 with tap (FX-13 changed the rule)', () => {
+    expect(chatPromptVersionFor(true)).toBe('wa-chat-7-tap2');
   });
   it('the rule: button or typed words, not in every message, action now, never minutes', () => {
     expect(TAP_RULE).toContain('tap Call me now or simply type "call me now"');
     expect(TAP_RULE).toMatch(/never in every message/);
     expect(TAP_RULE).toMatch(/action "now"/);
     expect(TAP_RULE).toMatch(/Never give a number of minutes/);
-    expect(TAP_RULE).not.toMatch(/\d+\s*(?:minutes?|mins?|hours?)/i);
+    // FX-13: the only time in the rule is the automatic call after a Call me now message (about 2 hours);
+    // never a number of minutes.
+    expect(TAP_RULE).not.toMatch(/\d+\s*(?:minutes?|mins?)/i);
+    expect([...TAP_RULE.matchAll(/\d+\s*(?:hours?|hrs?)/gi)].map((m) => m[0])).toEqual(['2 hours']);
+  });
+  it('FX-13: she never promises to wait for the candidate\'s word; the automatic call and Call me tomorrow are named', () => {
+    expect(TAP_RULE).toContain('Never say or imply you will wait for them to tell you when they are free');
+    expect(TAP_RULE).toContain('if they do not tap, you will still call at the automatic time');
+    expect(TAP_RULE).toContain('within calling hours');
+    expect(TAP_RULE).toContain('if they are busy today, they can use Call me tomorrow.');
   });
   it('the model sees the rule, now among the actions, Call me now among the buttons, and a call status with no time', async () => {
     const seen: Array<{ prompt: string; system: unknown }> = [];
@@ -377,7 +386,7 @@ describe('tap on: the worker', () => {
       const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'gap', tap: false })) }, said);
       await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
         propose: vi.fn(async () => (words === undefined ? { kind: 'offer_now' as const } : { kind: 'offer_now' as const, text: words })) });
-      const sent = (s.chatSettle.mock.calls[0] as unknown[])[3] as string;
+      const sent = (vi.mocked(s.chatSettle).mock.calls[0] as unknown[])[3] as string;
       expect(sent).toBe(line);
       expect(sent).not.toMatch(/\btap\b|दबा/i);
       expect([REPLY_TAP_OFFER, REPLY_TAP_OFFER_HINGLISH, REPLY_TAP_OFFER_HINDI]).not.toContain(sent);
@@ -392,9 +401,30 @@ describe('tap on: the worker', () => {
       chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'gap', tap: false })),
     });
     await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
-    const call = s.chatSettle.mock.calls[0] as unknown[];
+    const call = vi.mocked(s.chatSettle).mock.calls[0] as unknown[];
     expect(call[3]).not.toBe(REPLY_TAP_GAP);
     expect(call[4]).toBe('handoff');
+  });
+  it('FX-11: the call already on its way (calling): no second message, never the offer or the gap line', async () => {
+    for (const words of [undefined, 'Tap Call me now and I will ring you.', 'Calling you now!', 'Shall I call you now?']) {
+      const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'calling', tap: false })) });
+      const r = await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+        propose: vi.fn(async () => (words === undefined ? { kind: 'offer_now' as const } : { kind: 'offer_now' as const, text: words })) });
+      expect(s.chatSettleTap).toHaveBeenCalledTimes(1);
+      expect(s.chatSettle).not.toHaveBeenCalled();
+      expect(r.outcomes).toEqual({ tap_calling_quiet: 1 });
+    }
+  });
+  it('FX-11: the call already on its way, with her own checked words: those words only, plain', async () => {
+    const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'calling', tap: false })) });
+    const r = await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+      propose: vi.fn(async () => ({ kind: 'offer_now' as const, text: 'Sure, happy to help with that.' })) });
+    expect(s.chatSettle).toHaveBeenCalledTimes(1);
+    expect(s.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', 'Sure, happy to help with that.', null, NOW_ISO);
+    const sent = vi.mocked(s.chatSettle).mock.calls.map((c) => (c as unknown[])[3]);
+    expect(sent).not.toContain(REPLY_TAP_GAP);
+    expect(sent).not.toContain(REPLY_TAP_OFFER);
+    expect(r.outcomes).toEqual({ chat: 1 });
   });
   it('a store without chatSettleTap, or 0230 not applied: her words or the gap line through chatSettle, never the offer text', async () => {
     const missing = store({ chatSettleTap: undefined });
