@@ -459,7 +459,15 @@ class CallPipeline:
             self.identity_errors += max(0, getattr(self.identity, "teardown_failures", 0) - failures)
             if was_on:
                 self._rollback_voice_checks(closed)
-            self._drop_live_extras()
+            try:
+                self._drop_live_extras()
+            except Exception:  # noqa: BLE001 - a third fault: live identity still ends here, by hand
+                self.identity_errors += 1
+                self.identity_mode = "off"
+                self.live_hub = None
+                self.live_lips = None
+                self._identity_state = None
+                self.presence.identity = None
             self._emit_rollback_ends(closed)
         if was_on and self.bind.identity is not None and self.bind.presence and self.media_now is not None:
             final = IdentityState(
