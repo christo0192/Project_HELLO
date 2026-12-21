@@ -12,7 +12,7 @@
  *   whatsapp-reconcile  every 60 s: stuck sends become unknown, expired rows close, final cold
  *                       verdicts close their calls, STOP confirmations expire, retention (W7).
  *   whatsapp-chat       every 10 s while WHATSAPP_CHAT_ENABLED and a sender: the model's turns
- *                       (chat-worker.ts).
+ *                       (chat-worker.ts); with WHATSAPP_TAP_ENABLED also the Call me now offer (M053).
  *
  * M052 Lexy, inside the same runtime (nothing new is built while WhatsApp is not configured):
  *   - the sender also plans and sends Lexy's invites and reminders (lexy-sender.ts), with the Ashby
@@ -177,7 +177,14 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     const c = config();
     if (!c.chatEnabled || !whatsappCanSend(c)) return false;
     try {
-      const r = await runChatTick({ store: withHandoffQuestions(store, lexyStore, log), dailyTurns: c.chatDailyTurns, clock, log });
+      // M053: the Call me now offer only while WHATSAPP_TAP_ENABLED (read per tick, like every switch).
+      const r = await runChatTick({
+        store: withHandoffQuestions(store, lexyStore, log),
+        dailyTurns: c.chatDailyTurns,
+        tapEnabled: c.tapEnabled === true,
+        clock,
+        log,
+      });
       let lexyClaimed = 0;
       try {
         lexyClaimed = (await runLexyChatTick({ store: lexyStore, dailyTurns: c.chatDailyTurns, clock, log })).claimed;

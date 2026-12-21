@@ -33,6 +33,7 @@ import {
 } from '../../lib/deepseek.js';
 import { CircuitBreaker, ProviderError } from '../../lib/provider-resilience.js';
 import {
+  BUTTON_CALL_ME_NOW,
   BUTTON_CALL_ME_TOMORROW,
   BUTTON_DONT_CALL_ME,
   BUTTON_NOT_INTERESTED,
@@ -49,7 +50,13 @@ import {
 // Interface (rulings, "Split" section)
 // ---------------------------------------------------------------------------------------------
 
-export type ChatProposal = 'yes' | 'no' | 'stop' | 'tomorrow';
+/**
+ * M053: `now` (the candidate wants the call now) exists only when the input carries `tap: true`; it is
+ * never a state change and never in `allowed` (code sends the Call me now offer, rulings R-1).
+ */
+export type ChatProposal = 'yes' | 'no' | 'stop' | 'tomorrow' | 'now';
+/** The proposals a confirmation can carry: never `now`. */
+export type ChatConfirmAction = Exclude<ChatProposal, 'now'>;
 
 export interface ChatMessage {
   from: 'christy' | 'candidate';
@@ -76,6 +83,13 @@ export interface ChatInput {
    * clock times also when they are in an approved answer.
    */
   approvedAnswers?: readonly ApprovedAnswer[];
+  /**
+   * M053 "Call me now": true only while a call can be offered on this thread now (the WhatsApp tap switch
+   * on and `whatsapp_tap_offerable`). Absent or false: the prompt, actions, call status, button names and
+   * filter are byte for byte as before. True: the model is told about Call me now (TAP_RULE) and may
+   * propose `now`; code then sends the fixed offer with the button (`offer_now`), never a state change.
+   */
+  tap?: boolean;
 }
 
 export interface ApprovedAnswer {
@@ -85,7 +99,12 @@ export interface ApprovedAnswer {
 
 export type ChatResult =
   | { kind: 'reply'; text: string }
-  | { kind: 'confirm'; action: ChatProposal }
+  | { kind: 'confirm'; action: ChatConfirmAction }
+  /**
+   * M053 (rulings R-1): the model proposed `now` (tap on). The caller sends the fixed offer text in the
+   * candidate's language with the single Call me now button; nothing changes state.
+   */
+  | { kind: 'offer_now' }
   /**
    * `code` is set when the reply filter refused the model's words (`filter_*`). `text` (simulation round S1):
    * her checked words that are left once refused sentences are dropped; they go instead of the fixed line,
@@ -201,13 +220,40 @@ export const APPROVED_ANSWERS_RULE = [
   'Approved answers: when the candidate asks one of "approved_answers", reply with that answer as written (you may translate it, never add to it). For what it says, it wins over rules 4, 5, 7 and 9.',
 ].join('\n');
 
+/**
+ * M053 (rulings R-1): the Call me now rule, sent only when a call can be offered now (`tap`). It travels in
+ * the USER message (field `call_now`, a code note like `call_status`), not in the system prompt: the system
+ * prompt with the approved-answers rule is 3,997 of the runner's 4,000 characters, so it stays byte for
+ * byte as it is with or without tap. Replies stay plain text: the button goes only with code's offer after
+ * a `now` proposal.
+ */
+export const TAP_RULE =
+  'The candidate can tap Call me now or simply type "call me now" to get your call now. You may say so in '
+  + 'your own words when it helps, never in every message (rule 12). When they want the call now or say they '
+  + 'are free now, action "now" (code sends the button). Never give a number of minutes.';
+
+/** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap1` when TAP_RULE was sent. */
+export function chatPromptVersionFor(tap: boolean): string {
+  return tap === true ? `${CHAT_PROMPT_VERSION}-tap1` : CHAT_PROMPT_VERSION;
+}
+
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
 export function chatSystemPromptFor(withAnswers: boolean): string {
   return withAnswers ? `${CHAT_SYSTEM_PROMPT}\n${APPROVED_ANSWERS_RULE}` : CHAT_SYSTEM_PROMPT;
 }
 
-/** What Christy may say about when she calls, from lane and state (design section 6 codes). */
-export function callStatusFor(lane: 'warm' | 'cold', state: string): string {
+/**
+ * What Christy may say about when she calls, from lane and state (design section 6 codes). With `tap`
+ * (M053) the two states that can be offered a call now also say that Call me now exists; no number of
+ * minutes or hours is ever given (a tap notice waits longer than "shortly").
+ */
+export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false): string {
+  if (tap === true && lane === 'warm' && state === 'notice_sent') {
+    return 'You will call within calling hours; you cannot say exactly when. The candidate can tap Call me now or type "call me now" to get your call now.';
+  }
+  if (tap === true && lane === 'cold' && state === 'yes') {
+    return 'The candidate said yes. You will call soon, within calling hours. They can tap Call me now or type "call me now" to get your call now.';
+  }
   if (lane === 'warm' && state === 'notice_sent') return 'You will call shortly, within calling hours.';
   if (lane === 'warm' && state === 'deferred') {
     return 'The candidate asked to be called later. You will call then, within calling hours. The call cannot be moved again.';
@@ -225,8 +271,16 @@ export function mayPromiseCall(lane: 'warm' | 'cold', state: string): boolean {
   return state === 'yes';
 }
 
-/** The template buttons worth naming now. Labels exist only on the lane's first message. */
-export function buttonLabelsFor(lane: 'warm' | 'cold', state: string): string[] {
+/**
+ * The template buttons worth naming now. Labels exist only on the lane's first message. With `tap`
+ * (M053) Call me now comes first: it may be named (or typed), so rule 12 does not forbid it.
+ */
+export function buttonLabelsFor(lane: 'warm' | 'cold', state: string, tap = false): string[] {
+  const labels = baseButtonLabels(lane, state);
+  return tap === true ? [BUTTON_CALL_ME_NOW, ...labels] : labels;
+}
+
+function baseButtonLabels(lane: 'warm' | 'cold', state: string): string[] {
   if (lane === 'warm' && state === 'notice_sent') return [BUTTON_CALL_ME_TOMORROW, BUTTON_DONT_CALL_ME];
   if (lane === 'warm' && state === 'deferred') return [BUTTON_DONT_CALL_ME];
   if (lane === 'cold' && state === 'asked') return [BUTTON_YES_CALL_ME, BUTTON_NOT_INTERESTED];
@@ -249,8 +303,10 @@ const MAX_ANSWERS = 40;
 const MAX_ANSWERS_CHARS = 8_000;
 const MAX_ANSWER_QUESTION_CHARS = 300;
 const MAX_ANSWER_TEXT_CHARS = 600;
-const PROPOSALS: readonly ChatProposal[] = ['yes', 'no', 'stop', 'tomorrow'];
+const PROPOSALS: readonly ChatConfirmAction[] = ['yes', 'no', 'stop', 'tomorrow'];
 const ACTIONS = new Set(['reply', 'yes', 'no', 'stop', 'tomorrow', 'handoff']);
+/** M053: the actions the model may answer with when `tap` is on (`now` added, nothing else). */
+const TAP_ACTIONS = new Set([...ACTIONS, 'now']);
 const STATE_CODE = /^[a-z0-9_]{1,48}$/;
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -280,12 +336,14 @@ interface PreparedInput {
   description: string;
   lane: 'warm' | 'cold';
   state: string;
-  allowed: ChatProposal[];
+  allowed: ChatConfirmAction[];
   hours: { open: string; close: string };
   chat: ChatMessage[];
   latest: string;
   /** Null when the answers could not be read: the prompt and the filter stay exactly as before M052. */
   answers: ApprovedAnswer[] | null;
+  /** M053: a call can be offered now (input.tap === true). */
+  tap: boolean;
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -339,6 +397,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
   return {
     title, description, lane, state, allowed, hours: { open, close }, chat: recent, latest: last.text,
     answers: prepareAnswers(input.approvedAnswers),
+    tap: input.tap === true,
   };
 }
 
@@ -380,9 +439,11 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     job: { title: p.title || 'this role', company: 'Interview Kickstart', description: p.description },
     ...(notes ? { notes } : {}),
     lane: p.lane,
-    call_status: callStatusFor(p.lane, p.state),
-    buttons: buttonLabelsFor(p.lane, p.state),
-    actions: ['reply', 'handoff', ...p.allowed.filter((a) => !(withoutYes && a === 'yes'))],
+    call_status: callStatusFor(p.lane, p.state, p.tap),
+    buttons: buttonLabelsFor(p.lane, p.state, p.tap),
+    // M053: `now` (and its rule) only with tap, and not in the re-ask that wants an answer to a question.
+    actions: ['reply', 'handoff', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : [])],
+    ...(p.tap && !withoutYes ? { call_now: TAP_RULE } : {}),
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
     ...(p.answers !== null && p.answers.length > 0 ? { approved_answers: p.answers } : {}),
     chat: p.chat,
@@ -868,10 +929,12 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
 
     let answer = typeof raw === 'string' ? parseModelAnswer(raw) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
-    if (!ACTIONS.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
+    // M053: `now` is an action only with tap; without it the set (and so the answer) is as before.
+    const actions = p.tap ? TAP_ACTIONS : ACTIONS;
+    if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
     // Final round (c): a question about the job is answered, not turned into a Yes. Ask once more with yes
-    // not among the actions; if that still gives no answer, the no-detail line (handoff) goes.
-    if (answer.action === 'yes' && p.allowed.includes('yes') && isQuestionNotCallAsk(p.latest)) {
+    // (and, M053, now) not among the actions; if that still gives no answer, the no-detail line (handoff) goes.
+    if (((answer.action === 'yes' && p.allowed.includes('yes')) || answer.action === 'now') && isQuestionNotCallAsk(p.latest)) {
       let again: { action: string; reply: string } | null = null;
       try {
         const raw2 = await runner.runDeepseek(userPrompt(p, true), {
@@ -887,27 +950,34 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
         again = null;
       }
       // Short round: still no answer (yes again, a bad answer, a failure): the no-detail line, never Yes buttons.
-      if (again === null || !ACTIONS.has(again.action) || again.action === 'yes') {
+      if (again === null || !actions.has(again.action) || again.action === 'yes' || again.action === 'now') {
         return honest({ kind: 'handoff', code: 'question_not_answered' }, aiQuestion);
       }
       answer = again;
+    }
+
+    // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go
+    // (the Yes tap is the fast lane); otherwise code sends the fixed offer with the Call me now button.
+    // Never a state change. Only reachable with tap (`now` is not an action otherwise).
+    if (answer.action === 'now') {
+      return canAskForYes(p) ? { kind: 'confirm', action: 'yes' } : honest({ kind: 'offer_now' }, aiQuestion);
     }
 
     const check = (t: string) => filterReply(t, p.hours, p.description, { lane: p.lane, state: p.state }, approvedTextOf(p.answers));
     if (answer.action === 'handoff') {
       // Simulation round S1: her checked words go instead of the fixed line; only refused sentences drop.
       const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-      return honest(words === null ? { kind: 'handoff' } : { kind: 'handoff', text: boldButtons(words, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
+      return honest(words === null ? { kind: 'handoff' } : { kind: 'handoff', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
     }
     if ((PROPOSALS as readonly string[]).includes(answer.action)) {
-      const action = answer.action as ChatProposal;
+      const action = answer.action as ChatConfirmAction;
       if (!p.allowed.includes(action)) {
         // "maybe tomorrow" on an open cold question: ask the question again, never act on it.
         if (action === 'tomorrow' && canAskForYes(p)) return honest({ kind: 'confirm', action: 'yes' }, aiQuestion);
         // A tap decided while the typed words waited (simulation C03, C06, B02). Her checked words go, or a
         // short closing line; never the "I can only read the buttons" line, which is not true here.
         const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-        if (words !== null) return honest({ kind: 'reply', text: boldButtons(words, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
+        if (words !== null) return honest({ kind: 'reply', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
         if (action === 'yes' && p.state === 'yes') return honest({ kind: 'reply', text: REPLY_ALREADY_YES }, aiQuestion);
         if (action === 'no' && p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, aiQuestion);
         return honest({ kind: 'handoff', code: 'action_not_allowed' }, aiQuestion);
@@ -916,7 +986,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
       // or one short line. A new wish later in the chat still gets the confirmation.
       if (action === 'tomorrow' && (lastChristyText(p) === REPLY_TOMORROW || tappedTomorrow(p))) {
         const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-        return honest({ kind: 'reply', text: words === null ? REPLY_ALREADY_TOMORROW : boldButtons(words, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
+        return honest({ kind: 'reply', text: words === null ? REPLY_ALREADY_TOMORROW : boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
       }
       return { kind: 'confirm', action };
     }
@@ -929,10 +999,10 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
       if (refused === 'filter_call_promise' && !aiQuestion && canAskForYes(p) && !isQuestionNotCallAsk(p.latest)) return { kind: 'confirm', action: 'yes' };
       // Simulation round S1: drop only the refused sentences; the rest goes when it passes on its own.
       const kept = keepPassingSentences(text, check);
-      if (kept !== null) return honest({ kind: 'reply', text: boldButtons(kept, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
+      if (kept !== null) return honest({ kind: 'reply', text: boldButtons(kept, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
       return honest({ kind: 'handoff', code: refused }, aiQuestion);
     }
-    return honest({ kind: 'reply', text: boldButtons(text, buttonLabelsFor(p.lane, p.state)) }, aiQuestion);
+    return honest({ kind: 'reply', text: boldButtons(text, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
   } catch {
     return honest({ kind: 'fallback', code: 'internal' }, aiQuestion);
   }

@@ -1,0 +1,388 @@
+/**
+ * M053 "Call me now" in Christy's DeepSeek chat (rulings R-1). Pins:
+ * - switch off (no `tap`, `tap: false`, the worker's tapEnabled off, a store without `tapOfferable`, an
+ *   offerable answer of false or a thrown read): the system prompt, the user prompt, the actions, the
+ *   call status, the button names, every proposal result and every settle call are byte for byte the
+ *   code before M053 (a sha256 of the whole matrix, computed from that code at dfdc79417);
+ * - with `tap`: TAP_RULE appended (prompt version wa-chat-7-tap1, at most 4,000 characters), `now` is an
+ *   action, a `now` proposal is `offer_now` (never a state change), on an open cold question it is
+ *   today's Yes confirmation; replies stay plain text;
+ * - the worker: a normal reply with tap on still settles through chatSettle as plain text and never calls
+ *   chatSettleTap; only `offer_now` calls chatSettleTap, with the offer in the candidate's language; a
+ *   store without chatSettleTap (or 0230 not applied) settles the same words as a plain reply.
+ * Every person, job and message is invented.
+ */
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import * as chatModule from '../integrations/whatsapp/chat.js';
+import * as workerModule from '../integrations/whatsapp/chat-worker.js';
+import {
+  APPROVED_ANSWERS_RULE,
+  CHAT_PROMPT_VERSION,
+  CHAT_SYSTEM_PROMPT,
+  TAP_RULE,
+  buildChatUserPrompt,
+  buttonLabelsFor,
+  callStatusFor,
+  chatPromptVersionFor,
+  chatSystemPromptFor,
+  proposeChatReply,
+  type ChatInput,
+} from '../integrations/whatsapp/chat.js';
+import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
+import {
+  BUTTON_CALL_ME_NOW,
+  REPLY_TAP_OFFER,
+  REPLY_TAP_OFFER_HINDI,
+  REPLY_TAP_OFFER_HINGLISH,
+  tapOfferText,
+} from '../integrations/whatsapp/texts.js';
+import type { ClaimedChat, Json, WhatsappStore } from '../integrations/whatsapp/store.js';
+
+// ── The "switch off" matrix (M053): every output of chat.ts and chat-worker.ts a tap could change. ──
+type ChatMod = typeof import('../integrations/whatsapp/chat.js');
+type WorkerMod = typeof import('../integrations/whatsapp/chat-worker.js');
+
+const M_LANES = ['warm', 'cold'] as const;
+const M_STATES = ['notice_sent', 'notice_failed', 'notice_skipped', 'deferred', 'asked', 'yes', 'late_yes', 'no', 'none'];
+const M_SAYS = ['where is the office?', 'when will you call?', 'call me now', 'abhi free hoon', 'is it a long call? I am free now', 'kya ye remote hai?'];
+const M_ANSWERS: ReadonlyArray<Record<string, string>> = [
+  { action: 'reply', reply: 'It is in our Pune office.' },
+  { action: 'reply', reply: "I'll call you in 5 minutes. Tap Call me now." },
+  { action: 'now', reply: '' },
+  { action: 'yes', reply: '' },
+  { action: 'tomorrow', reply: '' },
+  { action: 'handoff', reply: 'I do not have that detail.' },
+  { action: 'stop', reply: '' },
+];
+const M_JD = 'Inside Sales Associate in our Pune office, Monday to Friday.';
+
+function mInput(lane: 'warm' | 'cold', state: string, say: string, extra: Record<string, unknown> = {}) {
+  return {
+    job: { title: 'Inside Sales Associate', description: M_JD },
+    lane,
+    state,
+    allowed: lane === 'cold' && state === 'asked' ? ['yes', 'no', 'stop'] : ['tomorrow', 'no', 'stop'],
+    hours: { open: '09:00', close: '21:00' },
+    chat: [
+      { from: 'christy' as const, text: 'Hi {name}, this is Christy from Interview Kickstart.' },
+      { from: 'candidate' as const, text: say },
+    ],
+    ...extra,
+  };
+}
+
+async function offMatrix(chat: ChatMod, worker: WorkerMod, extra: Record<string, unknown>, workerExtra: Record<string, unknown>, storeExtra: Record<string, unknown>): Promise<string> {
+  const out: unknown[] = [];
+  out.push(chat.CHAT_SYSTEM_PROMPT, chat.chatSystemPromptFor(false), chat.chatSystemPromptFor(true), chat.CHAT_PROMPT_VERSION);
+  for (const lane of M_LANES) {
+    for (const state of M_STATES) {
+      out.push([lane, state, chat.callStatusFor(lane, state), chat.buttonLabelsFor(lane, state), chat.mayPromiseCall(lane, state)]);
+      for (const say of M_SAYS) {
+        out.push(chat.buildChatUserPrompt(mInput(lane, state, say, extra) as never));
+        out.push(chat.buildChatUserPrompt(mInput(lane, state, say, { ...extra, approvedAnswers: [{ question: 'Is it remote?', answer: 'No, Pune office.' }] }) as never));
+      }
+    }
+  }
+  for (const lane of M_LANES) {
+    for (const state of ['asked', 'yes', 'notice_sent', 'deferred']) {
+      for (const say of M_SAYS) {
+        for (const answer of M_ANSWERS) {
+          const seen: unknown[] = [];
+          const runner = { runDeepseek: async (prompt: string, opts?: { system?: string }) => { seen.push([prompt, opts?.system]); return JSON.stringify(answer); } };
+          const result = await chat.proposeChatReply(mInput(lane, state, say, extra) as never, { runner });
+          out.push([lane, state, say, answer, result, seen]);
+        }
+      }
+    }
+  }
+  // The worker: one tick per model answer, everything it settles.
+  for (const answer of M_ANSWERS) {
+    for (const lane of M_LANES) {
+      const settles: unknown[] = [];
+      const store = {
+        chatClaim: async () => ({ status: 'ok', items: [{
+          thread_id: '00000000-0000-4000-8000-0000000000a1', lane, state: lane === 'cold' ? 'yes' : 'notice_sent',
+          claimed_at: '2026-12-22T05:00:00.000Z', job_title: 'Inside Sales Associate', job_description: M_JD, deferrals_left: 2,
+          chat: [{ from: 'candidate', kind: 'text', text: 'abhi free hoon, call karo' }],
+        }] }),
+        chatSettle: async (...args: unknown[]) => { settles.push(['settle', ...args]); return { status: 'ok', sent: 'chat' }; },
+        ...storeExtra,
+      };
+      const runner = { runDeepseek: async () => JSON.stringify(answer) };
+      const r = await worker.runChatTick({ store: store as never, dailyTurns: 300, chatDeps: { runner }, clock: () => new Date('2026-12-22T05:00:01.000Z'), ...workerExtra } as never);
+      out.push([answer, lane, r, settles]);
+    }
+  }
+  return JSON.stringify(out);
+}
+
+/** sha256 of offMatrix(...) run on chat.ts and chat-worker.ts as they were before M053 (dfdc79417). */
+const BEFORE_M053 = 'd6eedf10f0eb920504a82793a8fbbb94a061b71a041c1404673a10bae69a8aca';
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+describe('switch off: byte for byte the chat before M053', () => {
+  it('no tap anywhere: the same prompts, actions, call status, labels, results and settles', async () => {
+    expect(sha(await offMatrix(chatModule, workerModule, {}, {}, {}))).toBe(BEFORE_M053);
+  });
+  it('tap: false on the input and tapEnabled false on the worker (even with tap methods on the store)', async () => {
+    const store = { tapOfferable: async () => true, chatSettleTap: async () => ({ status: 'ok', sent: 'chat_tap', tap: true }) };
+    expect(sha(await offMatrix(chatModule, workerModule, { tap: false }, { tapEnabled: false }, store))).toBe(BEFORE_M053);
+  });
+  it('tapEnabled on but nothing offerable: no method, false, or a thrown read', async () => {
+    expect(sha(await offMatrix(chatModule, workerModule, {}, { tapEnabled: true }, {}))).toBe(BEFORE_M053);
+    expect(sha(await offMatrix(chatModule, workerModule, {}, { tapEnabled: true }, { tapOfferable: async () => false }))).toBe(BEFORE_M053);
+    const thrown = { tapOfferable: async () => { throw new Error('down'); } };
+    expect(sha(await offMatrix(chatModule, workerModule, {}, { tapEnabled: true }, thrown))).toBe(BEFORE_M053);
+  });
+  it('CONTROL: the matrix sees a tap (it is not blind)', async () => {
+    expect(sha(await offMatrix(chatModule, workerModule, { tap: true }, {}, {}))).not.toBe(BEFORE_M053);
+  });
+  it('the exported pieces without tap equal the base ones', () => {
+    expect(chatSystemPromptFor(false)).toBe(CHAT_SYSTEM_PROMPT);
+    expect(chatSystemPromptFor(true)).toBe(`${CHAT_SYSTEM_PROMPT}\n${APPROVED_ANSWERS_RULE}`);
+    expect(callStatusFor('warm', 'notice_sent')).toBe('You will call shortly, within calling hours.');
+    expect(callStatusFor('cold', 'yes')).toBe('The candidate said yes. You will call soon, within calling hours.');
+    expect(callStatusFor('warm', 'notice_sent', false)).toBe(callStatusFor('warm', 'notice_sent'));
+    expect(buttonLabelsFor('warm', 'notice_sent')).toEqual(['Call me tomorrow', "Don't call me"]);
+    expect(buttonLabelsFor('cold', 'asked', false)).toEqual(buttonLabelsFor('cold', 'asked'));
+    expect(CHAT_SYSTEM_PROMPT).not.toContain('Call me now');
+    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
+    expect(chatPromptVersionFor(false)).toBe('wa-chat-7');
+  });
+});
+
+function input(say: string, over: Partial<ChatInput> = {}): ChatInput {
+  return {
+    job: { title: 'Inside Sales Associate', description: M_JD },
+    lane: 'warm',
+    state: 'notice_sent',
+    allowed: ['tomorrow', 'no', 'stop'],
+    hours: { open: '09:00', close: '21:00' },
+    chat: [{ from: 'christy', text: 'Hi {name}, this is Christy from Interview Kickstart.' }, { from: 'candidate', text: say }],
+    tap: true,
+    ...over,
+  };
+}
+
+function runner(answer: unknown, seen: Array<{ prompt: string; system: unknown }> = []) {
+  return {
+    runDeepseek: async (prompt: string, opts?: { system?: unknown }) => {
+      seen.push({ prompt, system: opts?.system });
+      return JSON.stringify(answer);
+    },
+  };
+}
+
+describe('tap on: the prompt', () => {
+  it('the system prompt is unchanged (3,997 of 4,000 characters with answers); the rule goes in the user message', async () => {
+    expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
+    expect(chatSystemPromptFor(true).length + 1 + TAP_RULE.length).toBeGreaterThan(4000);
+    const seen: Array<{ prompt: string; system: unknown }> = [];
+    await proposeChatReply(input('where is the office?', { approvedAnswers: [{ question: 'Is it remote?', answer: 'No, Pune office.' }] }), {
+      runner: runner({ action: 'reply', reply: 'It is in our Pune office.' }, seen),
+    });
+    expect(seen[0].system).toBe(chatSystemPromptFor(true));
+    expect(JSON.parse(seen[0].prompt).call_now).toBe(TAP_RULE);
+  });
+  it('version wa-chat-7-tap1 with tap', () => {
+    expect(chatPromptVersionFor(true)).toBe('wa-chat-7-tap1');
+  });
+  it('the rule: button or typed words, not in every message, action now, never minutes', () => {
+    expect(TAP_RULE).toContain('tap Call me now or simply type "call me now"');
+    expect(TAP_RULE).toMatch(/never in every message/);
+    expect(TAP_RULE).toMatch(/action "now"/);
+    expect(TAP_RULE).toMatch(/Never give a number of minutes/);
+    expect(TAP_RULE).not.toMatch(/\d+\s*(?:minutes?|mins?|hours?)/i);
+  });
+  it('the model sees the rule, now among the actions, Call me now among the buttons, and a call status with no time', async () => {
+    const seen: Array<{ prompt: string; system: unknown }> = [];
+    await proposeChatReply(input('where is the office?'), { runner: runner({ action: 'reply', reply: 'It is in our Pune office.' }, seen) });
+    expect(seen[0].system).toBe(CHAT_SYSTEM_PROMPT);
+    const user = JSON.parse(seen[0].prompt);
+    expect(user.actions).toEqual(['reply', 'handoff', 'no', 'stop', 'tomorrow', 'now']);
+    expect(user.call_now).toBe(TAP_RULE);
+    expect(user.buttons).toEqual([BUTTON_CALL_ME_NOW, 'Call me tomorrow', "Don't call me"]);
+    expect(user.call_status).toMatch(/Call me now/);
+    expect(user.call_status).not.toMatch(/\d|shortly|minute|\b(?:an?|one|two)\s+hours?\b/);
+  });
+  it('cold after yes: Call me now named; cold open question and closed states keep today\'s status', () => {
+    expect(callStatusFor('cold', 'yes', true)).toMatch(/said yes[^]*Call me now/);
+    expect(callStatusFor('cold', 'asked', true)).toBe(callStatusFor('cold', 'asked'));
+    expect(callStatusFor('warm', 'deferred', true)).toBe(callStatusFor('warm', 'deferred'));
+    expect(callStatusFor('cold', 'no', true)).toBe(callStatusFor('cold', 'no'));
+  });
+  it('the re-ask for an unanswered job question offers neither yes nor now', async () => {
+    const seen: Array<{ prompt: string; system: unknown }> = [];
+    let n = 0;
+    const r = {
+      runDeepseek: async (prompt: string, opts?: { system?: unknown }) => {
+        seen.push({ prompt, system: opts?.system });
+        n += 1;
+        return JSON.stringify(n === 1 ? { action: 'now', reply: '' } : { action: 'reply', reply: 'It is in our Pune office.' });
+      },
+    };
+    const result = await proposeChatReply(input('kya office Pune mein hai?'), { runner: r });
+    expect(seen).toHaveLength(2);
+    expect(JSON.parse(seen[1].prompt).actions).not.toContain('now');
+    expect(JSON.parse(seen[1].prompt)).not.toHaveProperty('call_now');
+    expect(result).toEqual({ kind: 'reply', text: 'It is in our Pune office.' });
+  });
+});
+
+describe('tap on: the results', () => {
+  it('a now proposal is offer_now, never a state change', async () => {
+    for (const say of ["I'm free now, can you call?", 'abhi free hoon', 'call me now please']) {
+      expect(await proposeChatReply(input(say), { runner: runner({ action: 'now', reply: 'Sure!' }) })).toEqual({ kind: 'offer_now' });
+    }
+    expect(await proposeChatReply(input('abhi call karo', { lane: 'cold', state: 'yes', allowed: ['tomorrow', 'no', 'stop'] }), {
+      runner: runner({ action: 'now', reply: '' }),
+    })).toEqual({ kind: 'offer_now' });
+  });
+  it('on an open cold question a now proposal is today\'s Yes confirmation (the Yes tap is the fast lane)', async () => {
+    const result = await proposeChatReply(input('call me now', { lane: 'cold', state: 'asked', allowed: ['yes', 'no', 'stop'] }), {
+      runner: runner({ action: 'now', reply: '' }),
+    });
+    expect(result).toEqual({ kind: 'confirm', action: 'yes' });
+  });
+  it('without tap a now answer is the bad-action fallback, as before', async () => {
+    const result = await proposeChatReply(input('call me now', { tap: undefined }), { runner: runner({ action: 'now', reply: '' }) });
+    expect(result).toEqual({ kind: 'fallback', code: 'model_bad_action' });
+  });
+  it('a reply stays a plain reply with tap on (her checked words; Call me now in bold when she names it)', async () => {
+    const result = await proposeChatReply(input('is it a long call?'), {
+      runner: runner({ action: 'reply', reply: "It's a short phone screening. Tap Call me now whenever you're free." }),
+    });
+    expect(result).toEqual({ kind: 'reply', text: "It's a short phone screening. Tap *Call me now* whenever you're free." });
+  });
+  it('an AI question still gets the honest answer instead of the offer', async () => {
+    const result = await proposeChatReply(input('are you a bot? call me now'), { runner: runner({ action: 'now', reply: '' }) });
+    expect(result.kind).toBe('reply');
+  });
+  it('the reply filter still refuses a number of minutes from the model', async () => {
+    const result = await proposeChatReply(input('when?'), { runner: runner({ action: 'reply', reply: "I'll call you in 2 minutes." }) });
+    expect(result.kind).not.toBe('reply');
+  });
+});
+
+// ── The worker ─────────────────────────────────────────────────────────────
+
+const ITEM: ClaimedChat = {
+  thread_id: '00000000-0000-4000-8000-0000000000b1',
+  lane: 'warm',
+  state: 'notice_sent',
+  claimed_at: '2026-12-22T05:00:00.000Z',
+  job_title: 'Inside Sales Associate',
+  job_description: M_JD,
+  deferrals_left: 2,
+  chat: [{ from: 'candidate', kind: 'text', text: 'free now' }],
+};
+
+function store(over: Partial<Record<string, unknown>> = {}, said = 'free now'): WhatsappStore & Record<string, ReturnType<typeof vi.fn>> {
+  return {
+    chatClaim: vi.fn(async () => ({ status: 'ok', items: [{ ...ITEM, chat: [{ from: 'candidate', kind: 'text', text: said }] }] })),
+    chatSettle: vi.fn(async () => ({ status: 'ok', sent: 'chat' })),
+    tapOfferable: vi.fn(async () => true),
+    chatSettleTap: vi.fn(async () => ({ status: 'ok', sent: 'chat', tap: true })),
+    ...over,
+  } as unknown as WhatsappStore & Record<string, ReturnType<typeof vi.fn>>;
+}
+
+const CLOCK = () => new Date('2026-12-22T05:00:01.000Z');
+const NOW_ISO = '2026-12-22T05:00:01.000Z';
+
+describe('tap on: the worker', () => {
+  it('asks tapOfferable per thread and passes tap into the chat input', async () => {
+    const s = store();
+    const propose = vi.fn(async () => ({ kind: 'reply' as const, text: 'Sure.' }));
+    await runChatTick({ store: s, dailyTurns: 300, propose, tapEnabled: true, clock: CLOCK });
+    expect(s.tapOfferable).toHaveBeenCalledWith(ITEM.thread_id, NOW_ISO);
+    expect((propose.mock.calls[0] as unknown as [ChatInput])[0].tap).toBe(true);
+  });
+  it('switch off: tapOfferable is never asked and the input has no tap', async () => {
+    const s = store();
+    const propose = vi.fn(async () => ({ kind: 'reply' as const, text: 'Sure.' }));
+    await runChatTick({ store: s, dailyTurns: 300, propose, clock: CLOCK });
+    expect(s.tapOfferable).not.toHaveBeenCalled();
+    expect((propose.mock.calls[0] as unknown as [ChatInput])[0]).not.toHaveProperty('tap');
+  });
+  it('not offerable: the input has no tap', async () => {
+    const s = store({ tapOfferable: vi.fn(async () => false) });
+    const propose = vi.fn(async () => ({ kind: 'reply' as const, text: 'Sure.' }));
+    await runChatTick({ store: s, dailyTurns: 300, propose, tapEnabled: true, clock: CLOCK });
+    expect((propose.mock.calls[0] as unknown as [ChatInput])[0]).not.toHaveProperty('tap');
+  });
+  it('a normal reply with tap on settles through chatSettle as plain text; chatSettleTap is not called', async () => {
+    const s = store();
+    const r = await runChatTick({
+      store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+      propose: vi.fn(async () => ({ kind: 'reply' as const, text: 'It is in our Pune office.' })),
+    });
+    expect(s.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', 'It is in our Pune office.', null, NOW_ISO);
+    expect(s.chatSettleTap).not.toHaveBeenCalled();
+    expect(r.outcomes).toEqual({ chat: 1 });
+  });
+  it('a handoff, a confirmation and a fallback with tap on settle exactly as before', async () => {
+    for (const proposal of [
+      { kind: 'handoff' as const, text: 'I do not have that detail.' },
+      { kind: 'confirm' as const, action: 'tomorrow' as const },
+      { kind: 'fallback' as const, code: 'model_timeout' },
+    ]) {
+      const on = store();
+      const off = store();
+      await runChatTick({ store: on, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => proposal) });
+      await runChatTick({ store: off, dailyTurns: 300, clock: CLOCK, propose: vi.fn(async () => proposal) });
+      expect((on.chatSettle as unknown as ReturnType<typeof vi.fn>).mock.calls).toEqual((off.chatSettle as unknown as ReturnType<typeof vi.fn>).mock.calls);
+      expect(on.chatSettleTap).not.toHaveBeenCalled();
+    }
+  });
+  it('offer_now: chatSettleTap with the fixed offer in the candidate\'s language (English, Hinglish, Hindi)', async () => {
+    for (const [said, text] of [
+      ["I'm free now, can you call?", REPLY_TAP_OFFER],
+      // chatLanguageOf: two Hinglish words (abhi, na) make Hinglish.
+      ['abhi free hoon, call kar lo na', REPLY_TAP_OFFER_HINGLISH],
+      ['मैं अभी फ्री हूँ, कॉल कर दीजिए', REPLY_TAP_OFFER_HINDI],
+    ] as const) {
+      const s = store({}, said);
+      const r = await runChatTick({
+        store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+        propose: vi.fn(async () => ({ kind: 'offer_now' as const })),
+      });
+      expect(s.chatSettleTap).toHaveBeenCalledTimes(1);
+      expect(s.chatSettleTap).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', text, null, NOW_ISO);
+      expect(s.chatSettle).not.toHaveBeenCalled();
+      expect(r.outcomes).toEqual({ chat_tap: 1 });
+    }
+    expect(tapOfferText('en')).toBe(REPLY_TAP_OFFER);
+  });
+  it('offer_now inside the 30-minute gap: the database answers plain chat, counted as chat', async () => {
+    const s = store({ chatSettleTap: vi.fn(async () => ({ status: 'ok', sent: 'chat', tap: false })) });
+    const r = await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
+    expect(r.outcomes).toEqual({ chat: 1 });
+  });
+  it('a store without chatSettleTap, or 0230 not applied: the same words as a plain reply through chatSettle', async () => {
+    const missing = store({ chatSettleTap: undefined });
+    await runChatTick({ store: missing, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
+    expect(missing.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', REPLY_TAP_OFFER, null, NOW_ISO);
+
+    const notDeployed = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'not_deployed' })) });
+    const r = await runChatTick({ store: notDeployed, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
+    expect(notDeployed.chatSettleTap).toHaveBeenCalledTimes(1);
+    expect(notDeployed.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', REPLY_TAP_OFFER, null, NOW_ISO);
+    expect(r.outcomes).toEqual({ chat: 1 });
+  });
+  it('a refused offer settle falls back as any reply does today', async () => {
+    const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'invalid_request' })) });
+    await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
+    expect(s.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'fallback', null, null, NOW_ISO);
+  });
+  it('end to end with the real chat module: "abhi free hoon ji" with a now model gives one offer with the button', async () => {
+    const s = store({}, 'abhi free hoon ji');
+    const r = await runChatTick({
+      store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+      chatDeps: { runner: runner({ action: 'now', reply: '' }) },
+    });
+    expect(s.chatSettleTap).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', REPLY_TAP_OFFER_HINGLISH, null, NOW_ISO);
+    expect(r.outcomes).toEqual({ chat_tap: 1 });
+  });
+});

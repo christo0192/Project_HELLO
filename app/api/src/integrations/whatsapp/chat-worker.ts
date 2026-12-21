@@ -17,10 +17,18 @@
  * thread's job or all jobs), read once a tick through 0222's `whatsapp_answers_list`. The 0216 claim
  * carries the job title but not the mapping id, so a job's answers are matched by title (the claim and
  * the list compute it the same way). When the read fails or 0222 is missing, she chats exactly as before.
+ *
+ * M053 "Call me now" (rulings R-1), only while `tapEnabled` (WHATSAPP_TAP_ENABLED): per thread the store is
+ * asked `tapOfferable` (a missing method or an error = false). With it, the model is told about Call me now
+ * and may propose `now`; that result (`offer_now`) settles through `chatSettleTap` with the fixed offer text
+ * in the candidate's language, and the database adds the one Call me now button (at most one offer per
+ * thread in 30 minutes: inside that gap it answers a plain `chat`). Every other result (reply, handoff,
+ * confirm, fallback) settles exactly as before, through `chatSettle`, as plain text. A store without
+ * `chatSettleTap` settles the offer text as a plain reply.
  */
 import { proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { modelTemplateText, renderReply } from './render.js';
-import { chatLanguageOf, nextNoDetailIndex, noDetailText, wordsStandAlone } from './texts.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, tapOfferText, wordsStandAlone } from './texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from './store.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
@@ -119,6 +127,8 @@ export async function runChatTick(deps: {
   dailyTurns: number;
   chatDeps?: ChatDeps;
   propose?: typeof proposeChatReply;
+  /** M053: WHATSAPP_TAP_ENABLED, read per tick by the runtime. Absent or false: no tap read, today's chat. */
+  tapEnabled?: boolean;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }): Promise<ChatTickResult> {
@@ -146,6 +156,15 @@ export async function runChatTick(deps: {
   for (const item of claim.items) {
     const approvedAnswers = answersForChristy(answerRows, item.job_title);
     const history = historyForModel(item);
+    // M053: can a call be offered on this thread now? Asked only while the switch is on; never throws.
+    let tap = false;
+    if (deps.tapEnabled === true && typeof deps.store.tapOfferable === 'function') {
+      try {
+        tap = (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
+      } catch {
+        tap = false;
+      }
+    }
     const proposal = await propose(
       {
         job: { title: item.job_title ?? '', description: item.job_description ?? '' },
@@ -155,6 +174,7 @@ export async function runChatTick(deps: {
         hours: CHAT_HOURS,
         chat: history,
         ...(approvedAnswers === undefined ? {} : { approvedAnswers }),
+        ...(tap ? { tap: true } : {}),
       },
       deps.chatDeps ?? {},
     );
@@ -196,7 +216,23 @@ export async function runChatTick(deps: {
     if (proposal.kind === 'confirm') action = proposal.action;
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'handoff' && proposal.code) deps.log?.('whatsapp_chat_filtered', { code: proposal.code });
-    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
+    let settled: Json;
+    if (proposal.kind === 'offer_now') {
+      // M053: the fixed offer in her language, as a reply; the database adds the button (or, inside the
+      // 30-minute gap, sends it as plain chat). No chatSettleTap, or 0230 not applied yet: the same words
+      // as a plain reply through today's settle.
+      kind = 'reply';
+      text = tapOfferText(language);
+      const now = clock().toISOString();
+      settled = typeof deps.store.chatSettleTap === 'function'
+        ? await deps.store.chatSettleTap(item.thread_id, item.claimed_at, kind, text, null, now)
+        : await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, null, now);
+      if (settled.status === 'not_deployed') {
+        settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, null, now);
+      }
+    } else {
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
+    }
     // Simulation round S7 (if-data v7): a confirmation refused because a tap already decided sends nothing.
     if (settled.status === 'invalid_request' && kind === 'confirm') {
       deps.log?.('whatsapp_chat_decided_by_tap', {});
@@ -204,7 +240,10 @@ export async function runChatTick(deps: {
       kind = 'fallback';
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, null, null, clock().toISOString());
     }
-    const key = settled.status === 'ok' ? String(settled.sent) : `error_${String(settled.status)}`;
+    // M053: an offer that went with the button is counted `chat_tap`; everything else as before.
+    const key = settled.status === 'ok'
+      ? (settled.tap === true ? 'chat_tap' : String(settled.sent))
+      : `error_${String(settled.status)}`;
     result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
   }
   return result;
