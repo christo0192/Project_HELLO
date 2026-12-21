@@ -174,6 +174,19 @@ describe('sharedLinkTarget', () => {
     expect(sharedLinkTarget(`/interviews/${UUID}`)).toEqual({ kind: 'interview_round', id: UUID });
   });
 
+  it('names a shared bucket link, exactly', () => {
+    expect(sharedLinkTarget(`/buckets/${UUID}`)).toEqual({ kind: 'bucket', id: UUID });
+    expect(sanitizeReturnTo(`/buckets/${UUID}`)).toBe(`/buckets/${UUID}`);
+  });
+
+  it.each([`/buckets/${UUID}/`, `/buckets/${UUID}?candidate=${UUID}`, '/buckets', '/buckets/not-a-uuid'])(
+    'a bucket look-alike %s is no shared link and parks nothing',
+    (value) => {
+      expect(sharedLinkTarget(value)).toBeNull();
+      expect(sanitizeReturnTo(value)).toBeNull();
+    },
+  );
+
   it.each([
     `/ashby/review/${UUID}`,
     `/candidates/${UUID}/`,

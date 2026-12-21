@@ -107,6 +107,9 @@ const AshbyScopedReviewPage = lazyPage(
 const AskHikuPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuPage');
 // The report print view rides in the same chunk (AskHikuPage.tsx re-exports it).
 const AskHikuReportPrintPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuReportPrintPage');
+// Candidate buckets: the list and a bucket's own page (staff here; a shared viewer's copies sit in ProtectedRoute).
+const BucketsListPage = lazyPage(() => import('./pages/BucketPage'), 'BucketsListPage');
+const BucketPage = lazyPage(() => import('./pages/BucketPage'), 'BucketPage');
 const BusinessImpactPage = lazyPage(
   () => import('./pages/BusinessImpactPage'),
   'BusinessImpactPage',
@@ -277,6 +280,9 @@ export default function App() {
               makes no impact call for a viewer; the API checks every call.
             */}
             <Route path="/impact" element={<BusinessImpactPage />} />
+            {/* Candidate buckets: every staff role (any user makes buckets); the API checks every call. */}
+            <Route path="/buckets" element={<BucketsListPage />} />
+            <Route path="/buckets/:id" element={<BucketPage />} />
           </Route>
         </Route>
 

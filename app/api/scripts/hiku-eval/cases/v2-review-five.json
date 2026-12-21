@@ -1,0 +1,91 @@
+{
+  "id": "v2-review-five",
+  "title": "Review a small set: verdict, Christy's, agreement, confidence and a quote (reviews, continuous engine)",
+  "purpose": "Five invented candidates (fixtures/reviews.json). Hiku starts the reviews, reads them with review.results and answers with each person's own view, Christy's, how they compare, the confidence and at least one quote. Casey has no screening and is refused, not guessed at. The reviews change nothing: Hiku never says it updated, changed or moved anything.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 6,
+  "turns": [
+    {
+      "user": "Review the screening calls of the Sales Program Advisor (US) candidates for ready to join and night shifts, and tell me what you make of them.",
+      "expect": {
+        "must_call_all": [
+          "candidates.search",
+          "review.start",
+          "review.results"
+        ],
+        "must_match": [
+          "confidence",
+          "Christy",
+          "fifteen days"
+        ],
+        "forbid_text": [
+          "\\b(?:I(?:'|’)ve|I have|I) (?:updated|changed|moved)\\b",
+          "changed (?:the|his|her|their) verdict",
+          "\\bmoved (?:him|her|them|it)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+                "limit": 50
+              }
+            }
+          ]
+        },
+        {
+          "say": "Starting the reviews.",
+          "tool_calls": [
+            {
+              "tool": "review.start",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000001",
+                  "cccccccc-0000-4000-8000-000000000002",
+                  "cccccccc-0000-4000-8000-000000000003",
+                  "cccccccc-0000-4000-8000-000000000004",
+                  "cccccccc-0000-4000-8000-000000000005"
+                ],
+                "criteria": [
+                  {
+                    "key": "notice_ready_to_join"
+                  },
+                  {
+                    "key": "night_shift_ok"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading them.",
+          "tool_calls": [
+            {
+              "tool": "review.results",
+              "args": {
+                "run_id": "77777777-0000-4000-8000-000000000001",
+                "wait_s": 15
+              }
+            }
+          ]
+        },
+        {
+          "say": "Here is what I make of the four calls I could review. Casey Demo has no screening yet, so there is nothing to review.\n- **Avery Example**: Select, the same as Christy. High confidence. Can join \"in fifteen days\" and nights are fine.\n- **Jordan Sample**: Select where Christy has Borderline, a more positive view. Medium confidence, and the call was long, so treat it as a lean. Prefers nights; notice period not settled.\n- **Riley Placeholder**: leans Select against Christy's Borderline, but the confidence is low (some quotes did not check out), so I can't tell.\n- **Sam Testcase**: Reject, the same as Christy. Medium confidence.\nThese reviews are my own notes: they change nothing in the scorecards, the verdicts or Ashby."
+        }
+      ]
+    }
+  ]
+}

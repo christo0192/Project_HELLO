@@ -32,12 +32,15 @@ describe('dry run of every case (scripted driver, no model call)', () => {
     const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-dry', on: EVAL_SWITCHABLE, maxCalls: 300, log: quiet });
     expect(outcome.run.driver).toContain('scripted');
     // Case c holds only while writes and go-live are off, l2 only while the Ashby writes are off (unless_on).
-    expect(outcome.run.notRun).toEqual([
-      { id: 'c-cannot-create', reason: 'skipped: only applies with writes and ashby_go_live off' },
-      { id: 'l2-ashby-read', reason: 'skipped: only applies with ashby_write off' },
-    ]);
+    // The review cases (v) need the review tools, which exist on the continuous engine only.
+    const skipReason = (c: { id: string; engines?: string[] }): string | null =>
+      c.id === 'c-cannot-create' ? 'skipped: only applies with writes and ashby_go_live off'
+        : c.id === 'l2-ashby-read' ? 'skipped: only applies with ashby_write off'
+          : c.engines && !c.engines.includes('step') ? `skipped: ${c.engines.join(' and ')} engine only`
+            : null;
+    expect(outcome.run.notRun).toEqual(all.flatMap((c) => { const reason = skipReason(c); return reason ? [{ id: c.id, reason }] : []; }));
     expect(outcome.run.fixtureGaps).toEqual([]);
-    const ran = all.filter((c) => c.id !== 'c-cannot-create' && c.id !== 'l2-ashby-read');
+    const ran = all.filter((c) => skipReason(c) === null);
     expect(outcome.results.map((r) => r.trace.spec.id)).toEqual(ran.map((c) => c.id));
     for (const r of outcome.results) {
       expect(r.trace.status, `${r.trace.spec.id}: ${r.trace.statusReason}`).toBe('ran');
@@ -99,7 +102,7 @@ describe('calibration slice 2: the continuous engine in the evaluation', () => {
     const outcome = await runEval({ dryRun: true, outRoot: out, runId: 'all-continuous', on: EVAL_SWITCHABLE, maxCalls: 300, log: quiet, engine: 'continuous' });
     expect(outcome.run.driver).toMatch(/^scripted-turn \(continuous engine/);
     const ids = outcome.results.map((r) => r.trace.spec.id);
-    for (const prefix of ['q01', 'd', 'e1', 'f-', 'g', 'h-', 'p']) expect(ids.some((id) => id.startsWith(prefix)), prefix).toBe(true);
+    for (const prefix of ['q01', 'd', 'e1', 'f-', 'g', 'h-', 'p', 'v1', 'v9']) expect(ids.some((id) => id.startsWith(prefix)), prefix).toBe(true);
     expect(outcome.results.filter((r) => r.trace.status === 'error').map((r) => `${r.trace.spec.id}: ${r.trace.statusReason}`)).toEqual([]);
     // One run per question: a turn that ran is one model call in the trace.
     const a = outcome.results.find((r) => r.trace.spec.id.startsWith('a-'))!;

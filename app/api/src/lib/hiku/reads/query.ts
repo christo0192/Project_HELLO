@@ -74,6 +74,12 @@ export const HIKU_READ_RELATIONS: ReadonlyArray<readonly [string, string, string
   ['ta_feedback', 'candidate_id', 'candidates', 'id'],
   ['ta_notes', 'candidate_id', 'candidates', 'id'],
   ['ta_feedback_reads', 'application_id', 'applications', 'id'],
+  // M047 own reviews (0229): Hiku's stored review of a candidate's call.
+  ['candidate_reviews', 'candidate_id', 'candidates', 'id'],
+  ['candidate_reviews', 'session_id', 'sessions', 'id'],
+  ['candidate_reviews', 'assessment_id', 'assessments', 'id'],
+  ['candidate_review_criteria', 'review_id', 'candidate_reviews', 'id'],
+  ['candidate_review_criteria', 'candidate_id', 'candidates', 'id'],
 ] as const);
 
 /** Text columns that are codes, ids or staff-written agent titles: structured data (review S4). */
@@ -85,6 +91,8 @@ const STRUCTURED_TEXT: Readonly<Record<string, readonly string[]>> = Object.free
   ashby_operations: ['operation_type', 'state', 'error_code'],
   assessments: ['source', 'scoring_status', 'recommendation', 'evidence_grade', 'evidence_reason'],
   candidate_questions: ['status'],
+  candidate_review_criteria: ['criterion_key', 'result', 'confidence'],
+  candidate_reviews: ['scorer_recommendation', 'verdict', 'agreement', 'confidence', 'model', 'effort'],
   candidates: ['status', 'ats_source', 'ats_external_id', 'consent_source'],
   lexy_attempts: ['persona_id', 'persona_variant', 'outcome'],
   lexy_bookings: ['status', 'source', 'calendar_state', 'video_source', 'ashby_application_id', 'ashby_interview_stage_id'],

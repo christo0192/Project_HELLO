@@ -127,6 +127,10 @@ import {
   resumeReviewLabel,
   RESUME_REVIEW_ORDER,
 } from "../components/talent";
+import { BucketsMenu } from "../components/buckets/BucketsMenu";
+import { BucketCheckbox, SelectionBar } from "../components/buckets/SelectionBar";
+import { useBucketSelection } from "../lib/bucket-selection";
+import { useBucketsReady } from "../lib/buckets";
 import {
   IntakeBadge,
   INTAKE_TYPE_ORDER,
@@ -662,6 +666,10 @@ export function CandidatesPage() {
   const serverGroups = useServerGroupCapability();
   /** This query's mode: the server list, unless it cannot answer this query (422, a rubric view, no groups). */
   const serverMode = serverSession && !serverUnsupported && !rubricNeedsLegacy && serverGroups !== "no";
+  // Candidate buckets: the strip, the row checkboxes and the bar exist only when this API has them. The
+  // selection lives here, not in the address: it survives page turns and filter changes (both list modes).
+  const bucketsOn = useBucketsReady();
+  const bucketSelection = useBucketSelection();
 
   // The whole list, in legacy mode only (server mode reads one page and the counts below).
   // In a server session the legacy list serves only some views (a rubric view, a query the server
@@ -1644,12 +1652,33 @@ export function CandidatesPage() {
               </span>
             )}
           </h2>
-          <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
+          {/* 0218: warm and cold leads, one at a time, each with its count; the same choice as the Filters
+              panel's Lead type. "Lead type" is the group's name for a screen reader. */}
+          {leadAvailable && (serverMode ? serverKnown : candidates !== null) && (
+            <div data-lead-filter="" className="min-w-0">
+              <SegmentedControl<string>
+                ariaLabel="Lead type: filter by warm or cold lead"
+                className="flex-wrap"
+                value={lead ?? "all"}
+                onChange={setLead}
+                options={[
+                  { value: "all", label: "All leads", count: leadCounts?.all },
+                  ...LEAD_LANE_ORDER.map((key) => ({ value: key, label: LEAD_LANE_LABEL[key], count: leadCounts?.[key] })),
+                ]}
+              />
+            </div>
+          )}
+        </div>
+        {/* THE TOOLBAR (owner, 2026-12-19, picture "A, dates on the line"): the controls are ONE line from 1280px
+            up (search takes the free space) with the Filters button last; below that it wraps, search on its own
+            row and the rest in equal columns. The Filters panel opens under this row; the chips and the other
+            facets are in it (owner-approved picture "Filter A", 2026-12-10). */}
+        <div ref={filterRowRef} data-filter-row="" aria-busy={facetsStale || undefined} className="relative mt-3 grid grid-cols-2 items-center gap-2 sm:grid-cols-3 lg:grid-cols-5 min-[1280px]:flex min-[1280px]:flex-nowrap">
             {/* SEARCH. Not a <form>: Enter submits nothing, the list follows the
                 typing. `type="search"` gives the searchbox role; the browser's
                 own cancel glyph is hidden in favour of one real, labelled
                 button that every engine shows. */}
-            <div role="search" aria-label="Candidates" className="relative w-full sm:w-64">
+            <div role="search" aria-label="Candidates" className="relative col-span-full min-[1280px]:col-auto min-[1280px]:min-w-[12rem] min-[1280px]:flex-1">
               <label htmlFor="candidate-search" className="sr-only">
                 Search candidates
               </label>
@@ -1708,7 +1737,8 @@ export function CandidatesPage() {
                 searchLabel="Search jobs"
                 listLabel="Ashby jobs"
                 noun={["job", "jobs"]}
-                className="w-full sm:w-56"
+                oneLine
+                className="min-[1280px]:w-56 min-[1280px]:flex-none"
               />
             )}
             {roleMode && roleOptions.length > 0 && (
@@ -1727,25 +1757,118 @@ export function CandidatesPage() {
                 searchLabel="Search roles"
                 listLabel="Roles"
                 noun={["role", "roles"]}
-                className="w-full sm:w-56"
+                oneLine
+                className="min-[1280px]:w-56 min-[1280px]:flex-none"
               />
             )}
-            {/* THE DATE FILTERS (owner, 2026-12-16), beside the job filter. */}
+            {/* THE DATE FILTERS (owner, 2026-12-16): "Added:" / "Scored:" sit inside their controls, on the one line. */}
             <DateFilterSelect
               id="added-filter"
               label="Date added"
+              prefix="Added:"
               value={dateChoiceOf(filters.added, customOpen.added)}
               onChange={(choice) => setDateChoice("added", choice)}
-              className="w-full sm:w-auto"
+              className="min-[1280px]:w-[12rem] min-[1280px]:flex-none"
             />
             <DateFilterSelect
               id="scored-filter"
               label="Scorecard date"
+              prefix="Scored:"
               value={dateChoiceOf(filters.scored, customOpen.scored)}
               onChange={(choice) => setDateChoice("scored", choice)}
-              className="w-full sm:w-auto"
+              className="min-[1280px]:w-[12rem] min-[1280px]:flex-none"
             />
-          </div>
+            {/* Candidate buckets: mine, and those colleagues shared with me. Nothing on an API without them. */}
+            <BucketsMenu className="min-[1280px]:flex-none" />
+            {(serverMode ? sf !== null || sp !== null : candidates) && (
+              <CandidateFiltersButton
+                rowRef={filterRowRef}
+                syncToken={location}
+                activeCount={panelFilterCount(appliedFilters)}
+                onClearAll={clearPanelFilters}
+                // The eight groups of the colour bar, with its counts (none while they are unknown), and under
+                // them Disconnected's sub-statuses.
+                status={{
+                  group: {
+                    id: "group",
+                    label: "Status",
+                    options: CANDIDATE_GROUP_ORDER.map((group) => ({
+                      key: group,
+                      label: CANDIDATE_GROUP_LABEL[group],
+                      count: groupCounts ? groupCounts.counts[group] : null,
+                      tone: CANDIDATE_GROUP_MARK[group],
+                    })),
+                    selected: selectedGroups,
+                    onToggle: toggleGroupFilter,
+                  },
+                  // Whenever the counts are known, so a reason unticked at zero keeps its row while the panel is open.
+                  subs: groupCounts
+                    ? {
+                        id: "group-sub",
+                        label: "Disconnected, by reason",
+                        options: orderedSubs(groupCounts.subs, filters.statuses.filter(isSubStatusKey))
+                          .filter(([sub]) => STATUS_FILTER_ORDER.includes(sub))
+                          .map(([sub, count]) => ({ key: sub, label: disconnectedSubLabel(sub), count })),
+                        selected: filters.statuses,
+                        onToggle: toggleSubStatus,
+                      }
+                    : null,
+                }}
+                recommendation={{
+                  id: "recommendation",
+                  label: "AI recommendation",
+                  options: RECOMMENDATION_ORDER.map((rec) => ({
+                    key: rec,
+                    label: recommendationLabel(rec),
+                    count: countsUnknown ? null : recommendationCounts.get(rec) ?? 0,
+                    tone: RECOMMENDATION_BAR_TONE[rec] ?? "neutral",
+                  })),
+                  selected: filters.recommendations,
+                  onToggle: toggleRecommendation,
+                }}
+                assessedTotal={assessedTotal}
+                // 0218: the same choice as the control above the colour bar, one at a time.
+                lead={leadAvailable ? {
+                  id: "lead",
+                  label: "Lead type",
+                  exclusive: true,
+                  options: (["all", ...LEAD_LANE_ORDER] as const).map((key) => ({
+                    key,
+                    label: key === "all" ? "All leads" : LEAD_LANE_LABEL[key],
+                    count: leadCounts ? leadCounts[key] : null,
+                  })),
+                  selected: [lead ?? "all"],
+                  onToggle: setLead,
+                } : null}
+                ta={taTotals ? {
+                  group: {
+                    id: "ta",
+                    label: "TA screening (Christy)",
+                    options: TA_ORDER.map((value) => ({ key: value, label: taDecisionLabel(value) ?? value, count: countsUnknown ? null : taTotals[value] })),
+                    selected: filters.taDecisions ?? [],
+                    onToggle: toggleTaDecision,
+                  },
+                  untracked: countsUnknown ? 0 : taTotals.untracked,
+                } : null}
+                // Intake and Resume only where the loaded rows carry them, or a link selected one: the rule the
+                // chip rows had.
+                intake={showIntakeFacet || countsUnknown ? {
+                  id: "intake",
+                  label: "Intake",
+                  options: INTAKE_TYPE_ORDER.map((value) => ({ key: value, label: intakeTypeLabel(value) ?? value, count: countsUnknown ? null : intakeTypeCounts.get(value) ?? 0 })),
+                  selected: filters.intakeType,
+                  onToggle: toggleIntakeType,
+                } : null}
+                resume={showResumeFacet || countsUnknown ? {
+                  id: "resume",
+                  label: "Resume",
+                  options: RESUME_REVIEW_ORDER.map((value) => ({ key: value, label: resumeReviewLabel(value) ?? value, count: countsUnknown ? null : resumeReviewCounts.get(value) ?? 0 })),
+                  selected: filters.resumeReview,
+                  onToggle: toggleResumeReview,
+                } : null}
+                rubric={rubricGroup}
+              />
+            )}
         </div>
         {/* Custom range: the two days of each date filter that asked for one, under the toolbar. */}
         {(customOpen.added || filters.added?.kind === "range" || customOpen.scored || filters.scored?.kind === "range") && (
@@ -1767,117 +1890,22 @@ export function CandidatesPage() {
           </div>
         )}
 
-        {/* The toolbar's second row (owner-approved picture "Filter A", 2026-12-10): the Review control
-            (0171), a thin divider, then ONE "Filters" button. Every chip row that used to sit on the page
-            (statuses, recommendations, Intake, Resume) is in its panel now. */}
-        {(serverMode ? sf !== null || sp !== null : candidates) && (
-          <div ref={filterRowRef} data-filter-row="" aria-busy={facetsStale || undefined} className="relative mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-            {(reviewCounts || (serverMode && reviewAvailable)) && (
-              <div data-review-filter="" className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
-                <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
-                  {REVIEW_WORDS.filterLabel}
-                </span>
-                <SegmentedControl<ReviewFilter>
-                  ariaLabel={`${REVIEW_WORDS.filterLabel.replace(/:$/, "")}: filter by review mark`}
-                  value={review ?? "all"}
-                  onChange={setReview}
-                  options={[
-                    // A search past 50,000 matches counts only the first 50,000: no number rather than a wrong one.
-                    // Counts that could not be read: no number either.
-                    { value: "all", label: REVIEW_WORDS.all, count: searchCapped ? undefined : reviewCounts?.all },
-                    { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: searchCapped ? undefined : reviewCounts?.not_reviewed },
-                    { value: "reviewed", label: REVIEW_WORDS.reviewed, count: searchCapped ? undefined : reviewCounts?.reviewed },
-                  ]}
-                />
-                <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--c-control-border)] sm:ml-1 sm:inline-block" />
-              </div>
-            )}
-            <CandidateFiltersButton
-              rowRef={filterRowRef}
-              syncToken={location}
-              activeCount={panelFilterCount(appliedFilters)}
-              onClearAll={clearPanelFilters}
-              // The eight groups of the colour bar, with its counts (none while they are unknown), and under
-              // them Disconnected's sub-statuses.
-              status={{
-                group: {
-                  id: "group",
-                  label: "Status",
-                  options: CANDIDATE_GROUP_ORDER.map((group) => ({
-                    key: group,
-                    label: CANDIDATE_GROUP_LABEL[group],
-                    count: groupCounts ? groupCounts.counts[group] : null,
-                    tone: CANDIDATE_GROUP_MARK[group],
-                  })),
-                  selected: selectedGroups,
-                  onToggle: toggleGroupFilter,
-                },
-                // Whenever the counts are known, so a reason unticked at zero keeps its row while the panel is open.
-                subs: groupCounts
-                  ? {
-                      id: "group-sub",
-                      label: "Disconnected, by reason",
-                      options: orderedSubs(groupCounts.subs, filters.statuses.filter(isSubStatusKey))
-                        .filter(([sub]) => STATUS_FILTER_ORDER.includes(sub))
-                        .map(([sub, count]) => ({ key: sub, label: disconnectedSubLabel(sub), count })),
-                      selected: filters.statuses,
-                      onToggle: toggleSubStatus,
-                    }
-                  : null,
-              }}
-              recommendation={{
-                id: "recommendation",
-                label: "AI recommendation",
-                options: RECOMMENDATION_ORDER.map((rec) => ({
-                  key: rec,
-                  label: recommendationLabel(rec),
-                  count: countsUnknown ? null : recommendationCounts.get(rec) ?? 0,
-                  tone: RECOMMENDATION_BAR_TONE[rec] ?? "neutral",
-                })),
-                selected: filters.recommendations,
-                onToggle: toggleRecommendation,
-              }}
-              assessedTotal={assessedTotal}
-              // 0218: the same choice as the control above the colour bar, one at a time.
-              lead={leadAvailable ? {
-                id: "lead",
-                label: "Lead type",
-                exclusive: true,
-                options: (["all", ...LEAD_LANE_ORDER] as const).map((key) => ({
-                  key,
-                  label: key === "all" ? "All leads" : LEAD_LANE_LABEL[key],
-                  count: leadCounts ? leadCounts[key] : null,
-                })),
-                selected: [lead ?? "all"],
-                onToggle: setLead,
-              } : null}
-              ta={taTotals ? {
-                group: {
-                  id: "ta",
-                  label: "TA screening (Christy)",
-                  options: TA_ORDER.map((value) => ({ key: value, label: taDecisionLabel(value) ?? value, count: countsUnknown ? null : taTotals[value] })),
-                  selected: filters.taDecisions ?? [],
-                  onToggle: toggleTaDecision,
-                },
-                untracked: countsUnknown ? 0 : taTotals.untracked,
-              } : null}
-              // Intake and Resume only where the loaded rows carry them, or a link selected one: the rule the
-              // chip rows had.
-              intake={showIntakeFacet || countsUnknown ? {
-                id: "intake",
-                label: "Intake",
-                options: INTAKE_TYPE_ORDER.map((value) => ({ key: value, label: intakeTypeLabel(value) ?? value, count: countsUnknown ? null : intakeTypeCounts.get(value) ?? 0 })),
-                selected: filters.intakeType,
-                onToggle: toggleIntakeType,
-              } : null}
-              resume={showResumeFacet || countsUnknown ? {
-                id: "resume",
-                label: "Resume",
-                options: RESUME_REVIEW_ORDER.map((value) => ({ key: value, label: resumeReviewLabel(value) ?? value, count: countsUnknown ? null : resumeReviewCounts.get(value) ?? 0 })),
-                selected: filters.resumeReview,
-                onToggle: toggleResumeReview,
-              } : null}
-              rubric={rubricGroup}
+        {(serverMode ? sf !== null || sp !== null : candidates) && (reviewCounts || (serverMode && reviewAvailable)) && (
+          <div data-review-filter="" className="mt-3 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+            <span id="review-filter-label" className="text-label font-medium text-[var(--c-ink-secondary)]">
+              {REVIEW_WORDS.filterLabel}
+            </span>
+            <SegmentedControl<ReviewFilter>
+              ariaLabel={`${REVIEW_WORDS.filterLabel.replace(/:$/, "")}: filter by review mark`}
+              value={review ?? "all"}
+              onChange={setReview}
+              options={[
+                // A search past 50,000 matches counts only the first 50,000: no number rather than a wrong one.
+                // Counts that could not be read: no number either.
+                { value: "all", label: REVIEW_WORDS.all, count: searchCapped ? undefined : reviewCounts?.all },
+                { value: "not_reviewed", label: REVIEW_WORDS.notReviewed, count: searchCapped ? undefined : reviewCounts?.not_reviewed },
+                { value: "reviewed", label: REVIEW_WORDS.reviewed, count: searchCapped ? undefined : reviewCounts?.reviewed },
+              ]}
             />
           </div>
         )}
@@ -2052,23 +2080,6 @@ export function CandidatesPage() {
             {LEAD_UNAVAILABLE_NOTE}
           </p>
         )}
-        {/* 0218: warm and cold leads, one at a time, each with its count; the same choice as the Filters
-            panel's Lead type. Wraps rather than scroll sideways on a narrow window. */}
-        {leadAvailable && (serverMode ? serverKnown : candidates !== null) && (
-          <div data-lead-filter="" className="mt-4 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
-            <span className="text-label font-medium text-[var(--c-ink-secondary)]">Lead type:</span>
-            <SegmentedControl<string>
-              ariaLabel="Lead type: filter by warm or cold lead"
-              className="flex-wrap"
-              value={lead ?? "all"}
-              onChange={setLead}
-              options={[
-                { value: "all", label: "All leads", count: leadCounts?.all },
-                ...LEAD_LANE_ORDER.map((key) => ({ value: key, label: LEAD_LANE_LABEL[key], count: leadCounts?.[key] })),
-              ]}
-            />
-          </div>
-        )}
         {/* THE COLOUR BAR (owner, 2026-12-16): the eight groups, their counts and shares always printed
             under it, and its entries ARE the group filter. Drawn once the list or its counts have answered. */}
         {(serverMode ? serverKnown : candidates !== null) && (
@@ -2236,6 +2247,8 @@ export function CandidatesPage() {
               <div className="mt-3"><LoadingPanel label="Loading candidates…" /></div>
             )}
 
+            {/* Outside the table's own block: it stays while a filter matches nobody, and stays in view down the list. */}
+            {bucketsOn && <SelectionBar selection={bucketSelection} />}
             {(serverMode ? serverRows.length > 0 : visible.length > 0) && (
               // Server mode keeps the rows on screen while the next page or filter is read: busy, not blank.
               <div ref={tableTopRef} className="scroll-mt-4" aria-busy={serverMode && server.page.loading ? true : undefined}>
@@ -2260,7 +2273,17 @@ export function CandidatesPage() {
                 <Table bare caption="Candidates in your pipeline" className={TABLE_DENSITY}>
                   <THead>
                     <Tr>
-                      <Th>Name</Th>
+                      {bucketsOn && (
+                        <Th className="w-9 !px-0">
+                          <BucketCheckbox
+                            label="Select all on this page"
+                            checked={page.items.length > 0 && page.items.every((c) => bucketSelection.has(c.id))}
+                            indeterminate={page.items.some((c) => bucketSelection.has(c.id)) && !page.items.every((c) => bucketSelection.has(c.id))}
+                            onChange={(on) => bucketSelection.setMany(page.items.map((c) => ({ id: c.id, name: candidateListName(c, now) })), on)}
+                          />
+                        </Th>
+                      )}
+                      <Th className={bucketsOn ? "!pl-0" : undefined}>Name</Th>
                       {/* No Agent column (owner, 2026-12-11): it and Role named the same
                           thing, so only Role stays. The agent's name is still on the
                           Pipeline by role panel above and on the Agents page. */}
@@ -2316,7 +2339,16 @@ export function CandidatesPage() {
                       const addedDay = formatRecentDay(addedAt, { now: today });
                       return (
                         <Tr key={c.id}>
-                          <Td className="py-2">
+                          {bucketsOn && (
+                            <Td className="w-9 !px-0">
+                              <BucketCheckbox
+                                label={`Select ${displayName}`}
+                                checked={bucketSelection.has(c.id)}
+                                onChange={() => bucketSelection.toggle(c.id, displayName)}
+                              />
+                            </Td>
+                          )}
+                          <Td className={bucketsOn ? "py-2 !pl-0" : "py-2"}>
                             <CandidateLink
                               warm={rowPrefetch?.(c.id)}
                               to={`/candidates/${c.id}`}

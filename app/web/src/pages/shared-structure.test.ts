@@ -137,16 +137,18 @@ describe('the guard decides for a shared viewer before any shell', () => {
     expect(app.indexOf('path="/shared-only"')).toBeLessThan(app.indexOf('<ProtectedRoute />'));
   });
 
-  it('adds exactly the two shared links (and their one tab key) to the return-to allowlist', () => {
+  it('adds exactly the two shared links (and their one tab key) and a shared bucket to the return-to allowlist', () => {
     const returnTo = codeOf('src/lib/return-to.ts');
     expect(returnTo).toContain('export const SHARED_CANDIDATE_LINK = new RegExp(`^/candidates/(${UUID})$`);');
     expect(returnTo).toContain('export const SHARED_INTERVIEW_LINK = new RegExp(`^/interviews/(${UUID})$`);');
+    expect(returnTo).toContain('export const SHARED_BUCKET_LINK = new RegExp(`^/buckets/(${UUID})$`);');
     const list = returnTo.match(/const ALLOWED_RETURN_TO: readonly RegExp\[\] = \[([\s\S]*?)\];/);
     expect(list).not.toBeNull();
     expect(list![1].split(',').map((entry) => entry.trim()).filter(Boolean)).toEqual([
       'new RegExp(`^/ashby/review/${UUID}$`)',
       'SHARED_CANDIDATE_LINK',
       'SHARED_INTERVIEW_LINK',
+      'SHARED_BUCKET_LINK',
       // M039: the same two links with one `tab` key from the page's own closed list.
       'new RegExp(`^/candidates/${UUID}[?]tab=${CANDIDATE_TABS}$`)',
       'new RegExp(`^/interviews/${UUID}[?]tab=${REVIEW_TABS}$`)',

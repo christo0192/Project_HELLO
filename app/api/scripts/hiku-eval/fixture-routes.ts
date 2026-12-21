@@ -17,6 +17,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { parseRubricParam } from '../../src/lib/candidate-list-query.js';
 import { redistributeWeights } from '../../src/lib/scorecards/domain.js';
 import { HELLO_CHRISTY_SCREENING_STAGE_ID } from '../../src/integrations/ashby/screening-stage.js';
 import { HIKU_ALL_TOOL_ROUTES } from '../../src/lib/hiku/tools/tool-set.js';
@@ -90,6 +91,8 @@ interface FixtureCandidate {
   /** Calibration slice 1: the Candidates page group and the Ashby decision of the row. */
   group?: string | null;
   ta_decision?: string | null;
+  /** S2: metric keys whose rating was given under an earlier definition (the list's rubric filter never counts those). */
+  rated_under_earlier_definition?: string[];
   session_id: string | null;
   summary: string | null;
   metrics: Array<{ key: string; name: string; score: number; rationale: string }>;
@@ -102,7 +105,7 @@ interface FixtureCandidate {
  * (GET /api/candidates/:id), its Lexy rounds (none) and its screening (GET /api/screening/:id).
  */
 function candidateRoutes(dir: URL): FixtureRoutes {
-  const file = readJson(dir, 'candidates.json') as { candidates: FixtureCandidate[]; role_id: string; role_title: string; job_id: string };
+  const file = readJson(dir, 'candidates.json') as { candidates: FixtureCandidate[]; role_id: string; role_title: string; job_id: string; rubric_agent: { metrics: Array<{ key: string; retired?: boolean }> } };
   const routes: FixtureRoutes = {};
   const rows: Array<Record<string, unknown>> = [];
   // Newest arrivals first, as the list's default order.
@@ -112,6 +115,11 @@ function candidateRoutes(dir: URL): FixtureRoutes {
       role_id: file.role_id, created_at: c.created_at, latest_recommendation: c.verdict, latest_score: c.score, ashby_job_status: 'enabled', ashby_job_id: file.job_id,
       phone_state: c.session_id ? 'completed' : 'queued', review_state: c.verdict ? 'not_reviewed' : null,
       group: c.group ?? null, group_sub: null, ta_decision: c.ta_decision ?? null,
+      // S2: the scorecard date and the rubric ratings as the list's rows carry them (0194: {role_id, ratings: {key: [level, definition]}}).
+      scorecard_at: c.scored_at ?? null,
+      rubric: c.metrics.length > 0
+        ? { role_id: file.role_id, ratings: Object.fromEntries(c.metrics.map((m) => [m.key, [m.score, c.rated_under_earlier_definition?.includes(m.key) ? 'def-earlier' : 'def-current']])) }
+        : null,
     });
     const sessions = c.session_id ? [{ id: c.session_id, status: 'completed', interview_round_id: null, started_at: c.scored_at, candidate_words: 300 }] : [];
     const assessments = c.session_id && c.verdict
@@ -137,6 +145,8 @@ function candidateRoutes(dir: URL): FixtureRoutes {
     }
   }
   rows.push(...pipelineRows(dir));
+  // S2: the one agent with a rubric on this list (its metrics, one of them retired), as the facets' Rubric group reads it.
+  routes['FIXTURE rubric-agent'] = { status: 200, body: { role_id: file.role_id, metrics: file.rubric_agent.metrics } };
   routes['POST /api/candidates/page'] = { status: 200, body: { rows } };
   // The scored route's source: each candidate's latest phone screening (the fixtures hold one each).
   routes['GET /api/candidates/scored'] = {
@@ -288,8 +298,34 @@ export function fixtureDbAnswer(answer: unknown, spec: Record<string, unknown>):
   return { ...a, columns, rows: out, row_count: out.length };
 }
 
+/** The one agent the fixture list holds a rubric for: its role, and its metrics (a retired one is offered only when someone holds a counted rating). */
+interface FixtureRubricAgent {
+  role_id: string;
+  metrics: Array<{ key: string; retired?: boolean }>;
+}
+
+type Ratings = Record<string, [number | null, string]>;
+const ratingsOf = (r: Record<string, unknown>): Ratings | null => (r.rubric as { ratings?: Ratings } | null)?.ratings ?? null;
+
+/**
+ * As candidate_list_rubric_scope / _resolve (0194): the job's agent and its metrics when the job's rows belong to the agent
+ * that has a rubric, else null (no job, a job with no such agent, an agent with no rubric). The offered keys are the active
+ * metrics and the retired ones some row of the scope holds a counted rating for.
+ */
+function rubricScope(agent: FixtureRubricAgent | null, all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>): { agent: FixtureRubricAgent; rows: Array<Record<string, unknown>>; offered: Set<string> } | null {
+  if (!agent || typeof b.job !== 'string' || b.job === '') return null;
+  const inJob = all.filter((r) => r.ashby_job_id === b.job);
+  if (!inJob.some((r) => r.role_id === agent.role_id)) return null;
+  const rows = inJob.filter((r) => !b.role || r.role_id === b.role);
+  const counted = (key: string) => rows.some((r) => {
+    const e = (r.rubric as { role_id?: string } | null)?.role_id === agent.role_id ? ratingsOf(r)?.[key] : undefined;
+    return !!e && e[1] === 'def-current' && typeof e[0] === 'number';
+  });
+  return { agent, rows, offered: new Set(agent.metrics.filter((m) => !m.retired || counted(m.key)).map((m) => m.key)) };
+}
+
 /** The list's facets (POST /api/candidates/facets) over the rows the request's job keeps, as 0207 counts them. */
-function candidateFacets(all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>): FixtureResponse {
+function candidateFacets(all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>, agent: FixtureRubricAgent | null = null): FixtureResponse {
   const rows = all.filter((r) => (!b.job || r.ashby_job_id === b.job) && (!b.role || r.role_id === b.role));
   const group: Record<string, number> = { in_process: 0, select: 0, borderline: 0, reject: 0, no_response: 0, disconnected: 0, advanced: 0, hired: 0 };
   const sub: Record<string, number> = {};
@@ -307,17 +343,35 @@ function candidateFacets(all: ReadonlyArray<Record<string, unknown>>, b: Record<
       ta[rec][d] = (ta[rec][d] ?? 0) + 1;
     }
   }
+  // S2: the Rubric group (0194): null when the job has no agent rubric; the agent's every metric with its counts per level.
+  const scope = rubricScope(agent, all, b);
+  let rubric: unknown = null;
+  if (scope) {
+    const own = scope.rows.filter((r) => (r.rubric as { role_id?: string } | null)?.role_id === scope.agent.role_id);
+    const level = (r: Record<string, unknown>, key: string): number | null => {
+      const e = ratingsOf(r)?.[key];
+      return e && e[1] === 'def-current' && typeof e[0] === 'number' ? e[0] : null;
+    };
+    rubric = b.rubric_group === '0'
+      ? { role_id: scope.agent.role_id, skipped: true }
+      : {
+          role_id: scope.agent.role_id,
+          rated_total: own.length,
+          earlier_version: own.filter((r) => [...scope.offered].some((k) => ratingsOf(r)?.[k]?.[1] === 'def-earlier' && typeof ratingsOf(r)?.[k]?.[0] === 'number')).length,
+          metrics: scope.agent.metrics.map((m) => ({ key: m.key, counts: [1, 2, 3, 4].map((l) => own.filter((r) => level(r, m.key) === l).length) })),
+        };
+  }
   return {
     status: 200,
     body: {
       total: rows.length, status: {}, recommendation, group, group_sub: sub, group_total: rows.length, group_pending: 0, ta_decision: ta,
-      facts_as_of: new Date().toISOString(), pending_refresh: 0,
+      rubric, facts_as_of: new Date().toISOString(), pending_refresh: 0,
     },
   };
 }
 
 /** The Candidates list read (POST /api/candidates/page): the fixture rows the request's filters keep, as the route answers. */
-function candidatePage(all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>): FixtureResponse {
+function candidatePage(all: ReadonlyArray<Record<string, unknown>>, b: Record<string, unknown>, agent: FixtureRubricAgent | null = null): FixtureResponse {
   const list = (v: unknown): string[] | null => (typeof v === 'string' && v !== '' ? v.split(',') : null);
   const recommendations = list(b.recommendation);
   const statuses = list(b.status);
@@ -333,10 +387,38 @@ function candidatePage(all: ReadonlyArray<Record<string, unknown>>, b: Record<st
     && (!b.role || r.role_id === b.role)
     && (!b.job || r.ashby_job_id === b.job)
     && (!q || `${String(r.name ?? '')} ${String(r.email ?? '')}`.toLowerCase().includes(q)));
+  // S2: the scorecard date (India days, inclusive) and the rubric ticks (only with a job, as the list: 0194), both as the list reads them.
+  const day = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  const from = day(b.scored_from);
+  const to = day(b.scored_to);
+  const inWindow = (r: Record<string, unknown>): boolean => {
+    if (!from && !to) return true;
+    if (typeof r.scorecard_at !== 'string') return false;
+    const ist = istToday(Date.parse(r.scorecard_at));
+    return (!from || ist >= from) && (!to || ist <= to);
+  };
+  // As the real list: the ticks are read as the page reads them (parseRubricParam drops what is malformed), and a tick
+  // is dropped, never refused, when the job has no agent rubric or its key is not one the agent offers.
+  const scope = rubricScope(agent, all, b);
+  const ticks = scope ? parseRubricParam(typeof b.rubric === 'string' ? b.rubric : null).filter((t) => scope.offered.has(t.key)) : [];
+  const rated = (r: Record<string, unknown>): boolean => {
+    const ratings = ratingsOf(r);
+    return ticks.every((t) => {
+      const entry = ratings?.[t.key];
+      return !!entry && (r.rubric as { role_id?: string } | null)?.role_id === scope?.agent.role_id && entry[1] === 'def-current' && typeof entry[0] === 'number' && (t.levels as number[]).includes(entry[0]);
+    });
+  };
+  const matched = rows.filter((r) => inWindow(r) && rated(r));
   const size = [10, 25, 50].includes(Number(b.size)) ? Number(b.size) : 10;
+  const pageNo = Number.isInteger(Number(b.page)) && Number(b.page) > 0 ? Number(b.page) : 1;
+  const offset = (pageNo - 1) * size;
+  const capped = offset >= 2000;
   return {
     status: 200,
-    body: { rows: rows.slice(0, size), page: 1, size, total: rows.length, total_capped: false, has_more: rows.length > size, capped: false, page_limit: 1, anchor_missing: false, facts_as_of: null, pending_refresh: 0 },
+    body: {
+      rows: capped ? [] : matched.slice(offset, offset + size), page: pageNo, size, total: capped ? null : matched.length, total_capped: false,
+      has_more: !capped && matched.length > offset + size, capped, page_limit: Math.floor(2000 / size), anchor_missing: false, facts_as_of: null, pending_refresh: 0,
+    },
   };
 }
 
@@ -460,12 +542,24 @@ export class FixtureRouteClient {
     if (halt?.status === 200) this.haltState = structuredClone(halt.body) as never;
   }
 
+  /** The agent the fixture list holds a rubric for (fixtures/candidates.json `rubric_agent`), or null. */
+  private rubricAgent(): FixtureRubricAgent | null {
+    const body = this.base['FIXTURE rubric-agent']?.body as FixtureRubricAgent | undefined;
+    return body ?? null;
+  }
+
   readonly roles = new Map<string, Record<string, unknown>>();
   /** The Live Jobs mappings answer (GET .../mappings), changed by pause and resume. */
   mappings: { ok: boolean; truncated: boolean; mappings: Array<Record<string, unknown>> } | null = null;
   /** The halt state answer (GET /api/phone/halt-state), changed by halt and clear (0110's rule). */
   haltState: { admission: { control_present: boolean; halted: boolean; halt_reason: string | null } } & Record<string, unknown> = { ok: true, enabled: true, admission: { control_present: true, halted: false, halt_reason: null } };
   readonly scorecards = new Map<string, unknown>();
+  /** The user's candidate buckets (routes/buckets.ts), changed by create and add-members like the database behind them. */
+  readonly buckets: Array<Record<string, unknown>> = [
+    { id: 'bbbbbbbb-0000-4000-8000-000000000001', name: 'Week one shortlist', colour: 'blue', kind: 'picked', owner_name: 'Dana Example', mine: true, size: 2, marked: 0, messages: 0, last_message_at: null, shared_with: 0, is_new: false, shared_at: null },
+    { id: 'bbbbbbbb-0000-4000-8000-000000000002', name: 'Colleague favourites', colour: 'green', kind: 'picked', owner_name: 'Sam Colleague', mine: false, size: 4, marked: 1, messages: 2, last_message_at: null, shared_with: null, is_new: false, shared_at: '2026-12-10T08:00:00.000Z' },
+  ];
+  private readonly bucketMembers = new Map<string, Set<string>>();
   /**
    * M047 reads: invented answers for db.query and ashby.read (fixtures/reads.json). Calibration slice 3: a
    * query `from` a view listed in db_query_by_from gets that view's answer (the TA's stored reasons); the
@@ -625,11 +719,11 @@ export class FixtureRouteClient {
     }
     if (method === 'POST' && path === '/api/candidates/page') {
       const all = (this.base['POST /api/candidates/page']?.body as { rows?: Array<Record<string, unknown>> } | undefined)?.rows;
-      return all ? candidatePage(all, b) : null;
+      return all ? candidatePage(all, b, this.rubricAgent()) : null;
     }
     if (method === 'POST' && path === '/api/candidates/facets') {
       const all = (this.base['POST /api/candidates/page']?.body as { rows?: Array<Record<string, unknown>> } | undefined)?.rows;
-      return all ? candidateFacets(all, b) : null;
+      return all ? candidateFacets(all, b, this.rubricAgent()) : null;
     }
     // A candidate the fixtures do not hold (R68: fixtures/candidates.json holds five).
     if (method === 'GET' && /^\/api\/candidates\/[0-9a-f-]{36}$/.test(path) && !this.base[`GET ${path}`]) return { status: 404, body: { error: 'Candidate not found' } };
@@ -671,6 +765,30 @@ export class FixtureRouteClient {
       health.admission = { ...this.haltState.admission };
       if (this.haltState.admission.halted && health.engagements_by_state) health.engagements_by_state = { ...health.engagements_by_state, dialing: 0 };
       return { status: 200, body: health };
+    }
+    // Candidate buckets (routes/buckets.ts): the list, create (409 name_taken), and add-only members.
+    if (method === 'GET' && path === '/api/buckets') return { status: 200, body: { buckets: this.buckets } };
+    if (method === 'POST' && path === '/api/buckets') {
+      const name = typeof b.name === 'string' ? b.name.trim() : '';
+      if (name === '') return { status: 422, body: { error: 'invalid_name' } };
+      if (this.buckets.some((x) => x.mine === true && String(x.name).toLowerCase() === name.toLowerCase())) return { status: 409, body: { error: 'name_taken' } };
+      const ids = Array.isArray(b.candidate_ids) ? [...new Set(b.candidate_ids as string[])] : [];
+      const row = { id: randomUUID(), name, colour: 'terracotta', kind: 'picked', owner_name: 'Dana Example', mine: true, size: ids.length, marked: 0, messages: 0, last_message_at: null, shared_with: 0, is_new: false, shared_at: null };
+      this.buckets.push(row);
+      this.bucketMembers.set(row.id, new Set(ids));
+      return { status: 201, body: { bucket: row, added: ids.length, skipped: 0 } };
+    }
+    const bm = /^\/api\/buckets\/([0-9a-f-]{36})\/members$/.exec(path);
+    if (bm && method === 'POST') {
+      const row = this.buckets.find((x) => x.id === bm[1] && x.mine === true);
+      if (!row) return { status: 404, body: { error: 'not_found' } };
+      const members = this.bucketMembers.get(bm[1]) ?? new Set<string>();
+      const before = members.size;
+      for (const id of Array.isArray(b.add) ? (b.add as string[]) : []) members.add(id);
+      this.bucketMembers.set(bm[1], members);
+      const size = Number(row.size) + (members.size - before);
+      row.size = size;
+      return { status: 200, body: { added: members.size - before, removed: 0, skipped: 0, size } };
     }
     const m = MAPPING_WRITE_RE.exec(path);
     if (m && method === 'POST') {

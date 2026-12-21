@@ -30,6 +30,7 @@ import type {
   AshbyFeedbackFormResponse,
   AshbyScorecardBindingPreviewResponse,
   AshbyCandidateWorkflowResponse,
+  HikuReviewResponse,
   AdminMaintenanceInput,
   AdminAuditListResponse,
   AdminMember,
@@ -173,6 +174,20 @@ import {
   readR1MeetStaffTrialAnswer,
 } from './lib/r1-meet-bookings';
 import type { R1MeetBookingsQuery } from './lib/r1-meet-bookings';
+import type {
+  BucketColour,
+  BucketCreateResponse,
+  BucketForCandidate,
+  BucketListResponse,
+  BucketMark,
+  BucketMembersResponse,
+  BucketMessage,
+  BucketNotificationsResponse,
+  BucketOpenResponse,
+  BucketShare,
+  BucketThreadResponse,
+  Bucket,
+} from './lib/buckets-types';
 import { parseCandidateWhatsapp, parseWhatsappThreads, type WhatsappThread } from './lib/whatsapp';
 import type {
   LexyEligibleList,
@@ -953,6 +968,9 @@ export const api = {
     request<AshbyCandidateWorkflowResponse>(
       `/api/candidates/${encodeURIComponent(candidateId)}/ashby-workflow`,
     ),
+  // M047: Hiku's own review of the phone screening call (admins; 404 while the reviews switch is off).
+  getCandidateHikuReview: (candidateId: string) =>
+    request<HikuReviewResponse>(`/api/candidates/${encodeURIComponent(candidateId)}/hiku-review`),
   // M050 (W15): Christy's WhatsApp threads for the candidate page's read-only panel, parsed closed.
   getCandidateWhatsapp: (candidateId: string, signal?: AbortSignal): Promise<WhatsappThread[]> =>
     request<unknown>(`/api/candidates/${encodeURIComponent(candidateId)}/whatsapp`, { signal }).then(
@@ -1248,4 +1266,38 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ opt_in: optIn }),
     }),
+  // ── Candidate buckets (DESIGN.md). A 404 / 403 / network error on the two reads means "not on this API". ──
+  listBuckets: (signal?: AbortSignal) => request<BucketListResponse>('/api/buckets', { signal }),
+  createBucket: (body: { name: string; colour?: BucketColour; candidate_ids?: string[] }) =>
+    request<BucketCreateResponse>('/api/buckets', { method: 'POST', body: JSON.stringify(body) }),
+  updateBucket: (id: string, body: { name?: string; colour?: BucketColour }) =>
+    request<{ bucket: Bucket }>(`/api/buckets/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteBucket: (id: string) => request<{ ok: true }>(`/api/buckets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  editBucketMembers: (id: string, body: { add?: string[]; remove?: string[] }) =>
+    request<BucketMembersResponse>(`/api/buckets/${encodeURIComponent(id)}/members`, { method: 'POST', body: JSON.stringify(body) }),
+  moveBucketMembers: (id: string, body: { candidate_ids: string[]; to: string }) =>
+    request<{ moved: number; skipped: number; size_from: number; size_to: number }>(
+      `/api/buckets/${encodeURIComponent(id)}/move`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  getBucket: (id: string, signal?: AbortSignal) => request<BucketOpenResponse>(`/api/buckets/${encodeURIComponent(id)}`, { signal }),
+  getBucketsForCandidate: (candidateId: string, signal?: AbortSignal) =>
+    request<BucketForCandidate>(`/api/buckets/for-candidate/${encodeURIComponent(candidateId)}`, { signal }),
+  getBucketThread: (id: string, candidateId: string, signal?: AbortSignal) =>
+    request<BucketThreadResponse>(
+      `/api/buckets/${encodeURIComponent(id)}/candidates/${encodeURIComponent(candidateId)}/messages`,
+      { signal },
+    ),
+  postBucketMessage: (id: string, candidateId: string, body: { mark?: BucketMark; body?: string }) =>
+    request<{ message: BucketMessage }>(
+      `/api/buckets/${encodeURIComponent(id)}/candidates/${encodeURIComponent(candidateId)}/messages`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  shareBucket: (id: string, email: string) =>
+    request<{ share: BucketShare }>(`/api/buckets/${encodeURIComponent(id)}/shares`, { method: 'POST', body: JSON.stringify({ email }) }),
+  unshareBucket: (id: string, shareId: string) =>
+    request<{ ok: true }>(`/api/buckets/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' }),
+  getBucketNotifications: (signal?: AbortSignal) => request<BucketNotificationsResponse>('/api/bucket-notifications', { signal }),
+  markBucketNotificationsSeen: (body: { all: true } | { bucket_id: string; candidate_id?: string }) =>
+    request<{ unread: number }>('/api/bucket-notifications/seen', { method: 'POST', body: JSON.stringify(body) }),
 };

@@ -65,6 +65,10 @@ import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
 import { candidateWordCountMode } from '../lib/read-paths-config.js';
 import { wake } from '../lib/wake-bus.js';
+import { readHikuConfig } from '../lib/hiku/config.js';
+import { createSupabaseReviewLoader } from '../lib/hiku/review/load.js';
+import { createSupabaseReviewDb } from '../lib/hiku/review/store.js';
+import { currentReviewerPromptSha, reviewPageView } from '../lib/hiku/review/page.js';
 import { isR1PublicBookingEngagementRefusal } from '../integrations/ashby/orchestration.js';
 import { enqueueNumberSavedCheck } from '../integrations/ashby/profile-queue.js';
 import { Queue } from '../lib/queue/index.js';
@@ -1311,6 +1315,41 @@ candidatesRouter.delete(
       res.status(409).json({ ok: false, error: status === 'unknown_status' ? 'phone_rpc_unknown_status' : status });
     } catch {
       res.status(503).json({ ok: false, error: 'phone_schedule_unavailable' });
+    }
+  },
+);
+
+// M047: Hiku's own review of the candidate's phone screening call, for the candidate page. Admins only, like
+// the call's transcript. It changes nothing in the scorecard or in Ashby. 404 (a route that does not exist)
+// while Ask Hiku (HIKU_ENABLED) or its reviews (HIKU_REVIEWS_ENABLED) are off, and the same 404 as an unknown
+// candidate outside the caller's scope. A restriction or erasure request, or no review: `none`; under an
+// appeal, with a review stored: `withheld`. All reading of the review is in lib/hiku/review/page.ts.
+candidatesRouter.get(
+  '/:id/hiku-review',
+  requireRole('admin'),
+  validateParams(candidateIdParamSchema),
+  async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { config } = readHikuConfig(process.env);
+    if (!config.enabled || !config.capabilities.reviews) return res.status(404).json({ error: 'Not found' });
+    try {
+      const user = req.authUser;
+      if (!user || !(await candidateVisibleToRecruiter(req.params.id, user))) {
+        return res.status(404).json({ error: 'Candidate not found' });
+      }
+      const client = supabase as unknown as SupabaseClient;
+      const view = await reviewPageView(req.params.id, {
+        loader: createSupabaseReviewLoader(client),
+        db: createSupabaseReviewDb(client),
+        showVerdict: config.reviews.showVerdict,
+        promptSha: currentReviewerPromptSha(),
+        now: Date.now(),
+      });
+      return res.json(view);
+    } catch {
+      // A code only: never the error text, never a candidate's data.
+      candidateLogger.warn('unknown_event', { error_category: 'hiku_review_page', error_type: 'read_failed' });
+      return res.status(503).json({ error: 'hiku_review_read_error' });
     }
   },
 );

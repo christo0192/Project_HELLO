@@ -120,6 +120,10 @@ export interface ComboboxProps {
   floating?: boolean | 'up';
   /** One line, for a picker printed in a ruled row: the label truncates and its description stays in the list. */
   compact?: boolean;
+  /** A muted word printed inside the trigger before the value ("Added:"); decoration, the name comes from the label. */
+  prefix?: string;
+  /** One line at the control height: a long value ends in an ellipsis instead of wrapping to two lines. */
+  oneLine?: boolean;
   'aria-describedby'?: string;
   /** Reaches the trigger button (e.g. to move focus onto it after a retry). */
   ref?: Ref<HTMLButtonElement>;
@@ -158,6 +162,8 @@ export function Combobox({
   searchable = true,
   floating = false,
   compact = false,
+  prefix,
+  oneLine = false,
   'aria-describedby': describedBy,
   ref,
   className,
@@ -433,7 +439,11 @@ export function Combobox({
           // One control vocabulary per form. A selected option with a
           // description grows.
           'group flex w-full min-w-0 items-center text-left',
-          compact ? 'min-h-6 gap-2 px-1.5 [@media(pointer:coarse)]:min-h-11' : cx('gap-3', TRIGGER_SIZE[size]),
+          compact
+            ? 'min-h-6 gap-2 px-1.5 [@media(pointer:coarse)]:min-h-11'
+            : oneLine
+              ? 'min-h-9 gap-2 px-2.5 py-1 [@media(pointer:coarse)]:min-h-11'
+              : cx('gap-3', TRIGGER_SIZE[size]),
           'border bg-surface transition-[background-color,border-color] duration-hover ease-out',
           // Keyboard focus is the design system's 2px ring with offset — the
           // same as every button — so it is never mistaken for "open".
@@ -467,13 +477,19 @@ export function Combobox({
             <>
               {/* Wraps like the option rows: what tells two same-titled
                   choices apart is at the END, where an ellipsis would cut. */}
-              <span className={cx('text-sm font-medium text-ink', compact ? 'truncate' : 'line-clamp-2 break-words')}>{selected.label}</span>
+              <span className={cx('text-sm font-medium text-ink', compact || oneLine ? 'truncate' : 'line-clamp-2 break-words')}>
+                {prefix && <span aria-hidden="true" className="mr-1 font-normal text-ink-tertiary">{prefix}</span>}
+                {selected.label}
+              </span>
               {selected.description && !compact && (
                 <span className="line-clamp-2 break-words text-xs text-ink-tertiary">{selected.description}</span>
               )}
             </>
           ) : (
-            <span className="truncate text-sm text-ink-tertiary">{placeholder}</span>
+            <span className="truncate text-sm text-ink-tertiary">
+              {prefix && <span aria-hidden="true" className="mr-1">{prefix}</span>}
+              {placeholder}
+            </span>
           )}
         </span>
         {loading || busy ? (
