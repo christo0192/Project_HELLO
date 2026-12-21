@@ -544,8 +544,9 @@ begin
   v := screening_v2.candidate_bucket_thread(_ba.uid(4), _ba.b('NEW'), _ba.cid(3));
   perform _ba.ok((v->>'ok')::boolean and v->'can_post' = 'false'::jsonb, 'thread readable while paused, closed');
   update screening_v2.email_allowlist set active = true where linked_user_id = _ba.uid(1);
-  -- The share notification of the shared viewer.
-  perform _ba.ok(screening_v2.candidate_bucket_unread_count(_ba.uid(5), 'auto.shared@dexity.com') >= 1, 'shared notification counted');
+  -- The owner reading the bell marks nothing; the count is the same after the list was read.
+  perform _ba.ok((screening_v2.candidate_bucket_notifications(_ba.uid(1))->>'unread')::int
+                 = screening_v2.candidate_bucket_unread_count(_ba.uid(1), 'auto.admin@interviewkickstart.com'), 'the bell''s count is the unread count');
 end $$;
 
 -- ═══ B2. Kind, rule and address fixed; the 100 live buckets ════════════════════════

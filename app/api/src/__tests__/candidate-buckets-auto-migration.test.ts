@@ -89,8 +89,9 @@ describe('0228: the lifted 0225 functions', () => {
 describe('0228: the rule', () => {
   it('takes exactly the list query\'s filter keys, minus the scope and search, with added / scored for the four dates', () => {
     const query = buildCandidateListQuery({ id: 'x', appRole: 'admin' }, NO_CANDIDATE_FILTERS, { sort: null, dir: 'desc' });
+    // bucket / bucket_user (0227): a bucket is never part of a rule, and the acting user is the API's.
     const notRule = new Set(['owner_id', 'staff', 'with_phone', 'terms', 'phone_terms', 'whole_phone', 'order',
-      'added_from', 'added_to', 'scored_from', 'scored_to']);
+      'added_from', 'added_to', 'scored_from', 'scored_to', 'bucket', 'bucket_user']);
     const expected = [...Object.keys(query).filter((k) => !notRule.has(k)), ...RULE_DATE_KEYS].sort();
     const m = /v_keys constant text\[\] := array\[([^\]]+)\]/.exec(declaration(M0228, 'candidate_bucket_rule_clean'));
     expect(m).not.toBeNull();
@@ -102,7 +103,9 @@ describe('0228: the rule', () => {
   it('builds the list query with every key the list reads, the page order with no sort, and no phone or search', () => {
     const body = declaration(M0228, 'candidate_bucket_rule_eval');
     const query = buildCandidateListQuery({ id: 'x', appRole: 'admin' }, NO_CANDIDATE_FILTERS, { sort: null, dir: 'desc' });
-    for (const k of Object.keys(query)) expect(body, k).toContain(`'${k}',`);
+    // Every key but 0227's bucket filter, which an automatic bucket never sets (candidate_list_ids refuses it).
+    for (const k of Object.keys(query).filter((x) => x !== 'bucket' && x !== 'bucket_user')) expect(body, k).toContain(`'${k}',`);
+    expect(body).not.toMatch(/'bucket(_user)?',/);
     expect(body).toContain("'with_phone', false");
     expect(body).toContain("'terms', '[]'::jsonb");
     expect(body).toContain("then 'arrivals_in_place' else 'default' end");
