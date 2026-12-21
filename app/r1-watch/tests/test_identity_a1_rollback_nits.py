@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 import selectors
 from dataclasses import replace
@@ -21,7 +22,7 @@ from typing import Any
 
 import pytest
 from test_identity_a1_hub import A_HZ, B_HZ, Call, ends, locked_call, open_by_lips, starts
-from test_identity_a1_pipeline import call, drive, presence_identities
+from test_identity_a1_pipeline import Part, call, drive, pipe_for, presence_identities, shape
 from test_identity_a1_review import SCENE, _raise_on_stop, make, session
 from test_presence_independent import API_KEYS
 
@@ -29,6 +30,7 @@ from r1_watch import continuity as ct
 from r1_watch.api_client import ApiResponse
 from r1_watch.pipeline import LIVE_ERRORS_MAX, CallPipeline, FlagOut
 from r1_watch.presence import PRESENCE_HEARTBEAT_S, PRESENCE_POST_TIMEOUT_S, IdentityState, PresenceOut, PresenceState
+from r1_watch.rules import RuleEvent
 
 # ── shared bits ──────────────────────────────────────────────────────────────────────────────────
 
@@ -87,56 +89,303 @@ def test_force_today_ends_the_episodes_exactly_as_stop_live_would() -> None:
     assert a.h.voice_tl.episodes == b.h.voice_tl.episodes and a.h.face_tl.episodes == b.h.face_tl.episodes
 
 
-def _later_face_episode_word(close_raises: bool, monkeypatch: pytest.MonkeyPatch) -> str:
-    """An open live voice episode, then the fallback; then someone else sits down silent long enough
-    for today's face rule to open an episode. Returns that episode's ``other_modality``."""
+# ── ac5a9bd55: force_today is a hard, idempotent close; every step made to fail ───────────────────
+
+_OTHER = ("other_modality", "other_checks", "other_ok_ratio")
+
+
+class Faults:
+    """Named failure points of the rollback on one hub. ``always``: the step raises on every call;
+    ``once[name] = k``: it raises on its (k+1)-th call from now, once."""
+
+    def __init__(self, h: ct.IdentityHub, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.always: set[str] = set()
+        self.once: dict[str, int] = {}
+
+        def gate(name: str, fn: Any) -> Any:
+            def wrapped(*a: Any, **k: Any) -> Any:
+                self.hit(name)
+                return fn(*a, **k)
+
+            return wrapped
+
+        assert h.voice_rule is not None and h.face_rule is not None
+        monkeypatch.setattr(h.voice_rule, "close", gate("voice_close", h.voice_rule.close))
+        monkeypatch.setattr(h.face_rule, "close", gate("face_close", h.face_rule.close))
+        monkeypatch.setattr(h, "_fuse_events", gate("fuse_events", h._fuse_events))
+        monkeypatch.setattr(h, "_new_voice_rule", gate("rebuild", h._new_voice_rule))
+        monkeypatch.setattr(h, "_hand_out_kept", gate("kept", h._hand_out_kept))
+        monkeypatch.setattr(ct, "fuse", gate("fuse", ct.fuse))
+        monkeypatch.setattr(ct.Timeline, "close_all", gate("close_all", ct.Timeline.close_all))
+
+    def hit(self, name: str) -> None:
+        if name in self.always:
+            raise RuntimeError(name)
+        if name in self.once:
+            if self.once[name] == 0:
+                del self.once[name]
+                raise RuntimeError(name)
+            self.once[name] -= 1
+
+
+#: where ``stop_live`` fails: before any close, after the first of two, while fusing the first or
+#: the second end, and rebuilding today's rules (after ``live`` went off)
+STOP_POINTS = {
+    "voice_close": ("voice_close", 0),
+    "face_close": ("face_close", 0),
+    "fuse_voice": ("fuse_events", 0),
+    "fuse_face": ("fuse_events", 1),
+    "rebuild": ("rebuild", 0),
+}
+#: what fails, at every call, inside ``force_today`` afterwards
+FT_FAULTS: dict[str, set[str]] = {
+    "none": set(),
+    "close": {"voice_close", "face_close"},
+    "fuse": {"fuse"},
+    "close_all": {"close_all"},
+    "rebuild": {"rebuild"},
+    "all": {"kept", "voice_close", "face_close", "fuse", "close_all", "rebuild"},
+}
+
+
+def _rule_state(rule: Any) -> Any:
+    """A rule by what it is and holds (a second ``force_today`` makes fresh but equal rule objects)."""
+    return None if rule is None else (type(rule).__name__, rule.open, getattr(rule, "_clear", None))
+
+
+def _snapshot(h: ct.IdentityHub) -> Any:
+    return (
+        [list(x) for x in h.voice_tl.episodes],
+        [list(x) for x in h.face_tl.episodes],
+        _rule_state(h.voice_rule),
+        _rule_state(h.face_rule),
+        h.live,
+        list(h._stop_closed),
+    )
+
+
+def _check_ends(h: ct.IdentityHub, out: list[Any], fused: bool) -> None:
+    """Every end once, ``superseded``; the cross-modality trio all there (recomputed for the whole
+    span) or all absent, never one or two of the three and never the start's."""
+    keys = [(e.episode.rule_id, e.episode.detection_id) for e in out]
+    assert len(set(keys)) == len(keys), keys
+    for e in out:
+        ep = e.episode
+        assert e.kind == "end" and ep.measured["ended_by"] == "superseded" and ep.ended_ms is not None
+        present = [k for k in _OTHER if k in ep.measured]
+        assert present in ([], list(_OTHER)), present
+        if fused:
+            assert present == list(_OTHER)
+            other = h.face_tl if ep.rule_id == "voice_mismatch" else h.voice_tl
+            assert ep.measured["other_checks"] == len(other.between(ep.started_ms, ep.ended_ms))
+        else:
+            assert present == []
+
+
+@pytest.mark.parametrize("ft", list(FT_FAULTS))
+@pytest.mark.parametrize("stop", list(STOP_POINTS))
+def test_the_fallback_holds_its_invariants_whichever_step_fails(stop: str, ft: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``stop_live`` fails at ``stop``; then ``ft`` fails at every call inside ``force_today``.
+    Nothing propagates; every end comes once; no span stays open (unless closing spans is the very
+    step that fails); today's rules or None; a second ``force_today`` and the call's end add nothing.
+    ``all`` (3c): every step at once still returns a list, raises nothing and leaves no rules."""
+    c = _both_open()
+    h = c.h
+    f = Faults(h, monkeypatch)
+    name, nth = STOP_POINTS[stop]
+    f.once[name] = nth
+    with pytest.raises(RuntimeError):
+        h.stop_live(c.t)
+    f.always = set(FT_FAULTS[ft])
+    out = h.force_today(c.t)  # must not raise
+    assert isinstance(out, list) and h.live is False
+    if ft == "all":
+        assert h.voice_rule is None and h.face_rule is None
+        return
+    _check_ends(h, out, fused=ft != "fuse")
+    if ft != "close":
+        assert sorted(e.episode.rule_id for e in out) == ["face_mismatch", "voice_mismatch"]
+    if ft != "close_all":
+        assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == []
+    if ft == "rebuild":
+        assert h.voice_rule is None and h.face_rule is None
+    else:
+        assert isinstance(h.voice_rule, ct.VoiceMismatchRule) and not isinstance(h.voice_rule, ct.LiveVoiceRule)
+        assert isinstance(h.face_rule, ct.FaceMismatchRule) and h.face_rule._clear is None
+        assert h.voice_rule.open is None and h.face_rule.open is None
+    assert h._stop_closed == []
+    # (3a) a second call returns nothing and changes nothing; the call's end adds no end either
+    before = _snapshot(h)
+    assert h.force_today(c.t + 1_000) == []
+    assert _snapshot(h) == before
+    f.always = set()
+    done = {e.episode.detection_id for e in out}
+    assert not [e for e in h.finish(c.t + 2_000) if isinstance(e, RuleEvent) and e.episode.detection_id in done]
+
+
+def test_force_today_twice_after_a_clean_stop_returns_nothing_and_changes_nothing() -> None:
+    c = _both_open()
+    h = c.h
+    assert len(h.stop_live(c.t)) == 2
+    before = _snapshot(h)
+    assert h.force_today(c.t + 1_000) == [] and h.force_today(c.t + 2_000) == []
+    assert _snapshot(h) == before and h._stop_closed == []
+
+
+@pytest.mark.parametrize("stop", ["face_close", "fuse_voice", "fuse_face", "rebuild"])
+def test_a_failed_stop_then_a_clean_second_stop_hands_out_every_end_once(stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(3b) ``stop_live`` raises after closing something; a SECOND ``stop_live`` succeeds: the first
+    attempt's kept ends come out of that clean return, each once, with no span left open.
+    DEFECT for ``rebuild`` (kept failing on purpose): that attempt raised after ``live`` went off, so
+    the second ``stop_live`` returns ``[]`` at its ``if not self.live`` guard and the kept ends stay
+    on the hub (hub level only: the pipeline always follows a failed stop with ``force_today``)."""
+    c = _both_open()
+    h = c.h
+    f = Faults(h, monkeypatch)
+    name, nth = STOP_POINTS[stop]
+    f.once[name] = nth
+    with pytest.raises(RuntimeError):
+        h.stop_live(c.t)
+    assert h._stop_closed, "the first attempt kept nothing"
+    out = h.stop_live(c.t)
+    assert sorted(e.episode.rule_id for e in out) == ["face_mismatch", "voice_mismatch"], stop
+    _check_ends(h, out, fused=True)
+    assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == [] and h._stop_closed == []
+    assert h.force_today(c.t + 1_000) == []
+
+
+@pytest.mark.parametrize("stop", ["voice_close", "fuse_voice", "rebuild"])
+def test_after_a_double_fault_a_later_face_episode_does_not_read_differs(stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The original defect, asserted directly: after the fallback, someone else sits down silent
+    until today's face rule opens; the voice side has ended, so it never reads ``differs``."""
     c = locked_call()
     open_by_lips(c)
     h = c.h
-    if close_raises:
-        monkeypatch.setattr(h, "_close_open", _boom)
-    h.force_today(c.t)
+    f = Faults(h, monkeypatch)
+    name, nth = STOP_POINTS[stop]
+    f.once[name] = nth
+    with pytest.raises(RuntimeError):
+        h.stop_live(c.t)
+    assert len(h.force_today(c.t)) == 1
     c.run(5)
     got = starts(c.run(60, who=2), "face_mismatch")
     assert got, "today's face rule never opened"
-    return str(got[0].episode.measured["other_modality"])
+    assert got[0].episode.measured["other_modality"] != "differs"
 
 
-def test_after_the_fallback_a_later_face_episode_does_not_read_differs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The original defect: a voice span left open by the fallback made every later face episode
-    read ``differs`` (both modalities differ), though the voice side had ended."""
-    assert _later_face_episode_word(False, monkeypatch) != "differs"
+# (3d) seeded random calls: episodes of every kind, one failure at a random step
+
+SEGMENTS: list[dict[str, Any]] = [
+    {"hz": A_HZ},
+    {"hz": B_HZ, "lips": "still"},
+    {"who": 2},
+    {"hz": B_HZ, "who": 2},
+    {"hz": B_HZ, "faces": 2},
+    {},
+]
 
 
-def test_origin_main_state_reproduced_a_leftover_voice_span_reads_differs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``origin/main``'s ``force_today`` closed nothing. With ``_close_open`` failing, today's code is
-    in the same state: the span stays open and the later face episode reads ``differs``. This pins the
-    defect the fix removes (and shows it comes back if the close itself fails)."""
-    assert _later_face_episode_word(True, monkeypatch) == "differs"
+def _one_end_each(seen: dict[str, list[str]]) -> None:
+    for det, kinds in seen.items():
+        opened = sum(k in ("start", "complete") for k in kinds)
+        ended = sum(k in ("end", "complete") for k in kinds)
+        assert (opened, ended) == (1, 1), (det, kinds)
 
 
-def test_close_open_raising_inside_force_today_still_rebuilds_todays_rules(monkeypatch: pytest.MonkeyPatch) -> None:
-    c = _both_open()
+def _ledger(events: list[Any]) -> dict[str, list[str]]:
+    seen: dict[str, list[str]] = {}
+    for e in events:
+        if isinstance(e, (RuleEvent, FlagOut)) and e.episode.rule_id in ("voice_mismatch", "face_mismatch"):
+            seen.setdefault(e.episode.detection_id, []).append(e.kind)
+    return seen
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_random_calls_with_one_failure_end_every_episode_once(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = random.Random(seed)
+    c = locked_call()
+    for _ in range(rng.randint(2, 5)):
+        c.run(rng.choice([4, 8, 12, 16]), **rng.choice(SEGMENTS))
     h = c.h
-    monkeypatch.setattr(h, "_close_open", _boom)
-    assert h.force_today(c.t) == []  # nothing propagates, no events
-    assert h.live is False and h._cache is None
-    assert isinstance(h.voice_rule, ct.VoiceMismatchRule) and not isinstance(h.voice_rule, ct.LiveVoiceRule)
-    assert h.voice_rule.open is None
-    assert isinstance(h.face_rule, ct.FaceMismatchRule) and h.face_rule._clear is None and h.face_rule.open is None
-    assert h._templates == [] and h._admitted == [] and h._adapt_buf == []
-    assert h._face_slot_ms == ct.FACE_SLOT_MS
-    c.run(30, hz=A_HZ)  # today's path runs on
+    f = Faults(h, monkeypatch)
+    name, nth = STOP_POINTS[rng.choice(list(STOP_POINTS))]
+    f.once[name] = nth
+    rolled: list[Any] = []
+    try:
+        rolled += h.stop_live(c.t)
+    except RuntimeError:
+        f.always = {rng.choice(["fuse", "rebuild", "none"])}
+        rolled += h.force_today(c.t)
+    f.always = set()
+    f.once.clear()
+    for _ in range(rng.randint(1, 3)):
+        c.run(rng.choice([10, 20, 45]), **rng.choice(SEGMENTS))
+    events = [*c.out, *rolled, *h.finish(c.t)]
+    _one_end_each(_ledger(events))
+    assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == []
 
 
-def test_close_open_and_the_rule_rebuild_both_raising_leave_no_rules_and_raise_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    c = _both_open()
-    h = c.h
-    monkeypatch.setattr(h, "_close_open", _boom)
-    monkeypatch.setattr(h, "_new_voice_rule", _boom)
-    assert h.force_today(c.t) == []
-    assert h.live is False and h.voice_rule is None and h.face_rule is None
-    c.run(10, hz=A_HZ)
+PIPE_PARTS: list[dict[str, Any]] = [
+    {"hz": 330.0, "lips": "still"},
+    {"who": 2},
+    {"who": 2, "hz": 330.0},
+    {"faces": 2, "hz": 330.0},
+    {"talk": False},
+    {},
+]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_random_pipeline_calls_with_one_failure_put_one_end_per_flag_on_the_wire(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = random.Random(1000 + seed)
+    parts = [Part(0, 120)]
+    t = 120.0
+    while t < 260:
+        d = float(rng.choice([10, 15, 20, 30]))
+        parts.append(Part(t, t + d, **rng.choice(PIPE_PARTS)))
+        t += d
+    at = rng.choice([135.0, 150.0, 170.0])
+    pipe, outs = make("on")
+    drive(pipe, call(pipe.bind.recall_bot_id, parts, seconds=at, bot_audio=True))
+    h = pipe.identity
+    f = Faults(h, monkeypatch)
+    name, nth = STOP_POINTS[rng.choice(list(STOP_POINTS))]
+    f.once[name] = nth
+    if rng.random() < 0.5:
+        pipe._rollback_identity()  # the 3-failures path, the block still bound
+    else:
+        pipe.update_bind(replace(pipe.bind, identity=None))
+    f.once.clear()
+    drive(pipe, call(pipe.bind.recall_bot_id, parts, seconds=260, from_s=at, bot_audio=True))
+    pipe.finish()
+    _one_end_each(_ledger(outs))
+    assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == []
+    assert len(_finals(outs)) <= 1
+
+
+# (3e) with both switches unset none of the fallback runs
+
+
+@pytest.mark.parametrize("block", [False, True], ids=["no_block", "block"])
+def test_with_both_switches_unset_none_of_the_fallback_runs_and_outputs_are_unchanged(block: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    def today(trap: bool) -> list[str]:
+        pipe, outs = pipe_for("off") if block else pipe_for("off", block=None)
+        if trap:
+            for name in ("force_today", "stop_live", "_hand_out_kept", "_fuse_end_again", "_close_spans"):
+                monkeypatch.setattr(ct.IdentityHub, name, _boom)
+            monkeypatch.setattr(ct.Timeline, "close_all", _boom)
+            monkeypatch.setattr(pipe, "_rollback_identity", _boom)
+        drive(pipe, call(pipe.bind.recall_bot_id, SCENE, seconds=150, bot_audio=True))
+        pipe.update_bind(replace(pipe.bind, identity=None))
+        drive(pipe, call(pipe.bind.recall_bot_id, SCENE, seconds=240, from_s=150, bot_audio=True))
+        pipe.finish()
+        assert pipe.identity_errors == 0 and pipe.identity_mode == "off"
+        assert all(i is None for i in presence_identities(outs))
+        return shape(outs)
+
+    plain = today(False)
+    assert today(True) == plain
+    assert any(s.startswith("FlagOut:") for s in plain) and any(s.startswith("PresenceOut:") for s in plain)
 
 
 # ── FIX 1, the pipeline: _rollback_identity on the double-fault path ─────────────────────────────
@@ -264,6 +513,23 @@ def test_emitting_the_closes_cannot_reenter_the_rollback(monkeypatch: pytest.Mon
     assert pipe.identity_errors == LIVE_ERRORS_MAX + 1  # the third failure, then stop_live
 
 
+def test_a_clean_stop_whose_ends_hit_a_failing_live_call_does_not_reenter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEFECT (kept failing on purpose), the CLEAN path. The third live error rolls back and
+    ``stop_live`` succeeds, but ``_stop_live_identity`` emits its ends while the mode is still ``on``
+    and the live hub still set, so ``_with_voice_checks`` goes through ``_live``. If that read fails
+    (the same faulty code that caused the errors), the error count is past the limit, ``_live_failed``
+    re-enters ``_rollback_identity`` and TWO final identity objects are emitted."""
+    pipe, outs, det = _on_with_open_voice()
+    monkeypatch.setattr(pipe.identity, "voice_checks_in", _boom)
+    entered = _count_rollbacks(pipe, monkeypatch)
+    pipe.identity_errors = LIVE_ERRORS_MAX - 1
+    n = len(outs)
+    pipe._live(_boom)  # the third failure
+    assert len(_voice_ends(outs[n:], det)) == 1
+    assert len(_finals(outs[n:])) == 1, "two final identity objects"
+    assert entered == [0], "the rollback re-entered itself"
+
+
 def test_control_emitting_before_the_extras_are_dropped_would_reenter(monkeypatch: pytest.MonkeyPatch) -> None:
     """Control for the test above: with the drop made a no-op (the live hub still set when the close
     is emitted), the same call does re-enter the rollback and two final objects go out. So the order
@@ -387,35 +653,27 @@ def test_stop_live_raising_after_the_first_of_two_closes_ends_both_once(monkeypa
 
 @pytest.mark.parametrize("fails", [1, 2], ids=["voice_fuse", "face_fuse"])
 def test_fusing_that_raises_after_the_close_ends_both_once(fails: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    """(d) ``_fuse_events`` raises after a close: each end still comes out once, ``superseded``.
-    What an unfused end carries: its own ``duration_s`` and ``ended_by`` and, for ``other_*``, the
-    values its START was fused with (``fuse`` never ran on the end)."""
+    """(d) ``_fuse_events`` raises after a close: each end still comes out once, ``superseded``,
+    and an end never carries values copied from its START: the cross-modality trio is the one
+    recomputed for its whole span (``other_checks`` counts the other modality's checks in it)."""
     c = _both_open()
     h = c.h
-    starts_other = {
-        "voice_mismatch": h.voice_rule.open.measured["other_modality"],  # type: ignore[union-attr]
-        "face_mismatch": h.face_rule.open.measured["other_modality"],  # type: ignore[union-attr]
-    }
     _raise_once(h, "_fuse_events", monkeypatch, on_call=fails)
     with pytest.raises(RuntimeError):
         h.stop_live(c.t)
     out = h.force_today(c.t)
     assert [r for r, _ in _end_ids(out)] == ["face_mismatch", "voice_mismatch"] and len(set(_end_ids(out))) == 2
-    unfused = "voice_mismatch" if fails == 1 else "face_mismatch"
+    _check_ends(h, out, fused=True)
     for e in out:
         m = e.episode.measured
-        assert m["ended_by"] == "superseded" and isinstance(m["duration_s"], float) and _flat_ok(dict(m))
-        if e.episode.rule_id == unfused:
-            assert m["other_modality"] == starts_other[unfused]  # the start's word, not the span's
+        assert isinstance(m["duration_s"], float) and _flat_ok(dict(m))
     assert h.force_today(c.t + 1_000) == [] and h._stop_closed == []
 
 
 @pytest.mark.parametrize("fails", [1, 2], ids=["voice_fuse", "face_fuse"])
 def test_fusing_that_raises_leaves_no_open_span_behind(fails: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    """DEFECT (kept failing on purpose). ``_fuse_events`` is what closes the episode's span in its
-    timeline. When it raises after the close, ``force_today`` returns the kept end but never closes
-    that span, so the original leftover-span defect comes back: every later episode of the other
-    modality reads ``differs``."""
+    """Found failing on cf8727341 (the unfused end's span stayed open, so the leftover-span defect
+    came back); ac5a9bd55 closes every open span in ``force_today``."""
     c = _both_open()
     h = c.h
     _raise_once(h, "_fuse_events", monkeypatch, on_call=fails)
@@ -441,10 +699,8 @@ def test_stop_live_raising_twice_duplicates_nothing_and_keeps_the_list_bounded(m
 
 
 def test_stop_live_raising_twice_still_returns_the_first_attempts_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    """DEFECT, hub level only (kept failing on purpose). The second raising ``stop_live`` replaces the
-    kept list, so the voice end the first attempt closed is lost: only the face end comes back and
-    the voice flag would never end. The pipeline cannot reach this today (every failed ``stop_live`` is
-    followed by ``force_today``, and a second rollback never calls ``stop_live`` again)."""
+    """Found failing on cf8727341 (the second attempt replaced the kept list and lost the first
+    attempt's voice end; hub level only); ac5a9bd55 appends to the same list."""
     c = _both_open()
     h = c.h
     monkeypatch.setattr(h, "_fuse_events", _boom)
@@ -468,9 +724,9 @@ def test_a_pipeline_rollback_twice_with_stop_live_raising_ends_once(monkeypatch:
 
 
 def test_voice_checks_raising_on_the_double_fault_path_still_sends_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    """(g) reading the span's voice checks raises: the end still goes out, without the span's
-    numbers. ``identity_errors`` goes up by one in all (the failed ``stop_live``): the failed read is
-    swallowed uncounted, and the end keeps the ``vc_n`` its START carried (0 here)."""
+    """(g) reading the span's voice checks raises: the end still goes out with no ``vc_*`` key at all
+    (never the start's), and the failed read adds exactly 1 to ``identity_errors`` beyond the failed
+    ``stop_live``."""
     pipe, outs, det = _on_with_open_voice()
     _raise_on_stop(pipe)
     monkeypatch.setattr(pipe.identity, "voice_checks_in", _boom)
@@ -479,8 +735,8 @@ def test_voice_checks_raising_on_the_double_fault_path_still_sends_the_end(monke
     pipe._rollback_identity()
     got = _voice_ends(outs[n:], det)
     assert len(got) == 1 and got[0].episode.measured["ended_by"] == "superseded"
-    assert got[0].episode.measured["vc_n"] == 0 and not (_VC_MORE & set(got[0].episode.measured))
-    assert pipe.identity_errors == errors + 1
+    assert not [k for k in got[0].episode.measured if k.startswith("vc_")]
+    assert pipe.identity_errors == errors + 2
     assert len(_finals(outs[n:])) == 1
 
 
