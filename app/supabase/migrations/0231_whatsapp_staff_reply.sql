@@ -168,10 +168,10 @@ begin
   if length(v) > screening_v2.whatsapp_staff_reply_max_chars() then
     return 'too_long';
   end if;
-  if v ~ '[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f‪-‮⁦-⁩]' then
+  if v ~ '[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]' then
     return 'bad_characters';
   end if;
-  n := regexp_replace(lower(normalize(v, NFKC)), '[­​-‍⁠﻿]', '', 'g');
+  n := regexp_replace(lower(normalize(v, NFKC)), '[\u00ad\u200b-\u200d\u2060\ufeff]', '', 'g');
   if p_allowed_url is not null then
     -- Only the exact URL: not when a path, query or domain continues it ("/booking", "/book?x",
     -- "/book.evil.com"); a full stop that ends the sentence is fine.
