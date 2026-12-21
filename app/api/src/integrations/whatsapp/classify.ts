@@ -207,3 +207,57 @@ export function asksForCall(text: string): boolean {
     return false;
   }
 }
+
+// ── M053 "Call me now": a typed request for the call NOW (design 4.4) ───────────────────────────────
+
+/**
+ * Whole messages (after politeness words) that ask for the call now. English, Hinglish and Hindi.
+ * not yet confirmed (M053): the owner has not read this list.
+ */
+const NOW_PHRASES = [
+  // English
+  'call me now', 'call now', 'call me right now', 'call right now', 'you can call me now', 'can you call me now',
+  'can you call now', 'call me now please', 'yes call me now', 'ok call me now', 'okay call me now', 'yes now',
+  'now is fine', 'now is good', 'now works', 'i am free now', 'im free now', 'i m free now', 'free now', 'i am free',
+  'im free', 'i am free call me', 'free now call me', 'i am available now', 'im available now', 'available now',
+  'i can talk now', 'can talk now', 'i am ready', 'im ready', 'ready now',
+  // Hinglish
+  'abhi call karo', 'abhi call kar do', 'abhi call kar lo', 'call karo abhi', 'abhi karo', 'abhi kar lo',
+  'abhi free hoon', 'main abhi free hoon', 'free hoon', 'abhi baat kar sakte hai', 'abhi baat karte hai',
+  'haan abhi call karo', 'abhi',
+  // Hindi
+  'अभी कॉल करो', 'अभी कॉल कर दो', 'अभी फ्री हूँ', 'मैं अभी फ्री हूँ', 'अभी बात कर सकते हैं', 'अभी',
+];
+
+/** Extra spellings read only here, so `classifyInbound` stays exactly as it was. */
+const NOW_SPELLING: Readonly<Record<string, string>> = Object.freeze({ abi: 'abhi', abhie: 'abhi', fre: 'free' });
+
+function nowTokens(text: string): string[] {
+  return normaliseInbound(text).map((t) => NOW_SPELLING[t] ?? t);
+}
+
+const NOW: ReadonlySet<string> = new Set(NOW_PHRASES.map((p) => nowTokens(p).join(' ')).filter((p) => p.length > 0));
+/** `today` alone does not make a now request a delay ("free today, call now" is still now). */
+const NOW_BLOCKERS: ReadonlySet<string> = new Set([...NEGATION_KEYS].filter((t) => t !== 'today'));
+
+/** Exposed for tests: the now phrases after normalisation. */
+export const NOW_PHRASE_KEYS: ReadonlySet<string> = NOW;
+
+/**
+ * M053: the whole message asks for the call NOW ("call me now", "I'm free now", "abhi call karo").
+ * Only a `yes` or `other` message can be one (a stop, no or tomorrow never is); no negation or delay
+ * word; at most 12 tokens after politeness words. `classifyInbound` is not changed by this: the
+ * inbound code adds `tap: true` to the item and keeps its class. Never throws.
+ */
+export function asksForCallNow(text: string): boolean {
+  try {
+    const cls = classifyInbound(text);
+    if (cls !== 'yes' && cls !== 'other') return false;
+    const polite = without(nowTokens(text), POLITE);
+    if (polite.length === 0 || polite.length > MAX_WHOLE_TOKENS) return false;
+    if (polite.some((t) => NOW_BLOCKERS.has(t))) return false;
+    return NOW.has(polite.join(' '));
+  } catch {
+    return false;
+  }
+}

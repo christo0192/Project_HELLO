@@ -234,6 +234,10 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       'BUTTON_STOP_ALL_CALLS', 'BUTTON_CALL_ME', 'BUTTON_CALL_ME_TODAY', 'REPLY_ALREADY_YES', 'REPLY_ALREADY_NO', 'REPLY_ALREADY_TOMORROW',
       // M052 Lexy labels: new words for Legal.
       'BUTTON_STOP_ALL_MESSAGES', 'BUTTON_KEEP_THE_INVITE',
+      // M053 "Call me now": every tap text is a proposal the owner and Legal have not read.
+      'BUTTON_CALL_ME_NOW', 'REPLY_TAP_CALLING', 'REPLY_TAP_SOON', 'REPLY_TAP_OUT_OF_HOURS', 'REPLY_TAP_TOMORROW',
+      'REPLY_TAP_BOOKED', 'REPLY_TAP_CLOSED', 'REPLY_TAP_MISSED', 'REPLY_TAP_LAPSED', 'REPLY_TAP_OFFER',
+      'REPLY_TAP_OFFER_HINGLISH', 'REPLY_TAP_OFFER_HINDI',
     ]);
     const lines = src.split('\n');
     const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);
