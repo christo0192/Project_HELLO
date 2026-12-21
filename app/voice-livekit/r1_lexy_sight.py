@@ -23,7 +23,7 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 SIGHT_TOPIC = "r1presence"
@@ -58,10 +58,15 @@ class SightState:
     faces: int
     video: str
     why: str
+    #: design v2 V11: ``mismatch`` | ``someone`` while an identity face episode makes the plain
+    #: answer untrue (set only by ``SightMixin._sight_answer_state``); None = today's keys
+    identity: str | None = None
 
     @property
     def key(self) -> str:
         """present | absent | stalled | unknown: the one word every answer is chosen by."""
+        if self.identity is not None:
+            return self.identity
         if self.face == "present":
             return "present"
         if self.face == "absent":
@@ -80,7 +85,73 @@ FACE_MODES = ("log", "say")
 _EPISODE_RE = re.compile(r"^[0-9]{1,6}-[0-9]{1,6}$")
 _MACHINE_RE = re.compile(r"^[a-z0-9]{1,32}$")
 _BASE_KEYS = frozenset({"v", "kind", "epoch", "seq", "face", "faces", "video", "why", "absent_ms"})
-_OPTIONAL_KEYS = frozenset({"face_mode", "episode", "machine"})
+_OPTIONAL_KEYS = frozenset({"face_mode", "episode", "machine", "identity"})
+
+#: design v2 section 0.1 and 0.4: the relayed ``identity`` object (closed words and integers only)
+IDENTITY_FACE = ("ok", "mismatch", "unknown")
+IDENTITY_VOICE = ("ok", "mismatch", "unknown", "enrolling")
+IDENTITY_LIPS = ("ok", "still", "unknown")
+IDENTITY_TMPL = ("off", "collecting", "locked", "late")
+IDENTITY_MODES = ("off", "log", "say")
+IDENTITY_MAX_BYTES = 220
+_IDENTITY_KEYS = frozenset({"v", "face", "voice", "lips", "tmpl", "fe", "ve", "le", "vn", "ln", "modes"})
+_IDENTITY_MODE_KEYS = frozenset({"face", "voice", "lips"})
+
+
+@dataclass(frozen=True)
+class IdentityPacket:
+    """The relayed ``identity`` object (design v2 section 0.1 plus the API's ``modes``)."""
+
+    face: str
+    voice: str
+    lips: str
+    tmpl: str
+    fe: int
+    ve: int
+    le: int
+    vn: int
+    ln: int
+    modes: Mapping[str, str]
+
+
+def parse_identity(value: Any) -> IdentityPacket | None:
+    """The strict reading of ``identity``: any unknown key, missing key or bad value = None."""
+    if not isinstance(value, dict) or set(value) != _IDENTITY_KEYS:
+        return None
+    try:
+        size = len(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError):
+        return None
+    if size > IDENTITY_MAX_BYTES:
+        return None
+    version = value.get("v")
+    if type(version) is not int or version != 1:
+        return None
+
+    def count(raw: Any, high: int) -> int | None:
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 0 <= raw <= high:
+            return None
+        return raw
+
+    face, voice, lips, tmpl = value["face"], value["voice"], value["lips"], value["tmpl"]
+    if face not in IDENTITY_FACE or voice not in IDENTITY_VOICE:
+        return None
+    if lips not in IDENTITY_LIPS or tmpl not in IDENTITY_TMPL:
+        return None
+    numbers = [count(value[key], 999_999) for key in ("fe", "ve", "le")]
+    numbers += [count(value[key], 65_535) for key in ("vn", "ln")]
+    if any(number is None for number in numbers):
+        return None
+    modes = value["modes"]
+    if not isinstance(modes, dict) or set(modes) != _IDENTITY_MODE_KEYS:
+        return None
+    if any(modes[key] not in IDENTITY_MODES for key in _IDENTITY_MODE_KEYS):
+        return None
+    fe, ve, le, vn, ln = (int(number) for number in numbers if number is not None)
+    return IdentityPacket(
+        face, voice, lips, tmpl, fe, ve, le, vn, ln,
+        {key: str(modes[key]) for key in ("face", "voice", "lips")},
+    )
 
 
 @dataclass(frozen=True)
@@ -95,6 +166,8 @@ class PresenceExtras:
     episode: str | None = None
     machine: str | None = None
     dropped: int = 0
+    #: the relayed ``identity`` (None when absent or invalid; an invalid one counts in ``dropped``)
+    identity: IdentityPacket | None = None
 
 
 def parse_presence(data: Any) -> tuple[int, int, SightState] | None:
@@ -149,7 +222,13 @@ def parse_presence_packet(data: Any) -> tuple[int, int, SightState, PresenceExtr
     machine = body.get("machine")
     if machine is not None and not (isinstance(machine, str) and _MACHINE_RE.match(machine)):
         machine, dropped = None, dropped + 1
-    extras = PresenceExtras(epoch, seq, absent, mode, episode, machine, dropped)
+    identity_raw = body.get("identity")
+    identity = None
+    if identity_raw is not None:
+        identity = parse_identity(identity_raw)
+        if identity is None:
+            dropped += 1
+    extras = PresenceExtras(epoch, seq, absent, mode, episode, machine, dropped, identity)
     return epoch, seq, SightState(face, faces, video, why), extras
 
 
@@ -322,6 +401,11 @@ def is_camera_question(text: str) -> bool:
 
 def facts_block(state: SightState) -> str:
     """The UNDATED facts added to the reply note of a camera turn (never to any other turn)."""
+    if state.identity is not None:  # design v2 V11: the fixed truth only (the guard enforces it)
+        return (
+            f"[camera check: {state.identity}] The candidate asked about the camera: answer with "
+            f"exactly this sentence and nothing about how they look: \"{TRUTH[state.identity]}\""
+        )
     return (
         f"[camera check: face={state.face}; faces={state.faces}; video={state.video}] "
         "The candidate asked about the camera: answer only from this check, in one short sentence "
@@ -336,6 +420,9 @@ TRUTH = {
     "absent": "I can't see your face on camera right now.",
     "stalled": "Your video isn't reaching me right now, but I can hear you fine.",
     "unknown": "I can't check the camera right now, but I can hear you fine.",
+    # design v2 V11: while a wrong-face episode is open she never says "yes, I can see you"
+    "mismatch": "I can see someone on camera, but I'm not sure it's the same person who started the interview.",
+    "someone": "I can see someone on camera.",
 }
 
 
@@ -365,7 +452,20 @@ STEP_OUT_FIXED = {
         "Quick answer before we go on: I can't check your camera at the moment, but I hear you clearly. Let's carry on.",
         "Just to answer that: I can't check the camera right now, but your voice comes through fine. Back to the call.",
     ),
+    "mismatch": (
+        "Stepping out of the call for a second: I can see someone on camera, but I'm not sure it's the same person who started the interview. Back to it.",
+        "Quick answer before we go on: I can see someone on camera, but I'm not sure it's the same person who started the interview. Let's carry on.",
+        "Just to answer that: I can see someone on camera, but I'm not sure it's the same person who started the interview. Back to the call.",
+    ),
+    "someone": (
+        "Stepping out of the call for a second: I can see someone on camera. Back to it.",
+        "Quick answer before we go on: I can see someone on camera. Let's carry on.",
+        "Just to answer that: I can see someone on camera. Back to the call.",
+    ),
 }
+
+#: the keys whose answer is fixed text only (no generated step-out, no scene note)
+IDENTITY_TRUTH_KEYS = ("mismatch", "someone")
 
 
 def step_out_messages(state: SightState, note: str | None = None) -> list[dict[str, str]]:
@@ -543,6 +643,8 @@ def sight_check(sentence: str, guard: SightGuard) -> tuple[str, str]:
             positive = True
     if not positive and not negative:
         return "keep", ""
+    if guard.state_key in IDENTITY_TRUTH_KEYS:
+        return "replace", "claim_identity"  # V11: every claim, either way, becomes the truth
     if not guard.camera_turn:
         return "replace", "claim_unprompted"
     if positive and not negative and guard.state_key == "present":
@@ -608,6 +710,8 @@ class SightMixin:
             )
         if getattr(self, "_face_switch", "off") != "off":  # FACE hook (r1_face_episode)
             self._face_packet(receiver)  # type: ignore[attr-defined]
+        if getattr(self, "_ident", None) is not None:  # IDENTITY hook (r1_identity_episode)
+            self._ident_packet(receiver)  # type: ignore[attr-defined]
 
     def _sight_state(self) -> SightState | None:
         """The state now (None = the feature is not active for this session)."""
@@ -618,11 +722,21 @@ class SightMixin:
             self._sight_log.info("unknown_event", error_type="r1_lexy_presence_gap", error_category="stale")
         return receiver.current()
 
+    def _sight_answer_state(self) -> SightState | None:
+        """``_sight_state`` for the camera ANSWER: while an identity face episode makes "I can see
+        you" untrue (design v2 V11) the key is ``mismatch`` or ``someone``; otherwise the same."""
+        state = self._sight_state()
+        if state is None or getattr(self, "_ident", None) is None:
+            return state
+        key_of = getattr(self, "_ident_truth_key", None)
+        key = key_of() if callable(key_of) else None
+        return state if key not in IDENTITY_TRUTH_KEYS else replace(state, identity=key)
+
     def _sight_camera_turn(self, text: str | None) -> SightState | None:
         """The state when this committed turn asks about the camera and the feature is active."""
         if self._sight is None or not text:
             return None
-        state = self._sight_state()
+        state = self._sight_answer_state()
         if state is None:
             return None
         if not is_camera_question(text):
@@ -661,7 +775,7 @@ class SightMixin:
 
     def _sight_guard_for(self, reply: Any) -> SightGuard | None:
         """The guard's sight rules for one interviewer reply (None until the feature is active)."""
-        state = self._sight_state() if self._sight is not None else None
+        state = self._sight_answer_state() if self._sight is not None else None
         if state is None:
             return None
         return SightGuard(state.key, bool(getattr(reply, "sight_turn", False)))
@@ -711,6 +825,11 @@ class SightMixin:
 
     async def _sight_line(self, state: SightState, guard_ctx: Any) -> tuple[str, str]:
         """``(text, source)``: generated in 2.5 s, else a fixed line (source names why)."""
+        if state.key in IDENTITY_TRUTH_KEYS:  # design v2 V11: the fixed truth, never generated
+            variants = STEP_OUT_FIXED[state.key]
+            line = variants[self._sight_fixed_turns % len(variants)]
+            self._sight_fixed_turns += 1
+            return line, "fixed_identity"
         built = getattr(self, "_scene_step_out_line", None)
         if getattr(self, "_scene", None) is not None and callable(built):
             try:  # SCENE hook (review B1 r2/r3): never a model-written step-out; a throw: fixed

@@ -839,6 +839,9 @@ class MeetIntegrityMixin:
         phase = machine.phase
         loop = asyncio.get_running_loop()
         loop_started = loop.time()
+        # Design v2 (each second credited once): a face or identity hold inside the intervention
+        # (her line's playout) already credited the transition's wait; it is not credited again.
+        held_before = float(getattr(self, "_transition_paused_seconds", 0.0) or 0.0)
         r_before = machine.roleplay_elapsed if phase is R1Phase.ROLEPLAY else None
         ended = "stop"
         spoken = True  # from the moment her line is queued (a cancel then still reports it)
@@ -878,7 +881,8 @@ class MeetIntegrityMixin:
         if ended in ("reply", "silence", "max"):
             await self._integrity_resume(active, phase)
             state.last_end = self._clock()  # type: ignore[attr-defined]  # spacing counts from here
-        self._integrity_credit(phase, r_before, loop.time() - loop_started)
+        held = float(getattr(self, "_transition_paused_seconds", 0.0) or 0.0) - held_before
+        self._integrity_credit(phase, r_before, max(0.0, loop.time() - loop_started - max(0.0, held)))
         self._restart_silence_window()  # type: ignore[attr-defined]
         # The driver's wait re-reads every condition at once (a pause that became due in the
         # window, a departure, the next ask) instead of at its next timeout.
