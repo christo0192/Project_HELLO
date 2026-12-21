@@ -38,6 +38,7 @@ import {
   isFullRubricGroup,
   isShownError,
   isUnsupportedListQuery,
+  markBucketFilterRefused,
   markUnsupportedListQuery,
   pageLimitOf,
   ServerListUnsupported,
@@ -131,6 +132,15 @@ export interface ServerCandidateListArgs {
 }
 
 const EMPTY_READ = { answer: null, answerKey: null, loading: false, error: null };
+
+/**
+ * A 422: a refusal naming `bucket` (an API or database before 0227) turns the bucket filter off for the
+ * tab (the page drops it from the address and asks again); any other is that query's (the legacy list).
+ */
+function refuse(error: ServerListUnsupported, unsupportedKey: string): void {
+  if (error.keys.includes('bucket')) markBucketFilterRefused();
+  else markUnsupportedListQuery(unsupportedKey);
+}
 
 export function useServerCandidateList({ enabled: on, filterQuery, view, userKey, unsupportedKey, rubricGroupKey = null }: ServerCandidateListArgs): ServerCandidateList {
   /** The last full Rubric group per key (memory only, this page's life); a Retry or Refresh lets go. */
@@ -279,7 +289,7 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        if (error instanceof ServerListUnsupported) markUnsupportedListQuery(unsupportedKey);
+        if (error instanceof ServerListUnsupported) refuse(error, unsupportedKey);
         if (!isShownError(error)) return;
         setPage((current) => ({ ...current, loading: false, error: apiErrorCopy(error) }));
       });
@@ -343,7 +353,7 @@ export function useServerCandidateList({ enabled: on, filterQuery, view, userKey
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        if (error instanceof ServerListUnsupported) markUnsupportedListQuery(unsupportedKey);
+        if (error instanceof ServerListUnsupported) refuse(error, unsupportedKey);
         if (!isShownError(error)) return;
         setFacets((current) => ({ ...current, loading: false, error: apiErrorCopy(error), errorKey: key }));
       });

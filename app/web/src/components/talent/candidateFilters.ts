@@ -55,6 +55,9 @@
  *   One at a time. Scope, like `job`: the page narrows the loaded rows by it before every other filter and
  *   count (`matchesCandidateFilters` leaves it out). Applied only while the rows carry the field; without it
  *   the filter is kept in the address, said as not available, and not applied.
+ * - `bucket` (0227) is one candidate bucket's id (a canonical lower-case uuid): only its people. Server
+ *   list only (the server checks access; one the reader cannot open is an empty list). The legacy list
+ *   cannot apply it, so the page drops it from the address there (CandidatesPage).
  * - `q` is a free-text search (name / email / phone digits). Applied
  *   client-side over the already-loaded rows by `matchesCandidateSearch`
  *   (candidateSearch.ts) and NEVER sent to the API, so it can only narrow
@@ -250,6 +253,8 @@ export interface CandidateFilters {
   scored?: DateFilter | null;
   /** The lead lane (0218), or null / absent for every lead. */
   lead?: LeadLane | null;
+  /** One candidate bucket's id (0227), or null / absent for every candidate. Server list only. */
+  bucket?: string | null;
   /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
@@ -332,6 +337,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
   const added = parseDateFilter(params.get('added'));
   const scored = parseDateFilter(params.get('scored'));
   const lead = params.get('lead');
+  const rawBucket = params.get('bucket')?.trim().toLowerCase() ?? '';
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -351,6 +357,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     ...(added ? { added } : {}),
     ...(scored ? { scored } : {}),
     ...(lead === 'warm' || lead === 'cold' ? { lead } : {}),
+    ...(CANONICAL_UUID.test(rawBucket) ? { bucket: rawBucket } : {}),
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -402,6 +409,8 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   if (filters.scored) params.set('scored', formatDateFilter(filters.scored));
   // 0218, after the older keys for the same reason.
   if (filters.lead) params.set('lead', filters.lead);
+  // 0227, after the older keys for the same reason.
+  if (filters.bucket) params.set('bucket', filters.bucket);
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -628,6 +637,7 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     Boolean(filters.added) ||
     Boolean(filters.scored) ||
     Boolean(filters.lead) ||
+    Boolean(filters.bucket) ||
     filters.query !== ''
   );
 }

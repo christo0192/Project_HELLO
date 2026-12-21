@@ -173,6 +173,30 @@ export function useBucketsReady(): boolean {
   return ready;
 }
 
+/**
+ * The Candidates page's bucket filter: whether this person's buckets are loading, on or off, and the name
+ * of the bucket the list is filtered by (null when it is not in their list). Each re-renders only when
+ * its own value changes. The list itself is read by `useBucketsReady` on the same page.
+ */
+export function useBucketsState(): BucketsSnapshot['state'] {
+  const owner = useAuthUserId();
+  return useSyncExternalStore(
+    subscribe,
+    () => (snapshot.owner === owner ? snapshot.state : 'loading'),
+    () => 'loading' as const,
+  );
+}
+
+export function useBucketName(id: string | null | undefined): string | null {
+  const owner = useAuthUserId();
+  const key = id ? id.toLowerCase() : null;
+  return useSyncExternalStore(
+    subscribe,
+    () => (key && snapshot.owner === owner ? snapshot.buckets.find((b) => b.id.toLowerCase() === key)?.name ?? null : null),
+    () => null,
+  );
+}
+
 /* ── The bell ──────────────────────────────────────────────────────── */
 
 export interface BellState {

@@ -878,3 +878,26 @@ describe('the lead type (0218)', () => {
     expect(rowsCarryLeadLane([])).toBe(false);
   });
 });
+
+describe('a bucket as a filter (0227)', () => {
+  const ID = 'b0c4e700-0000-4000-8000-000000000100';
+  it('reads one canonical uuid (any case, lower-cased); anything else is not a filter', () => {
+    expect(parseCandidateFilters(new URLSearchParams(`bucket=${ID}`)).bucket).toBe(ID);
+    expect(parseCandidateFilters(new URLSearchParams(`bucket=${ID.toUpperCase()}`)).bucket).toBe(ID);
+    expect(parseCandidateFilters(new URLSearchParams('bucket=abc'))).not.toHaveProperty('bucket');
+    expect(parseCandidateFilters(new URLSearchParams('bucket='))).not.toHaveProperty('bucket');
+    expect(parseCandidateFilters(new URLSearchParams(''))).not.toHaveProperty('bucket');
+  });
+  it('is written after the older keys and before the search, counts as a filter, and is not one of the Filters panel', () => {
+    expect(buildCandidateSearch({ ...EMPTY_CANDIDATE_FILTERS, bucket: ID, lead: 'warm', statuses: ['new'], query: 'x' }).toString())
+      .toBe(`status=new&lead=warm&bucket=${ID}&q=x`);
+    expect(candidatesHref({ bucket: ID })).toBe(`/candidates?bucket=${ID}`);
+    expect(hasActiveFilters({ ...EMPTY_CANDIDATE_FILTERS, bucket: ID })).toBe(true);
+    expect(hasActiveFilters({ ...EMPTY_CANDIDATE_FILTERS, bucket: null })).toBe(false);
+    expect(panelFilterCount({ ...EMPTY_CANDIDATE_FILTERS, bucket: ID })).toBe(0);
+  });
+  it('round-trips through the address', () => {
+    const search = `group=select&bucket=${ID}`;
+    expect(buildCandidateSearch(parseCandidateFilters(new URLSearchParams(search))).toString()).toBe(search);
+  });
+});
