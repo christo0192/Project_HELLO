@@ -25,6 +25,9 @@
 -- T26-T29  fix round 1: FX-1 the questions grace and an infra backoff are never shortened; FX-4 "missed"
 --          only after a call that rang; FX-5 lapsed outside hours / under a halt; FX-6 a changed number;
 --          FX-7 the button after the switch went off
+-- T30-T31  fix round 2: FX-11 no chat offer (and no gap line) while the call is on its way; FX-12 a warm
+--          ask answered soon / out_of_hours / tomorrow ends the notice wait and nothing else (each hard
+--          rule still refuses the dial)
 -- =====================================================================
 
 set client_min_messages = notice;
@@ -1104,6 +1107,169 @@ begin
   -- a typed "call me now" with the switch off is still today's chat / Yes path (not this)
   r := _wt.inbound(e, 'text', null, 'other', 'call me now', _wt.at(29, 751), true, true);
   perform _wt.ok(s, 'typed_unchanged', _wt.act(r, 'ack') = 0, r::text);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- T30-T31 fix round 2.
+-- ═══════════════════════════════════════════════════════════════════════
+-- FX-11 (simulation P1): no chat offer while the call is on its way.
+do $$
+declare s constant text := 'T30_fx11_no_offer_while_calling'; e uuid; e2 uuid; th uuid; th2 uuid; r jsonb; n integer;
+  t screening_v2.whatsapp_threads%rowtype;
+  offer constant text := 'Shall I call you now? Tap Call me now and your phone will ring within a couple of minutes.';
+begin
+  perform _wt.quiet();
+  perform _wt.route(false, false);
+  perform _wt.wa(true, false);
+  perform _wt.tap(true);
+  e := _wt.fx('wt-t30', '03001');
+  th := _wt.bare(e, _wt.at(30, -2));
+  update screening_v2.whatsapp_threads set last_inbound_at = _wt.at(30, 1) where id = th;
+  perform _wt.ok(s, 'offerable_before', screening_v2.whatsapp_tap_offerable(th, _wt.at(30, 2)));
+  -- a typed request went to the chat (claimed), then the candidate tapped: stamped, "Calling you now"
+  update screening_v2.whatsapp_threads set chat_pending_at = _wt.at(30, 1), chat_lease_until = _wt.at(30, 5) where id = th;
+  r := _wt.tap_btn(e, _wt.at(30, 2));
+  perform _wt.ok(s, 'stamped', _wt.act(r, 'tap_stamped') = 1 and _wt.replies(e, 'tap_calling') = 1, r::text);
+  perform _wt.ok(s, 'stamped_not_offerable', not screening_v2.whatsapp_tap_offerable(th, _wt.at(30, 3)));
+  n := _wt.all_replies(e);
+  -- the chat turn then proposes "now": no offer, no gap line, nothing queued; the claim is released
+  r := screening_v2.whatsapp_chat_settle_tap(th, _wt.at(30, 1), 'reply', offer, null, _wt.at(30, 3));
+  perform _wt.ok(s, 'calling', r->>'status' = 'calling' and not (r->>'tap')::boolean, r::text);
+  t := _wt.thread(e);
+  perform _wt.ok(s, 'nothing_queued', _wt.all_replies(e) = n and _wt.replies(e, 'chat_tap') = 0 and _wt.replies(e, 'chat') = 0);
+  perform _wt.ok(s, 'claim_released', t.chat_lease_until is null and t.chat_pending_at is null and t.last_activity_at = _wt.at(30, 3));
+  -- the due pass admits it: the cycle is dialling, still no offer
+  r := _wt.admit(e, 'initial', _wt.at(30, 4));
+  perform _wt.ok(s, 'admitted', r->>'status' = 'ok', r::text);
+  perform _wt.ok(s, 'dialling_not_offerable', not screening_v2.whatsapp_tap_offerable(th, _wt.at(30, 5)));
+  r := screening_v2.whatsapp_chat_settle_tap(th, _wt.at(30, 4), 'reply', offer, null, _wt.at(30, 5));
+  perform _wt.ok(s, 'dialling_calling', r->>'status' = 'calling' and _wt.all_replies(e) = n, r::text);
+  -- a live attempt on a cycle that still reads eligible (no stamp): not offerable while its lease runs
+  e2 := _wt.fx('wt-t30b', '03002');
+  th2 := _wt.bare(e2, _wt.at(30, 10));
+  update screening_v2.whatsapp_threads set last_inbound_at = _wt.at(30, 11) where id = th2;
+  perform _wt.attempt(e2, _wt.at(30, 12), 'ringing', null, false, _wt.at(30, 20));
+  perform _wt.ok(s, 'live_attempt_not_offerable', not screening_v2.whatsapp_tap_offerable(th2, _wt.at(30, 13)));
+  r := screening_v2.whatsapp_chat_settle_tap(th2, _wt.at(30, 12), 'reply', offer, null, _wt.at(30, 13));
+  perform _wt.ok(s, 'live_attempt_calling', r->>'status' = 'calling' and _wt.all_replies(e2) = 0, r::text);
+  -- the lease over (a dead attempt): offerable again, so the clause is what refused it
+  perform _wt.ok(s, 'lease_over_offerable', screening_v2.whatsapp_tap_offerable(th2, _wt.at(30, 21)));
+  -- invalid input still passes through to whatsapp_chat_settle
+  perform _wt.ok(s, 'invalid_passes_through',
+    screening_v2.whatsapp_chat_settle_tap(th, null, 'reply', offer, null, _wt.at(30, 6))->>'status' = 'invalid_request');
+end;
+$$;
+
+-- FX-12 (simulation D1): a warm ask that could not be served at once ends the notice wait, nothing else.
+-- One admission tried with a hard-rule block set up, then rolled back: {"admit": ..., "gate": ..., "dialable": ...}.
+create function _wt.dry_admit(p_setup text, p_eng uuid, p_now timestamptz) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  begin
+    execute p_setup;
+    r := jsonb_build_object('gate', _wt.gate(p_eng, p_now), 'dialable', _wt.dialable(p_eng, p_now),
+                            'admit', _wt.admit(p_eng, 'initial', p_now));
+    raise exception using errcode = 'WT001', message = r::text;
+  exception when sqlstate 'WT001' then
+    return sqlerrm::jsonb;
+  end;
+end;
+$$;
+
+do $$
+declare s constant text := 'T31_fx12_ask_ends_wait'; e uuid; e2 uuid; e3 uuid; ec uuid; r jsonb; v timestamptz;
+  t screening_v2.whatsapp_threads%rowtype; m uuid; c uuid;
+begin
+  -- dialling halted; a warm tap notice sent 10:00 IST; the candidate taps at 10:03
+  perform _wt.tap(true);
+  e := _wt.warm('wt-t31', '03101', _wt.at(31, 55), true);
+  update screening_v2.phone_control set halted_at = _wt.at(31, 57), halt_reason = 'operator_pause', halt_actor_id = _wt.actor()
+   where control_key = 'default';
+  v := _wt.next_at(e);
+  r := _wt.tap_btn(e, _wt.at(31, 58));
+  perform _wt.ok(s, 'halted_soon', _wt.act(r, 'tap_soon') = 1 and _wt.replies(e, 'tap_soon') = 1, r::text);
+  t := _wt.thread(e);
+  perform _wt.ok(s, 'asked_recorded', t.tap_asked_at = _wt.at(31, 58) and t.tap_asked_engagement_id = e);
+  perform _wt.ok(s, 'no_stamp_no_urgent', t.tap_at is null and t.tap_outcome = 'soon' and not _wt.listed(e, _wt.at(31, 58)));
+  perform _wt.ok(s, 'next_untouched', _wt.next_at(e) is not distinct from v);
+  -- the halt still decides: no dial while halted, even though the wait is over
+  r := _wt.admit(e, 'initial', _wt.at(31, 59));
+  perform _wt.ok(s, 'halt_decides', r->>'status' = 'halted' and _wt.gate(e, _wt.at(31, 59)) = 'ok'
+    and not exists (select 1 from screening_v2.phone_call_attempts a where a.engagement_id = e), r::text);
+  -- a second ask on the same cycle keeps the first time
+  r := _wt.tap_btn(e, _wt.at(31, 60));
+  perform _wt.ok(s, 'first_ask_kept', (_wt.thread(e)).tap_asked_at = _wt.at(31, 58), r::text);
+  -- halt cleared 10:08: the normal due read lists it at once, not at the 12:00 automatic call
+  update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null where control_key = 'default';
+  perform _wt.ok(s, 'auto_call_later', screening_v2.whatsapp_tap_auto_at(_wt.at(31, 55)) = _wt.at(31, 175));
+  perform _wt.ok(s, 'gate_ok_at_once', _wt.gate(e, _wt.at(31, 63)) = 'ok' and _wt.dialable(e, _wt.at(31, 63)));
+  perform _wt.ok(s, 'normal_read_lists', exists (select 1 from screening_v2.list_phone_due(_wt.at(31, 63), 200, 30, null, false) d
+    where d.id = e));
+  perform _wt.ok(s, 'still_not_urgent', not _wt.listed(e, _wt.at(31, 63)) and (_wt.thread(e)).tap_at is null
+    and _wt.next_at(e) is not distinct from v);
+  -- every hard rule still decides the dial (each set up, tried once, rolled back)
+  select l.job_mapping_id, l.candidate_id into m, c from screening_v2.ashby_application_links l where l.id = _wt.link_of(e);
+  r := _wt.dry_admit(format('update screening_v2.phone_control set halted_at = %L, halt_reason = ''operator_pause'', halt_actor_id = %L where control_key = ''default''',
+                            _wt.at(31, 62), _wt.actor()), e, _wt.at(31, 63));
+  perform _wt.ok(s, 'rule_halt', r->>'gate' = 'ok' and r->'admit'->>'status' = 'halted', r::text);
+  r := _wt.dry_admit(format('select _wt.attempt(%L, %L, ''ended'', ''no_answer'', false), _wt.attempt(%L, %L, ''ended'', ''no_answer'', false)',
+                            e, _wt.at(31, 20), e, _wt.at(31, 40)), e, _wt.at(31, 63));
+  perform _wt.ok(s, 'rule_two_a_day', r->>'gate' = 'ok' and r->'admit'->>'status' = 'daily_attempt_exists', r::text);
+  r := _wt.dry_admit(format('select _wt.attempt(%L, %L, ''ended'', ''disconnected'', true), _wt.attempt(%L, %L, ''ended'', ''disconnected'', true), _wt.attempt(%L, %L, ''ended'', ''disconnected'', true)',
+                            e, _wt.at(28), e, _wt.at(29), e, _wt.at(30)), e, _wt.at(31, 63));
+  perform _wt.ok(s, 'rule_three_per_cycle', r->>'gate' = 'ok' and r->'admit'->>'reason' = 'dial_limit_reached', r::text);
+  r := _wt.dry_admit(format('select _wt.attempt(_wt.eng(_wt.link(''wt-t31'', ''-ga'', %L, %L)), %L, ''ringing'', null, false, %L)',
+                            m, c, _wt.at(31, 62), _wt.at(31, 80)), e, _wt.at(31, 63));
+  perform _wt.ok(s, 'rule_guard_a', r->>'gate' = 'ok' and r->'admit'->>'status' = 'candidate_call_in_flight', r::text);
+  r := _wt.dry_admit(format('select _wt.attempt(_wt.eng(_wt.link(''wt-t31'', ''-gb'', %L, %L)), %L, ''ended'', ''no_answer'', false)',
+                            m, c, _wt.at(31, 30)), e, _wt.at(31, 63));
+  perform _wt.ok(s, 'rule_guard_b', r->>'gate' = 'ok' and r->'admit'->>'status' = 'candidate_daily_attempt_exists', r::text);
+  r := _wt.dry_admit(format('insert into screening_v2.consent_records (candidate_id, status, consents, version, created_at) values (%L, ''withdrawn'', ''{}'', ''2026-08-04.1'', now() + interval ''1 minute'')',
+                            c), e, _wt.at(31, 63));
+  perform _wt.ok(s, 'rule_consent', r->>'gate' = 'ok' and r->'admit'->>'status' = 'consent_not_granted', r::text);
+  r := _wt.dry_admit(format('update screening_v2.phone_routing_control set warm_on = false, warm_first_on_at = %L where control_key = ''default''',
+                            _wt.at(-30)), e, _wt.at(31, 63));
+  perform _wt.ok(s, 'rule_routing', r->>'gate' = 'ok' and not (r->>'dialable')::boolean and r->'admit'->>'mapping_status' = 'lane_off', r::text);
+  -- with no block the normal admission dials it
+  r := _wt.admit(e, 'initial', _wt.at(31, 64));
+  perform _wt.ok(s, 'admitted_normal_order', r->>'status' = 'ok', r::text);
+
+  -- out of hours: a tap notice sent 19:45 IST, a tap at 21:31: the hours decide tonight, 09:00 the gate is ok
+  e2 := _wt.warm('wt-t31b', '03102', _wt.at(31, 640), true);
+  perform _wt.tap(true);
+  r := _wt.tap_btn(e2, _wt.at(31, 746));
+  perform _wt.ok(s, 'night_out_of_hours', _wt.act(r, 'tap_out_of_hours') = 1 and (_wt.thread(e2)).tap_asked_engagement_id = e2, r::text);
+  r := _wt.admit(e2, 'initial', _wt.at(31, 747));
+  perform _wt.ok(s, 'rule_hours', _wt.gate(e2, _wt.at(31, 747)) = 'ok' and r->>'status' = 'window_closed'
+    and screening_v2.whatsapp_tap_auto_at(_wt.at(31, 640)) > _wt.at(31, 747), r::text);
+  perform _wt.ok(s, 'next_morning_ok', _wt.gate(e2, _wt.at(32, -5)) = 'ok' and _wt.dialable(e2, _wt.at(32, -5)));
+
+  -- 2 dials today: tomorrow; the next day the gate is ok
+  perform _wt.quiet();
+  perform _wt.route(false, false);
+  perform _wt.wa(true, false);
+  perform _wt.tap(true);
+  e3 := _wt.fx('wt-t31c', '03103');
+  perform _wt.bare(e3, _wt.at(31, -2));
+  perform _wt.attempt(e3, _wt.at(31, 1), 'ended', 'no_answer', false);
+  perform _wt.attempt(e3, _wt.at(31, 30), 'ended', 'no_answer', false);
+  r := _wt.tap_btn(e3, _wt.at(31, 60));
+  perform _wt.ok(s, 'two_today_tomorrow', _wt.act(r, 'tap_tomorrow') = 1 and (_wt.thread(e3)).tap_asked_engagement_id = e3, r::text);
+  perform _wt.ok(s, 'two_today_refused', _wt.admit(e3, 'initial', _wt.at(31, 61))->>'status' = 'daily_attempt_exists');
+  perform _wt.ok(s, 'next_day_ok', _wt.gate(e3, _wt.at(32, 0)) = 'ok');
+
+  -- a cold thread is unaffected (its Yes already passes the cold rule): no ask recorded
+  ec := _wt.cold('wt-t31d', '03104', _wt.at(31, 30));
+  perform _wt.tap(true);
+  r := _wt.inbound(ec, 'text', null, 'yes', 'call me now', _wt.at(31, 746), true);
+  perform _wt.ok(s, 'cold_unaffected', _wt.act(r, 'tap_out_of_hours') = 1 and (_wt.thread(ec)).tap_asked_at is null
+    and (_wt.thread(ec)).answer = 'yes', r::text);
+  -- a stamped tap and a switched-off tap record no ask
+  perform _wt.ok(s, 'stamped_no_ask', (select bool_and(x.tap_asked_at is null) from screening_v2.whatsapp_threads x
+    where x.tap_outcome = 'stamped'));
+  perform _wt.ok(s, 'off_no_ask', (_wt.thread((select id from screening_v2.phone_engagements p
+    where p.application_link_id = (select l.id from screening_v2.ashby_application_links l where l.external_application_id = 'wt-t29-app')))).tap_asked_at is null);
 end;
 $$;
 

@@ -10,8 +10,8 @@
 -- WHAT IT ADDS (nothing here writes a candidate, phone, Ashby or WhatsApp row at apply time):
 --   §1 columns: whatsapp_control (tap_on, tap_first_on_at, tap_wait_minutes 120), whatsapp_threads (the
 --      newest stamped tap: tap_at, tap_engagement_id, tap_outcome, tap_outcome_at, tap_followup_at; a
---      per-IST-day tap count), whatsapp_messages.variant ('tap' on a warm notice sent with the tap
---      template); the control audit switch 'tap'; two partial indexes.
+--      per-IST-day tap count; FX-12 the warm ask: tap_asked_at, tap_asked_engagement_id), whatsapp_messages.variant ('tap' on a warm notice sent with the tap
+--      template); the control audit switch 'tap'; three partial indexes.
 --   §2 constants: ttl 10 minutes, 6 tap replies a day, offer gap 30 minutes (R-1).
 --   §3 reads: whatsapp_tap_on, whatsapp_tap_auto_at, whatsapp_tap_honoured, whatsapp_tap_gate,
 --      whatsapp_tap_takes, whatsapp_tap_offerable.
@@ -56,6 +56,11 @@
 -- tap outside hours / under a hold gets the out-of-hours / soon text; FX-6 a tap from a number that is
 -- no longer the candidate's never stamps, writes no Yes, closes (team looks); FX-7 a warm "Call me now"
 -- button tapped after the switch went off gets today's Yes acknowledgement (yes_soon / yes_out_of_hours).
+-- FIX ROUND 2: FX-11 no chat offer while the call is on its way (an honoured tap, a live attempt, the
+-- cycle dialling): whatsapp_tap_offerable is false and whatsapp_chat_settle_tap answers `calling`
+-- (nothing queued); FX-12 a warm ask answered soon / out_of_hours / tomorrow is recorded on the thread
+-- (tap_asked_at, tap_asked_engagement_id) and ends that cycle's notice wait in whatsapp_tap_gate, nothing
+-- else: no stamp, no hold moved, every hard rule unchanged.
 --
 -- DEPLOY: additive. Nullable or constant-default columns, constraints added NOT VALID then validated,
 -- function declarations. No custom SET clause (the migration role is not a superuser). Forward only,
@@ -86,7 +91,9 @@ alter table screening_v2.whatsapp_threads
   add column if not exists tap_outcome_at    timestamptz null,
   add column if not exists tap_followup_at   timestamptz null,
   add column if not exists tap_day           date null,
-  add column if not exists tap_count_day     integer not null default 0;
+  add column if not exists tap_count_day     integer not null default 0,
+  add column if not exists tap_asked_at            timestamptz null,
+  add column if not exists tap_asked_engagement_id uuid null;
 
 alter table screening_v2.whatsapp_threads drop constraint if exists chk_whatsapp_threads_tap;
 alter table screening_v2.whatsapp_threads
@@ -94,7 +101,8 @@ alter table screening_v2.whatsapp_threads
     tap_count_day >= 0
     and (tap_outcome is null or tap_outcome in (
       'stamped', 'again', 'in_call', 'soon', 'out_of_hours', 'tomorrow', 'booked', 'closed'))
-    and ((tap_at is null) = (tap_engagement_id is null))) not valid;
+    and ((tap_at is null) = (tap_engagement_id is null))
+    and ((tap_asked_at is null) = (tap_asked_engagement_id is null))) not valid;
 alter table screening_v2.whatsapp_threads validate constraint chk_whatsapp_threads_tap;
 
 alter table screening_v2.whatsapp_messages add column if not exists variant text null;
@@ -118,6 +126,9 @@ create index if not exists idx_whatsapp_threads_tap_open
 -- whatsapp_tap_honoured runs inside the gate for every warm row of every due pass (M5).
 create index if not exists idx_whatsapp_threads_tap_engagement
   on screening_v2.whatsapp_threads (tap_engagement_id) where tap_engagement_id is not null;
+-- FX-12: whatsapp_tap_gate reads the warm ask by engagement for every warm row of every due pass.
+create index if not exists idx_whatsapp_threads_tap_asked_engagement
+  on screening_v2.whatsapp_threads (tap_asked_engagement_id) where tap_asked_engagement_id is not null;
 
 comment on column screening_v2.whatsapp_control.tap_on is
   '0230 "Call me now": the owner''s runtime switch (the API needs WHATSAPP_TAP_ENABLED too). Off = today.';
@@ -127,6 +138,10 @@ comment on column screening_v2.whatsapp_control.tap_wait_minutes is
 comment on column screening_v2.whatsapp_threads.tap_at is
   '0230: the newest STAMPED tap (honoured for whatsapp_tap_ttl_minutes()); tap_outcome is the newest '
   'tap''s outcome code. Codes and times only.';
+comment on column screening_v2.whatsapp_threads.tap_asked_at is
+  '0230 FX-12: a warm candidate asked for the call (button or typed phrase) on cycle tap_asked_engagement_id '
+  'and could not be served at once (soon / out_of_hours / tomorrow): from then on the notice wait of that '
+  'cycle is over (whatsapp_tap_gate ok); every other rule still decides the dial. First ask per cycle kept.';
 comment on column screening_v2.whatsapp_messages.variant is
   '0230: ''tap'' when a warm notice went out with the "Call me now" template (set at claim time).';
 
@@ -192,8 +207,12 @@ as $$
 $$;
 
 -- The warm rule's tap answer (called by phone_whatsapp_gate after the Call now check): 'ok' for an
--- honoured tap; for a governing notice sent with the tap template, 'ok' from its automatic call on and
--- 'wa_wait' before (whatever the switch: a delivered promise holds); else null = 0216's rule decides.
+-- honoured tap; 'ok' once the candidate asked for the call on this cycle and could not be served at once
+-- (FX-12, tap_asked_engagement_id: the notice wait is theirs and they ended it; whatever the switch, as a
+-- delivered promise; only the wait ends: calling hours, halt, the dial limits, Guards A and B, consent,
+-- routing and admission still decide, and nothing here moves next_eligible_at or stamps the urgent read);
+-- for a governing notice sent with the tap template, 'ok' from its automatic call on and 'wa_wait'
+-- before (whatever the switch: a delivered promise holds); else null = 0216's rule decides.
 create or replace function screening_v2.whatsapp_tap_gate(p_engagement_id uuid, p_now timestamptz)
 returns text
 language plpgsql
@@ -205,6 +224,10 @@ declare
   v_msg screening_v2.whatsapp_messages%rowtype;
 begin
   if screening_v2.whatsapp_tap_on() and screening_v2.whatsapp_tap_honoured(p_engagement_id, p_now) then
+    return 'ok';
+  end if;
+  if exists (select 1 from screening_v2.whatsapp_threads t
+              where t.tap_asked_engagement_id = p_engagement_id and t.tap_asked_at <= p_now) then
     return 'ok';
   end if;
   v_msg := screening_v2.whatsapp_governing_notice(p_engagement_id, p_now);
@@ -243,7 +266,8 @@ $$;
 
 -- May a message offer "Call me now" on this thread now: the switch on, not opted out, inside Meta's
 -- 24-hour window, a warm thread or a cold one that said Yes, the newest cycle waiting (not terminal,
--- pending_prereqs / eligible / awaiting_retry) with no live booking.
+-- pending_prereqs / eligible / awaiting_retry) with no live booking, and (FX-11) no call already on its
+-- way: no honoured tap on the cycle and no live attempt on it (Guard A's states and lease).
 create or replace function screening_v2.whatsapp_tap_offerable(p_thread_id uuid, p_now timestamptz)
 returns boolean
 language sql
@@ -261,6 +285,11 @@ as $$
                 and e.state in ('pending_prereqs', 'eligible', 'awaiting_retry')
                 and not exists (select 1 from screening_v2.phone_appointments ap
                                  where ap.engagement_id = e.id and ap.status in ('scheduled', 'confirmed'))
+                and not screening_v2.whatsapp_tap_honoured(e.id, p_now)
+                and not exists (select 1 from screening_v2.phone_call_attempts a
+                                 where a.engagement_id = e.id
+                                   and a.state in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine')
+                                   and a.lease_expires_at > p_now)
                from screening_v2.phone_engagements e
               where e.application_link_id = t.application_link_id
               order by e.cycle_number desc, e.created_at desc, e.id desc
@@ -607,6 +636,15 @@ begin
 
   v_out := screening_v2.whatsapp_tap_press(p_thread_id, p_now);
 
+  -- FX-12: a warm ask that could not be served at once ends this cycle's notice wait (whatsapp_tap_gate).
+  -- Only the thread is written: no stamp, no hold moved. The first ask of the cycle is kept.
+  if v_thr.lane = 'warm' and v_eng.id is not null and v_out in ('soon', 'out_of_hours', 'tomorrow') then
+    update screening_v2.whatsapp_threads
+       set tap_asked_at = case when tap_asked_engagement_id = v_eng.id then tap_asked_at else p_now end,
+           tap_asked_engagement_id = v_eng.id
+     where id = v_thr.id;
+  end if;
+
   v_code := case v_out when 'stamped' then 'tap_calling'
                        when 'soon' then 'tap_soon'
                        when 'out_of_hours' then 'tap_out_of_hours'
@@ -772,6 +810,10 @@ $$;
 -- The API calls this only for the model's `now` proposal, with the fixed offer text; a normal chat
 -- reply goes through whatsapp_chat_settle and stays plain. FX-2: a reply whose button cannot go is not
 -- settled here (no_offer); the API then settles other words through whatsapp_chat_settle.
+-- FX-11: when the call is already on its way (the newest cycle dialling or in a call, an honoured tap on
+-- it, or a live attempt) nothing is queued: the turn's claim is released exactly as whatsapp_chat_settle
+-- releases it and the answer is `calling`; the API then sends the model's own checked words, or nothing
+-- ("Calling you now" already went). Never the offer, never the gap line.
 create or replace function screening_v2.whatsapp_chat_settle_tap(
   p_thread_id  uuid,
   p_claimed_at timestamptz,
@@ -787,11 +829,33 @@ as $$
 declare
   v_res jsonb;
   v_msg uuid;
+  v_eng screening_v2.phone_engagements%rowtype;
 begin
   -- FX-2: the offer text names the button, so it never goes without it. When the button cannot go (the
   -- thread cannot be offered a call, or an offer went within the gap) nothing is settled: the answer is
   -- no_offer (reason off / gap) and the API settles the model's own words or the gap line instead.
-  if p_kind = 'reply' and p_text is not null and btrim(p_text) <> '' then
+  if p_kind = 'reply' and p_text is not null and btrim(p_text) <> ''
+     and p_thread_id is not null and p_claimed_at is not null and p_now is not null and isfinite(p_now) then
+    perform 1 from screening_v2.whatsapp_threads where id = p_thread_id for update;
+    select e.* into v_eng from screening_v2.whatsapp_threads t
+      join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id
+     where t.id = p_thread_id
+     order by e.cycle_number desc, e.created_at desc, e.id desc
+     limit 1;
+    if v_eng.id is not null and v_eng.terminal_at is null
+       and (v_eng.state in ('dialing', 'in_call', 'reconnecting')
+            or screening_v2.whatsapp_tap_honoured(v_eng.id, p_now)
+            or exists (select 1 from screening_v2.phone_call_attempts a
+                        where a.engagement_id = v_eng.id
+                          and a.state in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine')
+                          and a.lease_expires_at > p_now)) then
+      update screening_v2.whatsapp_threads
+         set chat_lease_until = null,
+             chat_pending_at = case when chat_pending_at <= p_claimed_at then null else chat_pending_at end,
+             last_activity_at = p_now, updated_at = p_now
+       where id = p_thread_id;
+      return jsonb_build_object('status', 'calling', 'tap', false);
+    end if;
     if not screening_v2.whatsapp_tap_offerable(p_thread_id, p_now) then
       return jsonb_build_object('status', 'no_offer', 'reason', 'off', 'tap', false);
     end if;
