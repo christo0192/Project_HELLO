@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 from test_identity_a1_hub import A_HZ, B_HZ, Call, ends, locked_call, open_by_lips, starts
-from test_identity_a1_pipeline import Part, call, drive, pipe_for, presence_identities, shape
+from test_identity_a1_pipeline import BLOCK, Part, call, drive, pipe_for, presence_identities, shape
 from test_identity_a1_review import SCENE, _raise_on_stop, make, session
 from test_presence_independent import API_KEYS
 
@@ -203,8 +203,8 @@ def test_the_fallback_holds_its_invariants_whichever_step_fails(stop: str, ft: s
         assert h.voice_rule is None and h.face_rule is None
         return
     _check_ends(h, out, fused=ft != "fuse")
-    if ft != "close":
-        assert sorted(e.episode.rule_id for e in out) == ["face_mismatch", "voice_mismatch"]
+    # 675af2e01: a rule whose own close raises is ended by hand, so both ends always come out
+    assert sorted(e.episode.rule_id for e in out) == ["face_mismatch", "voice_mismatch"]
     if ft != "close_all":
         assert _open_spans(h.voice_tl) == [] and _open_spans(h.face_tl) == []
     if ft == "rebuild":
@@ -236,9 +236,8 @@ def test_force_today_twice_after_a_clean_stop_returns_nothing_and_changes_nothin
 def test_a_failed_stop_then_a_clean_second_stop_hands_out_every_end_once(stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """(3b) ``stop_live`` raises after closing something; a SECOND ``stop_live`` succeeds: the first
     attempt's kept ends come out of that clean return, each once, with no span left open.
-    DEFECT for ``rebuild`` (kept failing on purpose): that attempt raised after ``live`` went off, so
-    the second ``stop_live`` returns ``[]`` at its ``if not self.live`` guard and the kept ends stay
-    on the hub (hub level only: the pipeline always follows a failed stop with ``force_today``)."""
+    ``rebuild`` (the attempt raised after ``live`` went off) was found failing on ec8ccec3f: the second
+    ``stop_live`` returned ``[]`` at its ``live`` guard; 675af2e01 settles the kept ends there too."""
     c = _both_open()
     h = c.h
     f = Faults(h, monkeypatch)
@@ -514,11 +513,10 @@ def test_emitting_the_closes_cannot_reenter_the_rollback(monkeypatch: pytest.Mon
 
 
 def test_a_clean_stop_whose_ends_hit_a_failing_live_call_does_not_reenter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """DEFECT (kept failing on purpose), the CLEAN path. The third live error rolls back and
-    ``stop_live`` succeeds, but ``_stop_live_identity`` emits its ends while the mode is still ``on``
-    and the live hub still set, so ``_with_voice_checks`` goes through ``_live``. If that read fails
-    (the same faulty code that caused the errors), the error count is past the limit, ``_live_failed``
-    re-enters ``_rollback_identity`` and TWO final identity objects are emitted."""
+    """The CLEAN path: the third live error rolls back, ``stop_live`` succeeds, and the read of the
+    span's voice checks fails (the same faulty code that caused the errors). Found failing on
+    ec8ccec3f (the ends went out through ``_live`` while the mode was still ``on``, the rollback
+    re-entered and TWO final objects went out); 675af2e01 reads directly and emits after the drop."""
     pipe, outs, det = _on_with_open_voice()
     monkeypatch.setattr(pipe.identity, "voice_checks_in", _boom)
     entered = _count_rollbacks(pipe, monkeypatch)
@@ -532,8 +530,8 @@ def test_a_clean_stop_whose_ends_hit_a_failing_live_call_does_not_reenter(monkey
 
 def test_control_emitting_before_the_extras_are_dropped_would_reenter(monkeypatch: pytest.MonkeyPatch) -> None:
     """Control for the test above: with the drop made a no-op (the live hub still set when the close
-    is emitted), the same call does re-enter the rollback and two final objects go out. So the order
-    the fix chose is what keeps it to one."""
+    is emitted), the nested call IS entered, but since 675af2e01 it returns at the once-per-session
+    guard: exactly one final object."""
     pipe, outs, det = _on_with_open_voice()
     _raise_on_stop(pipe)
     monkeypatch.setattr(pipe, "_note_rule_event", _boom)
@@ -542,8 +540,9 @@ def test_control_emitting_before_the_extras_are_dropped_would_reenter(monkeypatc
     pipe.identity_errors = LIVE_ERRORS_MAX - 1
     n = len(outs)
     pipe._live(_boom)
-    assert len(entered) == 2
-    assert len(_finals(outs[n:])) == 2
+    assert len(entered) == 2  # the nested call reached the guard
+    assert len(_finals(outs[n:])) == 1
+    assert len(_voice_ends(outs[n:], det)) == 1
 
 
 def test_stop_live_that_raises_after_ending_the_episode_still_ends_it_on_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -738,6 +737,149 @@ def test_voice_checks_raising_on_the_double_fault_path_still_sends_the_end(monke
     assert not [k for k in got[0].episode.measured if k.startswith("vc_")]
     assert pipe.identity_errors == errors + 2
     assert len(_finals(outs[n:])) == 1
+
+
+# ── 675af2e01: one rollback per session; the hand-built end ──────────────────────────────────────
+
+
+#: ``SCENE`` with the camera dropped for 15 s after the rollback, so a presence change must follow
+AFTER_SCENE = [Part(0, 120), Part(120, 180, hz=330.0, lips="still"), Part(180, 200), Part(200, 215, faces=0, talk=False), Part(215, 240)]
+
+
+def _rest_of_call(pipe: CallPipeline, outs: list[Any], until: float = 240) -> tuple[list[Any], int]:
+    """Drive the call on from 130 s; returns what came out and how many entry calls raised."""
+    m = len(outs)
+    raised = 0
+    for msg in call(pipe.bind.recall_bot_id, AFTER_SCENE, seconds=until, from_s=130, bot_audio=True):
+        try:
+            pipe.handle(msg, (pipe.media_now or 0) + 300)
+            pipe.tick((pipe.media_now or 0) + 300)
+        except Exception:  # noqa: BLE001 - counted: the test asserts none
+            raised += 1
+    return outs[m:], raised
+
+
+def _live_identities(outs: list[Any]) -> list[IdentityState]:
+    return [o.identity for o in outs if isinstance(o, PresenceOut) and o.identity is not None and not o.identity.final]
+
+
+@pytest.mark.parametrize("path", ["errors", "rebind"])
+def test_a_rollback_that_raises_midway_leaves_no_live_identity_running(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEFECT (kept failing on purpose; needs the step documented as unable to fail to raise). The
+    rollback raises after its once-per-session flag is set and before the final object is built
+    (``stop_live`` raises, then ``_drop_live_extras``). Seen: on the errors path the exception leaves
+    ``_live`` (``update_bind`` catches and counts it); on both paths the hub is on today's rules but the mode stays ``on`` with
+    the live hub and live lip rule still set; the force_today end and the final object are never
+    sent, and since the flag is never cleared it is never retried: identity objects (``tmpl`` off,
+    lips words from the still-running live lip rule) keep going out for the rest of the call."""
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    monkeypatch.setattr(pipe, "_drop_live_extras", _boom)
+    n = len(outs)
+    escaped = False
+    try:
+        if path == "errors":
+            pipe.identity_errors = LIVE_ERRORS_MAX - 1
+            pipe._live(_boom)
+        else:
+            pipe.update_bind(replace(pipe.bind, identity=None))
+    except Exception:  # noqa: BLE001
+        escaped = True
+    later, raised = _rest_of_call(pipe, outs)
+    assert raised == 0 and any(isinstance(o, PresenceOut) and o.state.face == "absent" for o in later)
+    assert pipe.identity.live is False  # the hub itself is on today's rules
+    # never sent is tolerable only if no identity at all follows
+    assert not escaped, "the rollback's exception left the call site"
+    assert _live_identities(outs[n:]) == [], "identity objects keep going out after a half rollback"
+    assert len(_voice_ends(outs[n:], det)) == 1, "the open live flag was never ended"
+
+
+def test_a_final_object_that_cannot_be_built_is_never_sent_and_identity_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The final object's build fails (counted as a presence error): it is never sent, and nothing
+    of identity follows, so the voice side's own 15 s silence ends its episode with no stale alarm."""
+    pipe, outs, det = _on_with_open_voice()
+    monkeypatch.setattr(pipe.presence, "identity_update", _boom)
+    errors = pipe.presence_errors
+    n = len(outs)
+    pipe._rollback_identity()
+    assert pipe.presence_errors == errors + 1 and _finals(outs[n:]) == []
+    assert pipe.identity_mode == "off" and pipe.live_hub is None and pipe.live_lips is None
+    later, raised = _rest_of_call(pipe, outs)
+    assert raised == 0 and any(isinstance(o, PresenceOut) and o.state.face == "absent" for o in later)
+    assert [o for o in outs[n:] if isinstance(o, PresenceOut) and o.identity is not None] == []
+
+
+def test_the_session_sends_no_identity_after_a_rollback_whose_final_object_never_came() -> None:
+    """The session side of the case above: the last live state is still the session's latest, the
+    block still bound, the mode off: the body carries no identity."""
+
+    async def main() -> None:
+        api = LedgerApi()
+        s = _live_session(api)
+        s._identity_latest = LIVE
+        s._pipeline._rollback_started = True
+        s._pipeline._drop_live_extras()
+        body = s.presence_body(PresenceOut(PRESENT, None))
+        assert "identity" not in body and set(body) == API_KEYS
+
+    run_virtual(main)
+
+
+def test_a_rebind_with_the_block_after_a_rollback_keeps_live_identity_off() -> None:
+    pipe, outs, det = _on_with_open_voice()
+    pipe.update_bind(replace(pipe.bind, identity=None))
+    assert pipe.identity_mode == "off" and pipe._rollback_started
+    pipe.update_bind(replace(pipe.bind, identity=BLOCK))
+    errors, invalid = pipe.identity_errors, pipe.invalid_messages
+    later, raised = _rest_of_call(pipe, outs)
+    assert raised == 0 and pipe.invalid_messages == invalid and pipe.identity_errors == errors
+    assert pipe.identity_mode == "off" and pipe.live_hub is None and pipe.live_lips is None and pipe.identity.live is False
+    assert pipe.identity_stats() is None
+    assert any(isinstance(o, PresenceOut) and o.state.face == "absent" for o in later)
+    assert [o for o in later if isinstance(o, PresenceOut) and o.identity is not None] == []
+    assert not [o for o in later if isinstance(o, FlagOut) and o.episode.measured.get("live") == 1]
+    pipe._rollback_identity()  # a later rollback (or another re-bind without it) does nothing
+    pipe.finish()
+    assert len(_voice_ends(outs, det)) == 1 and len(_finals(outs)) == 0
+
+
+def test_a_rule_whose_close_raises_is_ended_by_hand_once_on_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    assert pipe.identity.voice_rule is not None
+    monkeypatch.setattr(pipe.identity.voice_rule, "close", _boom)
+    n = len(outs)
+    errors = pipe.identity_errors
+    pipe._rollback_identity()
+    got = _voice_ends(outs[n:], det)
+    assert len(got) == 1
+    m = got[0].episode.measured
+    assert m["ended_by"] == "superseded" and got[0].episode.ended_ms is not None
+    assert [k for k in _OTHER if k in m] in ([], list(_OTHER))
+    vc = [k for k in m if k.startswith("vc_")]
+    assert vc == [] or set(vc) == {"vc_n"} | _VC_MORE or vc == ["vc_n"]
+    assert pipe.identity_errors == errors + 1 and pipe.identity.teardown_failures == 0
+    assert _open_spans(pipe.identity.voice_tl) == [] and len(_finals(outs[n:])) == 1
+    pipe.finish()
+    assert len(_voice_ends(outs[n:], det)) == 1
+
+
+def test_an_end_that_cannot_even_be_built_by_hand_is_counted_in_identity_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_end_by_hand`` itself fails (here the open episode is unreadable): ``teardown_failures``
+    goes up and reaches ``identity_errors``; nothing raises and the final object still goes out."""
+    pipe, outs, det = _on_with_open_voice()
+    _raise_on_stop(pipe)
+    rule = pipe.identity.voice_rule
+    assert rule is not None
+    monkeypatch.setattr(rule, "close", _boom)
+    rule.open = object()  # type: ignore[assignment]
+    n = len(outs)
+    errors = pipe.identity_errors
+    pipe._rollback_identity()
+    assert pipe.identity.teardown_failures == 1
+    assert pipe.identity_errors == errors + 2  # stop_live, then the end it could not build
+    assert _voice_ends(outs[n:], det) == [] and len(_finals(outs[n:])) == 1
+    pipe.finish()
 
 
 # ── FIX 1: what an episode end of the double-fault path carries (W-N1 voice-check numbers) ──────
