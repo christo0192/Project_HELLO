@@ -425,13 +425,16 @@ class CallPipeline:
                 self.identity.voice_rule = self.identity.face_rule = None
             if was_on:
                 # the live voice checks of each span, as ``_with_voice_checks`` adds them on the clean
-                # path (read here directly, never through ``_live``, so nothing can re-enter)
+                # path (read here directly, never through ``_live``, so nothing can re-enter). The
+                # start's numbers go first: an end never claims checks nobody measured for its span.
                 for ev in closed:
                     if isinstance(ev, RuleEvent):
                         ep = ev.episode
                         try:
+                            ep.measured = {k: v for k, v in ep.measured.items() if not k.startswith("vc_")}
                             extra = self.identity.voice_checks_in(ep.started_ms, ep.ended_ms if ep.ended_ms is not None else ep.started_ms)
                         except Exception:  # noqa: BLE001 - numbers only; the end still goes out
+                            self.identity_errors += 1
                             extra = {}
                         if extra:
                             ep.measured = {**ep.measured, **extra}
