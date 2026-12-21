@@ -1267,6 +1267,19 @@ fi
 log '0225: PASS - candidate buckets assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0227: a bucket as a Candidates filter - posture, the access rule, the same answers with no bucket, the bucket
+# alone and with every other filter, the counts and the walk, one empty answer for a bucket the user cannot
+# open, and the scope on top, in one rolled-back transaction.
+# =====================================================================
+log '0227: candidate bucket filter assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-bucket-filter.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0227 candidate bucket filter assertions FAILED.'
+  exit 1
+fi
+log '0227: PASS - candidate bucket filter assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
