@@ -84,7 +84,7 @@ export type ReadResult<T> =
   | { kind: 'ok'; body: T }
   | { kind: 'missing' }
   | { kind: 'invalid' }
-  /** A filter this database cannot apply (`lead` before 0218): the route answers 422, the web goes legacy. */
+  /** A filter this database cannot apply (`lead` before 0218, `bucket` before 0227): the route answers 422, the web goes legacy. */
   | { kind: 'unsupported'; keys: string[] }
   | { kind: 'failed' };
 
@@ -429,9 +429,18 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
   const ownerOf = (p: CandidateListPrincipal): string | null => (p.appRole === 'interviewer' ? p.id : null);
   const map = <T>(r: ReadResult<Json>, f: (body: Json) => T): ReadResult<T> =>
     (r.kind === 'ok' ? { kind: 'ok', body: f(r.body) } : r);
-  /** A lane filter a database before 0218 would ignore (its answer lacks `lead_ready`): never a wider list. */
-  const laneGate = (filters: CandidateListFilters, r: ReadResult<Json>): ReadResult<Json> =>
-    (filters.lead && r.kind === 'ok' && r.body.lead_ready !== true ? { kind: 'unsupported', keys: ['lead'] } : r);
+  /**
+   * A filter a database before its migration would ignore: a lane before 0218 (its answer lacks `lead_ready`) or a bucket
+   * before 0227 (no `bucket_ready`). Never a wider list: the route answers 422 naming the key, and the web goes legacy.
+   */
+  const laneGate = (filters: CandidateListFilters, r: ReadResult<Json>): ReadResult<Json> => {
+    if (r.kind !== 'ok') return r;
+    const keys = [
+      ...(filters.lead && r.body.lead_ready !== true ? ['lead'] : []),
+      ...(filters.bucket && r.body.bucket_ready !== true ? ['bucket'] : []),
+    ];
+    return keys.length > 0 ? { kind: 'unsupported', keys } : r;
+  };
   const asOf = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 
   return {

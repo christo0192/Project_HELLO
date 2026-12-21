@@ -55,6 +55,15 @@
  *
  * THE LEAD LANE (0218, owner 2026-12-17). `lead=cold|warm`: New Lead (cold) or Hello Christy (warm) leads, from
  * the link the row takes its job from (lib/candidate-lead-lane.ts). Any other value is dropped, as the page does.
+ *
+ * THE BUCKET (0227, owner 2026-12-19). `bucket=<id>`: only the people of one candidate bucket (lib/buckets.ts), together
+ * with every other filter, the sort, the counts and the walk. The id is one UUID (any case, answered lower-case); one that
+ * is not a UUID is a 400, never dropped: a dropped filter would show EVERYBODY under a chip that says one bucket. Whether
+ * the acting user may open that bucket is decided in SQL (candidate_list_bucket): `bucket_user` in the SQL query is the
+ * authenticated principal's id, set by `buildCandidateListQuery` and in no request key (a request that carries it is 422,
+ * as for any unknown key). A bucket the user cannot open, an archived one and an unknown one all answer the same empty
+ * list (total 0). A database before 0227 would ignore the key: its answer lacks `bucket_ready`, and the read turns that
+ * into 422 `unsupported_filter` naming `bucket`, never a wider list.
  */
 import { z } from 'zod';
 import { isTaDecisionEnabled, TA_DECISIONS, type TaDecision } from './candidate-ta-decision.js';
@@ -104,7 +113,7 @@ const text = (max: number) => z.string().max(max).refine(NO_NUL, 'must not hold 
 /** The list keys the server understands (the page's own address keys). */
 export const LIST_FILTER_KEYS = [
   'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric',
-  'ta', 'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead', 'q', 'page', 'size', 'sort', 'dir',
+  'ta', 'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead', 'bucket', 'q', 'page', 'size', 'sort', 'dir',
 ] as const;
 
 /** The keys understood only while their switch is on (0198 `ta`: CANDIDATE_TA_DECISION). */
@@ -149,6 +158,8 @@ export const candidateListQuerySchema = z.object({
   scored_from: text(16),
   scored_to: text(16),
   lead: text(16),
+  // A bucket id (0227): a value that is not a UUID is refused, not dropped (a dropped bucket would list everybody).
+  bucket: text(40).refine((v) => v === undefined || v.trim() === '' || ANY_CASE_UUID.test(v.trim()), 'must be a valid UUID'),
   q: text(1000),
   page: text(32),
   size: text(8),
@@ -186,6 +197,8 @@ export interface CandidateListFilters {
   scored?: DayRange;
   /** The lead lane (0218); absent for every lead. */
   lead?: LeadLane;
+  /** The bucket (0227), one lower-case UUID; absent for no bucket filter. */
+  bucket?: string;
   query: string;
 }
 
@@ -306,6 +319,8 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
   if (scored === 'invalid') return { ok: false, field: 'scored' };
   const groups = pick(raw.group, GROUP_ORDER);
   const lead = raw.lead?.trim();
+  const bucket = raw.bucket?.trim() ?? '';
+  if (bucket !== '' && !ANY_CASE_UUID.test(bucket)) return { ok: false, field: 'bucket' };
   return {
     ok: true,
     filters: {
@@ -326,6 +341,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
       ...(added ? { added } : {}),
       ...(scored ? { scored } : {}),
       ...(isLeadLane(lead) ? { lead } : {}),
+      ...(bucket !== '' ? { bucket: bucket.toLowerCase() } : {}),
       query: normalizeCandidateQuery(raw.q),
     },
     view: {
@@ -446,6 +462,13 @@ export interface CandidateListSqlQuery {
   scored_to: string | null;
   /** The lead lane (0218 candidate_list_lead); null for every lead. */
   lead: LeadLane | null;
+  /** The bucket (0227 candidate_list_bucket); null for no bucket filter. */
+  bucket: string | null;
+  /**
+   * Who is asking, for the bucket's access check in SQL (0227): ALWAYS the authenticated principal's id, set here and
+   * only when a bucket is asked for. It is in no request key, so a request cannot name another user.
+   */
+  bucket_user: string | null;
   /** The search terms (the page's tokens). Named `terms` in the query object. */
   terms: string[];
   phone_terms: Array<string | null>;
@@ -485,6 +508,8 @@ export function buildCandidateListQuery(
     scored_from: filters.scored?.from ?? null,
     scored_to: filters.scored?.to ?? null,
     lead: filters.lead ?? null,
+    bucket: filters.bucket ?? null,
+    bucket_user: filters.bucket ? principal.id : null,
     terms: search.tokens,
     phone_terms: withPhone ? search.phoneTokens : search.tokens.map(() => null),
     whole_phone: withPhone ? search.wholePhone : null,
