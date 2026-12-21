@@ -142,7 +142,14 @@ describe('the challenge fixes (challenge.md, rulings R-2)', () => {
     expect(press).toContain('and not screening_v2.whatsapp_cycle_announced(v_eng.id, p_now)');
     expect(press).toContain("and v_eng.next_eligible_at <= greatest(p_now + interval '15 minutes',");
     expect(press).toContain('coalesce(screening_v2.whatsapp_wait_until(v_eng.id, p_now), p_now))');
-    expect(press).toContain("and v_eng.state_reason is distinct from 'call_now' and not v_park then");
+    expect(press).toContain("and ((v_eng.state_reason is distinct from 'call_now' and not v_park) or v_grace) then");
+  });
+  it('FX-17a: 0104\'s questions grace (its job enqueued within 600 s, no finished set) keeps any hold, a park or call_now too', () => {
+    expect(press).toContain("where j.name = 'candidate.questions'");
+    expect(press).toContain("and j.dedup_key = 'candidate-questions:' || v_link.id::text");
+    expect(press).toContain("and j.created_at > p_now - interval '600 seconds')");
+    expect(press).toContain("where q.engagement_id = v_eng.id and q.status in ('ready', 'failed'));");
+    expect(press.indexOf('v_grace :=')).toBeLessThan(press.indexOf('or v_grace) then'));
   });
   it('FX-1: only a hold shaped like the gate\'s own park, and never with an infra backoff in the last hour', () => {
     expect(press).toContain("and (v_eng.next_eligible_at = v_eng.updated_at + interval '15 minutes'");
@@ -152,7 +159,23 @@ describe('the challenge fixes (challenge.md, rulings R-2)', () => {
   });
   it('FX-6: a tap from a number that is no longer the candidate\'s closes and writes no Yes', () => {
     expect(press).toContain('elsif v_cand.phone_e164 is null or screening_v2.sha256_hex(v_cand.phone_e164) <> v_thr.recipient_sha256 then');
-    expect(bodyIn(SQL, 'whatsapp_tap_apply')).toContain('and screening_v2.sha256_hex(c.phone_e164) = v_thr.recipient_sha256) then');
+    expect(bodyIn(SQL, 'whatsapp_tap_apply')).toContain('and screening_v2.sha256_hex(c.phone_e164) = v_thr.recipient_sha256);');
+    expect(bodyIn(SQL, 'whatsapp_tap_apply')).toContain("if v_thr.lane = 'cold' and v_thr.answer is null and v_same then");
+  });
+  it('FX-17b: the number is checked before anything is cleared; a changed number clears nothing', () => {
+    const apply = bodyIn(SQL, 'whatsapp_tap_apply');
+    expect(apply.indexOf('v_same := exists')).toBeGreaterThan(0);
+    expect(apply.indexOf('v_same := exists')).toBeLessThan(apply.indexOf('pending_confirm = null'));
+    expect(apply).toContain('if v_same or v_eng.id is null then');
+  });
+  it('FX-16: the old button with the switch off acknowledges only a thread neither deferred nor booked', () => {
+    const act = bodyIn(SQL, 'whatsapp_apply_action');
+    expect(act).toContain('and not coalesce(v_thr.deferred_until > p_now and v_thr.deferral_cycle = v_eng.cycle_number, false)');
+    expect(act).toContain("and v_eng.state <> 'scheduled'");
+    expect(act.indexOf("if v_action = 'tap_off' then")).toBeLessThan(act.indexOf("where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed'))"));
+  });
+  it('FX-15: a stamped warm tap records the ask too', () => {
+    expect(bodyIn(SQL, 'whatsapp_tap_apply')).toContain("and v_out in ('stamped', 'soon', 'out_of_hours', 'tomorrow') then");
   });
   it('X4: a moved retry is due now', () => {
     expect(press).toContain("set state = 'eligible', state_reason = 'call_now', next_eligible_at = p_now,");
@@ -160,7 +183,7 @@ describe('the challenge fixes (challenge.md, rulings R-2)', () => {
   });
   it('M1 / M2: every cold tap on an open question writes the Yes; the newest word clears a confirmation and deferral', () => {
     const apply = bodyIn(SQL, 'whatsapp_tap_apply');
-    expect(apply).toContain("if v_thr.lane = 'cold' and v_thr.answer is null\n");
+    expect(apply).toContain("if v_thr.lane = 'cold' and v_thr.answer is null and v_same then\n");
     expect(apply).toContain("set answer = 'yes', answer_at = coalesce(p_at, p_now), answer_source = p_source");
     expect(apply).toContain('deferred_until = case when deferral_cycle = v_eng.cycle_number then null else deferred_until end');
     expect(apply.indexOf('pending_confirm = null')).toBeLessThan(apply.indexOf('whatsapp_tap_press(p_thread_id, p_now)'));

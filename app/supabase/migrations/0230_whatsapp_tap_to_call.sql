@@ -347,6 +347,7 @@ declare
   v_max     integer;
   v_retry   boolean;
   v_park    boolean;
+  v_grace   boolean;
   v_last    uuid;
   v_ledger  uuid;
 begin
@@ -501,8 +502,19 @@ begin
                                    where a.engagement_id = v_eng.id
                                      and a.abandon_reason = 'infra_deferred'
                                      and coalesce(a.ended_at, a.admitted_at) > p_now - interval '1 hour');
+        -- FX-17a: 0104's candidate-questions grace can hide behind a park or a call_now hold (it moves
+        -- next_eligible_at only later and writes no updated_at, so a later hold leaves it "unchanged").
+        -- Its own condition: the generation it waits for (0103's 'candidate.questions' job for this link,
+        -- enqueued just before the push) was enqueued within 0104's largest grace (600 s) and the cycle
+        -- has no finished set yet (ready or failed). While that holds, no hold is shortened: soon.
+        v_grace := exists (select 1 from screening_v2.job_queue j
+                            where j.name = 'candidate.questions'
+                              and j.dedup_key = 'candidate-questions:' || v_link.id::text
+                              and j.created_at > p_now - interval '600 seconds')
+                   and not exists (select 1 from screening_v2.candidate_screening_questions q
+                                    where q.engagement_id = v_eng.id and q.status in ('ready', 'failed'));
         if v_eng.state = 'eligible' and v_eng.next_eligible_at > p_now
-           and v_eng.state_reason is distinct from 'call_now' and not v_park then
+           and ((v_eng.state_reason is distinct from 'call_now' and not v_park) or v_grace) then
           v_out := 'soon';          -- N18: any other hold is kept
         elsif v_eng.session_id is not null and not exists (
                 select 1 from screening_v2.call_sessions s
@@ -577,7 +589,8 @@ $$;
 --   2. a cold question that is closed, declined or has no waiting cycle: today's Yes path (late_yes);
 --   3. the IST day roll of the tap count;
 --   4. M1: a cold question with no answer gets today's Yes (answer, time, source);
---   5. M2: the newest word wins: a pending confirmation and this cycle's deferral are cleared;
+--   5. M2: the newest word wins: a pending confirmation and this cycle's deferral are cleared (FX-17b:
+--      never by a tap from a number that is no longer the candidate's);
 --   6. the press; the reply (2.6) unless this is past the day's 6th tap (then none, needs_team);
 --      closed also asks the team to look. Replies go out while WhatsApp is paused, as today's do.
 create or replace function screening_v2.whatsapp_tap_apply(
@@ -599,6 +612,7 @@ declare
   v_today date := screening_v2.phone_ist_date(p_now);
   v_out   text;
   v_code  text;
+  v_same  boolean;
 begin
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
   if not found then
@@ -621,24 +635,31 @@ begin
     v_thr.tap_count_day := 0;
   end if;
   -- FX-6: a tap from a number that is no longer the candidate's writes no Yes (the press answers closed).
-  if v_thr.lane = 'cold' and v_thr.answer is null
-     and exists (select 1 from screening_v2.candidates c
-                  where c.id = v_eng.candidate_id and c.phone_e164 is not null
-                    and screening_v2.sha256_hex(c.phone_e164) = v_thr.recipient_sha256) then
+  -- FX-17b: and clears nothing either (a "Call me tomorrow" or a STOP confirmation stands): the number is
+  -- checked before any write.
+  v_same := exists (select 1 from screening_v2.candidates c
+                     where c.id = v_eng.candidate_id and c.phone_e164 is not null
+                       and screening_v2.sha256_hex(c.phone_e164) = v_thr.recipient_sha256);
+  if v_thr.lane = 'cold' and v_thr.answer is null and v_same then
     update screening_v2.whatsapp_threads
        set answer = 'yes', answer_at = coalesce(p_at, p_now), answer_source = p_source
      where id = v_thr.id;
   end if;
-  update screening_v2.whatsapp_threads
-     set pending_confirm = null, pending_confirm_at = null,
-         deferred_until = case when deferral_cycle = v_eng.cycle_number then null else deferred_until end
-   where id = v_thr.id;
+  if v_same or v_eng.id is null then
+    update screening_v2.whatsapp_threads
+       set pending_confirm = null, pending_confirm_at = null,
+           deferred_until = case when deferral_cycle = v_eng.cycle_number then null else deferred_until end
+     where id = v_thr.id;
+  end if;
 
   v_out := screening_v2.whatsapp_tap_press(p_thread_id, p_now);
 
   -- FX-12: a warm ask that could not be served at once ends this cycle's notice wait (whatsapp_tap_gate).
-  -- Only the thread is written: no stamp, no hold moved. The first ask of the cycle is kept.
-  if v_thr.lane = 'warm' and v_eng.id is not null and v_out in ('soon', 'out_of_hours', 'tomorrow') then
+  -- FX-15: a stamped ask too, so a stamp that lapses (a halt, the fleet cap, no capacity) after "Calling
+  -- you now" / "as soon as I can" never falls back to the notice wait; while the stamp lives the gate
+  -- answers from it first. Only the thread is written: no hold moved. The first ask of the cycle is kept;
+  -- keyed by the cycle's engagement id, so a later cycle starts with no ask.
+  if v_thr.lane = 'warm' and v_eng.id is not null and v_out in ('stamped', 'soon', 'out_of_hours', 'tomorrow') then
     update screening_v2.whatsapp_threads
        set tap_asked_at = case when tap_asked_engagement_id = v_eng.id then tap_asked_at else p_now end,
            tap_asked_engagement_id = v_eng.id
@@ -1492,11 +1513,17 @@ begin
   -- FX-7: the warm "Call me now" button after the switch went off: today's warm Yes (clears a
   -- confirmation) plus today's Yes acknowledgement text (yes_out_of_hours, else yes_soon: the notice
   -- keeps its wait, so never "shortly"), at most once per whatsapp_tap_offer_gap_minutes().
+  -- FX-16: the text only when it is true: a thread deferred to tomorrow on this cycle, or a cycle with a
+  -- booked call (scheduled, or a live appointment), gets nothing, as today's warm Yes.
   if v_action = 'tap_off' then
     update screening_v2.whatsapp_threads
        set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
      where id = v_thr.id and pending_confirm in ('yes', 'no', 'tomorrow');
     if v_eng.id is not null and v_eng.terminal_at is null
+       and not coalesce(v_thr.deferred_until > p_now and v_thr.deferral_cycle = v_eng.cycle_number, false)
+       and v_eng.state <> 'scheduled'
+       and not exists (select 1 from screening_v2.phone_appointments ap
+                        where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed'))
        and not exists (select 1 from screening_v2.whatsapp_messages m
                         where m.thread_id = v_thr.id and m.purpose = 'reply'
                           and m.reply_code in ('yes_soon', 'yes_out_of_hours')

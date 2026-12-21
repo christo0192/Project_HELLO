@@ -28,6 +28,10 @@
 -- T30-T31  fix round 2: FX-11 no chat offer (and no gap line) while the call is on its way; FX-12 a warm
 --          ask answered soon / out_of_hours / tomorrow ends the notice wait and nothing else (each hard
 --          rule still refuses the dial)
+-- T32-T35  fix round 3: FX-15 a stamped warm tap that lapses never falls back to the notice wait; FX-16
+--          the old button with the switch off says nothing to a deferred or booked thread; FX-17a the
+--          questions grace hidden behind a park is never ended; FX-17b a tap from a changed number
+--          clears no "Call me tomorrow" and no STOP confirmation
 -- =====================================================================
 
 set client_min_messages = notice;
@@ -703,8 +707,14 @@ end;
 $$;
 
 do $$
-declare s constant text := 'T14_switch_off_keeps_promise'; e uuid; r jsonb;
+declare s constant text := 'T14_switch_off_keeps_promise'; e uuid; e0 uuid; r jsonb;
 begin
+  -- a tap notice nobody tapped: with the switch off its promise (the automatic call) still holds
+  perform _wt.tap(true);
+  e0 := _wt.warm('wt-t14a', '01402', _wt.at(14, 0), true);
+  perform _wt.tap(false);
+  perform _wt.ok(s, 'promise_waits', _wt.gate(e0, _wt.at(14, 3)) = 'wa_wait' and _wt.gate(e0, _wt.at(14, 119)) = 'wa_wait'
+    and _wt.gate(e0, _wt.at(14, 120)) = 'ok');
   perform _wt.tap(true);
   e := _wt.warm('wt-t14', '01401', _wt.at(14, 60), true);
   r := _wt.tap_btn(e, _wt.at(14, 62));
@@ -712,8 +722,9 @@ begin
   perform _wt.tap(false);
   perform _wt.ok(s, 'not_honoured', not screening_v2.whatsapp_tap_honoured(e, _wt.at(14, 63)));
   perform _wt.ok(s, 'not_listed', not _wt.listed(e, _wt.at(14, 63)));
-  perform _wt.ok(s, 'promise_waits', _wt.gate(e, _wt.at(14, 63)) = 'wa_wait' and _wt.gate(e, _wt.at(14, 179)) = 'wa_wait'
-    and _wt.gate(e, _wt.at(14, 180)) = 'ok');
+  -- FX-15: the candidate asked (stamped) while the switch was on: the ask ends the wait whatever the switch
+  -- (the normal order and every rule decide the dial, never the urgent read)
+  perform _wt.ok(s, 'asked_no_wait', _wt.gate(e, _wt.at(14, 63)) = 'ok');
   -- and a later tap is today's ack
   r := _wt.tap_btn(e, _wt.at(14, 64));
   perform _wt.ok(s, 'off_ack', _wt.act(r, 'ack') = 1, r::text);
@@ -1265,11 +1276,126 @@ begin
   r := _wt.inbound(ec, 'text', null, 'yes', 'call me now', _wt.at(31, 746), true);
   perform _wt.ok(s, 'cold_unaffected', _wt.act(r, 'tap_out_of_hours') = 1 and (_wt.thread(ec)).tap_asked_at is null
     and (_wt.thread(ec)).answer = 'yes', r::text);
-  -- a stamped tap and a switched-off tap record no ask
-  perform _wt.ok(s, 'stamped_no_ask', (select bool_and(x.tap_asked_at is null) from screening_v2.whatsapp_threads x
-    where x.tap_outcome = 'stamped'));
+  -- FX-15: a stamped warm tap records the ask on its own cycle too (T32: the gate after a lapse); a
+  -- switched-off tap records none
+  perform _wt.ok(s, 'stamped_asks', (select bool_and(x.tap_asked_at is not null and x.tap_asked_engagement_id = x.tap_engagement_id)
+    from screening_v2.whatsapp_threads x where x.tap_outcome = 'stamped' and x.lane = 'warm'));
   perform _wt.ok(s, 'off_no_ask', (_wt.thread((select id from screening_v2.phone_engagements p
     where p.application_link_id = (select l.id from screening_v2.ashby_application_links l where l.external_application_id = 'wt-t29-app')))).tap_asked_at is null);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- T32-T35 fix round 3.
+-- ═══════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'T32_fx15_stamped_lapse'; e uuid; e2 uuid; r jsonb; t screening_v2.whatsapp_threads%rowtype;
+begin
+  -- a warm tap notice sent 10:00 IST; the tap at 10:03 is stamped ("Calling you now")
+  perform _wt.tap(true);
+  e := _wt.warm('wt-t32', '03201', _wt.at(33, 55), true);
+  r := _wt.tap_btn(e, _wt.at(33, 58));
+  perform _wt.ok(s, 'stamped', _wt.act(r, 'tap_stamped') = 1 and _wt.replies(e, 'tap_calling') = 1, r::text);
+  t := _wt.thread(e);
+  perform _wt.ok(s, 'ask_recorded', t.tap_asked_at = _wt.at(33, 58) and t.tap_asked_engagement_id = e
+    and t.tap_engagement_id = e);
+  -- dialling is halted at 10:04, before the dial; the stamp lapses and the follow-up says "as soon as I can"
+  update screening_v2.phone_control set halted_at = _wt.at(33, 59), halt_reason = 'operator_pause', halt_actor_id = _wt.actor()
+   where control_key = 'default';
+  r := screening_v2.whatsapp_tap_followups(_wt.at(33, 70), 20);
+  perform _wt.ok(s, 'lapsed_soon', _wt.replies(e, 'tap_soon') = 1 and not screening_v2.whatsapp_tap_honoured(e, _wt.at(33, 70)), r::text);
+  perform _wt.ok(s, 'halt_decides', _wt.admit(e, 'initial', _wt.at(33, 71))->>'status' = 'halted');
+  -- the halt clears at 10:30: the gate is ok at once (not at the 12:00 automatic call) and the normal read lists it
+  update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null where control_key = 'default';
+  perform _wt.ok(s, 'auto_call_later', screening_v2.whatsapp_tap_auto_at(_wt.at(33, 55)) > _wt.at(33, 85));
+  perform _wt.ok(s, 'gate_ok_after_lapse', _wt.gate(e, _wt.at(33, 85)) = 'ok' and _wt.dialable(e, _wt.at(33, 85)));
+  perform _wt.ok(s, 'normal_read_lists', exists (select 1 from screening_v2.list_phone_due(_wt.at(33, 85), 200, 30, null, false) d
+    where d.id = e) and not _wt.listed(e, _wt.at(33, 85)));
+  -- the ask is scoped to its cycle: a later cycle of the same application starts with no ask
+  perform _wt.quiet();
+  e2 := _wt.eng(_wt.link_of(e), 'eligible', 2);
+  perform _wt.ok(s, 'next_cycle_no_ask', screening_v2.whatsapp_tap_gate(e2, _wt.at(33, 86)) is null
+    and (_wt.thread(e)).tap_asked_engagement_id = e);
+end;
+$$;
+
+do $$
+declare s constant text := 'T33_fx16_off_button_truthful'; e uuid; e2 uuid; r jsonb; t screening_v2.whatsapp_threads%rowtype;
+begin
+  -- a warm notice with both buttons; the candidate taps "Call me tomorrow"; the switch goes off; then the
+  -- old "Call me now" button: nothing is sent (today's warm Yes), the deferral stands
+  perform _wt.tap(true);
+  e := _wt.warm('wt-t33', '03301', _wt.at(34, 1), true);
+  r := _wt.inbound(e, 'button', 'tomorrow', null, null, _wt.at(34, 2));
+  perform _wt.ok(s, 'deferred', _wt.act(r, 'tomorrow') = 1 and _wt.gate(e, _wt.at(34, 3)) = 'wa_deferred', r::text);
+  perform _wt.tap(false);
+  r := _wt.tap_btn(e, _wt.at(34, 4));
+  t := _wt.thread(e);
+  perform _wt.ok(s, 'deferred_ack_silent', _wt.act(r, 'ack') = 1 and _wt.replies(e, 'yes_soon') = 0
+    and _wt.replies(e, 'yes_out_of_hours') = 0 and t.deferred_until > _wt.at(34, 4) and t.tap_at is null, r::text);
+  perform _wt.ok(s, 'still_deferred', _wt.gate(e, _wt.at(34, 5)) = 'wa_deferred');
+  -- a booked call on the cycle: nothing is sent either
+  perform _wt.tap(true);
+  e2 := _wt.warm('wt-t33b', '03302', _wt.at(34, 60), true);
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_by, created_at, updated_at)
+  values (e2, _wt.at(35, 120), _wt.at(35, 150), screening_v2.phone_ist_date(_wt.at(35, 120)), 'confirmed', 'hr_manual',
+          _wt.actor(), _wt.at(34, 61), _wt.at(34, 61));
+  perform _wt.tap(false);
+  r := _wt.tap_btn(e2, _wt.at(34, 62));
+  perform _wt.ok(s, 'booked_ack_silent', _wt.act(r, 'ack') = 1 and _wt.replies(e2, 'yes_soon') = 0
+    and _wt.replies(e2, 'yes_out_of_hours') = 0, r::text);
+  -- (an undeferred, unbooked thread still gets today's acknowledgement: T29)
+end;
+$$;
+
+do $$
+declare s constant text := 'T34_fx17a_grace_behind_park'; e uuid; r jsonb;
+begin
+  -- the gate's own park (until the notice's wait end), then 0103's question job and 0104's grace, which
+  -- finds the later park and leaves it "unchanged": a tap inside the grace ends nothing (soon)
+  perform _wt.tap(true);
+  e := _wt.warm('wt-t34', '03401', _wt.at(35, 1), true);
+  r := _wt.admit(e, 'initial', _wt.at(35, 4));
+  perform _wt.ok(s, 'parked', r->>'mapping_status' = 'wa_wait' and _wt.next_at(e) = _wt.at(35, 121), r::text);
+  insert into screening_v2.job_queue (name, payload, dedup_key, max_attempts, created_at)
+  values ('candidate.questions', jsonb_build_object('applicationLinkId', _wt.link_of(e)),
+          'candidate-questions:' || _wt.link_of(e)::text, 3, _wt.at(35, 5));
+  r := screening_v2.defer_phone_dial_for_questions(e, 150, _wt.at(35, 5));
+  perform _wt.ok(s, 'grace_unchanged', r->>'status' = 'unchanged', r::text);
+  r := _wt.tap_btn(e, _wt.at(35, 6));
+  perform _wt.ok(s, 'grace_soon', _wt.act(r, 'tap_soon') = 1 and _wt.next_at(e) = _wt.at(35, 121)
+    and (_wt.thread(e)).tap_at is null and not _wt.listed(e, _wt.at(35, 6)), r::text);
+  -- the questions are ready: the grace is over and the next tap ends the park (X3, as T21)
+  insert into screening_v2.candidate_screening_questions (engagement_id, status, questions)
+  values (e, 'ready', '[{"key": "q1", "text": "Question one?"}]'::jsonb);
+  r := _wt.tap_btn(e, _wt.at(35, 8));
+  perform _wt.ok(s, 'ready_park_ended', _wt.act(r, 'tap_stamped') = 1 and _wt.next_at(e) = _wt.at(35, 8)
+    and _wt.listed(e, _wt.at(35, 8)), r::text);
+end;
+$$;
+
+do $$
+declare s constant text := 'T35_fx17b_changed_number_clears_nothing'; e uuid; e2 uuid; r jsonb; t screening_v2.whatsapp_threads%rowtype;
+begin
+  -- "Call me tomorrow", then the number changes, then the button from the old number: closed, the
+  -- deferral stands
+  perform _wt.tap(true);
+  e := _wt.warm('wt-t35', '03501', _wt.at(36, 1), true);
+  r := _wt.inbound(e, 'button', 'tomorrow', null, null, _wt.at(36, 2));
+  perform _wt.ok(s, 'deferred', _wt.act(r, 'tomorrow') = 1, r::text);
+  update screening_v2.candidates set phone_e164 = '+919990035019' where id = _wt.cand_of(e);
+  r := _wt.tap_btn_old(e, _wt.at(36, 4));
+  t := _wt.thread(e);
+  perform _wt.ok(s, 'closed_deferral_kept', _wt.act(r, 'tap_closed') = 1 and t.deferred_until > _wt.at(36, 4)
+    and t.tap_at is null and t.needs_team, r::text);
+  -- a STOP confirmation from the old number's thread stands as well
+  e2 := _wt.warm('wt-t35b', '03502', _wt.at(36, 60), true);
+  r := _wt.inbound(e2, 'text', null, 'stop_maybe', 'stop calling me in the morning', _wt.at(36, 61));
+  perform _wt.ok(s, 'confirm_stop', _wt.act(r, 'stop_maybe') = 1, r::text);
+  update screening_v2.candidates set phone_e164 = '+919990035029' where id = _wt.cand_of(e2);
+  r := _wt.tap_btn_old(e2, _wt.at(36, 63));
+  perform _wt.ok(s, 'closed_confirm_kept', _wt.act(r, 'tap_closed') = 1 and (_wt.thread(e2)).pending_confirm = 'stop', r::text);
 end;
 $$;
 
