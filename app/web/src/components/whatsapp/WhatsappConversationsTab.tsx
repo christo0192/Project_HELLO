@@ -3,10 +3,18 @@
  * filtered by bot, status, "needs the team" and name. A row opens the chat in a side panel with the
  * whole thread (text only), Lexy's invite dates and, for admins, "Mark done" and "Send the invite
  * again". No message text in the list itself.
+ *
+ * M054: under the thread, the reply box (WhatsappReplyBox) with its state from
+ * GET /conversations/:id/reply-state, read with the chat and again every 30 seconds while the panel
+ * is open. A send, a hand back or a stale view reads both again without blanking the panel, so the
+ * TA's text stays in the box.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api';
+import { ApiError } from '../../lib/api-client';
+import { newestSeen } from '../../lib/whatsapp-staff-reply';
+import type { WhatsappStaffReplyState } from '../../lib/whatsapp-staff-reply-types';
 import { formatDateTime } from '../../lib/datetime';
 import {
   LEXY_STATES,
@@ -39,7 +47,18 @@ import {
   Tr,
 } from '../design';
 import { WhatsappMessageList } from './WhatsappMessages';
+import { WhatsappReplyBox } from './WhatsappReplyBox';
 import { whatsappErrorLine } from './whatsappErrors';
+
+/** How often the reply state is read again while a chat is open (the window or a lease can change). */
+const REPLY_STATE_EVERY_MS = 30_000;
+
+type ReplyStateRead = { status: 'loading' } | { status: 'ready'; state: WhatsappStaffReplyState } | { status: 'none' } | { status: 'failed' };
+
+function replyStateFailure(e: unknown): ReplyStateRead {
+  // 404: the reply API is not there yet (or this chat is not the caller's): no box, nothing loud.
+  return e instanceof ApiError && (e.status === 404 || e.status === 401 || e.status === 403) ? { status: 'none' } : { status: 'failed' };
+}
 
 type BotFilter = 'all' | 'christy' | 'lexy';
 const CHRISTY_STATES = ['notice_sent', 'deferred', 'asked', 'yes', 'no', 'no_reply', 'late_yes', 'notice_failed', 'undeliverable', 'opted_out'];
@@ -263,11 +282,15 @@ function ConversationPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   const [againOpen, setAgainOpen] = useState(false);
   const againRef = useRef<HTMLButtonElement | null>(null);
+  const [reply, setReply] = useState<ReplyStateRead>({ status: 'loading' });
+  const liveThread = useRef<string | null>(threadId);
+  liveThread.current = threadId;
 
   useEffect(() => {
     if (!threadId) return undefined;
     const ctrl = new AbortController();
     setState({ status: 'loading' });
+    setReply({ status: 'loading' });
     setActionError(null);
     api
       .getWhatsappConversation(threadId, ctrl.signal)
@@ -277,8 +300,47 @@ function ConversationPanel({
       .catch((e: unknown) => {
         if (!ctrl.signal.aborted) setState({ status: 'failed', message: whatsappErrorLine(e, 'load') });
       });
+    // Read with the chat (same AbortController); a missing function in an older bundle is a quiet "none".
+    Promise.resolve()
+      .then(() => api.getWhatsappReplyState(threadId, ctrl.signal))
+      .then((rs) => {
+        if (!ctrl.signal.aborted) setReply(rs && typeof rs === 'object' ? { status: 'ready', state: rs } : { status: 'none' });
+      })
+      .catch((e: unknown) => {
+        if (!ctrl.signal.aborted) setReply(replyStateFailure(e));
+      });
     return () => ctrl.abort();
   }, [threadId, reload]);
+
+  const readReplyState = useCallback(async (id: string) => {
+    try {
+      const rs = await api.getWhatsappReplyState(id);
+      if (liveThread.current === id && rs && typeof rs === 'object') setReply({ status: 'ready', state: rs });
+    } catch (e) {
+      if (liveThread.current === id) setReply(replyStateFailure(e));
+    }
+  }, []);
+
+  // The window or a bot's lease can change while the panel is open.
+  useEffect(() => {
+    if (!threadId || reply.status !== 'ready') return undefined;
+    const timer = window.setInterval(() => void readReplyState(threadId), REPLY_STATE_EVERY_MS);
+    return () => window.clearInterval(timer);
+  }, [threadId, reply.status, readReplyState]);
+
+  /** Read the chat and the reply state again without blanking the panel (the reply box keeps its text). */
+  const refreshQuietly = useCallback(async () => {
+    const id = threadId;
+    if (!id) return;
+    const chatRead = api
+      .getWhatsappConversation(id)
+      .then((chat) => {
+        if (liveThread.current === id) setState({ status: 'ready', chat });
+      })
+      .catch(() => undefined);
+    await Promise.all([chatRead, readReplyState(id)]);
+    onChanged();
+  }, [threadId, readReplyState, onChanged]);
 
   async function markDone() {
     if (!threadId) return;
@@ -408,6 +470,19 @@ function ConversationPanel({
             </div>
           )}
           <WhatsappMessageList messages={chat.messages} label={`WhatsApp chat with ${title}`} maxHeight="60vh" />
+          {reply.status === 'ready' && (
+            <WhatsappReplyBox
+              key={chat.thread.id}
+              threadId={chat.thread.id}
+              state={reply.state}
+              candidateName={chat.thread.name}
+              seenUntil={newestSeen(chat.messages)}
+              onRefresh={refreshQuietly}
+            />
+          )}
+          {reply.status === 'failed' && (
+            <p className="text-meta text-ink-secondary">The reply box couldn't load. Close the chat and open it again.</p>
+          )}
         </div>
       )}
     </SlideOver>

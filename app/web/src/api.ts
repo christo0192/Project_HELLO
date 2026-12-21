@@ -204,6 +204,14 @@ import type {
   WhatsappSwitchName,
   WhatsappSwitchResponse,
 } from './lib/whatsapp-staff-types';
+import type {
+  WhatsappStaffHandbackResult,
+  WhatsappStaffReplyRequest,
+  WhatsappStaffReplySendResult,
+  WhatsappStaffReplySettings,
+  WhatsappStaffReplyState,
+  WhatsappStaffReplySwitchResult,
+} from './lib/whatsapp-staff-reply-types';
 
 export { ApiError };
 
@@ -1061,6 +1069,37 @@ export const api = {
     request<LexyTestNumbersResponse>('/api/whatsapp/lexy/test-numbers/clear', {
       method: 'POST',
       body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  // M053: the "Call me now" switch (409 `not_armed` while the server setting is off).
+  setWhatsappTapSwitch: (on: boolean, expectedVersion: number, waitMinutes?: number) =>
+    request<WhatsappSwitchResponse>('/api/whatsapp/switches', {
+      method: 'POST',
+      body: JSON.stringify({
+        switch: 'tap',
+        on,
+        ...(waitMinutes !== undefined ? { wait_minutes: waitMinutes } : {}),
+        expected_version: expectedVersion,
+      }),
+    }),
+  // M054: TAs reply to a candidate's WhatsApp chat (routes/whatsapp-staff-reply.ts).
+  getWhatsappReplyState: (threadId: string, signal?: AbortSignal) =>
+    request<WhatsappStaffReplyState>(`/api/whatsapp/conversations/${encodeURIComponent(threadId)}/reply-state`, { signal }),
+  sendWhatsappReply: (threadId: string, body: WhatsappStaffReplyRequest) =>
+    request<WhatsappStaffReplySendResult>(`/api/whatsapp/conversations/${encodeURIComponent(threadId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ text: body.text, client_key: body.client_key, seen_until: body.seen_until }),
+    }),
+  handBackWhatsappChat: (threadId: string) =>
+    request<WhatsappStaffHandbackResult>(`/api/whatsapp/conversations/${encodeURIComponent(threadId)}/handback`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  getWhatsappStaffReplySettings: (signal?: AbortSignal) =>
+    request<WhatsappStaffReplySettings>('/api/whatsapp/staff-reply/settings', { signal }),
+  setWhatsappStaffReplySwitch: (on: boolean, expectedVersion: number) =>
+    request<WhatsappStaffReplySwitchResult>('/api/whatsapp/staff-reply/switch', {
+      method: 'POST',
+      body: JSON.stringify({ on, expected_version: expectedVersion }),
     }),
 
   getAshbyScopedReviewWorkflow: (applicationLinkId: string) =>

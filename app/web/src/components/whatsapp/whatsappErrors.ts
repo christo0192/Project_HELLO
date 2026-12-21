@@ -3,8 +3,9 @@
  * the status and the stable `error` code decide the line.
  */
 import { ApiError } from '../../lib/api-client';
+import { replyRefusalLine, type ReplyBot } from '../../lib/whatsapp-staff-reply';
 
-export type WhatsappAction = 'load' | 'switch' | 'answer' | 'invite' | 'dismiss' | 'done' | 'test_number' | 'again';
+export type WhatsappAction = 'load' | 'switch' | 'answer' | 'invite' | 'dismiss' | 'done' | 'test_number' | 'again' | 'handback';
 
 /** True when the error means "this route or read is not there yet" or "not for you": show nothing loud. */
 export function isQuietError(error: unknown): boolean {
@@ -72,4 +73,30 @@ export function whatsappErrorLine(error: unknown, action: WhatsappAction): strin
   return action === 'load'
     ? "WhatsApp information couldn't load. Try again in a moment."
     : "That didn't go through. Try again in a moment.";
+}
+
+/** M053: the tap switch refused because the server setting (WHATSAPP_TAP_ENABLED) is off. */
+export function isNotArmed(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && (error.refusal === 'not_armed' || error.code === 'not_armed');
+}
+
+/** The refusal code of a failed reply send, or null. */
+export function replyRefusalCode(error: unknown): string | null {
+  return error instanceof ApiError ? error.refusal : null;
+}
+
+/**
+ * M054: a failed reply send as one plain sentence (the text stays in the box). The refusal code
+ * decides (design section 1 and 3); without one, the HTTP status does.
+ */
+export function replySendErrorLine(error: unknown, bot: ReplyBot, count: number, lastInboundLabel: string | null): string {
+  if (error instanceof ApiError) {
+    const line = replyRefusalLine(error.refusal, bot, count, lastInboundLabel);
+    if (line !== null) return line;
+    if (error.status === 401 || error.status === 403) return 'Your role cannot reply to this chat.';
+    if (error.status === 404) return 'This chat is no longer there. Reload the page.';
+    if (error.status === 400) return 'HIKU could not read this reply. Reload the page and try again.';
+    if (error.status === 429) return "You're sending a lot. Wait a few minutes.";
+  }
+  return "The reply didn't go through. Try again in a moment.";
 }
