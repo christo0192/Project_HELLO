@@ -617,7 +617,10 @@ class CallPipeline:
         socket to today's hub for good (a later block does not bring the live hub back)."""
         self.bind = bind
         if bind.identity is None and self.identity_mode != "off":
-            self._rollback_identity()  # review R1: guarded; the bot id below is applied either way
+            try:
+                self._rollback_identity()  # review R1: guarded; the bot id below is applied either way
+            except Exception:  # noqa: BLE001 - a rollback fault must never stop a re-bind on the worker thread
+                self.identity_errors += 1
         known_before = self.tracker.bot_participant_id
         outputs = self.tracker.set_bot_participant(bind.bot_participant_id, self.media_now or 0)
         if self.media_now is None:
