@@ -1253,6 +1253,19 @@ fi
 log '0220: PASS — sessions are service-role only, follow the chat, and go with a candidate erasure or 30 idle days.'
 
 # =====================================================================
+# 0228: candidate buckets that fill themselves - posture, the rule, people worked out at read time, rolling
+# presets, the owner's scope now (paused, stale), hand edits refused, the id reader equal to the page,
+# masking, notifications without evaluation, limits, kind fixed and erasure, in one rolled-back transaction.
+# =====================================================================
+log '0228: candidate buckets that fill themselves assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-buckets-auto.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0228 candidate buckets that fill themselves assertions FAILED.'
+  exit 1
+fi
+log '0228: PASS - buckets that fill themselves ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0225: candidate buckets - posture, the one 404 for everybody without access, sharing by the
 # confirmed login email, the chat, notifications, limits, move, scope, audit and erasure in one
 # rolled-back transaction, then two real sessions (an unshare that races a post, two simultaneous
