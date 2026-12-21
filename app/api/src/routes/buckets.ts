@@ -3,7 +3,8 @@
  * with a Yes / No / Maybe and comment chat per candidate.
  *
  *   GET    /api/buckets                                          [S] mine and shared with me
- *   POST   /api/buckets                                          create (optionally with candidates)
+ *   POST   /api/buckets                                          create (optionally with candidates), or (0228) one
+ *                                                                 that fills itself from the page's filters (`rule_params`)
  *   GET    /api/buckets/for-candidate/:candidateId               staff: my buckets and those that hold the candidate
  *   GET    /api/buckets/:id                                      [S] the bucket, its rows, the shares (owner)
  *   PATCH  /api/buckets/:id                                      owner: rename, recolour
@@ -20,11 +21,17 @@
  * bucket that does not exist. Nothing here reads or writes a table: every change is one database function
  * that also writes its own audit row (ids and counts only), so there is no recordAudit call, and no name,
  * email, comment or candidate name is ever logged.
+ *
+ * Buckets that fill themselves (0228): GET / answers `auto: true` when the database has them (the web shows the
+ * feature only then); GET /:id answers an automatic bucket's `total`, `total_capped`, `paused`, `stale`,
+ * `facts_as_of` and, to the owner only, `rule_params`; an automatic bucket takes no hand edits (422 `auto_bucket`)
+ * and no post for someone who no longer matches it (409 `not_matching`).
  */
 import { Router, type Request, type Response } from 'express';
 import {
   actingUser, callDb, invalidRequest, isStaffReader, noStore, refuseShared, refused, scopeOwner,
 } from '../lib/buckets.js';
+import { parseBucketRuleParams } from '../lib/bucket-rule.js';
 import { requireViewer } from '../lib/rbac.js';
 import {
   bucketCandidateParams, bucketIdParams, bucketMembersBody, bucketMessageBody, bucketMoveBody,
@@ -50,19 +57,31 @@ const pick = (answer: Record<string, unknown>, keys: readonly string[]): Record<
 bucketsRouter.get('/', async (req: Request, res: Response) => {
   const answer = await callDb(res, 'candidate_bucket_list', { p_user: actingUser(req) });
   if (!answer || refused(res, answer)) return;
-  res.status(200).json(pick(answer, ['buckets']));
+  res.status(200).json(pick(answer, ['buckets', 'auto']));
 });
 
 bucketsRouter.post('/', async (req: Request, res: Response) => {
   if (refuseShared(req, res)) return;
   const body = createBucketBody.safeParse(req.body);
   if (!body.success) return invalidRequest(res);
+  // A bucket that fills itself: the rule and its rebuilt address (never the text as sent). The two arguments are
+  // sent only then, so a picked bucket is made the same way on every database.
+  let ruleArgs: Record<string, unknown> = {};
+  if (body.data.rule_params !== undefined) {
+    const rule = parseBucketRuleParams(body.data.rule_params);
+    if (!rule.ok) {
+      res.status(rule.status).json(rule.body);
+      return;
+    }
+    ruleArgs = { p_rule: rule.rule, p_rule_params: rule.params };
+  }
   const answer = await callDb(res, 'candidate_bucket_create', {
     p_user: actingUser(req),
     p_name: body.data.name,
     p_colour: body.data.colour ?? null,
     p_ids: body.data.candidate_ids ?? [],
     p_scope_owner: scopeOwner(req),
+    ...ruleArgs,
   });
   if (!answer || refused(res, answer)) return;
   res.status(201).json(pick(answer, ['bucket', 'added', 'skipped']));
@@ -92,7 +111,7 @@ bucketsRouter.get('/:id', async (req: Request, res: Response) => {
     p_scope_owner: scopeOwner(req),
   });
   if (!answer || refused(res, answer)) return;
-  res.status(200).json(pick(answer, ['bucket', 'rows', 'shares']));
+  res.status(200).json(pick(answer, ['bucket', 'rows', 'shares', 'total', 'total_capped', 'paused', 'stale', 'facts_as_of', 'rule_params']));
 });
 
 bucketsRouter.patch('/:id', async (req: Request, res: Response) => {
@@ -187,7 +206,7 @@ bucketsRouter.get('/:id/candidates/:candidateId/messages', async (req: Request, 
     p_candidate: params.data.candidateId,
   });
   if (!answer || refused(res, answer)) return;
-  res.status(200).json(pick(answer, ['messages', 'can_post']));
+  res.status(200).json(pick(answer, ['messages', 'can_post', 'matches']));
 });
 
 // The author's name and email come from the Google login inside the database function: the body has no field for them.
