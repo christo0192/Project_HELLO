@@ -287,6 +287,9 @@ describe('0140 shape', () => {
       '0225_candidate_buckets.sql',
       // 0227_candidate_bucket_filter.sql (bucket as a Candidates filter) re-declares the list reads with marked hunks and adds candidate_list_bucket; it alters none of these tables.
       '0227_candidate_bucket_filter.sql',
+      // 0228_candidate_buckets_auto.sql (buckets that fill themselves) adds rule_params to candidate_buckets and
+      // candidate_bucket_* / candidate_list_ids functions; it alters none of these tables.
+      '0228_candidate_buckets_auto.sql',
       // 0229_hiku_candidate_reviews.sql (Ask Hiku own reviews, storage slice S1) adds three NEW hiku_* tables and two
       // hiku_read views; it alters none of these tables.
       '0229_hiku_candidate_reviews.sql',
