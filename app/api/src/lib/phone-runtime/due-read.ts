@@ -56,6 +56,14 @@ export interface PhoneDueRpcReader {
    */
   listCallNowDue?(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
   /**
+   * WhatsApp tap to call (0230): `list_phone_wa_tap_due`, at most 5 eligible
+   * rows whose WhatsApp "Call me now" tap is honoured, first tapped first. The
+   * same arguments and the same cap as `listCallNowDue`. The runtime joins it
+   * to the Call now read (`urgent-read.ts`) only while the tap switch is on.
+   * Optional for the same reason.
+   */
+  listWaTapDue?(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
+  /**
    * `phone_due_stuck_sessions`: due engagements bound to a session that can
    * never resume, which the dialable read drops. A count only.
    */
@@ -64,7 +72,7 @@ export interface PhoneDueRpcReader {
 
 /** The same hard ceiling the table reader applies (`PHONE_RUNTIME_MAX_ROWS`). */
 const DUE_READ_MAX_ROWS = 200;
-/** Call now (0214): the urgent read's own ceiling, the SQL's and the due pass's. */
+/** Call now (0214) and the WhatsApp tap (0230): the urgent reads' own ceiling, the SQL's and the due pass's. */
 const CALL_NOW_READ_MAX_ROWS = 5;
 
 interface Row {
@@ -170,6 +178,26 @@ export function createPhoneDueRpcReader(client: SupabaseClient): PhoneDueRpcRead
       // Sanitized, as the due read is: a PostgREST error can carry values.
       if (error) throw new Error('phone_runtime_call_now_read_error');
       if (!Array.isArray(data)) throw new Error('phone_runtime_call_now_read_error');
+      return projectDueRows(data).slice(0, limit);
+    },
+
+    // WhatsApp tap to call (0230): the Call now read's twin, with its own RPC
+    // and its own fixed error code; the same arguments and the same cap of 5.
+    async listWaTapDue(input): Promise<readonly DuePhoneEngagement[]> {
+      const backoff = input.reconnectBackoffSeconds;
+      if (!Number.isFinite(backoff) || backoff < 0) throw new Error('phone_runtime_bad_backoff');
+      const limit = !Number.isFinite(input.limit) || input.limit < 1
+        ? 1
+        : Math.min(CALL_NOW_READ_MAX_ROWS, Math.floor(input.limit));
+      const { data, error } = await client.rpc('list_phone_wa_tap_due', {
+        p_now: isoInstant(input.nowIso),
+        p_limit: limit,
+        p_reconnect_backoff_seconds: Math.floor(backoff),
+        p_exclude_phone_parsing: input.excludePhoneParsing === true,
+      });
+      // Sanitized, as the due read is: a PostgREST error can carry values.
+      if (error) throw new Error('phone_runtime_wa_tap_read_error');
+      if (!Array.isArray(data)) throw new Error('phone_runtime_wa_tap_read_error');
       return projectDueRows(data).slice(0, limit);
     },
 
