@@ -100,17 +100,18 @@ test.describe('a bucket as a filter', () => {
   });
 
   test('the walk to a candidate keeps the bucket, and Back to candidates returns to it', async ({ app, page }) => {
+    app.db.reviewMarks.enabled = true;
     enableBuckets(app.db, true);
     serverList(app);
     await app.goto(`/candidates?bucket=${STRONG}`);
-    // The row's Review link: the candidate's phone tab, where "Next not reviewed" walks the list.
-    await page.getByRole('link', { name: 'Review , Meera Iyer' }).click();
-    await expect(page).toHaveURL(/\/candidates\/[0-9a-f-]+/);
+    await page.getByRole('link', { name: 'Meera Iyer', exact: true }).click();
+    await app.settle();
     const back = page.getByRole('link', { name: '← Back to candidates' });
     await expect(back).toHaveAttribute('href', `/candidates?bucket=${STRONG}`);
-    // "Next not reviewed" asks over the bucket's list.
+    // "Next not reviewed" on the phone tab asks the server over the bucket's list (no search: a GET).
+    const phoneTab = page.getByRole('tab', { name: /Phone screening/ });
+    if ((await phoneTab.getAttribute('aria-selected')) !== 'true') await phoneTab.click();
     await expect.poll(() => listCalls(app, 'review-next').length).toBeGreaterThan(0);
-    // No search here, so each is a GET with the list's query in its address.
     for (const call of listCalls(app, 'review-next')) expect(new URL(call.url, 'http://x').searchParams.get('bucket')).toBe(STRONG);
     await back.click();
     await expect(page).toHaveURL(new RegExp(`bucket=${STRONG}`));
