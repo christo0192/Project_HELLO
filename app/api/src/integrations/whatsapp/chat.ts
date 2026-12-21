@@ -230,15 +230,15 @@ export const APPROVED_ANSWERS_RULE = [
 export const TAP_RULE =
   'The candidate can tap Call me now or simply type "call me now" to get your call now. You may say so in '
   + 'your own words when it helps, never in every message (rule 12). When they want the call now or say they '
-  + 'are free now, action "now" (code sends the button). Never give a number of minutes. '
-  // FX-13 (simulation D4): she never promises to wait for the candidate's word.
-  + 'Never say or imply you will wait for them to tell you when they are free: if they do not tap, you will '
-  + 'still call at the automatic time (after a Call me now message, about 2 hours after it, within calling '
-  + 'hours); if they are busy today, they can use Call me tomorrow.';
+  + 'are free now, action "now" (code sends the button). Never give a number of minutes or hours. '
+  // FX-13 / FX-14: she never promises to wait for the candidate's word, and names no time: the sentence is
+  // true for every thread that can be offered the call (a warm notice of either kind, a cold lead's Yes).
+  + 'Never say or imply that you will wait for the candidate to tell you when they are free: you will call '
+  + 'them within calling hours whether or not they tap, unless they choose Call me tomorrow or Don\'t call me.';
 
-/** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap2` when TAP_RULE was sent. */
+/** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap3` when TAP_RULE was sent. */
 export function chatPromptVersionFor(tap: boolean): string {
-  return tap === true ? `${CHAT_PROMPT_VERSION}-tap2` : CHAT_PROMPT_VERSION;
+  return tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
@@ -680,6 +680,12 @@ export function keepPassingSentences(text: string, check: (t: string) => string 
 export interface FilterCallContext {
   lane: 'warm' | 'cold';
   state: string;
+  /**
+   * M053 FX-14: true only on a turn that was sent the tap note. Then any number of minutes or hours is
+   * refused ("about 2 hours after my message"), not only "in / within / after N hours". Absent or false:
+   * the filter is exactly as before.
+   */
+  tap?: boolean;
 }
 
 /** Curly single quotes, folded to ' before the patterns run. */
@@ -688,6 +694,13 @@ const CURLY_QUOTES = new RegExp(`[${String.fromCharCode(0x2018, 0x2019, 0x02bc)}
 const SCREENING_QUESTION = /\b(experience|notice period|current (ctc|salary|company|employer|role)|expected (ctc|salary)|years of|skills?|why do you want|tell me about yourself|qualification|graduat\w*|degree)\b/i;
 const CLOCK_TIME = /\b(\d{1,2})(?:[:.](\d{2}))?\s?(am|pm|a\.m\.|p\.m\.|baje)\b|\b([01]?\d|2[0-3]):([0-5]\d)\b|(\d{1,2})\s?बजे/gi;
 const RELATIVE_TIME = /\b(in|within|after)\s+(about\s+|around\s+|the next\s+)?(\d+|a few|few|an?|one|two|ten|fifteen|thirty)\s+(minutes?|mins?|hours?|hrs?)\b/i;
+/**
+ * M053 FX-14, tap turns only: any number of minutes or hours, wherever it stands ("about 2 hours after my
+ * message", "2 ghante baad", "दो घंटे में"). A length the job description or an approved answer states
+ * is kept when its sentence says nothing about a call, a message or a tap.
+ */
+const TAP_ANY_DURATION = /\b(?:\d+\s*|(?:a few|few|a couple of|couple of|an?|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|forty-five|sixty|ek|do|teen|char|chaar|paanch)\s+)(?:minutes?|mins?|hours?|hrs?|ghante|ghanta|ghanton)\b|(?:\d+|\u090f\u0915|\u0926\u094b|\u0924\u0940\u0928|\u091a\u093e\u0930|\u092a\u093e\u0901\u091a|\u092a\u093e\u0902\u091a)\s*(?:\u0918\u0902\u091f\u0947|\u0918\u0902\u091f\u093e|\u0918\u0902\u091f\u094b\u0902|\u092e\u093f\u0928\u091f)/gi;
+const TAP_CALL_WORD = /\b(?:call|calls|calling|called|ring|phone|message|messaged|tap|taps|tapped|wait|baad|button)\b|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928|\u092c\u093e\u0926/i;
 
 const CALL_ANOTHER_DAY = /\b((call|ring|phone) you|give you a (call|ring)|calling you)\b[^.!?\n]{0,60}\b(tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal)\b|\bkal\b[^.!?\n]{0,60}\bcall\b|कल[^.!?\n]{0,60}कॉल/i;
 
@@ -745,6 +758,14 @@ export function filterReply(
   // A length for the call is not a fact Christy has; a length the job description states is.
   const jd = (typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS).toLowerCase() : '')
     + (approved !== null ? `\n${approved.toLowerCase()}` : '');
+  // FX-14: on a tap turn no number of minutes or hours about the call, however it is worded.
+  if (call?.tap === true) {
+    for (const sentence of sentencesOf(t)) {
+      for (const m of sentence.matchAll(TAP_ANY_DURATION)) {
+        if (TAP_CALL_WORD.test(sentence) || !jd.includes(m[0].toLowerCase())) return 'filter_time';
+      }
+    }
+  }
   for (const m of t.matchAll(CALL_DURATION)) {
     if (!jd.includes(m[0].toLowerCase())) return 'filter_call_fact';
   }
@@ -963,7 +984,10 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go
     // (the Yes tap is the fast lane); otherwise code sends the fixed offer with the Call me now button.
     // Never a state change. Only reachable with tap (`now` is not an action otherwise).
-    const check = (t: string) => filterReply(t, p.hours, p.description, { lane: p.lane, state: p.state }, approvedTextOf(p.answers));
+    // FX-14: a turn that was sent the tap note (with tap, the first prompt always carries it) also refuses
+    // any number of minutes or hours.
+    const tapNote = p.tap === true;
+    const check = (t: string) => filterReply(t, p.hours, p.description, tapNote ? { lane: p.lane, state: p.state, tap: true } : { lane: p.lane, state: p.state }, approvedTextOf(p.answers));
     if (answer.action === 'now') {
       if (canAskForYes(p)) return { kind: 'confirm', action: 'yes' };
       // FX-2: her own checked words travel with the proposal; the worker sends them as plain chat when the

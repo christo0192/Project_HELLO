@@ -4,7 +4,7 @@
  *   offerable answer of false or a thrown read): the system prompt, the user prompt, the actions, the
  *   call status, the button names, every proposal result and every settle call are byte for byte the
  *   code before M053 (a sha256 of the whole matrix, computed from that code at dfdc79417);
- * - with `tap`: TAP_RULE appended (prompt version wa-chat-7-tap2 since FX-13, at most 4,000 characters), `now` is an
+ * - with `tap`: TAP_RULE appended (prompt version wa-chat-7-tap3 since FX-14, at most 4,000 characters), `now` is an
  *   action, a `now` proposal is `offer_now` (never a state change), on an open cold question it is
  *   today's Yes confirmation; replies stay plain text;
  * - the worker: a normal reply with tap on still settles through chatSettle as plain text and never calls
@@ -26,6 +26,7 @@ import {
   callStatusFor,
   chatPromptVersionFor,
   chatSystemPromptFor,
+  filterReply,
   proposeChatReply,
   type ChatInput,
 } from '../integrations/whatsapp/chat.js';
@@ -188,24 +189,24 @@ describe('tap on: the prompt', () => {
     expect(seen[0].system).toBe(chatSystemPromptFor(true));
     expect(JSON.parse(seen[0].prompt).call_now).toBe(TAP_RULE);
   });
-  it('version wa-chat-7-tap2 with tap (FX-13 changed the rule)', () => {
-    expect(chatPromptVersionFor(true)).toBe('wa-chat-7-tap2');
+  it('version wa-chat-7-tap3 with tap (FX-14 changed the rule)', () => {
+    expect(chatPromptVersionFor(true)).toBe('wa-chat-7-tap3');
+    expect(chatPromptVersionFor(false)).toBe(CHAT_PROMPT_VERSION);
   });
-  it('the rule: button or typed words, not in every message, action now, never minutes', () => {
+  it('the rule: button or typed words, not in every message, action now, never a number of minutes or hours', () => {
     expect(TAP_RULE).toContain('tap Call me now or simply type "call me now"');
     expect(TAP_RULE).toMatch(/never in every message/);
     expect(TAP_RULE).toMatch(/action "now"/);
-    expect(TAP_RULE).toMatch(/Never give a number of minutes/);
-    // FX-13: the only time in the rule is the automatic call after a Call me now message (about 2 hours);
-    // never a number of minutes.
-    expect(TAP_RULE).not.toMatch(/\d+\s*(?:minutes?|mins?)/i);
-    expect([...TAP_RULE.matchAll(/\d+\s*(?:hours?|hrs?)/gi)].map((m) => m[0])).toEqual(['2 hours']);
+    expect(TAP_RULE).toMatch(/Never give a number of minutes or hours/);
+    // FX-14: no number of minutes or hours anywhere in the note, in digits or in words, and no automatic time
+    expect(TAP_RULE).not.toMatch(/\d+\s*(?:minutes?|mins?|hours?|hrs?)/i);
+    expect([...TAP_RULE.matchAll(/\d+/g)].map((m) => m[0])).toEqual(['12']);   // only "rule 12"
+    expect(TAP_RULE).not.toMatch(/\b(?:an?|one|two|three|few|couple of|ten|fifteen|thirty)\s+(?:minutes?|mins?|hours?|hrs?)\b/i);
+    expect(TAP_RULE).not.toMatch(/automatic/i);
   });
-  it('FX-13: she never promises to wait for the candidate\'s word; the automatic call and Call me tomorrow are named', () => {
-    expect(TAP_RULE).toContain('Never say or imply you will wait for them to tell you when they are free');
-    expect(TAP_RULE).toContain('if they do not tap, you will still call at the automatic time');
-    expect(TAP_RULE).toContain('within calling hours');
-    expect(TAP_RULE).toContain('if they are busy today, they can use Call me tomorrow.');
+  it('FX-14: she never promises to wait for the candidate\'s word; true for every offerable thread', () => {
+    expect(TAP_RULE).toContain('Never say or imply that you will wait for the candidate to tell you when they are free: you will call '
+      + 'them within calling hours whether or not they tap, unless they choose Call me tomorrow or Don\'t call me.');
   });
   it('the model sees the rule, now among the actions, Call me now among the buttons, and a call status with no time', async () => {
     const seen: Array<{ prompt: string; system: unknown }> = [];
@@ -275,6 +276,45 @@ describe('tap on: the results', () => {
   it('the reply filter still refuses a number of minutes from the model', async () => {
     const result = await proposeChatReply(input('when?'), { runner: runner({ action: 'reply', reply: "I'll call you in 2 minutes." }) });
     expect(result.kind).not.toBe('reply');
+  });
+});
+
+describe('FX-14: no number of minutes or hours on a tap turn (review2 blocker 1)', () => {
+  const HOURS = { open: '09:00', close: '21:00' };
+  const TIMED = [
+    "If you don't tap, I'll still call you about 2 hours after my message, within calling hours.",
+    "No worries, I'll call you about 2 hours after my first message.",
+    "I'll call you around two hours after my message.",
+    'Main 2 ghante baad call karungi.',
+    'मैं दो घंटे बाद कॉल करूँगी।',
+    'Give me a few minutes and I will ring you.',
+  ];
+  it('refused on a tap turn, cold Yes and warm notice alike', () => {
+    for (const ctx of [{ lane: 'cold' as const, state: 'yes', tap: true }, { lane: 'warm' as const, state: 'notice_sent', tap: true }]) {
+      for (const text of TIMED) expect([text, filterReply(text, HOURS, M_JD, ctx)]).toEqual([text, 'filter_time']);
+    }
+  });
+  it('switched off (no tap in the context): the filter answers exactly as before', () => {
+    // these passed before M053 and still do without tap (OFF unchanged); "in about 2 hours" was always refused
+    expect(filterReply(TIMED[0], HOURS, M_JD, { lane: 'cold', state: 'yes' })).toBeNull();
+    expect(filterReply(TIMED[1], HOURS, M_JD, { lane: 'warm', state: 'notice_sent' })).toBeNull();
+    expect(filterReply("I'll call you in about 2 hours.", HOURS, M_JD, { lane: 'warm', state: 'notice_sent' })).toBe('filter_time');
+  });
+  it('on a tap turn a length the job description states still passes when it is not about the call', () => {
+    const jd = 'Inside Sales Associate. The shift is 9 hours, Monday to Friday.';
+    expect(filterReply('The shift is 9 hours, Monday to Friday.', HOURS, jd, { lane: 'warm', state: 'notice_sent', tap: true })).toBeNull();
+    expect(filterReply("I'll call you 9 hours after my message.", HOURS, jd, { lane: 'warm', state: 'notice_sent', tap: true })).toBe('filter_time');
+    expect(filterReply('You will call them within calling hours.', HOURS, jd, { lane: 'warm', state: 'notice_sent', tap: true })).toBeNull();
+  });
+  it('a cold Yes on a tap turn: the model\'s "about 2 hours" sentence never goes out', async () => {
+    const say = 'ok but when exactly?';
+    for (const over of [{ lane: 'cold' as const, state: 'yes', allowed: ['tomorrow', 'no', 'stop'] as ChatInput['allowed'] }, {}]) {
+      const result = await proposeChatReply(input(say, over), {
+        runner: runner({ action: 'reply', reply: "Sure. If you don't tap, I'll still call you about 2 hours after my message, within calling hours." }),
+      });
+      expect(JSON.stringify(result)).not.toMatch(/hours? after/);
+      expect(result).toEqual({ kind: 'reply', text: 'Sure.' });
+    }
   });
 });
 
@@ -404,6 +444,18 @@ describe('tap on: the worker', () => {
     const call = vi.mocked(s.chatSettle).mock.calls[0] as unknown[];
     expect(call[3]).not.toBe(REPLY_TAP_GAP);
     expect(call[4]).toBe('handoff');
+  });
+  it('review2 m6: no_offer because the thread can no longer be offered (reason off): never the gap line', async () => {
+    const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'off', tap: false })) });
+    await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
+    const call = vi.mocked(s.chatSettle).mock.calls[0] as unknown[];
+    expect([REPLY_TAP_GAP, REPLY_TAP_GAP_HINGLISH, REPLY_TAP_GAP_HINDI]).not.toContain(call[3]);
+    expect(call[4]).toBe('handoff');
+    // her own checked words still go as plain chat
+    const w = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'off', tap: false })) });
+    await runChatTick({ store: w, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+      propose: vi.fn(async () => ({ kind: 'offer_now' as const, text: 'Sure, happy to help with that.' })) });
+    expect(w.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', 'Sure, happy to help with that.', null, NOW_ISO);
   });
   it('FX-11: the call already on its way (calling): no second message, never the offer or the gap line', async () => {
     for (const words of [undefined, 'Tap Call me now and I will ring you.', 'Calling you now!', 'Shall I call you now?']) {

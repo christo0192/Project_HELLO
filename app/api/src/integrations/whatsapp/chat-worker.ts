@@ -249,9 +249,14 @@ export async function runChatTick(deps: {
       } else if (settled.status === 'no_offer' || settled.status === 'not_deployed') {
         const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
         const gap = tapGapText(language);
+        // FX-17 (review2 m6): the gap line ("type 'call me now' ... and I'll call you") only when it is true:
+        // inside the offer gap (or 0230 not applied, as before). When the thread can no longer be offered a
+        // call (reason off: booked, closed or opted out meanwhile) typing it would bring no call, so her
+        // checked words or the no-detail line go instead.
+        const gapTrue = settled.status === 'not_deployed' || settled.reason === 'gap';
         if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
           text = words;
-        } else if (!same(gap)) {
+        } else if (gapTrue && !same(gap)) {
           text = gap;
         } else {
           text = noDetailWords(true);
