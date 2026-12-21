@@ -146,6 +146,13 @@ function visibleTo(state: BucketsFixtureState, b: StoredBucket): boolean {
   return state.sharedOnly ? shared && b.owner !== state.viewer : b.owner === state.viewer || shared;
 }
 
+/** The Candidates list's bucket filter (0227): the people of one bucket the viewer may open; nobody otherwise. */
+export function bucketFilterMembers(db: Dataset, id: string): Set<string> {
+  const s = db.buckets;
+  const b = s.enabled ? s.buckets.find((x) => x.id === id.toLowerCase()) : undefined;
+  return new Set(b && visibleTo(s, b) ? b.members.map((m) => m.id) : []);
+}
+
 function rowOf(db: Dataset, state: BucketsFixtureState, b: StoredBucket, member: { id: string; at: string }): BucketRow | null {
   const c = db.candidates.find((x) => x.id === member.id);
   if (!c) return null;
