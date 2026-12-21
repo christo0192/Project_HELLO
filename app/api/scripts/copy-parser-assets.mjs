@@ -13,6 +13,8 @@ export const PARSER_ASSETS = Object.freeze([
   'src/lib/hiku/prompt/system.md',
   // Calibration slice 2: the continuous engine's prompt (HIKU_ENGINE=continuous).
   'src/lib/hiku/prompt/system-continuous.md',
+  // M047 S5: the reviewer's system prompt (HIKU_REVIEWS_ENABLED).
+  'src/lib/hiku/prompt/reviewer.md',
 ]);
 
 /** Copy every asset from `apiRoot` into `outRoot` (default `<apiRoot>/dist`), keeping its path. */

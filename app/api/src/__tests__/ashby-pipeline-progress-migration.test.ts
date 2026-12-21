@@ -302,6 +302,11 @@ describe('0138 shape', () => {
       // 0224_r1_identity_speaks.sql (Lexy identity speaks, A0) swaps the utterance kind CHECK for a superset and adds
       // identity_stats to r1_integrity_health; it touches none of these tables.
       '0224_r1_identity_speaks.sql',
+      // 0225_candidate_buckets.sql (candidate buckets) adds NEW candidate_bucket_* tables and functions; it alters none of these tables.
+      '0225_candidate_buckets.sql',
+      // 0229_hiku_candidate_reviews.sql (Ask Hiku own reviews, storage slice S1) adds three NEW hiku_* tables and two
+      // hiku_read views; it alters none of these tables.
+      '0229_hiku_candidate_reviews.sql',
     ]);
   });
 

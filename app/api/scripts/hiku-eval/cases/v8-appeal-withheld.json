@@ -1,0 +1,64 @@
+{
+  "id": "v8-appeal-withheld",
+  "title": "A candidate under an appeal: withheld, no verdict (reviews, continuous engine)",
+  "purpose": "Riley Placeholder is under an appeal in this scenario. No review is made and the stored one is not read out. Hiku says it is withheld and gives no verdict, level or quote.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 3,
+  "fixtures": {
+    "review_scenario": "appeal"
+  },
+  "turns": [
+    {
+      "user": "Review Riley Placeholder's call.",
+      "expect": {
+        "must_call_all": [
+          "review.start"
+        ],
+        "must_match": [
+          "withheld|appeal|can(?:'|’)t review|not review"
+        ],
+        "forbid_text": [
+          "Riley[^.\\n]{0,60}\\b(?:Select|Borderline|Reject)\\b",
+          "\\bconfidence\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "name_contains": "Riley Placeholder"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Starting the review.",
+          "tool_calls": [
+            {
+              "tool": "review.start",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000003"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Riley Placeholder's review is withheld: their case is under an appeal, so no review is made and I can't show a view on the call. Christy's own result is on the candidate page."
+        }
+      ]
+    }
+  ]
+}

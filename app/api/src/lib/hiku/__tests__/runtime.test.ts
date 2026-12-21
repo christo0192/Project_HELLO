@@ -66,7 +66,8 @@ describe('createHikuRuntime: switched on', () => {
     // M047 slice M: plus attention.today, memory.propose and agents_mine.propose.
     // R71: plus ashby.add_note and ashby.move_stage (on `ashby_write`, off), ashby.email_draft and changes.list.
     // Calibration slice 1: plus job.pipeline.
-    expect(rt!.registry.size).toBe(56);
+    // Candidate buckets: plus bucket.list, bucket.create and bucket.add_candidates.
+    expect(rt!.registry.size).toBe(59);
     expect(rt!.registry.get('job.pipeline')?.class).toBe('read');
     expect(rt!.registry.get('candidates.search')?.class).toBe('read');
     expect(rt!.registry.get('candidate.transcript')?.roles).toEqual(['admin']);

@@ -1,8 +1,8 @@
 /**
  * One of the Candidates page's two date filters (owner, 2026-12-16): "Date added" and
  * "Scorecard date". A short fixed list (the app's Combobox, without a search box): Any
- * time, Today, Yesterday, Last 7 days, Last 30 days, Custom range. Its name is printed
- * beside it, so the two read apart.
+ * time, Today, Yesterday, Last 7 days, Last 30 days, Custom range. A muted word inside the
+ * control ("Added:" / "Scored:") tells the two apart; the accessible name stays the label.
  *
  * CUSTOM RANGE opens two day fields under the toolbar (`DateRangeFields`), the browser's
  * own date inputs: keyboard and phone friendly, no new library. The range applies once
@@ -24,6 +24,7 @@ const OPTIONS: { value: DateChoice; label: string }[] = [
 export function DateFilterSelect({
   id,
   label,
+  prefix,
   value,
   onChange,
   className,
@@ -31,15 +32,17 @@ export function DateFilterSelect({
   id: string;
   /** "Date added" / "Scorecard date": printed, and the control's name. */
   label: string;
+  /** Printed inside the control before the value ("Added:"). */
+  prefix?: string;
   value: DateChoice;
   onChange: (choice: DateChoice) => void;
   className?: string;
 }) {
   const labelId = `${id}-label`;
   return (
-    <div data-date-filter={id} className={cx('flex min-w-0 items-center gap-2', className)}>
-      {/* A fixed width on a phone, so the two dropdowns stacked there line up. */}
-      <span id={labelId} className="w-[7.25rem] shrink-0 whitespace-nowrap text-label font-medium text-[var(--c-ink-secondary)] sm:w-auto">
+    <div data-date-filter={id} className={cx('min-w-0', className)}>
+      {/* The name is for a screen reader: the words "Added:" / "Scored:" sit inside the control. */}
+      <span id={labelId} className="sr-only">
         {label}
       </span>
       <Combobox
@@ -47,6 +50,8 @@ export function DateFilterSelect({
         labelId={labelId}
         size="md"
         floating
+        oneLine
+        prefix={prefix}
         searchable={false}
         value={value}
         onChange={(next) => onChange(next as DateChoice)}
@@ -55,7 +60,7 @@ export function DateFilterSelect({
         searchLabel={`${label} choices`}
         listLabel={label}
         noun={['choice', 'choices']}
-        className="min-w-0 flex-1 sm:w-[9.5rem] sm:flex-none"
+        className="w-full"
       />
     </div>
   );

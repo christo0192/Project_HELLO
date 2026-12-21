@@ -94,12 +94,14 @@ beforeEach(() => {
 });
 
 describe('the Filters button', () => {
-  it('sits in the row with the Review control, and no chip row is left on the page', async () => {
+  it('ends the toolbar line, beside the search and the other controls, with the Review control under it, and no chip row is left on the page', async () => {
     renderPage();
     await screen.findByText('Avery Example');
     const filterRow = document.querySelector('[data-filter-row]') as HTMLElement;
-    expect(within(filterRow).getByRole('group', { name: /filter by review mark/i })).toBeInTheDocument();
+    expect(within(filterRow).getByRole('searchbox', { name: 'Search candidates' })).toBeInTheDocument();
     expect(within(filterRow).getByRole('button', { name: 'Filters' })).toHaveAttribute('aria-expanded', 'false');
+    expect(filterRow.lastElementChild).toBe(within(filterRow).getByRole('button', { name: 'Filters' }));
+    expect(screen.getByRole('group', { name: /filter by review mark/i })).toBeInTheDocument();
     // The old chip rows and the recommendation bar are not on the page while the panel is closed.
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByRole('group', { name: 'Filter by status' })).toBeNull();
@@ -353,7 +355,7 @@ describe('for a screen reader and the keyboard', () => {
     const line = document.querySelector('[data-active-filters]') as HTMLElement;
     fireEvent.click(within(line).getByRole('button', { name }));
     // The cleared role reloads the list, and the row goes away for a moment.
-    await waitFor(() => expect(document.querySelector('[data-filter-row]')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Filters/ })).toBeNull());
     await act(async () => {
       release();
     });

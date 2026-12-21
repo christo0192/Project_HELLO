@@ -12,6 +12,7 @@ const HALT_CONTROL = readFileSync(new URL('../../../../../web/src/components/mis
 /** What Hiku's sentences say, and the web's own words that prove the page is there. */
 const PAGES: Record<string, RegExp> = {
   'the Agents page': /'Agents'/,
+  'the Candidates page': /'Candidates'/,
   'Live Jobs': /Ashby Live Jobs/,
   'Mission Control': /Mission Control/,
 };

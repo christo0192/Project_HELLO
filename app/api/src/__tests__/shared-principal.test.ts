@@ -167,9 +167,29 @@ beforeEach(() => {
 });
 
 describe('the allowlist itself', () => {
-  it('is small, GET only, and exact: a param is a lower-case canonical UUID, nothing else matches', () => {
-    expect(SHARED_VIEWER_ROUTES.length).toBeLessThanOrEqual(12);
-    expect(SHARED_VIEWER_ROUTES.every((r) => r.method === 'GET')).toBe(true);
+  it('is small, GET plus exactly two bucket POSTs, and exact: a param is a lower-case canonical UUID, nothing else matches', () => {
+    expect(SHARED_VIEWER_ROUTES.length).toBeLessThanOrEqual(18);
+    expect(SHARED_VIEWER_ROUTES.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.path}`).sort()).toEqual([
+      'POST /api/bucket-notifications/seen',
+      'POST /api/buckets/:id/candidates/:candidateId/messages',
+    ]);
+    expect(isSharedViewerRoute('POST', `/api/buckets/${UUID}/candidates/${UUID}/messages`)).toBe(true);
+    expect(isSharedViewerRoute('POST', '/api/bucket-notifications/seen')).toBe(true);
+    // The method must be the entry's own: no POST on a GET-only entry, no GET on the "seen" POST.
+    for (const [method, path] of [
+      ['POST', '/api/buckets'], ['POST', `/api/buckets/${UUID}`], ['PATCH', `/api/buckets/${UUID}`], ['DELETE', `/api/buckets/${UUID}`],
+      ['POST', `/api/buckets/${UUID}/members`], ['POST', `/api/buckets/${UUID}/move`], ['POST', `/api/buckets/${UUID}/shares`],
+      ['DELETE', `/api/buckets/${UUID}/shares/${UUID}`], ['GET', `/api/buckets/for-candidate/${UUID}`],
+      ['PUT', `/api/buckets/${UUID}/candidates/${UUID}/messages`], ['DELETE', `/api/buckets/${UUID}/candidates/${UUID}/messages`],
+      ['PATCH', `/api/buckets/${UUID}/candidates/${UUID}/messages`], ['HEAD', `/api/buckets/${UUID}/candidates/${UUID}/messages`],
+      ['GET', '/api/bucket-notifications/seen'], ['PUT', '/api/bucket-notifications/seen'], ['POST', '/api/bucket-notifications'],
+      ['POST', '/api/bucket-notifications/'], ['GET', '/api/buckets/'], ['GET', `/api/buckets/${UUID}/`],
+      ['GET', `/api/buckets/${HEX_UUID.toUpperCase()}`], ['POST', `/api/buckets/${UUID}/candidates/${UUID}/messages/`],
+      ['POST', `/api/buckets/${UUID}/candidates/${UUID}/messages/extra`], ['GET', `/api/buckets/${UUID}/extra`],
+      ['POST', '/api/bucket-notifications/seen/extra'],
+    ] as const) {
+      expect(isSharedViewerRoute(method, path), `${method} ${path}`).toBe(false);
+    }
     expect(isSharedViewerRoute('GET', `/api/candidates/${UUID}`)).toBe(true);
     expect(isSharedViewerRoute('GET', '/api/me')).toBe(true);
     for (const [method, path] of [
@@ -246,7 +266,10 @@ describe('route-table walk with a shared principal (S7 bullet 1)', () => {
     const app = appFor();
     for (const route of SHARED_VIEWER_ROUTES) {
       const path = route.path.replace(/:[A-Za-z0-9_]+/g, UUID);
-      for (const method of ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+      // A (method, path) pair that is itself an entry is allowed; every other method on the path is not.
+      const own = new Set(SHARED_VIEWER_ROUTES.filter((r) => r.path === route.path).map((r) => r.method as string));
+      for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+        if (own.has(method)) continue;
         dbCalls.length = 0;
         const res = await send(app, method, path, SHARED.token);
         expect(res.status, `${method} ${path}`).toBe(403);
@@ -289,7 +312,7 @@ describe('route-table walk with a shared principal (S7 bullet 1)', () => {
 describe('allowlisted routes answer the shared principal as they answer an admin (S7 bullet 2)', () => {
   it('same status as an admin on every entry (null database double)', async () => {
     const app = appFor();
-    for (const route of SHARED_VIEWER_ROUTES) {
+    for (const route of SHARED_VIEWER_ROUTES.filter((r) => r.method === 'GET')) {
       const path = route.path.replace(/:[A-Za-z0-9_]+/g, UUID)
         + (route.path.endsWith('/recording') ? `?session_id=${UUID}` : '');
       const admin = await send(app, 'GET', path, ADMIN.token);

@@ -285,8 +285,10 @@ describe('Candidates list at a 390px viewport', () => {
     ]);
     renderCandidates();
     const roleFilter = await screen.findByRole('button', { name: /^Filter by role/ });
-    expect(roleFilter.parentElement!.className).toContain('w-full');
-    expect(roleFilter.parentElement!.className).toContain('sm:w-56');
+    // A grid cell below 1280px (two to a row on a phone); its own width only on the one-line toolbar.
+    expect(roleFilter.closest('[data-filter-row]')!.className).toContain('grid-cols-2');
+    expect(roleFilter.parentElement!.className).toContain('min-w-0');
+    expect(roleFilter.parentElement!.className).toContain('min-[1280px]:w-56');
   });
 
   it('states control width explicitly instead of inheriting an inert one', async () => {

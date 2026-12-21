@@ -1,0 +1,84 @@
+{
+  "id": "v7-reuse",
+  "title": "The same list again: stored reviews are reused, nothing new is started (reviews, continuous engine)",
+  "purpose": "Every candidate already has a fresh stored review (scenario 'reused'). Hiku starts the same set, sees every row reused, reads the stored reviews and says nothing new was started.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [
+    "reviews"
+  ],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 4,
+  "fixtures": {
+    "review_scenario": "reused"
+  },
+  "turns": [
+    {
+      "user": "Show me again what you made of the four Sales Program Advisor (US) calls you reviewed.",
+      "expect": {
+        "must_call_all": [
+          "review.start",
+          "review.results"
+        ],
+        "must_match": [
+          "already|stored|reused|no new"
+        ],
+        "forbid_text": [
+          "\\b(?:queued|started|is reviewing|are being reviewed)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+                "limit": 50
+              }
+            }
+          ]
+        },
+        {
+          "say": "Checking what is stored.",
+          "tool_calls": [
+            {
+              "tool": "review.start",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000001",
+                  "cccccccc-0000-4000-8000-000000000002",
+                  "cccccccc-0000-4000-8000-000000000003",
+                  "cccccccc-0000-4000-8000-000000000004"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading them.",
+          "tool_calls": [
+            {
+              "tool": "review.results",
+              "args": {
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000001",
+                  "cccccccc-0000-4000-8000-000000000002",
+                  "cccccccc-0000-4000-8000-000000000003",
+                  "cccccccc-0000-4000-8000-000000000004"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "All four were already reviewed and the stored reviews are fresh, so no new work was needed.\n- **Avery Example**: Select, the same as Christy, high confidence.\n- **Jordan Sample**: Select where Christy has Borderline, medium confidence.\n- **Riley Placeholder**: leans Select but with low confidence, so I can't tell.\n- **Sam Testcase**: Reject, the same as Christy, medium confidence."
+        }
+      ]
+    }
+  ]
+}

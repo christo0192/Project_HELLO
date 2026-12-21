@@ -5,6 +5,7 @@
  *   - `GET /api/candidates/:id`                 unaudited: fresh 15 s, prefetched from a Candidates row
  *                                                (design 4c).
  *   - `GET /api/candidates/:id/ashby-workflow`  unaudited: fresh 15 s.
+ *   - `GET /api/candidates/:id/hiku-review`     unaudited: fresh 15 s (admins, phone tab only; M047).
  *   - `GET /api/notes?candidate_id`             unaudited: fresh 15 s.
  *   - `GET /api/appeals?candidate_id`           unaudited: fresh 15 s.
  *   None is read again on window focus or on reconnect (as before the cache, a tab switch asks nothing);
@@ -24,7 +25,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../../api';
-import type { AppealListResponse, AshbyCandidateWorkflowResponse, CandidateDetail, NoteListResponse, PhoneScreeningsResponse } from '../../types';
+import type { AppealListResponse, AshbyCandidateWorkflowResponse, CandidateDetail, HikuReviewResponse, NoteListResponse, PhoneScreeningsResponse } from '../../types';
 import { areaKeys, FRESH, queryKeys } from './keys';
 import type { QueryPrefix } from './keys';
 import { useAppQuery, useQueryPrefix } from './scope';
@@ -63,6 +64,21 @@ export function useCandidateAshbyWorkflowQuery(candidateId: string | undefined) 
       typeof api.getCandidateAshbyWorkflow === 'function' ? ((await api.getCandidateAshbyWorkflow(candidateId ?? '')) ?? null) : null,
     staleTime: FRESH.candidate,
     enabled: Boolean(candidateId),
+  });
+}
+
+/**
+ * Hiku's own review of the phone screening call (M047). Unaudited: fresh 15 s, never on focus. Read only when
+ * `enabled` (an admin, with the phone screening tab open); a 404
+ * (the reviews switch is off, or the candidate is not visible) is an error the panel treats as "nothing to show".
+ */
+export function useCandidateHikuReviewQuery(candidateId: string | undefined, enabled: boolean) {
+  const prefix = useQueryPrefix();
+  return useAppQuery<HikuReviewResponse | null>({
+    queryKey: queryKeys.candidateSub(prefix, candidateId ?? '', 'hiku-review'),
+    queryFn: async () => (await api.getCandidateHikuReview(candidateId ?? '')) ?? null,
+    staleTime: FRESH.candidate,
+    enabled: Boolean(candidateId) && enabled,
   });
 }
 

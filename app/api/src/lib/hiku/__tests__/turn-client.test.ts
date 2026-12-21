@@ -118,6 +118,45 @@ describe('BrainTurnClient', () => {
     expect(posts[0].body).toEqual({ call_id: 'c1', text: '{"agents":2}', is_error: false, end_run: false, run_token: 'tok-1' });
   });
 
+  it('a tool that takes longer than the silence limit does not end the run: the stream is not read while the tool runs', async () => {
+    const enc = new TextEncoder();
+    let release: (() => void) | null = null;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith('/v1/turn')) {
+        return new Response(new ReadableStream({
+          async start(c) {
+            c.enqueue(enc.encode(`${JSON.stringify(STARTED)}\n${JSON.stringify({ type: 'tool_call', call_id: 'c1', name: 'review__start', args: {}, n: 0 })}\n`));
+            await new Promise<void>((r) => { release = r; });
+            c.enqueue(enc.encode(`${JSON.stringify(DONE)}\n`));
+            c.close();
+          },
+        }), { status: 200 });
+      }
+      release?.();
+      return new Response('{"ok":true}', { status: 200 });
+    });
+    const client = new BrainTurnClient({ url: 'http://brain', secret: SECRET, silenceMs: 60, firstLineMs: 60, fetchImpl: fetchImpl as unknown as typeof fetch });
+    const { h } = handlers({ onToolCall: async () => { await new Promise((r) => setTimeout(r, 200)); return { text: '{}', isError: false, endRun: false }; } });
+    expect(await client.turn(input(), h)).toMatchObject({ ok: true, toolCalls: 1 });
+  });
+
+  it('after a slow tool the silence limit applies again', async () => {
+    const enc = new TextEncoder();
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/v1/turn')) {
+        const body = new ReadableStream<Uint8Array>({
+          start(c) { c.enqueue(enc.encode(`${JSON.stringify(STARTED)}\n${JSON.stringify({ type: 'tool_call', call_id: 'c1', name: 'review__start', args: {}, n: 0 })}\n`)); },
+        });
+        init.signal?.addEventListener('abort', () => { void body.cancel().catch(() => undefined); });
+        return new Response(body, { status: 200 });
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    });
+    const client = new BrainTurnClient({ url: 'http://brain', secret: SECRET, silenceMs: 60, firstLineMs: 60, fetchImpl: fetchImpl as unknown as typeof fetch });
+    const { h } = handlers({ onToolCall: async () => { await new Promise((r) => setTimeout(r, 150)); return { text: '{}', isError: false, endRun: false }; } });
+    expect(await client.turn(input(), h)).toMatchObject({ ok: false, code: 'timeout', detail: 'stream_silent' });
+  });
+
   it('a 409 not_here is tried once more; twice is the end of the run', async () => {
     for (const answers of [[409, 200], [409, 409]]) {
       const left = [...answers];

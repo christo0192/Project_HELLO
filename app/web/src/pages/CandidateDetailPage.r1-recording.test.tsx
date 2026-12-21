@@ -18,6 +18,7 @@ const mockApi = vi.hoisted(() => ({
   listNotes: vi.fn(),
   listAppeals: vi.fn(),
   getCandidateAshbyWorkflow: vi.fn(),
+  getCandidateHikuReview: vi.fn().mockResolvedValue({ state: 'none' }),
   listR1Rounds: vi.fn(),
   getR1Availability: vi.fn(),
   getR1Recording: vi.fn(),

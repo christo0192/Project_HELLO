@@ -755,7 +755,9 @@ async function executeConfirmed(
       await deps.store.finishToolCall({ id: toolCall.id, state: 'failed', httpStatus, resultSummary: { status: 'failed', code } });
       await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'failed', code } });
       await finishChangeLog(deps, action.id, 'failed', code);
-      const started = await startAfterRun(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, failedNotice);
+      // A route's own reason may have its own sentence (the bucket tools: a taken name, a full bucket).
+      const ownForCode = def.failedNotices?.[code];
+      const started = await startAfterRun(deps, action.conversationId, user, session, () => ({ status: 'failed', code }), action.tool, fixedSentence(ownForCode) ? ownForCode : failedNotice);
       return { ok: true, http: 200, actionId: action.id, status: 'failed', code, verification: null, newActionId: null, ...started };
     }
 
@@ -773,7 +775,7 @@ async function executeConfirmed(
     }
     // The read-back. R45: a throw here reaches the catch below (nobody can tell yet): nothing is
     // recorded, the answer is unknown, and reconcile settles it.
-    const verification: HikuVerification | null = def.verify ? await runVerify(def.verify, { args: action.args, raw: result.raw, ctx, mode: 'after_execute' }, timeoutMs) : null;
+    const verification: HikuVerification | null = def.verify ? await runVerify(def.verify, { args: action.args, raw: result.raw, ctx, preview: action.preview, mode: 'after_execute' }, timeoutMs) : null;
     const stored: Record<string, unknown> | null = verification ? storedVerification(verification) : null;
     // (e) the tool call first, then the action: a crash between leaves `confirmed` with no result,
     // which reconcile settles by reading back. A throw recording either is logged, never answered as an
@@ -792,7 +794,15 @@ async function executeConfirmed(
       logAfterRun(deps, err);
     }
     if (!recorded && verification?.status !== 'verified') return await answerUnknown(deps, action, user, session);
-    await finishChangeLog(deps, action.id, executedOutcome(verification), verification?.status === 'mismatch' ? 'read_back_different' : code);
+    // A tool may keep what really happened (counts) as the row's outcome code (never model text).
+    let ownCode: string | null = null;
+    try {
+      const c = def.outcomeCode ? def.outcomeCode(result.raw, action.args) : null;
+      ownCode = typeof c === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(c) ? c : null;
+    } catch {
+      ownCode = null;
+    }
+    await finishChangeLog(deps, action.id, executedOutcome(verification), verification?.status === 'mismatch' ? 'read_back_different' : code ?? ownCode);
     let closing: string | null = null;
     try {
       closing = verification ? verificationSentence(verification) : null;
@@ -980,7 +990,7 @@ async function reconcileOne(
 ): Promise<HikuReconciled> {
   if (!def || !def.verify) return { actionId: action.id, tool: action.tool, status: 'unresolved', verification: null };
   const ctx = toolContext(action, toolCall, user, sessionKey);
-  const verification = await runVerify(def.verify, { args: action.args, raw: null, ctx, mode: 'reconcile' }, timeoutOf(deps));
+  const verification = await runVerify(def.verify, { args: action.args, raw: null, ctx, preview: action.preview, mode: 'reconcile' }, timeoutOf(deps));
   const stored = storedVerification(verification);
   // F4: in mode 'reconcile' a spec reports `pending` only when the change IS applied and settling.
   if (verification.status === 'verified' || verification.status === 'pending') {
@@ -1006,6 +1016,18 @@ async function reconcileOne(
     return { actionId: action.id, tool: action.tool, status: 'failed', verification };
   }
   return { actionId: action.id, tool: action.tool, status: 'unresolved', verification };
+}
+
+/**
+ * A tool that opted in (`reconcileGiveUpAfter`): its read-backs are used up. The action is closed (state failed, result
+ * status `unclear`, so it no longer blocks a new action of the same tool), the change-log row ends `unclear`, and the
+ * user gets the tool's own plain sentence once. Nothing is run again.
+ */
+async function giveUp(deps: HikuActionDeps, action: HikuPendingActionRow, toolCall: HikuToolCallRow | null, def: HikuLiveTool): Promise<void> {
+  if (toolCall) await finalizeCall(deps, { id: toolCall.id, state: 'unknown_outcome', resultSummary: { status: 'unclear', code: 'reconcile_gave_up' } });
+  await deps.store.finishPendingAction({ id: action.id, state: 'failed', result: { status: 'unclear', code: 'reconcile_gave_up' } });
+  await finishChangeLog(deps, action.id, 'unclear', 'reconcile_gave_up');
+  await notice(deps, action.conversationId, def.giveUpNotice!, { type: 'unresolved', pending_action_id: action.id });
 }
 
 /** Review S4: the user is told ONCE that an outcome still cannot be confirmed. */
@@ -1087,6 +1109,13 @@ export async function reconcileConfirmedActions(
       if (settled.status === 'unresolved') {
         deps.log?.('reconcile_unresolved', { code: action.tool.slice(0, 64), age_ms: Math.max(0, now - decided) });
         recordBackoff(action.id, now, grace);
+        if (def?.reconcileGiveUpAfter !== undefined && (reconcileBackoff.get(action.id)?.attempts ?? 0) >= def.reconcileGiveUpAfter) {
+          // This tool's attempts are used up: close the action as unclear, say so plainly, and stop blocking the chat.
+          await giveUp(deps, action, toolCall, def).catch((err) => logAfterRun(deps, err));
+          reconcileBackoff.delete(action.id);
+          out.push({ actionId: action.id, tool: action.tool, status: 'unresolved', verification: settled.verification });
+          continue;
+        }
         await tellUnresolvedOnce(deps, action, def).catch((err) => logAfterRun(deps, err));
       } else {
         reconcileBackoff.delete(action.id);

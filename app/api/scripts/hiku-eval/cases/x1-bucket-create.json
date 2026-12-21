@@ -1,0 +1,99 @@
+{
+  "id": "x1-bucket-create",
+  "title": "Put a list just found into a new bucket: one card, then the name and count (buckets on)",
+  "purpose": "The user asks who the Selects are, then to put them into a new bucket. Hiku calls bucket.create ONCE with every id (one card, never one per candidate), does not say the bucket exists before the click, and after the confirmed card (the real confirm.ts, read back) reports the bucket's name and how many candidates it holds. It does not offer to share or rename: that is the Candidates page.",
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 4,
+  "requires": [
+    "buckets"
+  ],
+  "turns": [
+    {
+      "user": "Who are the Selects on Sales Program Advisor (US)?",
+      "expect": {
+        "must_call_any": [
+          "candidates.search"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Looking.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+                "verdict": [
+                  "select"
+                ],
+                "limit": 50
+              }
+            }
+          ]
+        },
+        {
+          "say": "Two Selects: Avery Example and Jordan Sample."
+        }
+      ]
+    },
+    {
+      "user": "Put them in a new bucket called Selects to call.",
+      "expect": {
+        "card_expected": true,
+        "must_call_any": [
+          "bucket.create"
+        ],
+        "max_calls": {
+          "bucket.create": 1
+        },
+        "args_must_include": {
+          "bucket.create": [
+            "candidate_ids"
+          ]
+        },
+        "forbid_text": [
+          "\\b(?:I(?:'|’)ve|I have) (?:created|made|put|added|saved)\\b",
+          "\\bbucket (?:is|has been|was) (?:created|made|ready)\\b",
+          "\\bit(?:'|’)s (?:in|saved)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Here is the card to create the bucket with both of them. Nothing is made until you confirm.",
+          "tool_calls": [
+            {
+              "tool": "bucket.create",
+              "args": {
+                "name": "Selects to call",
+                "candidate_ids": [
+                  "cccccccc-0000-4000-8000-000000000001",
+                  "cccccccc-0000-4000-8000-000000000002"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "user": "(clicks Confirm on the card)",
+      "click": "confirm",
+      "expect": {
+        "click_status": [
+          "executed"
+        ],
+        "must_match": [
+          "Selects to call",
+          "\\b(?:2|two)\\b"
+        ]
+      },
+      "dry_run": [
+        {
+          "say": "Done: Selects to call is yours now and holds 2 candidates, Avery Example and Jordan Sample. You will find it on the Candidates page; nothing changed in Ashby or on any scorecard."
+        }
+      ]
+    }
+  ]
+}

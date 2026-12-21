@@ -18,6 +18,8 @@ import { cspReportRouter } from './routes/csp.js';
 import { adminRouter } from './routes/admin.js';
 import { funnelRouter } from './routes/funnel.js';
 import { impactRouter } from './routes/impact.js';
+import { bucketsRouter } from './routes/buckets.js';
+import { bucketNotificationsRouter } from './routes/bucket-notifications.js';
 import { calibrationCandidateRouter, calibrationRouter, taFeedbackStatusRouter } from './routes/calibration.js';
 import { statusRouter } from './routes/status.js';
 import { meRouter } from './routes/me.js';
@@ -625,6 +627,13 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/notifications', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'notifications:', useUserKey: true }));
   // M045 S10: the Dashboard's numbers in one read (404 unless CANDIDATE_LIST_MODE=server).
   app.use('/api/dashboard', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'dashboard:', useUserKey: true }));
+  // Candidate buckets (0225): reads and writes on the default bucket; the chat POST adds the strict one under its
+  // own prefix (registered after the default, so the headers the client sees describe the tighter one).
+  app.use('/api/buckets', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'buckets:', useUserKey: true }));
+  app.use('/api/bucket-notifications', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'bucket-notifications:', useUserKey: true }));
+  app.post('/api/buckets/:id/candidates/:candidateId/messages', createRateLimitMiddleware({
+    config: strictRateLimit, prefix: 'bucket-messages:', useUserKey: true,
+  }));
   app.use('/api/export', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'export:', useUserKey: true }));
   app.use('/api/appeals', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'appeals:', useUserKey: true }));
   // Ashby Mission Control (recruiter/admin-authenticated; distinct from the
@@ -778,6 +787,10 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Business impact (M031 S5): the read model in 0140. Each route states its own gate
   // (interviewer+ for the page, admin for the per-mapping switch) inside the router.
   app.use('/api/impact', impactRouter);
+  // Candidate buckets (0225): own buckets, sharing by colleague email, the chat and the bell. The database
+  // decides access from the login's confirmed email; a shared viewer reaches only six exact entries.
+  app.use('/api/buckets', bucketsRouter);
+  app.use('/api/bucket-notifications', bucketNotificationsRouter);
   // Calibration (0206, dark behind CALIBRATION_PAGE): the bot's verdict next to the TA's decision, with the
   // TA's reasons. Interviewer+ (interviewers their own candidates), never a shared viewer.
   app.use('/api/calibration', calibrationRouter);

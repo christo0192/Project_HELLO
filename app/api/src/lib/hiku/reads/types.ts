@@ -1,5 +1,5 @@
 /**
- * Ask Hiku reads: the SQL type of every hiku_read column (migrations 0201 and 0223), as the query compiler needs it.
+ * Ask Hiku reads: the SQL type of every hiku_read column (migrations 0201, 0223 and 0229), as the query compiler needs it.
  * Generated from the database (information_schema.columns, `data_type`). The SQL assert file checks the md5 of
  * `hikuReadTypeListing()` against the live views, so a view or column change not made here fails a test.
  */
@@ -55,6 +55,18 @@ export const HIKU_READ_DATA_TYPES: Readonly<Record<string, Readonly<Record<strin
   candidate_questions: Object.freeze({
     engagement_id: 'uuid', role_id: 'uuid', status: 'text', questions: 'jsonb',
     generated_at: 'timestamp with time zone', created_at: 'timestamp with time zone',
+  }),
+  candidate_review_criteria: Object.freeze({
+    id: 'uuid', review_id: 'uuid', candidate_id: 'uuid', decision_use_blocked: 'boolean', criterion_key: 'text',
+    label: 'text', result: 'text', finding: 'text', evidence: 'jsonb', confidence: 'text',
+  }),
+  candidate_reviews: Object.freeze({
+    id: 'uuid', candidate_id: 'uuid', session_id: 'uuid', assessment_id: 'uuid', assessment_revision: 'integer',
+    scorecard_version_id: 'uuid', role_id: 'uuid', job_mapping_id: 'uuid', decision_use_blocked: 'boolean',
+    scorer_recommendation: 'text', verdict: 'text', agreement: 'text', confidence: 'text',
+    confidence_basis: 'jsonb', metrics: 'jsonb', summary: 'text', quotes_dropped: 'integer',
+    injection_seen: 'boolean', blind: 'boolean', packet_version: 'integer', model: 'text', effort: 'text',
+    created_at: 'timestamp with time zone', created_on_ist: 'date', stale: 'boolean',
   }),
   candidates: Object.freeze({
     id: 'uuid', role_id: 'uuid', owner_id: 'uuid', name: 'text', email: 'text', phone_e164: 'text',

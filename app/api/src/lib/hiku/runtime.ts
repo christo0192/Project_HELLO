@@ -60,6 +60,7 @@ import { createSupabaseHikuSessionStore, type HikuSessionStore } from './session
 import { BrainTurnClient, turnFailure, type HikuTurnDriver } from './turn-client.js';
 import { agentUnavailablePersonal } from './mine/personal.js';
 import type { HikuMineStore } from './mine/store.js';
+import { createReviewPart } from './review/runtime-part.js';
 
 // The env-contract checker (scripts/check-env-contract.mjs) scans for `process.env.<VAR>` literals;
 // config.ts reads every Hiku variable from the environment object it is given, so the names are
@@ -73,6 +74,8 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
   process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
+  process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
+  process.env.HIKU_REVIEW_WAIT_MAX, process.env.HIKU_REVIEW_SHOW_VERDICT,
   process.env.HIKU_ENGINE, process.env.HIKU_EFFORT, process.env.HIKU_CONTINUOUS_MAX_MS, process.env.HIKU_CONTINUOUS_MAX_USD,
   process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED, process.env.HIKU_ASHBY_WRITE_ENABLED,
   process.env.HIKU_MEMORY_ENABLED, process.env.HIKU_USER_AGENTS_ENABLED,
@@ -225,6 +228,8 @@ export interface CreateHikuRuntimeOptions {
   extraTools?: (deps: { routes: HikuRouteClient }) => HikuToolDefinition[];
   scheduler?: Pick<LoopSchedulerOptions, 'setTimer' | 'clearTimer' | 'random' | 'now'>;
   log?: HikuRuntimeLog;
+  /** M047 S5 test seams: the review database, loader, queue and prompt (production builds the real ones). */
+  makeReviewDeps?: Pick<NonNullable<Parameters<typeof createReviewPart>[0]>, 'makeDb' | 'makeLoader' | 'makeQueue' | 'prompt'>;
 }
 
 function defaultLog(): HikuRuntimeLog {
@@ -252,6 +257,18 @@ function withActivity(store: HikuStore, onActivity: () => void): HikuStore {
   });
 }
 
+/** The chat's budget figures, with a hook that may add other Hiku spend (the day's reviews) to the global cost. */
+function withBudgetHook(store: HikuStore, hook: () => (usage: Awaited<ReturnType<HikuStore['budgetUsage']>>) => Promise<Awaited<ReturnType<HikuStore['budgetUsage']>>>): HikuStore {
+  return new Proxy(store, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target) as unknown;
+      if (typeof value !== 'function') return value;
+      if (prop === 'budgetUsage') return async (userId: string, atIso: string) => hook()(await target.budgetUsage(userId, atIso));
+      return (value as (...a: unknown[]) => unknown).bind(target);
+    },
+  });
+}
+
 export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuRuntimeHandle | null {
   const { config, problems } = readHikuConfig(options.env ?? process.env);
   if (!config.enabled) return null;
@@ -266,7 +283,11 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     return options.supabase;
   };
   const cadence = new HikuSweepCadence(clock);
-  const store = withActivity(options.makeStore ? options.makeStore(config) : createSupabaseHikuStore(needClient()), () => cadence.activity());
+  // M047 S5: the day's review spend counts towards the global daily figure the chat budget uses (set below).
+  let reviewSpend: (usage: Awaited<ReturnType<HikuStore['budgetUsage']>>) => Promise<Awaited<ReturnType<HikuStore['budgetUsage']>>> = async (u) => u;
+  const baseStore = withActivity(options.makeStore ? options.makeStore(config) : createSupabaseHikuStore(needClient()), () => cadence.activity());
+  // Nothing is wrapped (and nothing changes) while the review switch is off.
+  const store = config.capabilities.reviews ? withBudgetHook(baseStore, () => reviewSpend) : baseStore;
   const chats = options.makeChatStore ? options.makeChatStore(config) : createSupabaseHikuChatStore(needClient());
   // Calibration slice 2 (0220): built on first use, so the step engine never touches the table.
   let sessionStore: HikuSessionStore | null = null;
@@ -375,6 +396,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     config, store, routes, clock, supabase: options.supabase, makeMineStore: options.makeMineStore, log,
     registry: () => registryRef as HikuToolRegistry,
   });
+  // M047 S5: the reviewer queue and the review tools (HIKU_REVIEWS_ENABLED and the continuous engine only).
+  const reviewPart = createReviewPart({ config, store, driver, clock, machineId, supabase: options.supabase, log: (e, f) => log(e, f), ...(options.makeReviewDeps ?? {}) });
+  reviewSpend = (usage) => reviewPart.withReviewSpend(usage);
   const registry = new HikuToolRegistry(createHikuToolSet({
     routes,
     turnMemo,
@@ -409,6 +433,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       },
     },
     ...(config.engine === 'continuous' ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
+    ...(reviewPart.toolDeps() ? { reviews: reviewPart.toolDeps()! } : {}),
     extraTools: options.extraTools ? options.extraTools({ routes }) : [],
   }));
   registryRef = registry;
@@ -472,8 +497,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'hiku',
-    loops: [{ name: 'hiku-sweeper', intervalMs: HIKU_SWEEP_INTERVAL_MS, idleCeilingMs: 60_000, tick: sweepTick }],
+    loops: [{ name: 'hiku-sweeper', intervalMs: HIKU_SWEEP_INTERVAL_MS, idleCeilingMs: 60_000, tick: sweepTick }, ...(reviewPart.loop() ? [reviewPart.loop()!] : [])],
   });
+  reviewPart.setWake(() => { scheduler.wake('hiku-reviews'); });
 
   async function closeAfterRejection(turnId: string, conversationId: string): Promise<void> {
     try {
@@ -534,6 +560,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     sweepOnce,
     async stop() {
       await scheduler.stop();
+      await reviewPart.stop();
     },
   };
 }

@@ -56,6 +56,7 @@ import { IntakeBadge } from "../components/talent/ResumeReviewBadge";
 import { LeadLaneBadge } from "../components/talent/LeadLaneBadge";
 import { ashbyWorkflowOf, type AshbyWorkflowRead } from "../components/talent/ashbyWorkflowRead";
 import { ExportReportButton } from "../components/talent/ExportReportButton";
+import { HikuReviewPanel } from "../components/talent/HikuReviewPanel";
 import { PhoneReviewMark } from "../components/review/PhoneReviewMark";
 import { sessionsCarryReviewMark } from "../lib/review-marks";
 import { nextNotReviewed, othersNotReviewed, reviewQueueFrom, withReviewMark } from "../lib/review-queue";
@@ -79,6 +80,8 @@ import { clearReturnTo } from "../lib/return-to";
 import { useAuthMe, useIsSharedViewer } from "../lib/auth";
 import { TaFeedbackCard } from "../components/calibration/TaFeedbackCard";
 import { WhatsAppPanel } from "../components/whatsapp/WhatsAppPanel";
+import { AddToBucketOne } from "../components/buckets/AddToBucketMenu";
+import { BucketFeedback } from "../components/buckets/BucketFeedback";
 import { calibrationEnabledFor } from "../lib/calibration";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import {
@@ -237,9 +240,17 @@ export function CandidateDetailPage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
+  // A shared viewer who came from a bucket: the bucket's id (router state), only when it is a UUID.
+  const fromBucket = ((state: unknown) => {
+    const value = (state as { fromBucket?: unknown } | null)?.fromBucket;
+    return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value) ? value : null;
+  })(location.state);
   // M039: a shared viewer (organisation account, no app role) reads this page: the Phone screening and R1
   // interview tabs only, no write control, no link out of the candidate page and the R1 review.
   const shared = useIsSharedViewer();
+  // Candidate buckets: the menu in the header tells the feedback block below it that a bucket changed.
+  const [bucketTick, setBucketTick] = useState(0);
+  const bumpBuckets = useCallback(() => setBucketTick((n) => n + 1), []);
   // A failed read shows the error state when nothing is held (as before), and also over a held record
   // when the answer is a refusal or "not found": never another person's or a removed candidate's data.
   // A failed refresh behind a held record (focus, a revisit) keeps the record, as the silent refresh did.
@@ -562,6 +573,14 @@ export function CandidateDetailPage() {
   return (
     <CandidateShell variant="inset" className="type-dense">
       <div data-page-scale="">
+      {shared && fromBucket && (
+        <Link
+          to={`/buckets/${fromBucket}`}
+          className="mb-3 inline-flex min-h-11 items-center gap-1 text-sm text-[var(--c-ink-secondary)] hover:text-[var(--c-ink)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
+        >
+          ← Back to the bucket
+        </Link>
+      )}
       {!shared && (
         <Link
           to={backToList}
@@ -649,6 +668,7 @@ export function CandidateDetailPage() {
         }
         actions={
           <>
+            {!shared && <AddToBucketOne candidateId={candidate.id} onChanged={bumpBuckets} />}
             {!shared && <ExportReportButton detail={detail} roleTitle={roleTitle} role={me.role} />}
             {primaryAction}
           </>
@@ -668,6 +688,14 @@ export function CandidateDetailPage() {
 
       {decisionBlocked && <DecisionBlockedBanner />}
 
+      <BucketFeedback
+        candidateId={candidate.id}
+        candidateName={candidateDisplayName(candidate.name)}
+        shared={shared}
+        fromBucket={fromBucket}
+        refreshKey={bucketTick}
+      />
+
       <div ref={tabsRef} className="mt-6">
         <Tabs
           ariaLabel="Candidate sections"
@@ -678,6 +706,7 @@ export function CandidateDetailPage() {
               id: "phone",
               label: "Phone screening",
               panel: (
+                <>
                 <TranscriptionSyncWorkspace
                   sessions={sessions}
                   assessments={assessments}
@@ -719,6 +748,13 @@ export function CandidateDetailPage() {
                     ) : null
                   }
                 />
+                {/* M047: Hiku's own reading of the call, below the transcript and scorecard. Admins only, and
+                    read only while this tab is open (the panel stays mounted when another tab opens). */}
+                <HikuReviewPanel
+                  candidateId={candidate.id}
+                  enabled={tab === "phone" && !shared && me.role === "admin" && candidate.id === id}
+                />
+                </>
               ),
             },
             {
