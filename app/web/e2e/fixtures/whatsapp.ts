@@ -3,6 +3,10 @@
  * version), chats, one chat, questions, approved answers, Lexy's eligible list and invites, by the
  * shapes in src/lib/whatsapp-staff-types.ts. State lives per dataset (one per page), so writes show
  * on a reload and never leak into another test. Every person and message is invented.
+ *
+ * M054: a TA's reply (reply-state, reply, hand back, the staff reply switch, by the shapes in
+ * src/lib/whatsapp-staff-reply-types.ts) and M053's `tap` overview field and `{switch: 'tap'}`. The
+ * reply checks seen_until like 0231 (a newer message answers 409 stale_view) and refuses a link (422).
  */
 import type {
   LexyEligibleItem,
@@ -11,8 +15,10 @@ import type {
   WhatsappConversationListItem,
   WhatsappOpenQuestion,
   WhatsappOverview,
+  WhatsappStaffMessage,
   WhatsappSwitchName,
 } from '../../src/lib/whatsapp-staff-types';
+import type { WhatsappStaffReplyState } from '../../src/lib/whatsapp-staff-reply-types';
 import type { Dataset } from './data';
 import { FROZEN_NOW_MS } from './env';
 
@@ -43,6 +49,18 @@ interface WaState {
   questions: WhatsappOpenQuestion[];
   answers: WhatsappAnswer[];
   needsTeam: Set<string>;
+  /** M054 */
+  staffReplyOn: boolean;
+  staff: Map<string, WhatsappStaffMessage[]>;
+  quietUntil: Map<string, string>;
+  /** The bodies of every reply POST, for the spec to read. */
+  replies: Array<Record<string, unknown>>;
+  sentKeys: Map<string, string>;
+}
+
+/** M054: what the reply POSTs carried (text, client_key, seen_until), in order. */
+export function waReplyLog(db: Dataset): ReadonlyArray<Record<string, unknown>> {
+  return stateOf(db).replies;
 }
 
 const STATES = new WeakMap<Dataset, WaState>();
@@ -64,6 +82,7 @@ function stateOf(db: Dataset): WaState {
         open_questions: 1,
         jobs_without_r1: [{ job_mapping_id: '5a000000-0000-4000-8000-000000000301', job_title: 'Program Advisor' }],
         caller: { role: 'admin', can_switch: true, can_invite: true, can_edit_answers: true },
+        tap: { on: false, wait_minutes: 120, version: 1, template_ready: false, today: { taps: 4, dialled_2min: 3, missed: 1, lapsed: 0 } },
       },
       questions: [
         {
@@ -92,6 +111,11 @@ function stateOf(db: Dataset): WaState {
         },
       ],
       needsTeam: new Set([WA_THREAD_ID]),
+      staffReplyOn: true,
+      staff: new Map(),
+      quietUntil: new Map(),
+      replies: [],
+      sentKeys: new Map(),
     };
     STATES.set(db, s);
   }
@@ -159,15 +183,38 @@ function conversation(s: WaState, id: string): WhatsappConversation | null {
           can_invite_again: false,
         }
       : null,
-    messages: lexy
-      ? [
-          { id: 'w1', at: iso(119), from: 'lexy', kind: 'template', text: "Hi Ritika, this is Lexy, from Interview Kickstart. You're invited to the next step for the Senior Backend Engineer role: an online interview on Google Meet.", status: 'read' },
-          { id: 'w2', at: iso(31), from: 'candidate', kind: 'text', text: 'Is there a joining bonus for this role?', status: null },
-          { id: 'w3', at: iso(30), from: 'lexy', kind: 'text', text: "I don't have that detail right now, but I can help with questions about the role or the next step", status: 'delivered' },
-          { id: 'w4', at: iso(29), from: 'candidate', kind: 'text', text: `ok ${'x'.repeat(400)}`, status: null },
-        ]
-      : [{ id: 'c1', at: iso(90), from: 'christy', kind: 'template', text: 'Hi, this is Christy from Interview Kickstart.', status: 'delivered' }],
+    messages: ([] as WhatsappStaffMessage[]).concat(
+      lexy
+        ? [
+            { id: 'w1', at: iso(119), from: 'lexy', kind: 'template', text: "Hi Ritika, this is Lexy, from Interview Kickstart. You're invited to the next step for the Senior Backend Engineer role: an online interview on Google Meet.", status: 'read' },
+            { id: 'w2', at: iso(31), from: 'candidate', kind: 'text', text: 'Is there a joining bonus for this role?', status: null },
+            { id: 'w3', at: iso(30), from: 'lexy', kind: 'text', text: "I don't have that detail right now, but I can help with questions about the role or the next step", status: 'delivered' },
+            { id: 'w4', at: iso(29), from: 'candidate', kind: 'text', text: `ok ${'x'.repeat(400)}`, status: null },
+          ]
+        : [{ id: 'c1', at: iso(90), from: 'christy', kind: 'template', text: 'Hi, this is Christy from Interview Kickstart.', status: 'delivered' }],
+      s.staff.get(id) ?? [],
+    ),
     window_open_until: iso(-1380),
+  };
+}
+
+/** M054: the reply state 0231 would give. The Lexy chat is inside the window; Christy's never had a reply. */
+function replyState(s: WaState, id: string): WhatsappStaffReplyState | null {
+  const item = chats(s).find((c) => c.thread_id === id);
+  if (!item) return null;
+  const quiet = s.quietUntil.get(id) ?? null;
+  const lexy = item.bot === 'lexy';
+  const code = !s.staffReplyOn ? 'off' : lexy ? null : 'window_closed';
+  return {
+    can_reply: code === null,
+    code,
+    may_send: true,
+    switch_on: s.staffReplyOn,
+    bot: item.bot,
+    last_inbound_at: lexy ? iso(29) : null,
+    window_open_until: lexy ? iso(29 - 1438) : null,
+    quiet_until: quiet,
+    bot_quiet: quiet !== null,
   };
 }
 
@@ -195,6 +242,14 @@ export function whatsappRoutes(): Array<[string, string, Handler]> {
     }],
     ['POST', '/api/whatsapp/switches', ({ body }, db) => {
       const s = stateOf(db);
+      // M053: the tap switch carries the tap read's version (one control row: the same number here).
+      if (body?.switch === 'tap' && s.overview.tap) {
+        if (Number(body?.expected_version) !== s.overview.tap.version) return { status: 409, json: { error: 'version_conflict', version: s.overview.tap.version } };
+        s.overview.tap.on = body?.on === true;
+        s.overview.switches.version += 1;
+        s.overview.tap.version = s.overview.switches.version;
+        return ok({ status: 'ok', version: s.overview.switches.version });
+      }
       if (Number(body?.expected_version) !== s.overview.switches.version) {
         return { status: 409, json: { error: 'version_conflict', version: s.overview.switches.version } };
       }
@@ -202,6 +257,57 @@ export function whatsappRoutes(): Array<[string, string, Handler]> {
       if (name === 'cold_rule' || !(name in SWITCH_KEYS)) return { status: 422, json: { error: 'refused', code: 'bad_switch' } };
       SWITCH_KEYS[name as keyof typeof SWITCH_KEYS](s.overview, body?.on === true);
       s.overview.switches.version += 1;
+      if (s.overview.tap) s.overview.tap.version = s.overview.switches.version;
+      return ok({ status: 'ok', version: s.overview.switches.version });
+    }],
+    // ── M054: TAs reply from the chat panel ──
+    ['GET', '/api/whatsapp/conversations/:threadId/reply-state', ({ params }, db) => {
+      const r = replyState(stateOf(db), params.threadId);
+      return r ? ok(r) : { status: 404, json: { error: 'not_found' } };
+    }],
+    ['POST', '/api/whatsapp/conversations/:threadId/reply', ({ params, body }, db) => {
+      const s = stateOf(db);
+      const r = replyState(s, params.threadId);
+      const c = conversation(s, params.threadId);
+      if (!r || !c) return { status: 404, json: { error: 'not_found' } };
+      const text = typeof body?.text === 'string' ? body.text : '';
+      const key = typeof body?.client_key === 'string' ? body.client_key : '';
+      const seen = typeof body?.seen_until === 'string' ? body.seen_until : '';
+      if (!key || !seen || Number.isNaN(Date.parse(seen))) return { status: 400, json: { error: 'invalid_request' } };
+      s.replies.push({ text, client_key: key, seen_until: seen });
+      if (/www\.|https?:\/\//i.test(text)) return { status: 422, json: { error: 'refused', code: 'link_not_allowed' } };
+      if (!s.staffReplyOn) return { status: 403, json: { error: 'refused', code: 'off' } };
+      if (r.code) return { status: 409, json: { error: 'refused', code: r.code } };
+      const dup = s.sentKeys.get(key);
+      if (dup) return ok({ status: 'ok', message_id: dup, duplicate: true, quiet_until: s.quietUntil.get(params.threadId) ?? null });
+      if (c.messages.some((m) => Date.parse(m.at) > Date.parse(seen))) return { status: 409, json: { error: 'refused', code: 'stale_view' } };
+      const list = s.staff.get(params.threadId) ?? [];
+      const id = `5a000000-0000-4000-8000-${String(800000000000 + s.replies.length)}`;
+      list.push({ id, at: iso(0), from: 'staff', kind: 'text', text: `${text.trim()}\n\n- Priya, Interview Kickstart hiring team`, status: 'sent', by: 'Priya', failure_code: null });
+      s.staff.set(params.threadId, list);
+      s.sentKeys.set(key, id);
+      s.quietUntil.set(params.threadId, iso(-1440));
+      s.needsTeam.delete(params.threadId);
+      return ok({ status: 'ok', message_id: id, duplicate: false, quiet_until: iso(-1440) });
+    }],
+    ['POST', '/api/whatsapp/conversations/:threadId/handback', ({ params }, db) => {
+      const s = stateOf(db);
+      const changed = s.quietUntil.delete(params.threadId);
+      return ok({ status: 'ok', changed });
+    }],
+    ['GET', '/api/whatsapp/staff-reply/settings', (_r, db) => {
+      const s = stateOf(db);
+      return ok({ on: s.staffReplyOn, version: s.overview.switches.version, can_send: true });
+    }],
+    ['POST', '/api/whatsapp/staff-reply/switch', ({ body }, db) => {
+      const s = stateOf(db);
+      if (Number(body?.expected_version) !== s.overview.switches.version) {
+        return { status: 409, json: { error: 'version_conflict', version: s.overview.switches.version } };
+      }
+      s.staffReplyOn = body?.on === true;
+      if (!s.staffReplyOn) s.quietUntil.clear();
+      s.overview.switches.version += 1;
+      if (s.overview.tap) s.overview.tap.version = s.overview.switches.version;
       return ok({ status: 'ok', version: s.overview.switches.version });
     }],
     ['GET', '/api/whatsapp/conversations', ({ query }, db) => {
