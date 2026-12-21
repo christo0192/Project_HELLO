@@ -104,7 +104,7 @@ export type ChatResult =
    * M053 (rulings R-1): the model proposed `now` (tap on). The caller sends the fixed offer text in the
    * candidate's language with the single Call me now button; nothing changes state.
    */
-  | { kind: 'offer_now' }
+  | { kind: 'offer_now'; text?: string }
   /**
    * `code` is set when the reply filter refused the model's words (`filter_*`). `text` (simulation round S1):
    * her checked words that are left once refused sentences are dropped; they go instead of the fixed line,
@@ -959,11 +959,15 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go
     // (the Yes tap is the fast lane); otherwise code sends the fixed offer with the Call me now button.
     // Never a state change. Only reachable with tap (`now` is not an action otherwise).
+    const check = (t: string) => filterReply(t, p.hours, p.description, { lane: p.lane, state: p.state }, approvedTextOf(p.answers));
     if (answer.action === 'now') {
-      return canAskForYes(p) ? { kind: 'confirm', action: 'yes' } : honest({ kind: 'offer_now' }, aiQuestion);
+      if (canAskForYes(p)) return { kind: 'confirm', action: 'yes' };
+      // FX-2: her own checked words travel with the proposal; the worker sends them as plain chat when the
+      // button cannot go (the 30-minute gap). Refused sentences (a call promise, minutes) are dropped.
+      const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
+      return honest(words === null ? { kind: 'offer_now' } : { kind: 'offer_now', text: words }, aiQuestion);
     }
 
-    const check = (t: string) => filterReply(t, p.hours, p.description, { lane: p.lane, state: p.state }, approvedTextOf(p.answers));
     if (answer.action === 'handoff') {
       // Simulation round S1: her checked words go instead of the fixed line; only refused sentences drop.
       const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);

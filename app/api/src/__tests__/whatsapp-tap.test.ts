@@ -13,7 +13,7 @@ import { buildReplyBody, buildTemplateBody, createWhatsappClient, templateNameFo
 import { describeWhatsappConfig, loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { buttonPayload, panelText, parseButtonPayload, renderReply, templateKeyOf } from '../integrations/whatsapp/render.js';
-import { christyTemplateKey, runSenderTick } from '../integrations/whatsapp/sender.js';
+import { christyTemplateKey, resetTapHalfOnCheckForTests, runSenderTick } from '../integrations/whatsapp/sender.js';
 import {
   createSupabaseWhatsappStore,
   type ClaimedChat,
@@ -108,16 +108,43 @@ const warmRow = (over: Partial<ClaimedMessage> = {}): ClaimedMessage => ({
 
 const NOW_EXAMPLES = [
   'call me now', 'Call me now please', 'Call me right now!', 'can you call me now?', 'Yes, call me now',
-  "I'm free now", 'i am free now', 'Free now', 'I am available now', 'I can talk now', "I'm ready", 'ready now',
-  'now is fine', 'yes now', 'OK call me now', 'abhi call karo', 'Abhi call kar do', 'call karo abhi', 'abhi',
-  'abi call karo', 'main abhi free hoon', 'abhi free hu', 'free hoon', 'abhi baat kar sakte hai', 'haan abhi call karo',
-  'अभी कॉल करो', 'मैं अभी फ्री हूँ', 'अभी', 'sir please call me now', 'i am fre now',
+  "I'm free now", 'i am free now', 'Free now', 'I am available now', 'I can talk now',
+  'now is fine', 'yes now', 'OK call me now', 'abhi call karo', 'Abhi call kar do', 'call karo abhi',
+  'abi call karo', 'main abhi free hoon', 'abhi free hu', 'abhi baat kar sakte hai', 'haan abhi call karo',
+  'अभी कॉल करो', 'मैं अभी फ्री हूँ', 'sir please call me now', 'i am fre now',
 ];
 const NEVER_NOW = [
   'not now', 'abhi nahi', 'busy now', 'call me later', "can't talk now", 'stop calling now', 'call me tomorrow',
   'call me in an hour', 'yes', 'call me', 'ok', 'interested', 'stop', 'no', 'now?', 'what is the salary now',
   'free now? not really', 'i am free tomorrow', 'i am free in the evening', 'abhi nahi baad mein', 'kal call karo',
   'free now but call tomorrow', 'dont call now', 'not free now', 'अभी नहीं', '',
+  // FX-3: bare or ambiguous (no longer requests)
+  "I'm ready", 'ready now', 'abhi', 'free hoon', 'अभी',
+];
+
+// FX-3 (review finding 3): the review's phrase run plus more Hinglish and Hindi negatives, each with the
+// value the detector must give. A question is a request only as "can you call (me) now?".
+const FX3_TABLE: ReadonlyArray<readonly [string, boolean]> = [
+  ['call me now', true], ['Call me now please', true], ['call me right now', true], ['call now', true],
+  ['you can call me now', true], ['can you call me now?', true], ['Can you call now?', true], ['can you call me now', true],
+  ['yes call me now', true], ['ok call me now', true], ['okay, call me now', true], ["I'm free now", true],
+  ['i am free now', true], ['free now', true], ['I am available now', true], ['im available now', true],
+  ['I can talk now', true], ['abhi call karo', true], ['abhi call kar do', true], ['abhi call kar lo', true],
+  ['call karo abhi', true], ['abhi free hoon', true], ['main abhi free hoon', true], ['abhi baat kar sakte hai', true],
+  ['haan abhi call karo', true], ['अभी कॉल करो', true], ['अभी कॉल कर दो', true], ['मैं अभी फ्री हूँ', true],
+  ['अभी बात कर सकते हैं', true],
+  // the review's false positives, now false
+  ['abhi?', false], ['Abhi', false], ['abhi', false], ['अभी', false], ['अभी?', false], ['free now?', false],
+  ['I am free', false], ['im free', false], ['I am ready', false], ['im ready', false], ['ready now', false],
+  ['call me now?', false], ['free hoon', false],
+  // the review's correct negatives stay false
+  ['now I am busy', false], ['not free now', false], ['call me now? no', false], ['I am free tomorrow', false],
+  ['free hoon kal', false], ['abhi nahi', false], ["don't call me now", false], ['अभी नहीं', false],
+  // more Hinglish and Hindi negatives
+  ['abhi busy hoon', false], ['abhi nahi baad mein call karo', false], ['abhi mat karo', false], ['abhi free nahi hoon', false],
+  ['kal call karo', false], ['shaam ko call karo', false], ['abhi meeting mein hoon', false], ['kya abhi call karoge?', false],
+  ['abhi call kar sakte ho?', false], ['अभी व्यस्त हूँ', false], ['अभी कॉल मत करो', false], ['कल कॉल करो', false],
+  ['क्या अभी कॉल करोगे?', false], ['अभी फ्री नहीं हूँ', false], ['baad mein', false], ['free ho?', false],
 ];
 
 describe('classify: asksForCallNow (design 4.4)', () => {
@@ -127,6 +154,12 @@ describe('classify: asksForCallNow (design 4.4)', () => {
 
   it('never now: negation, delay, stop, tomorrow, plain yes, questions and empty', () => {
     for (const t of NEVER_NOW) expect(asksForCallNow(t), t).toBe(false);
+  });
+
+  it('FX-3: the phrase table (questions and bare words are not requests)', () => {
+    expect(FX3_TABLE.length).toBeGreaterThanOrEqual(50);
+    const wrong = FX3_TABLE.filter(([t, want]) => asksForCallNow(t) !== want).map(([t]) => t);
+    expect(wrong).toEqual([]);
   });
 
   it('classifyInbound keeps its class for every now phrase (yes or other; never stop, no or tomorrow)', () => {
@@ -463,6 +496,29 @@ describe('sender: the tap template choice and the follow-ups', () => {
       ['whatsapp_tap_followups_error', { code: 'db_error' }],
       ['whatsapp_tap_followups_error', { code: 'thrown' }],
     ]);
+  });
+
+  it('FX-8: half on (database switch on, env unset): one code line per process, no data; armed or off: never asked', async () => {
+    resetTapHalfOnCheckForTests();
+    const events: [string, Record<string, unknown>][] = [];
+    const log = (e: string, f: Record<string, unknown>) => events.push([e, f]);
+    const half = fakeStore({ tapOverview: async () => ({ status: 'ok', tap_on: true }) });
+    await tick(half, LIVE_ENV, log);
+    await tick(half, LIVE_ENV, log);
+    expect(events).toEqual([['whatsapp_tap_half_on', {}]]);
+    expect(half.calls.filter((c) => c[0] === 'tapOverview')).toHaveLength(1);
+
+    resetTapHalfOnCheckForTests();
+    const events2: [string, Record<string, unknown>][] = [];
+    await tick(fakeStore({ tapOverview: async () => ({ status: 'ok', tap_on: false }) }), LIVE_ENV, (e, f) => events2.push([e, f]));
+    resetTapHalfOnCheckForTests();
+    await tick(fakeStore({ tapOverview: async () => { throw new Error('x'); } }), LIVE_ENV, (e, f) => events2.push([e, f]));
+    expect(events2).toEqual([]);
+
+    resetTapHalfOnCheckForTests();
+    const armed = fakeStore({ tapOverview: async () => ({ status: 'ok', tap_on: true }), tapFollowups: async () => ({ status: 'ok' }) });
+    await tick(armed, TAP_ENV);
+    expect(armed.calls.map((c) => c[0])).not.toContain('tapOverview');
   });
 
   it('follow-up replies render with the button and go through sendReply', async () => {

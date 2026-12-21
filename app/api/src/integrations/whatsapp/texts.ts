@@ -400,6 +400,18 @@ export const REPLY_TAP_OFFER_HINGLISH = 'Kya main abhi call karun? Call me now t
 /** not yet confirmed (M053): the same offer in Hindi (Devanagari). */
 export const REPLY_TAP_OFFER_HINDI = 'क्या मैं अभी कॉल करूँ? Call me now दबाइए, दो-तीन मिनट में फ़ोन आएगा।';
 
+/** not yet confirmed (M053 FX-2): inside the 30-minute offer gap, when the model gave no words of its own; no button. */
+export const REPLY_TAP_GAP = "You can type 'call me now' whenever you're free and I'll call you.";
+/** not yet confirmed (M053 FX-2): the same gap line in Hinglish. */
+export const REPLY_TAP_GAP_HINGLISH = "Jab bhi aap free hon, 'call me now' type kar dijiye, main aapko call kar lungi.";
+/** not yet confirmed (M053 FX-2): the same gap line in Hindi (Devanagari). */
+export const REPLY_TAP_GAP_HINDI = "जब भी आप फ़्री हों, 'call me now' लिख दीजिए, मैं आपको कॉल कर लूँगी।";
+
+/** The gap line in the candidate's language: never mentions a button (it goes without one). */
+export function tapGapText(language: ChatLanguage): string {
+  return language === 'hi' ? REPLY_TAP_GAP_HINDI : language === 'hinglish' ? REPLY_TAP_GAP_HINGLISH : REPLY_TAP_GAP;
+}
+
 /** The chat offer in the candidate's language (chatLanguageOf); always sent with the Call me now button. */
 export function tapOfferText(language: ChatLanguage): string {
   return language === 'hi' ? REPLY_TAP_OFFER_HINDI : language === 'hinglish' ? REPLY_TAP_OFFER_HINGLISH : REPLY_TAP_OFFER;
@@ -420,6 +432,9 @@ export const TAP_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   REPLY_TAP_OFFER,
   REPLY_TAP_OFFER_HINGLISH,
   REPLY_TAP_OFFER_HINDI,
+  REPLY_TAP_GAP,
+  REPLY_TAP_GAP_HINGLISH,
+  REPLY_TAP_GAP_HINDI,
 ]);
 
 // ---------------------------------------------------------------------------------------------

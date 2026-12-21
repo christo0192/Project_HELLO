@@ -70,6 +70,12 @@ export function firstNameOf(name: string | null): string {
 
 export const SENDER_BOUNDS = Object.freeze({ planLimit: 50, claimLimit: 20, tapFollowupLimit: 20 });
 
+/** M053 FX-8: the half-on check runs once per process (reset only by tests). */
+let tapHalfOnChecked = false;
+export function resetTapHalfOnCheckForTests(): void {
+  tapHalfOnChecked = false;
+}
+
 /**
  * M053: the template for one of Christy's first messages. Cold: `cold`. Warm: `warm_tap` only when the
  * tap side is armed, a tap template name is set and the database answers `tap` for this row; anything
@@ -133,6 +139,18 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
       if (f.status !== 'ok') log('whatsapp_tap_followups_error', { code: String(f.status).slice(0, 48) });
     } catch {
       log('whatsapp_tap_followups_error', { code: 'thrown' });
+    }
+  }
+
+  // M053 FX-8: half on (the database switch on, WHATSAPP_TAP_ENABLED unset): taps are stamped but no urgent
+  // read or follow-up runs. Asked once per process; one code line, no data. Never throws.
+  if (!config.tapEnabled && !tapHalfOnChecked && deps.store.tapOverview !== undefined) {
+    tapHalfOnChecked = true;
+    try {
+      const o = await deps.store.tapOverview(clock().toISOString());
+      if (o.status === 'ok' && o.tap_on === true) log('whatsapp_tap_half_on', {});
+    } catch {
+      // the check is advice only
     }
   }
 

@@ -34,6 +34,9 @@ import {
   BUTTON_CALL_ME_NOW,
   REPLY_TAP_OFFER,
   REPLY_TAP_OFFER_HINDI,
+  REPLY_TAP_GAP,
+  REPLY_TAP_GAP_HINGLISH,
+  REPLY_TAP_GAP_HINDI,
   REPLY_TAP_OFFER_HINGLISH,
   tapOfferText,
 } from '../integrations/whatsapp/texts.js';
@@ -233,7 +236,8 @@ describe('tap on: the prompt', () => {
 describe('tap on: the results', () => {
   it('a now proposal is offer_now, never a state change', async () => {
     for (const say of ["I'm free now, can you call?", 'abhi free hoon', 'call me now please']) {
-      expect(await proposeChatReply(input(say), { runner: runner({ action: 'now', reply: 'Sure!' }) })).toEqual({ kind: 'offer_now' });
+      // FX-2: her own checked words ride along, for the gap where the button cannot go
+      expect(await proposeChatReply(input(say), { runner: runner({ action: 'now', reply: 'Sure!' }) })).toEqual({ kind: 'offer_now', text: 'Sure!' });
     }
     expect(await proposeChatReply(input('abhi call karo', { lane: 'cold', state: 'yes', allowed: ['tomorrow', 'no', 'stop'] }), {
       runner: runner({ action: 'now', reply: '' }),
@@ -355,20 +359,52 @@ describe('tap on: the worker', () => {
     }
     expect(tapOfferText('en')).toBe(REPLY_TAP_OFFER);
   });
-  it('offer_now inside the 30-minute gap: the database answers plain chat, counted as chat', async () => {
-    const s = store({ chatSettleTap: vi.fn(async () => ({ status: 'ok', sent: 'chat', tap: false })) });
-    const r = await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
+  it('FX-2: inside the 30-minute gap (no_offer) her own words go as plain chat, never the offer without its button', async () => {
+    const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'gap', tap: false })) });
+    const r = await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+      propose: vi.fn(async () => ({ kind: 'offer_now' as const, text: 'Sure, happy to help with that.' })) });
+    expect(s.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', 'Sure, happy to help with that.', null, NOW_ISO);
     expect(r.outcomes).toEqual({ chat: 1 });
   });
-  it('a store without chatSettleTap, or 0230 not applied: the same words as a plain reply through chatSettle', async () => {
+  it('FX-2: in the gap with no words (or words naming the button / a call this minute): the gap line, in her language', async () => {
+    for (const [said, words, line] of [
+      ['hello? can we do it now?', undefined, REPLY_TAP_GAP],
+      ['hello? can we do it now?', 'Tap Call me now and I will ring you.', REPLY_TAP_GAP],
+      ['hello? can we do it now?', 'Calling you now!', REPLY_TAP_GAP],
+      ['abhi free hoon, call kar lo na', undefined, REPLY_TAP_GAP_HINGLISH],
+      ['मैं अभी फ्री हूँ, कॉल कर दीजिए', undefined, REPLY_TAP_GAP_HINDI],
+    ] as const) {
+      const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'gap', tap: false })) }, said);
+      await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+        propose: vi.fn(async () => (words === undefined ? { kind: 'offer_now' as const } : { kind: 'offer_now' as const, text: words })) });
+      const sent = (s.chatSettle.mock.calls[0] as unknown[])[3] as string;
+      expect(sent).toBe(line);
+      expect(sent).not.toMatch(/\btap\b|दबा/i);
+      expect([REPLY_TAP_OFFER, REPLY_TAP_OFFER_HINGLISH, REPLY_TAP_OFFER_HINDI]).not.toContain(sent);
+    }
+  });
+  it('FX-2: never the same text twice: after the gap line, the next one in the gap is a no-detail line, listed for staff', async () => {
+    const s = store({
+      chatClaim: vi.fn(async () => ({ status: 'ok', items: [{ ...ITEM, chat: [
+        { from: 'christy', kind: 'text', text: REPLY_TAP_GAP },
+        { from: 'candidate', kind: 'text', text: 'hello? now?' },
+      ] }] })),
+      chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'gap', tap: false })),
+    });
+    await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
+    const call = s.chatSettle.mock.calls[0] as unknown[];
+    expect(call[3]).not.toBe(REPLY_TAP_GAP);
+    expect(call[4]).toBe('handoff');
+  });
+  it('a store without chatSettleTap, or 0230 not applied: her words or the gap line through chatSettle, never the offer text', async () => {
     const missing = store({ chatSettleTap: undefined });
     await runChatTick({ store: missing, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
-    expect(missing.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', REPLY_TAP_OFFER, null, NOW_ISO);
+    expect(missing.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', REPLY_TAP_GAP, null, NOW_ISO);
 
     const notDeployed = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'not_deployed' })) });
     const r = await runChatTick({ store: notDeployed, dailyTurns: 300, tapEnabled: true, clock: CLOCK, propose: vi.fn(async () => ({ kind: 'offer_now' as const })) });
     expect(notDeployed.chatSettleTap).toHaveBeenCalledTimes(1);
-    expect(notDeployed.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', REPLY_TAP_OFFER, null, NOW_ISO);
+    expect(notDeployed.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', REPLY_TAP_GAP, null, NOW_ISO);
     expect(r.outcomes).toEqual({ chat: 1 });
   });
   it('a refused offer settle falls back as any reply does today', async () => {

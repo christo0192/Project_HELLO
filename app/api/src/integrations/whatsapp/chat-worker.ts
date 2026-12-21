@@ -28,7 +28,7 @@
  */
 import { proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { modelTemplateText, renderReply } from './render.js';
-import { chatLanguageOf, nextNoDetailIndex, noDetailText, tapOfferText, wordsStandAlone } from './texts.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, tapGapText, tapOfferText, wordsStandAlone } from './texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from './store.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
@@ -101,6 +101,12 @@ export function readAnswerRows(answer: Json | null | undefined): AnswerRow[] | n
   }
   return out;
 }
+
+/**
+ * FX-2: words that only make sense with the Call me now button, or promise a call this minute, never go
+ * as plain chat in the offer gap (the gap line goes instead).
+ */
+const TAP_PROMISE = /\b(tap|press|button|calling|ring|ringing|right now|call you now)\b|call me now|abhi|अभी|दबा/i;
 
 /**
  * Christy's answers for one thread: bot christy or both, for every job or this job (by title), in list
@@ -218,17 +224,30 @@ export async function runChatTick(deps: {
     if (proposal.kind === 'handoff' && proposal.code) deps.log?.('whatsapp_chat_filtered', { code: proposal.code });
     let settled: Json;
     if (proposal.kind === 'offer_now') {
-      // M053: the fixed offer in her language, as a reply; the database adds the button (or, inside the
-      // 30-minute gap, sends it as plain chat). No chatSettleTap, or 0230 not applied yet: the same words
-      // as a plain reply through today's settle.
+      // M053: the fixed offer in her language, as a reply; the database adds the button. FX-2: when the
+      // button cannot go (inside the 30-minute gap, or no longer offerable) the database settles nothing
+      // and answers `no_offer`; then her own checked words go as plain chat, or the gap line (no button
+      // named), never the "Tap Call me now" offer without its button and never her previous message again.
+      // No chatSettleTap, or 0230 not applied yet: the same plain path.
       kind = 'reply';
-      text = tapOfferText(language);
       const now = clock().toISOString();
       settled = typeof deps.store.chatSettleTap === 'function'
-        ? await deps.store.chatSettleTap(item.thread_id, item.claimed_at, kind, text, null, now)
-        : await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, null, now);
-      if (settled.status === 'not_deployed') {
-        settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, null, now);
+        ? await deps.store.chatSettleTap(item.thread_id, item.claimed_at, kind, tapOfferText(language), null, now)
+        : { status: 'not_deployed' };
+      if (settled.status === 'no_offer' || settled.status === 'not_deployed') {
+        const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
+        const gap = tapGapText(language);
+        if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
+          text = words;
+        } else if (!same(gap)) {
+          text = gap;
+        } else {
+          text = noDetailWords(true);
+          action = 'handoff';
+        }
+        settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
+      } else {
+        text = tapOfferText(language);
       }
     } else {
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());

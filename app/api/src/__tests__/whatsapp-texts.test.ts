@@ -238,6 +238,8 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       'BUTTON_CALL_ME_NOW', 'REPLY_TAP_CALLING', 'REPLY_TAP_SOON', 'REPLY_TAP_OUT_OF_HOURS', 'REPLY_TAP_TOMORROW',
       'REPLY_TAP_BOOKED', 'REPLY_TAP_CLOSED', 'REPLY_TAP_MISSED', 'REPLY_TAP_LAPSED', 'REPLY_TAP_OFFER',
       'REPLY_TAP_OFFER_HINGLISH', 'REPLY_TAP_OFFER_HINDI',
+      // M053 fix round 1 (FX-2): the gap line, no button.
+      'REPLY_TAP_GAP', 'REPLY_TAP_GAP_HINGLISH', 'REPLY_TAP_GAP_HINDI',
     ]);
     const lines = src.split('\n');
     const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);
