@@ -19,6 +19,7 @@ state object: no I/O, no SDK, nothing here logs.  The owner's rules (``briefs/pr
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -773,6 +774,9 @@ def note_subjects(note: Mapping[str, Any]) -> dict[str, str]:
         note.get("hair") != "covered"
     ):
         out["top"] = f"their {colour} {_TYPE_PHRASE[str(kind)]}"
+    elif kind == "jacket_or_blazer" and note.get("hair") != "covered" and small_talk_enabled():
+        # design v2 O9 (R1_LEXY_SMALL_TALK=on): a jacket or blazer counts without a certain colour
+        out["top"] = "their jacket"
     bg = note.get("background_kind")
     if bg not in (None, "unsure"):
         place = {
@@ -2251,7 +2255,11 @@ def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str,
                 "Your glasses look great.")
     if subject == "top":
         top = _top_phrase(n)
-        return (f"Nice {top}, by the way.", f"I like the {top}.") if top else ()
+        if top:
+            return (f"Nice {top}, by the way.", f"I like the {top}.")
+        if _jacket_any_colour(n):  # design v2 O9: the jacket without a certain colour
+            return ("Nice jacket, by the way.", "That's a sharp jacket.")
+        return ()
     if subject == "background" and n.get("background_kind") in _BG_LINES:
         return ("Nice background, by the way.", "Your background looks good.")
     if subject == "lighting" and n.get("lighting") == "good":
@@ -2274,6 +2282,44 @@ def compliment_lines(subject: str, note: Mapping[str, Any] | None) -> tuple[str,
     if subject == "overall_look" and n.get("overall_look") in ("formal", "smart_casual"):
         return ("You look sharp today.", "You look smart today.")
     return ()
+
+
+def small_talk_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """``R1_LEXY_SMALL_TALK`` is exactly ``on`` (trimmed, any case); anything else is off (the
+    session logs an invalid word once, ``r1_identity_episode.switch_on``)."""
+    raw = os.getenv("R1_LEXY_SMALL_TALK") if environ is None else environ.get("R1_LEXY_SMALL_TALK")
+    return isinstance(raw, str) and raw.strip().lower() == "on"
+
+
+def _jacket_any_colour(n: Mapping[str, Any]) -> bool:
+    return (
+        n.get("top_type") == "jacket_or_blazer" and n.get("hair") != "covered"
+        and n.get("top_colour") in (None, "unsure", "multicoloured") and small_talk_enabled()
+    )
+
+
+#: design v2 O9: the fixed compliment order (the same notes always give the same pick)
+RANK_ORDER = (
+    "top", "glasses", "background", "lighting", "smile", "hair", "accessories", "facial_hair",
+    "overall_look",
+)
+
+
+def rank_subjects(subjects: Sequence[str] | Mapping[str, Any]) -> list[str]:
+    """The subjects in ``RANK_ORDER`` (MEASURED before UNMEASURED at an equal rank)."""
+    def key(subject: str) -> tuple[int, int, str]:
+        rank = RANK_ORDER.index(subject) if subject in RANK_ORDER else len(RANK_ORDER)
+        return rank, 0 if subject in MEASURED else 1, subject
+
+    return sorted(list(subjects), key=key)
+
+
+def ranked_pick(lines: Sequence[str], seed: str) -> str:
+    """One of ``lines``, the same for the same ``seed`` (no randomness: design v2 O9)."""
+    value = 0x811C9DC5  # FNV-1a (32-bit): stable across runs, standard library only
+    for byte in seed.encode("utf-8"):
+        value = ((value ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return lines[value % len(lines)]
 
 
 def scene_answer(note: Mapping[str, Any] | None, topic: str | None,
@@ -2407,7 +2453,8 @@ __all__ = [
     "AppearanceTerm", "SCENE_BRIDGES", "SCENE_OPENERS", "SPOKEN_ITEMS", "accuses",
     "accuses_any_turn", "answer_facts", "article", "fact_lines", "scene_answer",
     "wearing_claim",
-    "appearance_trigger", "compliment_lines", "fallback_line",
+    "appearance_trigger", "compliment_lines", "fallback_line", "rank_subjects", "ranked_pick",
+    "small_talk_enabled",
     "hair_visible", "note_fact", "plain_trigger", "short_unsure", "sight_pure",
     "sight_vocabulary", "usable_note", "appearance_terms", "certain", "certain_subjects",
     "closed_world", "eligible", "find", "note_subjects", "noun_subjects", "option_block",
