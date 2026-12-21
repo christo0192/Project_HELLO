@@ -22,7 +22,12 @@ export type WhatsappChoice =
   /** "Call me later" on the STOP confirmation (W11): keep the application, no do-not-call. */
   | 'later'
   /** "Call me" on a "not interested?" confirmation: the candidate does want the call. */
-  | 'keep';
+  | 'keep'
+  /**
+   * M053 "Call me now" (tap to call). Only a button payload carries it: the inbound code turns it into
+   * `{ choice: 'yes', tap: true }`, so the database never sees `now` as a choice.
+   */
+  | 'now';
 
 export interface WhatsappButton {
   /** The label the candidate sees. */
@@ -357,12 +362,77 @@ export function withHandoff(text: string, contact: string | null | undefined): s
 }
 
 // ---------------------------------------------------------------------------------------------
+// M053 "Call me now" (tap to call). Every text here is a PROPOSAL the owner and Legal have not read.
+// Fixed replies are English (a tap has no language); the chat offer follows the candidate's language.
+// The 9 AM / 9 PM in the texts are the calling window (phone_ist_window_open: 09:00 to 21:00 IST).
+// ---------------------------------------------------------------------------------------------
+
+/** not yet confirmed (M053 design 4.3): the reply button and the tap template's first quick reply. */
+export const BUTTON_CALL_ME_NOW = 'Call me now';
+
+/**
+ * not yet confirmed (M053 design 4.1, PROPOSAL for Meta `christy_warm_tap_v1`): the warm notice with the
+ * Call me now button. The owner submits it in Meta after Legal reads it; Meta approves by exact body.
+ */
+export const WARM_TAP_TEMPLATE_BODY =
+  "Hi {{1}}, this is Christy from Interview Kickstart. Thank you for your interest in the {{2}} role. I'd like to call you on this number for a short phone screening. Tap Call me now whenever you're free and I'll call you within a couple of minutes. If you don't tap, I'll call you in about 2 hours (after 9 AM tomorrow if that is past our calling hours). The call is recorded so the hiring team can review it.";
+
+/** not yet confirmed (M053): a tap that is being dialled now. */
+export const REPLY_TAP_CALLING = 'Calling you now. Your phone should ring within a couple of minutes.';
+/** not yet confirmed (M053): a tap that cannot be dialled this minute (hold, halt, pacing, prerequisites). */
+export const REPLY_TAP_SOON = "Thank you. I can't call you this minute, but I'll call you as soon as I can, between 9 AM and 9 PM.";
+/** not yet confirmed (M053): a tap outside calling hours. */
+export const REPLY_TAP_OUT_OF_HOURS = "Thank you. I can call only between 9 AM and 9 PM. I'll call you after 9 AM.";
+/** not yet confirmed (M053): a tap after today's dials for this person are used up. */
+export const REPLY_TAP_TOMORROW = "Thank you. I can't call you again today, so I'll call you tomorrow between 9 AM and 9 PM.";
+/** not yet confirmed (M053): a tap while a call is already booked. */
+export const REPLY_TAP_BOOKED = "You already have a call booked with me. I'll call you then.";
+/** not yet confirmed (M053): a tap that can never be served (closed, do-not-call, call limits); the team sees it. */
+export const REPLY_TAP_CLOSED = "Sorry, I can't call you about this role now. Our hiring team will see your message.";
+/** not yet confirmed (M053): the call after a tap was not answered; sent with the Call me now button. */
+export const REPLY_TAP_MISSED = "Sorry I missed you. Tap Call me now when you're free and I'll call you again.";
+/** not yet confirmed (M053): no call could be placed within the tap's 10 minutes; sent with the button. */
+export const REPLY_TAP_LAPSED = "Sorry, I couldn't call you just now. Tap Call me now when you're free and I'll try again.";
+/** not yet confirmed (M053): the chat offer when the candidate wants the call now (English), with the button. */
+export const REPLY_TAP_OFFER = 'Shall I call you now? Tap Call me now and your phone will ring within a couple of minutes.';
+/** not yet confirmed (M053): the same offer in Hinglish. */
+export const REPLY_TAP_OFFER_HINGLISH = 'Kya main abhi call karun? Call me now tap kijiye, do-teen minute mein phone aayega.';
+/** not yet confirmed (M053): the same offer in Hindi (Devanagari). */
+export const REPLY_TAP_OFFER_HINDI = 'क्या मैं अभी कॉल करूँ? Call me now दबाइए, दो-तीन मिनट में फ़ोन आएगा।';
+
+/** The chat offer in the candidate's language (chatLanguageOf); always sent with the Call me now button. */
+export function tapOfferText(language: ChatLanguage): string {
+  return language === 'hi' ? REPLY_TAP_OFFER_HINDI : language === 'hinglish' ? REPLY_TAP_OFFER_HINGLISH : REPLY_TAP_OFFER;
+}
+
+/** Every M053 tap text a candidate can read, for tests and for the owner's review. */
+export const TAP_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
+  WARM_TAP_TEMPLATE_BODY,
+  BUTTON_CALL_ME_NOW,
+  REPLY_TAP_CALLING,
+  REPLY_TAP_SOON,
+  REPLY_TAP_OUT_OF_HOURS,
+  REPLY_TAP_TOMORROW,
+  REPLY_TAP_BOOKED,
+  REPLY_TAP_CLOSED,
+  REPLY_TAP_MISSED,
+  REPLY_TAP_LAPSED,
+  REPLY_TAP_OFFER,
+  REPLY_TAP_OFFER_HINGLISH,
+  REPLY_TAP_OFFER_HINDI,
+]);
+
+// ---------------------------------------------------------------------------------------------
 // Lexy (M052): the WhatsApp invite to the AI interview on Google Meet, and her fixed replies.
 // Interface for the sender and the inbound code: C:/tmp/m051-whatsapp-both/if-words.md.
 // ---------------------------------------------------------------------------------------------
 
-/** Every Meta template this number sends. `warm` and `cold` are Christy's, the `lexy_*` ones Lexy's. */
-export type WhatsappTemplateKey = WhatsappLane | 'lexy_invite' | 'lexy_reminder';
+/**
+ * Every Meta template this number sends. `warm` and `cold` are Christy's, the `lexy_*` ones Lexy's.
+ * `warm_tap` (M053) is Christy's warm notice with the Call me now button; NO default name: it is sent
+ * only while WHATSAPP_TEMPLATE_WARM_TAP names an approved template.
+ */
+export type WhatsappTemplateKey = WhatsappLane | 'lexy_invite' | 'lexy_reminder' | 'warm_tap';
 
 /** One template button in Meta order. A URL button sends nothing back; it opens the page. */
 export type WhatsappTemplateButtonSpec =
@@ -385,7 +455,12 @@ export interface WhatsappTemplateSpec {
   /** Invented sample values Meta requires when the template is submitted. */
   samples: readonly [string, string];
   /** The setting that overrides `name`. */
-  envName: 'WHATSAPP_TEMPLATE_WARM' | 'WHATSAPP_TEMPLATE_COLD' | 'WHATSAPP_TEMPLATE_LEXY_INVITE' | 'WHATSAPP_TEMPLATE_LEXY_REMINDER';
+  envName:
+    | 'WHATSAPP_TEMPLATE_WARM'
+    | 'WHATSAPP_TEMPLATE_COLD'
+    | 'WHATSAPP_TEMPLATE_LEXY_INVITE'
+    | 'WHATSAPP_TEMPLATE_LEXY_REMINDER'
+    | 'WHATSAPP_TEMPLATE_WARM_TAP';
   /** The owner and Legal approved the body. */
   approved: boolean;
 }
@@ -462,6 +537,27 @@ const CHRISTY_SPECS: Readonly<Record<WhatsappLane, WhatsappTemplateSpec>> = Obje
   cold: Object.freeze(christySpec('cold')),
 });
 
+/**
+ * M053: the warm notice with the Call me now button (PROPOSAL, not approved). Empty `name` = no default:
+ * sent only while WHATSAPP_TEMPLATE_WARM_TAP names the approved Meta template (client.ts templateNameFor).
+ * Quick replies in Meta order: Call me now (0), Call me tomorrow (1), Don't call me (2).
+ */
+const WARM_TAP: WhatsappTemplateSpec = Object.freeze({
+  key: 'warm_tap',
+  name: '',
+  language: 'en',
+  category: 'UTILITY',
+  body: WARM_TAP_TEMPLATE_BODY,
+  buttons: Object.freeze([
+    Object.freeze({ type: 'quick_reply', index: 0, label: BUTTON_CALL_ME_NOW, choice: 'now' }),
+    Object.freeze({ type: 'quick_reply', index: 1, label: BUTTON_CALL_ME_TOMORROW, choice: 'tomorrow' }),
+    Object.freeze({ type: 'quick_reply', index: 2, label: BUTTON_DONT_CALL_ME, choice: 'stop' }),
+  ]) as readonly WhatsappTemplateButtonSpec[],
+  samples: Object.freeze(['Priya', 'Sales Development Representative']) as readonly [string, string],
+  envName: 'WHATSAPP_TEMPLATE_WARM_TAP',
+  approved: false,
+}) as WhatsappTemplateSpec;
+
 /** Any template by key, in the shared shape. */
 export function templateSpec(key: WhatsappTemplateKey): WhatsappTemplateSpec {
   switch (key) {
@@ -472,6 +568,8 @@ export function templateSpec(key: WhatsappTemplateKey): WhatsappTemplateSpec {
       return LEXY_INVITE;
     case 'lexy_reminder':
       return LEXY_REMINDER;
+    case 'warm_tap':
+      return WARM_TAP;
   }
 }
 
@@ -713,4 +811,5 @@ export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   CONFIRM_YES.body,
   CONFIRM_NO.body,
   CONFIRM_TOMORROW.body,
+  ...TAP_CANDIDATE_TEXTS,
 ]);

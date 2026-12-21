@@ -21,6 +21,10 @@
  *     both bots per IST day; WHATSAPP_LEXY_DAILY_CAP bounds Lexy and WHATSAPP_CHRISTY_RESERVE is the part
  *     Lexy may not use while a Christy lane is on. The reminder is planned only while
  *     WHATSAPP_TEMPLATE_LEXY_REMINDER names a template (no default: Meta must approve it first).
+ *   - M053 "Call me now": WHATSAPP_TAP_ENABLED=true arms the API side (the tap template choice, the
+ *     missed / lapsed follow-ups, the chat offer, the urgent read). The database switch
+ *     (whatsapp_control.tap_on) must be on as well. The warm notice uses the tap template only while
+ *     WHATSAPP_TEMPLATE_WARM_TAP names the approved Meta template (no default).
  *
  * Read lazily from an injectable env map, never at import, and never throws.
  *
@@ -53,6 +57,8 @@ const _contractVisibleEnvReads = [
   process.env.WHATSAPP_TEMPLATE_LEXY_REMINDER,
   process.env.WHATSAPP_LEXY_DAILY_CAP,
   process.env.WHATSAPP_CHRISTY_RESERVE,
+  process.env.WHATSAPP_TAP_ENABLED,
+  process.env.WHATSAPP_TEMPLATE_WARM_TAP,
 ];
 void _contractVisibleEnvReads;
 
@@ -95,6 +101,10 @@ export interface WhatsappConfig {
   handoffContact: string | null;
   /** Model turns per IST day across all threads. */
   chatDailyTurns: number;
+  /** M053: WHATSAPP_TAP_ENABLED === 'true' arms "Call me now" on the API side. Default false. */
+  tapEnabled: boolean;
+  /** M053: the approved Meta name of the tap warm notice. NO default: null = the tap template is never sent. */
+  templateWarmTap: string | null;
 }
 
 function secret(v: string | undefined): string | null {
@@ -149,6 +159,8 @@ export function loadWhatsappConfig(source: NodeJS.ProcessEnv = process.env): Wha
     warmInFlight: int(source.WHATSAPP_WARM_IN_FLIGHT, 15, 1, 200),
     handoffContact: plain(source.WHATSAPP_HANDOFF_CONTACT, /^[^\r\n]{1,120}$/),
     chatDailyTurns: int(source.WHATSAPP_CHAT_DAILY_TURNS, 300, 0, 100000),
+    tapEnabled: source.WHATSAPP_TAP_ENABLED === 'true',
+    templateWarmTap: plain(source.WHATSAPP_TEMPLATE_WARM_TAP, /^[a-z0-9_]{1,512}$/),
   };
 }
 
@@ -216,6 +228,8 @@ export function describeWhatsappConfig(c: WhatsappConfig): Record<string, boolea
     lexyDailyCap: c.lexyDailyCap,
     christyReserve: c.christyReserve,
     lexyReminder: c.templateLexyReminder !== null,
+    tapEnabled: c.tapEnabled,
+    warmTap: c.templateWarmTap !== null,
     warmInFlight: c.warmInFlight,
     graphVersion: c.graphVersion,
   };
