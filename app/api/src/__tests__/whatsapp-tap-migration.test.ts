@@ -171,6 +171,30 @@ describe('the challenge fixes (challenge.md, rulings R-2)', () => {
   });
 });
 
+describe('the drift script (scripts/verify-prod-function-drift.sh)', () => {
+  const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
+  const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
+  const ours = checks.slice(-9);
+  it('appends nine 0230 checks at the end, each token in the 0230 body and (re-declared) in no earlier body', () => {
+    expect(ours.map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
+      'phone_whatsapp_gate', 'whatsapp_apply_action', 'whatsapp_record_inbound', 'whatsapp_plan', 'whatsapp_wait_until',
+      'list_phone_wa_tap_due', 'whatsapp_tap_press', 'whatsapp_tap_apply', 'whatsapp_chat_settle_tap',
+    ]);
+    for (const c of ours) {
+      const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];
+      expect(bodyIn(SQL, name!), c).toContain(token!);
+      if (REDECLARED.some(([n]) => n === name)) expect(newestBefore(name!).body, c).not.toContain(token!);
+    }
+  });
+  it('keeps every earlier check line as it was (the earlier tokens of the re-declared five still hold)', () => {
+    for (const c of checks.slice(0, -9)) {
+      const m = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c);
+      if (!m || !REDECLARED.some(([n]) => n === m[1])) continue;
+      expect(bodyIn(SQL, m[1]!), c).toContain(m[2]!);
+    }
+  });
+});
+
 describe('posture', () => {
   it('declares exactly the new functions plus the five re-declared ones', () => {
     expect(declared(SQL).sort()).toEqual([...NEW_FUNCTIONS, ...REDECLARED.map(([n]) => n)].sort());
