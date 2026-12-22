@@ -33,7 +33,13 @@ interface LevelEntry {
   topic_id: string; title: string; level: number | null;
   criteria: 'met' | 'not_met' | 'unclear' | null; confirmed: boolean;
 }
-interface ReviewGate { checks: { topic_id: string; title: string; result: 'met' | 'not_met' | 'unclear'; confirmed: boolean }[] }
+// G7.5 (M5): applyScorecard needs the must-have ids from the script. ASSUMED here: they are passed as
+// `gate.must_have_topic_ids` (the ledger also marks them with block 'qualify'); align if the builder takes
+// the script or an id list another way.
+interface ReviewGate {
+  checks: { topic_id: string; title: string; result: 'met' | 'not_met' | 'unclear'; confirmed: boolean }[];
+  must_have_topic_ids?: string[];
+}
 type ApplyScorecard = (levels: LevelEntry[], ledger: unknown, scorecard: ScorecardJson, gate: ReviewGate) => unknown;
 const scorecardExports = scorecardModule as unknown as Record<string, unknown>;
 function applyScorecardFn(): ApplyScorecard {
@@ -67,6 +73,8 @@ type Level = 1 | 2 | 3 | 4 | 5;
 interface T {
   id: string; block: Block; status: TopicStatus; title?: string;
   level?: Level | null; criteria?: 'met' | 'not_met' | 'unclear' | null; confirmed?: boolean;
+  /** a must-have the after-call review gave no reading for (absent from gate.checks) */
+  noReading?: boolean;
 }
 type EndReason = 'completed' | 'time' | 'gate_failed' | 'candidate_end' | 'candidate_left' | 'silence' | 'system';
 interface Gate { status: 'not_run' | 'passed' | 'failed'; failed_topic_id: string | null; confirmed: boolean; heard: string | null }
@@ -111,7 +119,8 @@ function levelsOf(s: Scenario): LevelEntry[] {
 }
 function reviewGateOf(s: Scenario): ReviewGate {
   return {
-    checks: s.topics.filter((t) => t.block === 'qualify').map((t) => ({
+    must_have_topic_ids: s.topics.filter((t) => t.block === 'qualify').map((t) => t.id),
+    checks: s.topics.filter((t) => t.block === 'qualify' && !t.noReading).map((t) => ({
       topic_id: t.id, title: t.title ?? `Topic ${t.id.slice(2)}`, result: t.criteria ?? 'unclear', confirmed: t.confirmed ?? false,
     })),
   };
@@ -927,9 +936,31 @@ describe('V6: a must-have the review reads as not met without confirmation caps 
     const s = ratedCore(2, () => covered(2));
     expect(run({ ...s, topics: [check({ criteria: 'not_met', confirmed: false }), ...s.topics] }).outcome).toBe('reject');
   });
-  it('a must-have the review reads as unclear does not cap', () => {
+  // G7.5 (M5) reverses the earlier "unclear does not cap": any must-have that is not `met` and not a
+  // confirmed `not_met` caps at Borderline with gate_unconfirmed.
+  it('a must-have the review reads as unclear caps at Borderline with gate_unconfirmed (G7.5 M5)', () => {
     const s = ratedCore(2, () => covered(5));
-    expect(run({ ...s, topics: [check({ criteria: 'unclear' }), ...s.topics] }).outcome).toBe('select');
+    const r = run({ ...s, topics: [check({ criteria: 'unclear' }), ...s.topics] });
+    expect(r.outcome).toBe('borderline');
+    expect(r.codes).toContain('gate_unconfirmed');
+  });
+  it('a must-have with no review reading at all caps at Borderline with gate_unconfirmed (G7.5 M5)', () => {
+    const s = ratedCore(2, () => covered(5));
+    const r = run({ ...s, topics: [check({ noReading: true }), ...s.topics] });
+    expect(r.outcome).toBe('borderline');
+    expect(r.codes).toContain('gate_unconfirmed');
+  });
+  it('a must-have with criteria null caps at Borderline (no reading)', () => {
+    const s = ratedCore(2, () => covered(5));
+    expect(run({ ...s, topics: [check({ criteria: null }), ...s.topics] }).outcome).toBe('borderline');
+  });
+  it('a must-have read as met does not cap', () => {
+    const s = ratedCore(2, () => covered(5));
+    expect(run({ ...s, topics: [check({ criteria: 'met' }), ...s.topics] }).outcome).toBe('select');
+  });
+  it('an unclear must-have does not raise a Reject', () => {
+    const s = ratedCore(2, () => covered(2));
+    expect(run({ ...s, topics: [check({ criteria: 'unclear' }), ...s.topics] }).outcome).toBe('reject');
   });
   it('in every generated scenario, Select never stands with an unconfirmed not-met must-have', () => {
     const rand = seeded(17);
