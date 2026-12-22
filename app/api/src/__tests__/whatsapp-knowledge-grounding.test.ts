@@ -340,3 +340,23 @@ describe('M057 quality round: promises of details later, only on a turn with kno
     expect(again.kind === 'reply' && again.text.includes(PAY)).toBe(false);
   });
 });
+
+describe('M057 quality round: the pay pointer and the booking-page line', () => {
+  it('pay asked again: the pointer leads her words unless they already point back; never the line again', async () => {
+    const payK = k({ payText: PAY, payItemId: id(31) });
+    const chat = (latest: string): ChatInput => ({ ...christy(latest, payK), chat: [
+      { from: 'christy', text: 'Hi {name}, this is Christy from Interview Kickstart.' }, { from: 'candidate', text: 'Salary?' }, { from: 'christy', text: PAY }, { from: 'candidate', text: latest },
+    ] });
+    expect(await proposeChatReply(chat('CTC kitna hai?'), { runner: answering({ action: 'reply', reply: 'Baaki kisi cheez mein madad kar sakti hoon?' }) }))
+      .toEqual({ kind: 'reply', text: 'Pay ki jo details mere paas hain, woh upar wale message mein hain. Baaki kisi cheez mein madad kar sakti hoon?' });
+    expect(await proposeChatReply(chat('What about in-hand?'), { runner: answering({ action: 'reply', reply: 'That is all I have, as shared above. Anything else?' }) }))
+      .toEqual({ kind: 'reply', text: 'That is all I have, as shared above. Anything else?' });
+  });
+
+  it('Lexy names HIKU herself: the booking-page line is not added a second time', async () => {
+    const r = await proposeLexyReply(lexy('Is the booking link genuine?', k({ website: SITE })), {
+      runner: answering({ action: 'website', reply: 'Yes, it is the official booking page. It runs on HIKU, the hiring platform Interview Kickstart uses.' }),
+    });
+    expect(r).toEqual({ kind: 'reply', text: `Yes, it is the official booking page. It runs on HIKU, the hiring platform Interview Kickstart uses.\n${websiteLine('en', SITE)}`, website: true });
+  });
+});

@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { runKnowledgeTry, type KnowledgeTryRequest } from '../integrations/whatsapp/knowledge-try.js';
 import type { KnowledgeTryStore } from '../integrations/whatsapp/knowledge-store.js';
 import type { Json } from '../integrations/whatsapp/store.js';
+import { settleArgs } from '../integrations/whatsapp/lexy-chat-worker.js';
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const id = (n: number) => `0a100000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -231,8 +232,10 @@ describe('M057 Try it', () => {
       store: onlyTryItems().store, runner: runnerAnswering({ action: 'reply', reply: 'The office is in HSR Layout, Bengaluru.' }).runner, log: () => undefined,
     });
     if ('error' in again) throw new Error('unexpected');
-    expect(again.outcome).toBe('no_detail');
-    expect(again.messages[0]!.text).not.toBe('The office is in HSR Layout, Bengaluru.');
+    // Quality round: on a knowledge turn the same answer goes again after a short lead (it answers "where again?"),
+    // never twice as it was and never as "no answer".
+    expect(again.outcome).toBe('reply');
+    expect(again.messages[0]!.text).toBe('As I mentioned: The office is in HSR Layout, Bengaluru.');
     const twice = await runKnowledgeTry({ ...REQ, chat: [{ from: 'bot', text: 'Sure. Fixed pay is 4.5 LPA.' }, { from: 'candidate', text: 'What is the salary?' }] }, {
       store: onlyTryItems(read).store, runner: runnerAnswering({ action: 'unknown', reply: '' }).runner, log: () => undefined,
     });
@@ -255,5 +258,23 @@ describe('M057 Try it', () => {
     if ('error' in notPay) throw new Error('unexpected');
     expect(notPay.messages).toEqual([{ by: 'bot', kind: 'chat', text: 'Yes, shifts are 10 AM to 7 PM.' }]);
     expect(notPay.pay_reason).toBe("Not sent: the candidate's message is not a question about pay.");
+  });
+});
+
+describe('M057 quality round: one item answering two questions', () => {
+  it('a reply word for word as the previous one goes again after a short lead on a knowledge turn (worker and Try it), never as "no answer"', async () => {
+    const K1 = 'The phone call takes about 10 minutes. It covers your work experience and when you can join.';
+    const read: Json = { ...ANSWER, items: [...(ANSWER.items as unknown[]), { id: id(4), heading: 'the_call', kind: 'note', question: null, text: K1, is_pay: false }] };
+    const out = await runKnowledgeTry({ ...REQ, chat: [{ from: 'candidate', text: 'How long is the call?' }, { from: 'bot', text: K1 }, { from: 'candidate', text: 'What will you ask on the call?' }] }, {
+      store: onlyTryItems(read).store, runner: runnerAnswering({ action: 'reply', reply: K1 }).runner, log: () => undefined,
+    });
+    if ('error' in out) throw new Error('unexpected');
+    expect(out.messages).toEqual([{ by: 'bot', kind: 'chat', text: `As I mentioned: ${K1}` }]);
+    // Lexy's settle does the same with knowledge, and swaps to the no-detail line without it (as before).
+    const input = { job: { title: 'Inside Sales Associate', description: '' }, inviteStatus: 'not_booked' as const, approvedAnswers: [],
+      chat: [{ from: 'candidate' as const, text: 'Which language?' }, { from: 'lexy' as const, text: 'It is in English.' }, { from: 'candidate' as const, text: 'So not Hindi?' }] };
+    const kn = { items: [{ id: id(5), heading: 'the_interview' as const, question: null, text: 'The interview is in English.' }], payText: null, payItemId: null, website: null };
+    expect(settleArgs({ kind: 'reply', text: 'It is in English.' }, { ...input, knowledge: kn })).toEqual({ kind: 'reply', text: 'As I mentioned: It is in English.', action: null, topic: null });
+    expect(settleArgs({ kind: 'reply', text: 'It is in English.' }, input).kind).toBe('unknown');
   });
 });

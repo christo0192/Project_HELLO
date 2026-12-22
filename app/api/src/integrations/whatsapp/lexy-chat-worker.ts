@@ -19,8 +19,8 @@
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
 import type { ClaimedLexyChat, LexyStore } from './store.js';
-import { candidateAsked } from './chat.js';
-import { chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
+import { candidateAsked, repeatsKnowledgeAnswer } from './chat.js';
+import { asSaidText, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
 import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
@@ -134,7 +134,11 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettle
   switch (p.kind) {
     case 'reply':
       // M057: a code-written pay or website line asked for again is answered again, never swapped.
-      if (same(p.text) && p.pay !== true && p.website !== true) return noDetail('other', last, latest, true);
+      if (same(p.text) && p.pay !== true && p.website !== true) {
+        // M057 quality round: with knowledge, one item answering two questions goes again after a short lead.
+        if (repeatsKnowledgeAnswer(p.text, input?.knowledge, trailingCandidate(input))) return { kind: 'reply', text: `${asSaidText(chatLanguageOf(latest))} ${p.text}`.slice(0, 1000), action: null, topic: null };
+        return noDetail('other', last, latest, true);
+      }
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
     case 'send_link':
       return {

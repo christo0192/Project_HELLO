@@ -27,12 +27,13 @@
  * `chatSettleTap` settles the offer text as a plain reply. FX-11: when the call is already on its way the
  * database answers `calling` and queues nothing; then only her own checked words go, or nothing.
  */
-import { candidateAsked, mayPromiseCall, proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
+import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_ALREADY_NO,
   REPLY_ALREADY_YES,
+  asSaidText,
   chatLanguageOf,
   chatLimitText,
   nextNoDetailIndex,
@@ -269,9 +270,14 @@ export async function runChatTick(deps: {
       text = proposal.text.slice(0, 1000);
       // M057: a code-written pay or website line asked for again is answered again, never swapped.
       if (same(text) && proposal.pay !== true && proposal.website !== true) {
-        // The same words again: the next no-detail line instead, listed for staff.
-        text = noDetailWords(true);
-        action = 'handoff';
+        if (repeatsKnowledgeAnswer(text, knowledge, trailingCandidate)) {
+          // M057 quality round: with knowledge, one item answers two questions; it goes again after a short lead.
+          text = `${asSaidText(language)} ${text}`.slice(0, 1000);
+        } else {
+          // The same words again: the next no-detail line instead, listed for staff.
+          text = noDetailWords(true);
+          action = 'handoff';
+        }
       }
     }
     if (proposal.kind === 'handoff') {

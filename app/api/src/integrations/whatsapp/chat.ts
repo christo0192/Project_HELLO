@@ -1357,6 +1357,15 @@ export function candidateAsked(text: string | null | undefined): boolean {
   return typeof text === 'string' && (QUESTION.test(text) || REQUEST.test(text));
 }
 
+/**
+ * M057 quality round (simulation problem 1): a reply word for word as her previous message, on a turn with Bot
+ * knowledge items, to a new question, that is not a "no detail" line: one item answering two questions. Without
+ * knowledge this is never true (the turn is as before).
+ */
+export function repeatsKnowledgeAnswer(text: string, knowledge: TurnKnowledge | undefined, trailing: readonly string[]): boolean {
+  return knowledge !== undefined && knowledge.items.length > 0 && !saysNoDetail(text) && trailing.some((t) => candidateAsked(t));
+}
+
 /** Christy's last message before the candidate's newest ones. */
 function lastChristyText(p: PreparedInput): string | null {
   for (let i = p.chat.length - 1; i >= 0; i -= 1) if (p.chat[i].from === 'christy') return p.chat[i].text;
@@ -1527,9 +1536,25 @@ function finishKnowledgeTurn(core: ChatResult, p: PreparedInput): ChatResult {
  * words (money and "no detail" sentences left out), or a short pointer to the message above.
  */
 function pointerTurn(core: ChatResult, p: PreparedInput): ChatResult {
-  if (p.payMode !== 'sent' || !asksForPay(p.latest) || core.kind !== 'handoff') return core;
-  const words = joinKnowledgeLines(core.text ?? null, '', null, true).trim();
-  return { kind: 'reply', text: words !== '' ? words : payPointerText(chatLanguageOf(p.latest)) };
+  if (p.payMode !== 'sent' || !asksForPay(p.latest) || (core.kind !== 'handoff' && core.kind !== 'reply')) return core;
+  return { kind: 'reply', text: withPayPointer(core.text ?? null, chatLanguageOf(p.latest)) };
+}
+
+/** "above", "earlier", "upar", "pehle", "ऊपर", "पिछले": her words already point to the pay line. */
+const POINTS_BACK = /\b(?:above|earlier|previous|before|already|upar|pehle|pichhle|pichle)\b|ऊपर|पिछले|पहले/i;
+/**
+ * M057 quality round (simulation problem 2): pay asked again after the line went. Her words without money and
+ * "no detail" sentences; the pointer leads unless her words already point back to the line.
+ */
+export function withPayPointer(words: string | null, language: ChatLanguage): string {
+  // Her words already point back to the line: they go, without any sentence that states an amount.
+  if (words !== null && POINTS_BACK.test(words)) {
+    const kept = sentencesOf(words.trim()).filter((x) => !statesMoney(x) && bareAmounts(x).length === 0).join(' ').trim();
+    if (kept !== '' && POINTS_BACK.test(kept)) return kept;
+  }
+  const own = joinKnowledgeLines(words, '', null, true).trim();
+  const pointer = payPointerText(language);
+  return own === '' ? pointer : `${pointer} ${own}`;
 }
 
 async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: ChatTurn): Promise<ChatResult> {

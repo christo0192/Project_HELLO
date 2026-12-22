@@ -953,6 +953,17 @@ export function payPointerText(language: ChatLanguage): string {
 }
 
 /**
+ * not yet confirmed (M057 quality round, simulation problem 1): on a turn with Bot knowledge, the model's answer is
+ * word for word her previous message (one item answers two questions: "How long is the call?", then "What will
+ * you ask on it?"). It goes again after this lead, never swapped for a "no answer" line.
+ */
+export function asSaidText(language: ChatLanguage): string {
+  if (language === 'hinglish') return 'Jaisa maine bataya:';
+  if (language === 'hi') return '\u091c\u0948\u0938\u093e \u092e\u0948\u0902\u0928\u0947 \u092c\u0924\u093e\u092f\u093e:';
+  return 'As I mentioned:';
+}
+
+/**
  * not yet confirmed (M057 quality round, simulation problem 4): sent by code with the website line when a Lexy
  * candidate asks whether the link or the company is genuine. The booking page is on HIKU's address, not the
  * company website's, and a careful candidate notices.

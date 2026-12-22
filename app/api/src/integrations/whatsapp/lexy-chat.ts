@@ -55,6 +55,7 @@ import {
   TEAM_NOTE,
   teamLineForModel,
   promisesLater,
+  withPayPointer,
   withoutLinkRefusal,
 } from './chat.js';
 import {
@@ -68,7 +69,6 @@ import {
   LEXY_LINK_LINE_1,
   bookingDomainLine,
   chatLanguageOf,
-  payPointerText,
   websiteLine,
 } from './texts.js';
 import {
@@ -694,16 +694,17 @@ function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared): LexyChatRes
   if (core.kind === 'confirm') return core;
   if (!pay && !site) {
     // Fix round (review B2): pay asked again right after the line went: her words, or a short pointer.
-    if (p.payMode !== 'sent' || !asksForPay(p.latest) || core.kind !== 'unknown') return core;
-    const own = joinKnowledgeLines(core.text ?? null, '', null, true).trim();
-    return { kind: 'reply', text: own !== '' ? own : payPointerText(chatLanguageOf(p.latest)) };
+    if (p.payMode !== 'sent' || !asksForPay(p.latest) || (core.kind !== 'unknown' && core.kind !== 'reply')) return core;
+    return { kind: 'reply', text: withPayPointer(core.text ?? null, chatLanguageOf(p.latest)) };
   }
   // Fix round (review minor 6): the website line with a "no detail" answer keeps it one: the no-detail line
   // still follows and the question is still listed for staff.
   const language = chatLanguageOf(p.latest);
   // Quality round (simulation problem 4): asked whether the link or the company is genuine, the line that the
   // booking page runs on HIKU (so its address differs from the website's) goes with the website line.
-  const siteLine = site ? (GENUINE_ASK.test(p.latest) ? `${websiteLine(language, k.website as string)}\n${bookingDomainLine(language)}` : websiteLine(language, k.website as string)) : null;
+  // Not when her own words already say it (the booking fact names HIKU).
+  const saysHiku = /\bHIKU\b/.test(core.kind === 'reply' || core.kind === 'send_link' || core.kind === 'unknown' ? (core.text ?? '') : '');
+  const siteLine = site ? (GENUINE_ASK.test(p.latest) && !saysHiku ? `${websiteLine(language, k.website as string)}\n${bookingDomainLine(language)}` : websiteLine(language, k.website as string)) : null;
   if (core.kind === 'unknown' && !pay) {
     const line = siteLine as string;
     const kept = withoutLinkRefusal(core.text ?? null, language);
