@@ -240,6 +240,8 @@ describe('rename', () => {
       expect(r.status).toBe(404);
       expect(r.body).toEqual({ error: { code: 'not_found' } });
     }
+    // A stranger gets the 404 even with a body that would be refused for the owner.
+    expect((await as(request(app).patch(`/api/hiku/conversations/${id}`), T.int).send({ title: '' })).status).toBe(404);
     expect(await listTitles(app)).toEqual(['New chat']);
     // A viewer never reaches it; a person Hiku is not for gets the missing-path 404.
     expect((await as(request(app).patch(`/api/hiku/conversations/${id}`), T.view).send({ title: 'x' })).status).toBe(403);

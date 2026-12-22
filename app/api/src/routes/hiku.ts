@@ -404,11 +404,12 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
 
   router.patch('/conversations/:id', async (req, res) => {
     try {
+      // Whose chat first: a stranger gets the same 404 whatever they send.
+      const c = await ownConversation(req, res);
+      if (!c) return;
       const parsed = renameSchema.safeParse(req.body ?? {});
       const title = parsed.success && !hasBadText(parsed.data.title) ? cleanRename(parsed.data.title) : null;
       if (title === null) return fail(res, 400, 'invalid_request');
-      const c = await ownConversation(req, res);
-      if (!c) return;
       const renamed = await rt.chats.renameConversation(c.id, req.authUser!.id, title);
       if (!renamed) return notFound(res);
       res.json({ conversation: (await conversationViews(rt, [renamed]))[0] });
