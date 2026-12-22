@@ -2,6 +2,8 @@ import type { R1Clock } from '../../lib/r1/r1-clock';
 import type { R1MeetFailure } from '../../lib/r1/r1-meet';
 import type { R1MeetEndReason } from '../../lib/r1/r1-meet-room';
 import { R1_NO_PHASE_LABELS, R1_PHASE_LABELS, type R1Phase } from '../../lib/r1/r1-phase';
+import type { R1ReadTextId } from '../../lib/r1/r1-read-texts';
+import { R1ReadText } from './R1ReadText';
 import { R1RoleplayTimer } from './R1RoleplayTimer';
 import { R1ScenarioCard } from './R1ScenarioCard';
 import { R1_MEET_TILE_COPY } from './r1-meet-copy';
@@ -35,6 +37,8 @@ interface R1MeetTileProps {
   leadVisible: boolean;
   /** The role-play budget left, as the interviewer last said, or null when it never published one. */
   roleplayClock: R1Clock | null;
+  /** The read-aloud passage the interviewer names (`readtext`), or null/absent for none. */
+  readText?: R1ReadTextId | null;
 }
 
 /** The machine reason a test reads from `data-reason`; never shown. */
@@ -83,6 +87,7 @@ export function R1MeetTile({
   leadName,
   leadVisible,
   roleplayClock,
+  readText = null,
 }: R1MeetTileProps) {
   const { title, body } = textOf(stage);
   const live = stage.name === 'live';
@@ -120,6 +125,7 @@ export function R1MeetTile({
         )}
       </div>
       {showLead && <R1ScenarioCard leadName={leadName} compact={phase !== 'transition'} />}
+      {live && <R1ReadText id={readText} />}
     </section>
   );
 }

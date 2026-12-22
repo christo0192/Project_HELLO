@@ -55,6 +55,11 @@ export interface InboundItem {
   class?: string;
   /** M052 F8: a whole-message yes that asks for a call ("call me"). Lexy's routing sends it to the chat. */
   call_ask?: boolean;
+  /**
+   * M053: "Call me now". A `wa1:now:` button arrives as `choice: 'yes', tap: true`; a typed now phrase keeps
+   * its class and adds `tap: true`. The 0230 map hunk acts on it only while the tap switch is on.
+   */
+  tap?: true;
   text?: string;
   label?: string;
   at: string;
@@ -93,6 +98,33 @@ export interface WhatsappStore {
    * Optional so older doubles still fit; `not_deployed` before 0222 is applied.
    */
   answersList?(): Promise<Json>;
+
+  // ── M053 "Call me now" (0230). Every method is OPTIONAL (challenge M6): a caller guards with `?.`, and a
+  // missing method means today's path. Shapes: C:/tmp/m053-tap-to-call/design.md 2.3 (as amended).
+
+  /** `whatsapp_tap_choose`: for a claimed warm notice, `'tap'` = send the tap template. `'error'` on a failed call. */
+  tapChoose?(messageId: string, templateReady: boolean, now: string): Promise<TapChoice>;
+  /** `whatsapp_tap_followups`: the missed / lapsed follow-ups, `{ status, missed, lapsed, reached }`. */
+  tapFollowups?(now: string, limit: number): Promise<TapFollowupsAnswer>;
+  /** `whatsapp_chat_settle_tap`: as `chatSettle`; used only for the chat's Call me now offer (rulings R-1). */
+  chatSettleTap?(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, now: string): Promise<Json>;
+  /** `whatsapp_tap_offerable`: a call can be offered on this thread now. False on any error. */
+  tapOfferable?(threadId: string, now: string): Promise<boolean>;
+  /** `whatsapp_tap_overview`: `{ tap_on, tap_wait_minutes, version, today: {...} }` (staff, next PR). */
+  tapOverview?(now: string): Promise<Json>;
+  /** `set_whatsapp_tap_switch` (staff, next PR). `waitMinutes` null keeps the stored wait. */
+  setTapSwitch?(on: boolean, waitMinutes: number | null, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+}
+
+/** `whatsapp_tap_choose`'s answer, or `'error'` when the call failed or answered something else. */
+export type TapChoice = 'tap' | 'plain' | 'not_found' | 'error';
+
+/** `whatsapp_tap_followups`'s answer. `status` is `ok`, or `db_error` / `not_deployed` / `bad_answer`. */
+export interface TapFollowupsAnswer {
+  status: string;
+  missed?: number;
+  lapsed?: number;
+  reached?: number;
 }
 
 /** PostgREST / Postgres: the function is not in the schema cache, or does not exist. */
@@ -117,6 +149,19 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
       return { status: 'db_error' };
     }
   }
+  /** M053: a scalar answer (text or boolean); undefined when the call failed. Never throws. */
+  async function scalar(fn: string, args: Record<string, unknown>): Promise<unknown> {
+    try {
+      const { data, error } = await client.rpc(fn, args);
+      return error ? undefined : data;
+    } catch {
+      return undefined;
+    }
+  }
+  const count = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+    return Number.isInteger(n) && n >= 0 ? n : undefined;
+  };
   const items = <T>(j: Json): T[] => (Array.isArray(j.items) ? (j.items as T[]) : []);
   return {
     heartbeat: (now) => call('whatsapp_heartbeat', { p_now: now }),
@@ -175,6 +220,43 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
       if (j.status === 'not_deployed') return { first_name: null, threads: [] };
       return j.status === 'db_error' || j.status === 'bad_answer' ? null : j;
     },
+    // ── M053 "Call me now" (0230) ──
+    async tapChoose(messageId, templateReady, now) {
+      const v = await scalar('whatsapp_tap_choose', { p_message_id: messageId, p_template_ready: templateReady, p_now: now });
+      return v === 'tap' || v === 'plain' || v === 'not_found' ? v : 'error';
+    },
+    async tapFollowups(now, limit) {
+      const j = await call('whatsapp_tap_followups', { p_now: now, p_limit: limit });
+      const out: TapFollowupsAnswer = { status: typeof j.status === 'string' ? j.status : 'bad_answer' };
+      const missed = count(j.missed);
+      const lapsed = count(j.lapsed);
+      const reached = count(j.reached);
+      if (missed !== undefined) out.missed = missed;
+      if (lapsed !== undefined) out.lapsed = lapsed;
+      if (reached !== undefined) out.reached = reached;
+      return out;
+    },
+    chatSettleTap: (threadId, claimedAt, kind, text, action, now) =>
+      call('whatsapp_chat_settle_tap', {
+        p_thread_id: threadId,
+        p_claimed_at: claimedAt,
+        p_kind: kind,
+        p_text: text,
+        p_action: action,
+        p_now: now,
+      }),
+    async tapOfferable(threadId, now) {
+      return (await scalar('whatsapp_tap_offerable', { p_thread_id: threadId, p_now: now })) === true;
+    },
+    tapOverview: (now) => call('whatsapp_tap_overview', { p_now: now }),
+    setTapSwitch: (on, waitMinutes, expectedVersion, actorId, now) =>
+      call('set_whatsapp_tap_switch', {
+        p_on: on,
+        p_wait_minutes: waitMinutes,
+        p_expected_version: expectedVersion,
+        p_actor: actorId,
+        p_now: now,
+      }),
   };
 }
 

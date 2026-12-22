@@ -18,6 +18,14 @@
  *   Replies render with the booking page URL; `lexy_link` without a usable URL fails `no_book_link`.
  * The heartbeat stays Christy's (her warm gate reads it).
  *
+ * M053 "Call me now", only while `config.tapEnabled` (WHATSAPP_TAP_ENABLED=true):
+ *   1c. once per tick, before the claim: the tap follow-ups (`whatsapp_tap_followups`: "Sorry I missed
+ *       you" / "couldn't call you just now", each with the button). A non-ok answer logs its code only.
+ *   3c. a warm notice goes with the tap template only when a tap template name is set AND the database
+ *       answers `tap` (whatsapp_tap_choose: the switch is on, or the row is already a tap notice). Any
+ *       other answer, a missing method or a thrown error sends today's `warm` template.
+ *   Off: no tap call is made and every request body is today's.
+ *
  * Logs carry counts and codes only: never a number, a name, words or a Meta id.
  */
 import { createHash } from 'node:crypto';
@@ -25,7 +33,8 @@ import type { WhatsappClient } from './client.js';
 import type { WhatsappConfig } from './config.js';
 import { isLexyFirst, planLexy, sendLexyFirstMessage, type LexySenderDeps } from './lexy-sender.js';
 import { renderReply } from './render.js';
-import type { PlanScope, WhatsappStore } from './store.js';
+import type { ClaimedMessage, PlanScope, WhatsappStore } from './store.js';
+import type { WhatsappTemplateKey } from './texts.js';
 
 export const sha256Hex = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex');
 
@@ -59,7 +68,35 @@ export function firstNameOf(name: string | null): string {
   return name.trim().split(/\s+/)[0] ?? '';
 }
 
-export const SENDER_BOUNDS = Object.freeze({ planLimit: 50, claimLimit: 20 });
+export const SENDER_BOUNDS = Object.freeze({ planLimit: 50, claimLimit: 20, tapFollowupLimit: 20 });
+
+/** M053 FX-8: the half-on check runs once per process (reset only by tests). */
+let tapHalfOnChecked = false;
+export function resetTapHalfOnCheckForTests(): void {
+  tapHalfOnChecked = false;
+}
+
+/**
+ * M053: the template for one of Christy's first messages. Cold: `cold`. Warm: `warm_tap` only when the
+ * tap side is armed, a tap template name is set and the database answers `tap` for this row; anything
+ * else (off, no name, no method, another answer, an error) is today's `warm`. Never throws.
+ */
+export async function christyTemplateKey(
+  store: WhatsappStore,
+  config: WhatsappConfig,
+  m: Pick<ClaimedMessage, 'message_id' | 'lane' | 'purpose'>,
+  now: string,
+): Promise<WhatsappTemplateKey> {
+  if (m.lane === 'cold') return 'cold';
+  if (!config.tapEnabled || config.templateWarmTap === null || m.purpose !== 'warm_notice' || store.tapChoose === undefined) {
+    return 'warm';
+  }
+  try {
+    return (await store.tapChoose(m.message_id, true, now)) === 'tap' ? 'warm_tap' : 'warm';
+  } catch {
+    return 'warm';
+  }
+}
 
 export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult> {
   const clock = deps.clock ?? (() => new Date());
@@ -93,6 +130,28 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
     const lp = await planLexy(deps.lexy, config, booking, clock().toISOString());
     out.lexyPlanned = lp.status === 'ok';
     if (!out.lexyPlanned) log('whatsapp_lexy_plan_error', { code: String(lp.status) });
+  }
+
+  // M053: the tap follow-ups, once per tick before the claim, so a follow-up queued now goes this tick.
+  if (config.tapEnabled && deps.store.tapFollowups !== undefined) {
+    try {
+      const f = await deps.store.tapFollowups(clock().toISOString(), SENDER_BOUNDS.tapFollowupLimit);
+      if (f.status !== 'ok') log('whatsapp_tap_followups_error', { code: String(f.status).slice(0, 48) });
+    } catch {
+      log('whatsapp_tap_followups_error', { code: 'thrown' });
+    }
+  }
+
+  // M053 FX-8: half on (the database switch on, WHATSAPP_TAP_ENABLED unset): taps are stamped but no urgent
+  // read or follow-up runs. Asked once per process; one code line, no data. Never throws.
+  if (!config.tapEnabled && !tapHalfOnChecked && deps.store.tapOverview !== undefined) {
+    tapHalfOnChecked = true;
+    try {
+      const o = await deps.store.tapOverview(clock().toISOString());
+      if (o.status === 'ok' && o.tap_on === true) log('whatsapp_tap_half_on', {});
+    } catch {
+      // the check is advice only
+    }
   }
 
   const claim = await deps.store.claim(clock().toISOString(), SENDER_BOUNDS.claimLimit);
@@ -140,7 +199,8 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
       }
       result = lx.result;
     } else {
-      result = await deps.client.sendTemplate(to, m.lane === 'cold' ? 'cold' : 'warm', m.thread_id, firstNameOf(m.name), m.job_title);
+      const key = await christyTemplateKey(deps.store, config, m, clock().toISOString());
+      result = await deps.client.sendTemplate(to, key, m.thread_id, firstNameOf(m.name), m.job_title);
     }
     const now = clock().toISOString();
     if (result.ok) {

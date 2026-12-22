@@ -250,6 +250,8 @@ class CallPipeline:
         self.identity_mode = live_mode
         #: A1 review M2: exceptions caught in the new identity code (the summary line carries it)
         self.identity_errors = 0
+        #: a session rolls back at most once: set on entry to ``_rollback_identity``, never cleared
+        self._rollback_started = False
         #: A1 review S1: one embedding pass in ``log`` (the shadow takes the call's hub's vectors)
         self._embed_cache = EmbedCache() if live_mode == "log" else None
         #: A1 review M4: detection ids of the candidate's episodes whose open the live hub noted
@@ -380,15 +382,42 @@ class CallPipeline:
     def _stop_live_identity(self) -> None:
         """A1 rollback: no live hub, no shadow, no live lip rule, no identity object from here on."""
         now = self.media_now or 0
+        outs: list[object] = []
         if self.identity_mode == "on":
-            outs = self.identity.stop_live(now)
-            if self.media_now is not None:
-                self._emit_identity(outs)
+            outs = list(self.identity.stop_live(now))
+            self._rollback_voice_checks(outs)
         self.identity_mode = "off"
         self._drop_live_extras()
         if self.shadow is not None:
             self.shadow.drop_templates()
         self.shadow = None
+        # emitted with no live hub left, so no live-guarded call runs (nothing can re-enter)
+        self._emit_rollback_ends(outs)
+
+    def _rollback_voice_checks(self, ends: list[object]) -> None:
+        """The live voice checks of each rollback end's span, as ``_with_voice_checks`` adds them,
+        read directly (never through ``_live``, so nothing can re-enter the rollback). The start's
+        numbers go first: an end never claims checks nobody measured for its span; a failed read
+        is counted and the end goes out without them."""
+        for ev in ends:
+            if isinstance(ev, RuleEvent):
+                ep = ev.episode
+                try:
+                    ep.measured = {k: v for k, v in ep.measured.items() if not k.startswith("vc_")}
+                    extra = self.identity.voice_checks_in(ep.started_ms, ep.ended_ms if ep.ended_ms is not None else ep.started_ms)
+                except Exception:  # noqa: BLE001 - numbers only; the end still goes out
+                    self.identity_errors += 1
+                    extra = {}
+                if extra:
+                    ep.measured = {**ep.measured, **extra}
+
+    def _emit_rollback_ends(self, ends: list[object]) -> None:
+        """The rollback's episode ends, once; a failure is counted and never stops the call."""
+        if ends and self.media_now is not None:
+            try:
+                self._emit_identity(ends)
+            except Exception:  # noqa: BLE001 - see the docstring
+                self.identity_errors += 1
 
     def _drop_live_extras(self) -> None:
         """The parts of the new identity code that cannot fail: no live hub, shadow, lip rule or
@@ -405,9 +434,13 @@ class CallPipeline:
 
     def _rollback_identity(self) -> None:
         """Review R1/R2: the rollback can never stop the call. If ``stop_live`` fails, the call's hub
-        is forced back to today's rules (``force_today``) and the extras are dropped. Review R3: a
+        is forced back to today's rules (``force_today``, which still ends an open live episode as
+        ``superseded``; those ends are emitted once the extras are dropped). Review R3: a
         rollback in ``on`` while the bind still carries the block posts ONE last identity object
         (every word ``unknown``, ``tmpl`` off, the same episode numbers), urgently, then none."""
+        if self._rollback_started:
+            return  # at most one rollback per session: a nested or later call does nothing
+        self._rollback_started = True
         was_on = self.identity_mode == "on"
         last = self._identity_state
         try:
@@ -415,12 +448,27 @@ class CallPipeline:
         except Exception:  # noqa: BLE001 - see the docstring
             self.identity_errors += 1
             self.shadow = None
+            closed: list[object] = []
+            failures = getattr(self.identity, "teardown_failures", 0)
             try:
-                self.identity.force_today()
+                # the open live episode ends (``superseded``) as in ``_stop_live_identity``
+                closed = list(self.identity.force_today(self.media_now or 0))
             except Exception:  # noqa: BLE001
                 self.identity.live = False
                 self.identity.voice_rule = self.identity.face_rule = None
-            self._drop_live_extras()
+            self.identity_errors += max(0, getattr(self.identity, "teardown_failures", 0) - failures)
+            if was_on:
+                self._rollback_voice_checks(closed)
+            try:
+                self._drop_live_extras()
+            except Exception:  # noqa: BLE001 - a third fault: live identity still ends here, by hand
+                self.identity_errors += 1
+                self.identity_mode = "off"
+                self.live_hub = None
+                self.live_lips = None
+                self._identity_state = None
+                self.presence.identity = None
+            self._emit_rollback_ends(closed)
         if was_on and self.bind.identity is not None and self.bind.presence and self.media_now is not None:
             final = IdentityState(
                 face="unknown",
@@ -577,7 +625,10 @@ class CallPipeline:
         socket to today's hub for good (a later block does not bring the live hub back)."""
         self.bind = bind
         if bind.identity is None and self.identity_mode != "off":
-            self._rollback_identity()  # review R1: guarded; the bot id below is applied either way
+            try:
+                self._rollback_identity()  # review R1: guarded; the bot id below is applied either way
+            except Exception:  # noqa: BLE001 - a rollback fault must never stop a re-bind on the worker thread
+                self.identity_errors += 1
         known_before = self.tracker.bot_participant_id
         outputs = self.tracker.set_bot_participant(bind.bot_participant_id, self.media_now or 0)
         if self.media_now is None:

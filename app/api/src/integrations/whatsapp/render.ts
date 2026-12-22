@@ -11,6 +11,7 @@
  * without a usable URL it renders nothing and the sender fails the row `no_book_link`.
  */
 import {
+  BUTTON_CALL_ME_NOW,
   BUTTON_NOT_INTERESTED,
   BUTTON_YES_CALL_ME,
   REPLY_FALLBACK,
@@ -20,6 +21,14 @@ import {
   REPLY_NO_MORE_DEFERRALS,
   REPLY_NOT_INTERESTED,
   REPLY_STOP,
+  REPLY_TAP_BOOKED,
+  REPLY_TAP_CALLING,
+  REPLY_TAP_CLOSED,
+  REPLY_TAP_LAPSED,
+  REPLY_TAP_MISSED,
+  REPLY_TAP_OUT_OF_HOURS,
+  REPLY_TAP_SOON,
+  REPLY_TAP_TOMORROW,
   REPLY_TOMORROW,
   REPLY_YES_IN_HOURS,
   REPLY_YES_OUT_OF_HOURS,
@@ -43,7 +52,7 @@ export type OutgoingReply =
   | { kind: 'text'; body: string }
   | { kind: 'buttons'; body: string; buttons: readonly WhatsappButton[] };
 
-const CHOICES: readonly WhatsappChoice[] = ['yes', 'no', 'tomorrow', 'stop', 'later', 'keep'];
+const CHOICES: readonly WhatsappChoice[] = ['yes', 'no', 'tomorrow', 'stop', 'later', 'keep', 'now'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function buttonPayload(choice: WhatsappChoice, threadId: string): string {
@@ -63,6 +72,11 @@ export function parseButtonPayload(payload: unknown): { choice: WhatsappChoice; 
 const COLD_BUTTONS: readonly WhatsappButton[] = Object.freeze([
   Object.freeze({ label: BUTTON_YES_CALL_ME, choice: 'yes' as const }),
   Object.freeze({ label: BUTTON_NOT_INTERESTED, choice: 'no' as const }),
+]);
+
+/** M053: the one reply button of the tap follow-ups and the chat offer. */
+const TAP_BUTTONS: readonly WhatsappButton[] = Object.freeze([
+  Object.freeze({ label: BUTTON_CALL_ME_NOW, choice: 'now' as const }),
 ]);
 
 export interface RenderContext {
@@ -118,12 +132,32 @@ export function renderReply(
     }
     case 'chat':
       return typeof chatText === 'string' && chatText.trim() !== '' ? { kind: 'text', body: chatText } : null;
+    // ── M053 "Call me now": fixed tap replies (text), follow-ups and the chat offer (one button).
+    case 'tap_calling':
+      return { kind: 'text', body: REPLY_TAP_CALLING };
+    case 'tap_soon':
+      return { kind: 'text', body: REPLY_TAP_SOON };
+    case 'tap_out_of_hours':
+      return { kind: 'text', body: REPLY_TAP_OUT_OF_HOURS };
+    case 'tap_tomorrow':
+      return { kind: 'text', body: REPLY_TAP_TOMORROW };
+    case 'tap_booked':
+      return { kind: 'text', body: REPLY_TAP_BOOKED };
+    case 'tap_closed':
+      return { kind: 'text', body: REPLY_TAP_CLOSED };
+    case 'tap_missed':
+      return { kind: 'buttons', body: REPLY_TAP_MISSED, buttons: TAP_BUTTONS };
+    case 'tap_lapsed':
+      return { kind: 'buttons', body: REPLY_TAP_LAPSED, buttons: TAP_BUTTONS };
+    case 'chat_tap':
+      // The words travel like `chat` (the offer text in the candidate's language); the button is code's.
+      return typeof chatText === 'string' && chatText.trim() !== '' ? { kind: 'buttons', body: chatText, buttons: TAP_BUTTONS } : null;
     default:
       return null;
   }
 }
 
-const TEMPLATE_KEYS: readonly string[] = ['warm', 'cold', 'lexy_invite', 'lexy_reminder'];
+const TEMPLATE_KEYS: readonly string[] = ['warm', 'cold', 'lexy_invite', 'lexy_reminder', 'warm_tap'];
 
 /** A stored template code as a template key (`lexy` alone, the lane, means the invite). */
 export function templateKeyOf(code: string | null): WhatsappTemplateKey | null {
@@ -144,7 +178,7 @@ export function panelText(
   const key = kind === 'template' ? templateKeyOf(code) : null;
   if (key === 'warm' || key === 'cold') return renderTemplateBody(key as WhatsappLane, firstName ?? '', jobTitle ?? '');
   if (key !== null) return renderTemplateBodyFor(key, firstName ?? '', jobTitle ?? '');
-  if (code === 'chat') return text ?? '';
+  if (code === 'chat' || code === 'chat_tap') return text ?? '';
   const r = renderReply(code, handoffContact, text, ctx);
   // The team still sees what the link message said while the booking page is closed.
   if (r === null && code === 'lexy_link') return `${LEXY_LINK_LINE_1} ${LEXY_BOOK_PATH}\n${LEXY_LINK_LINE_2}`;

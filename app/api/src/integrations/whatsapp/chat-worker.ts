@@ -17,10 +17,19 @@
  * thread's job or all jobs), read once a tick through 0222's `whatsapp_answers_list`. The 0216 claim
  * carries the job title but not the mapping id, so a job's answers are matched by title (the claim and
  * the list compute it the same way). When the read fails or 0222 is missing, she chats exactly as before.
+ *
+ * M053 "Call me now" (rulings R-1), only while `tapEnabled` (WHATSAPP_TAP_ENABLED): per thread the store is
+ * asked `tapOfferable` (a missing method or an error = false). With it, the model is told about Call me now
+ * and may propose `now`; that result (`offer_now`) settles through `chatSettleTap` with the fixed offer text
+ * in the candidate's language, and the database adds the one Call me now button (at most one offer per
+ * thread in 30 minutes: inside that gap it answers a plain `chat`). Every other result (reply, handoff,
+ * confirm, fallback) settles exactly as before, through `chatSettle`, as plain text. A store without
+ * `chatSettleTap` settles the offer text as a plain reply. FX-11: when the call is already on its way the
+ * database answers `calling` and queues nothing; then only her own checked words go, or nothing.
  */
 import { proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { modelTemplateText, renderReply } from './render.js';
-import { chatLanguageOf, nextNoDetailIndex, noDetailText, wordsStandAlone } from './texts.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, tapGapText, tapOfferText, wordsStandAlone } from './texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from './store.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
@@ -95,6 +104,12 @@ export function readAnswerRows(answer: Json | null | undefined): AnswerRow[] | n
 }
 
 /**
+ * FX-2: words that only make sense with the Call me now button, or promise a call this minute, never go
+ * as plain chat in the offer gap (the gap line goes instead).
+ */
+const TAP_PROMISE = /\b(tap|press|button|calling|ring|ringing|right now|call you now)\b|call me now|abhi|अभी|दबा/i;
+
+/**
  * Christy's answers for one thread: bot christy or both, for every job or this job (by title), in list
  * order. Undefined when the read failed OR nothing matches (F2, review M3): with zero answers her input,
  * prompt and filter are exactly as before 0222, never the "answers were read" branch.
@@ -119,6 +134,8 @@ export async function runChatTick(deps: {
   dailyTurns: number;
   chatDeps?: ChatDeps;
   propose?: typeof proposeChatReply;
+  /** M053: WHATSAPP_TAP_ENABLED, read per tick by the runtime. Absent or false: no tap read, today's chat. */
+  tapEnabled?: boolean;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }): Promise<ChatTickResult> {
@@ -146,6 +163,15 @@ export async function runChatTick(deps: {
   for (const item of claim.items) {
     const approvedAnswers = answersForChristy(answerRows, item.job_title);
     const history = historyForModel(item);
+    // M053: can a call be offered on this thread now? Asked only while the switch is on; never throws.
+    let tap = false;
+    if (deps.tapEnabled === true && typeof deps.store.tapOfferable === 'function') {
+      try {
+        tap = (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
+      } catch {
+        tap = false;
+      }
+    }
     const proposal = await propose(
       {
         job: { title: item.job_title ?? '', description: item.job_description ?? '' },
@@ -155,6 +181,7 @@ export async function runChatTick(deps: {
         hours: CHAT_HOURS,
         chat: history,
         ...(approvedAnswers === undefined ? {} : { approvedAnswers }),
+        ...(tap ? { tap: true } : {}),
       },
       deps.chatDeps ?? {},
     );
@@ -196,7 +223,52 @@ export async function runChatTick(deps: {
     if (proposal.kind === 'confirm') action = proposal.action;
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'handoff' && proposal.code) deps.log?.('whatsapp_chat_filtered', { code: proposal.code });
-    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
+    let settled: Json;
+    if (proposal.kind === 'offer_now') {
+      // M053: the fixed offer in her language, as a reply; the database adds the button. FX-2: when the
+      // button cannot go (inside the 30-minute gap, or no longer offerable) the database settles nothing
+      // and answers `no_offer`; then her own checked words go as plain chat, or the gap line (no button
+      // named), never the "Tap Call me now" offer without its button and never her previous message again.
+      // No chatSettleTap, or 0230 not applied yet: the same plain path.
+      kind = 'reply';
+      const now = clock().toISOString();
+      settled = typeof deps.store.chatSettleTap === 'function'
+        ? await deps.store.chatSettleTap(item.thread_id, item.claimed_at, kind, tapOfferText(language), null, now)
+        : { status: 'not_deployed' };
+      if (settled.status === 'calling') {
+        // FX-11: the call is already on its way ("Calling you now" went, or the phone is ringing). The
+        // database settled the turn without a message. Her own checked words go as plain chat when they
+        // stand without a call promise or the button; otherwise nothing at all (never the gap line).
+        const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
+        if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
+          text = words;
+          settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
+        } else {
+          deps.log?.('whatsapp_chat_tap_calling_quiet', {});
+        }
+      } else if (settled.status === 'no_offer' || settled.status === 'not_deployed') {
+        const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
+        const gap = tapGapText(language);
+        // FX-17 (review2 m6): the gap line ("type 'call me now' ... and I'll call you") only when it is true:
+        // inside the offer gap (or 0230 not applied, as before). When the thread can no longer be offered a
+        // call (reason off: booked, closed or opted out meanwhile) typing it would bring no call, so her
+        // checked words or the no-detail line go instead.
+        const gapTrue = settled.status === 'not_deployed' || settled.reason === 'gap';
+        if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
+          text = words;
+        } else if (gapTrue && !same(gap)) {
+          text = gap;
+        } else {
+          text = noDetailWords(true);
+          action = 'handoff';
+        }
+        settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
+      } else {
+        text = tapOfferText(language);
+      }
+    } else {
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
+    }
     // Simulation round S7 (if-data v7): a confirmation refused because a tap already decided sends nothing.
     if (settled.status === 'invalid_request' && kind === 'confirm') {
       deps.log?.('whatsapp_chat_decided_by_tap', {});
@@ -204,7 +276,10 @@ export async function runChatTick(deps: {
       kind = 'fallback';
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, null, null, clock().toISOString());
     }
-    const key = settled.status === 'ok' ? String(settled.sent) : `error_${String(settled.status)}`;
+    // M053: an offer that went with the button is counted `chat_tap`; everything else as before.
+    const key = settled.status === 'ok'
+      ? (settled.tap === true ? 'chat_tap' : String(settled.sent))
+      : settled.status === 'calling' ? 'tap_calling_quiet' : `error_${String(settled.status)}`;
     result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
   }
   return result;

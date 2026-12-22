@@ -130,6 +130,13 @@ class Timeline:
                 ep[1] = t
                 return
 
+    def close_all(self, t: int) -> None:
+        """Every span still open ends at ``t`` (never before its start); nothing open, nothing done."""
+        for ep in self.episodes:
+            if ep[1] is None:
+                assert ep[0] is not None
+                ep[1] = max(t, ep[0])
+
     def episode_overlaps(self, a: int, b: int) -> bool:
         for s, e in self.episodes:
             assert s is not None
@@ -760,6 +767,11 @@ class IdentityHub:
         self._fsims: deque[float] = deque(maxlen=TIMELINE_MAX)
         self._buckets: dict[str, dict[int, list[tuple[float, bool]]]] = {"voice": {}, "face": {}}
         self._visual: deque[TimedSample] = deque()
+        #: the episode ends ``stop_live`` already produced: kept if it raises after them, so
+        #: ``force_today`` returns them; emptied by every clean ``stop_live`` and by ``force_today``
+        self._stop_closed: list[IdentityOut] = []
+        #: open episodes ``force_today`` could neither close nor end by hand (the pipeline counts them)
+        self.teardown_failures = 0
         self._video_t: int | None = None
         self._last_voiced_t: int | None = None
         self._last_check_frame: int | None = None
@@ -1263,10 +1275,76 @@ class IdentityHub:
         if self.origin_ms is None:
             self.origin_ms = t_ms
 
-    def force_today(self) -> None:
-        """Review R2: the last resort when ``stop_live`` itself failed. No events (any open live
-        episode is left to the call's end); every live switch off and today's rules rebuilt, so
-        today's path runs clean. If even that fails, the voice and face rules are off for the call."""
+    def _hand_out_kept(self) -> list[IdentityOut]:
+        """The ends ``stop_live`` kept, handed out once: the list is emptied in place, never replaced."""
+        out: list[IdentityOut] = list(self._stop_closed)
+        self._stop_closed.clear()
+        return out
+
+    def _fuse_end_again(self, ev: IdentityOut) -> None:
+        """The cross-modality numbers of a hard-closed end, computed for its whole span (the same
+        values ``_fuse_events`` gives). If they cannot be computed, the end carries none (never the
+        stale ones its start was fused with)."""
+        try:
+            assert isinstance(ev, RuleEvent)
+            ep = ev.episode
+            other = self.face_tl if ep.rule_id == "voice_mismatch" else self.voice_tl
+            ep.measured.update(fuse(other, ep.started_ms, ep.ended_ms if ep.ended_ms is not None else ep.started_ms))
+        except Exception:  # noqa: BLE001 - numbers only; the end itself still goes out
+            try:
+                for key in ("other_modality", "other_checks", "other_ok_ratio"):
+                    ev.episode.measured.pop(key, None)  # type: ignore[union-attr]
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _close_spans(self, now: int) -> None:
+        """No span stays open in either identity timeline (a no-op when none is)."""
+        for tl in (self.voice_tl, self.face_tl):
+            try:
+                tl.close_all(now)
+            except Exception:  # noqa: BLE001 - the next timeline and the fallback must still run
+                pass
+
+    def _end_by_hand(self, rule: object, now: int) -> list[IdentityOut]:
+        """Best effort when a rule's own close raised: its open episode is dropped from the rule and
+        ended ``superseded`` from what is known (id, start, ``now``), with no ``other_*`` or ``vc_*``
+        numbers from its start. If even that fails, it is counted in ``teardown_failures``."""
+        try:
+            ep = rule.open  # type: ignore[attr-defined]
+            if ep is None:
+                return []
+            rule.open = None  # type: ignore[attr-defined]
+            ep.ended_ms = max(now, ep.started_ms)
+            kept = {k: v for k, v in ep.measured.items() if not k.startswith(("other_", "vc_"))}
+            ep.measured = {**kept, "duration_s": round(max((now - ep.started_ms) / 1000, 0.0), 1), "ended_by": "superseded"}
+            return [RuleEvent("end", ep)]
+        except Exception:  # noqa: BLE001 - see the docstring
+            self.teardown_failures += 1
+            return []
+
+    def force_today(self, now: int) -> list[IdentityOut]:
+        """Review R2: the last resort when ``stop_live`` itself failed: a hard, idempotent close that
+        assumes nothing about how far ``stop_live`` got. In order, no step able to stop the next:
+        (a) the ends ``stop_live`` kept (lost with its exception otherwise); (b) every episode still
+        open ends ``superseded``, and every end is fused again for its whole span (or carries no
+        cross-modality numbers); (c) every span still open in the identity timelines ends at ``now``;
+        (d) every live switch off and today's rules rebuilt, or, if that fails, no voice and face
+        rules for the call. Returns those ends, each once, for the caller to emit; a second call
+        returns nothing."""
+        out: list[IdentityOut] = []
+        try:
+            out += self._hand_out_kept()
+        except Exception:  # noqa: BLE001 - see the docstring
+            pass
+        for rule in (self.voice_rule, self.face_rule):
+            try:
+                if rule is not None and rule.open is not None:
+                    out += rule.close(now, "superseded")
+            except Exception:  # noqa: BLE001 - see the docstring
+                out += self._end_by_hand(rule, now)
+        for ev in out:
+            self._fuse_end_again(ev)
+        self._close_spans(now)
         self.live = False
         self._live_voice = self._live_face = self._guarded = self._guard_wanted = False
         self._cache = None
@@ -1282,6 +1360,7 @@ class IdentityHub:
         except Exception:  # noqa: BLE001 - see the docstring
             self.voice_rule = None
             self.face_rule = None
+        return out
 
     def stop_live(self, now: int) -> list[IdentityOut]:
         """A1 rollback (a re-bind without the identity block): this hub carries on as today's.
@@ -1289,13 +1368,17 @@ class IdentityHub:
         An open live episode ends (``superseded``); today's voice and face rules start fresh with the
         bind's thresholds; the face checks return to today's 10 s; the voice template stays (the
         first one only: any re-adapted template is dropped). Guarded enrolment still collecting
-        hands its admitted windows to today's 45 s enrolment."""
+        hands its admitted windows to today's 45 s enrolment. Ends an earlier attempt kept (it
+        raised after closing) come out of this call too, each once, even when ``live`` is already off."""
+        kept = self._stop_closed  # review: a later step that raises cannot lose these ends
+        before = len(kept)  # ends of an earlier attempt that raised, never handed out
         if not self.live:
-            return []
-        out: list[IdentityOut] = []
+            return self._settle_kept(now, before)
         for modality, rule in (("voice", self.voice_rule), ("face", self.face_rule)):
             if rule is not None and rule.open is not None:
-                out += self._fuse_events(rule.close(now, "superseded"), modality, now)
+                events = rule.close(now, "superseded")
+                kept += events  # kept before fusing; ``_fuse_events`` completes the same objects
+                self._fuse_events(events, modality, now)
         self.live = False
         self._live_voice = self._live_face = self._guarded = self._guard_wanted = False
         self._voice_sim = float(self._vt["sim"]) if self._vt is not None else 0.30
@@ -1314,7 +1397,17 @@ class IdentityHub:
         self._enrol_seen = []
         self._adapt_buf = []
         self._visual.clear()
-        return out
+        return self._settle_kept(now, before)  # a clean stop leaves nothing for a later ``force_today``
+
+    def _settle_kept(self, now: int, earlier: int) -> list[IdentityOut]:
+        """Hand out every kept end. The first ``earlier`` come from an attempt that raised after
+        closing: they may be unfused and their spans open, so they are fused again and every span
+        closed first (nothing to do when ``earlier`` is 0, the clean case)."""
+        if earlier:
+            for ev in self._stop_closed[:earlier]:
+                self._fuse_end_again(ev)
+            self._close_spans(now)
+        return self._hand_out_kept()
 
     def on_visual(self, ts: TimedSample) -> None:
         """A1: every analysed face sample of the candidate (full and crop), for the guards (W-V1),
