@@ -6,15 +6,21 @@
 
 export type BucketColour = 'terracotta' | 'blue' | 'green' | 'olive' | 'violet' | 'grey';
 export type BucketMark = 'yes' | 'no' | 'maybe';
+/**
+ * `picked`: people put in by hand. `auto` (0228): whoever matches the owner's saved filters when it is read.
+ * Another value from a newer API is drawn like a picked bucket but never offered for adding or moving.
+ */
+export type BucketKind = 'picked' | 'auto' | (string & {});
 
 export interface Bucket {
   id: string;
   name: string;
   colour: BucketColour;
-  kind: 'picked' | 'auto';
+  kind: BucketKind;
   owner_name: string;
   mine: boolean;
-  size: number;
+  /** How many people are in it; null for a bucket that fills itself (never counted in lists). */
+  size: number | null;
   /** Candidates with at least one mark. */
   marked: number;
   messages: number;
@@ -51,7 +57,8 @@ export interface BucketRow {
   group: string | null;
   group_sub: string | null;
   lead_lane: 'cold' | 'warm' | null;
-  added_at: string;
+  /** Null in a bucket that fills itself (nobody was added). */
+  added_at: string | null;
   created_at: string;
   pending: boolean;
   can_open: boolean;
@@ -70,13 +77,29 @@ export interface BucketMessage {
 
 export interface BucketListResponse {
   buckets: Bucket[];
+  /** True only when the database has buckets that fill themselves (0228); absent on an older API. */
+  auto?: boolean;
 }
+
+/** Why a bucket that fills itself lists nobody: its job closed, a scorecard question went, or a filter went. */
+export type BucketStale = 'job' | 'metric' | 'filter';
 
 export interface BucketOpenResponse {
   bucket: Bucket;
   rows: BucketRow[];
   /** Owner only. */
   shares: BucketShare[] | null;
+  /** A bucket that fills itself: how many match now (at most 50,000); null for a picked bucket. */
+  total?: number | null;
+  /** True when 50,000 or more match (`total` then says 50000). */
+  total_capped?: boolean | null;
+  /** The owner has no access now, so nobody is listed. */
+  paused?: boolean;
+  stale?: BucketStale | null;
+  /** When the people were worked out; null when paused or stale. */
+  facts_as_of?: string | null;
+  /** The saved filters as a Candidates page address. Owner only; null for colleagues and picked buckets. */
+  rule_params?: string | null;
 }
 
 export interface BucketCreateResponse {
@@ -100,6 +123,8 @@ export interface BucketForCandidate {
 export interface BucketThreadResponse {
   messages: BucketMessage[];
   can_post: boolean;
+  /** A bucket that fills itself: false when this person no longer matches its filters. */
+  matches?: boolean;
 }
 
 export interface BucketNotificationItem {

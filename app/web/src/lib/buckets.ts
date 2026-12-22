@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '../api';
 import { useAuthUserId } from './auth';
-import type { Bucket, BucketColour, BucketMark, BucketNotificationItem } from './buckets-types';
+import type { Bucket, BucketColour, BucketMark, BucketNotificationItem, BucketStale } from './buckets-types';
 
 /* ── Words ─────────────────────────────────────────────────────────── */
 
@@ -47,6 +47,11 @@ const ERROR_WORDS: Readonly<Record<string, string>> = {
   invalid_request: 'That request was not understood. Try again.',
   same_bucket: 'That candidate is already in this bucket.',
   not_found: 'This bucket could not be found. It may have been deleted or is no longer shared with you.',
+  // 0228: buckets that fill themselves.
+  auto_bucket: 'This bucket fills itself from filters, so people cannot be added or removed by hand.',
+  not_matching: 'This person no longer matches this bucket\u2019s filters.',
+  invalid_rule:
+    'These filters cannot be saved as a bucket. One of them may no longer apply, for example a closed job. Check the filters and try again.',
 };
 
 export function bucketErrorWords(error: unknown, fallback: string): string {
@@ -57,6 +62,106 @@ export function bucketErrorWords(error: unknown, fallback: string): string {
     if (typeof key === 'string' && Object.hasOwn(ERROR_WORDS, key)) return ERROR_WORDS[key];
   }
   return fallback;
+}
+
+/* ── Buckets that fill themselves (0228) ───────────────────────────── */
+
+/** The plain words for a bucket that fills itself: one place, so the menus, the page and the chat agree. */
+export const AUTO_WORDS = {
+  /** Where a picked bucket shows its count. */
+  fillsItself: 'Fills itself',
+  handEdit: ERROR_WORDS.auto_bucket,
+  paused: 'The owner no longer has access, so nobody is listed.',
+  ownerChange: 'To change the filters, delete this bucket and save a new one.',
+  nobody: 'Nobody matches these filters right now.',
+  notInBucket: 'This person is not in this bucket.',
+  saved: 'Saved. It lists whoever matches these filters.',
+} as const;
+
+const STALE_WORDS: Readonly<Record<BucketStale, string>> = {
+  job: 'The job in this bucket\u2019s filters is closed, so nobody is listed.',
+  metric: 'A scorecard question in this bucket\u2019s filters was removed, so nobody is listed.',
+  filter: 'One of this bucket\u2019s filters no longer exists, so nobody is listed.',
+};
+
+/** Why a bucket that fills itself lists nobody (an unknown reason reads as a filter that went). */
+export function staleWords(stale: string): string {
+  return Object.hasOwn(STALE_WORDS, stale) ? STALE_WORDS[stale as BucketStale] : STALE_WORDS.filter;
+}
+
+export function noLongerMatchesWords(name: string): string {
+  return `${name} no longer matches this bucket\u2019s filters.`;
+}
+
+export function fromOwnerFiltersWords(owner: string): string {
+  return `Fills itself from ${owner}\u2019s filters`;
+}
+
+/** A bucket that fills itself from saved filters. */
+export function fillsItself(bucket: Pick<Bucket, 'kind'>): boolean {
+  return bucket.kind === 'auto';
+}
+
+/**
+ * A bucket people can be added to and moved into by hand. An older answer without `kind` is a picked bucket;
+ * a kind this page does not know is never offered.
+ */
+export function isPickedBucket(bucket: Pick<Bucket, 'kind'>): boolean {
+  return (bucket.kind ?? 'picked') === 'picked';
+}
+
+/** The filter keys of the Candidates address under the names the page shows them by. */
+const FILTER_KEY_WORDS: Readonly<Record<string, string>> = {
+  status: 'Status',
+  group: 'Status',
+  recommendation: 'AI recommendation',
+  resume: 'Resume',
+  intake: 'Intake',
+  arriving: 'Arriving from Ashby',
+  assessed: 'Assessed',
+  role: 'Role',
+  ashby: 'Active or paused jobs',
+  job: 'Job',
+  review: 'Review',
+  rubric: 'Rubric',
+  ta: 'TA screening (Christy)',
+  lead: 'Lead type',
+  added: 'Date added',
+  added_from: 'Date added',
+  added_to: 'Date added',
+  scored: 'Scorecard date',
+  scored_from: 'Scorecard date',
+  scored_to: 'Scorecard date',
+  bucket: 'Bucket',
+  q: 'Search',
+};
+
+/** A refusal of "+ Bucket from these filters" in plain words; the filters it names by their labels. */
+export function ruleSaveErrorWords(error: unknown): string {
+  const { status, code, message, keys } = (error ?? {}) as { status?: unknown; code?: unknown; message?: unknown; keys?: unknown };
+  if (code === 'unsupported_filter' || message === 'unsupported_filter') {
+    const named = Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string') : [];
+    const words = [...new Set(named.map((k) => FILTER_KEY_WORDS[k] ?? `\u201c${k}\u201d in the address`))];
+    return words.length > 0
+      ? `These filters cannot be saved in a bucket: ${words.join(', ')}. Remove ${words.length === 1 ? 'it' : 'them'} and try again.`
+      : 'One of these filters cannot be saved in a bucket. Remove it and try again.';
+  }
+  if (status === 403 && code !== 'name_taken') return 'You can read buckets shared with you, but you cannot make one.';
+  return bucketErrorWords(error, 'The bucket was not saved. Try again.');
+}
+
+/**
+ * The owner's saved filters of a bucket that fills itself, as a Candidates address (the open answer carries
+ * them; the list does not). Null when they cannot be read: the caller opens the bucket page instead.
+ */
+export async function bucketFiltersAddress(id: string): Promise<string | null> {
+  try {
+    const answer = await api.getBucket(id);
+    const params = typeof answer?.rule_params === 'string' ? answer.rule_params.replace(/^\?/, '') : '';
+    return params !== '' ? params : null;
+  } catch {
+    return null;
+  }
 }
 
 /** "3 Mar, 14:05": the chat's time, in the one clock the app uses. */
@@ -82,10 +187,12 @@ export interface BucketsSnapshot {
   /** loading: not answered yet. off: this API has no buckets (or refused): draw nothing. */
   state: 'loading' | 'ready' | 'off';
   buckets: Bucket[];
+  /** 0228: the database has buckets that fill themselves. False on an older API: no new control is drawn. */
+  auto: boolean;
   at: number;
 }
 
-let snapshot: BucketsSnapshot = { owner: null, state: 'loading', buckets: [], at: 0 };
+let snapshot: BucketsSnapshot = { owner: null, state: 'loading', buckets: [], auto: false, at: 0 };
 const listeners = new Set<() => void>();
 let inflight: { owner: string | null; run: Promise<void> } | null = null;
 
@@ -101,7 +208,7 @@ function subscribe(listener: () => void): () => void {
 
 /** Read the list again. A person's answer never lands under another person's id. */
 export function refreshBuckets(owner: string | null): Promise<void> {
-  if (snapshot.owner !== owner) publish({ owner, state: 'loading', buckets: [], at: 0 });
+  if (snapshot.owner !== owner) publish({ owner, state: 'loading', buckets: [], auto: false, at: 0 });
   if (inflight && inflight.owner === owner) return inflight.run;
   const run = Promise.resolve()
     .then(() => api.listBuckets())
@@ -111,13 +218,20 @@ export function refreshBuckets(owner: string | null): Promise<void> {
         if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         const buckets = Array.isArray(answer?.buckets) ? answer.buckets : [];
-        publish({ owner, state: 'ready', buckets, at: Date.now() });
+        publish({ owner, state: 'ready', buckets, auto: answer?.auto === true, at: Date.now() });
       },
       (error: unknown) => {
         if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         // A blip keeps what was held; "not on this API" draws nothing.
-        publish({ owner, state: unavailable(error) ? 'off' : snapshot.state === 'ready' ? 'ready' : 'off', buckets: snapshot.state === 'ready' ? snapshot.buckets : [], at: Date.now() });
+        const keep = snapshot.state === 'ready';
+        publish({
+          owner,
+          state: unavailable(error) ? 'off' : keep ? 'ready' : 'off',
+          buckets: keep ? snapshot.buckets : [],
+          auto: keep ? snapshot.auto : false,
+          at: Date.now(),
+        });
       },
     )
     .finally(() => {
@@ -138,7 +252,7 @@ export const drafts = new Map<string, BucketDraft>();
 export function resetBucketsForTests(): void {
   drafts.clear();
   inflight = null;
-  publish({ owner: null, state: 'loading', buckets: [], at: 0 });
+  publish({ owner: null, state: 'loading', buckets: [], auto: false, at: 0 });
 }
 
 const STALE_MS = 15_000;
@@ -153,7 +267,7 @@ export function useBuckets(): BucketsSnapshot & { refresh: () => Promise<void> }
   }, [owner]);
   const refresh = useCallback(() => refreshBuckets(owner), [owner]);
   // Never another person's list, even for the render before the effect runs.
-  const mine = held.owner === owner ? held : { ...held, owner, state: 'loading' as const, buckets: [] };
+  const mine = held.owner === owner ? held : { ...held, owner, state: 'loading' as const, buckets: [], auto: false };
   return { ...mine, refresh };
 }
 
@@ -196,6 +310,17 @@ export function useBucketName(id: string | null | undefined): string | null {
   return useSyncExternalStore(
     subscribe,
     () => (key && snapshot.owner === owner ? snapshot.buckets.find((b) => b.id.toLowerCase() === key)?.name ?? null : null),
+    () => null,
+  );
+}
+
+/** One bucket of this person's list (null: not in it, or not read yet). Re-renders only when it changes. */
+export function useBucketEntry(id: string | null | undefined): Bucket | null {
+  const owner = useAuthUserId();
+  const key = id ? id.toLowerCase() : null;
+  return useSyncExternalStore(
+    subscribe,
+    () => (key && snapshot.owner === owner ? snapshot.buckets.find((b) => b.id.toLowerCase() === key) ?? null : null),
     () => null,
   );
 }
