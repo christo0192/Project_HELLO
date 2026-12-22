@@ -433,4 +433,23 @@ describe('a bucket as a filter (0227)', () => {
     resetServerListForTests();
     expect(renderHook(() => useBucketFilterRefused()).result.current).toBe(false);
   });
+
+  it('the refusal does not outlive an API upgrade: a new /api/me answer asks again (the same answer does not)', () => {
+    auth.me = { userId: 'user-a', serverCandidateList: true };
+    const mode = renderHook(() => useServerCandidateListMode());
+    act(() => markBucketFilterRefused());
+    mode.rerender();
+    expect(renderHook(() => useBucketFilterRefused()).result.current).toBe(true);
+    // A deploy finished: /api/me answers again with new content (the provider hands over a new object).
+    auth.me = { userId: 'user-a', serverCandidateList: true };
+    mode.rerender();
+    expect(renderHook(() => useBucketFilterRefused()).result.current).toBe(false);
+  });
+
+  it('a full page load starts with the bucket filter allowed (the refusal is this page’s memory only)', async () => {
+    act(() => markBucketFilterRefused());
+    vi.resetModules();
+    const fresh = await import('./candidate-list-server');
+    expect(renderHook(() => fresh.useBucketFilterRefused()).result.current).toBe(false);
+  });
 });

@@ -6,7 +6,7 @@
  *   keeps it.
  * - Fallbacks: the legacy list and an API that refuses `bucket` (422) drop it from the address with no
  *   error (a bucket just chosen opens its page); a bucket the reader cannot open says so; buckets off draws
- *   nothing new.
+ *   no Buckets button, and a link's bucket is still the server's call (it narrows the list under "Bucket").
  * - 1440, 1280, 1024, 768 and 375 wide: nothing scrolls sideways, and the toolbar keeps its rows.
  *
  * Screenshots go to BUCKET_SHOTS_DIR (or the artifacts folder), named r2-*.png.
@@ -34,7 +34,8 @@ async function noSideways(app: AppHarness) {
 const serverList = (app: AppHarness) => {
   app.db.me = { ...app.db.me, serverCandidateList: true };
 };
-const menuButton = (page: Page) => page.getByRole('button', { name: /^Buckets, / });
+// "Buckets, 2" with no bucket shown; "Bucket: <name>, 2 buckets" with one (the name starts with the words shown).
+const menuButton = (page: Page) => page.getByRole('button', { name: /^Buckets?\b/ });
 const rowNames = (page: Page) => page.locator('tbody tr').evaluateAll((rows) => rows.map((r) => r.querySelector('a')?.textContent?.trim() ?? ''));
 
 async function eightAddUp(page: Page) {
@@ -65,7 +66,7 @@ test.describe('a bucket as a filter', () => {
 
     await expect(page).toHaveURL(new RegExp(`recommendation=advance&bucket=${STRONG}`));
     // The seeded colleague's bucket is new to the reader, so the name says that too.
-    await expect(menuButton(page)).toHaveAccessibleName('Buckets, 2, new shared bucket, showing Strong on APIs');
+    await expect(menuButton(page)).toHaveAccessibleName('Bucket: Strong on APIs, 2 buckets, new shared bucket');
     await expect(menuButton(page)).toContainText('Strong on APIs');
     await expect.poll(() => rowNames(page)).toEqual(expect.arrayContaining(['Meera Iyer', 'Rohan Deshpande']));
     expect((await rowNames(page)).length).toBe(2);
@@ -170,13 +171,20 @@ test.describe('a bucket as a filter, fallbacks', () => {
     app.expectHealthy();
   });
 
-  test('buckets off on this API: nothing new shows and ?bucket= is dropped', async ({ app, page }) => {
+  test('buckets off on this API: no Buckets button; a link\'s bucket is the server\'s call, never a wider list', async ({ app, page }) => {
     serverList(app);
-    await app.goto(`/candidates?bucket=${STRONG}`);
-    await expect(page).toHaveURL(/\/candidates$/);
+    await app.goto('/candidates');
     await expect(page.getByRole('link', { name: 'Sara Lindqvist' })).toBeVisible();
     await expect(menuButton(page)).toHaveCount(0);
     await expect(page.locator('[data-active-filters]')).toHaveCount(0);
+
+    // The server answers the bucket itself (here: nobody the reader can see), so the list is not widened.
+    await app.goto(`/candidates?bucket=${STRONG}`);
+    await expect(page.locator('[data-active-filters]')).toContainText('Bucket');
+    await expect(page).toHaveURL(new RegExp(`bucket=${STRONG}`));
+    await expect(page.getByRole('link', { name: 'Sara Lindqvist' })).toHaveCount(0);
+    expect(listCalls(app, 'page').at(-1)!.url).toContain(`bucket=${STRONG}`);
+    await expect(page.getByText('This bucket is not available')).toHaveCount(0);
     app.expectHealthy();
   });
 });
@@ -194,7 +202,7 @@ test.describe('a bucket as a filter, window widths', () => {
       await app.goto('/candidates');
       const before = (await page.locator('[data-filter-row]').boundingBox())!;
       await app.goto(`/candidates?bucket=${STRONG}`);
-      await expect(menuButton(page)).toHaveAccessibleName(/showing Strong on APIs and distributed/);
+      await expect(menuButton(page)).toHaveAccessibleName(/^Bucket: Strong on APIs and distributed/);
       const after = (await page.locator('[data-filter-row]').boundingBox())!;
       expect(Math.abs(after.height - before.height), 'the toolbar keeps its rows').toBeLessThan(1);
       const button = (await menuButton(page).boundingBox())!;
