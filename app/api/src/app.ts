@@ -66,6 +66,7 @@ import { createHikuReportsRouter } from './routes/hiku-reports.js';
 import { createHikuReadsRouter } from './routes/hiku-reads.js';
 import { createHikuMineRouter } from './routes/hiku-mine.js';
 import { createHikuWritesRouter } from './routes/hiku-writes.js';
+import { createHikuFeedbackRouter } from './routes/hiku-feedback.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -712,6 +713,13 @@ export function createApp(opts: CreateAppOptions = {}) {
     });
     app.use(['/api/hiku/mine', '/api/hiku/attention', '/api/hiku/memories', '/api/hiku/my-agents'], hikuMineLimiter);
     app.use('/api/hiku/conversations/:id/agent', hikuMineLimiter);
+    // Reply feedback (thumbs up / down): pressing a thumb is one small write; the admin read is rarer.
+    const hikuFeedbackLimiter = createRateLimitMiddleware({
+      config: { limit: 60, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-feedback:', useUserKey: true,
+    });
+    app.put('/api/hiku/conversations/:id/messages/:messageId/rating', hikuFeedbackLimiter);
+    app.delete('/api/hiku/conversations/:id/messages/:messageId/rating', hikuFeedbackLimiter);
+    app.use('/api/hiku/feedback', hikuFeedbackLimiter);
     // R71: the Ashby writes (each after Confirm; 20 a day per account) take their own small bucket.
     app.use('/api/hiku/writes', createRateLimitMiddleware({
       config: { limit: 20, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-writes:', useUserKey: true,
@@ -838,6 +846,8 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuMineRouter(hiku));
     // R71: the two Ashby writes (each after Confirm, HIKU_ASHBY_WRITE_ENABLED) and the change log; admins only.
     app.use('/api/hiku', createHikuWritesRouter(hiku));
+    // M047: thumbs up / down on a reply, and the admin read of them; the same gate inside, owner in every query.
+    app.use('/api/hiku', createHikuFeedbackRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─

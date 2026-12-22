@@ -30,6 +30,7 @@ import { createLogger } from '../logger.js';
 import { createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../scheduler.js';
 import { BrainDriver } from './brain-driver.js';
 import { createSupabaseHikuChatStore, type HikuChatStore } from './chat-store.js';
+import { createSupabaseHikuFeedbackStore, type HikuFeedbackStore } from './feedback-store.js';
 import { hikuVisibleFor, type HikuStaffUser } from './access.js';
 import { readHikuConfig, type HikuConfig, type HikuEnv } from './config.js';
 import { driverFailure, type HikuModelDriver } from './driver.js';
@@ -157,6 +158,8 @@ export interface HikuRuntimeHandle {
   readonly mine: HikuMinePart;
   /** R71: the change log (confirmed live actions and saved drafts, by account). */
   readonly changeLog: HikuChangeLogStore;
+  /** M047: the thumbs up / down on a reply (0237; built on first use). */
+  readonly feedback: HikuFeedbackStore;
   /** R71: the Ashby writer behind /api/hiku/writes (null when HIKU is not connected to Ashby). */
   readonly writes: HikuWritesDeps;
   readonly machineId: string;
@@ -207,6 +210,8 @@ export interface CreateHikuRuntimeOptions {
   makeReads?: () => HikuReadsDeps;
   /** M047 slice M test seam: the memory and agents store (production builds the Supabase one on first use). */
   makeMineStore?: (config: HikuConfig) => HikuMineStore;
+  /** Reply feedback test seam: the ratings store (production builds the Supabase one on first use). */
+  makeFeedbackStore?: () => HikuFeedbackStore;
   /** R71 test seam: the change log (production builds the Supabase one on first use). */
   makeChangeLog?: () => HikuChangeLogStore;
   /** R71 test seam: the Ashby writer (production builds it from HIKU's Ashby configuration). */
@@ -358,6 +363,22 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     claim: (t, a, act) => realChangeLog().claim(t, a, act),
     markStale: (a, before) => realChangeLog().markStale(a, before),
     findCard: (t, a, act) => realChangeLog().findCard(t, a, act),
+  };
+  // Reply feedback (0237): built on first use, so a runtime without a Supabase client (tests) only fails if a rating is read.
+  let feedbackStore: HikuFeedbackStore | null = null;
+  const realFeedback = (): HikuFeedbackStore => {
+    feedbackStore ??= options.makeFeedbackStore ? options.makeFeedbackStore() : createSupabaseHikuFeedbackStore(needClient());
+    return feedbackStore;
+  };
+  const feedback: HikuFeedbackStore = {
+    messageForRating: async (c, m) => realFeedback().messageForRating(c, m),
+    turnModel: async (t) => realFeedback().turnModel(t),
+    getRating: async (u, m) => realFeedback().getRating(u, m),
+    ratingsFor: async (u, c, ids) => realFeedback().ratingsFor(u, c, ids),
+    setRating: async (i) => realFeedback().setRating(i),
+    clearRating: async (u, m) => realFeedback().clearRating(u, m),
+    listRatings: async (f, p) => realFeedback().listRatings(f, p),
+    dailyTotals: async (f) => realFeedback().dailyTotals(f),
   };
   // S7: built on first use, like the setup store.
   let reportStore: HikuReportStore | null = null;
@@ -544,6 +565,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     reads: readsDeps,
     mine,
     changeLog,
+    feedback,
     writes: options.makeWrites ? options.makeWrites() : createHikuWritesDeps(options.supabase),
     machineId,
     scheduler,

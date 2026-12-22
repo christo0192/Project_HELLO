@@ -366,9 +366,13 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         rt.store.getOpenPendingAction(c.id),
       ]);
       const actions = await cardActions(rt, messages, { conversationId: c.id, userId: req.authUser!.id });
+      // Reply feedback: this user's thumbs on the replies in this page (fail-open: a failed read draws none).
+      const ratings = await rt.feedback
+        .ratingsFor(req.authUser!.id, c.id, messages.filter((m) => m.author === 'hiku' && m.kind === 'text').map((m) => m.id))
+        .catch(() => new Map<string, { rating: string; note: string | null }>());
       res.json({
         conversation: (await conversationViews(rt, [c]))[0],
-        messages: messages.map((m) => messageView(m, actions, rt)),
+        messages: messages.map((m) => ({ ...messageView(m, actions, rt), ...(ratings.has(m.id) ? { rating: ratings.get(m.id)!.rating, rating_note: ratings.get(m.id)!.note } : {}) })),
         has_more: messages.length > 0 && messages[0].seq > 1,
         last_seq: c.lastSeq,
         turn: turn ? { ...turnView(turn), status: await statusOf(turn) } : null,
