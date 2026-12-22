@@ -2910,6 +2910,23 @@
       "mode": "question",
       "text": "Did you begin the audit on Friday?",
       "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Our benefits provide a gym membership, does that help?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "Our perks cover gym fees, is that fine?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "What benefits did that tool provide to your team?",
+      "ok": true
     }
   ]
 }

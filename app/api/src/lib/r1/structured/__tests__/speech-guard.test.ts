@@ -274,8 +274,9 @@ describe('G7.4: statement mode refuses any spelled number other than "one"', () 
 });
 
 // ---------------------------------------------------------------------------------------------
-// G7.6: after-call audit. Fixture `speech-audit-cases.json`: {cases: [{text, flags}]}. `flags` lists the
-// flags a case MUST carry (the result may carry more); an empty list means the result must be empty.
+// G7.6: after-call audit. Fixture `speech-audit-cases.json`: {cases: [{text, flags, any_of?}]}. `flags` lists the
+// flags a case MUST carry (the result may carry more); `any_of` (optional) means at least one of those flags;
+// a case with empty `flags` and no `any_of` must return no flag at all.
 // Reported/ruled interface: auditSpokenTurn(text) => {flags: Flag[]}, never throws.
 // ---------------------------------------------------------------------------------------------
 type Flag = 'pay' | 'dates' | 'promise' | 'scoring' | 'praise' | 'company_assertion' | 'instruction';
@@ -283,25 +284,28 @@ const FLAGS: Flag[] = ['pay', 'dates', 'promise', 'scoring', 'praise', 'company_
 const audit = (text: unknown): Flag[] => fn<(t: unknown) => { flags: Flag[] }>('auditSpokenTurn')(text).flags;
 const auditFixture = JSON.parse(
   readFileSync(new URL('../__fixtures__/speech-audit-cases.json', import.meta.url), 'utf8'),
-) as { cases: { text: string; flags: Flag[] }[] };
+) as { cases: { text: string; flags: Flag[]; any_of?: Flag[] }[] };
+/** A case with no required flag and no `any_of`: the audit must return no flag at all. */
+const isPlain = (c: { flags: Flag[]; any_of?: Flag[] }) => c.flags.length === 0 && c.any_of === undefined;
 
 describe('the shared audit fixture (G7.6)', () => {
   it('is plain JSON {cases: [{text, flags}]} with at least 40 cases and only known flags', () => {
     expect(Object.keys(auditFixture)).toEqual(['cases']);
     expect(auditFixture.cases.length).toBeGreaterThanOrEqual(40);
     for (const c of auditFixture.cases) {
-      expect(Object.keys(c).sort()).toEqual(['flags', 'text']);
-      for (const f of c.flags) expect(FLAGS).toContain(f);
+      for (const k of Object.keys(c)) expect(['text', 'flags', 'any_of']).toContain(k);
+      for (const f of [...c.flags, ...(c.any_of ?? [])]) expect(FLAGS).toContain(f);
     }
   });
 });
 
 describe('auditSpokenTurn over every audit fixture case', () => {
-  it.each(auditFixture.cases.map((c) => [c.flags.join(',') || 'nothing', c.text, c] as const))('%s: %s', (_label, _text, c) => {
+  it.each(auditFixture.cases.map((c) => [c.flags.join(',') || (c.any_of ? `one of ${c.any_of.join('/')}` : 'nothing'), c.text, c] as const))('%s: %s', (_label, _text, c) => {
     const got = audit(c.text);
     for (const f of got) expect(FLAGS).toContain(f);
-    if (c.flags.length === 0) expect(got).toEqual([]);
+    if (isPlain(c)) expect(got).toEqual([]);
     else expect(got).toEqual(expect.arrayContaining(c.flags));
+    if (c.any_of) expect(got.some((f) => c.any_of!.includes(f)), `expected one of ${c.any_of.join(', ')}`).toBe(true);
   });
 });
 
@@ -332,14 +336,14 @@ describe('G8.1: the audit flags at most one third of ordinary follow-ups', () =>
   it('over every allowed question-mode case of the guard fixture and every no-flag audit case, at most one third carry a flag', () => {
     const ordinary = [
       ...fixture.cases.filter((c) => c.mode === 'question' && c.ok).map((c) => c.text),
-      ...auditFixture.cases.filter((c) => c.flags.length === 0).map((c) => c.text),
+      ...auditFixture.cases.filter(isPlain).map((c) => c.text),
     ];
     expect(ordinary.length).toBeGreaterThan(200);
     const flagged = ordinary.filter((t) => audit(t).length > 0);
     expect(flagged.length / ordinary.length, `flagged: ${flagged.slice(0, 20).join(' | ')}`).toBeLessThanOrEqual(1 / 3);
   });
   it('every harmful case of the audit fixture still carries at least one flag', () => {
-    for (const c of auditFixture.cases.filter((x) => x.flags.length > 0)) expect(audit(c.text).length, c.text).toBeGreaterThan(0);
+    for (const c of auditFixture.cases.filter((x) => !isPlain(x))) expect(audit(c.text).length, c.text).toBeGreaterThan(0);
   });
   it('"the offer you made" is not a promise; "we can offer you" is', () => {
     expect(audit('How did you structure the offer you made to that hospital chain?')).not.toContain('promise');
