@@ -134,3 +134,61 @@ describe('createSupabaseStaffReplyStore', () => {
     expect(await odd.check('t', null, 'n')).toEqual({ status: 'bad_answer' });
   });
 });
+
+describe('F7: the model reads a TA\'s lines as the team\'s, and is told so only when there is one', async () => {
+  const { buildChatUserPrompt, chatSystemPromptFor, TEAM_NOTE, teamLineForModel } = await import('../integrations/whatsapp/chat.js');
+  const { buildLexyUserPrompt, LEXY_SYSTEM_PROMPT } = await import('../integrations/whatsapp/lexy-chat.js');
+  const { historyForModel } = await import('../integrations/whatsapp/chat-worker.js');
+  const { lexyHistoryForModel } = await import('../integrations/whatsapp/lexy-chat-worker.js');
+  const SIGNED = 'Hi Meera, your call is at 4 pm.\n\n— Priya, Interview Kickstart hiring team';
+  const base = {
+    job: { title: 'Inside Sales Associate', description: 'Pune office.' },
+    lane: 'warm' as const, state: 'notice_sent', allowed: [], hours: { open: '09:00', close: '21:00' },
+  };
+
+  it('a team line loses the signature and the greeting\'s name', () => {
+    expect(teamLineForModel(SIGNED)).toBe('Hi {name}, your call is at 4 pm.');
+    expect(teamLineForModel('Thanks for waiting.\n\n— Interview Kickstart hiring team')).toBe('Thanks for waiting.');
+    expect(teamLineForModel('No signature here')).toBe('No signature here');
+  });
+
+  it('Christy: with a team line the user message carries team_note and the line as "team"; without one, nothing changes', () => {
+    const withTeam = buildChatUserPrompt({ ...base, chat: [
+      { from: 'christy', text: 'Hello from Christy.' }, { from: 'team', text: SIGNED }, { from: 'candidate', text: 'ok thanks' }] })!;
+    const j = JSON.parse(withTeam) as { team_note?: string; chat: { from: string; text: string }[] };
+    expect(j.team_note).toBe(TEAM_NOTE);
+    expect(j.chat).toContainEqual({ from: 'team', text: 'Hi {name}, your call is at 4 pm.' });
+    expect(JSON.stringify(j.chat)).not.toMatch(/Priya|Meera|hiring team/);
+    const without = buildChatUserPrompt({ ...base, chat: [{ from: 'christy', text: 'Hello from Christy.' }, { from: 'candidate', text: 'ok thanks' }] })!;
+    expect(without).not.toContain('team');
+    // Byte for byte: the same message minus the team line and the note.
+    const { team_note: _n, ...rest } = j;
+    expect(without).toBe(JSON.stringify({ ...rest, chat: rest.chat.filter((m) => m.from !== 'team') }));
+  });
+
+  it('the system prompts do not change and stay within 4,000 characters', () => {
+    expect(chatSystemPromptFor(true)).not.toContain(TEAM_NOTE);
+    expect(chatSystemPromptFor(false)).not.toContain('team_note');
+    expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
+    expect(LEXY_SYSTEM_PROMPT).not.toContain('team_note');
+  });
+
+  it('Lexy: the same note only with a team line', () => {
+    const lexyBase = { job: { title: 'Inside Sales Associate', description: '' }, inviteStatus: 'not_booked' as const, approvedAnswers: [] };
+    const withTeam = JSON.parse(buildLexyUserPrompt({ ...lexyBase, chat: [{ from: 'team', text: SIGNED }, { from: 'candidate', text: 'ok' }] })!);
+    expect(withTeam.team_note).toBe(TEAM_NOTE);
+    expect(withTeam.chat[0]).toEqual({ from: 'team', text: 'Hi {name}, your call is at 4 pm.' });
+    const without = buildLexyUserPrompt({ ...lexyBase, chat: [{ from: 'candidate', text: 'ok' }] })!;
+    expect(without).not.toContain('team_note');
+  });
+
+  it('both workers map a claim\'s "team" item to the team, never to the bot', () => {
+    const chat = [{ from: 'team' as const, kind: 'text', text: SIGNED }, { from: 'candidate' as const, kind: 'text', text: 'ok' }];
+    const christy = historyForModel({ thread_id: 't', lane: 'warm', state: 'notice_sent', claimed_at: 'x', job_title: 'J', job_description: '', deferrals_left: 2, chat } as never);
+    expect(christy[0]).toEqual({ from: 'team', text: SIGNED });
+    expect(christy.some((m) => m.from === 'christy')).toBe(false);
+    const lexy = lexyHistoryForModel({ thread_id: 't', invite_id: 'i', claimed_at: 'x', job_title: 'J', job_description: '', invite_status: 'not_booked', approved_answers: [], chat } as never);
+    expect(lexy[0]).toEqual({ from: 'team', text: SIGNED });
+    expect(lexy.some((m) => m.from === 'lexy')).toBe(false);
+  });
+});

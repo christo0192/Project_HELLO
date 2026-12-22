@@ -59,7 +59,8 @@ export type ChatProposal = 'yes' | 'no' | 'stop' | 'tomorrow' | 'now';
 export type ChatConfirmAction = Exclude<ChatProposal, 'now'>;
 
 export interface ChatMessage {
-  from: 'christy' | 'candidate';
+  /** M054: 'team' is a line a human on the hiring team wrote from HIKU (0231 labels it so). */
+  from: 'christy' | 'candidate' | 'team';
   text: string;
 }
 
@@ -236,6 +237,26 @@ export const TAP_RULE =
   + 'Never say or imply that you will wait for the candidate to tell you when they are free: you will call '
   + 'them within calling hours whether or not they tap, unless they choose Call me tomorrow or Don\'t call me.';
 
+/**
+ * M054 (F7): a TA's reply from HIKU reaches the model as `from: "team"`. This note travels in the USER
+ * message (like `call_now`), only when the chat holds such a line, so the system prompt (3,997 of 4,000
+ * characters) and every message without one stay byte for byte as they were.
+ */
+export const TEAM_NOTE =
+  'Lines from "team" were written by a person on the hiring team, not by you. Do not repeat them, take over '
+  + 'their promises as your own, contradict them or sign as them; if the candidate asks about them, say the '
+  + 'team will follow up.';
+
+/**
+ * A TA's line as the model may read it: the signature line ("— Priya, Interview Kickstart hiring team")
+ * and a greeting's name ("Hi Meera,") are taken out, so no person's name reaches the model (W18).
+ */
+export function teamLineForModel(text: string): string {
+  return text
+    .replace(/\s*\n\s*\u2014[^\n]*Interview Kickstart hiring team\s*$/, '')
+    .replace(/^(\s*(?:hi|hello|hey|dear)\s+)[^,!.\n]{1,40}?([,!.])/i, `$1${NAME_PLACEHOLDER}$2`);
+}
+
 /** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap3` when TAP_RULE was sent. */
 export function chatPromptVersionFor(tap: boolean): string {
   return tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION;
@@ -388,8 +409,8 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
   if (!Array.isArray(input.chat)) return { code: 'bad_input' };
   const chat: ChatMessage[] = [];
   for (const m of input.chat) {
-    if (!m || (m.from !== 'christy' && m.from !== 'candidate') || typeof m.text !== 'string') continue;
-    let text = flatten(m.text);
+    if (!m || (m.from !== 'christy' && m.from !== 'candidate' && m.from !== 'team') || typeof m.text !== 'string') continue;
+    let text = flatten(m.from === 'team' ? teamLineForModel(m.text) : m.text);
     if (m.from === 'christy') text = redactFirstName(text);
     text = cut(text, MAX_MESSAGE_CHARS);
     if (text === '') continue;
@@ -450,6 +471,8 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     ...(p.tap && !withoutYes ? { call_now: TAP_RULE } : {}),
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
     ...(p.answers !== null && p.answers.length > 0 ? { approved_answers: p.answers } : {}),
+    // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
+    ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     chat: p.chat,
   });
 }

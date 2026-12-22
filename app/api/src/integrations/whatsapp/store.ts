@@ -28,7 +28,8 @@ export interface ClaimedMessage {
 }
 
 export interface ChatHistoryItem {
-  from: 'christy' | 'candidate';
+  /** M054 (0231): 'team' is a TA's reply from HIKU. */
+  from: 'christy' | 'candidate' | 'team';
   kind: string;
   text?: string | null;
   code?: string | null;
@@ -263,7 +264,8 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
 // ── M052 Lexy (0222) ────────────────────────────────────────────────────────────────────────────────
 
 export interface LexyChatHistoryItem {
-  from: 'lexy' | 'candidate';
+  /** M054 (0231): 'team' is a TA's reply from HIKU. */
+  from: 'lexy' | 'candidate' | 'team';
   kind: string;
   text?: string | null;
   code?: string | null;
