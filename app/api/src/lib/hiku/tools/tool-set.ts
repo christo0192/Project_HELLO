@@ -25,6 +25,7 @@ import type { HikuToolContext, HikuToolDefinition } from './registry.js';
 import { createPipelineTools, HIKU_PIPELINE_ROUTES } from './pipeline-tools.js';
 import type { HikuPipelineReader } from '../pipeline-store.js';
 import { createBucketTools, HIKU_BUCKET_ROUTE_LIST } from './bucket-tools.js';
+import { createReadyReportTools, type HikuReadyReportToolDeps } from './ready-report-tools.js';
 import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
 import { createReviewTools, type HikuReviewToolDeps } from './review-tools.js';
 import { createSetupTools, HIKU_TOOL_ROUTES, type HikuSetupToolDeps } from './setup-tools.js';
@@ -68,6 +69,12 @@ export interface HikuToolSetDeps {
     store: Pick<HikuReportStore, 'insertReport' | 'getReport' | 'countReportsSince'>;
     postCard: (ctx: HikuToolContext, card: Record<string, unknown>, body: string) => Promise<void>;
   };
+  /**
+   * Ready-made reports (tools/ready-report-tools.ts): the database reader and its switch. Absent (a test, a
+   * runtime without a client): the tools are still registered (the catalogue is the same for everyone) and
+   * their database figures answer unavailable.
+   */
+  readyReports?: Pick<HikuReadyReportToolDeps, 'db' | 'dbReadsOn' | 'countCallsSince' | 'reports' | 'sleep'>;
   // S8 go-live needs only routes, turnMemo and clock (above).
   // S10 dialler control needs only routes and clock (above); a group with deps of its own adds a named
   // field here.
@@ -99,6 +106,9 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     // R68: the candidate reads (search by verdict, agent, job or name; one candidate's transcript).
     ...createCandidateTools({ routes, clock }),
     ...createReportTools({ routes, reports: deps.reports.store, postCard: deps.reports.postCard, clock, turnMemo }),
+    // Ready-made reports (report.daily_funnel, admins; on `reports` and the database reads): one call, the numbers
+    // worked out by code, the tables drawn by the app.
+    ...createReadyReportTools({ routes, clock, turnMemo, postCard: deps.reports.postCard, ...deps.readyReports }),
     // S8: the Live Jobs go-live tools (live ones on HIKU_ASHBY_GO_LIVE_ENABLED / HIKU_LEXY_GO_LIVE_ENABLED, off).
     ...createGoLiveTools({ routes, turnMemo, clock }),
     // S10: dialler control (HIKU_DIALLER_CONTROL_ENABLED / HIKU_DIALLER_RESUME_ENABLED, off by default).
