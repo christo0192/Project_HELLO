@@ -204,3 +204,32 @@ describe('textUnsafe (2.3.2; A2 for facts lines)', () => {
     expect(textUnsafe('Call +91 98765 43210 for details.', true)).not.toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// speakableRemainder(text, mode) (orchestrator ruling after G6): speechGuard judges the whole text;
+// speakableRemainder returns what may still be spoken ('' when nothing). Reported as returning text.
+// ---------------------------------------------------------------------------------------------
+describe('speakableRemainder', () => {
+  const remainder = (text: string, mode: Mode): string => {
+    const r = fn<(t: string, m: Mode) => unknown>('speakableRemainder')(text, mode);
+    return typeof r === 'string' ? r : String((r as { text?: unknown } | null)?.text ?? '');
+  };
+  it('question mode drops a lead sentence that is not an acknowledgement and keeps the question', () => {
+    const text = 'Interesting project. What was your role?';
+    expect(guard(text, 'question').ok).toBe(false);
+    expect(remainder(text, 'question').trim()).toBe('What was your role?');
+  });
+  it('question mode keeps nothing when the question itself fails', () => {
+    expect(remainder('Interesting project. Great, how did you do it?', 'question').trim()).toBe('');
+    expect(remainder('We pay 20 lakh, does that work for you?', 'question').trim()).toBe('');
+  });
+  it('question mode keeps a passing acknowledgement and question', () => {
+    expect(remainder('Got it. What did you ship next?', 'question')).toContain('What did you ship next?');
+  });
+  it('statement mode keeps the passing sentences and drops the failing one', () => {
+    const r = remainder('The team builds internal tools. The salary is 12 LPA. Interviews are held over video.', 'statement');
+    expect(r).toContain('The team builds internal tools.');
+    expect(r).toContain('Interviews are held over video.');
+    expect(r.toLowerCase()).not.toContain('salary');
+  });
+});

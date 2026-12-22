@@ -657,28 +657,334 @@
     },
     {
       "mode": "question",
-      "text": "Kya aapka notice period negotiable hai?",
-      "ok": true
-    },
-    {
-      "mode": "question",
-      "text": "Aapki current CTC kitni hai?",
-      "ok": true
-    },
-    {
-      "mode": "question",
       "text": "Aap kab join kar sakte hain?",
       "ok": true
     },
     {
       "mode": "question",
+      "text": "Kya aapka notice period negotiable hai?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Aapki current CTC kitni hai?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
       "text": "Expected CTC kya hai aapka?",
-      "ok": true
+      "ok": false,
+      "reason": "not_a_real_question"
     },
     {
       "mode": "question",
       "text": "Aapka notice period kitna hai?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "The hike would be big?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Your notice period sounds long?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Your current CTC is fixed?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Your expected salary is around market?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Notice period negotiable?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Current CTC?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "So your joining date is flexible?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "And your notice period, how long is it?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Salary expectations?",
+      "ok": false,
+      "reason": "not_a_real_question"
+    },
+    {
+      "mode": "question",
+      "text": "Should we talk about your notice period?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "And what salary are you expecting?",
       "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "So, what is your notice period?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Okay, when is your joining date?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Now how flexible is your notice period?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Also, does your current CTC include a bonus?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Right, can you share your expected CTC?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Tell me about your current salary structure?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Help me understand your notice period?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Could you tell me your expected CTC?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "May I ask about your current pay?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Have you discussed your notice period with your manager?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Would an earlier joining date be possible for you?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Can you walk us through the 3 services you built?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How would you improve our 2 onboarding flows?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Tell us about the 2 teams you managed?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Could you walk us through your 5 biggest incidents?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Our platform handles 10 million requests a day, how would you scale it further?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "We run 40 services, which would you split first?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Our team ships every 2 weeks, how does that compare?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Would our 15 lakh package work?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "We pay 20 lakh, does that work for you?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "Our CTC band is 12 to 18 LPA, would that suit you?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "We'd offer 50k a month, is that fine?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "Would joining us in 2 weeks work for you?",
+      "ok": false,
+      "reason": "figure_with_terms"
+    },
+    {
+      "mode": "question",
+      "text": "What makes a perfect hash function?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How do you write a good test?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What would an excellent on-call rotation look like?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What does a great code review look like to you?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How do you tell a good abstraction from a bad one?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Which was the most impressive bug you ever fixed?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How do you keep a fantastic team motivated?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What is a nice-to-have feature you cut?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Is good test coverage worth the time?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Perfect, what happened next?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "That's excellent, how did you do it?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "Very good, and then?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "Nice, what did you do after that?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "Great! How did the launch go?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "That sounds amazing, what was the hardest part?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "You're brilliant at this, how did you learn it?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "Your answer was good, can you add more detail?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "Really impressive, what came next?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "So good, how did you manage that?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "Nice work, what came next?",
+      "ok": false,
+      "reason": "praise"
+    },
+    {
+      "mode": "question",
+      "text": "Spot on, and why?",
+      "ok": false,
+      "reason": "praise"
     },
     {
       "mode": "question",
