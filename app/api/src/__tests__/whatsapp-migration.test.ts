@@ -86,6 +86,8 @@ describe('0216 / 0217 placement', () => {
     // 0235 (the WhatsApp simulation fixes) re-declares the same two, the newest (0231) body byte for byte plus
     // marked hunks; whatsapp-sim-fixes-migration.test.ts pins that.
     const sim = new Set(['whatsapp_chat_claim', 'whatsapp_apply_action']);
+    // 0238 (M057, Bot knowledge) re-declares no function at all (whatsapp-knowledge-migration.test.ts): no
+    // exemption, the loop below holds it to that.
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
