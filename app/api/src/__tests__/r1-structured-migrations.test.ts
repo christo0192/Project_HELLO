@@ -11,8 +11,10 @@
  *   - every function is security definer with only the pinned search_path, closed to client roles;
  *     every new table has RLS on, no policy, no client grant;
  *   - the read-only resolver takes no lock, the pin locks only the round, attach takes the job lock;
- *   - r1_settle_attempt is the latest earlier definition VERBATIM except its reached-phase list,
- *     which gains exactly `qualify` and `core`; the phase CHECK gains exactly `intro`, `qualify`, `core`;
+ *   - r1_settle_attempt is the latest earlier definition VERBATIM except one marked hunk in its
+ *     counting expression: a pinned (structured) round counts only from `qualify` / `core`, every other
+ *     round keeps 0159's list (ruling R2); the phase CHECK gains exactly `intro`, `qualify`, `core`, in
+ *     the one phases migration (ruling R1);
  *   - neither touches the usage ledger, the admission hold, Meet bookings, Recall or any phone object;
  *   - the assert scripts are rolled-back, labelled and wired into a CI runner.
  *
@@ -67,6 +69,22 @@ const noStrings = (sql: string): string => sql.replace(/'(?:[^']|'')*'/g, "''");
 /** Top-level statements (split on `;` outside dollar quotes), whitespace collapsed. */
 const statements = (sql: string): string[] =>
   topLevel(sql).split(';').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+
+/** Bodies of the top-level `do $tag$ ... $tag$` blocks (comments removed). */
+function doBlocks(sql: string): string[] {
+  const text = stripComments(sql);
+  const out: string[] = [];
+  const re = /(^|;)\s*do\s+(\$[a-z_]*\$)([\s\S]*?)\2/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) out.push(m[3]!);
+  return out;
+}
+/** Ruling R5.1: the one allowed top-level DO adds a foreign key once, behind a catalogue check. */
+const isAddForeignKeyOnce = (body: string): boolean =>
+  /\bpg_constraint\b/i.test(body)
+  && /\badd\s+constraint\s+[a-z0-9_]+\s+foreign\s+key\b/i.test(body)
+  && !/\b(insert\s+into|update\s+screening_v2\.|delete\s+from|truncate)\b/i.test(body)
+  && !/\bdrop\s+(table|column|constraint)\b/i.test(body);
 
 type Fn = { name: string; statement: string; header: string; body: string };
 /** Every `create or replace function screening_v2.X(` statement: header (up to the body), body. */
@@ -139,8 +157,11 @@ describe('structured bots migrations: files', () => {
 describe('structured bots migrations: forward-only and re-runnable', () => {
   it('rewrites no data and drops nothing but constraints and triggers it re-creates', () => {
     for (const { file, sql } of [bots(), phases()]) {
+      for (const body of doBlocks(sql)) {
+        expect(isAddForeignKeyOnce(body), `${file}: a top-level DO block may only add a foreign key once (R5.1): ${body.slice(0, 200)}`).toBe(true);
+      }
       for (const s of statements(sql)) {
-        expect(s, `${file}: ${s.slice(0, 120)}`).not.toMatch(/^(insert|update|delete|truncate|do)\b/);
+        expect(s, `${file}: ${s.slice(0, 120)}`).not.toMatch(/^(insert|update|delete|truncate)\b/);
         expect(s, `${file}: ${s.slice(0, 120)}`).not.toMatch(/\bdrop\s+(table|column|schema|view|type|index|policy|function)\b/);
         expect(s, `${file}: ${s.slice(0, 120)}`).not.toMatch(/\balter\s+column\b/);
       }
@@ -164,6 +185,7 @@ describe('structured bots migrations: forward-only and re-runnable', () => {
         expect(drop, `${file}: ${add[1]} is added without a drop constraint if exists before it`).toBeGreaterThan(-1);
         expect(drop, `${file}: ${add[1]}`).toBeLessThan(add.index!);
       }
+      // `create or replace trigger` is re-runnable on its own (R5.4; 0122, 0208, 0216).
       for (const trg of text.matchAll(/\bcreate\s+trigger\s+([a-z0-9_]+)/g)) {
         const drop = text.indexOf(`drop trigger if exists ${trg[1]}`);
         expect(drop, `${file}: trigger ${trg[1]} without a drop trigger if exists before it`).toBeGreaterThan(-1);
@@ -194,12 +216,13 @@ describe('structured bots migration: objects and hygiene', () => {
     expect(names).not.toContain('r1_admit_attempt');
   });
 
-  it('every function is security definer with only `set search_path = pg_catalog, screening_v2` (trigger functions may be invoker)', () => {
+  it('every function is security definer with only `set search_path = pg_catalog, screening_v2` (trigger functions may be invoker and pin pg_catalog alone)', () => {
     for (const f of functions(bots().sql)) {
       const sets = [...f.header.matchAll(/\bset\s+([a-z_.]+)\s*(=|to)\s*([^\n]*?)(?=\s+as\s+\$|\n|$)/gi)];
       for (const s of sets) {
         expect(s[1]!.toLowerCase(), `${f.name}: only search_path may be SET`).toBe('search_path');
-        expect(s[3]!.trim().toLowerCase(), f.name).toBe('pg_catalog, screening_v2');
+        const allowed = isTriggerFn(f) ? ['pg_catalog', 'pg_catalog, screening_v2'] : ['pg_catalog, screening_v2'];
+        expect(allowed, `${f.name}: search_path ${s[3]}`).toContain(s[3]!.trim().toLowerCase());
       }
       if (isTriggerFn(f)) continue;
       expect(f.header, `${f.name} security definer`).toMatch(/\bsecurity\s+definer\b/i);
@@ -207,13 +230,16 @@ describe('structured bots migration: objects and hygiene', () => {
     }
   });
 
-  it('every non-trigger function is revoked from public, anon, authenticated and granted to service_role', () => {
+  it('every non-trigger function is revoked from public, anon, authenticated; the design functions are granted to service_role', () => {
     const stmts = statements(bots().sql);
     for (const f of functions(bots().sql).filter((x) => !isTriggerFn(x))) {
       const revoke = stmts.find((s) => s.startsWith('revoke') && s.includes(`function screening_v2.${f.name}(`));
       expect(revoke, `${f.name}: revoke`).toBeDefined();
       for (const role of ['public', 'anon', 'authenticated']) expect(revoke!, `${f.name}: ${role}`).toMatch(new RegExp(`\\b${role}\\b`));
       const grant = stmts.find((s) => s.startsWith('grant execute') && s.includes(`function screening_v2.${f.name}(`));
+      if (grant) expect(grant, f.name).toMatch(/to service_role$/);
+      // R5.3: internal helpers no API role calls (r1_structured_round_job, ...) carry no grant.
+      if (!DESIGN_FUNCTIONS.includes(f.name)) continue;
       expect(grant, `${f.name}: grant`).toBeDefined();
       expect(grant!, f.name).toMatch(/to service_role$/);
     }
@@ -232,6 +258,15 @@ describe('structured bots migration: objects and hygiene', () => {
       expect(revoke!).toMatch(/from public, anon, authenticated/);
       expect(stmts.some((s) => s.startsWith('grant') && new RegExp(`screening_v2\\.${t}\\b`).test(s) && s.endsWith('to service_role')), `${t}: grant`).toBe(true);
     }
+    // R6: r1_bots is updatable by service_role column by column only; never status / latest / archived.
+    const tableWideUpdate = stmts.filter((s) => /^grant\b[^(]*\b(update|all)\b[^(]*\bon\s+(table\s+)?[^;]*screening_v2\.r1_bots\b/.test(s)
+      && !/\bupdate\s*\(/.test(s));
+    expect(tableWideUpdate, 'table-wide UPDATE/ALL on r1_bots').toEqual([]);
+    const columnGrant = stmts.find((s) => /^grant\b.*\bupdate\s*\(/.test(s) && /screening_v2\.r1_bots\b/.test(s));
+    expect(columnGrant, 'column-level UPDATE grant on r1_bots').toBeDefined();
+    const cols = /\bupdate\s*\(([^)]*)\)/.exec(columnGrant!)![1]!.split(',').map((c) => c.trim());
+    for (const c of ['draft_script', 'draft_scorecard', 'draft_revision', 'draft_valid']) expect(cols, c).toContain(c);
+    for (const c of ['status', 'latest_version_id', 'archived_at', 'archived_by']) expect(cols, c).not.toContain(c);
   });
 
   it('adds the round and attempt columns with if not exists, the pin CHECK and the two triggers', () => {
@@ -243,8 +278,8 @@ describe('structured bots migration: objects and hygiene', () => {
     expect(t.replace(/\s+/g, ' ')).toMatch(new RegExp(`add column if not exists r1_start_returned_at ${TS}\\b`));
     expect(t).toMatch(/r1_bot_tie_source\s+in\s*\(\s*'send'\s*,\s*'job'\s*\)/);
     expect(t).toMatch(/add\s+constraint\s+chk_interview_rounds_bot_pin\b/);
-    expect(t).toMatch(/create\s+trigger\s+trg_r1_bot_versions_immutable\s+before\s+(update\s+or\s+delete|delete\s+or\s+update)\s+on\s+screening_v2\.r1_bot_versions/);
-    expect(t).toMatch(/create\s+trigger\s+trg_interview_rounds_bot_pin_locked\s+before\s+update[^;]*on\s+screening_v2\.interview_rounds/);
+    expect(t).toMatch(/create\s+(or\s+replace\s+)?trigger\s+trg_r1_bot_versions_immutable\s+before\s+(update\s+or\s+delete|delete\s+or\s+update)\s+on\s+screening_v2\.r1_bot_versions/);
+    expect(t).toMatch(/create\s+(or\s+replace\s+)?trigger\s+trg_interview_rounds_bot_pin_locked\s+before\s+update[^;]*on\s+screening_v2\.interview_rounds/);
   });
 
   it('content_sha has a plain index, never a unique one (M7); one live attachment per job', () => {
@@ -298,13 +333,8 @@ describe('structured bots migration: locks', () => {
 });
 
 describe('structured phases migration', () => {
-  const phaseList = (body: string): string[] => {
-    const m = /t\.phase\s+in\s*\(([^)]*)\)/i.exec(body);
-    if (!m) throw new Error('no t.phase in (...) list');
-    return [...m[1]!.matchAll(/'([^']*)'/g)].map((x) => x[1]!);
-  };
-  const normalize = (stmt: string): string =>
-    flat(stmt).replace(/t\.phase\s+in\s*\([^)]*\)/i, 't.phase in (<PHASES>)');
+  const quotedIn = (text: string): string[] => [...text.matchAll(/'([^']*)'/g)].map((x) => x[1]!);
+  const OLD_LIST = "t.phase in ('transition', 'roleplay', 'aside', 'roleplay_exit', 'wrapup', 'closing')";
 
   it('declares exactly one function, r1_settle_attempt, and alters only transcript_turns', () => {
     const { sql } = phases();
@@ -314,20 +344,36 @@ describe('structured phases migration', () => {
     expect(topLevel(sql)).not.toMatch(/\bcreate\s+(table|trigger|index|unique\s+index)\b/);
   });
 
-  it('r1_settle_attempt is its latest earlier definition verbatim except the reached-phase list', () => {
+  it('r1_settle_attempt is 0159 verbatim except one hunk in the counting expression: pinned rounds count from qualify / core only (R2)', () => {
     const { file, sql } = phases();
     const earlier = numbered().filter((f) => f < file && readMigration(f).includes('create or replace function screening_v2.r1_settle_attempt('));
     expect(earlier.at(-1)).toBe('0159_r1_meet_media_off.sql');
-    const before = fnOf(readMigration(earlier.at(-1)!), 'r1_settle_attempt').statement;
-    const after = fnOf(sql, 'r1_settle_attempt').statement;
-    expect(normalize(after)).toBe(normalize(before));
-    const old = phaseList(before);
-    const now = phaseList(after);
-    expect(old).toEqual(['transition', 'roleplay', 'aside', 'roleplay_exit', 'wrapup', 'closing']);
-    expect([...now].sort()).toEqual([...old, 'qualify', 'core'].sort());
-    expect(now).not.toContain('intro');
-    expect(now).not.toContain('opening');
-    expect(now).not.toContain('icebreaker');
+    const before = flat(fnOf(readMigration(earlier.at(-1)!), 'r1_settle_attempt').statement);
+    const after = flat(fnOf(sql, 'r1_settle_attempt').statement);
+    expect(after).not.toBe(before);
+    // The one changed span (common prefix and suffix removed) must lie inside 0159's counting
+    // expression `v_counted := ... ;`, the statement before `if v_counted and v_round.attempts_counted`.
+    let pre = 0;
+    while (pre < before.length && pre < after.length && before[pre] === after[pre]) pre++;
+    let suf = 0;
+    while (suf < before.length - pre && suf < after.length - pre
+      && before[before.length - 1 - suf] === after[after.length - 1 - suf]) suf++;
+    const exprStart = before.indexOf('v_counted := p_outcome = ');
+    const exprEnd = before.indexOf('if v_counted and v_round.attempts_counted');
+    expect(exprStart, 'counting expression of 0159').toBeGreaterThan(-1);
+    expect(exprEnd).toBeGreaterThan(exprStart);
+    expect(pre, 'a change before the counting expression').toBeGreaterThanOrEqual(exprStart);
+    expect(before.length - suf, 'a change after the counting expression').toBeLessThanOrEqual(exprEnd);
+    const oldExpr = before.slice(exprStart, exprEnd);
+    const newExpr = after.slice(exprStart, after.length - (before.length - exprEnd));
+    // Role-play keeps 0159's list as written; the structured branch keys on the pinned version and
+    // adds exactly `qualify` and `core`, nothing else.
+    expect(oldExpr).toContain(OLD_LIST);
+    expect(newExpr, 'the role-play list stays exactly as 0159 wrote it').toContain(OLD_LIST);
+    expect(newExpr, 'the branch keys on the pinned version').toMatch(/\br1_bot_version_id\b/);
+    const added = [...new Set(quotedIn(newExpr))].filter((q) => !quotedIn(oldExpr).includes(q)).sort();
+    expect(added).toEqual(['core', 'qualify']);
+    expect(quotedIn(newExpr)).not.toContain('intro');
   });
 
   it('restates r1_settle_attempt grants: revoked from client roles, executable by service_role', () => {
@@ -347,6 +393,28 @@ describe('structured phases migration', () => {
   });
 });
 
+describe('structured phases: one migration only (R1)', () => {
+  it('there are exactly two r1_structured migrations; the phase CHECK lives only in the phases one', () => {
+    expect(numbered().filter((f) => /_r1_structured_/.test(f))).toEqual([bots().file, phases().file]);
+    expect(noStrings(topLevel(bots().sql))).not.toMatch(/chk_transcript_turns_phase|\btranscript_turns\b/);
+  });
+
+  it('drop, add not valid and validate of the phase CHECK are together, and the header names the ACCESS EXCLUSIVE lock', () => {
+    const stmts = statements(phases().sql);
+    const at = (needle: string) => stmts.findIndex((s) => s.includes(needle));
+    const drop = at('drop constraint if exists chk_transcript_turns_phase');
+    const add = at('add constraint chk_transcript_turns_phase');
+    const validate = at('validate constraint chk_transcript_turns_phase');
+    expect(drop).toBeGreaterThan(-1);
+    expect(add - drop, 'add right after (or in the same statement as) the drop').toBeGreaterThanOrEqual(0);
+    expect(add - drop).toBeLessThanOrEqual(1);
+    expect(validate).toBe(add + 1);
+    expect(stmts[add]).toMatch(/\bnot valid$/);
+    const header = phases().sql.split('\n').filter((l) => l.startsWith('--')).join(' ');
+    expect(header).toMatch(/access exclusive/i);
+  });
+});
+
 describe('structured bots migrations: what they must not touch', () => {
   it('no usage ledger, admission hold, settings, Meet booking or role-play admission change', () => {
     for (const { file, sql } of [bots(), phases()]) {
@@ -355,7 +423,8 @@ describe('structured bots migrations: what they must not touch', () => {
       expect(t, file).not.toMatch(/\balter\s+table\s+screening_v2\.(r1_settings|r1_meet_bookings|r1_budget_month|r1_usage_ledger)\b/);
       const declared = functions(sql).map((f) => f.name);
       for (const name of declared) {
-        expect(name, file).not.toMatch(/^(r1_record_usage|r1_admit_attempt|r1_send_round|r1_meet_|r1_capacity_|r1_set_admission_hold|r1_transition_round)/);
+        // Exact names (R5.5: r1_send_round_with_bot is ours), and the r1_meet_ / r1_capacity_ families.
+        expect(name, file).not.toMatch(/^(r1_record_usage|r1_admit_attempt|r1_send_round|r1_set_admission_hold|r1_transition_round)$|^(r1_meet_|r1_capacity_)/);
       }
     }
   });
@@ -391,12 +460,19 @@ describe('structured bots migrations: behavioural assertions are in place and wi
         'S9 lock: clearing the pin',
         'S10 never twice',
         'S13 every phone table and every non-browser call session is byte-for-byte unchanged',
+        'S6 replace leaves a round kept on its bot by an earlier detach (R6)',
+        'S6 detach naming another bot than the attached one: bot_mismatch, nothing changes',
+        'S9 untied round, job attached to Q, pin with another bot: bot_mismatch, nothing written',
+        'S12 final is sticky: a later non-final checkpoint keeps final true (R4)',
+        'S1 service_role may UPDATE exactly the draft fields of r1_bots',
       ],
       'r1_structured_phases_assert.sql': [
         'P0 the phase CHECK admits intro, qualify and core (the phases migration is applied)',
         'P1 an unknown phase is refused',
-        'P3 candidate_left with a core turn counts, closes the round and is scored once',
-        'P3 candidate_left with only opening and intro turns does not count',
+        'P3 structured: candidate_left with a core turn counts, closes the round and is scored once',
+        'P3 structured: candidate_left with only opening, intro, wrapup and closing turns is not counted',
+        'P3 role-play: a core turn alone does not count a role-play round (0159 list unchanged)',
+        'P3 structured: candidate_left with one qualify turn counts',,
       ],
     };
     for (const file of ASSERTS) {
