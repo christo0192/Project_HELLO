@@ -49,6 +49,13 @@ export class ScriptedTurnDriver implements HikuTurnDriver {
 
   private readonly model: string;
 
+  /** Pasted pictures (M047): whether this driver says it can take them (a test turns it off to play an older brain). */
+  imageSupport = true;
+
+  async supportsImages(): Promise<boolean> {
+    return this.imageSupport;
+  }
+
   get remaining(): number {
     return this.queue.length;
   }

@@ -83,10 +83,22 @@ export interface HikuTurnSession {
   bytes: number;
 }
 
+/** One picture handed to the model as a native image block (M047 pasted pictures). The bytes are never logged. */
+export interface HikuTurnImage {
+  mediaType: 'image/png' | 'image/jpeg' | 'image/webp';
+  /** base64, no prefix. */
+  data: string;
+}
+
 export interface HikuTurnInput {
   requestId: string;
   system: string;
   prompt: string;
+  /**
+   * Pictures of this question, in the order the user attached them (before the text, in the model's message).
+   * Sent only to a brain that advertises them (`supportsImages`); absent or empty: the request is what it always was.
+   */
+  images?: readonly HikuTurnImage[];
   tools: readonly HikuMcpTool[];
   session: { id: string; data: string } | null;
   maxUsd: number;
@@ -147,6 +159,12 @@ export type HikuTurnResult = HikuTurnSuccess | HikuTurnFailure;
 export interface HikuTurnDriver {
   readonly name: string;
   turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult>;
+  /**
+   * Whether this driver can pass pictures to the model right now. Absent or false: the engine sends none and tells
+   * the user in one plain sentence. The brain client asks the brain's health (a new API in front of an older brain
+   * must not send a field the older brain refuses).
+   */
+  supportsImages?(signal?: AbortSignal): Promise<boolean>;
 }
 
 export function turnFailure(code: HikuDriverCode, detail: string, toolCalls = 0, session: HikuTurnSession | null = null): HikuTurnFailure {
@@ -290,6 +308,9 @@ export interface BrainTurnClientOptions {
   /** Review finding 5: before the first line (a cold start, the brain's slot wait) this long is allowed. */
   firstLineMs?: number;
   fetchImpl?: typeof fetch;
+  /** How long a health reading is trusted: a yes for this long, a no for a fifth of it. */
+  capabilityTtlMs?: number;
+  now?: () => number;
 }
 
 /** The largest single NDJSON line read (a done event carries the session, at most 4 MiB gzip in base64). */
@@ -303,6 +324,9 @@ export class BrainTurnClient implements HikuTurnDriver {
   private readonly silenceMs: number;
   private readonly firstLineMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly capabilityTtlMs: number;
+  private readonly now: () => number;
+  private imageCapability: { value: boolean; until: number } | null = null;
 
   constructor(options: BrainTurnClientOptions) {
     const url = new URL(options.url);
@@ -313,6 +337,33 @@ export class BrainTurnClient implements HikuTurnDriver {
     this.silenceMs = options.silenceMs ?? 35_000;
     this.firstLineMs = options.firstLineMs ?? 60_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.capabilityTtlMs = options.capabilityTtlMs ?? 60_000;
+    this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * M047 pasted pictures: true only when the brain's own health says its turn route is on and it takes pictures
+   * (`capabilities.turn_images`). An older brain has no such field; an unreachable one answers no. Cached briefly.
+   */
+  async supportsImages(signal?: AbortSignal): Promise<boolean> {
+    const held = this.imageCapability;
+    if (held && held.until > this.now()) return held.value;
+    let value = false;
+    try {
+      const response = await this.fetchImpl(`${this.url}/v1/health`, {
+        headers: { authorization: `Bearer ${this.secret}`, accept: 'application/json' },
+        signal: AbortSignal.any([AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]),
+        redirect: 'error',
+      });
+      if (response.status === 200) {
+        const body = JSON.parse((await response.text()).slice(0, 64 * 1024)) as { turn_enabled?: unknown; capabilities?: { turn_images?: unknown } } | null;
+        value = body?.turn_enabled === true && body.capabilities?.turn_images === true;
+      }
+    } catch {
+      value = false;
+    }
+    this.imageCapability = { value, until: this.now() + (value ? this.capabilityTtlMs : Math.floor(this.capabilityTtlMs / 5)) };
+    return value;
   }
 
   async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
@@ -356,6 +407,7 @@ export class BrainTurnClient implements HikuTurnDriver {
             max_usd: input.maxUsd,
             timeout_ms: input.timeoutMs,
             ...(input.effort ? { effort: input.effort } : {}),
+            ...(input.images && input.images.length > 0 ? { images: input.images.map((i) => ({ media_type: i.mediaType, data: i.data })) } : {}),
           }),
           signal: controller.signal,
           redirect: 'error',
@@ -369,6 +421,8 @@ export class BrainTurnClient implements HikuTurnDriver {
         try { code = (JSON.parse(body) as { code?: unknown }).code; } catch { code = undefined; }
         if (response.status === 503 && code === 'busy') return failed('busy', 'brain_busy');
         if (response.status === 503) return failed('spawn_failed', code === 'disabled' ? 'brain_turn_disabled' : 'brain_unavailable');
+        // A brain older than the picture field refuses it by name: the next question reads the health again first.
+        if (response.status === 400 && input.images && input.images.length > 0) this.imageCapability = null;
         if (response.status === 401) return failed('spawn_failed', 'brain_unauthorized');
         return failed(response.status === 400 ? 'bad_output' : 'spawn_failed', `brain_status:${response.status}`);
       }
