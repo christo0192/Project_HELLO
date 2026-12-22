@@ -1,24 +1,28 @@
 -- 0234 (structured Lexy bots, release 1, slice S1): the transcript phases of a structured interview.
 -- A structured interview runs in three new phases besides today's opening, wrapup and closing:
 -- intro (warm-up questions), qualify (must-have checks) and core (the main interview). Their turns
--- must be stored under their own labels, never mislabelled as role-play, and an attempt that reached
--- the rated part must count like a role-play attempt that reached the brief.
+-- must be stored under their own labels, never mislabelled as role-play, and a structured attempt
+-- that reached the rated part must count like a role-play attempt that reached the brief.
 --
 --   §1 transcript_turns.phase CHECK (0116): the same list plus 'intro', 'qualify', 'core'. A strict
 --      superset: every existing row (phone rows have phase null) already passes it.
 --   §2 r1_settle_attempt: 0159 verbatim except ONE marked hunk (`-- ▼ 0234 structured phases` /
---      `-- ▲ 0234 structured phases`): 'qualify' and 'core' count as reached phases. The role-play
---      never writes them, so every role-play settlement answers exactly as under 0159.
+--      `-- ▲ 0234 structured phases`): a round with a pinned bot version (structured) counts only on
+--      'qualify' and 'core'; every other round counts on 0159's list, unchanged, so the role-play
+--      settles exactly as under 0159.
 --
 -- Nothing else: the usage ledger CHECK, r1_record_usage, the admission hold, r1_meet_bookings and the
 -- Recall bot settings are untouched.
 --
--- SAFE FOR THE PHONE BOT, but a phone TABLE is touched: transcript_turns is written by every phone
--- call. Swapping its CHECK takes an ACCESS EXCLUSIVE lock on transcript_turns from the ADD until this
--- migration commits, which also covers the VALIDATE scan (the 0114 note): phone turn writes wait for
--- that scan (one pass over the table, no rewrite, no index build). No phone function or row changes.
--- The lock timeout below makes a busy table fail this deploy cleanly instead of stalling a live call,
--- and the file merges only outside 09:00 to 21:00 IST (design 2.7).
+-- THE PHONE TABLE transcript_turns. It is written by every phone call. Dropping and re-adding its CHECK
+-- takes an ACCESS EXCLUSIVE lock on transcript_turns from the DROP until this migration commits, and
+-- the VALIDATE scan runs inside that lock: READS AND WRITES of transcript_turns (phone calls' included)
+-- wait for the length of the scan. Acceptable because the table is small: measured read-only in
+-- production on 2026-12-22, transcript_turns is 14 MB in total (heap 7.5 MB, about 27,500 rows), so
+-- the scan takes a few milliseconds. One pass, no rewrite, no index build, no row changed (the 0114 and
+-- 0116 precedent: drop, add `not valid`, validate, in one file). The lock timeout below makes a busy
+-- table fail this deploy cleanly instead of stalling a live call, and the file merges only outside
+-- 09:00 to 21:00 IST (design 2.7).
 --
 -- Forward-only and re-runnable: the CHECK is dropped `if exists`, added `not valid`, then validated;
 -- `create or replace function` with its grants restated. No row is written. No custom SET clause.
@@ -110,10 +114,16 @@ begin
           from screening_v2.transcript_turns t
          where t.session_id = p_session_id
            -- ▼ 0234 structured phases
-           -- A structured interview counts once it reaches a must-have check or the main interview
-           -- (qualify, core); its intro (warm-up) phase, like the opening, does not count.
-           and t.phase in ('transition', 'roleplay', 'aside', 'roleplay_exit', 'wrapup', 'closing',
-                           'qualify', 'core')
+           -- A role-play round (no pinned bot version) counts on 0159's phases, unchanged. A structured
+           -- round counts only once it reached the rated part: a must-have check or the main interview
+           -- (qualify, core). Its opening, intro, wrapup and closing (Lexy's goodbye is spoken in
+           -- closing even when the candidate stops early) never count.
+           and (
+             (v_round.r1_bot_version_id is null
+              and t.phase in ('transition', 'roleplay', 'aside', 'roleplay_exit', 'wrapup', 'closing'))
+             or (v_round.r1_bot_version_id is not null
+                 and t.phase in ('qualify', 'core'))
+           )
            -- ▲ 0234 structured phases
       )
     );

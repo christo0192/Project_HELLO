@@ -14,13 +14,13 @@
 --                                settings), its status (draft | live | archived) and its owner.
 --   §2  r1_bot_versions          immutable published copies (script + scorecard + spoken settings),
 --                                with trg_r1_bot_versions_immutable; then r1_bots.latest_version_id.
---   §3  r1_bot_job_attachments   one interview bot per Ashby job (keyed on the Ashby job id).
---   §4  r1_round_preparations    per-round personalised questions (written by the API's prepare job).
---       r1_structured_runs       the worker's per-session ledger (written by r1_structured_record_run).
---   §5  interview_rounds         r1_bot_id, r1_bot_version_id, r1_bot_resolved_at, r1_bot_tie_source;
+--   §3  interview_rounds         r1_bot_id, r1_bot_version_id, r1_bot_resolved_at, r1_bot_tie_source;
 --                                chk_interview_rounds_bot_pin, chk_interview_rounds_bot_tie_source,
 --                                chk_interview_rounds_bot_tie; trg_interview_rounds_bot_pin_locked.
 --       interview_round_attempts r1_start_returned_at.
+--   §4  r1_bot_job_attachments   one interview bot per Ashby job (keyed on the Ashby job id).
+--   §5  r1_round_preparations    per-round personalised questions (written by the API's prepare job).
+--       r1_structured_runs       the worker's per-session ledger (written by r1_structured_record_run).
 --   §6  functions: r1_bot_publish, r1_bot_set_status, r1_bot_archive, r1_bot_attach_job,
 --       r1_bot_detach_job, r1_bot_booked_count, r1_send_round_with_bot, r1_structured_bot_for_round,
 --       r1_structured_pin_round, r1_structured_return_start, r1_structured_sweep_rounds,
@@ -40,24 +40,34 @@
 -- LOCK ORDER (no cycles): attach takes the bot (share), then the job advisory lock
 -- (pg_advisory_xact_lock(hashtext('r1_bot_job'), hashtext(job))), then attachment rows, then round
 -- rows; detach and the tie sweep take the job lock, then attachment / round rows, and never a bot.
--- Publish, status and archive lock the bot only. The send locks the bot (share) and then r1_send_round's own settings -> month order. The
--- pin locks ONE round row and nothing else (its foreign key checks take key-share locks only, which
--- no bot writer here conflicts with: they lock the bot FOR NO KEY UPDATE or FOR SHARE).
+-- Publish, status and archive lock the bot only. The send locks the bot (share) and then
+-- r1_send_round's own settings -> month order. The pin locks ONE round row and nothing else (its
+-- attachment read takes no lock, and its foreign key checks take key-share locks only, which no bot
+-- writer here conflicts with: they lock the bot FOR NO KEY UPDATE or FOR SHARE).
 -- r1_structured_return_start locks the round, then the attempt (the r1_settle_attempt order).
 --
--- SAFE FOR THE PHONE BOT. No phone function, phone table or phone row is changed. Two shared tables
--- are touched, briefly, and only in metadata: r1_structured_runs.session_id references call_sessions
--- (creating that foreign key takes a SHARE ROW EXCLUSIVE lock on call_sessions for a moment: phone
--- writes to call_sessions wait that long, reads never do), and the new nullable columns on the R1-only
--- interview_rounds / interview_round_attempts. No table is rewritten, no index is built on a phone
--- table, and the lock timeout below makes a busy table fail this deploy cleanly instead of stalling a
--- live call. Still, it merges only outside 09:00 to 21:00 IST (design 2.7).
+-- SAFE FOR THE PHONE BOT. No phone function, phone table or phone row is changed. Three existing
+-- tables are locked, each FIRST in the strongest mode this file needs (no lock upgrade), in one fixed
+-- order (§3 comes right after the two new bot tables for exactly this), and held until this migration
+-- commits, so it can never deadlock with a running admission (which locks interview_rounds, then
+-- writes call_sessions and interview_round_attempts):
+--   interview_rounds            ACCESS EXCLUSIVE (§3: new nullable columns, foreign keys, CHECKs,
+--                               trigger); R1 reads and writes of rounds wait until commit.
+--   interview_round_attempts    ACCESS EXCLUSIVE (§3: one new nullable column).
+--   call_sessions               SHARE ROW EXCLUSIVE (§5: r1_structured_runs.session_id references it):
+--                               writes to call_sessions, phone calls' included, wait until this
+--                               migration commits; reads never wait.
+-- After §3 the file only creates its own tables, indexes and functions, so the wait is the length of
+-- the file (well under a second; no table is rewritten, no index is built on an existing table). The
+-- lock timeout below makes a busy table fail this deploy cleanly instead of stalling a live call, and
+-- the file merges only outside 09:00 to 21:00 IST (design 2.7).
 --
 -- Forward-only and re-runnable: `create table if not exists`, `add column if not exists`, constraints
 -- dropped `if exists` and added `not valid` then validated (CHECKs); foreign keys declared inline with
 -- their `add column if not exists` (never dropped: the TST-15 verifier treats that as destructive);
--- `create or replace` functions; `drop trigger if exists` before `create trigger`; grants restated. Nothing is deleted or rewritten. No custom SET clause on any
--- function (the migration role is not a superuser).
+-- `create or replace` functions; `drop trigger if exists` before `create trigger`; grants restated.
+-- Nothing is deleted or rewritten. No custom SET clause on any function (the migration role is not a
+-- superuser).
 set local lock_timeout = '10s';
 
 -- ---------------------------------------------------------------------------------------------
@@ -184,92 +194,7 @@ alter table screening_v2.r1_bots
   validate constraint chk_r1_bots_live_has_version;
 
 -- ---------------------------------------------------------------------------------------------
--- §3. r1_bot_job_attachments
--- ---------------------------------------------------------------------------------------------
--- Keyed on the Ashby job id, not on ashby_job_mappings.id: mappings are archived and re-added
--- (0109, 0152 §3), and uq_ashby_job_mappings_live_job allows one live mapping per job of either kind.
--- No change to ashby_job_mappings. A detached row stays as history.
-create table if not exists screening_v2.r1_bot_job_attachments (
-  id uuid primary key default gen_random_uuid(),
-  bot_id uuid not null,
-  provider text not null default 'ashby',
-  external_job_id text not null,
-  job_label text not null default '',
-  attached_by uuid not null,
-  attached_at timestamptz not null default now(),
-  detached_at timestamptz null,
-  detached_by uuid null,
-  constraint fk_r1_bot_job_attachments_bot foreign key (bot_id)
-    references screening_v2.r1_bots(id) on delete restrict,
-  constraint chk_r1_bot_job_attachments_provider check (provider = 'ashby'),
-  constraint chk_r1_bot_job_attachments_job check (char_length(external_job_id) between 1 and 256),
-  constraint chk_r1_bot_job_attachments_label check (char_length(job_label) <= 120),
-  constraint chk_r1_bot_job_attachments_detached check ((detached_at is null) = (detached_by is null))
-);
-
-create unique index if not exists uq_r1_bot_job_attachments_live_job
-  on screening_v2.r1_bot_job_attachments (provider, external_job_id)
-  where detached_at is null;
-create index if not exists idx_r1_bot_job_attachments_live_bot
-  on screening_v2.r1_bot_job_attachments (bot_id)
-  where detached_at is null;
-
--- ---------------------------------------------------------------------------------------------
--- §4. r1_round_preparations and r1_structured_runs
--- ---------------------------------------------------------------------------------------------
-create table if not exists screening_v2.r1_round_preparations (
-  id uuid primary key default gen_random_uuid(),
-  round_id uuid not null,
-  bot_version_id uuid not null,
-  status text not null,
-  questions jsonb not null default '[]'::jsonb,
-  topic_failures jsonb not null default '[]'::jsonb,
-  reason text null,
-  model text null,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  constraint fk_r1_round_preparations_round foreign key (round_id)
-    references screening_v2.interview_rounds(id) on delete cascade,
-  constraint fk_r1_round_preparations_version foreign key (bot_version_id)
-    references screening_v2.r1_bot_versions(id) on delete restrict,
-  constraint uq_r1_round_preparations_round_version unique (round_id, bot_version_id),
-  constraint chk_r1_round_preparations_status check (
-    status in ('ready', 'partial', 'failed', 'no_resume', 'nothing_to_do')),
-  constraint chk_r1_round_preparations_questions check (
-    jsonb_typeof(questions) = 'array' and octet_length(questions::text) <= 32768),
-  constraint chk_r1_round_preparations_topic_failures check (
-    jsonb_typeof(topic_failures) = 'array' and octet_length(topic_failures::text) <= 32768),
-  constraint chk_r1_round_preparations_reason check (reason is null or reason ~ '^[a-z0-9_]{1,64}$'),
-  constraint chk_r1_round_preparations_model check (model is null or char_length(model) <= 64)
-);
-
--- The ledger: one row per R1 session, the newest seq wins. 49152 bytes fits the 64 kB internal route
--- with its envelope (design m22).
-create table if not exists screening_v2.r1_structured_runs (
-  session_id uuid primary key,
-  round_id uuid not null,
-  bot_version_id uuid not null,
-  seq integer not null,
-  final boolean not null default false,
-  ledger jsonb not null,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  constraint fk_r1_structured_runs_session foreign key (session_id)
-    references screening_v2.call_sessions(id) on delete cascade,
-  constraint fk_r1_structured_runs_round foreign key (round_id)
-    references screening_v2.interview_rounds(id) on delete cascade,
-  constraint fk_r1_structured_runs_version foreign key (bot_version_id)
-    references screening_v2.r1_bot_versions(id) on delete restrict,
-  constraint chk_r1_structured_runs_seq check (seq >= 1),
-  constraint chk_r1_structured_runs_ledger check (
-    jsonb_typeof(ledger) = 'object' and octet_length(ledger::text) <= 49152)
-);
-
-create index if not exists idx_r1_structured_runs_round
-  on screening_v2.r1_structured_runs (round_id);
-
--- ---------------------------------------------------------------------------------------------
--- §5. interview_rounds and interview_round_attempts columns
+-- §3. interview_rounds and interview_round_attempts columns (the first locks on existing tables)
 -- ---------------------------------------------------------------------------------------------
 -- New nullable columns without defaults: a catalogue change only, no rewrite. Every existing round
 -- is a role-play round and keeps all four null.
@@ -360,6 +285,91 @@ alter table screening_v2.interview_round_attempts
   add column if not exists r1_start_returned_at timestamptz null;
 
 -- ---------------------------------------------------------------------------------------------
+-- §4. r1_bot_job_attachments
+-- ---------------------------------------------------------------------------------------------
+-- Keyed on the Ashby job id, not on ashby_job_mappings.id: mappings are archived and re-added
+-- (0109, 0152 §3), and uq_ashby_job_mappings_live_job allows one live mapping per job of either kind.
+-- No change to ashby_job_mappings. A detached row stays as history.
+create table if not exists screening_v2.r1_bot_job_attachments (
+  id uuid primary key default gen_random_uuid(),
+  bot_id uuid not null,
+  provider text not null default 'ashby',
+  external_job_id text not null,
+  job_label text not null default '',
+  attached_by uuid not null,
+  attached_at timestamptz not null default now(),
+  detached_at timestamptz null,
+  detached_by uuid null,
+  constraint fk_r1_bot_job_attachments_bot foreign key (bot_id)
+    references screening_v2.r1_bots(id) on delete restrict,
+  constraint chk_r1_bot_job_attachments_provider check (provider = 'ashby'),
+  constraint chk_r1_bot_job_attachments_job check (char_length(external_job_id) between 1 and 256),
+  constraint chk_r1_bot_job_attachments_label check (char_length(job_label) <= 120),
+  constraint chk_r1_bot_job_attachments_detached check ((detached_at is null) = (detached_by is null))
+);
+
+create unique index if not exists uq_r1_bot_job_attachments_live_job
+  on screening_v2.r1_bot_job_attachments (provider, external_job_id)
+  where detached_at is null;
+create index if not exists idx_r1_bot_job_attachments_live_bot
+  on screening_v2.r1_bot_job_attachments (bot_id)
+  where detached_at is null;
+
+-- ---------------------------------------------------------------------------------------------
+-- §5. r1_round_preparations and r1_structured_runs
+-- ---------------------------------------------------------------------------------------------
+create table if not exists screening_v2.r1_round_preparations (
+  id uuid primary key default gen_random_uuid(),
+  round_id uuid not null,
+  bot_version_id uuid not null,
+  status text not null,
+  questions jsonb not null default '[]'::jsonb,
+  topic_failures jsonb not null default '[]'::jsonb,
+  reason text null,
+  model text null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint fk_r1_round_preparations_round foreign key (round_id)
+    references screening_v2.interview_rounds(id) on delete cascade,
+  constraint fk_r1_round_preparations_version foreign key (bot_version_id)
+    references screening_v2.r1_bot_versions(id) on delete restrict,
+  constraint uq_r1_round_preparations_round_version unique (round_id, bot_version_id),
+  constraint chk_r1_round_preparations_status check (
+    status in ('ready', 'partial', 'failed', 'no_resume', 'nothing_to_do')),
+  constraint chk_r1_round_preparations_questions check (
+    jsonb_typeof(questions) = 'array' and octet_length(questions::text) <= 32768),
+  constraint chk_r1_round_preparations_topic_failures check (
+    jsonb_typeof(topic_failures) = 'array' and octet_length(topic_failures::text) <= 32768),
+  constraint chk_r1_round_preparations_reason check (reason is null or reason ~ '^[a-z0-9_]{1,64}$'),
+  constraint chk_r1_round_preparations_model check (model is null or char_length(model) <= 64)
+);
+
+-- The ledger: one row per R1 session, the newest seq wins. 49152 bytes fits the 64 kB internal route
+-- with its envelope (design m22).
+create table if not exists screening_v2.r1_structured_runs (
+  session_id uuid primary key,
+  round_id uuid not null,
+  bot_version_id uuid not null,
+  seq integer not null,
+  final boolean not null default false,
+  ledger jsonb not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint fk_r1_structured_runs_session foreign key (session_id)
+    references screening_v2.call_sessions(id) on delete cascade,
+  constraint fk_r1_structured_runs_round foreign key (round_id)
+    references screening_v2.interview_rounds(id) on delete cascade,
+  constraint fk_r1_structured_runs_version foreign key (bot_version_id)
+    references screening_v2.r1_bot_versions(id) on delete restrict,
+  constraint chk_r1_structured_runs_seq check (seq >= 1),
+  constraint chk_r1_structured_runs_ledger check (
+    jsonb_typeof(ledger) = 'object' and octet_length(ledger::text) <= 49152)
+);
+
+create index if not exists idx_r1_structured_runs_round
+  on screening_v2.r1_structured_runs (round_id);
+
+-- ---------------------------------------------------------------------------------------------
 -- §6. Functions
 -- ---------------------------------------------------------------------------------------------
 
@@ -400,7 +410,11 @@ as $$
 $$;
 
 -- Publish (design 2.5). Locks the bot. Refuses archived, revision_conflict, draft_invalid and, in
--- release 1, max_minutes_over_limit (above 30). When p_content_sha equals the LATEST version's sha no
+-- release 1, max_minutes_over_limit (above 30, on the bot or in p_spoken). The stored `spoken` is BUILT
+-- from the bot's own columns {max_minutes, role_name, job_description, candidate_facts}; p_spoken may
+-- be null, and when given it must equal that object exactly (else spoken_mismatch), so the API's
+-- content_sha covers what is stored. max_minutes is an integer, 10 to 30 in release 1.
+-- When p_content_sha equals the LATEST version's sha no
 -- version is made (an identical publish); otherwise version = max + 1 with the draft's script and
 -- scorecard, even when the sha equals an older version's (M7). Sets latest_version_id; Live when
 -- p_go_live. Audited (resource_update, {resource:'r1_bot', event:'publish'}).
@@ -425,6 +439,7 @@ declare
   v_version_id uuid;
   v_created boolean := false;
   v_status text;
+  v_spoken jsonb;
 begin
   if p_actor is null then
     return jsonb_build_object('status', 'actor_required');
@@ -432,9 +447,10 @@ begin
   if p_bot_id is null or p_expected_revision is null
      or p_content_sha is null or p_content_sha !~ '^[a-f0-9]{64}$'
      or p_scorecard_sha is null or p_scorecard_sha !~ '^[a-f0-9]{64}$'
-     or p_spoken is null or jsonb_typeof(p_spoken) <> 'object'
-     or not (p_spoken ?& array['max_minutes', 'role_name', 'job_description', 'candidate_facts'])
-     or jsonb_typeof(p_spoken->'max_minutes') <> 'number' then
+     or (p_spoken is not null and (
+           jsonb_typeof(p_spoken) <> 'object'
+           or jsonb_typeof(p_spoken->'max_minutes') is distinct from 'number'
+           or (p_spoken->>'max_minutes') !~ '^[0-9]{1,4}$')) then
     return jsonb_build_object('status', 'invalid_request');
   end if;
 
@@ -451,12 +467,18 @@ begin
   if not v_bot.draft_valid then
     return jsonb_build_object('status', 'draft_invalid');
   end if;
-  -- Release 1: 10 to 30 minutes, on the bot and in what is published.
-  if v_bot.max_minutes > 30 or (p_spoken->>'max_minutes')::numeric > 30 then
+  -- Release 1: an integer from 10 to 30 minutes, on the bot and in what the API hashed.
+  if v_bot.max_minutes > 30 or coalesce((p_spoken->>'max_minutes')::integer, 0) > 30 then
     return jsonb_build_object('status', 'max_minutes_over_limit');
   end if;
-  if (p_spoken->>'max_minutes')::numeric < 10 then
+  if v_bot.max_minutes < 10 or coalesce((p_spoken->>'max_minutes')::integer, 10) < 10 then
     return jsonb_build_object('status', 'invalid_request');
+  end if;
+  v_spoken := jsonb_build_object('max_minutes', v_bot.max_minutes, 'role_name', v_bot.role_name,
+                                 'job_description', v_bot.job_description,
+                                 'candidate_facts', v_bot.candidate_facts);
+  if p_spoken is not null and p_spoken <> v_spoken then
+    return jsonb_build_object('status', 'spoken_mismatch');
   end if;
 
   if v_bot.latest_version_id is not null then
@@ -472,7 +494,7 @@ begin
     insert into screening_v2.r1_bot_versions
       (bot_id, version, schema_version, script, scorecard, spoken, content_sha, scorecard_sha, created_by)
     values
-      (v_bot.id, v_version, 1, v_bot.draft_script, v_bot.draft_scorecard, p_spoken,
+      (v_bot.id, v_version, 1, v_bot.draft_script, v_bot.draft_scorecard, v_spoken,
        p_content_sha, p_scorecard_sha, p_actor)
     returning id into v_version_id;
     v_created := true;
@@ -595,8 +617,8 @@ $$;
 -- non-archived mapping of the job exists (either kind). Under the job's advisory lock: the same bot
 -- answers `unchanged`; another bot answers `job_has_bot` unless p_replace, which detaches it. Then
 -- ties every live, unpinned, unstarted round whose newest booking's application belongs to the job
--- (r1_bot_tie_source 'job'): untied rounds and rounds tied by a job attachment (so the replaced bot's
--- rounds follow the job), never a round tied by a dashboard send.
+-- (r1_bot_tie_source 'job') that is untied or, with replace, tied by the job to the replaced bot. A
+-- round a detach-with-keep left on its bot stays there; a dashboard-send tie is never touched.
 create or replace function screening_v2.r1_bot_attach_job(
   p_bot_id uuid,
   p_external_job_id text,
@@ -681,8 +703,10 @@ begin
      and r.starts_used = 0
      and r.status in ('invited', 'in_progress')
      and r.expires_at > now()
-     and (r.r1_bot_tie_source is null or r.r1_bot_tie_source = 'job')
-     and r.r1_bot_id is distinct from v_bot.id
+     -- Untied rounds, and (replace) the replaced bot's job ties. A round a detach-with-keep left on
+     -- its bot stays there; a send tie is never touched.
+     and (r.r1_bot_id is null
+          or (v_replaced is not null and r.r1_bot_id = v_replaced and r.r1_bot_tie_source = 'job'))
      and screening_v2.r1_structured_round_job(r.id) = p_external_job_id;
   get diagnostics v_tied = row_count;
   perform pg_catalog.set_config('screening_v2.r1_bot_tie_change', 'off', true);
@@ -701,11 +725,14 @@ $$;
 
 -- Detach the job's bot. With p_keep_booked (default) every tie stays (those interviews run on the
 -- bot they were tied to). Without it, the job's rounds tied by a job attachment that are not pinned
--- are untied, so they get the mock call; a dashboard-send tie and a pin are never touched.
+-- are untied, so they get the mock call; a dashboard-send tie and a pin are never touched. With
+-- p_expected_bot_id, the detach happens only when that bot is the job's live attachment (bot_mismatch
+-- otherwise, nothing changed), so a dialog opened for one bot never detaches another.
 create or replace function screening_v2.r1_bot_detach_job(
   p_external_job_id text,
   p_keep_booked boolean default true,
-  p_actor uuid default null
+  p_actor uuid default null,
+  p_expected_bot_id uuid default null
 )
 returns jsonb
 language plpgsql
@@ -733,6 +760,10 @@ begin
    for update;
   if not found then
     return jsonb_build_object('status', 'not_attached', 'detached', false, 'kept', 0, 'untied', 0);
+  end if;
+  if p_expected_bot_id is not null and v_current.bot_id <> p_expected_bot_id then
+    return jsonb_build_object('status', 'bot_mismatch', 'bot_id', v_current.bot_id,
+                              'detached', false, 'kept', 0, 'untied', 0);
   end if;
 
   update screening_v2.r1_bot_job_attachments
@@ -873,8 +904,9 @@ as $$
 $$;
 
 -- The pin, just before a round's first admission (design 3.4). Locks the round row only. Refuses
--- unless the round is unpinned, unstarted (starts_used = 0), live and not expired, a tied round is
--- pinned to its own tie, and the bot has a published version. Idempotent: the same bot answers the
+-- unless the round is unpinned, unstarted (starts_used = 0), live and not expired; a tied round is
+-- pinned to its own tie only, and an untied round only to the bot of its job's live attachment
+-- (r1_structured_round_job; read, not locked); and the bot has a published version of its own. Idempotent: the same bot answers the
 -- existing pin. Writes r1_bot_id, r1_bot_version_id (the bot's latest version) and r1_bot_resolved_at.
 create or replace function screening_v2.r1_structured_pin_round(
   p_round_id uuid,
@@ -890,6 +922,7 @@ declare
   v_round screening_v2.interview_rounds%rowtype;
   v_version uuid;
   v_bot_found boolean;
+  v_attached uuid;
 begin
   if p_round_id is null or p_bot_id is null or p_now is null then
     return jsonb_build_object('status', 'invalid_request');
@@ -919,13 +952,28 @@ begin
   if v_round.r1_bot_id is not null and v_round.r1_bot_id <> p_bot_id then
     return jsonb_build_object('status', 'bot_mismatch', 'bot_id', v_round.r1_bot_id);
   end if;
+  if v_round.r1_bot_id is null then
+    -- Untied: only the bot attached to the round's job right now (review F3). A plain read: the
+    -- round row stays the only row this function locks.
+    select a.bot_id into v_attached
+      from screening_v2.r1_bot_job_attachments a
+     where a.provider = 'ashby'
+       and a.detached_at is null
+       and a.external_job_id = screening_v2.r1_structured_round_job(v_round.id);
+    if v_attached is distinct from p_bot_id then
+      return jsonb_build_object('status', 'bot_mismatch', 'bot_id', v_attached);
+    end if;
+  end if;
 
   -- No lock on the bot: an offline or archived bot still finishes its tied rounds (ruling Q16).
-  select true, b.latest_version_id into v_bot_found, v_version
-    from screening_v2.r1_bots b where b.id = p_bot_id;
+  select true, v.id into v_bot_found, v_version
+    from screening_v2.r1_bots b
+    left join screening_v2.r1_bot_versions v on v.id = b.latest_version_id and v.bot_id = b.id
+   where b.id = p_bot_id;
   if v_bot_found is null then
     return jsonb_build_object('status', 'bot_not_found');
   end if;
+  -- No published version, or a latest version that is not this bot's own.
   if v_version is null then
     return jsonb_build_object('status', 'bot_has_no_version');
   end if;
@@ -1104,7 +1152,7 @@ end;
 $$;
 
 -- The worker's ledger (design 2.6). Upserts when the session is a browser session of an R1 round
--- pinned to p_ledger->>'bot_version_id', and p_seq is
+-- pinned to p_ledger->>'bot_version_id' (the version id alone; no sha is compared), and p_seq is
 -- newer than the stored one. A live session is always accepted; a completed or failed one for 10
 -- minutes after it ended. Answers ok (+created) | ignored (stale seq) | invalid | session_mismatch |
 -- session_closed.
@@ -1154,7 +1202,9 @@ begin
   values
     (p_session_id, v_round.id, v_round.r1_bot_version_id, p_seq, coalesce(p_final, false), p_ledger)
   on conflict (session_id) do update
-     set seq = excluded.seq, final = excluded.final, ledger = excluded.ledger, updated_at = now()
+     -- `final` is sticky: once a session's ledger is final, a later checkpoint never clears it.
+     set seq = excluded.seq, final = screening_v2.r1_structured_runs.final or excluded.final,
+         ledger = excluded.ledger, updated_at = now()
    where screening_v2.r1_structured_runs.seq < excluded.seq
   returning (xmax = 0) into v_created;
   if v_created is null then
@@ -1169,8 +1219,9 @@ $$;
 -- ---------------------------------------------------------------------------------------------
 -- RLS on, no policy: staff never read these tables directly; the API (service role) authorizes in
 -- code (0115 pattern). service_role gets exactly what its writers need (no TRUNCATE, which would skip
--- the version trigger): bots are created, autosaved and duplicated by the API; versions, attachments
--- and ledgers are written only by the functions above; preparations by the API's prepare job.
+-- the version trigger): bots are created and duplicated by the API and autosaved through a column-level
+-- UPDATE grant; versions, attachments and ledgers are written only by the functions above;
+-- preparations by the API's prepare job.
 alter table screening_v2.r1_bots enable row level security;
 alter table screening_v2.r1_bot_versions enable row level security;
 alter table screening_v2.r1_bot_job_attachments enable row level security;
@@ -1183,19 +1234,22 @@ revoke all on screening_v2.r1_bots, screening_v2.r1_bot_versions, screening_v2.r
 revoke all on screening_v2.r1_bots, screening_v2.r1_bot_versions, screening_v2.r1_bot_job_attachments,
   screening_v2.r1_round_preparations, screening_v2.r1_structured_runs
   from service_role;
-grant select, insert, update on screening_v2.r1_bots to service_role;
+grant select, insert on screening_v2.r1_bots to service_role;
+-- UPDATE only on what the builder API saves directly (autosave, settings, rename). status,
+-- latest_version_id, archived_at / archived_by, owner_id and created_* change only inside the functions.
+grant update (name, role_name, job_description, candidate_facts, max_minutes, draft_script, draft_scorecard,
+              draft_revision, draft_valid, updated_at, updated_by)
+  on screening_v2.r1_bots to service_role;
 grant select on screening_v2.r1_bot_versions to service_role;
 grant select on screening_v2.r1_bot_job_attachments to service_role;
 grant select, insert, update, delete on screening_v2.r1_round_preparations to service_role;
 grant select on screening_v2.r1_structured_runs to service_role;
 
--- Trigger functions: no API role. The two read-only helpers: service_role only, like every RPC.
+-- Trigger functions and the two internal helpers (called only inside the functions above): no API role.
 revoke all on function screening_v2.prevent_r1_bot_version_mutation() from public, anon, authenticated;
 revoke all on function screening_v2.reject_interview_round_bot_pin_change() from public, anon, authenticated;
 revoke all on function screening_v2.r1_structured_round_job(uuid) from public, anon, authenticated;
-grant execute on function screening_v2.r1_structured_round_job(uuid) to service_role;
 revoke all on function screening_v2.r1_structured_version_personalises(jsonb) from public, anon, authenticated;
-grant execute on function screening_v2.r1_structured_version_personalises(jsonb) to service_role;
 
 -- The RPCs: service_role only.
 revoke all on function screening_v2.r1_bot_publish(uuid, integer, text, text, jsonb, boolean, uuid)
@@ -1209,8 +1263,8 @@ grant execute on function screening_v2.r1_bot_archive(uuid, uuid) to service_rol
 revoke all on function screening_v2.r1_bot_attach_job(uuid, text, text, boolean, uuid)
   from public, anon, authenticated;
 grant execute on function screening_v2.r1_bot_attach_job(uuid, text, text, boolean, uuid) to service_role;
-revoke all on function screening_v2.r1_bot_detach_job(text, boolean, uuid) from public, anon, authenticated;
-grant execute on function screening_v2.r1_bot_detach_job(text, boolean, uuid) to service_role;
+revoke all on function screening_v2.r1_bot_detach_job(text, boolean, uuid, uuid) from public, anon, authenticated;
+grant execute on function screening_v2.r1_bot_detach_job(text, boolean, uuid, uuid) to service_role;
 revoke all on function screening_v2.r1_bot_booked_count(text) from public, anon, authenticated;
 grant execute on function screening_v2.r1_bot_booked_count(text) to service_role;
 revoke all on function screening_v2.r1_send_round_with_bot(uuid, uuid, uuid, text, text, timestamptz, uuid, timestamptz)
@@ -1263,7 +1317,8 @@ comment on column screening_v2.interview_round_attempts.r1_start_returned_at is
 comment on function screening_v2.r1_bot_publish(uuid, integer, text, text, jsonb, boolean, uuid) is
   '0233: publish the draft. Answers ok (+version, version_id, created, bot_status) | actor_required | '
   'invalid_request | bot_not_found | archived | revision_conflict (+revision) | draft_invalid | '
-  'max_minutes_over_limit. Same latest sha: no new version. Service-role only.';
+  'max_minutes_over_limit | spoken_mismatch. spoken is built from the bot''s columns. Same latest sha: '
+  'no new version. Service-role only.';
 comment on function screening_v2.r1_bot_set_status(uuid, text, uuid) is
   '0233: take a bot offline (p_status draft only). Answers ok (+changed, bot_status) | actor_required | '
   'invalid_status | bot_not_found | bot_archived | attached_to_jobs. Service-role only.';
@@ -1275,10 +1330,11 @@ comment on function screening_v2.r1_bot_attach_job(uuid, text, text, boolean, uu
   '(+attachment_id, bot_id, replaced_bot_id, tied) | unchanged (+attachment_id, bot_id) | job_has_bot '
   '(+bot_id, bot_name) | actor_required | invalid_request | bot_not_found | bot_archived | bot_not_live | '
   'no_live_mapping. The API checks the switch and the public slot rule first. Service-role only.';
-comment on function screening_v2.r1_bot_detach_job(text, boolean, uuid) is
+comment on function screening_v2.r1_bot_detach_job(text, boolean, uuid, uuid) is
   '0233: detach the job''s bot; without keep_booked, unties the job''s unpinned rounds tied by a job '
   'attachment. Answers ok (+detached, bot_id, kept, untied) | not_attached (+detached false, kept 0, '
-  'untied 0) | actor_required | invalid_request. Service-role only.';
+  'untied 0) | bot_mismatch (+bot_id, when p_expected_bot_id is another bot; nothing changed) | '
+  'actor_required | invalid_request. Service-role only.';
 comment on function screening_v2.r1_bot_booked_count(text) is
   '0233: read only. Live, unpinned, tied rounds of a job: {status, booked, job_tied, send_tied}. '
   'Service-role only.';
