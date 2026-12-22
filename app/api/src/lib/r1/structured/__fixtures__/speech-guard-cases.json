@@ -1101,12 +1101,14 @@
     {
       "mode": "question",
       "text": "Is 1.5 Cr your expectation?",
-      "ok": true
+      "ok": false,
+      "reason": "pay_figure"
     },
     {
       "mode": "question",
       "text": "Are you expecting twenty LPA?",
-      "ok": true
+      "ok": false,
+      "reason": "pay_figure"
     },
     {
       "mode": "question",
@@ -1117,12 +1119,14 @@
     {
       "mode": "question",
       "text": "Is INR 25 lakh your expectation?",
-      "ok": true
+      "ok": false,
+      "reason": "pay_figure"
     },
     {
       "mode": "question",
       "text": "Kya 15 lakh chalega aapko?",
-      "ok": true
+      "ok": false,
+      "reason": "pay_figure"
     },
     {
       "mode": "question",
@@ -1145,27 +1149,32 @@
     {
       "mode": "question",
       "text": "Would 20 L P A work, or is that low?",
-      "ok": true
+      "ok": false,
+      "reason": "pay_figure"
     },
     {
       "mode": "question",
       "text": "Would 2 cr be your ask?",
-      "ok": true
+      "ok": false,
+      "reason": "pay_figure"
     },
     {
       "mode": "question",
       "text": "Would twenty thousand dollars a year be fine?",
-      "ok": true
+      "ok": false,
+      "reason": "pay_figure"
     },
     {
       "mode": "question",
       "text": "Is your current CTC 20,00,000?",
-      "ok": true
+      "ok": false,
+      "reason": "figure_with_terms"
     },
     {
       "mode": "question",
       "text": "Can you do 30 days notice period?",
-      "ok": true
+      "ok": false,
+      "reason": "figure_with_terms"
     },
     {
       "mode": "question",
@@ -1176,7 +1185,8 @@
     {
       "mode": "question",
       "text": "Is joining in two weeks possible for you?",
-      "ok": true
+      "ok": false,
+      "reason": "figure_with_terms"
     },
     {
       "mode": "question",
@@ -1193,7 +1203,8 @@
     {
       "mode": "question",
       "text": "You'll receive a joining bonus, okay?",
-      "ok": true
+      "ok": false,
+      "reason": "company_terms"
     },
     {
       "mode": "question",
@@ -1204,22 +1215,26 @@
     {
       "mode": "question",
       "text": "You would get ESOPs too, would that interest you?",
-      "ok": true
+      "ok": false,
+      "reason": "company_terms"
     },
     {
       "mode": "question",
       "text": "Our appraisal cycle is annual, is that fine?",
-      "ok": true
+      "ok": false,
+      "reason": "company_terms"
     },
     {
       "mode": "question",
       "text": "You can start immediately, can't you?",
-      "ok": true
+      "ok": false,
+      "reason": "company_terms"
     },
     {
       "mode": "question",
       "text": "Your first day is a Monday, does that work?",
-      "ok": true
+      "ok": false,
+      "reason": "company_terms"
     },
     {
       "mode": "question",
@@ -2471,6 +2486,275 @@
     {
       "mode": "statement",
       "text": "The team owns one product end to end.",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Are you okay with 1.2 M per year?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "How did you win the 2 crore contract?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What was the average ticket size, around 5 lakh?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you grow ARR from 1 crore to 4 crore?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you manage a loan book of 50 crore?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you cut customer acquisition cost to ₹500?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you price a 10 lakh project for the client?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you run a campaign with a ₹2 lakh spend?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Which client brought in 3 crore of revenue?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Is 18 lakh what you have in mind?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "Would ₹25,00,000 be your expectation?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "Are you looking for something like 30 LPA?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "Is twelve lakh your current fixed?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "Is USD 4000 a month your expectation?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "Is 22,00,000 your current CTC?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "You'll have a fixed shift and a bonus, okay?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "You get ESOPs after a year, right?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "You will receive the offer letter soon, okay?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "Do you get stock options at your current company?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "When did you join your current company?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "You started in June 2022, what was your first project?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "When you joined in January, who trained you?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Did you start the rollout in March?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Can you start immediately?",
+      "ok": false,
+      "reason": "date_put"
+    },
+    {
+      "mode": "question",
+      "text": "Are you joining within 30 days?",
+      "ok": false,
+      "reason": "date_put"
+    },
+    {
+      "mode": "question",
+      "text": "Would starting in two weeks suit your plans?",
+      "ok": false,
+      "reason": "date_put"
+    },
+    {
+      "mode": "question",
+      "text": "Is your first day on Monday then?",
+      "ok": false,
+      "reason": "date_put"
+    },
+    {
+      "mode": "question",
+      "text": "Will you be available from next month?",
+      "ok": false,
+      "reason": "date_put"
+    },
+    {
+      "mode": "question",
+      "text": "Joining within a fortnight, can you manage that?",
+      "ok": false,
+      "reason": "date_put"
+    },
+    {
+      "mode": "question",
+      "text": "Would 10 lakh be fine?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "A joining bonus, is that fine?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Would a hike be your ask?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Is a relocation allowance possible for you?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Would a stipend interest you?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Can you do a 60-day notice buyout?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "A fixed salary, does that work?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "ESOPs instead of cash, is that ok?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Bonus quarterly mein milega, chalega?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Salary 15 lakh, theek hai?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Could you do a quick walkthrough of the design?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "If we split the service, is that fine for latency?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Does that work with the existing schema?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Is 15L okay for you?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "Would 2.5 M work for you?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "Is your current salary 80k?",
+      "ok": false,
+      "reason": "pay_amount"
+    },
+    {
+      "mode": "question",
+      "text": "You mentioned 2M downloads, how did you grow them?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you serve 40k users at peak?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Your team used L2 and L3 support tiers, how did escalation work?",
       "ok": true
     }
   ]

@@ -33,9 +33,8 @@ interface LevelEntry {
   topic_id: string; title: string; level: number | null;
   criteria: 'met' | 'not_met' | 'unclear' | null; confirmed: boolean;
 }
-// G7.5 (M5): applyScorecard needs the must-have ids from the script. ASSUMED here: they are passed as
-// `gate.must_have_topic_ids` (the ledger also marks them with block 'qualify'); align if the builder takes
-// the script or an id list another way.
+// G7.5 (M5) and G7.7 f: applyScorecard receives the must-have topic ids as `gate.must_have_topic_ids`
+// (an array of topic ids; missing means none).
 interface ReviewGate {
   checks: { topic_id: string; title: string; result: 'met' | 'not_met' | 'unclear'; confirmed: boolean }[];
   must_have_topic_ids?: string[];
