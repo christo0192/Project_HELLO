@@ -465,11 +465,13 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // simulation fixes) appends two: the chat claim and the apply action it re-declares
     // (whatsapp-sim-fixes-migration.test.ts), then 0238 (M057, Bot knowledge) appends three for
     // new functions only: the Christy read, make live and the settings write
-    // (whatsapp-knowledge-migration.test.ts), then 0244 (M058, the review priority) appends
+    // (whatsapp-knowledge-migration.test.ts), then 0240 (M056, interviewers read company-wide)
+    // appends one: the automatic bucket's rule reader it re-declares
+    // (interviewer-company-wide-migration.test.ts), then 0244 (M058, the review priority) appends
     // four: the three candidate list helpers it re-declares and its store
     // (candidate-ta-priority-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
-      3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 4);
+      3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -553,6 +555,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_knowledge_for_thread',
       'whatsapp_knowledge_make_live',
       'whatsapp_knowledge_settings_write',
+      'candidate_bucket_rule_eval',
       'candidate_list_row_sql',
       'candidate_list_ta',
       'candidate_list_where_sql',

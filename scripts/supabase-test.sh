@@ -1334,6 +1334,19 @@ fi
 log '0232: PASS - LiveKit Cloud usage meter assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0240: interviewers read company-wide - the call_sessions read rule as each real database role (admin, viewer,
+# interviewer, inactive, no role, an unknown role, anon, service_role) against the rule it replaced, what stays
+# closed, and the automatic bucket's rule per role, in one rolled-back transaction.
+# =====================================================================
+log '0240: interviewers read company-wide assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-interviewer-company-wide.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0240 interviewers read company-wide assertions FAILED.'
+  exit 1
+fi
+log '0240: PASS - interviewers read company-wide ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
