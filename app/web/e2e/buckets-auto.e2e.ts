@@ -73,8 +73,8 @@ test.describe('buckets that fill themselves', () => {
     const saved = panelOf(page).locator('[data-bucket-saved]');
     await expect(saved).toContainText('Saved. It lists whoever matches these filters.');
     await expect(saved.getByRole('link', { name: 'Open Advance this week' })).toBeVisible();
-    // The page's own address, as it stands (the server drops the order itself).
-    expect(app.db.buckets.lastRule).toBe('recommendation=advance&sort=score');
+    // The filters the page applies, written afresh: never the sort.
+    expect(app.db.buckets.lastRule).toBe('recommendation=advance');
     const row = panelOf(page).getByRole('list', { name: 'Buckets' }).getByRole('button', { name: /Advance this week/ });
     await expect(row).toContainText('Fills itself');
     await look(page, 'r3-dropdown-auto-1440');
@@ -133,6 +133,21 @@ test.describe('buckets that fill themselves', () => {
     await expect(page).toHaveURL(/\/candidates\?recommendation=advance$/);
   });
 
+  test('a link with a repeated key saves the filter the page applies, once (the API refuses a repeated key)', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    autoWorld(app);
+    await app.goto('/candidates?recommendation=advance&recommendation=hold');
+    await expect(page.getByRole('link', { name: 'Meera Iyer' }).first()).toBeVisible();
+    await menuButton(page).click();
+    await fromFilters(page).click();
+    const dialog = page.getByRole('dialog', { name: 'Bucket from these filters' });
+    await expect(dialog.locator('[data-bucket-facts]')).toContainText('Fills itself: Rec: Select');
+    await dialog.getByLabel('Bucket name').fill('Advance, once');
+    await dialog.getByRole('button', { name: 'Save bucket' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(app.db.buckets.lastRule).toBe('recommendation=advance');
+  });
+
   test('nobody listed: the owner lost access; a closed job (with how to change it); the first 500 of many', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     autoWorld(app);
@@ -142,12 +157,16 @@ test.describe('buckets that fill themselves', () => {
 
     await app.goto(`/buckets/${paused}`);
     const nobody = page.locator('[data-bucket-nobody]');
-    await expect(nobody).toContainText('The owner no longer has access, so nobody is listed.');
-    await expect(nobody).toContainText('To change the filters, delete this bucket and save a new one.');
+    // The owner is told it is their own access that went; nothing to change or open.
+    await expect(nobody).toContainText('You no longer have access to candidates, so nobody is listed.');
+    await expect(nobody).not.toContainText('To change the filters');
+    await expect(page.getByRole('link', { name: 'Open as filters' })).toHaveCount(0);
     await look(page, 'r3-bucket-paused-1440');
 
     await app.goto(`/buckets/${stale}`);
     await expect(nobody).toContainText('The job in this bucket’s filters is closed, so nobody is listed.');
+    await expect(nobody).toContainText('To change the filters, delete this bucket and save a new one.');
+    await expect(page.getByRole('link', { name: 'Open as filters' })).toHaveCount(0);
     await look(page, 'r3-bucket-stale-1440');
 
     await app.goto(`/buckets/${many}`);
