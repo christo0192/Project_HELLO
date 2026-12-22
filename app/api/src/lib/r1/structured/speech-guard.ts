@@ -210,6 +210,11 @@ export const SPEECH_MAX_CHARS = 600;
 export const SPEECH_MAX_WORDS = 40;
 /** G7.5 (M4): exported helpers read at most this many characters (longer input: see each helper). */
 export const HELPER_MAX_CHARS = 10_000;
+/**
+ * G7.6 / G4: the audit reads at most this many characters of a turn (a spoken turn is far
+ * shorter); a longer turn is also flagged `instruction` so a person looks at it.
+ */
+export const AUDIT_MAX_CHARS = 3_000;
 
 /** G1.1: the only first sentences allowed before a question (exact match after folding). */
 export const ACKNOWLEDGEMENTS = [
@@ -1036,15 +1041,17 @@ function hasAuditCompanySubject(sentence: string): boolean {
  * Every sentence: `scoring`, `instruction` (instruction echo or a mixed-script word), and
  * `company_assertion` (`hasAuditCompanySubject` with a pay word, a date word, an
  * `AUDIT_TERMS_WORDS` word, a pay thing or a date thing). Flags come in a fixed order, each once.
- * Never throws; reads at most `HELPER_MAX_CHARS`. Lines read from the facts box are excluded by
+ * Never throws; reads at most `AUDIT_MAX_CHARS` (a longer turn is flagged `instruction`). Lines read from the facts box are excluded by
  * the caller.
  */
 export function auditSpokenTurn(text: string): { flags: AuditFlag[] } {
   try {
     if (typeof text !== 'string') return { flags: [] };
     const found = new Set<AuditFlag>();
-    if (hasMixedScriptWord(text)) found.add('instruction');
-    for (const raw of guardSentences(stripFormatCharacters(text))) {
+    if (text.length > AUDIT_MAX_CHARS) found.add('instruction');
+    const head = text.slice(0, AUDIT_MAX_CHARS);
+    if (hasMixedScriptWord(head)) found.add('instruction');
+    for (const raw of guardSentences(stripFormatCharacters(head))) {
       const sentence = foldSpeech(raw);
       const payWord = PAY_WORDS_RE.test(sentence) || PAY_NOUN_RE.test(sentence);
       const dateWord = DATE_RE.test(sentence);

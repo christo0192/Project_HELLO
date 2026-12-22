@@ -11,8 +11,8 @@
  *   none). A line is dropped when it contains a digit, a currency sign, a pay or date word, or a
  *   full month or weekday name (`JD_DROP_RE`, amendment A3), fails `textUnsafe`, or fails the
  *   structured speech guard in `statement` mode (ruling G2). Sentences are split with the
- *   guard's own rule (G8.3). When a sentence is dropped for pay or a promise, the remaining
- *   sentences of its source line are dropped too (G8.2, reason `after_dropped`).
+ *   guard's own rule (G8.3). When a sentence is dropped for pay or a promise, every other
+ *   sentence of its source line is dropped too (G8.2, reason `same_line`).
  * - Facts lines use the facts phone rule of `textUnsafe` (amendment A2), so a pay range such as
  *   "10000-15000" is kept.
  * - At most 60 lines in all, facts first; ids 1, 2, 3 ... in that order.
@@ -30,8 +30,8 @@ export interface AnswerLine {
   text: string;
 }
 
-/** `after_dropped` (G8.2): an earlier sentence of the same source line was dropped for pay or a promise. */
-export type JdDropReason = 'figure_or_pay' | 'text_unsafe' | 'speech_guard' | 'after_dropped';
+/** `same_line` (G8.2): another sentence of the same source line was dropped for pay or a promise. */
+export type JdDropReason = 'figure_or_pay' | 'text_unsafe' | 'speech_guard' | 'same_line';
 
 export interface DroppedJdLine {
   text: string;
@@ -152,21 +152,15 @@ export function buildAnswerLines(input: { candidate_facts: string; job_descripti
     .map((text) => ({ source: 'facts' as const, text }));
   const dropped: DroppedJdLine[] = [];
   for (const sentences of jobDescriptionLineSentences(input.job_description)) {
-    // G8.2: once a sentence is dropped for pay or a promise, the rest of its source line goes too
+    // G8.2 (the reading most protective of candidates): when any sentence of a source line is
+    // dropped for pay or a promise, every other sentence of that line goes too, before or after it
     // (the label may have been the dropped part: "The package. Negotiable for the right fit.").
-    let cascade = false;
-    for (const text of sentences) {
-      if (cascade) {
-        dropped.push({ text, reason: 'after_dropped' });
-        continue;
-      }
-      const detail = jdDropDetail(text);
-      if (detail === null) {
-        candidates.push({ source: 'jd', text });
-      } else {
-        dropped.push({ text, reason: detail.reason });
-        if (detail.payOrPromise) cascade = true;
-      }
+    const details = sentences.map((text) => ({ text, detail: jdDropDetail(text) }));
+    const lineTainted = details.some(({ detail }) => detail?.payOrPromise === true);
+    for (const { text, detail } of details) {
+      if (detail !== null) dropped.push({ text, reason: detail.reason });
+      else if (lineTainted) dropped.push({ text, reason: 'same_line' });
+      else candidates.push({ source: 'jd', text });
     }
   }
   const kept = candidates.slice(0, ANSWER_LINES_MAX);
