@@ -7,8 +7,10 @@
  *     `false` with NO request, so an interviewer's or viewer's shell makes no new call and sees no 403.
  *   - `useBotKnowledgeAccess(role)`: the ROUTE GATE. Admin: armed. Interviewer: one overview call on
  *     visiting `/bot-knowledge` (a 403 means no access). Viewer: `false` with no request.
- * Both share one read per 60 seconds per signed-in person (module cache keyed by user id); any error
- * means hidden. The call is wrapped in `Promise.resolve().then(...)`, as the R1 item does, so a test
+ * Both share one read per 60 seconds per signed-in person (module cache keyed by user id). An answer that
+ * failed is never kept: the next caller asks again. For the sidebar any error means hidden; the route
+ * gate sends a person away only on a refusal (401/403) or `armed: false`, and on any other error lets
+ * the page show its own error panel with Try again. The call is wrapped in `Promise.resolve().then(...)`, as the R1 item does, so a test
  * double without the method cannot take the shell down.
  */
 import { useEffect, useState } from 'react';
@@ -42,12 +44,13 @@ function statusOf(error: unknown): number | null {
 
 /**
  * One overview read for this person, shared for 60 seconds. `fresh` always asks again (the page after a
- * change) and keeps the new answer for the next caller.
+ * change) and keeps the new answer for the next caller, but only once it has answered: a fresh read that
+ * fails leaves the cached answer as it was. A failed answer is never cached.
  */
 export function readBotKnowledgeOverview(key: string, options: { fresh?: boolean; now?: number } = {}): Promise<OverviewRead> {
   const now = options.now ?? Date.now();
   if (!options.fresh && cache && cache.key === key && now - cache.at < ARMED_CACHE_MS) return cache.read;
-  const read: Promise<OverviewRead> = Promise.resolve()
+  const raw: Promise<OverviewRead> = Promise.resolve()
     .then(() => api.getBotKnowledgeOverview())
     .then(
       (overview): OverviewRead =>
@@ -59,15 +62,32 @@ export function readBotKnowledgeOverview(key: string, options: { fresh?: boolean
         return status === 401 || status === 403 ? { kind: 'denied' } : { kind: 'error', error };
       },
     );
-  cache = { key, at: now, read };
+  const read: Promise<OverviewRead> = raw.then((result) => {
+    if (result.kind === 'error') {
+      // Never keep a failure: the next caller asks again.
+      if (cache && cache.read === read) cache = null;
+    } else if (options.fresh) {
+      cache = { key, at: now, read: Promise.resolve(result) };
+    }
+    return result;
+  });
+  // A normal read is shared while it is out; a fresh one replaces the cache only once it has answered.
+  if (!options.fresh) cache = { key, at: now, read };
   return read;
 }
 
+/** The sidebar: shown only on an armed answer. */
 function armedOf(read: OverviewRead): boolean {
   return read.kind === 'ok' && read.overview.armed === true;
 }
 
-function useOverviewFlag(enabled: boolean): boolean | null {
+/** The route gate: away only on a refusal or `armed: false`; any other failure lets the page say so. */
+function accessOf(read: OverviewRead): boolean {
+  if (read.kind === 'ok') return read.overview.armed === true;
+  return read.kind === 'error';
+}
+
+function useOverviewFlag(enabled: boolean, decide: (read: OverviewRead) => boolean): boolean | null {
   const { user } = useAuth();
   const key = user?.id ?? 'session';
   const [answer, setAnswer] = useState<{ key: string; value: boolean } | null>(null);
@@ -75,11 +95,13 @@ function useOverviewFlag(enabled: boolean): boolean | null {
     if (!enabled) return undefined;
     let live = true;
     void readBotKnowledgeOverview(key).then((read) => {
-      if (live) setAnswer({ key, value: armedOf(read) });
+      if (live) setAnswer({ key, value: decide(read) });
     });
     return () => {
       live = false;
     };
+    // `decide` is one of the two module functions below, never a new closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, key]);
   if (!enabled) return false;
   return answer && answer.key === key ? answer.value : null;
@@ -88,13 +110,17 @@ function useOverviewFlag(enabled: boolean): boolean | null {
 /** The sidebar entry: admins only; `null` while the answer is out (nothing flashes in). */
 export function useBotKnowledgeArmed(role: MembershipRole | null): boolean | null {
   const { principal } = useAuth();
-  return useOverviewFlag(role === 'admin' && principal !== 'shared_viewer');
+  return useOverviewFlag(role === 'admin' && principal !== 'shared_viewer', armedOf);
 }
 
-/** The route gate: admin = armed; interviewer = the overview answered (ta_access on); others: false. */
+/**
+ * The route gate: admin = armed; interviewer = the overview answered (ta_access on); others: false. A
+ * refusal (401/403) or `armed: false` means no page; any other failure (500, 503, 429, a timeout) lets
+ * the page in, where its own error panel says so and offers Try again.
+ */
 export function useBotKnowledgeAccess(role: MembershipRole | null): boolean | null {
   const { principal } = useAuth();
-  return useOverviewFlag((role === 'admin' || role === 'interviewer') && principal !== 'shared_viewer');
+  return useOverviewFlag((role === 'admin' || role === 'interviewer') && principal !== 'shared_viewer', accessOf);
 }
 
 // ── Sums ──────────────────────────────────────────────────────────────────

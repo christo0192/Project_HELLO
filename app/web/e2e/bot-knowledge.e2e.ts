@@ -55,13 +55,15 @@ test.describe('the Bot knowledge page', () => {
     await expect(page.getByText('Nothing is live yet: 0 of 40 items, 0 of 8,000 characters')).toBeVisible();
     const starters = page.getByRole('list', { name: 'Starting points' });
     await expect(starters.getByRole('button')).toHaveCount(8);
-    const starter = starters.getByRole('button', { name: /What happens after Christy's call\?/ });
+    const starter = starters.getByRole('button', { name: /What happens after the phone call\?/ });
     await starter.click();
     const editor = page.getByRole('dialog', { name: 'Add knowledge' });
-    await expect(editor.getByLabel('How candidates ask it (optional)')).toHaveValue("What happens after Christy's call?");
+    await expect(editor.getByLabel('How candidates ask it (optional)')).toHaveValue('What happens after the phone call?');
     await expect(editor.getByLabel('Text', { exact: true })).toHaveValue('');
+    // Nothing typed yet: no meter line.
+    await expect(editor.getByText(/This would make/)).toHaveCount(0);
     await editor.getByLabel('Text', { exact: true }).fill('After the phone call there is one more step: the interview with Lexy on Google Meet.');
-    await expect(editor.getByText(/This would make .*1 of 40 items/)).toBeVisible();
+    await expect(editor.getByText(/This would make Christy, All jobs: 1 of 40 items/)).toBeVisible();
     await auditA11y(page, testInfo, 'bot-knowledge-editor', { strict: true });
     await editor.getByRole('button', { name: 'Save draft' }).click();
     await expect(page.getByText('Saved as a draft. Not live yet.')).toBeVisible();
@@ -95,7 +97,12 @@ test.describe('the Bot knowledge page', () => {
     await editor.getByLabel('Text', { exact: true }).fill('The office is a five minute walk from the metro station.');
     await expect(editor.getByRole('button', { name: 'Save draft' })).toBeEnabled();
     expect(writesTo(app, /\/items$/)).toHaveLength(0);
+    // Escape with text typed asks first; Discard closes and focus goes back to the opener.
     await page.keyboard.press('Escape');
+    const ask = page.getByRole('dialog', { name: 'Discard what you wrote?' });
+    await expect(ask).toBeVisible();
+    await auditA11y(page, testInfo, 'bot-knowledge-discard', { strict: true });
+    await ask.getByRole('button', { name: 'Discard' }).click();
     await expect(editor).toBeHidden();
     await expect(page.getByRole('button', { name: 'Add knowledge' })).toBeFocused();
     app.expectHealthy();
@@ -104,14 +111,19 @@ test.describe('the Bot knowledge page', () => {
   test('an interviewer with ta_access (opened by address, no sidebar entry) sees Make live disabled on an all-jobs item with the reason', async ({ app, page }, testInfo) => {
     app.db.me.role = 'interviewer';
     armBotKnowledge(app.db, { seed: true, taAccess: true });
-    await app.goto('/dashboard');
+    // Straight to the page by its address (the dashboard's own reads are not this spec's business); the
+    // shell's sidebar is on this page too, without a Bot knowledge entry.
+    await app.goto('/bot-knowledge');
+    await expect(page.getByRole('heading', { level: 1, name: 'Bot knowledge' })).toBeVisible();
     const phone = (page.viewportSize()?.width ?? 1440) < 1024;
     if (phone) await page.getByRole('button', { name: 'Open navigation menu' }).click();
     await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Agents', exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Bot knowledge' })).toHaveCount(0);
-
-    await app.goto('/bot-knowledge');
-    await expect(page.getByRole('heading', { level: 1, name: 'Bot knowledge' })).toBeVisible();
+    if (phone) {
+      // Close the drawer the plain way: load the page again.
+      await app.goto('/bot-knowledge');
+      await expect(page.getByRole('heading', { level: 1, name: 'Bot knowledge' })).toBeVisible();
+    }
     await expect(page.getByRole('tab', { name: 'Settings' })).toHaveCount(0);
     const other = page.getByRole('region', { name: 'Other' });
     await expect(other.getByRole('button', { name: /^Make live/ })).toBeDisabled();
@@ -130,7 +142,7 @@ test.describe('the Bot knowledge page', () => {
     await app.goto('/bot-knowledge?tab=teach');
     await expect(page.getByText('Unanswered questions in the last 30 days:')).toBeVisible();
     await page.getByRole('button', { name: /^Pay/ }).click();
-    await page.getByRole('button', { name: `Answer this: Pay, Lexy, ${BK_LONG_JOB}` }).click();
+    await page.getByRole('button', { name: new RegExp(`^Answer this: Pay, Lexy, ${BK_LONG_JOB}, `) }).click();
     const editor = page.getByRole('dialog', { name: 'Add knowledge' });
     const words = editor.getByRole('group', { name: 'What the candidate wrote' });
     await expect(words.getByText('Hi [name] here, what is the fixed salary and is there a joining bonus? My number is [number].')).toBeVisible();
@@ -148,8 +160,9 @@ test.describe('the Bot knowledge page', () => {
     await expect(page.getByText('Test only. Nothing is sent on WhatsApp. Do not paste real candidate messages.')).toBeVisible();
     await page.getByRole('button', { name: 'What is the salary?' }).click();
     const chat = page.getByRole('region', { name: 'Test chat' });
-    await expect(chat.getByText('Good question. Here is what I can share about pay.')).toBeVisible();
-    await expect(chat.getByText(`Added by the system: ${BK_PAY_TEXT}`)).toBeVisible();
+    await expect(chat.getByText(/Good question\. Here is what I can share about pay\./)).toBeVisible();
+    await expect(chat.getByText(BK_PAY_TEXT, { exact: false })).toBeVisible();
+    await expect(chat.getByText('Includes the Pay text, added by the system word for word.')).toBeVisible();
     await expect(chat.getByText('Pay line sent by the system')).toBeVisible();
     await chat.getByText('1 sentence removed').click();
     await expect(chat.getByText('You will surely be selected for this role.')).toBeVisible();
@@ -158,7 +171,7 @@ test.describe('the Bot knowledge page', () => {
     await noSideways(app);
     await auditA11y(page, testInfo, 'bot-knowledge-try-reply', { strict: true });
     await page.getByRole('button', { name: 'Start again' }).click();
-    await expect(chat.getByText('Good question. Here is what I can share about pay.')).toHaveCount(0);
+    await expect(chat.getByText(/Good question\. Here is what I can share about pay\./)).toHaveCount(0);
     expect(writesTo(app, /\/try$/)).toHaveLength(1);
     app.expectHealthy();
   });
@@ -169,15 +182,44 @@ test.describe('the Bot knowledge page', () => {
     const row = page.getByRole('button', { name: /Sample Admin added ‘Timings’/ });
     await row.click();
     await page.getByRole('button', { name: 'Restore this text' }).first().click();
-    const dialog = page.getByRole('dialog', { name: 'Restore this text as a draft?' });
+    const dialog = page.getByRole('dialog', { name: 'Restore this text?' });
     await expect(dialog).toContainText('The live text does not change until someone makes it live. Settings are not changed.');
     await auditA11y(page, testInfo, 'bot-knowledge-restore', { strict: true });
     expect(writesTo(app, /\/restore$/)).toHaveLength(0);
-    await dialog.getByRole('button', { name: 'Restore as draft' }).click();
-    await expect(page.getByText('Text restored as a draft. Not live yet.')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Restore', exact: true }).click();
+    // The item is live: the restored text waits, and the words say so (not "draft").
+    await expect(page.getByText('Restored. The bots keep using the live text until you make it live.')).toBeVisible();
     expect(writesTo(app, /\/restore$/)).toHaveLength(1);
     await page.getByRole('tab', { name: 'Knowledge' }).click();
-    await expect(page.getByRole('region', { name: 'Timings' }).getByText('Live, with changes not live yet')).toBeVisible();
+    const timings = page.getByRole('region', { name: 'Timings' });
+    await expect(timings.getByText('Live, with changes not live yet')).toBeVisible();
+    await expect(timings.getByText(/^The bots still use: The working day is 10 am to 7 pm, Monday to Friday/)).toBeVisible();
+    app.expectHealthy();
+  });
+
+  test('archive, then restore from the archived card in two clicks', async ({ app, page }, testInfo) => {
+    armBotKnowledge(app.db, { seed: true });
+    await app.goto('/bot-knowledge');
+    const timings = page.getByRole('region', { name: 'Timings' });
+    await timings.getByRole('button', { name: /^Archive: / }).click();
+    const archive = page.getByRole('dialog', { name: 'Archive this knowledge?' });
+    await archive.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(page.getByText('Archived. The bots stop using it from their next reply.')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Timings' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add knowledge' })).toBeFocused();
+
+    await page.getByRole('checkbox', { name: 'Show archived' }).check();
+    const card = page.getByRole('region', { name: 'Timings' }).getByRole('article');
+    await expect(card.getByText('Archived', { exact: true })).toBeVisible();
+    await card.getByRole('button', { name: /^Restore: / }).click();
+    const restore = page.getByRole('dialog', { name: 'Restore this knowledge?' });
+    await expect(restore).toContainText('It comes back as a draft.');
+    await auditA11y(page, testInfo, 'bot-knowledge-restore-card', { strict: true });
+    await restore.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(page.getByText('Restored as a draft. Not live yet.')).toBeVisible();
+    await expect(card.getByText('Draft', { exact: true })).toBeVisible();
+    expect(writesTo(app, /\/archive$/)).toHaveLength(1);
+    expect(writesTo(app, /\/restore$/)).toHaveLength(1);
     app.expectHealthy();
   });
 

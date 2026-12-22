@@ -6,6 +6,8 @@ const api = vi.hoisted(() => ({
   listBotKnowledgeItems: vi.fn(),
   makeBotKnowledgeItemLive: vi.fn(),
   archiveBotKnowledgeItem: vi.fn(),
+  getBotKnowledgeItemHistory: vi.fn(),
+  restoreBotKnowledgeItem: vi.fn(),
 }));
 vi.mock('../../api', () => ({ api }));
 
@@ -16,7 +18,7 @@ import { COPY, STARTERS } from './botKnowledgeCopy';
 const jobName = (id: string | null) => (id === null ? 'All jobs' : id === JOB_A ? 'Inside Sales Associate' : 'Another job');
 
 function renderTab(props: Partial<KnowledgeTabProps> = {}) {
-  const handlers = { onAdd: vi.fn(), onEdit: vi.fn(), onHistory: vi.fn(), onChanged: vi.fn() };
+  const handlers = { onAdd: vi.fn(), onEdit: vi.fn(), onHistory: vi.fn(), onChanged: vi.fn(), onOpenSettings: vi.fn() };
   render(
     <KnowledgeTab overview={makeOverview()} isAdmin jobName={jobName} reloadKey={0} {...handlers} {...props} />,
   );
@@ -109,9 +111,149 @@ describe('KnowledgeTab', () => {
     expect(api.makeBotKnowledgeItemLive).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make live' }));
     expect(
-      await screen.findByText('Too much knowledge for Christy, Inside Sales Associate: 41 of 40 items, 7,900 of 8,000 characters.'),
+      await screen.findByText(
+        'Too much knowledge for Christy, Inside Sales Associate: 41 of 40 items, 7,900 of 8,000 characters. Archive or shorten something for this bot and job first.',
+      ),
     ).toBeInTheDocument();
     expect(api.makeBotKnowledgeItemLive).toHaveBeenCalledWith(item.id, 2);
+  });
+
+  it('a Pay card says pay is switched off, with a way to Settings for an admin only', async () => {
+    const pay = makeItem({ heading: 'pay', body: 'Fixed pay is 3.5 to 5 LPA.', needs_admin: true });
+    api.listBotKnowledgeItems.mockResolvedValue({ items: [pay, makeItem({ heading: 'timings' })], total: 2 });
+    const { onOpenSettings } = renderTab();
+    const section = await screen.findByRole('region', { name: 'Pay' });
+    expect(within(section).getByText(COPY.payOff)).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Timings' })).queryByText(COPY.payOff)).toBeNull();
+    fireEvent.click(within(section).getByRole('button', { name: COPY.changeInSettings }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    // Make live asks with the same warning.
+    fireEvent.click(within(section).getByRole('button', { name: /^Make live/ }));
+    expect(screen.getByRole('dialog', { name: 'Make this live?' })).toHaveTextContent(COPY.payOff);
+  });
+
+  it('an interviewer sees the pay line without a Settings button; with pay on, no line', async () => {
+    const pay = makeItem({ heading: 'pay', body: 'Fixed pay is 3.5 to 5 LPA.', needs_admin: true });
+    api.listBotKnowledgeItems.mockResolvedValue({ items: [pay], total: 1 });
+    const first = render(
+      <KnowledgeTab overview={makeOverview()} isAdmin={false} jobName={jobName} reloadKey={0} onAdd={vi.fn()} onEdit={vi.fn()} onHistory={vi.fn()} onChanged={vi.fn()} onOpenSettings={vi.fn()} />,
+    );
+    const section = await screen.findByRole('region', { name: 'Pay' });
+    expect(within(section).getByText(new RegExp(COPY.payOffTeamHint))).toBeInTheDocument();
+    expect(within(section).queryByRole('button', { name: COPY.changeInSettings })).toBeNull();
+    first.unmount();
+    renderTab({ overview: makeOverview({ settings: { ...makeOverview().settings, pay_allowed: true } }) });
+    expect(await screen.findByRole('region', { name: 'Pay' })).not.toHaveTextContent(COPY.payOff);
+  });
+
+  it('archive asks first, then the list reads again and focus goes to Add knowledge', async () => {
+    const item = makeItem({ heading: 'timings', body: 'Ten to seven.', version: 4 });
+    api.listBotKnowledgeItems.mockResolvedValueOnce({ items: [item], total: 1 }).mockResolvedValue({ items: [], total: 0 });
+    api.archiveBotKnowledgeItem.mockResolvedValue({ item: { ...item, status: 'archived', version: 5 } });
+    const onChanged = vi.fn();
+    const { rerender } = render(
+      <KnowledgeTab overview={makeOverview()} isAdmin jobName={jobName} reloadKey={0} onAdd={vi.fn()} onEdit={vi.fn()} onHistory={vi.fn()} onChanged={onChanged} />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /^Archive: Ten to seven/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Archive this knowledge?' });
+    expect(dialog).toHaveTextContent('tick Show archived and press Restore');
+    expect(api.archiveBotKnowledgeItem).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(api.archiveBotKnowledgeItem).toHaveBeenCalledWith(item.id, 4));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(COPY.archived));
+    // The page bumps the reload key; the card is gone and everything left is archived.
+    rerender(
+      <KnowledgeTab
+        overview={makeOverview({ counts: { draft: 0, live: 0, live_with_changes: 0, archived: 1 } })}
+        isAdmin
+        jobName={jobName}
+        reloadKey={1}
+        onAdd={vi.fn()}
+        onEdit={vi.fn()}
+        onHistory={vi.fn()}
+        onChanged={onChanged}
+      />,
+    );
+    expect(await screen.findByText(COPY.allArchived)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: COPY.addKnowledge })).toHaveFocus());
+  });
+
+  it('everything archived: says so, and Show archived brings the cards back with Restore', async () => {
+    const archived = makeItem({ heading: 'company', body: 'We are a registered company.', status: 'archived', version: 6 });
+    api.listBotKnowledgeItems.mockImplementation(async (q: { archived?: boolean }) =>
+      q.archived ? { items: [archived], total: 1 } : { items: [], total: 0 },
+    );
+    renderTab({ overview: makeOverview({ counts: { draft: 0, live: 0, live_with_changes: 0, archived: 1 } }) });
+    expect(await screen.findByText(COPY.allArchived)).toBeInTheDocument();
+    expect(screen.getByText(COPY.allArchivedHint)).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Starting points' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: COPY.showArchivedButton }));
+    expect(screen.getByRole('checkbox', { name: COPY.showArchived })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: COPY.showArchived })).toHaveFocus();
+    const card = await screen.findByRole('article', { name: /Company: We are a registered company/ });
+    expect(within(card).getByRole('button', { name: /^Restore: / })).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: /^History: / })).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /^Edit/ })).toBeNull();
+  });
+
+  it('restore from an archived card is two clicks: Restore, then confirm', async () => {
+    const archived = makeItem({ heading: 'company', body: 'We are a registered company.', status: 'archived', version: 6 });
+    api.listBotKnowledgeItems.mockResolvedValue({ items: [archived], total: 1 });
+    api.getBotKnowledgeItemHistory.mockResolvedValue({ items: [{ id: 'rev-archive', item_id: archived.id, item_version: 6 }], next_cursor: null });
+    api.restoreBotKnowledgeItem.mockResolvedValue({ item: { ...archived, status: 'draft', version: 7 } });
+    const { onChanged } = renderTab({ overview: makeOverview({ counts: { draft: 0, live: 0, live_with_changes: 0, archived: 1 } }) });
+    fireEvent.click(await screen.findByRole('checkbox', { name: COPY.showArchived }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Restore: We are a registered company/ }));
+    const dialog = screen.getByRole('dialog', { name: COPY.restoreCardTitle });
+    expect(dialog).toHaveTextContent(COPY.restoreCardBody);
+    expect(api.restoreBotKnowledgeItem).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: COPY.restoreCardConfirm }));
+    await waitFor(() => expect(api.restoreBotKnowledgeItem).toHaveBeenCalledWith(archived.id, 'rev-archive', 6));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(COPY.restored));
+  });
+
+  it('a version conflict on a card says the list was reloaded, and reloads it', async () => {
+    const item = makeItem({ heading: 'timings', body: 'Ten to seven.', version: 2 });
+    api.listBotKnowledgeItems.mockResolvedValue({ items: [item], total: 1 });
+    api.makeBotKnowledgeItemLive.mockRejectedValue(apiError(409, { error: 'version_conflict', version: 3 }));
+    const { onChanged } = renderTab();
+    fireEvent.click(await screen.findByRole('button', { name: /^Make live/ }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make live' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(COPY.changedReloaded);
+    expect(screen.queryByText(/while you were editing/)).toBeNull();
+    expect(onChanged).toHaveBeenCalledWith(null);
+    await waitFor(() => expect(api.listBotKnowledgeItems).toHaveBeenCalledTimes(2));
+    // Focus goes back to the card once the list has read again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Edit: Ten to seven/ })).toHaveFocus());
+
+    // Archive and a 404 get their own words too.
+    api.archiveBotKnowledgeItem.mockRejectedValue(apiError(409, { error: 'version_conflict', version: 3 }));
+    fireEvent.click(screen.getByRole('button', { name: /^Archive: / }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(api.listBotKnowledgeItems).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole('alert')).toHaveTextContent(COPY.changedReloaded);
+  });
+
+  it('two notes under one heading have different button names', async () => {
+    api.listBotKnowledgeItems.mockResolvedValue({
+      items: [makeItem({ heading: 'company', body: 'We are a registered company.' }), makeItem({ heading: 'company', body: 'We have offices in three cities.' })],
+      total: 2,
+    });
+    renderTab();
+    const section = await screen.findByRole('region', { name: 'Company' });
+    const edits = within(section).getAllByRole('button', { name: /^Edit: / }).map((b) => b.getAttribute('aria-label'));
+    expect(edits).toEqual(['Edit: We are a registered company.', 'Edit: We have offices in three cities.']);
+    expect(within(section).getAllByRole('article').map((a) => a.getAttribute('aria-label'))).toEqual([
+      'Company: We are a registered company.',
+      'Company: We have offices in three cities.',
+    ]);
+  });
+
+  it('on a phone the heading jump list is not above the cards (only the meter is)', async () => {
+    api.listBotKnowledgeItems.mockResolvedValue({ items: [makeItem()], total: 1 });
+    renderTab();
+    await screen.findByRole('region', { name: 'Timings' });
+    expect(screen.getByRole('navigation', { name: 'Headings', hidden: true }).className).toMatch(/\bhidden\b.*\blg:block\b/);
   });
 
   it('shows the error panel and retries the list', async () => {

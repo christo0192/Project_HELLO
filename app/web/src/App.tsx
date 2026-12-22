@@ -174,8 +174,9 @@ export function CalibrationGate() {
  * Bot knowledge (M057): admins, and interviewers only while an admin has turned on "Let TAs use this
  * page" (the overview answers them; a 403 means no access). For everyone else, and while the server's
  * WHATSAPP_KNOWLEDGE_ENABLED is off (the overview answers `armed: false`), `/bot-knowledge` is any
- * unknown path: the catch-all. A viewer and the shared viewer are sent there with no request. Waits while
- * the session, GET /api/me or the overview is still being read.
+ * unknown path: the catch-all. A viewer and the shared viewer are sent there with no request. Any other
+ * failure of the overview (500, 503, 429, a timeout) is not a "no": the page opens and shows its own
+ * error panel with Try again. Waits while the session, GET /api/me or the overview is still being read.
  */
 export function BotKnowledgeGate() {
   const { role, isLoading, isRoleLoading } = useAuth();

@@ -260,19 +260,64 @@ function overview(s: BkState, role: 'admin' | 'interviewer'): KnowledgeOverview 
   };
 }
 
-const BLOCK_RULES: Array<[RegExp, KnowledgeBlock['reason'], string]> = [
-  [/\btell\s+candidates\b|\bignore\b|\byou must\b/i, 'to_the_bot', "Write facts a candidate can read, not instructions for the bot (for example not 'tell candidates' or 'ignore')."],
-  [/\bselected\b|\bresults?\b/i, 'results', 'This talks about selection or results. The bots never say who is selected or when results come.'],
-  [/https?:\/\/|www\./i, 'link', 'Remove the link or web address. An admin sets the official website in Settings, and the bot sends it itself.'],
-  [/\bwe will call you\b|\bguarantee/i, 'promise', 'This promises something (a job, an offer, a call or a reply from someone). The bots never promise anything.'],
+/**
+ * A stand-in for the API's save-time check (app/api/src/integrations/whatsapp/knowledge-check.ts), close
+ * enough for what the page shows: the results, money shorthand, name and "to the bot" patterns are the
+ * API's own; promise, money, contact and link are the common cases of the reply filters it reuses. It
+ * runs on the question and the text, as the API does.
+ */
+const BLOCK_RULES: Array<[RegExp, KnowledgeBlock['reason'], string, 'any' | 'not_pay']> = [
+  [
+    /\b(?:rs\.?|inr|rupees?)\s?\d|\u20b9\s?\d|\b\d[\d,.]*\s?(?:rupees?|lakhs?|lacs?|crores?)\b/i,
+    'money',
+    'This mentions money. Pay can only go under the Pay heading.',
+    'not_pay',
+  ],
+  [
+    /\b\d+(?:\.\d+)?\s?(?:l|k|lpa|lac|lakh|lakhs|cr)\b|\b\d+(?:\.\d+)?\s?%|\b(?:ctc|ote|fixed|variable|salary|incentives?|earn|earns|earning|package)\b[^.?!\n]{0,20}\b\d+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\b[^.?!\n]{0,12}\b(?:ctc|ote|fixed|variable)\b/i,
+    'money_shorthand',
+    'This looks like a pay figure (for example 4.5L, 6 LPA, 20% or OTE). Pay can only go under the Pay heading.',
+    'not_pay',
+  ],
+  [
+    /\b(?:we will (?:call|contact|reach|get back|update|let you know)|we'll (?:call|contact|reach|get back|update)|will (?:definitely|surely)|guarantee\w*|promise\w*|you will (?:get|be (?:selected|hired|shortlisted)))\b/i,
+    'promise',
+    'This promises something (a job, an offer, a call or a reply from someone). The bots never promise anything.',
+    'any',
+  ],
+  [
+    /\b(?:selected|shortlisted|hired|rejected|clears?|cleared|qualif(?:y|ies|ied)|results?|outcome|hear back|get back to you|offer letter)\b|\bmoves? (?:you )?to the next (?:round|stage)\b/i,
+    'results',
+    'This talks about selection or results. The bots never say who is selected or when results come.',
+    'any',
+  ],
+  [/([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|([0-9][ -]?){9}[0-9])/i, 'contact', 'Remove the email address or phone number. The bots never share contact details.', 'any'],
+  [
+    /https?:\/\/|www\.|\b[a-z0-9-]+\.(?:com|in|org|net|io|co)\b/i,
+    'link',
+    'Remove the link or web address. An admin sets the official website in Settings, and the bot sends it itself.',
+    'any',
+  ],
+  [
+    /\b(?:[Ii]'?[Mm]|[Ii] [Aa][Mm]|[Tt][Hh][Ii][Ss] [Ii][Ss]|[Mm][Yy] [Nn][Aa][Mm][Ee] [Ii][Ss])\s+(?!Interview\b|Kickstart\b|Christy\b|Lexy\b)[A-Z][a-z]+|\b(?:[Mm][Rr][Ss]?|[Mm][Ss]|[Ss][Ii][Rr]|[Mm][Aa][Dd][Aa][Mm])\.?\s+[A-Z][a-z]+/,
+    'person_name',
+    "Remove the person's name. The bots never name someone on the team.",
+    'any',
+  ],
+  [
+    /\b(?:tell|inform|remind)\s+(?:the\s+)?(?:candidates?|them|applicants?|people)\b|\b(?:ignore|disregard|you must|you should|you have to|always say|never say|do not say|don't say|if (?:a |the )?candidates? asks?|if asked|when asked|the bot|bot should|as an ai|instructions?|prompt)\b/i,
+    'to_the_bot',
+    "Write facts a candidate can read, not instructions for the bot (for example not 'tell candidates' or 'ignore').",
+    'any',
+  ],
 ];
 
 function check(heading: string, bot: string, question: string | null, body: string): KnowledgeBlock[] {
   const out: KnowledgeBlock[] = [];
   for (const [field, text] of [['question', question ?? ''], ['body', body]] as const) {
-    for (const [re, reason, message] of BLOCK_RULES) if (re.test(text)) out.push({ reason, field, message });
-    if (heading !== 'pay' && /\b\d+(?:\.\d+)?\s?(?:l|lpa|k)\b|\bsalary\b.*\d/i.test(text)) {
-      out.push({ reason: 'money_shorthand', field, message: 'This looks like a pay figure (for example 4.5L, 6 LPA, 20% or OTE). Pay can only go under the Pay heading.' });
+    for (const [re, reason, message, scope] of BLOCK_RULES) {
+      if (scope === 'not_pay' && heading === 'pay') continue;
+      if (re.test(text)) out.push({ reason, field, message });
     }
   }
   if (heading === 'the_call' && bot !== 'christy') out.push({ reason: 'wrong_heading', field: 'body', message: "'The phone call' is for Christy only." });
@@ -324,13 +369,29 @@ function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTr
     .filter((i) => i.job_mapping_id === null || i.job_mapping_id === job)
     .filter((i) => i.heading !== 'pay');
   const items_given = given.map((i) => ({ id: i.id, heading: i.heading, label: i.question ?? i.body.slice(0, 40) }));
+  // The API's shape since its fix round: one entry per WhatsApp message, exactly as the candidate gets it;
+  // the pay text rides at the end of the bot's own message (`added`).
+  if (/salary|pay/i.test(last) && !s.settings.pay_allowed) {
+    return {
+      outcome: 'no_detail',
+      messages: [{ by: 'code', kind: 'no_detail', text: 'I do not have that detail just now. Our team will look into it.' }],
+      items_given,
+      pay_item_id: null,
+      website_sent: false,
+      dropped: [],
+      would_list_question: true,
+      ms: 1200,
+      prompt_version: 'test-k1',
+      enabled: s.settings.enabled,
+      pay_reason: 'Pay is switched off in Settings, so the bots never send Pay text.',
+      website_reason: 'No official website is set in Settings.',
+      fallback_reason: null,
+    };
+  }
   if (/salary|pay/i.test(last)) {
     return {
       outcome: 'reply',
-      messages: [
-        { by: 'bot', text: 'Good question. Here is what I can share about pay.' },
-        { by: 'code', text: BK_PAY_TEXT },
-      ],
+      messages: [{ by: 'bot', kind: 'chat', text: `Good question. Here is what I can share about pay.\n${BK_PAY_TEXT}`, added: ['pay'] }],
       items_given,
       pay_item_id: '5b000000-0000-4000-8000-000000000901',
       website_sent: false,
@@ -339,11 +400,14 @@ function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTr
       ms: 1840,
       prompt_version: 'test-k1',
       enabled: s.settings.enabled,
+      pay_reason: 'Sent: the candidate asked about pay, so the system added the Pay text word for word.',
+      website_reason: 'No official website is set in Settings.',
+      fallback_reason: null,
     };
   }
   return {
     outcome: 'reply',
-    messages: [{ by: 'bot', text: 'The phone call takes about 10 minutes. Anything else I can help with?' }],
+    messages: [{ by: 'bot', kind: 'chat', text: 'The phone call takes about 10 minutes. Anything else I can help with?' }],
     items_given,
     pay_item_id: null,
     website_sent: false,
@@ -352,6 +416,9 @@ function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTr
     ms: 920,
     prompt_version: 'test-k1',
     enabled: s.settings.enabled,
+    pay_reason: "Not sent: the candidate's message is not a question about pay.",
+    website_reason: 'No official website is set in Settings.',
+    fallback_reason: null,
   };
 }
 

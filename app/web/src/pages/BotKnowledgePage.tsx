@@ -9,6 +9,9 @@
  *
  * The editor lives here so both Knowledge and Teach the bot open it. Saves, make live and Try it results
  * are announced in one polite live region; errors use `role="alert"`.
+ *
+ * A tab, once opened, stays mounted while another is shown (the shared `Tabs` hides it), so the Try it
+ * chat and the Knowledge filters survive a trip to another tab.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -81,6 +84,13 @@ export function BotKnowledgePage() {
   let tab: BotKnowledgeTab = TABS.includes(tabParam as BotKnowledgeTab) ? (tabParam as BotKnowledgeTab) : 'knowledge';
   if (tab === 'settings' && overview && !isAdmin) tab = 'knowledge';
 
+  // Tabs opened once stay mounted (hidden) so what was typed or chosen there is still there.
+  const [visited, setVisited] = useState<ReadonlySet<BotKnowledgeTab>>(() => new Set([tab]));
+  useEffect(() => {
+    setVisited((v) => (v.has(tab) ? v : new Set([...v, tab])));
+  }, [tab]);
+  const mounted = useCallback((id: BotKnowledgeTab) => tab === id || visited.has(id), [tab, visited]);
+
   const select = useCallback(
     (id: string) => {
       const next = new URLSearchParams(params);
@@ -115,6 +125,13 @@ export function BotKnowledgePage() {
     setEditor({ open: true, target });
   }, []);
 
+  const openSettings = useCallback(() => select('settings'), [select]);
+  /** A History row or a card found the item changed: every list reads again, nothing is announced. */
+  const stale = useCallback(() => {
+    setListKey((n) => n + 1);
+    refresh();
+  }, [refresh]);
+
   const items: TabItem[] = useMemo(() => {
     if (!overview) return [];
     const list: TabItem[] = [
@@ -122,12 +139,13 @@ export function BotKnowledgePage() {
         id: 'knowledge',
         label: 'Knowledge',
         panel:
-          tab === 'knowledge' ? (
+          mounted('knowledge') ? (
             <KnowledgeTab
               overview={overview}
               isAdmin={isAdmin}
               jobName={jobName}
               reloadKey={listKey}
+              onOpenSettings={openSettings}
               onAdd={(opener, preset) => openEditor({ mode: 'new', preset }, opener)}
               onEdit={(item, opener) => openEditor({ mode: 'edit', item }, opener)}
               onHistory={(item, opener) => {
@@ -142,12 +160,13 @@ export function BotKnowledgePage() {
         id: 'teach',
         label: overview.open_questions > 0 ? `Teach the bot (${overview.open_questions.toLocaleString('en-US')})` : 'Teach the bot',
         panel:
-          tab === 'teach' ? (
+          mounted('teach') ? (
             <TeachTab
               overview={overview}
               jobName={jobName}
               reloadKey={listKey}
               onChanged={changed}
+              onEditDraft={(item, opener) => openEditor({ mode: 'edit', item }, opener)}
               onAnswer={(q, g, opener) =>
                 openEditor(
                   { mode: 'new', preset: { heading: g.heading, bot: q.bot, job_mapping_id: q.job_mapping_id }, sourceQuestionId: q.id },
@@ -160,12 +179,21 @@ export function BotKnowledgePage() {
       {
         id: 'try',
         label: 'Try it',
-        panel: tab === 'try' ? <TryItPanel jobs={overview.jobs} /> : null,
+        panel: mounted('try') ? (
+          <TryItPanel
+            jobs={overview.jobs}
+            payAllowed={overview.settings.pay_allowed}
+            isAdmin={isAdmin}
+            onOpenSettings={openSettings}
+          />
+        ) : null,
       },
       {
         id: 'history',
         label: 'History',
-        panel: tab === 'history' ? <HistoryTab jobName={jobName} reloadKey={listKey} onChanged={changed} /> : null,
+        panel: mounted('history') ? (
+          <HistoryTab jobName={jobName} reloadKey={listKey} onChanged={changed} onStale={stale} />
+        ) : null,
       },
     ];
     if (isAdmin) {
@@ -173,7 +201,7 @@ export function BotKnowledgePage() {
         id: 'settings',
         label: 'Settings',
         panel:
-          tab === 'settings' ? (
+          mounted('settings') ? (
             <SettingsTab
               settings={overview.settings}
               onSaved={(settings: KnowledgeSettings, message: string) => {
@@ -187,7 +215,7 @@ export function BotKnowledgePage() {
       });
     }
     return list;
-  }, [overview, tab, isAdmin, jobName, listKey, changed, openEditor, refresh]);
+  }, [overview, isAdmin, jobName, listKey, changed, openEditor, refresh, mounted, openSettings, stale]);
 
   const enabled = overview?.settings.enabled === true;
 
@@ -233,7 +261,7 @@ export function BotKnowledgePage() {
         {state.status === 'failed' && <ErrorPanel message={COPY.loadFailed} onRetry={retry} />}
         {state.status === 'denied' && (
           <GlassPanel padding="md">
-            <p className="text-sm text-ink">This page is not open to your role. Ask an admin if you need it.</p>
+            <p className="text-sm text-ink">{COPY.denied}</p>
           </GlassPanel>
         )}
         {state.status === 'off' && (
@@ -256,6 +284,7 @@ export function BotKnowledgePage() {
           open={editor.open}
           target={editor.target}
           isAdmin={isAdmin}
+          payAllowed={overview.settings.pay_allowed}
           jobs={overview.jobs}
           pools={overview.pools}
           limits={overview.limits ?? DEFAULT_LIMITS}
@@ -285,10 +314,12 @@ export function BotKnowledgePage() {
           <HistoryTab
             itemId={itemHistory.id}
             jobName={jobName}
+            openNewest
             onChanged={(message) => {
               changed(message);
               setItemHistory(null);
             }}
+            onStale={stale}
           />
         )}
       </SlideOver>

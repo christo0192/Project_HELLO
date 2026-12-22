@@ -62,11 +62,13 @@ export function blockedReasons(error: unknown): KnowledgeBlock[] {
     // The SQL backstop sends bare codes; the API check sends objects.
     const reason = typeof r === 'string' ? r : r && typeof r === 'object' ? (r as { reason?: unknown }).reason : null;
     const field = r && typeof r === 'object' ? (r as { field?: unknown }).field : null;
+    const about = r && typeof r === 'object' ? (r as { about?: unknown }).about : null;
     if (typeof reason !== 'string' || !REASONS.includes(reason as KnowledgeBlockReason)) continue;
     out.push({
       reason: reason as KnowledgeBlockReason,
       field: field === 'question' ? 'question' : 'body',
       message: '',
+      ...(about === 'candidate_name' ? { about: 'candidate_name' as const } : {}),
     });
   }
   return out;
@@ -78,7 +80,8 @@ export function blockLines(blocks: readonly KnowledgeBlock[], heading: Knowledge
   const lines: string[] = [];
   for (const b of blocks) {
     if (!REASONS.includes(b.reason)) continue;
-    const line = blockMessage(b.reason, heading);
+    // The database's own name check: the candidate who asked is named, not someone on the team.
+    const line = b.reason === 'person_name' && b.about === 'candidate_name' ? COPY.candidateName : blockMessage(b.reason, heading);
     if (seen.has(line)) continue;
     seen.add(line);
     lines.push(line);
@@ -90,20 +93,28 @@ export function isVersionConflict(error: unknown): boolean {
   return errorStatus(error) === 409 && errorCode(error) === 'version_conflict';
 }
 
-/** "Too much knowledge for Christy, Inside Sales Associate: 41 of 40 items, 8,100 of 8,000 characters." */
+const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+
+/** The refusal when the whole store is full (500 items that are not archived). */
+export function tooManyItemsLine(error: unknown): string {
+  const max = num(bodyOf(error).max_items, 500);
+  return `There are already ${figure(max)} knowledge items, the most allowed. Archive some that are no longer needed, then try again.`;
+}
+
+/**
+ * "Too much knowledge for Christy, Inside Sales Associate: 41 of 40 items, 8,100 of 8,000 characters.
+ * Archive or shorten something for this bot and job first."
+ */
 export function overLimitLine(error: unknown, jobName: (id: string | null) => string): string {
   const body = bodyOf(error);
-  if (body.reason === 'too_many_items') {
-    return 'There are too many knowledge items. Archive some that are no longer needed, then try again.';
-  }
+  if (body.reason === 'too_many_items') return tooManyItemsLine(error);
   const bot = body.bot === 'christy' || body.bot === 'lexy' ? BOT_LABELS[body.bot as KnowledgeBot] : 'this bot';
   const job = typeof body.job_mapping_id === 'string' ? jobName(body.job_mapping_id) : 'all jobs';
-  const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
   const items = num(body.items, 0);
   const chars = num(body.chars, 0);
   const maxItems = num(body.max_items, 40);
   const maxChars = num(body.max_chars, 8000);
-  return `Too much knowledge for ${bot}, ${job}: ${figure(items)} of ${figure(maxItems)} items, ${figure(chars)} of ${figure(maxChars)} characters.`;
+  return `Too much knowledge for ${bot}, ${job}: ${figure(items)} of ${figure(maxItems)} items, ${figure(chars)} of ${figure(maxChars)} characters. Archive or shorten something for this bot and job first.`;
 }
 
 export function knowledgeErrorLine(error: unknown, action: KnowledgeAction): string {
@@ -113,20 +124,22 @@ export function knowledgeErrorLine(error: unknown, action: KnowledgeAction): str
   if (code === 'forbidden_scope') return COPY.forbiddenScope;
   if (code === 'over_limit') {
     return bodyOf(error).reason === 'too_many_items'
-      ? 'There are too many knowledge items. Archive some that are no longer needed, then try again.'
-      : 'Too much knowledge for this bot and job. Shorten or archive something before making this live.';
+      ? tooManyItemsLine(error)
+      : 'Too much knowledge for this bot and job. Archive or shorten something for this bot and job first.';
   }
   if (status === 401 || status === 403) {
     return action === 'settings' ? 'Only an admin can change these settings.' : 'Your role cannot do this.';
   }
   if (code === 'version_conflict' || status === 409) {
     if (code === 'invalid_state') return 'This item is archived. Restore it first, then change it.';
-    return action === 'settings' ? COPY.settingsConflict : COPY.conflict;
+    if (action === 'settings') return COPY.settingsConflict;
+    // A card or History row was not being edited: the list reloads itself and says so.
+    return action === 'save' ? COPY.conflict : COPY.changedReloaded;
   }
   if (status === 404) {
     const what = bodyOf(error).what;
     if (what === 'job') return 'That job is no longer in HIKU. Pick another job.';
-    if (what === 'question') return 'This question is no longer there. Reload the page.';
+    if (what === 'question') return COPY.questionGone;
     if (what === 'revision') return 'That earlier text is no longer there. Reload the page.';
     return 'This is no longer there. Reload the page.';
   }

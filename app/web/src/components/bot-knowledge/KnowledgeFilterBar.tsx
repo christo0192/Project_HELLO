@@ -62,6 +62,7 @@ export function KnowledgeFilterBar({ bot, onBot, job, onJob, jobs, archived, onA
         <div className="flex h-9 items-center gap-2">
           <input
             id={archivedId}
+            data-bk-show-archived=""
             type="checkbox"
             checked={archived === true}
             onChange={(e) => onArchived(e.target.checked)}

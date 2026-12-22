@@ -1,9 +1,14 @@
 /**
  * Bot knowledge (M057), the Knowledge tab: every item, grouped under the eight headings, with filters
  * (bot, job, show archived), a rail of headings with counts, and a meter of what reaches the model for
- * the chosen bot and job. "Make live" and "Archive" ask first; Make live says who will see it.
+ * the chosen bot and job. "Make live", "Archive" and "Restore" ask first; Make live says who will see it.
  *
- * Empty (nothing written yet): the starter questions, which open the editor with the text EMPTY.
+ * Empty (nothing written yet): the starter questions, which open the editor with the text EMPTY. Empty
+ * because everything is archived: says so, with a button that shows the archived items. An archived
+ * card's "Restore" asks once and brings the item back as a draft (two clicks).
+ *
+ * After a write the list reads again and focus goes to the changed card (its first button), or to "Add
+ * knowledge" when the card left the list.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
@@ -19,6 +24,7 @@ import { KnowledgeStarterCards } from './KnowledgeStarterCards';
 
 type ArmedOverview = Extract<KnowledgeOverview, { armed: true }>;
 type State = { status: 'loading' } | { status: 'ready'; items: KnowledgeItem[] } | { status: 'failed'; message: string };
+type ConfirmKind = 'live' | 'archive' | 'restore';
 
 export interface KnowledgeTabProps {
   overview: ArmedOverview;
@@ -29,32 +35,47 @@ export interface KnowledgeTabProps {
   onAdd: (opener: HTMLElement, preset?: { heading?: KnowledgeHeading; question?: string }) => void;
   onEdit: (item: KnowledgeItem, opener: HTMLElement) => void;
   onHistory: (item: KnowledgeItem, opener: HTMLElement) => void;
-  /** A write landed here (make live, archive): the page re-reads the overview and announces. */
+  /** A write landed here (make live, archive, restore): the page re-reads the lists and the overview. */
   onChanged: (message: string | null) => void;
+  /** Admins: the Settings tab (from the "pay is switched off" line on a Pay card). */
+  onOpenSettings?: () => void;
 }
 
-function sentenceWho(item: KnowledgeItem, jobName: KnowledgeTabProps['jobName']): string {
+function sentenceWho(
+  item: Pick<KnowledgeItem, 'bot' | 'heading' | 'job_mapping_id' | 'job_title'>,
+  jobName: KnowledgeTabProps['jobName'],
+): string {
   const who = BOT_LABELS[item.bot];
   const verb = item.bot === 'both' ? 'use' : 'uses';
   if (item.heading === 'pay') {
     return `${who} ${item.bot === 'both' ? 'send' : 'sends'} this word for word when a candidate asks about pay${
       item.job_mapping_id === null ? ' for any job' : ` for ${jobName(item.job_mapping_id, item.job_title)}`
-    }, only while an admin allows pay.`;
+    }, only while pay is switched on in Settings.`;
   }
   const where = item.job_mapping_id === null ? 'every job' : jobName(item.job_mapping_id, item.job_title);
   return `${who} ${verb} this with candidates for ${where}, from the next reply.`;
 }
 
-export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onEdit, onHistory, onChanged }: KnowledgeTabProps) {
+export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onEdit, onHistory, onChanged, onOpenSettings }: KnowledgeTabProps) {
   const [bot, setBot] = useState<BotFilter>('all');
   const [job, setJob] = useState<string | null>(null);
   const [archived, setArchived] = useState(false);
   const [state, setState] = useState<State>({ status: 'loading' });
   const [reload, setReload] = useState(0);
-  const [confirm, setConfirm] = useState<{ kind: 'live' | 'archive'; item: KnowledgeItem } | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: ConfirmKind; item: KnowledgeItem } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  /** After a write: the card to focus once the list has read again ("Add knowledge" when it left). */
+  const focusAfter = useRef<{ itemId: string } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const filterKey = `${bot}|${job ?? ''}|${archived ? 1 : 0}`;
   const lastFilterKey = useRef<string | null>(null);
@@ -81,6 +102,18 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
     return () => ctrl.abort();
   }, [bot, job, archived, reload, reloadKey, filterKey]);
 
+  // Focus after a write, once the list has read again: the changed card, or "Add knowledge" when it left.
+  useEffect(() => {
+    if (state.status !== 'ready' || !focusAfter.current) return;
+    const { itemId } = focusAfter.current;
+    focusAfter.current = null;
+    const card = Array.from(rootRef.current?.querySelectorAll<HTMLElement>('article[data-item-id]') ?? []).find(
+      (el) => el.dataset.itemId === itemId,
+    );
+    const target = card?.querySelector<HTMLElement>('button:not([disabled])') ?? document.getElementById('bk-add-knowledge');
+    target?.focus();
+  }, [state]);
+
   const items = useMemo(() => (state.status === 'ready' ? state.items : []), [state]);
   const groups = useMemo(() => {
     const map = new Map<KnowledgeHeading, KnowledgeItem[]>();
@@ -91,7 +124,16 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
 
   const counts = overview.counts;
   const nothingWritten = counts.draft + counts.live + counts.archived === 0;
+  const onlyArchived = counts.archived > 0 && counts.draft + counts.live === 0;
+  const narrowed = bot !== 'all' || job !== null;
   const limits = overview.limits ?? DEFAULT_LIMITS;
+  const payAllowed = overview.settings.pay_allowed;
+
+  function showArchived() {
+    setArchived(true);
+    // The button leaves with the empty message: focus goes to the "Show archived" box it ticked.
+    rootRef.current?.querySelector<HTMLElement>('[data-bk-show-archived]')?.focus();
+  }
 
   async function act() {
     if (!confirm) return;
@@ -99,28 +141,41 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
     setBusy(true);
     setError(null);
     try {
+      let message: string;
       if (kind === 'live') {
         const res = await api.makeBotKnowledgeItemLive(item.id, item.version);
-        // "Make live" leaves the card once it is live: focus goes to the card's Edit button instead.
-        const edit = openerRef.current?.closest('article')?.querySelector<HTMLElement>('button');
-        if (edit) openerRef.current = edit;
-        setConfirm(null);
-        onChanged(res.unchanged ? COPY.alreadyLive : COPY.madeLive);
-      } else {
+        message = res?.unchanged ? COPY.alreadyLive : COPY.madeLive;
+      } else if (kind === 'archive') {
         await api.archiveBotKnowledgeItem(item.id, item.version);
-        // The card leaves the list: focus goes to "Add knowledge".
-        openerRef.current = document.getElementById('bk-add-knowledge');
-        setConfirm(null);
-        onChanged('Archived. The bots stop using it from their next reply.');
+        message = COPY.archived;
+      } else {
+        // An archived item comes back with its newest text (archiving left the text as it was).
+        const history = await api.getBotKnowledgeItemHistory(item.id, null);
+        const newest = Array.isArray(history?.items) ? history.items[0] : undefined;
+        if (!newest) {
+          throw Object.assign(new Error('not_found'), { status: 404, code: 'not_found', body: { error: 'not_found', what: 'revision' } });
+        }
+        const res = await api.restoreBotKnowledgeItem(item.id, newest.id, item.version);
+        message = res?.item?.status === 'live' ? COPY.restoredLive : COPY.restored;
       }
+      if (!mountedRef.current) return;
+      focusAfter.current = { itemId: item.id };
+      setConfirm(null);
+      onChanged(message);
     } catch (e) {
+      if (!mountedRef.current) return;
       setConfirm(null);
       const code = errorCode(e);
       if (code === 'over_limit') setError(overLimitLine(e, (id) => jobName(id)));
-      else setError(knowledgeErrorLine(e, kind === 'live' ? 'live' : 'archive'));
-      if (code === 'version_conflict') setReload((n) => n + 1);
+      else setError(knowledgeErrorLine(e, kind));
+      if (code === 'version_conflict') {
+        // Someone else changed it: every list reads again (the counts too) and the card keeps focus.
+        focusAfter.current = { itemId: item.id };
+        onChanged(null);
+        setReload((n) => n + 1);
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -131,8 +186,22 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
     el.focus({ preventScroll: true });
   }
 
+  const dialogTitle =
+    confirm?.kind === 'archive' ? 'Archive this knowledge?' : confirm?.kind === 'restore' ? COPY.restoreCardTitle : 'Make this live?';
+  const dialogBody = !confirm
+    ? undefined
+    : confirm.kind === 'archive'
+      ? confirm.item.status === 'live'
+        ? 'The bots stop using it from their next reply. To bring it back, tick Show archived and press Restore.'
+        : 'It leaves the list. To bring it back, tick Show archived and press Restore.'
+      : confirm.kind === 'restore'
+        ? COPY.restoreCardBody
+        : sentenceWho(confirm.item, jobName);
+  const dialogButton = confirm?.kind === 'archive' ? 'Archive' : confirm?.kind === 'restore' ? COPY.restoreCardConfirm : 'Make live';
+  const showArchivedOffer = !archived && counts.archived > 0;
+
   return (
-    <div className="min-w-0 space-y-5">
+    <div ref={rootRef} className="min-w-0 space-y-5">
       <div className="flex min-w-0 flex-wrap items-end justify-between gap-3">
         <KnowledgeFilterBar
           bot={bot}
@@ -155,27 +224,30 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
       )}
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
-        <nav aria-label="Headings" className="min-w-0 space-y-5 lg:sticky lg:top-4 lg:self-start">
-          <ul className="space-y-1">
-            {HEADINGS.map((h) => {
-              const n = groups.get(h)?.length ?? 0;
-              return (
-                <li key={h}>
-                  <button
-                    type="button"
-                    disabled={n === 0}
-                    onClick={() => scrollTo(h)}
-                    className="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-label text-ink transition-colors duration-hover hover:bg-surface-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:cursor-default disabled:text-ink-tertiary disabled:hover:bg-transparent"
-                  >
-                    <span className="min-w-0 break-words">{HEADING_LABELS[h]}</span>
-                    <span className="tabular-nums text-ink-tertiary">{n}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+        <div className="min-w-0 space-y-5 lg:sticky lg:top-4 lg:self-start">
+          {/* The jump list only helps beside the cards; on a phone it would push them below eight buttons. */}
+          <nav aria-label="Headings" className="hidden min-w-0 lg:block">
+            <ul className="space-y-1">
+              {HEADINGS.map((h) => {
+                const n = groups.get(h)?.length ?? 0;
+                return (
+                  <li key={h}>
+                    <button
+                      type="button"
+                      disabled={n === 0}
+                      onClick={() => scrollTo(h)}
+                      className="flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-label text-ink transition-colors duration-hover hover:bg-surface-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:cursor-default disabled:text-ink-tertiary disabled:hover:bg-transparent"
+                    >
+                      <span className="min-w-0 break-words">{HEADING_LABELS[h]}</span>
+                      <span className="tabular-nums text-ink-tertiary">{n}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
           <KnowledgeMeter pools={overview.pools} limits={limits} bot={bot} job={job} jobName={(id) => jobName(id)} />
-        </nav>
+        </div>
 
         <div className="min-w-0 space-y-4">
           {state.status === 'loading' && <LoadingPanel label={COPY.listLoading} compact />}
@@ -188,7 +260,18 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
             </GlassPanel>
           )}
           {state.status === 'ready' && items.length === 0 && !(nothingWritten && !archived) && (
-            <EmptyPanel compact title={COPY.noMatch} />
+            <EmptyPanel
+              compact
+              title={!archived && !narrowed && onlyArchived ? COPY.allArchived : COPY.noMatch}
+              hint={showArchivedOffer ? COPY.allArchivedHint : undefined}
+              action={
+                showArchivedOffer ? (
+                  <Button variant="secondary" onClick={showArchived}>
+                    {COPY.showArchivedButton}
+                  </Button>
+                ) : undefined
+              }
+            />
           )}
           {state.status === 'ready' &&
             HEADINGS.filter((h) => (groups.get(h)?.length ?? 0) > 0).map((h) => {
@@ -203,22 +286,19 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
                   aria-labelledby={`bk-section-${h}`}
                   className="min-w-0 scroll-mt-4 space-y-3 outline-none focus-visible:ring-2 focus-visible:ring-ink"
                 >
-                  <SectionHeader
-                    level={2}
-                    id={`bk-section-${h}`}
-                    title={HEADING_LABELS[h]}
-                    meta={list.length}
-                  />
+                  <SectionHeader level={2} id={`bk-section-${h}`} title={HEADING_LABELS[h]} meta={list.length} />
                   <div className="space-y-3">
                     {list.map((item) => (
                       <KnowledgeItemCard
                         key={item.id}
                         item={item}
                         isAdmin={isAdmin}
+                        payAllowed={payAllowed}
                         jobName={jobName}
                         busy={busy}
                         onEdit={onEdit}
                         onHistory={onHistory}
+                        onOpenSettings={onOpenSettings}
                         onMakeLive={(it, opener) => {
                           openerRef.current = opener;
                           setConfirm({ kind: 'live', item: it });
@@ -226,6 +306,10 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
                         onArchive={(it, opener) => {
                           openerRef.current = opener;
                           setConfirm({ kind: 'archive', item: it });
+                        }}
+                        onRestore={(it, opener) => {
+                          openerRef.current = opener;
+                          setConfirm({ kind: 'restore', item: it });
                         }}
                       />
                     ))}
@@ -240,28 +324,25 @@ export function KnowledgeTab({ overview, isAdmin, jobName, reloadKey, onAdd, onE
         open={confirm !== null}
         onClose={() => (busy ? undefined : setConfirm(null))}
         idPrefix="bk-confirm"
-        title={confirm?.kind === 'archive' ? 'Archive this knowledge?' : 'Make this live?'}
-        description={
-          confirm
-            ? confirm.kind === 'archive'
-              ? confirm.item.status === 'live'
-                ? 'The bots stop using it from their next reply. You can restore it later from History.'
-                : 'It leaves the list. You can restore it later from History.'
-              : sentenceWho(confirm.item, jobName)
-            : undefined
-        }
+        title={dialogTitle}
+        description={dialogBody}
         returnFocusRef={openerRef}
         busy={busy}
       >
         {confirm && (
           <p className="mb-4 whitespace-pre-wrap break-words text-body text-ink [overflow-wrap:anywhere]">{confirm.item.body}</p>
         )}
+        {confirm?.kind === 'live' && confirm.item.heading === 'pay' && !payAllowed && (
+          <InlineNotice tone="warning" role="none" className="mb-4">
+            {COPY.payOff} {isAdmin ? COPY.payOffAdminHint : COPY.payOffTeamHint}
+          </InlineNotice>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy}>
             Cancel
           </Button>
           <Button variant={confirm?.kind === 'archive' ? 'danger' : 'primary'} onClick={() => void act()} loading={busy}>
-            {confirm?.kind === 'archive' ? 'Archive' : 'Make live'}
+            {dialogButton}
           </Button>
         </div>
       </Dialog>

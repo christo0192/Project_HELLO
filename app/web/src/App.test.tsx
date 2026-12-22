@@ -216,6 +216,13 @@ describe('App route wiring: Bot knowledge (M057)', () => {
     expect(screen.queryByTestId('page-bot-knowledge')).not.toBeInTheDocument();
   });
 
+  it('an overview failure that is not a refusal lets the admin in, where the page says so', async () => {
+    getBotKnowledgeOverview.mockRejectedValue(Object.assign(new Error('busy'), { status: 503 }));
+    renderApp('/bot-knowledge');
+    expect(await screen.findByTestId('page-bot-knowledge', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByTestId('page-dashboard')).not.toBeInTheDocument();
+  });
+
   it('a viewer gets the catch-all with no request', async () => {
     authedViewer();
     renderApp('/bot-knowledge');

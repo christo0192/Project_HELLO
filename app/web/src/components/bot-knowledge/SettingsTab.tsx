@@ -2,6 +2,10 @@
  * Bot knowledge (M057), Settings (admins only): the on/off switch, "Bots may send pay", "Let TAs use this
  * page" and the official website. Every switch asks first and says what it does; every save sends the
  * settings version that was read, so two admins cannot overwrite each other unseen.
+ *
+ * A website typed but not saved yet stays in its box while a switch is saved (only a box that still
+ * shows the saved address follows a new one). After a switch's question closes, focus goes back to
+ * that switch.
  */
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
@@ -71,6 +75,12 @@ export interface SettingsTabProps {
   onStale: () => void;
 }
 
+const SWITCH_ID: Record<SwitchName, string> = {
+  enabled: 'bk-switch-enabled',
+  pay_allowed: 'bk-switch-pay',
+  ta_access: 'bk-switch-ta',
+};
+
 export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
   const [confirm, setConfirm] = useState<{ name: SwitchName; next: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,11 +88,23 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
   const [website, setWebsite] = useState(settings.website ?? '');
   const [websiteError, setWebsiteError] = useState<string | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
-
+  const savedWebsite = settings.website ?? '';
+  const lastSaved = useRef(savedWebsite);
+  const mountedRef = useRef(true);
   useEffect(() => {
-    setWebsite(settings.website ?? '');
-    setWebsiteError(null);
-  }, [settings.website, settings.version]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // A new saved address replaces the box only while the box still shows the old one: typed text stays.
+  useEffect(() => {
+    const before = lastSaved.current;
+    lastSaved.current = savedWebsite;
+    if (before === savedWebsite) return;
+    setWebsite((typed) => (typed.trim() === before ? savedWebsite : typed));
+  }, [savedWebsite]);
 
   async function write(change: Partial<Omit<KnowledgeSettingsWrite, 'expected_version'>>, message: string) {
     setBusy(true);
@@ -97,9 +119,11 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
         expected_version: settings.version,
       };
       const res = await api.saveBotKnowledgeSettings(body);
+      if (!mountedRef.current) return false;
       onSaved(res.settings, message);
       return true;
     } catch (e) {
+      if (!mountedRef.current) return false;
       if (isVersionConflict(e)) {
         setError(COPY.settingsConflict);
         onStale();
@@ -110,7 +134,7 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
       }
       return false;
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -123,26 +147,32 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
       ta_access: next ? 'TAs can use this page.' : 'TAs can no longer use this page.',
     };
     await write({ [name]: next }, words[name]);
-    setConfirm(null);
+    if (mountedRef.current) setConfirm(null);
   }
 
   async function saveWebsite() {
+    if (/[?#]/.test(website)) {
+      setWebsiteError(COPY.settingsWebsiteQuery);
+      return;
+    }
     const value = normaliseWebsite(website);
     if (value === null) {
       setWebsiteError(COPY.settingsWebsiteError);
       return;
     }
     setWebsiteError(null);
-    if (await write({ website: value }, 'Website saved.')) setWebsite(value);
+    if ((await write({ website: value }, 'Website saved.')) && mountedRef.current) setWebsite(value);
   }
 
   async function clearWebsite() {
     setWebsiteError(null);
-    if (await write({ website: null }, 'Website cleared.')) setWebsite('');
+    if ((await write({ website: null }, 'Website cleared.')) && mountedRef.current) setWebsite('');
   }
 
+  // Focus goes back to the switch itself when its question closes (Safari and Firefox do not focus a
+  // clicked button, so the element that has focus at click time is not a safe guide).
   const ask = (name: SwitchName) => (next: boolean) => {
-    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openerRef.current = document.getElementById(SWITCH_ID[name]);
     setConfirm({ name, next });
   };
   const text = confirm ? CONFIRM[confirm.name][confirm.next ? 'on' : 'off'] : null;
@@ -160,6 +190,7 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
       <GlassPanel padding="md" className="space-y-5">
         <SectionHeader level={2} title="Switches" description="Each switch asks before it changes anything." />
         <Switch
+          id={SWITCH_ID.enabled}
           checked={settings.enabled}
           onCheckedChange={ask('enabled')}
           disabled={busy}
@@ -167,6 +198,7 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
           description="When on, the bots use live knowledge. With nothing live, they answer exactly as before."
         />
         <Switch
+          id={SWITCH_ID.pay_allowed}
           checked={settings.pay_allowed}
           onCheckedChange={ask('pay_allowed')}
           disabled={busy}
@@ -174,6 +206,7 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
           description="When on, a candidate who asks about pay gets the live Pay text for their job, word for word. The bot never writes a figure itself."
         />
         <Switch
+          id={SWITCH_ID.ta_access}
           checked={settings.ta_access}
           onCheckedChange={ask('ta_access')}
           disabled={busy}
@@ -204,7 +237,10 @@ export function SettingsTab({ settings, onSaved, onStale }: SettingsTabProps) {
                 value={website}
                 maxLength={200}
                 disabled={busy}
-                onChange={(e) => setWebsite(e.target.value)}
+                onChange={(e) => {
+                  setWebsite(e.target.value);
+                  setWebsiteError(null);
+                }}
               />
             )}
           </Field>

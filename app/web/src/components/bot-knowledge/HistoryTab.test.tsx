@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { JOB_A } from '../../test/botKnowledgeFixtures';
+import { JOB_A, apiError } from '../../test/botKnowledgeFixtures';
 import type { KnowledgeRevision } from '../../lib/bot-knowledge-types';
 
 const api = vi.hoisted(() => ({
@@ -74,6 +74,54 @@ describe('HistoryTab', () => {
     // The item's version now is the newest change's version.
     await waitFor(() => expect(api.restoreBotKnowledgeItem).toHaveBeenCalledWith('item-1', 'r1', 3));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(COPY.restored));
+  });
+
+  it('restoring on a live item says the bots keep the live text', async () => {
+    api.restoreBotKnowledgeItem.mockResolvedValue({ item: { status: 'live', has_changes: true } });
+    const onChanged = vi.fn();
+    render(<HistoryTab jobName={jobName} onChanged={onChanged} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Sample Admin edited/ }));
+    fireEvent.click(screen.getByRole('button', { name: COPY.restoreText }));
+    const dialog = screen.getByRole('dialog', { name: COPY.restoreTitle });
+    expect(dialog).toHaveTextContent(COPY.restoreBody);
+    fireEvent.click(within(dialog).getByRole('button', { name: COPY.restoreConfirm }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(COPY.restoredLive));
+  });
+
+  it('an archived item: its newest row opens by itself and restoring says it comes back as a draft', async () => {
+    const archive = rev({ id: 'r3', item_version: 4, action: 'archive', at: '2026-12-22T11:00:00.000Z', status: 'archived', body: 'The phone call takes about 15 minutes.', previous: { question: null, body: 'The phone call takes about 15 minutes.' } });
+    api.getBotKnowledgeItemHistory.mockResolvedValue({ items: [archive, newest, edit], next_cursor: null });
+    render(<HistoryTab itemId="item-1" openNewest jobName={jobName} onChanged={() => undefined} />);
+    const row = await screen.findByRole('button', { name: /Sample Admin archived/ });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(api.getBotKnowledgeItemHistory).toHaveBeenCalledWith('item-1', null, expect.anything());
+    const panel = document.getElementById(row.getAttribute('aria-controls') ?? '') as HTMLElement;
+    fireEvent.click(within(panel).getByRole('button', { name: COPY.restoreText }));
+    expect(screen.getByRole('dialog', { name: COPY.restoreTitle })).toHaveTextContent(COPY.restoreBodyArchived);
+  });
+
+  it('a version conflict on restore says the list was reloaded, reloads it, and tells the page', async () => {
+    api.restoreBotKnowledgeItem.mockRejectedValue(apiError(409, { error: 'version_conflict', version: 9 }));
+    const onStale = vi.fn();
+    const onChanged = vi.fn();
+    render(<HistoryTab jobName={jobName} onChanged={onChanged} onStale={onStale} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Sample Admin edited/ }));
+    fireEvent.click(screen.getByRole('button', { name: COPY.restoreText }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: COPY.restoreConfirm }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(COPY.changedReloaded);
+    expect(onStale).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.getBotKnowledgeHistory).toHaveBeenCalledTimes(2));
+    // The rows stayed on screen during the reload.
+    expect(screen.getByRole('button', { name: /Sample Admin edited/ })).toBeInTheDocument();
+  });
+
+  it('works out the word diff only for an open row', async () => {
+    render(<HistoryTab jobName={jobName} onChanged={() => undefined} />);
+    const row = await screen.findByRole('button', { name: /Sample Admin edited/ });
+    expect(document.querySelectorAll('del, ins')).toHaveLength(0);
+    fireEvent.click(row);
+    expect(document.querySelectorAll('del, ins').length).toBeGreaterThan(0);
   });
 
   it('loads more with the cursor', async () => {

@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   checkBotKnowledgeText: vi.fn(),
   createBotKnowledgeItem: vi.fn(),
   makeBotKnowledgeItemLive: vi.fn(),
+  tryBotKnowledge: vi.fn(),
 }));
 vi.mock('../api', () => ({ api }));
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ user: { id: 'u1' }, role: 'admin', principal: 'staff' }) }));
@@ -53,6 +54,44 @@ beforeEach(() => {
 });
 
 describe('BotKnowledgePage', () => {
+  it('the Try it chat and the Knowledge filters survive a trip to another tab', async () => {
+    api.tryBotKnowledge.mockResolvedValue({
+      outcome: 'reply',
+      messages: [{ by: 'bot', text: 'The call takes about 10 minutes.' }],
+      items_given: [],
+      pay_item_id: null,
+      website_sent: false,
+      dropped: [],
+      would_list_question: false,
+      ms: 900,
+      prompt_version: 'v',
+      enabled: true,
+    });
+    renderPage();
+    const tabs = await screen.findByRole('tablist', { name: COPY.title });
+    // Knowledge: show archived.
+    fireEvent.click(await screen.findByRole('checkbox', { name: COPY.showArchived }));
+    await waitFor(() => expect(api.listBotKnowledgeItems).toHaveBeenLastCalledWith({ archived: true }, expect.anything()));
+    // Try it: one exchange.
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Try it' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'How long is the call?' }));
+    expect(await screen.findByText('The call takes about 10 minutes.')).toBeInTheDocument();
+    // Away to History and back.
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'History' }));
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Try it' }));
+    expect(screen.getByText('The call takes about 10 minutes.')).toBeVisible();
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Knowledge' }));
+    expect(screen.getByRole('checkbox', { name: COPY.showArchived })).toBeChecked();
+    expect(api.tryBotKnowledge).toHaveBeenCalledTimes(1);
+  });
+
+  it('the off message is plain words', async () => {
+    api.getBotKnowledgeOverview.mockResolvedValue({ armed: false });
+    renderPage();
+    expect(await screen.findByText(COPY.notArmed)).toBeInTheDocument();
+    expect(COPY.notArmed).not.toMatch(/server/i);
+  });
+
   it('renders the five tabs for an admin and four for an interviewer', async () => {
     const first = renderPage();
     const tabs = await screen.findByRole('tablist', { name: COPY.title });

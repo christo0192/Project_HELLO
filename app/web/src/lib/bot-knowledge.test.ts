@@ -105,7 +105,7 @@ describe('useBotKnowledgeArmed / useBotKnowledgeAccess', () => {
     await waitFor(() => expect(two.result.current).toBe(false));
     resetBotKnowledgeArmedCache();
     getBotKnowledgeOverview.mockResolvedValue('not an overview');
-    const three = renderHook(() => useBotKnowledgeAccess('admin'));
+    const three = renderHook(() => useBotKnowledgeArmed('admin'));
     await waitFor(() => expect(three.result.current).toBe(false));
     resetBotKnowledgeArmedCache();
     getBotKnowledgeOverview.mockImplementation(() => {
@@ -113,6 +113,59 @@ describe('useBotKnowledgeArmed / useBotKnowledgeAccess', () => {
     });
     const four = renderHook(() => useBotKnowledgeArmed('admin'));
     await waitFor(() => expect(four.result.current).toBe(false));
+  });
+});
+
+describe('the route gate and the cache (M4)', () => {
+  it('the gate sends a person away only on a refusal or armed false; any other failure lets the page say so', async () => {
+    const fail = (status: number | null) => () =>
+      Promise.reject(status === null ? new TypeError('Failed to fetch') : Object.assign(new Error('refused'), { status }));
+    const answers: Array<[() => Promise<unknown>, boolean]> = [
+      [fail(403), false],
+      [fail(401), false],
+      [() => Promise.resolve({ armed: false }), false],
+      [fail(500), true],
+      [fail(503), true],
+      [fail(429), true],
+      [fail(null), true],
+      [() => Promise.resolve('not an overview'), true],
+    ];
+    for (const [answer, expected] of answers) {
+      resetBotKnowledgeArmedCache();
+      getBotKnowledgeOverview.mockImplementationOnce(answer);
+      const { result, unmount } = renderHook(() => useBotKnowledgeAccess('admin'));
+      await waitFor(() => expect(result.current).toBe(expected));
+      unmount();
+    }
+  });
+
+  it('a failed answer is never cached: the next caller asks again', async () => {
+    getBotKnowledgeOverview.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }));
+    const first = await readBotKnowledgeOverview('u1', { now: 1_000 });
+    expect(first.kind).toBe('error');
+    const second = await readBotKnowledgeOverview('u1', { now: 1_001 });
+    expect(second.kind).toBe('ok');
+    expect(getBotKnowledgeOverview).toHaveBeenCalledTimes(2);
+    // And the good answer is kept.
+    await readBotKnowledgeOverview('u1', { now: 1_002 });
+    expect(getBotKnowledgeOverview).toHaveBeenCalledTimes(2);
+  });
+
+  it('a fresh re-read after a write that fails leaves the good cached answer in place', async () => {
+    const good = await readBotKnowledgeOverview('u1', { now: 5_000 });
+    expect(good).toEqual({ kind: 'ok', overview: armed });
+    getBotKnowledgeOverview.mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }));
+    const fresh = await readBotKnowledgeOverview('u1', { now: 6_000, fresh: true });
+    expect(fresh.kind).toBe('error');
+    // The sidebar's next read (within 60 s) still has the good answer, with no new request.
+    const after = await readBotKnowledgeOverview('u1', { now: 7_000 });
+    expect(after).toEqual({ kind: 'ok', overview: armed });
+    expect(getBotKnowledgeOverview).toHaveBeenCalledTimes(2);
+    // A fresh read that works replaces it.
+    getBotKnowledgeOverview.mockResolvedValueOnce({ ...armed, role: 'interviewer' });
+    await readBotKnowledgeOverview('u1', { now: 8_000, fresh: true });
+    expect(await readBotKnowledgeOverview('u1', { now: 9_000 })).toEqual({ kind: 'ok', overview: { ...armed, role: 'interviewer' } });
+    expect(getBotKnowledgeOverview).toHaveBeenCalledTimes(3);
   });
 });
 

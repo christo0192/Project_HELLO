@@ -1,15 +1,20 @@
 /**
  * Bot knowledge (M057): add or edit one item, in a slide-over. Fields: heading, which bot, which jobs,
- * how candidates ask it (optional), the text. The text is checked as it is typed (`POST /check`, 400 ms
- * after the last key): each refusal shows in plain words and saving waits until none is left. A line
- * says how full this bot and job would be once it is live.
+ * how candidates ask it (optional), the text. The text is checked as it is typed (`POST /check`, 700 ms
+ * after the last key, and only while both fields are within their limits): each refusal shows in plain
+ * words and saving waits until none is left. Once there is text, a line says how full this bot and job
+ * would be once it is live.
  *
  * Opened from "Teach the bot", the candidate's own words show beside the editor (read on open, masked by
  * the server) and are never copied into a field.
  *
  * "Save and make live" saves, then makes the saved item live. If the save works and making it live does
- * not, the item stays a draft and the editor carries on as an edit of it, so a second try never adds it
+ * not, the item stays saved and the editor carries on as an edit of it, so a second try never adds it
  * twice.
+ *
+ * Escape, the backdrop or Close ask before throwing away what was typed. Someone else saving the same
+ * item first (a version conflict) offers "Load their version", which loads their text into the form and
+ * keeps what was typed here on screen to copy from.
  */
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { api } from '../../api';
@@ -23,7 +28,7 @@ import type {
   KnowledgeLimits,
   KnowledgePool,
 } from '../../lib/bot-knowledge-types';
-import { Button, Combobox, Field, InlineNotice, SegmentedControl, SlideOver, TextArea, TextField, cx } from '../design';
+import { Button, Combobox, Dialog, Field, InlineNotice, SegmentedControl, SlideOver, TextArea, TextField, cx } from '../design';
 import { BOT_LABELS, COPY, HEADINGS, HEADING_HINTS, HEADING_LABELS, figure } from './botKnowledgeCopy';
 import {
   blockLines,
@@ -56,6 +61,8 @@ export interface KnowledgeEditorProps {
   open: boolean;
   target: EditorTarget;
   isAdmin: boolean;
+  /** Settings: may the bots send pay? With Pay chosen and pay off, the editor says so. Unknown: on. */
+  payAllowed?: boolean;
   jobs: readonly KnowledgeJob[];
   pools: readonly KnowledgePool[];
   limits?: KnowledgeLimits;
@@ -72,11 +79,12 @@ export interface KnowledgeEditorProps {
 
 const LOCKED_BOT: Partial<Record<KnowledgeHeading, KnowledgeBot>> = { the_call: 'christy', the_interview: 'lexy' };
 
+function formOfItem(item: KnowledgeItem): Form {
+  return { heading: item.heading, bot: item.bot, job: item.job_mapping_id, question: item.question ?? '', body: item.body };
+}
+
 function formFor(target: EditorTarget): Form {
-  if (target.mode === 'edit') {
-    const { item } = target;
-    return { heading: item.heading, bot: item.bot, job: item.job_mapping_id, question: item.question ?? '', body: item.body };
-  }
+  if (target.mode === 'edit') return formOfItem(target.item);
   const heading = target.preset?.heading ?? 'other';
   return {
     heading,
@@ -87,18 +95,25 @@ function formFor(target: EditorTarget): Form {
   };
 }
 
+function sameForm(a: Form, b: Form): boolean {
+  return a.heading === b.heading && a.bot === b.bot && a.job === b.job && a.question === b.question && a.body === b.body;
+}
+
 function whoSees(form: Form, jobName: (id: string | null) => string): string {
   if (form.heading === 'pay') {
-    return `When live, ${BOT_LABELS[form.bot]} send${form.bot === 'both' ? '' : 's'} this word for word when a candidate asks about pay, only while an admin allows pay.`;
+    return `When live, ${BOT_LABELS[form.bot]} send${form.bot === 'both' ? '' : 's'} this word for word when a candidate asks about pay, only while pay is switched on in Settings.`;
   }
   const where = form.job === null ? 'every job' : jobName(form.job);
   return `When live, ${BOT_LABELS[form.bot]} use${form.bot === 'both' ? '' : 's'} this with candidates for ${where}, from the next reply.`;
 }
 
+type Conflict = { stage: 'found' | 'loading' | 'failed' } | { stage: 'loaded'; mine: Form } | null;
+
 export function KnowledgeEditor({
   open,
   target,
   isAdmin,
+  payAllowed = true,
   jobs,
   pools,
   limits = DEFAULT_LIMITS,
@@ -107,28 +122,36 @@ export function KnowledgeEditor({
   onClose,
   onDone,
   onChanged,
-  checkDelayMs = 400,
+  checkDelayMs = 700,
 }: KnowledgeEditorProps) {
   const [form, setForm] = useState<Form>(() => formFor(target));
+  // What the form held when it opened (or when their version was loaded): typed text is anything else.
+  const [initial, setInitial] = useState<Form>(() => formFor(target));
   // The item being edited: the target's, or the one a first save created (see the header).
   const [item, setItem] = useState<KnowledgeItem | null>(target.mode === 'edit' ? target.item : null);
   const [blocks, setBlocks] = useState<KnowledgeBlock[]>([]);
   const [checkState, setCheckState] = useState<'idle' | 'checking' | 'failed'>('idle');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState<Conflict>(null);
+  const [archivedMeanwhile, setArchivedMeanwhile] = useState(false);
   const [touched, setTouched] = useState(false);
+  const [askDiscard, setAskDiscard] = useState(false);
   const checkSeq = useRef(0);
 
   useEffect(() => {
     if (!open) return;
-    setForm(formFor(target));
+    const start = formFor(target);
+    setForm(start);
+    setInitial(start);
     setItem(target.mode === 'edit' ? target.item : null);
     setBlocks([]);
     setCheckState('idle');
     setError(null);
-    setConflict(false);
+    setConflict(null);
+    setArchivedMeanwhile(false);
     setTouched(false);
+    setAskDiscard(false);
     // Only on opening: a parent render must never reset what is being typed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -137,11 +160,14 @@ export function KnowledgeEditor({
   const body = form.body.trim();
   const bodyMax = form.heading === 'pay' ? limits.pay_body_max : limits.body_max;
   const questionMax = limits.question_max;
+  const withinLimits = question.length <= questionMax && body.length <= bodyMax;
 
-  // The live check: 400 ms after the last change, newest answer wins, nothing while empty.
+  // The live check: 700 ms after the last change, newest answer wins, nothing while empty or over a limit
+  // (the server would refuse the request itself, and the field already says what is wrong).
   useEffect(() => {
     if (!open) return undefined;
-    if (body === '' && question === '') {
+    if ((body === '' && question === '') || !withinLimits) {
+      checkSeq.current += 1;
       setBlocks([]);
       setCheckState('idle');
       return undefined;
@@ -171,7 +197,7 @@ export function KnowledgeEditor({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [open, form.heading, form.bot, question, body, checkDelayMs]);
+  }, [open, form.heading, form.bot, question, body, withinLimits, checkDelayMs]);
 
   const locked = LOCKED_BOT[form.heading] ?? null;
   const needsAdmin =
@@ -179,6 +205,8 @@ export function KnowledgeEditor({
     form.job === null ||
     (item?.status === 'live' && item.live !== null && (item.live.heading === 'pay' || item.live.job_mapping_id === null));
   const showMakeLive = isAdmin || !needsAdmin;
+  const dirty = !sameForm(form, initial);
+  const conflictOpen = conflict !== null && conflict.stage !== 'loaded';
 
   const questionProblem = question.length > questionMax ? `At most ${figure(questionMax)} characters.` : null;
   const bodyProblem =
@@ -187,12 +215,12 @@ export function KnowledgeEditor({
         ? 'Write the text the bot may use.'
         : null
       : body.length > bodyMax
-        ? `At most ${figure(bodyMax)} characters${form.heading === 'pay' ? ' for Pay' : ''}.`
+        ? `At most ${figure(bodyMax)} characters${form.heading === 'pay' ? ' for Pay' : ''}. Shorten the text.`
         : null;
   const blockQuestion = blockLines(blocks.filter((b) => b.field === 'question'), form.heading);
   const blockBody = blockLines(blocks.filter((b) => b.field === 'body'), form.heading);
   const hasBlocks = blockQuestion.length + blockBody.length > 0;
-  const cannotSave = busy || hasBlocks || body === '' || body.length > bodyMax || question.length > questionMax || conflict;
+  const cannotSave = busy || hasBlocks || body === '' || !withinLimits || conflictOpen || archivedMeanwhile;
 
   const projection = useMemo(
     () =>
@@ -207,6 +235,8 @@ export function KnowledgeEditor({
   );
   const projectionLevel = projection ? meterLevel(projection.items, projection.chars, limits.max_items, limits.max_chars) : 'ok';
   const over = projection !== null && (projection.items > limits.max_items || projection.chars > limits.max_chars);
+  // The meter line waits for the text itself (a starter fills the question, not the text).
+  const typed = body !== '';
 
   const jobOptions = useMemo(() => {
     const list = jobs.map((j) => ({ value: j.id, label: j.name }));
@@ -218,6 +248,41 @@ export function KnowledgeEditor({
 
   function setHeading(next: KnowledgeHeading) {
     setForm((f) => ({ ...f, heading: next, bot: LOCKED_BOT[next] ?? f.bot }));
+  }
+
+  /** Escape, the backdrop and Close: ask first when something was typed. */
+  function requestClose() {
+    if (busy) return;
+    if (dirty) setAskDiscard(true);
+    else onClose();
+  }
+
+  function discard() {
+    setAskDiscard(false);
+    // The question closes first (its focus goes back into the editor), then the editor closes and
+    // returns focus to whatever opened it.
+    setTimeout(onClose, 0);
+  }
+
+  async function loadTheirs() {
+    if (!item) return;
+    setConflict({ stage: 'loading' });
+    try {
+      const res = await api.listBotKnowledgeItems({ archived: true });
+      const fresh = (Array.isArray(res?.items) ? res.items : []).find((i) => i.id === item.id);
+      if (!fresh) throw new Error('not_found');
+      const mine = form;
+      const theirs = formOfItem(fresh);
+      setItem(fresh);
+      setForm(theirs);
+      setInitial(theirs);
+      setBlocks([]);
+      setError(null);
+      setConflict({ stage: 'loaded', mine });
+      setArchivedMeanwhile(fresh.status === 'archived');
+    } catch {
+      setConflict({ stage: 'failed' });
+    }
   }
 
   async function save(makeLive: boolean) {
@@ -254,13 +319,17 @@ export function KnowledgeEditor({
       onDone(live.unchanged ? COPY.alreadyLive : COPY.madeLive);
     } catch (e) {
       setBusy(false);
-      if (saved) onChanged?.();
-      const prefix = saved ? `${COPY.saved} ` : '';
+      if (saved) {
+        // What was saved is the form's starting point now: closing does not ask about it again.
+        setInitial(form);
+        onChanged?.();
+      }
+      const prefix = saved ? `${saved.status === 'live' ? COPY.savedLiveChanges : COPY.saved} ` : '';
       const status = errorStatus(e);
       const code = errorCode(e);
       if (code === 'version_conflict') {
-        setConflict(true);
-        setError(COPY.conflict);
+        setConflict({ stage: 'found' });
+        setError(null);
         onChanged?.();
       } else if (code === 'over_limit') {
         setError(prefix + overLimitLine(e, (id) => jobName(id)));
@@ -278,6 +347,7 @@ export function KnowledgeEditor({
 
   const sourceQuestionId = target.mode === 'new' ? target.sourceQuestionId ?? null : null;
   const editing = target.mode === 'edit' || item !== null;
+  const payOff = form.heading === 'pay' && !payAllowed;
 
   const fields = (
     <form
@@ -288,6 +358,38 @@ export function KnowledgeEditor({
         void save(false);
       }}
     >
+      {conflictOpen && (
+        <InlineNotice
+          tone="warning"
+          role="alert"
+          action={
+            <Button type="button" size="sm" variant="primary" onClick={() => void loadTheirs()} loading={conflict?.stage === 'loading'}>
+              {COPY.loadTheirs}
+            </Button>
+          }
+        >
+          {conflict?.stage === 'failed' ? COPY.loadTheirsFailed : COPY.conflict}
+        </InlineNotice>
+      )}
+      {conflict?.stage === 'loaded' && (
+        <div className="space-y-2">
+          <InlineNotice tone="neutral" role="status">
+            {archivedMeanwhile ? COPY.theirsArchived : COPY.theirsLoaded}
+          </InlineNotice>
+          <div role="group" aria-label={COPY.yourText} className="glass-sunken min-w-0 space-y-1 rounded-control p-3">
+            <p className="text-meta text-ink-tertiary" aria-hidden="true">
+              {COPY.yourText}
+            </p>
+            {conflict.mine.question.trim() !== '' && (
+              <p className="whitespace-pre-wrap break-words text-label text-ink-secondary [overflow-wrap:anywhere]">
+                Candidates ask: {conflict.mine.question}
+              </p>
+            )}
+            <p className="select-text whitespace-pre-wrap break-words text-body text-ink [overflow-wrap:anywhere]">{conflict.mine.body}</p>
+          </div>
+        </div>
+      )}
+
       <Field label={COPY.headingField} hint={HEADING_HINTS[form.heading]}>
         {({ id, labelId, describedBy }) => (
           <Combobox
@@ -307,11 +409,14 @@ export function KnowledgeEditor({
           />
         )}
       </Field>
+      {payOff && (
+        <InlineNotice tone="warning" role="none" className="-mt-2">
+          {COPY.payOff} {isAdmin ? COPY.payOffAdminHint : COPY.payOffTeamHint}
+        </InlineNotice>
+      )}
 
       <div className="flex flex-col gap-1.5">
-        <span className="form-label">
-          {COPY.botField}
-        </span>
+        <span className="form-label">{COPY.botField}</span>
         <SegmentedControl<KnowledgeBot>
           ariaLabel={COPY.botField}
           value={form.bot}
@@ -347,13 +452,10 @@ export function KnowledgeEditor({
           />
         )}
       </Field>
-      {form.job === null && isAdmin && (
-        <p className="-mt-3 text-xs leading-5 text-ink-tertiary">{COPY.allJobsNeedsAdmin}</p>
-      )}
 
       <Field
         label={COPY.questionField}
-        hint={`${figure(question.length)} / ${figure(questionMax)}`}
+        hint={`${figure(form.question.length)} / ${figure(questionMax)}`}
         error={questionProblem ?? (blockQuestion.length > 0 ? blockQuestion.join(' ') : undefined)}
       >
         {({ id, describedBy, invalid }) => (
@@ -363,17 +465,13 @@ export function KnowledgeEditor({
             aria-invalid={invalid || undefined}
             value={form.question}
             disabled={busy}
-            maxLength={questionMax + 50}
-            onChange={(e) => setForm((f) => ({ ...f, question: e.target.value }))}
+            maxLength={questionMax}
+            onChange={(e) => setForm((f) => ({ ...f, question: e.target.value.slice(0, questionMax) }))}
           />
         )}
       </Field>
 
-      <Field
-        label={COPY.bodyField}
-        hint={`${figure(body.length)} / ${figure(bodyMax)}`}
-        error={bodyProblem ?? undefined}
-      >
+      <Field label={COPY.bodyField} hint={`${figure(body.length)} / ${figure(bodyMax)}`} error={bodyProblem ?? undefined}>
         {({ id, describedBy, invalid }) => (
           <TextArea
             id={id}
@@ -407,21 +505,19 @@ export function KnowledgeEditor({
       </p>
 
       <div className="space-y-1" data-level={projectionLevel}>
-        {projection ? (
+        {projection && typed && (
           <p
             className={cx(
               'break-words text-label [overflow-wrap:anywhere]',
               projectionLevel === 'full' ? 'text-error-text' : projectionLevel === 'warn' ? 'text-warning-text' : 'text-ink-secondary',
             )}
           >
-            This would make {BOT_LABELS[projection.bot]}, {jobName(projection.job_mapping_id)}{' '}
-            {figure(projection.items)} of {figure(limits.max_items)} items, {figure(projection.chars)} of{' '}
-            {figure(limits.max_chars)} characters.
+            This would make {BOT_LABELS[projection.bot]}, {jobName(projection.job_mapping_id)}: {figure(projection.items)} of{' '}
+            {figure(limits.max_items)} items, {figure(projection.chars)} of {figure(limits.max_chars)} characters.
             {over ? ` ${COPY.tooBig}` : projectionLevel === 'warn' ? ' Nearly full.' : ''}
           </p>
-        ) : (
-          <p className="text-label text-ink-secondary">{COPY.payNotCounted}</p>
         )}
+        {!projection && <p className="text-label text-ink-secondary">{COPY.payNotCounted}</p>}
         {showMakeLive && <p className="text-label text-ink-tertiary">{whoSees(form, (id) => jobName(id))}</p>}
       </div>
 
@@ -448,24 +544,42 @@ export function KnowledgeEditor({
   );
 
   return (
-    <SlideOver
-      open={open}
-      onClose={() => (busy ? undefined : onClose())}
-      idPrefix="bk-editor"
-      title={editing ? COPY.editorEdit : COPY.editorAdd}
-      description="Write facts in plain words. Nothing reaches candidates until it is live."
-      returnFocusRef={returnFocusRef}
-      busy={busy}
-      size={sourceQuestionId ? 'wide' : 'default'}
-    >
-      {sourceQuestionId ? (
-        <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
-          {fields}
-          <QuestionWordsPanel questionId={sourceQuestionId} />
+    <>
+      <SlideOver
+        open={open}
+        onClose={requestClose}
+        idPrefix="bk-editor"
+        title={editing ? COPY.editorEdit : COPY.editorAdd}
+        description="Write facts in plain words. Nothing reaches candidates until it is live."
+        returnFocusRef={returnFocusRef}
+        busy={busy}
+        size={sourceQuestionId ? 'wide' : 'default'}
+      >
+        {sourceQuestionId ? (
+          <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
+            {fields}
+            <QuestionWordsPanel questionId={sourceQuestionId} />
+          </div>
+        ) : (
+          fields
+        )}
+      </SlideOver>
+      <Dialog
+        open={open && askDiscard}
+        onClose={() => setAskDiscard(false)}
+        idPrefix="bk-discard"
+        title={COPY.discardTitle}
+        description={COPY.discardBody}
+      >
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => setAskDiscard(false)}>
+            {COPY.keepWriting}
+          </Button>
+          <Button variant="danger" onClick={discard}>
+            {COPY.discardConfirm}
+          </Button>
         </div>
-      ) : (
-        fields
-      )}
-    </SlideOver>
+      </Dialog>
+    </>
   );
 }

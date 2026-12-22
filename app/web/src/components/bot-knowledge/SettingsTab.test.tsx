@@ -13,8 +13,8 @@ const base = { ...makeOverview().settings, enabled: false, version: 7 };
 function renderTab(settings = base) {
   const onSaved = vi.fn();
   const onStale = vi.fn();
-  render(<SettingsTab settings={settings} onSaved={onSaved} onStale={onStale} />);
-  return { onSaved, onStale };
+  const utils = render(<SettingsTab settings={settings} onSaved={onSaved} onStale={onStale} />);
+  return { onSaved, onStale, ...utils };
 }
 
 beforeEach(() => {
@@ -70,6 +70,64 @@ describe('SettingsTab', () => {
     expect(normaliseWebsite('https://localhost')).toBeNull();
     expect(normaliseWebsite('https://a.test/x?y=1')).toBeNull();
     expect(normaliseWebsite('https://jobs.example-hiring.test')).toBe('https://jobs.example-hiring.test');
+  });
+
+  it('an address with ? or # gets its own words', async () => {
+    renderTab();
+    const field = screen.getByLabelText(/^Website address/);
+    fireEvent.change(field, { target: { value: 'https://www.example-hiring.test/careers?src=wa' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(COPY.settingsWebsiteQuery)).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: 'https://www.example-hiring.test/careers#top' } });
+    expect(screen.queryByText(COPY.settingsWebsiteQuery)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(COPY.settingsWebsiteQuery)).toBeInTheDocument();
+    expect(api.saveBotKnowledgeSettings).not.toHaveBeenCalled();
+  });
+
+  it("the server's refusal of the website shows under the field", async () => {
+    api.saveBotKnowledgeSettings.mockRejectedValue(apiError(400, { error: 'invalid_request', field: 'website' }));
+    renderTab();
+    fireEvent.change(screen.getByLabelText(/^Website address/), { target: { value: 'https://www.example-hiring.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(COPY.settingsWebsiteError)).toBeInTheDocument();
+    // Under the field only: no second, page-level error.
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it('Clear sends no website and empties the box', async () => {
+    const { onSaved } = renderTab({ ...base, website: 'https://www.example-hiring.test' });
+    const field = screen.getByLabelText(/^Website address/) as HTMLInputElement;
+    expect(field.value).toBe('https://www.example-hiring.test');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(api.saveBotKnowledgeSettings).toHaveBeenCalledWith(expect.objectContaining({ website: null, expected_version: 7 })));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ website: null }), 'Website cleared.'));
+    expect(field.value).toBe('');
+  });
+
+  it('a typed website survives a switch being saved; an untouched box follows the saved address', async () => {
+    const { rerender } = renderTab();
+    const field = screen.getByLabelText(/^Website address/) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'https://jobs.example-hiring.test' } });
+    // A switch is saved: the page passes the new settings (new version) down.
+    rerender(<SettingsTab settings={{ ...base, enabled: true, version: 8 }} onSaved={vi.fn()} onStale={vi.fn()} />);
+    expect(field.value).toBe('https://jobs.example-hiring.test');
+    // Another admin's address arrives while the box was changed here: still what was typed.
+    rerender(<SettingsTab settings={{ ...base, website: 'https://www.example-hiring.test', version: 9 }} onSaved={vi.fn()} onStale={vi.fn()} />);
+    expect(field.value).toBe('https://jobs.example-hiring.test');
+    // An untouched box shows the new saved address.
+    fireEvent.change(field, { target: { value: 'https://www.example-hiring.test' } });
+    rerender(<SettingsTab settings={{ ...base, website: 'https://new.example-hiring.test', version: 10 }} onSaved={vi.fn()} onStale={vi.fn()} />);
+    expect(field.value).toBe('https://new.example-hiring.test');
+  });
+
+  it("focus goes back to the switch when its question closes", async () => {
+    renderTab();
+    const pay = screen.getByRole('switch', { name: COPY.settingsPay });
+    fireEvent.click(pay);
+    expect(document.activeElement).not.toBe(pay);
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Allow pay?' })).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(pay).toHaveFocus());
   });
 
   it('sends the version read, and a conflict says to reload', async () => {

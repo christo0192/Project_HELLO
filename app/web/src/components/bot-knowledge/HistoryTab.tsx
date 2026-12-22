@@ -3,18 +3,21 @@
  * to the text after the change and the earlier text, as a word diff: removed words struck through, added
  * words underlined (never colour alone). "Restore this text" (not on an item's newest change, unless
  * that change archived it) asks
- * first and makes a DRAFT: the live text and the settings do not change.
+ * first. On a live item the restored text waits as changes not live yet; on an archived item it comes
+ * back as a draft. The settings never change.
  *
- * With `itemId` it shows one item's history (opened from a card).
+ * With `itemId` it shows one item's history (opened from a card); `openNewest` opens its newest row.
+ * The word diff is worked out only for an open row. A reload keeps the rows on screen until the answer,
+ * so focus stays where it was. Someone else changing the item first: the list reloads and says so.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../api';
 import { formatDateTime, formatRelative } from '../../lib/datetime';
 import { wordDiff } from '../../lib/bot-knowledge';
 import type { KnowledgeRevision } from '../../lib/bot-knowledge-types';
 import { Button, Dialog, EmptyPanel, ErrorPanel, InlineNotice, LoadingPanel } from '../design';
 import { BOT_LABELS, COPY, HEADING_LABELS, HISTORY_ACTION_WORDS } from './botKnowledgeCopy';
-import { knowledgeErrorLine } from './botKnowledgeErrors';
+import { errorCode, knowledgeErrorLine, overLimitLine } from './botKnowledgeErrors';
 
 type State =
   | { status: 'loading' }
@@ -23,9 +26,13 @@ type State =
 
 export interface HistoryTabProps {
   itemId?: string | null;
+  /** Open the newest row once it has loaded (an item's history opened from its card). */
+  openNewest?: boolean;
   jobName: (id: string | null, fallback?: string | null) => string;
   reloadKey?: number;
   onChanged: (message: string | null) => void;
+  /** The item changed under us (a version conflict): the page's other lists should read again. */
+  onStale?: () => void;
   now?: Date;
 }
 
@@ -68,26 +75,44 @@ function Diff({ before, after }: { before: string; after: string }) {
   );
 }
 
-export function HistoryTab({ itemId = null, jobName, reloadKey = 0, onChanged, now }: HistoryTabProps) {
+export function HistoryTab({ itemId = null, openNewest = false, jobName, reloadKey = 0, onChanged, onStale, now }: HistoryTabProps) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [reload, setReload] = useState(0);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [restoring, setRestoring] = useState<{ rev: KnowledgeRevision; version: number } | null>(null);
+  const [restoring, setRestoring] = useState<{ rev: KnowledgeRevision; version: number; current: KnowledgeRevision } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const uid = useId().replace(/:/g, '');
+  const openedNewest = useRef(false);
+  const lastItem = useRef<string | null | undefined>(undefined);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const read = (cursor: string | null, signal?: AbortSignal) =>
     itemId ? api.getBotKnowledgeItemHistory(itemId, cursor, signal) : api.getBotKnowledgeHistory(cursor, signal);
 
   useEffect(() => {
     const ctrl = new AbortController();
-    setState({ status: 'loading' });
+    // A new item shows loading; a reload of the same list keeps the rows on screen until the answer.
+    const sameList = lastItem.current === itemId;
+    lastItem.current = itemId;
+    setState((s) => (sameList && s.status === 'ready' ? s : { status: 'loading' }));
     Promise.resolve()
       .then(() => read(null, ctrl.signal))
       .then((res) => {
         if (!ctrl.signal.aborted) {
-          setState({ status: 'ready', items: Array.isArray(res?.items) ? res.items : [], next: res?.next_cursor ?? null, more: 'idle' });
+          const items = Array.isArray(res?.items) ? res.items : [];
+          setState({ status: 'ready', items, next: res?.next_cursor ?? null, more: 'idle' });
+          if (openNewest && !openedNewest.current && items[0]) {
+            openedNewest.current = true;
+            setOpen((o) => new Set(o).add(items[0].id));
+          }
         }
       })
       .catch((e: unknown) => {
@@ -107,13 +132,14 @@ export function HistoryTab({ itemId = null, jobName, reloadKey = 0, onChanged, n
     setState({ ...state, more: 'loading' });
     try {
       const res = await read(cursor);
+      if (!mountedRef.current) return;
       setState((s) =>
         s.status === 'ready'
           ? { status: 'ready', items: [...s.items, ...(Array.isArray(res?.items) ? res.items : [])], next: res?.next_cursor ?? null, more: 'idle' }
           : s,
       );
     } catch {
-      setState((s) => (s.status === 'ready' ? { ...s, more: 'failed' } : s));
+      if (mountedRef.current) setState((s) => (s.status === 'ready' ? { ...s, more: 'failed' } : s));
     }
   }
 
@@ -122,16 +148,19 @@ export function HistoryTab({ itemId = null, jobName, reloadKey = 0, onChanged, n
     setBusy(true);
     setError(null);
     try {
-      await api.restoreBotKnowledgeItem(restoring.rev.item_id, restoring.rev.id, restoring.version);
+      const res = await api.restoreBotKnowledgeItem(restoring.rev.item_id, restoring.rev.id, restoring.version);
+      if (!mountedRef.current) return;
       setRestoring(null);
-      onChanged(COPY.restored);
+      onChanged(res?.item?.status === 'live' ? COPY.restoredLive : COPY.restored);
       setReload((n) => n + 1);
     } catch (e) {
+      if (!mountedRef.current) return;
       setRestoring(null);
-      setError(knowledgeErrorLine(e, 'restore'));
+      setError(errorCode(e) === 'over_limit' ? overLimitLine(e, (id) => jobName(id)) : knowledgeErrorLine(e, 'restore'));
+      if (errorCode(e) === 'version_conflict') onStale?.();
       setReload((n) => n + 1);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -160,7 +189,7 @@ export function HistoryTab({ itemId = null, jobName, reloadKey = 0, onChanged, n
             const job = r.job_mapping_id === null ? 'All jobs' : jobName(r.job_mapping_id, r.job_title);
             const isNewest = newest.get(r.item_id)?.id === r.id;
             const current = newest.get(r.item_id);
-            const panelId = `bk-rev-${r.id}`;
+            const panelId = `bk-rev-${uid}-${r.id}`;
             return (
               <li key={r.id} className="glass-sunken min-w-0 space-y-2 rounded-control p-3">
                 <button
@@ -193,7 +222,7 @@ export function HistoryTab({ itemId = null, jobName, reloadKey = 0, onChanged, n
                   {r.question && (
                     <p className="break-words text-label text-ink-secondary [overflow-wrap:anywhere]">Candidates ask: {r.question}</p>
                   )}
-                  {r.previous ? (
+                  {!expanded ? null : r.previous ? (
                     <>
                       <p className="text-meta text-ink-tertiary">Changes (struck through: removed; underlined: added)</p>
                       <Diff before={r.previous.body} after={r.body} />
@@ -211,7 +240,7 @@ export function HistoryTab({ itemId = null, jobName, reloadKey = 0, onChanged, n
                       variant="secondary"
                       onClick={(e) => {
                         openerRef.current = e.currentTarget;
-                        setRestoring({ rev: r, version: current.item_version });
+                        setRestoring({ rev: r, version: current.item_version, current });
                       }}
                     >
                       {COPY.restoreText}
@@ -240,7 +269,7 @@ export function HistoryTab({ itemId = null, jobName, reloadKey = 0, onChanged, n
         onClose={() => (busy ? undefined : setRestoring(null))}
         idPrefix={itemId ? 'bk-restore-item' : 'bk-restore'}
         title={COPY.restoreTitle}
-        description={COPY.restoreBody}
+        description={restoring?.current.status === 'archived' ? COPY.restoreBodyArchived : COPY.restoreBody}
         returnFocusRef={openerRef}
         busy={busy}
       >
