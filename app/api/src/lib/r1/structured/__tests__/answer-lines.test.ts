@@ -249,3 +249,35 @@ describe('rulings G3 / A2: facts lines go through neither mode of the guard (the
     expect(factTexts(buildLines(facts.join('\n'), ''))).toEqual(facts.map(bare));
   });
 });
+
+describe('G8.2: a job-description line dropped for pay or promise takes the rest of its source line with it', () => {
+  it('"The package. Negotiable for the right fit." keeps nothing; the next line is still kept', () => {
+    const lines = buildLines('', `The package. Negotiable for the right fit.\n${SAFE_JD}`);
+    expect(jdTexts(lines)).toEqual([bare(SAFE_JD)]);
+  });
+  it.each([
+    'Monthly gross is attractive.',
+    'Gratuity and provident fund as per norms.',
+    'Expect a raise after the review.',
+    'Candidates who clear all rounds receive an offer quickly.',
+    'Shortlisted candidates are hired the same week.',
+  ])('dropped: %s (an unrelated line after it is kept)', (sentence) => {
+    expect(jdTexts(buildLines('', `${sentence}\n${SAFE_JD}`))).toEqual([bare(SAFE_JD)]);
+  });
+  it('a safe sentence on the same line as a pay sentence is dropped too', () => {
+    expect(jdTexts(buildLines('', `You will lead a small team. Gratuity as per norms.\n${SAFE_JD}`))).toEqual([bare(SAFE_JD)]);
+  });
+  it('a sentence dropped for praise does not take the rest of its line', () => {
+    expect(jdTexts(buildLines('', 'Our team is excellent. You will work with designers.'))).toEqual(['You will work with designers']);
+  });
+  it('the dropped sentences are reported in dropped_jd', () => {
+    const r = build('', `The package. Negotiable for the right fit.\n${SAFE_JD}`);
+    expect(r.dropped_jd.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('G8.3: job-description lines are not split after abbreviations', () => {
+  it('"Work with Dr. Rao and the platform team." stays one line', () => {
+    expect(jdTexts(buildLines('', 'Work with Dr. Rao and the platform team.'))).toEqual(['Work with Dr. Rao and the platform team']);
+  });
+});
