@@ -445,7 +445,7 @@ describe('M053 leftovers (M054 PR): the "Call me now" overview and switch', () =
   const tapOk = () => ({ status: 'ok', tap_on: true, tap_wait_minutes: 90, version: 7, today: { taps: 4, dialled_2min: 3, missed: 1, lapsed: 0 } });
   const ARMED = { WHATSAPP_TAP_ENABLED: 'true', WHATSAPP_TEMPLATE_WARM_TAP: 'christy_warm_tap_v1' };
 
-  it('the overview carries tap from the SQL read; template_ready only when armed with the template', async () => {
+  it('the overview carries tap from the SQL read; template_ready when the template is set, armed or not', async () => {
     const { store } = fakeStore({ tapOverview: tapOk });
     const r = await request(appAs(AS.viewer, store)).get('/api/whatsapp/overview');
     expect(r.body.tap).toEqual({ on: true, wait_minutes: 90, version: 7, template_ready: false, today: { taps: 4, dialled_2min: 3, missed: 1, lapsed: 0 } });
@@ -453,6 +453,9 @@ describe('M053 leftovers (M054 PR): the "Call me now" overview and switch', () =
     expect(armed.body.tap.template_ready).toBe(true);
     const noTemplate = await request(appAs(AS.viewer, store, { WHATSAPP_TAP_ENABLED: 'true' })).get('/api/whatsapp/overview');
     expect(noTemplate.body.tap.template_ready).toBe(false);
+    // Not armed but the template is set: the hint "isn't set up yet" would be untrue (review minor 10).
+    const unarmed = await request(appAs(AS.viewer, store, { WHATSAPP_TEMPLATE_WARM_TAP: 'christy_warm_tap_v1' })).get('/api/whatsapp/overview');
+    expect(unarmed.body.tap.template_ready).toBe(true);
   });
 
   it('tap is null when the store has no tap read, when 0230 is missing, or when the read fails', async () => {

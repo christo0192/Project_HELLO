@@ -64,7 +64,8 @@ describe('WhatsappReplyBox: open box', () => {
     renderBox();
     expect(box()).toBeEnabled();
     expect(screen.getByText('You can reply until 22 Dec 2026, 09:58 IST.')).toBeInTheDocument();
-    expect(screen.getByText(/signed "- your first name, Interview Kickstart hiring team"/)).toBeInTheDocument();
+    // The real signature: an em dash, and the generic line when the Google account has no name (review minor 10).
+    expect(screen.getByText(/signed "— your first name, Interview Kickstart hiring team" \(or "— Interview Kickstart hiring team" when your Google account shows no name\)/)).toBeInTheDocument();
     expect(screen.getByText(/Christy stays quiet on this chat for 24 hours after your reply/)).toBeInTheDocument();
     expect(screen.getByText('0 / 1,000')).toBeInTheDocument();
     expect(box()).toHaveAttribute('aria-describedby', expect.stringContaining('wa-reply-count-'));
@@ -143,7 +144,7 @@ describe('WhatsappReplyBox: open box', () => {
   });
 
   it.each([
-    [422, 'contact_in_text', "Remove the phone number or email address. Replies can't share contact details."],
+    [422, 'contact_in_text', "Remove the phone number or email address. Replies can't share contact details. Ten digits close together, like 1200000-1500000, count as a phone number too: write 12-15 lakh."],
     [422, 'too_long', 'Keep it under 1,000 characters (now 5).'],
     [429, 'rate_limited_thread', 'This chat has had many replies. Wait a few minutes.'],
     [429, 'rate_limited_you', "You're sending a lot. Wait a few minutes."],

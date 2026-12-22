@@ -223,7 +223,8 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
           on: bool(t.tap_on),
           wait_minutes: num(t.tap_wait_minutes) || 120,
           version: num(t.version),
-          template_ready: c.tapEnabled && c.templateWarmTap !== null,
+          // The template's name is set (M054 SF-3): arming is the switch route's not_armed, not this hint's.
+          template_ready: c.templateWarmTap !== null,
           today: { taps: num(td.taps), dialled_2min: num(td.dialled_2min), missed: num(td.missed), lapsed: num(td.lapsed) },
         };
       }

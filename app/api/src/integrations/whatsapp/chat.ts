@@ -249,11 +249,13 @@ export const TEAM_NOTE =
 
 /**
  * A TA's line as the model may read it: the signature line ("— Priya, Interview Kickstart hiring team")
- * and a greeting's name ("Hi Meera,") are taken out, so no person's name reaches the model (W18).
+ * and a greeting's name ("Hi Meera,") are taken out, so no person's name reaches the model (W18). The
+ * claim cuts each history line at 1,000 characters, which can cut the signature too ("— Priya, Inter"),
+ * so the last line from the dash on goes whole or cut.
  */
 export function teamLineForModel(text: string): string {
   return text
-    .replace(/\s*\n\s*\u2014[^\n]*Interview Kickstart hiring team\s*$/, '')
+    .replace(/\s*\n\s*\u2014[^\n]*$/, '')
     .replace(/^(\s*(?:hi|hello|hey|dear)\s+)[^,!.\n]{1,40}?([,!.])/i, `$1${NAME_PLACEHOLDER}$2`);
 }
 

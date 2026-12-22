@@ -158,7 +158,7 @@ test.describe('the WhatsApp page', () => {
     const box = panel.getByRole('textbox', { name: 'Reply to Ritika Made-Up' });
     await box.fill('Read more at www.example.com');
     await box.press('Control+Enter');
-    await expect(panel.getByRole('alert')).toHaveText('Remove the link. Only the interview booking link can be sent here.');
+    await expect(panel.getByRole('alert')).toHaveText(/^Remove the link\. Only the interview booking link can be sent here\./);
     await expect(box).toHaveValue('Read more at www.example.com');
     expect(waReplyLog(app.db)).toHaveLength(1);
     // The only console line allowed is the browser's own note about the 422.

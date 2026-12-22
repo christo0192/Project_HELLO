@@ -54,8 +54,9 @@ describe('replyBlockLine: why the box is closed (design section 1)', () => {
 
 describe('replyRefusalLine: a refused send', () => {
   it.each([
-    ['link_not_allowed', 'Remove the link. Only the interview booking link can be sent here.'],
-    ['contact_in_text', "Remove the phone number or email address. Replies can't share contact details."],
+    // The false positives a TA meets (review minor 4) are named, so the refusal is never untrue.
+    ['link_not_allowed', 'Remove the link. Only the interview booking link can be sent here. Words joined by a full stop, like "time.In" or "ASP.NET", count as a link too: add a space or write them another way.'],
+    ['contact_in_text', "Remove the phone number or email address. Replies can't share contact details. Ten digits close together, like 1200000-1500000, count as a phone number too: write 12-15 lakh."],
     ['too_long', 'Keep it under 1,000 characters (now 1,204).'],
     ['empty', 'Type a message first.'],
     ['bad_characters', 'Remove the special control characters.'],

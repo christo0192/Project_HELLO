@@ -230,7 +230,7 @@ export function WhatsappReplyBox({ threadId, state, candidateName, seenUntil, on
             <div id={hintId} className="space-y-1 text-meta text-ink-secondary">
               {open && state.window_open_until && <p>{`You can reply until ${formatIstDateTime(state.window_open_until)}.`}</p>}
               <p>
-                {`It goes from the Interview Kickstart WhatsApp number, signed "- your first name, Interview Kickstart hiring team". ${name} stays quiet on this chat for 24 hours after your reply. Ctrl+Enter sends.`}
+                {`It goes from the Interview Kickstart WhatsApp number, signed "— your first name, Interview Kickstart hiring team" (or "— Interview Kickstart hiring team" when your Google account shows no name). ${name} stays quiet on this chat for 24 hours after your reply. Ctrl+Enter sends.`}
               </p>
             </div>
           </div>

@@ -27,7 +27,7 @@ export type StaffReplyCode = (typeof STAFF_REPLY_CODES)[number];
 // NUL too: Postgres text cannot hold it (0231 starts at U+0001 for that reason).
 // eslint-disable-next-line no-control-regex
 const BAD_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
-const ZERO_WIDTH = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
+const ZERO_WIDTH = /[\u00ad\u061c\u200b-\u200f\u2060\ufeff]/g;
 const EMAIL = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/;
 // Ten digits with at most two of space, dot, dash or brackets between them ("98765  43210", "98765.43210",
 // "(987) 654-3210"); "10000 - 20000" and "2024-2025" are not phone numbers.

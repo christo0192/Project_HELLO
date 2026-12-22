@@ -36,6 +36,10 @@ const TABLE: [string, string, string | null, string | null][] = [
   ['phone_brackets', 'Call (987) 654-3210', null, 'contact_in_text'],
   ['phone_fullwidth', 'Call ９８７６５４３２１０', null, 'contact_in_text'],
   ['link_zero_width', `See ht${chr(8203)}tps://x.y`, null, 'link_not_allowed'],
+  // Review minor 5: LRM, RLM and ALM are folded out like the zero-width marks.
+  ['phone_lrm', `Call 98765${chr(8206)}43210`, null, 'contact_in_text'],
+  ['phone_rlm', `Call 98765${chr(8207)}43210`, null, 'contact_in_text'],
+  ['phone_alm', `Call 98765${chr(1564)}43210`, null, 'contact_in_text'],
   ['link_fullwidth', 'See ｗｗｗ．example', null, 'link_not_allowed'],
   ['date_time_ok', 'Your interview is on 23.12.2026 10.30 IST', null, null],
   ['date_slash_ok', 'Slot: 23/12/2026 at 4:30 pm', null, null],
@@ -150,6 +154,16 @@ describe('F7: the model reads a TA\'s lines as the team\'s, and is told so only 
     expect(teamLineForModel(SIGNED)).toBe('Hi {name}, your call is at 4 pm.');
     expect(teamLineForModel('Thanks for waiting.\n\n— Interview Kickstart hiring team')).toBe('Thanks for waiting.');
     expect(teamLineForModel('No signature here')).toBe('No signature here');
+  });
+
+  it('a signature the claim cut at 1,000 characters still loses the name (review minor 3)', () => {
+    const long = 'a'.repeat(985);
+    const cut = `${long}\n\n— Priya, Interview Kickstart hiring team`.slice(0, 1000);
+    expect(cut).toContain('— Priya, Int');
+    expect(cut.endsWith('hiring team')).toBe(false);
+    expect(teamLineForModel(cut)).toBe(long);
+    expect(teamLineForModel(`${long}\n\n— Pri`)).toBe(long);
+    expect(teamLineForModel(`${long}\n\n—`)).toBe(long);
   });
 
   it('Christy: with a team line the user message carries team_note and the line as "team"; without one, nothing changes', () => {

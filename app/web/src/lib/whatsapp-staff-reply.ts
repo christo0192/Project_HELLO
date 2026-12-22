@@ -68,9 +68,9 @@ const STALE_VIEW_LINE = 'New messages arrived. The chat was reloaded: read them,
 export function replyRefusalLine(code: WhatsappStaffReplyRefusal | string | null, bot: ReplyBot, count: number, lastInboundLabel: string | null): string | null {
   switch (code) {
     case 'link_not_allowed':
-      return 'Remove the link. Only the interview booking link can be sent here.';
+      return 'Remove the link. Only the interview booking link can be sent here. Words joined by a full stop, like "time.In" or "ASP.NET", count as a link too: add a space or write them another way.';
     case 'contact_in_text':
-      return "Remove the phone number or email address. Replies can't share contact details.";
+      return "Remove the phone number or email address. Replies can't share contact details. Ten digits close together, like 1200000-1500000, count as a phone number too: write 12-15 lakh.";
     case 'too_long':
       return `Keep it under 1,000 characters (now ${count.toLocaleString('en-IN')}).`;
     case 'empty':
