@@ -98,6 +98,15 @@
 # regprocedure cast), pinned on `wa_not_asked`, the cold rule's refusal. 0217 re-declares
 # partner_phone_facts (0213 plus marked hunks) on `whatsapp_phone_facts`.
 #
+# 0230 (M053, Christy "Call me now" on WhatsApp) re-declares phone_whatsapp_gate, whatsapp_plan and
+# whatsapp_wait_until (0216) and whatsapp_apply_action and whatsapp_record_inbound (0222), each verbatim
+# plus marked hunks, pinned on 0230-only tokens: the gate on `whatsapp_tap_gate`, the dispatch on
+# `whatsapp_tap_takes`, the inbound map on `whatsapp_tap_on`, the planner and the wait on
+# `whatsapp_tap_auto_at`. The earlier lines for those signatures stay as they are (appended only, so
+# the list order the R1 release-gate test pins is kept). Its new urgent read, press, apply and chat
+# offer are new (a missing one fails the regprocedure cast), pinned on `phone_due_sibling_blocked`,
+# `whatsapp_tap_honoured`, `whatsapp_tap_press` and `whatsapp_chat_settle`.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -168,6 +177,15 @@ CHECKS=(
   "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_route_open_thread"
   "screening_v2.whatsapp_claim(timestamptz,integer)|whatsapp_lexy_send_check"
   "screening_v2.whatsapp_settle(uuid,text,text,text,text,timestamptz)|whatsapp_lexy_settle_first"
+  "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_tap_gate"
+  "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_tap_takes"
+  "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_tap_on"
+  "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|whatsapp_tap_auto_at"
+  "screening_v2.whatsapp_wait_until(uuid,timestamptz)|whatsapp_tap_auto_at"
+  "screening_v2.list_phone_wa_tap_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"
+  "screening_v2.whatsapp_tap_press(uuid,timestamptz)|whatsapp_tap_honoured"
+  "screening_v2.whatsapp_tap_apply(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_tap_press"
+  "screening_v2.whatsapp_chat_settle_tap(uuid,timestamptz,text,text,text,timestamptz)|whatsapp_chat_settle"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

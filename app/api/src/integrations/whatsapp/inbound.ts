@@ -9,7 +9,7 @@
  *
  * Pure: no I/O, never throws.
  */
-import { asksForCall, classifyInbound } from './classify.js';
+import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
 import { parseButtonPayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, StatusItem } from './store.js';
@@ -85,7 +85,16 @@ function parseMessage(m: Record<string, unknown> | null): InboundItem | null {
     if (text === null) return base;
     const cls = classifyInbound(text);
     // M052 F8: a yes that asks for a call goes to Lexy's chat, not the link (Christy reads only `class`).
-    return { ...base, kind: 'text', text: text.slice(0, 2000), class: cls, ...(cls === 'yes' && asksForCall(text) ? { call_ask: true } : {}) };
+    // M053: a typed "call me now" keeps its class and adds `tap: true` (the 0230 map acts on it only while
+    // the tap switch is on; off, the class alone decides, as today).
+    return {
+      ...base,
+      kind: 'text',
+      text: text.slice(0, 2000),
+      class: cls,
+      ...(cls === 'yes' && asksForCall(text) ? { call_ask: true } : {}),
+      ...(asksForCallNow(text) ? { tap: true as const } : {}),
+    };
   }
   if (type === 'button' || type === 'interactive') {
     const button = type === 'button' ? obj(m.button) : obj(obj(m.interactive)?.button_reply);
@@ -93,6 +102,8 @@ function parseMessage(m: Record<string, unknown> | null): InboundItem | null {
     const label = str(type === 'button' ? button?.text : button?.title, 64) ?? '';
     const parsed = parseButtonPayload(payload);
     if (parsed === null) return { ...base, kind: 'button', label };
+    // M053: "Call me now" is a yes with `tap: true`; the database never sees `now` as a choice.
+    if (parsed.choice === 'now') return { ...base, kind: 'button', choice: 'yes', tap: true, thread_hint: parsed.threadId, label };
     return { ...base, kind: 'button', choice: parsed.choice, thread_hint: parsed.threadId, label };
   }
   if (type === 'reaction') return { ...base, kind: 'reaction' };

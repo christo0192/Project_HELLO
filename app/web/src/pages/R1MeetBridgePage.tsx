@@ -28,6 +28,7 @@ import {
   type R1MeetTileReporter,
 } from '../lib/r1/r1-meet-tile-report';
 import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1-phase';
+import type { R1ReadTextId } from '../lib/r1/r1-read-texts';
 
 /**
  * The Meet bridge page, `/candidate/r1/meet#t=<ticket>` (M034 S07; contract sections 4 and 9,
@@ -91,6 +92,8 @@ export function R1MeetBridgePage() {
   const [phase, setPhase] = useState<R1Phase | null>(null);
   const [agentPresent, setAgentPresent] = useState(false);
   const [leadName, setLeadName] = useState<string | null>(null);
+  // Design v2 section 0.5: the read-aloud passage id (`readtext`); null shows nothing.
+  const [readText, setReadText] = useState<R1ReadTextId | null>(null);
   const [roleplayClock, setRoleplayClock] = useState<R1Clock | null>(null);
   const [lastActive, setLastActive] = useState<R1Phase | null>(null);
   // Read during the first render, before the capture effect strips the fragment.
@@ -187,6 +190,7 @@ export function R1MeetBridgePage() {
         if (!isR1ResumingPause(next) && next !== 'ended') setLastActive(next);
       },
       onLeadName: setLeadName,
+      onReadText: setReadText,
       onRoleplayLeft: (seconds) => {
         const now = performance.now();
         setRoleplayClock(seconds === null ? null : anchorClock(seconds, now));
@@ -342,6 +346,7 @@ export function R1MeetBridgePage() {
     leadName,
     leadVisible: isLeadCardVisible(phase, lastActive),
     roleplayClock,
+    readText,
   };
   const glow = tileChoice === 'glow' && glowFailure === null;
 

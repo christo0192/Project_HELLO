@@ -5862,7 +5862,9 @@ class TestWhatTheCandidateCanCut(R1TestCase):
         # (L-TRANSITION-BRIDGED), queued together with the reaction (review of S5); and "Yes, I'm
         # here." queued right before them after a presence check ends the icebreaker (M032 S6);
         # and the icebreaker's quiet nudge, "So, {question}" (M032 diagnosis 4, D4-IB-QUIET-NUDGE).
-        self.assertEqual(source.count("interruptible=False"), 5)
+        # Six more with the opening's optional steps (identity A2): the small-talk question and its
+        # acknowledgement, and the read-aloud request, fallback, fallback sentence and thanks.
+        self.assertEqual(source.count("interruptible=False"), 11)
 
 
 class TestTransitionKeepsTheSessionsEndpointing(R1TestCase):

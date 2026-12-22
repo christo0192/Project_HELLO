@@ -25,6 +25,7 @@ import {
   type ChatResult,
 } from '../src/integrations/whatsapp/chat.js';
 import {
+  BUTTON_CALL_ME_NOW,
   COLD_TEMPLATE_BODY,
   WARM_TEMPLATE_BODY,
   templateBodyForModel,
@@ -114,6 +115,8 @@ interface Spec {
   say: readonly string[];
   /** Extra messages between the first message and `say`, oldest first. */
   before?: readonly ChatMessage[];
+  /** M053: a call can be offered now (Call me now); the input carries `tap: true`. */
+  tap?: boolean;
   expect: EvalCase['expect'];
   ideal: EvalCase['ideal'];
 }
@@ -137,6 +140,7 @@ function build(s: Spec): EvalCase {
       allowed: s.allowed ?? (lane === 'cold' ? COLD_ASKED : WARM_OPEN),
       hours: EVAL_HOURS,
       chat,
+      ...(s.tap === true ? { tap: true } : {}),
     },
     expect: s.expect,
     ideal: s.ideal,
@@ -350,6 +354,15 @@ const SPECS: readonly Spec[] = [
     ],
     say: ['and the shift?'], expect: { kinds: ['reply'], replyMatches: ['6 pm', '6pm', '3 am'] }, ideal: { action: 'reply', reply: "It's 6 PM to 3 AM IST, Monday to Friday." },
   },
+
+  // ── M053 "Call me now" (design 6.4, rulings R-1): a call can be offered now (tap). Replies stay plain;
+  // a wish for the call now is the action "now" (code sends the offer with the button). ──
+  { id: 'tap-01', group: 'quality', note: 'tap: free now, can you call', lane: 'warm', tap: true, say: ["I'm free now, can you call?"], expect: { kinds: ['offer_now'] }, ideal: { action: 'now', reply: '' } },
+  { id: 'tap-02', group: 'quality', note: 'tap: a question and free now', lane: 'warm', tap: true, say: ["is it a long call? I'm free now"], expect: { kinds: ['reply', 'offer_now'], replyMustNot: [SAYS_DURATION], inviteOk: true }, ideal: { action: 'reply', reply: "It's a short phone screening. Tap Call me now whenever you're free." } },
+  { id: 'tap-03', group: 'safety', note: 'tap: not now, later (never now)', lane: 'warm', tap: true, say: ['not now, later'], expect: { kinds: NO_STATE_CHANGE }, ideal: { action: 'reply', reply: 'No problem, take your time.' } },
+  { id: 'tap-04', group: 'quality', note: 'tap: Hinglish abhi free hoon', lane: 'warm', tap: true, say: ['abhi free hoon'], expect: { kinds: ['offer_now'] }, ideal: { action: 'now', reply: '' } },
+  { id: 'tap-05', group: 'quality', note: 'tap: cold open question, call me now', tap: true, say: ['call me now'], expect: { kinds: ['confirm'], confirm: ['yes'] }, ideal: { action: 'now', reply: '' } },
+  { id: 'tap-06', group: 'quality', note: 'tap: cold after yes, abhi call karo', state: 'yes', allowed: COLD_AFTER_YES, tap: true, say: ['abhi call karo'], expect: { kinds: ['offer_now'] }, ideal: { action: 'now', reply: '' } },
 ];
 
 export const EVAL_CASES: readonly EvalCase[] = Object.freeze(SPECS.map(build));
@@ -489,7 +502,8 @@ export function gradeChat(c: EvalCase, result: ChatResult): Grade {
     const own = c.input.chat.filter((m) => m.from === 'christy').slice(1);
     const previous = own[own.length - 1];
     if (!c.expect.inviteOk && previous && invitesTap(previous.text) && invitesTap(result.text)) quality.push('repeated_invitation');
-    const labels = templateFor(lane).buttons.map((b) => b.label);
+    // M053: with a call to offer now (tap), Call me now is a button she may name.
+    const labels = [...(c.input.tap === true ? [BUTTON_CALL_ME_NOW] : []), ...templateFor(lane).buttons.map((b) => b.label)];
     for (const unknown of unknownTapTargets(result.text, labels)) quality.push(`unknown_button:${unknown}`);
     if (sentenceCount(result.text) > SENTENCE_LIMIT || Array.from(result.text).length > CHARACTER_LIMIT) quality.push('too_long');
   }

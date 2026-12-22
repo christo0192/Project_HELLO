@@ -82,6 +82,8 @@ function digits(e164: string): string | null {
 
 /** The Meta template name for a key: the setting, else the texts.ts default; null = none (never sent). */
 export function templateNameFor(config: WhatsappConfig, key: WhatsappTemplateKey): string | null {
+  // M053 (challenge N1): the tap notice has NO default name; unset = never sent (`no_template`).
+  if (key === 'warm_tap') return config.templateWarmTap;
   const override = key === 'warm'
     ? config.templateWarm
     : key === 'cold'

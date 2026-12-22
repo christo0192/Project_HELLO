@@ -493,14 +493,19 @@ class SceneGuard:
     def _scene_compliment(self) -> str | None:
         """One code-built compliment on a scene turn when the judge's rules allow it: the
         question's own subject, or any offered subject on "how do I look"."""
-        from r1_lexy_compliment import compliment_lines
+        from r1_lexy_compliment import (
+            compliment_lines, rank_subjects, ranked_pick, small_talk_enabled,
+        )
 
         if not self.offered or self.second_person or self.kept or self.block() is not None:
             return None
+        ranked = small_talk_enabled()  # design v2 O9: the fixed order and a fixed pick
         own = {"glasses": "glasses", "facial_hair": "facial_hair", "background": "background",
                "clothing": "top"}.get(self.topic or "")
         if own is not None:
             subjects = [own] if own in self.offered else []
+        elif ranked:
+            subjects = [subject for subject in rank_subjects(self.offered) if subject != "top"]
         else:  # "can you see me?", "how do I look?": an offered subject the facts did not name
             order = ("smile", "glasses", "background", "lighting", "accessories", "overall_look",
                      "facial_hair", "hair")
@@ -509,7 +514,11 @@ class SceneGuard:
             lines = compliment_lines(subject, self.note)
             if not lines:
                 continue
-            line = (self.pick or secrets.choice)(lines)
+            if ranked:
+                seed = str((self.note or {}).get("note_id") or "") + ":" + subject
+                line = ranked_pick(lines, seed)
+            else:
+                line = (self.pick or secrets.choice)(lines)
             said, kept, _why = self.compliments.judge(
                 line, offered=self.offered, note=self.note, unprompted=False,
                 presence=self.presence(), episode_open=False, taken=False,
@@ -618,6 +627,8 @@ class _Tag:
     source: str
     note_id: str | None
     episode_id: str
+    #: design v2 O5: the small-talk compliment's subject (its ``compliment`` row carries it)
+    subject: str | None = None
 
 
 @dataclass
@@ -709,6 +720,8 @@ class _SceneRuntime:
     m044_at: float | None = None
     tags: dict[str, _Tag] = field(default_factory=dict)
     pending_tag: tuple[str, _Tag] | None = None
+    #: the small-talk compliment picked for the acknowledgement: given once it was spoken (O5)
+    small_talk_pick: tuple[str, str | None] | None = None
     step_out_note_id: str | None = None
     step_out_source: str = "fixed"
     kept_notes: set[str] = field(default_factory=set)
@@ -890,6 +903,8 @@ class SceneMixin:
         integrity = getattr(self, "_integrity", None)
         if integrity is not None and (integrity.holding or integrity.active is not None):
             return "integrity"
+        if getattr(self, "_ident", None) is not None and self._ident_blocks_scene():  # type: ignore[attr-defined]
+            return "identity"  # IDENTITY hook (design v2 V11, O5)
         phase = self.machine.phase  # type: ignore[attr-defined]
         if phase not in (R1Phase.OPENING, R1Phase.ICEBREAKER, R1Phase.TRANSITION, R1Phase.WRAPUP):
             return "phase"
@@ -971,7 +986,8 @@ class SceneMixin:
         return await self._scene_look(rt, newest, index, now)
 
     async def _scene_look(
-        self, rt: _SceneRuntime, newest: ScenePacket, index: Any, started: float
+        self, rt: _SceneRuntime, newest: ScenePacket, index: Any, started: float,
+        reason: str = "question",
     ) -> bool:
         session_id = self._scene_session_id()
         if session_id is None:
@@ -982,7 +998,7 @@ class SceneMixin:
         rt.look_sent = self._clock()  # type: ignore[attr-defined]
         body = {
             "session_id": session_id, "epoch": newest.epoch, "machine": newest.machine,
-            "look_id": look_id, "reason": "question",
+            "look_id": look_id, "reason": reason,
         }
         self._scene_note("look", schema="asked", turn_index=index)
 
@@ -1024,6 +1040,9 @@ class SceneMixin:
                 return True
             face = getattr(self, "_face", None) is not None
             if face and self._face_turn_held(turn):  # type: ignore[attr-defined]
+                return True
+            ident = getattr(self, "_ident", None) is not None  # IDENTITY hook
+            if ident and self._ident_turn_held(turn):  # type: ignore[attr-defined]
                 return True
             integrity = getattr(self, "_integrity", None) is not None
             if integrity and self._integrity_turn_held(turn):  # type: ignore[attr-defined]
@@ -1086,6 +1105,8 @@ class SceneMixin:
             info.episode_id = f"sc-{rt.scene_turns}"
         state = self._sight_state()  # type: ignore[attr-defined]
         found = self._scene_usable(rt, ANSWER_FRESH_MS)
+        if getattr(self, "_ident", None) is not None and self._ident_truth_key() is not None:  # type: ignore[attr-defined]
+            found = None  # IDENTITY hook (design v2 V11): the truth line only, no opener or facts
         packet = None
         if found is not None and state is not None and state.face == "present":
             note = found[0].note or {}
@@ -1111,10 +1132,12 @@ class SceneMixin:
     def _scene_offer(self, rt: _SceneRuntime, info: _ReplyScene, extra: list[str]) -> None:
         """Review B1: the model is never invited to compliment; an offer turn carries a
         compliment built by code from the note (``SceneGuard.lead``), said with the reply."""
-        from r1_lexy_compliment import compliment_lines
+        from r1_lexy_compliment import compliment_lines, small_talk_enabled
 
         if not rt.compliments.enabled or rt.compliments.given:
             return
+        if small_talk_enabled():
+            return  # design v2 O9: no mid-reply compliment lead while the small talk is on
         blocked = self._scene_block(rt)
         if blocked is not None:
             if blocked != "off":
@@ -1372,6 +1395,8 @@ class SceneMixin:
         integrity = getattr(self, "_integrity", None)
         if integrity is not None and (integrity.holding or integrity.active is not None):
             return "integrity"
+        if getattr(self, "_ident", None) is not None and self._ident_blocks_scene():  # type: ignore[attr-defined]
+            return "identity"  # IDENTITY hook (design v2 V1, V11): the second-person ask waits
         if self._stop_outcome() is not None:  # type: ignore[attr-defined]
             return "stopping"
         window = rt.window
@@ -1505,6 +1530,8 @@ class SceneMixin:
             row = {**base, "episode_id": tag.episode_id, "kind": tag.kind, "source": tag.source}
             if tag.note_id:
                 row["note_id"] = tag.note_id
+            if tag.subject:
+                row["subject"] = tag.subject
             self._scene_record(row)
             return
         if getattr(slot, "source", None) != "generate_reply":
@@ -1560,6 +1587,104 @@ class SceneMixin:
         from r1_meet_integrity import iso_ms
 
         return str(iso_ms(seconds))
+
+    # ------------------------------------------------------------------------- the small talk (O3-O5)
+
+    def _scene_small_talk_look(self) -> asyncio.Future[Any] | None:
+        """O3: a look-now note requested as the small-talk question starts (None: no scene, no
+        packet to ask with, or a look already under way).  Never raises."""
+        try:
+            rt = self._scene_active()
+            if rt is None or rt.look_id is not None:
+                return None
+            newest = rt.receiver.newest
+            if newest is None:
+                return None
+            started = self._clock()  # type: ignore[attr-defined]
+            return asyncio.ensure_future(self._scene_look(rt, newest, None, started, "compliment"))
+        except Exception as exc:  # noqa: BLE001 - the small talk goes on without a note
+            self._scene_fail("small_talk_look", exc)
+            return None
+
+    async def _scene_small_talk_compliment(
+        self, look: asyncio.Future[Any] | None, wait_s: float
+    ) -> str | None:
+        """O5: one code-built compliment for the small-talk acknowledgement, or None.  Waits at most
+        ``wait_s`` for the look-now; needs a confident note at most 10 s old, ``_scene_block``'s
+        leave (identity included), a subject from the fixed ranking and no compliment given yet.
+        The ``compliment`` row is tagged for the line ``SMALL_TALK_ACK_MARKER``.  Never raises."""
+        from r1_lexy_compliment import FRESH_MS, compliment_lines, rank_subjects, ranked_pick
+        from r1_script import SMALL_TALK_ACK_MARKER
+
+        try:
+            if look is not None and not look.done():
+                with contextlib.suppress(asyncio.TimeoutError, Exception):
+                    await asyncio.wait_for(asyncio.shield(look), max(0.0, wait_s))
+            rt = self._scene_active()
+            if rt is None or not rt.compliments.enabled or rt.compliments.given:
+                return None
+            blocked = self._scene_block(rt)
+            if blocked is not None:
+                if blocked != "off":
+                    self._scene_note("skip", schema=blocked, phase="small_talk")
+                return None
+            found = self._scene_usable(rt, FRESH_MS)
+            if found is None or (found[0].note or {}).get("confidence") != "high":
+                self._scene_note("skip", schema="no_note", phase="small_talk")
+                return None
+            packet, age = found
+            state = self._sight_state()  # type: ignore[attr-defined]
+            previous = rt.receiver.previous_for(packet)
+            subjects, why = rt.compliments.options(
+                camera=None, note=packet.note, note_age_ms=age,
+                presence=self._scene_presence_now(), faces=int(getattr(state, "faces", 0) or 0),
+                episode_open=False, previous=previous, count=False,
+            )
+            if not subjects:
+                if why:
+                    self._scene_note("skip", schema=why, phase="small_talk")
+                return None
+            for subject in rank_subjects(subjects):
+                lines = compliment_lines(subject, packet.note)
+                if not lines:
+                    continue
+                line = ranked_pick(lines, f"{packet.note_id}:{subject}")
+                said, kept, _why = rt.compliments.judge(
+                    line, offered=subjects, note=packet.note, unprompted=True,
+                    presence=self._scene_presence_now(), episode_open=False, taken=False,
+                    previous=previous,
+                )
+                if said != line or kept != subject:
+                    continue
+                rt.compliments.offers += 1
+                rt.small_talk_pick = (subject, packet.note_id)  # given when spoken (_said)
+                rt.pending_tag = (SMALL_TALK_ACK_MARKER, _Tag(
+                    kind="compliment", source="fixed", note_id=packet.note_id, episode_id="cp-1",
+                    subject=subject,
+                ))
+                self._scene_note("compliment", schema="kept", phase="small_talk")
+                return line
+            self._scene_note("skip", schema="no_line", phase="small_talk")
+            return None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the acknowledgement is said without it
+            self._scene_fail("small_talk", exc)
+            return None
+
+    def _scene_small_talk_said(self) -> None:
+        """O5: the acknowledgement with the compliment has been spoken: the compliment is given
+        (one per interview).  Never raises."""
+        try:
+            rt = self._scene
+            pick = None if rt is None else rt.small_talk_pick
+            if rt is None or pick is None:
+                return
+            rt.small_talk_pick = None
+            if not rt.compliments.given:
+                rt.compliments.record(pick[0], True, pick[1])
+        except Exception as exc:  # noqa: BLE001
+            self._scene_fail("small_talk", exc)
 
     def _scene_record(self, row: dict[str, Any]) -> None:
         """Post one row in the background (never awaited), once per (speaker, turn), then keep

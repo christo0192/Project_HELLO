@@ -121,6 +121,7 @@ import {
   type PhoneRuntimeConfig,
 } from './config.js';
 import { createPhoneDueRpcReader, type PhoneDueRpcReader } from './due-read.js';
+import { composeUrgentRead } from './urgent-read.js';
 import { createPhoneDialHandler, type PhoneDialJobOutcome } from './dial-handler.js';
 import { createPhoneAssessmentHandler } from './assessment-handler.js';
 import {
@@ -184,6 +185,14 @@ export interface PhoneRuntimeOptions {
    * index.ts passes the Ashby partner call-now switch.
    */
   readonly callNowEnabled?: () => boolean;
+  /**
+   * M053 WhatsApp tap to call (0230). Asked once per due pass, like
+   * `callNowEnabled`; true adds the WhatsApp tap read (`list_phone_wa_tap_due`)
+   * to the urgent read, taps first (`urgent-read.ts`). Absent or false: no tap
+   * read. With both switches off the pass has no urgent reader, as today.
+   * index.ts passes the WhatsApp tap env switch (`WHATSAPP_TAP_ENABLED`).
+   */
+  readonly waTapEnabled?: () => boolean;
 }
 
 export interface PhoneRuntimeSnapshot {
@@ -829,6 +838,14 @@ export function createPhoneRuntime(
       return false;
     }
   };
+  // M053: the WhatsApp tap switch, read the same way (a throw reads as off).
+  const waTapOn = (): boolean => {
+    try {
+      return options.waTapEnabled?.() === true;
+    } catch {
+      return false;
+    }
+  };
   let callNowWarnedAtMs = 0;
   const onCallNowReadFailed = (): void => {
     const nowMs = Date.now();
@@ -1143,13 +1160,20 @@ export function createPhoneRuntime(
               : (input) => dueReader.dueGate(input),
             listDialableDue: (input) => dueReader.listDialableDue(input),
             onFallback: onDueFallback,
-            // Call now (0214): the urgent read only while its switch is on.
-            ...(callNowOn() && dueReader.listCallNowDue !== undefined
-              ? {
-                listCallNowDue: dueReader.listCallNowDue.bind(dueReader),
-                onCallNowReadFailed,
-              }
-              : {}),
+            // Call now (0214) and the WhatsApp tap (0230, M053): one urgent
+            // read, each half only while its own switch is on. Both off (or no
+            // reader for an on half): no urgent reader, the pass is today's.
+            ...(() => {
+              const urgent = composeUrgentRead(
+                callNowOn() && dueReader.listCallNowDue !== undefined
+                  ? dueReader.listCallNowDue.bind(dueReader)
+                  : undefined,
+                waTapOn() && dueReader.listWaTapDue !== undefined
+                  ? dueReader.listWaTapDue.bind(dueReader)
+                  : undefined,
+              );
+              return urgent === undefined ? {} : { listCallNowDue: urgent, onCallNowReadFailed };
+            })(),
             dialer: {
               dial: async (input) => {
                 if (roomClients === null) {
