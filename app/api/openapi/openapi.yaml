@@ -16632,7 +16632,7 @@ paths:
       tags: [buckets]
       operationId: listBuckets
       summary: My buckets and those shared with me (newest first, at most 200).
-      description: A shared viewer (a company Google login with no HIKU role) may call it; it then lists only the buckets shared with it. The database decides access from the login confirmed email.
+      description: 'A shared viewer (a company Google login with no HIKU role) may call it; it then lists only the buckets shared with it. The database decides access from the login confirmed email. Migration 0228: auto is true when the database has buckets that fill themselves (absent on an older database: the web then hides the feature). A bucket''s kind is picked or auto; an automatic bucket''s size is null (it is not counted on the list).'
       security:
         - bearerAuth: []
       responses:
@@ -16645,6 +16645,7 @@ paths:
                 additionalProperties: true
                 properties:
                   buckets: { type: array, items: { type: object, additionalProperties: true } }
+                  auto: { type: boolean }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -16677,7 +16678,7 @@ paths:
       tags: [buckets]
       operationId: createBucket
       summary: Create a bucket, optionally with candidates (any staff role, a viewer included).
-      description: Name 1..60 characters, unique per owner among live buckets (any case); at most 100 live buckets per owner and 500 candidates per bucket. An interviewer adds only their own candidates; unknown or not-owned ids are counted in `skipped`, not told apart. Writes one audit row (ids and counts only).
+      description: 'Name 1..60 characters, unique per owner among live buckets (any case); at most 100 live buckets per owner (both kinds) and 500 candidates per bucket. An interviewer adds only their own candidates; unknown or not-owned ids are counted in `skipped`, not told apart. Writes one audit row (ids and counts only). Migration 0228: rule_params (the Candidates page address text of its filters, without q) makes a bucket that fills itself: its people are those who match the filters now, under the owner''s current access; it is not combined with candidate_ids. The filter keys are the list''s, minus q (422 invalid_rule), bucket and the resolved dates (422 unsupported_filter), plus added and scored (today, yesterday, 7d, 30d or YYYY-MM-DD..YYYY-MM-DD, rolling with India''s day). The view keys page, size, sort and dir are dropped unread. The saved address is rebuilt from the cleaned filters.'
       security:
         - bearerAuth: []
       requestBody:
@@ -16692,6 +16693,7 @@ paths:
                 name: { type: string, maxLength: 200 }
                 colour: { type: string, enum: [terracotta, blue, green, olive, violet, grey] }
                 candidate_ids: { type: array, maxItems: 500, items: { type: string, format: uuid } }
+                rule_params: { type: string, maxLength: 4096 }
       responses:
         '201':
           description: OK.
@@ -16705,7 +16707,7 @@ paths:
                   added: { type: integer }
                   skipped: { type: integer }
         '400':
-          description: invalid_request - an unknown key, a wrong type, or an id that is not a UUID.
+          description: invalid_request - an unknown key, a wrong type, an id that is not a UUID, candidate_ids together with rule_params, or a filter value the list itself refuses (a key sent twice, a malformed id).
           content:
             application/json:
               schema:
@@ -16725,7 +16727,7 @@ paths:
                 properties:
                   error: { type: string }
         '422':
-          description: 'invalid_name: empty, over 60 characters, a control character, only invisible characters (NBSP, zero-width), or a bidi override or isolate.'
+          description: 'invalid_name: empty, over 60 characters, a control character, only invisible characters (NBSP, zero-width), or a bidi override or isolate. invalid_rule (0228): rule_params with search text (q), no filter at all, or filters that already list nobody (a closed job, a scorecard question the job no longer has). unsupported_filter (0228): a filter key a bucket does not take, listed in keys.'
           content:
             application/json:
               schema:
@@ -16734,6 +16736,7 @@ paths:
                 required: [error]
                 properties:
                   error: { type: string }
+                  keys: { type: array, items: { type: string } }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -16767,7 +16770,7 @@ paths:
       tags: [buckets]
       operationId: getBucket
       summary: One bucket with its rows (newest added first, at most 500) and, for the owner, its shares.
-      description: A shared viewer may call it. A recipient opening it (GET, never HEAD) marks their share and its notification seen. A row has the candidate name, role, experience, recommendation, score, status, group, lead lane, the current mark of each person and the message count; never a phone number or an email address.
+      description: 'A shared viewer may call it. A recipient opening it (GET, never HEAD) marks their share and its notification seen. A row has the candidate name, role, experience, recommendation, score, status, group, lead lane, the current mark of each person and the message count; never a phone number or an email address. Migration 0228, a bucket that fills itself (bucket.kind auto): rows are the first 500 people who match its filters now under the owner''s access, in the list''s order (added_at null); total and total_capped count them all; paused is true when the owner has no access now; stale (job, metric or filter) says why a saved filter lists nobody; facts_as_of is the time of the list facts; rule_params (owner only, null for others) reopens the filters on the Candidates page. For a picked bucket total, total_capped, stale, facts_as_of and rule_params are null and paused false.'
       security:
         - bearerAuth: []
       parameters:
@@ -16789,6 +16792,12 @@ paths:
                   bucket: { type: object, additionalProperties: true }
                   rows: { type: array, items: { type: object, additionalProperties: true } }
                   shares: { type: array, nullable: true, items: { type: object, additionalProperties: true } }
+                  total: { type: integer, nullable: true }
+                  total_capped: { type: boolean, nullable: true }
+                  paused: { type: boolean }
+                  stale: { type: string, nullable: true }
+                  facts_as_of: { type: string, nullable: true }
+                  rule_params: { type: string, nullable: true }
         '400':
           description: invalid_request - an unknown key, a wrong type, or an id that is not a UUID.
           content:
@@ -17016,7 +17025,7 @@ paths:
       tags: [buckets]
       operationId: editBucketMembers
       summary: Add and / or remove candidates (owner only).
-      description: One of add, remove must be non-empty. Over 500 members: nothing changes, 409 bucket_full.
+      description: 'One of add, remove must be non-empty. Over 500 members: nothing changes, 409 bucket_full. A bucket that fills itself (0228) takes no hand edits: 422 auto_bucket.'
       security:
         - bearerAuth: []
       parameters:
@@ -17079,6 +17088,16 @@ paths:
                 required: [error]
                 properties:
                   error: { type: string }
+        '422':
+          description: auto_bucket (0228) - the bucket fills itself from its filters; nobody is added or removed by hand.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -17112,7 +17131,7 @@ paths:
       tags: [buckets]
       operationId: moveBucketCandidates
       summary: Move candidates to another bucket of the same owner, all or nothing.
-      description: Both buckets must be the caller own.
+      description: 'Both buckets must be the caller own. Neither may be a bucket that fills itself (0228): 422 auto_bucket.'
       security:
         - bearerAuth: []
       parameters:
@@ -17177,7 +17196,7 @@ paths:
                 properties:
                   error: { type: string }
         '422':
-          description: same_bucket.
+          description: same_bucket, or auto_bucket (0228) when either bucket fills itself.
           content:
             application/json:
               schema:
@@ -17401,7 +17420,7 @@ paths:
       tags: [buckets]
       operationId: listBucketMessages
       summary: The chat of one candidate in a bucket (oldest first, at most 300).
-      description: A shared viewer may call it. Reading marks the caller notifications for this thread seen. 404 when the caller has no access or the candidate is not in the bucket.
+      description: 'A shared viewer may call it. Reading marks the caller notifications for this thread seen. 404 when the caller has no access or the candidate is not in the bucket. In a bucket that fills itself (0228) the candidate is in it while they match its filters now (matches true); after they stop matching, a thread that has messages stays readable with can_post false and matches false, and one without messages is 404.'
       security:
         - bearerAuth: []
       parameters:
@@ -17428,6 +17447,7 @@ paths:
                 properties:
                   messages: { type: array, items: { type: object, additionalProperties: true } }
                   can_post: { type: boolean }
+                  matches: { type: boolean }
         '400':
           description: invalid_request - an unknown key, a wrong type, or an id that is not a UUID.
           content:
@@ -17537,7 +17557,7 @@ paths:
                 properties:
                   error: { type: string }
         '409':
-          description: thread_full.
+          description: thread_full, or not_matching (0228) - the candidate no longer matches the filters of a bucket that fills itself (the thread stays readable).
           content:
             application/json:
               schema:
