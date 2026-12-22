@@ -250,7 +250,6 @@ describe('speakableRemainder', () => {
     expect(remainder(text, 'statement').trim()).toBe('');
   });
 });
-});
 
 // ---------------------------------------------------------------------------------------------
 // G7.4: statement mode additions
