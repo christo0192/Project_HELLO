@@ -1450,7 +1450,9 @@ export function joinKnowledgeLines(words: string | null, payText: string | null,
   // 7 PM." stays), and a canned or own "no detail" sentence when code answers what was asked.
   if ((payText !== null || websiteText !== null) && w !== '') {
     w = sentencesOf(w)
-      .filter((s) => !(payText !== null && talksMoney(s)) && noDetailIndex(s.trim()) < 0 && !(dropNoDetail && saysNoDetail(s)))
+      // Quality round: with the pay line, a sentence saying she cannot answer would contradict it.
+      .filter((s) => !(payText !== null && talksMoney(s)) && noDetailIndex(s.trim()) < 0 && !(dropNoDetail && saysNoDetail(s))
+        && !(payText !== null && payText !== '' && (saysNoDetail(s) || CANNOT_ANSWER.test(s))))
       .join(' ')
       .trim();
   }
@@ -1463,13 +1465,16 @@ export function joinKnowledgeLines(words: string | null, payText: string | null,
   return Array.from(full).length <= SETTLE_MAX_CHARS ? full : join('');
 }
 
+/** "I can't answer this", "jawab nahi de sakti", Hindi "jawab nahin" (quality round). */
+const CANNOT_ANSWER = /\b(?:can'?t|cannot|can\s+not|unable\s+to)\s+(?:answer|help\s+with|reply)\b|\b(?:jawab|answer|bata|share)\w*\s+(?:abhi\s+)?nahi\s+(?:de|kar|bata)\s*(?:sakti|sakta|sakte|paungi|paaungi)\b|\bnahi\s+(?:de|bata)\s+sakti\b|जवाब\s*नहीं/i;
+
 /** Words that speak of pay or money (fix round, review B2): such a sentence is dropped when code sends the pay line. */
 const MONEY_TALK = /\b(?:salary|salaries|pay|paid|payment|package|ctc|lpa|stipend|compensation|incentives?|bonus(?:es)?|in[- ]?hand|take[- ]?home|money|amount|earn|earns|earning|figures?|tankhwah|pagar|kamai)\b|\u0938\u0948\u0932\u0930\u0940|\u0935\u0947\u0924\u0928|\u092a\u0948\u0915\u0947\u091c|\u0924\u0928\u0916\u094d\u0935\u093e\u0939|\u092a\u0948\u0938\u0947|\u0930\u0941\u092a\u090f|\u0930\u0941\u092a\u092f\u0947/i;
 function talksMoney(sentence: string): boolean {
   return MONEY_TALK.test(sentence) || statesMoney(sentence) || bareAmounts(sentence).length > 0;
 }
 
-const PAY_PART_BREAK = /[?.!\n\u0964;,]+|\s+(?:and|also|aur|or|plus|tatha)\s+|\s+\u0914\u0930\s+/i;
+const PAY_PART_BREAK = /(?<=[?.!\n।;])\s*|,\s*|\s+(?:and|also|aur|or|plus|tatha)\s+|\s+और\s+/i;
 
 /**
  * M057 quality round (simulation problem 2): the candidate's message asks about pay and nothing else ("What's the
@@ -1480,7 +1485,8 @@ export function asksOnlyForPay(text: string): boolean {
   if (typeof text !== 'string' || !asksForPay(text)) return false;
   const t = text.slice(0, MAX_MESSAGE_CHARS).replace(CURLY_QUOTES, "'");
   return t.split(PAY_PART_BREAK).map((x) => x.trim()).filter((x) => x !== '')
-    .every((x) => PAY_TOPIC.test(x) || PAY_ASK.test(x) || PAY_EXPLICIT.test(x) || PAY_FILLER.test(x));
+    // A part that asks nothing ("Hi Lexy", "Before I pick a time") is no other question.
+    .every((x) => PAY_TOPIC.test(x) || PAY_ASK.test(x) || PAY_EXPLICIT.test(x) || PAY_FILLER.test(x.replace(/[?.!।;]+$/, '')) || !candidateAsked(x));
 }
 /** A part with nothing to answer: "ok", "sir", "please", "just tell me". */
 const PAY_FILLER = /^(?:(?:hi|hello|hey|ok|okay|sir|madam|mam|maam|ma'am|please|pls|plz|bhai|ji|haan|han|yes|so|also|just|thanks|thank|you|accha|achha|acha|hmm|bas|roughly|exactly|tell|me|batao|bataiye|bata|do|dijiye|kya|hai|na|then)\s*)+$/i;

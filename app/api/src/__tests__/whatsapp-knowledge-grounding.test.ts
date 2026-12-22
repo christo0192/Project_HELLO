@@ -360,3 +360,13 @@ describe('M057 quality round: the pay pointer and the booking-page line', () => 
     expect(r).toEqual({ kind: 'reply', text: `Yes, it is the official booking page. It runs on HIKU, the hiring platform Interview Kickstart uses.\n${websiteLine('en', SITE)}`, website: true });
   });
 });
+
+describe('M057 quality round: pay-only questions with a greeting, and no "cannot answer" next to the pay line', () => {
+  it('a greeting or a clause that asks nothing does not make a pay question mixed', async () => {
+    const payK = k({ payText: PAY, payItemId: id(32) });
+    expect(await proposeLexyReply(lexy('Hi Lexy, thanks. Before I pick a time, can you tell me the salary for this role?', payK), { runner: answering({ action: 'reply', reply: 'Happy to help you get booked in. The interview takes about 20 minutes.' }) }))
+      .toEqual({ kind: 'reply', text: PAY, pay: true });
+    expect(await proposeLexyReply(lexy('Aur incentives ka typical monthly amount kya hota hai? Interview kitna lamba hai?', payK), { runner: answering({ action: 'reply', reply: 'Main aapko is sawaal ka jawab nahi de sakti. Booking page par aap apna time chun sakte hain.' }) }))
+      .toEqual({ kind: 'reply', text: `Booking page par aap apna time chun sakte hain. ${PAY}`, pay: true });
+  });
+});
