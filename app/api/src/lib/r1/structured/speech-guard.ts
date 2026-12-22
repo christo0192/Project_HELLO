@@ -249,7 +249,7 @@ export const DATE_WORDS_STATEMENT_EXTRA = [
 
 /** Company-side subjects (G1.2). "you get" does not count right after `INVERSION_AUXILIARIES`. */
 export const COMPANY_SUBJECTS = [
-  'we', "we'd", "we'll", "we're", "we've", 'our', 'us', "i'll", 'i will', 'i can', "i'd", 'the company',
+  'we', "we'd", "we'll", "we're", "we've", 'our', "i'll", 'i will', 'i can', "i'd", 'the company',
   'the team will', 'the role', 'the job', 'the position', 'the package', 'the salary', 'the ctc', 'the pay',
   'the stipend', 'joining is', 'your first day', "you'd be", 'you would be', 'you will be', "you'll be",
   'you would get', "you'd get", 'you will get', "you'll get", 'you get', 'you can start', 'you could start',
@@ -257,8 +257,11 @@ export const COMPANY_SUBJECTS = [
   'you will receive',
 ] as const;
 
-/** First-person words: with an offer phrase they make an offer from Lexy (G1.3). */
-export const FIRST_PERSON = ['i', "i'm", "i'll", "i'd", "i've", 'me', 'my', 'let me'] as const;
+/**
+ * First-person words: with an offer phrase they make an offer from Lexy or the company (G1.3).
+ * "us" is here (not in `COMPANY_SUBJECTS`, G6b), so "an offer from us" stays refused.
+ */
+export const FIRST_PERSON = ['i', "i'm", "i'll", "i'd", "i've", 'me', 'my', 'let me', 'us'] as const;
 
 /**
  * Auxiliaries that turn "you get" / "you passed" / "you failed" into a question about the
@@ -330,13 +333,47 @@ export const ROLEPLAY_PRAISE_PATTERNS = [
   String.raw`\bshows? (?:real |great |a lot of |genuine |strong |true )?(?:dedication|commitment|initiative|resilience|grit|drive|passion|maturity|leadership)\b`,
 ] as const;
 
-/** Praise words and phrases added for structured bots (G1.7), whole words anywhere. */
+/**
+ * `statement` mode only (unchanged by G6): praise words and phrases added for structured bots
+ * (G1.7), whole words anywhere.
+ */
 export const PRAISE_WORDS = [
   'nice', 'good answer', 'great answer', 'well done', "that's right", 'that is right', 'spot on', 'awesome',
   'very good', 'excellent', 'perfect', 'impressive', 'brilliant', 'fantastic', 'amazing', 'right answer',
 ] as const;
-/** Praise as a lead-in: one of these words at the start of the sentence before a comma or "!". */
+/** `statement` mode only: praise as a lead-in, at the start of the sentence before a comma or "!". */
 export const PRAISE_LEAD_INS = ['great'] as const;
+
+/** `question` mode (G6c): praise phrases, praise anywhere. */
+export const PRAISE_PHRASES = [
+  'good answer', 'great answer', 'good job', 'great job', 'nice work', 'nice one', 'well done', "that's right",
+  'that is right', 'spot on', 'right answer', 'very good',
+] as const;
+/**
+ * `question` mode (G6c): single praise adjectives, praise only (1) as the whole sentence, (2) at
+ * the start of a sentence followed by ",", "!" or ".", or (3) directly after a
+ * `PRAISE_ADJECTIVE_AFTER` phrase.
+ */
+export const PRAISE_ADJECTIVES = [
+  'nice', 'perfect', 'excellent', 'awesome', 'brilliant', 'fantastic', 'amazing', 'impressive', 'great', 'good',
+] as const;
+/** `question` mode (G6c): a praise adjective right after one of these is praise. */
+export const PRAISE_ADJECTIVE_AFTER = [
+  "that's", 'that is', 'that was', 'that sounds', 'sounds', "you're", 'you are', 'your answer is',
+  'your answer was', 'very', 'really', 'so',
+] as const;
+
+/** `question` mode (G6a): one leading filler (optionally followed by a comma) is skipped. */
+export const QUESTION_FILLERS = ['so', 'and', 'okay', 'ok', 'right', 'now', 'also'] as const;
+/**
+ * `question` mode (G6a): a sentence with a pay or date word must begin (after one filler) with one
+ * of these to be a real question.
+ */
+export const QUESTION_OPENERS = [
+  'what', 'when', 'where', 'which', 'who', 'whom', 'whose', 'why', 'how', 'is', 'are', 'was', 'were', 'am',
+  'do', 'does', 'did', 'can', 'could', 'would', 'will', 'shall', 'should', 'have', 'has', 'had', 'may', 'might',
+  'tell me', 'walk me', 'talk me', 'help me understand', 'could you', 'can you',
+] as const;
 
 /** Scoring talk (G1.8). "you passed" / "you failed" do not count right after an auxiliary. */
 export const SCORING_PHRASES = [
@@ -421,6 +458,16 @@ const DIGIT_RE = /\p{Nd}/u;
 const ROLEPLAY_PRAISE_RE = new RegExp(ROLEPLAY_PRAISE_PATTERNS.join('|'), 'u');
 const PRAISE_WORDS_RE = wordsRe(PRAISE_WORDS);
 const PRAISE_LEAD_RE = new RegExp('^(?:' + alt(PRAISE_LEAD_INS) + String.raw`)\s*[,!]`, 'u');
+const PRAISE_PHRASES_RE = wordsRe(PRAISE_PHRASES);
+const PRAISE_ADJ_START_RE = new RegExp('^(?:' + alt(PRAISE_ADJECTIVES) + String.raw`)\s*[,!.]`, 'u');
+const PRAISE_ADJ_AFTER_RE = new RegExp(
+  B + '(?:' + alt(PRAISE_ADJECTIVE_AFTER) + String.raw`)\s+(?:` + alt(PRAISE_ADJECTIVES) + ')' + E,
+  'u',
+);
+const QUESTION_OPENER_RE = new RegExp(
+  String.raw`^(?:(?:` + alt(QUESTION_FILLERS) + String.raw`),?\s+)?(?:` + alt(QUESTION_OPENERS) + ')' + E,
+  'u',
+);
 const SCORING_RE = wordsRe(SCORING_PHRASES.filter((p) => p !== 'you passed' && p !== 'you failed'));
 const YOU_PASSED_RE = /(?<![\p{L}\p{N}'])you\s+(?:passed|failed)(?![\p{L}\p{N}])/gu;
 const INSTRUCTION_RE = new RegExp(INSTRUCTION_PATTERNS.join('|'), 'u');
@@ -494,8 +541,22 @@ function hasOfferFromLexy(sentence: string): boolean {
   return OFFER_RE.test(sentence) && (hasCompanySubject(sentence) || FIRST_PERSON_RE.test(sentence));
 }
 
+/** `statement` mode praise (unchanged by G6). */
 function isPraise(sentence: string): boolean {
   return ROLEPLAY_PRAISE_RE.test(sentence) || PRAISE_WORDS_RE.test(sentence) || PRAISE_LEAD_RE.test(sentence);
+}
+
+/** `question` mode praise (G6c). */
+export function isQuestionPraise(sentence: string): boolean {
+  if (ROLEPLAY_PRAISE_RE.test(sentence) || PRAISE_PHRASES_RE.test(sentence)) return true;
+  const bare = sentence.replace(/[\s.!?,"')\]]+$/u, '').trim();
+  if ((PRAISE_ADJECTIVES as readonly string[]).includes(bare)) return true;
+  return PRAISE_ADJ_START_RE.test(sentence) || PRAISE_ADJ_AFTER_RE.test(sentence);
+}
+
+/** G6a: after one optional filler, the sentence begins with a `QUESTION_OPENERS` word or phrase. */
+export function startsAsRealQuestion(sentence: string): boolean {
+  return QUESTION_OPENER_RE.test(sentence.trim());
 }
 
 function isScoringTalk(sentence: string): boolean {
@@ -517,17 +578,20 @@ function addReason(reasons: SpeechGuardReason[], reason: SpeechGuardReason): voi
 /** The word and lexicon rules of `question` mode for one folded sentence (G1.2 to G1.9). */
 function questionLexiconReasons(sentence: string, reasons: SpeechGuardReason[]): void {
   const figure = hasFigure(sentence);
+  const payFigure = hasPayFigure(sentence);
   const payOrDate = hasPayOrDateWordQuestion(sentence);
-  // G1.2: a company-side subject with a terms word or any figure.
-  if (hasCompanySubject(sentence) && (figure || payOrDate)) addReason(reasons, 'pay');
+  // G1.2 as amended by G6b: a company-side subject with a pay or date word, or with a pay figure.
+  if (hasCompanySubject(sentence) && (payOrDate || payFigure)) addReason(reasons, 'pay');
   // G1.4: a pay figure anywhere.
-  if (hasPayFigure(sentence)) addReason(reasons, 'pay');
+  if (payFigure) addReason(reasons, 'pay');
   // G1.6: any other figure beside a pay or date word.
   if (figure && payOrDate) addReason(reasons, 'pay');
+  // G6a: a sentence with a pay or date word must be a real question.
+  if (payOrDate && !startsAsRealQuestion(sentence)) addReason(reasons, 'pay');
   // G1.3: commitments, promises, offers from Lexy or the company.
   if (isPromise(sentence) || hasOfferFromLexy(sentence)) addReason(reasons, 'promise');
-  // G1.7 to G1.9.
-  if (isPraise(sentence)) addReason(reasons, 'praise');
+  // G1.7 as amended by G6c, then G1.8 and G1.9.
+  if (isQuestionPraise(sentence)) addReason(reasons, 'praise');
   if (isScoringTalk(sentence)) addReason(reasons, 'grading');
   if (INSTRUCTION_RE.test(sentence)) addReason(reasons, 'instruction');
 }
