@@ -477,6 +477,10 @@ describe('R1 source fences', () => {
       'R1_VERDICT_ALWAYS_ACTS',
       // S02 dark staged contracts; read only by the isolated R1 config module.
       'R1_STAGED_ROLEPLAY_ENABLED',
+      // Structured Lexy bots (both off by default): declared in config/environment.schema.json (api)
+      // and read ONLY by lib/r1/config.ts.
+      'R1_STRUCTURED_BUILDER',
+      'R1_STRUCTURED_INTERVIEWS',
       // M034 Meet surface, declared in config/environment.schema.json (api) and read ONLY by
       // lib/r1/meet/config.ts (pinned by the next test).
       ...MEET_ENV_NAMES,

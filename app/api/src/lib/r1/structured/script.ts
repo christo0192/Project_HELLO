@@ -310,7 +310,7 @@ export function validateDraft(script: unknown, scorecard?: unknown): DraftResult
 export interface PublishContext {
   /** The bot is attached to a job (a live attachment). */
   attached_to_job?: boolean;
-  /** Public booking is on (`lib/r1/meet/config.ts`). */
+  /** Public booking is on (the Meet booking setting). */
   public_booking_on?: boolean;
   /** The public booking slot length in minutes (default 45). */
   public_slot_minutes?: number | null;
