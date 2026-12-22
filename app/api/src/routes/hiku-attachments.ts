@@ -8,7 +8,7 @@
  *   POST /conversations/:id/attachments   multipart, one field `file`
  *     201 { attachment: { id, filename, chars, truncated } }
  *
- * Order: the chat must be the caller's (else 404) and active (409 conversation_archived); at most 3
+ * Order: the chat must be the caller's (else 404; a deleted chat is not found either); at most 3
  * attachments per chat (409 attachment_limit) — checked BEFORE the body is read, under a per-chat lock
  * on this machine; then the body (multer, memory storage, 10 MiB, exactly one file and no other
  * field); then lib/hiku/attachments.ts (guard, scanner, parser child, 100,000 characters). A file that
@@ -83,8 +83,8 @@ export function createHikuAttachmentsRouter(rt: HikuRuntimeHandle): Router {
     try {
       await previous;
       const c = await rt.chats.getConversation(id);
-      if (!c || c.ownerId !== req.authUser?.id) return notFound(res);
-      if (c.status !== 'active') return fail(res, 409, 'conversation_archived', HIKU_UPLOAD_TEXT.archived);
+      // A deleted (hidden) chat is not found.
+      if (!c || c.ownerId !== req.authUser?.id || c.status !== 'active') return notFound(res);
       if ((await rt.setup.countAttachments(c.id)) >= HIKU_ATTACHMENTS_PER_CONVERSATION) {
         return fail(res, 409, 'attachment_limit', HIKU_UPLOAD_TEXT.tooMany);
       }

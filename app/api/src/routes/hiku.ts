@@ -17,7 +17,9 @@
  *   POST /conversations                       create a chat
  *   GET  /conversations                       my chats, most recent first
  *   GET  /conversations/:id                   one chat with its recent messages, active turn, card
- *   POST /conversations/:id/archive           archive my chat (never deletes)
+ *   PATCH /conversations/:id                  rename my chat { title } (1 to 80 characters)
+ *   DELETE /conversations/:id                 delete my chat: it is hidden, never removed (204)
+ *   POST /conversations/:id/archive           the same hide as DELETE, kept for older pages (200)
  *   POST /conversations/:id/messages          store a message (or an answer to the chat's choices) and queue a turn (202)
  *   GET  /conversations/:id/events?after=N    long-poll (design 3.8)
  *   GET  /conversations/:id/progress          setup steps (from the database, S6) and the action log
@@ -34,6 +36,7 @@ import { extractBearerToken } from '../lib/auth.js';
 import { recordAudit } from '../lib/audit.js';
 import { firstNameFromEmail } from '../lib/hiku/access.js';
 import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hiku/chat-store.js';
+import { HIKU_DEFAULT_TITLE, autoTitleFromMessage, cleanRename, isDefaultTitle } from '../lib/hiku/chat-title.js';
 import { hikuChoicesAnswerSchema, resolveChoicesAnswer } from '../lib/hiku/choices.js';
 import { declinePendingForNewMessage } from '../lib/hiku/confirm.js';
 import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
@@ -96,11 +99,18 @@ const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF
 
 /** A chat title: one line, no control characters or lone surrogates, 1 to 120 characters; else the default. */
 export function cleanTitle(raw: string | undefined): string {
-  if (typeof raw !== 'string') return 'New chat';
+  if (typeof raw !== 'string') return HIKU_DEFAULT_TITLE;
   const title = raw.replace(CONTROL_RE, ' ').replace(LONE_SURROGATE_RE, '').replace(/\s+/g, ' ').trim().slice(0, 120)
     // A cut through a surrogate pair leaves a lone half: drop it.
     .replace(LONE_SURROGATE_RE, '').trim();
-  return title === '' ? 'New chat' : title;
+  return title === '' ? HIKU_DEFAULT_TITLE : title;
+}
+
+const renameSchema = z.object({ title: z.string().max(400) }).strict();
+
+/** A chat that is hidden (deleted) is found by nobody: every route answers as for a chat that does not exist. */
+function hidden(c: HikuConversationRecord): boolean {
+  return c.status !== 'active';
 }
 
 /**
@@ -233,11 +243,45 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       return null;
     }
     const c = await rt.chats.getConversation(id);
-    if (!c || c.ownerId !== req.authUser?.id) {
+    if (!c || c.ownerId !== req.authUser?.id || hidden(c)) {
       notFound(res);
       return null;
     }
     return c;
+  }
+
+  /**
+   * Name chats that still have the default title from their first user message (one read for all of them,
+   * a conditional write each, fail-open): the automatic name of a new chat, and a one-time catch-up for
+   * chats made before names existed. Returns the records with their titles as they now are.
+   */
+  async function nameUnnamed(list: readonly HikuConversationRecord[]): Promise<HikuConversationRecord[]> {
+    const todo = list.filter((c) => c.status === 'active' && c.lastSeq > 0 && isDefaultTitle(c.title));
+    if (todo.length === 0) return [...list];
+    let firsts: Map<string, string>;
+    try {
+      firsts = await rt.chats.firstUserTexts(todo.map((c) => c.id));
+    } catch {
+      return [...list];
+    }
+    const named = new Map<string, string>();
+    await Promise.all(todo.map(async (c) => {
+      const text = firsts.get(c.id);
+      if (text === undefined) return;
+      const title = cleanTitle(autoTitleFromMessage(text));
+      if (title === HIKU_DEFAULT_TITLE) return;
+      try {
+        // Only while the title is still the default: a name the person typed is never written over.
+        if (await rt.chats.setAutoTitle(c.id, c.ownerId, title)) named.set(c.id, title);
+        else {
+          const now = await rt.chats.getConversation(c.id);
+          if (now) named.set(c.id, now.title);
+        }
+      } catch {
+        // the name shows next time
+      }
+    }));
+    return list.map((c) => (named.has(c.id) ? { ...c, title: named.get(c.id) as string } : c));
   }
 
   /** The status of an active turn: queue position, or the latest in-process status. */
@@ -281,7 +325,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     try {
       const raw = typeof req.query.limit === 'string' ? req.query.limit : '';
       const limit = /^\d{1,3}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 100 ? Number(raw) : 50;
-      const list = await rt.chats.listConversations(req.authUser!.id, limit);
+      const list = await nameUnnamed(await rt.chats.listConversations(req.authUser!.id, limit));
       res.json({ conversations: await conversationViews(rt, list) });
     } catch {
       serverError(res);
@@ -290,8 +334,9 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
 
   router.get('/conversations/:id', async (req, res) => {
     try {
-      const c = await ownConversation(req, res);
-      if (!c) return;
+      const owned = await ownConversation(req, res);
+      if (!owned) return;
+      const [c] = await nameUnnamed([owned]);
       const [messages, turn, card] = await Promise.all([
         rt.store.listRecentMessages(c.id, HIKU_MESSAGES_PAGE),
         rt.chats.activeTurn(c.id),
@@ -311,20 +356,62 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
     }
   });
 
+  /**
+   * Delete a chat: hide it. The chat row only changes its status; its messages, turns, tool calls and
+   * confirmations stay in the database as the record of what Hiku did. Refused (409, a plain sentence) while
+   * Hiku is answering in it or a confirmation card is still waiting for a decision.
+   */
+  async function hideChat(req: Request, res: Response): Promise<HikuConversationRecord | null> {
+    const c = await ownConversation(req, res);
+    if (!c) return null;
+    if (await rt.chats.activeTurn(c.id)) {
+      fail(res, 409, 'busy_conversation', HIKU_TEXT.busyConversation);
+      return null;
+    }
+    const card = await rt.store.getOpenPendingAction(c.id);
+    if (card && card.userId === req.authUser!.id && Date.parse(card.expiresAt) > rt.clock()) {
+      fail(res, 409, 'card_waiting', HIKU_TEXT.cardWaitingConversation);
+      return null;
+    }
+    const archived = await rt.chats.archiveConversation(c.id, req.authUser!.id);
+    if (!archived) {
+      // Hidden (or gone) between the read and the write: it is not found now.
+      notFound(res);
+      return null;
+    }
+    return archived;
+  }
+
+  router.delete('/conversations/:id', async (req, res) => {
+    try {
+      if (!(await hideChat(req, res))) return;
+      res.status(204).end();
+    } catch {
+      serverError(res);
+    }
+  });
+
+  // Kept for a page loaded before "Delete chat" (the same hide, the old answer).
   router.post('/conversations/:id/archive', async (req, res) => {
     try {
+      const hiddenChat = await hideChat(req, res);
+      if (!hiddenChat) return;
+      res.json({ conversation: (await conversationViews(rt, [hiddenChat]))[0] });
+    } catch {
+      serverError(res);
+    }
+  });
+
+  router.patch('/conversations/:id', async (req, res) => {
+    try {
+      const parsed = renameSchema.safeParse(req.body ?? {});
+      const title = parsed.success && !hasBadText(parsed.data.title) ? cleanRename(parsed.data.title) : null;
+      if (title === null) return fail(res, 400, 'invalid_request');
       const c = await ownConversation(req, res);
       if (!c) return;
-      if (c.status === 'archived') return res.json({ conversation: conversationView(c) });
-      if (await rt.chats.activeTurn(c.id)) return fail(res, 409, 'busy_conversation', HIKU_TEXT.busyConversation);
-      const archived = await rt.chats.archiveConversation(c.id, req.authUser!.id);
-      if (!archived) {
-        // Archived (or gone) between the read and the write: answer what it is now.
-        const now = await rt.chats.getConversation(c.id);
-        if (!now || now.ownerId !== req.authUser!.id) return notFound(res);
-        return res.json({ conversation: conversationView(now) });
-      }
-      res.json({ conversation: (await conversationViews(rt, [archived]))[0] });
+      const renamed = await rt.chats.renameConversation(c.id, req.authUser!.id, title);
+      if (!renamed) return notFound(res);
+      res.json({ conversation: (await conversationViews(rt, [renamed]))[0] });
     } catch {
       serverError(res);
     }
@@ -408,6 +495,9 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
           // keep the message; the turn goes ahead
         }
       }
+
+      // The first message names the chat (once; only while it still has the default title). Fail-open.
+      if (!repost && isDefaultTitle(c.title)) await nameUnnamed([{ ...c, lastSeq: Math.max(c.lastSeq, 1) }]);
 
       const queued = await rt.engine.enqueue({ conversationId: c.id, userId: user.id, trigger: 'message' });
       if (queued.status !== 'queued') {

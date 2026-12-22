@@ -49,7 +49,9 @@ export const HIKU_TEXT = Object.freeze({
   // NEW (S3.2 review): a live proposal while another confirmation card is still waiting in the chat.
   pendingCardExists: 'A confirmation card is already waiting in this chat. Decide on that one first.',
   // NEW (S3.2 review): a user at HIKU_MAX_ACTIVE_CONVERSATIONS open chats tries to start another.
-  tooManyConversations: 'You have a lot of open chats. Archive or reuse one before starting another.',
+  tooManyConversations: 'You have a lot of open chats. Delete one or reuse one before starting another.',
+  // NEW: deleting a chat while a confirmation card in it is still waiting for a decision.
+  cardWaitingConversation: 'A confirmation card in this chat is still waiting for your answer. Confirm it or choose Not yet, then delete the chat.',
   // NEW (R49, coordinator's wording, for owner approval): the model platform refused the step.
   modelRefused: "I can't help with that one. Ask me about your agents, screenings or interviews.",
   // NEW: a turn stopped by the cancel button.

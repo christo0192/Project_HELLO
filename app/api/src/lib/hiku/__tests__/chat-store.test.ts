@@ -76,6 +76,15 @@ describe('createSupabaseHikuChatStore against the migration', () => {
     const archive = ops.find((o) => o.kind === 'update' && o.table === 'hiku_conversations');
     expect(archive?.columns).toEqual(expect.arrayContaining(['status', 'archived_at']));
     expect(archive?.filters).toEqual(expect.arrayContaining(['id', 'owner_id', 'status']));
+    expect(await store.renameConversation('c', 'u', 'A new name')).toMatchObject({ id: 'c' });
+    expect(await store.setAutoTitle('c', 'u', 'From the first message')).toBe(true);
+    expect(await store.firstUserTexts(['c'])).toEqual(new Map([['c', 'x']]));
+    expect(await store.firstUserTexts([])).toEqual(new Map());
+    const titleWrites = ops.filter((o) => o.kind === 'update' && o.table === 'hiku_conversations' && o.columns[0] === 'title');
+    expect(titleWrites).toHaveLength(2);
+    // Both only on the owner's active chat; the automatic name also only while the title is still the default.
+    expect(titleWrites[0].filters).toEqual(expect.arrayContaining(['id', 'owner_id', 'status']));
+    expect(titleWrites[1].filters).toEqual(expect.arrayContaining(['id', 'owner_id', 'status', 'title']));
     expect(await store.listMessagesAfter('c', 0, 100)).toHaveLength(1);
     expect(await store.messageByClientId('c', 'x')).toEqual({ id: 'm', seq: 1 });
     expect(await store.activeTurn('c')).toMatchObject({ id: 't' });
@@ -113,5 +122,31 @@ describe('MemoryHikuChatStore', () => {
     expect(await chats.archiveConversation(b.id, USER_ID)).toBeNull();
     expect(await chats.countActiveConversations(USER_ID)).toBe(1);
     expect((await chats.listConversations(USER_ID, 10)).map((c) => c.title)).toEqual(['A']);
+  });
+});
+
+describe('MemoryHikuChatStore names', () => {
+  it('renames only the owner\'s active chat; the automatic name only over the default title; first user texts', async () => {
+    const mem = new MemoryHikuStore(() => Date.parse(NOW));
+    const chats = new MemoryHikuChatStore(mem);
+    const a = await chats.createConversation({ ownerId: USER_ID, kind: 'other', title: 'New chat' });
+    const typed = await chats.createConversation({ ownerId: USER_ID, kind: 'other', title: 'My own name' });
+    expect(await chats.setAutoTitle(a.id, 'someone-else', 'Nope')).toBe(false);
+    expect(await chats.setAutoTitle(typed.id, USER_ID, 'Auto')).toBe(false);
+    expect((await chats.getConversation(typed.id))?.title).toBe('My own name');
+    expect(await chats.setAutoTitle(a.id, USER_ID, 'Auto')).toBe(true);
+    // Written once: the next automatic name finds a title that is no longer the default.
+    expect(await chats.setAutoTitle(a.id, USER_ID, 'Second')).toBe(false);
+    expect(await chats.renameConversation(a.id, 'someone-else', 'Taken')).toBeNull();
+    expect(await chats.renameConversation(a.id, USER_ID, 'Renamed')).toMatchObject({ title: 'Renamed' });
+    await chats.archiveConversation(a.id, USER_ID);
+    expect(await chats.renameConversation(a.id, USER_ID, 'Late')).toBeNull();
+    expect((await chats.getConversation(a.id))?.title).toBe('Renamed');
+
+    await mem.appendMessage({ conversationId: typed.id, author: 'hiku', kind: 'text', body: 'a notice first' });
+    await mem.appendMessage({ conversationId: typed.id, author: 'user', kind: 'text', body: 'the real first question' });
+    await mem.appendMessage({ conversationId: typed.id, author: 'user', kind: 'text', body: 'second' });
+    const b = await chats.createConversation({ ownerId: USER_ID, kind: 'other', title: 'New chat' });
+    expect(await chats.firstUserTexts([typed.id, b.id])).toEqual(new Map([[typed.id, 'the real first question']]));
   });
 });
