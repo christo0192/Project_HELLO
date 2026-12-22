@@ -40,6 +40,7 @@ import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { hikuEnabledFor } from './lib/hiku/flag';
 import { calibrationEnabledFor } from './lib/calibration';
+import { useBotKnowledgeAccess } from './lib/bot-knowledge';
 
 /** Named-export wrapper for React.lazy (pages use named exports). */
 function lazyPage<T extends { [K in string]: unknown }>(
@@ -116,6 +117,8 @@ const BusinessImpactPage = lazyPage(
 );
 // Calibration (0206, dark): lazy, so nobody without the page downloads it.
 const CalibrationPage = lazyPage(() => import('./pages/CalibrationPage'), 'CalibrationPage');
+// Bot knowledge (M057): lazy, so nobody who cannot open the page downloads it.
+const BotKnowledgePage = lazyPage(() => import('./pages/BotKnowledgePage'), 'BotKnowledgePage');
 
 /**
  * Post-SSO landing. A full-page identity-provider round trip destroys router
@@ -164,6 +167,24 @@ export function CalibrationGate() {
   const { me, isLoading, isRoleLoading } = useAuth();
   if (isLoading || isRoleLoading) return null;
   if (!calibrationEnabledFor(me)) return <CatchAll />;
+  return <Outlet />;
+}
+
+/**
+ * Bot knowledge (M057): admins, and interviewers only while an admin has turned on "Let TAs use this
+ * page" (the overview answers them; a 403 means no access). For everyone else, and while the server's
+ * WHATSAPP_KNOWLEDGE_ENABLED is off (the overview answers `armed: false`), `/bot-knowledge` is any
+ * unknown path: the catch-all. A viewer and the shared viewer are sent there with no request. Waits while
+ * the session, GET /api/me or the overview is still being read.
+ */
+export function BotKnowledgeGate() {
+  const { role, isLoading, isRoleLoading } = useAuth();
+  const settled = !isLoading && !isRoleLoading;
+  const access = useBotKnowledgeAccess(settled ? role : null);
+  if (!settled) return null;
+  if (role !== 'admin' && role !== 'interviewer') return <CatchAll />;
+  if (access === null) return null;
+  if (!access) return <CatchAll />;
   return <Outlet />;
 }
 
@@ -329,6 +350,16 @@ export default function App() {
           <Route element={<ProtectedRoute />}>
             <Route element={<Layout />}>
               <Route path="/calibration" element={<CalibrationPage />} />
+            </Route>
+          </Route>
+        </Route>
+
+        {/* Bot knowledge (M057) — the gate first (without access: the catch-all), then the sign-in check,
+            then the shell. The API checks every call again. */}
+        <Route element={<BotKnowledgeGate />}>
+          <Route element={<ProtectedRoute />}>
+            <Route element={<Layout />}>
+              <Route path="/bot-knowledge" element={<BotKnowledgePage />} />
             </Route>
           </Route>
         </Route>

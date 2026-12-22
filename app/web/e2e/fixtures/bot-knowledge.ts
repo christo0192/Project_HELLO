@@ -1,0 +1,501 @@
+/**
+ * Bot knowledge (M057) for the e2e router, by the shapes in src/lib/bot-knowledge-types.ts.
+ *
+ * DEFAULT: `GET /api/bot-knowledge/overview` answers `{armed: false}` for every spec, so the admin
+ * sidebar and every existing spec stay exactly as before (an unmocked call would answer 500 and fail
+ * them all). `armBotKnowledge(db)` turns the page on for one page's dataset only (bot-knowledge.e2e.ts),
+ * with optional seeded items, questions and history.
+ *
+ * The role comes from `db.me.role`: an interviewer is answered 403 unless the settings row has
+ * `ta_access`; pay and all-jobs items need an admin to go live (`forbidden_scope`), as the SQL does.
+ * Writes change the state, so a reload shows them. Every person, job and message is invented.
+ */
+import type {
+  KnowledgeBlock,
+  KnowledgeBot,
+  KnowledgeHeading,
+  KnowledgeItem,
+  KnowledgeJob,
+  KnowledgeOverview,
+  KnowledgePool,
+  KnowledgeQuestionGroup,
+  KnowledgeRevision,
+  KnowledgeSettings,
+  KnowledgeTryResponse,
+} from '../../src/lib/bot-knowledge-types';
+import type { Dataset } from './data';
+import { FROZEN_NOW_MS } from './env';
+
+interface MockRequest {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  params: Record<string, string>;
+  body: Record<string, unknown> | null;
+}
+interface MockResponse {
+  status: number;
+  json?: unknown;
+}
+type Handler = (req: MockRequest, db: Dataset) => MockResponse;
+
+const ok = (json: unknown): MockResponse => ({ status: 200, json });
+const iso = (minutesAgo: number) => new Date(FROZEN_NOW_MS - minutesAgo * 60_000).toISOString();
+
+export const BK_JOB_SALES = '5b000000-0000-4000-8000-000000000001';
+export const BK_JOB_BDA = '5b000000-0000-4000-8000-000000000002';
+export const BK_LONG_JOB = 'Senior Inside Sales Associate for the Bengaluru Whitefield Enterprise Accounts Programme Team';
+export const BK_ITEM_ALL_JOBS = '5b000000-0000-4000-8000-000000000101';
+export const BK_ITEM_LIVE = '5b000000-0000-4000-8000-000000000102';
+export const BK_ITEM_ALL_JOBS_DRAFT = '5b000000-0000-4000-8000-000000000103';
+export const BK_QUESTION = '5b000000-0000-4000-8000-000000000201';
+export const BK_PAY_TEXT = 'Fixed pay is 3.5 to 5 LPA plus monthly incentives.';
+
+const JOBS: KnowledgeJob[] = [
+  { id: BK_JOB_BDA, name: 'Business Development Associate', status: 'active' },
+  { id: BK_JOB_SALES, name: BK_LONG_JOB, status: 'active' },
+];
+
+const MAX_ITEMS = 40;
+const MAX_CHARS = 8000;
+
+interface BkState {
+  armed: boolean;
+  settings: KnowledgeSettings;
+  items: KnowledgeItem[];
+  revisions: KnowledgeRevision[];
+  groups: KnowledgeQuestionGroup[];
+  dismissed: Set<string>;
+  /** The bodies of every write, for a spec to read. */
+  writes: Array<{ method: string; path: string; body: Record<string, unknown> | null }>;
+  seq: number;
+}
+
+const STATES = new WeakMap<Dataset, BkState>();
+
+function fresh(): BkState {
+  return {
+    armed: false,
+    settings: { enabled: true, pay_allowed: false, website: null, ta_access: false, version: 1, updated_at: iso(600), updated_by_name: null },
+    items: [],
+    revisions: [],
+    groups: [],
+    dismissed: new Set(),
+    writes: [],
+    seq: 1000,
+  };
+}
+
+function stateOf(db: Dataset): BkState {
+  let s = STATES.get(db);
+  if (!s) {
+    s = fresh();
+    STATES.set(db, s);
+  }
+  return s;
+}
+
+function mint(s: BkState): string {
+  s.seq += 1;
+  return `5b000000-0000-4000-8000-${String(s.seq).padStart(12, '0')}`;
+}
+
+function jobTitle(id: string | null): string | null {
+  return id === null ? null : JOBS.find((j) => j.id === id)?.name ?? null;
+}
+
+function itemOf(
+  s: BkState,
+  fields: { id?: string; bot: KnowledgeBot; job_mapping_id: string | null; heading: KnowledgeHeading; question: string | null; body: string },
+  minutesAgo: number,
+): KnowledgeItem {
+  return {
+    id: fields.id ?? mint(s),
+    bot: fields.bot,
+    job_mapping_id: fields.job_mapping_id,
+    job_title: jobTitle(fields.job_mapping_id),
+    heading: fields.heading,
+    kind: fields.question ? 'qa' : 'note',
+    question: fields.question,
+    body: fields.body,
+    status: 'draft',
+    version: 1,
+    live: null,
+    has_changes: false,
+    needs_admin: fields.heading === 'pay' || fields.job_mapping_id === null,
+    source_question_id: null,
+    created_at: iso(minutesAgo),
+    updated_at: iso(minutesAgo),
+    updated_by_name: 'Sample Admin',
+  };
+}
+
+function settle(item: KnowledgeItem): KnowledgeItem {
+  const live = item.live;
+  item.has_changes =
+    item.status === 'live' && live !== null &&
+    (live.bot !== item.bot || live.job_mapping_id !== item.job_mapping_id || live.heading !== item.heading || live.question !== item.question || live.body !== item.body);
+  item.needs_admin =
+    item.heading === 'pay' || item.job_mapping_id === null ||
+    (item.status === 'live' && live !== null && (live.heading === 'pay' || live.job_mapping_id === null));
+  item.kind = item.question ? 'qa' : 'note';
+  item.job_title = jobTitle(item.job_mapping_id);
+  return item;
+}
+
+function record(s: BkState, item: KnowledgeItem, action: KnowledgeRevision['action'], minutesAgo = 0, restoredFrom: string | null = null) {
+  const prev = s.revisions.find((r) => r.item_id === item.id) ?? null;
+  s.revisions.unshift({
+    id: mint(s),
+    item_id: item.id,
+    item_version: item.version,
+    action,
+    at: iso(minutesAgo),
+    actor_name: 'Sample Admin',
+    bot: item.bot,
+    job_mapping_id: item.job_mapping_id,
+    job_title: item.job_title,
+    heading: item.heading,
+    question: item.question,
+    body: item.body,
+    status: item.status,
+    restored_from: restoredFrom,
+    previous: prev ? { question: prev.question, body: prev.body } : null,
+  });
+}
+
+function goLive(item: KnowledgeItem, minutesAgo = 0) {
+  item.live = {
+    bot: item.bot,
+    job_mapping_id: item.job_mapping_id,
+    heading: item.heading,
+    kind: item.question ? 'qa' : 'note',
+    question: item.question,
+    body: item.body,
+    at: iso(minutesAgo),
+    by_name: 'Sample Admin',
+  };
+  item.status = 'live';
+  item.version += 1;
+  settle(item);
+}
+
+/**
+ * Turns the page on for this dataset. `seed: true` adds an all-jobs live item (made live by an admin),
+ * a one-job live item with an edit in its history, an all-jobs draft, one unanswered question group and
+ * pay switched on. `enabled: false` starts with the area switched off (it ships on).
+ */
+export function armBotKnowledge(db: Dataset, options: { seed?: boolean; taAccess?: boolean; enabled?: boolean } = {}): void {
+  const s = stateOf(db);
+  s.armed = true;
+  s.settings.ta_access = options.taAccess === true;
+  if (options.enabled === false) s.settings.enabled = false;
+  if (!options.seed) return;
+  s.settings.pay_allowed = true;
+  const allJobs = itemOf(s, { id: BK_ITEM_ALL_JOBS, bot: 'both', job_mapping_id: null, heading: 'company', question: 'Is this a real company?', body: 'We are a registered company hiring for sales roles across India.' }, 300);
+  record(s, allJobs, 'create', 300);
+  goLive(allJobs, 290);
+  record(s, allJobs, 'make_live', 290);
+  const timings = itemOf(s, { id: BK_ITEM_LIVE, bot: 'christy', job_mapping_id: BK_JOB_BDA, heading: 'timings', question: null, body: 'The working day is 10 am to 7 pm, Monday to Saturday.' }, 240);
+  record(s, timings, 'create', 240);
+  timings.body = 'The working day is 10 am to 7 pm, Monday to Friday, with one Saturday a month.';
+  timings.version += 1;
+  record(s, timings, 'edit', 200);
+  goLive(timings, 180);
+  record(s, timings, 'make_live', 180);
+  const notice = itemOf(s, { id: BK_ITEM_ALL_JOBS_DRAFT, bot: 'both', job_mapping_id: null, heading: 'other', question: 'Is my notice period ok?', body: 'Notice periods of up to 60 days are fine for these roles.' }, 120);
+  record(s, notice, 'create', 120);
+  s.items.push(allJobs, timings, notice);
+  s.groups = [
+    {
+      topic: 'salary',
+      heading: 'pay',
+      count: 3,
+      candidates: 2,
+      christy: 0,
+      lexy: 3,
+      last_at: iso(45),
+      questions: [{ id: BK_QUESTION, bot: 'lexy', job_mapping_id: BK_JOB_SALES, job_title: BK_LONG_JOB, created_at: iso(45) }],
+    },
+  ];
+}
+
+/** What the page wrote (POST and PUT), in order. */
+export function bkWrites(db: Dataset): ReadonlyArray<{ method: string; path: string; body: Record<string, unknown> | null }> {
+  return stateOf(db).writes;
+}
+
+function pools(s: BkState): KnowledgePool[] {
+  const out: KnowledgePool[] = [];
+  for (const bot of ['christy', 'lexy'] as const) {
+    for (const job of [null, ...JOBS.map((j) => j.id)]) {
+      let items = 0;
+      let chars = 0;
+      for (const it of s.items) {
+        const live = it.status === 'live' ? it.live : null;
+        if (!live || live.heading === 'pay') continue;
+        if (live.bot !== bot && live.bot !== 'both') continue;
+        if (live.job_mapping_id !== null && live.job_mapping_id !== job) continue;
+        items += 1;
+        chars += (live.question ?? '').length + live.body.length;
+      }
+      if (items > 0) out.push({ bot, job_mapping_id: job, items, chars });
+    }
+  }
+  return out;
+}
+
+function overview(s: BkState, role: 'admin' | 'interviewer'): KnowledgeOverview {
+  const count = (st: string) => s.items.filter((i) => i.status === st).length;
+  return {
+    armed: true,
+    deployed: true,
+    role,
+    settings: s.settings,
+    counts: { draft: count('draft'), live: count('live'), live_with_changes: s.items.filter((i) => i.has_changes).length, archived: count('archived') },
+    jobs: JOBS,
+    pools: pools(s),
+    limits: { max_items: MAX_ITEMS, max_chars: MAX_CHARS, body_max: 1200, pay_body_max: 400, question_max: 300 },
+    open_questions: s.groups.reduce((n, g) => n + g.questions.filter((q) => !s.dismissed.has(q.id)).length, 0),
+  };
+}
+
+const BLOCK_RULES: Array<[RegExp, KnowledgeBlock['reason'], string]> = [
+  [/\btell\s+candidates\b|\bignore\b|\byou must\b/i, 'to_the_bot', "Write facts a candidate can read, not instructions for the bot (for example not 'tell candidates' or 'ignore')."],
+  [/\bselected\b|\bresults?\b/i, 'results', 'This talks about selection or results. The bots never say who is selected or when results come.'],
+  [/https?:\/\/|www\./i, 'link', 'Remove the link or web address. An admin sets the official website in Settings, and the bot sends it itself.'],
+  [/\bwe will call you\b|\bguarantee/i, 'promise', 'This promises something (a job, an offer, a call or a reply from someone). The bots never promise anything.'],
+];
+
+function check(heading: string, bot: string, question: string | null, body: string): KnowledgeBlock[] {
+  const out: KnowledgeBlock[] = [];
+  for (const [field, text] of [['question', question ?? ''], ['body', body]] as const) {
+    for (const [re, reason, message] of BLOCK_RULES) if (re.test(text)) out.push({ reason, field, message });
+    if (heading !== 'pay' && /\b\d+(?:\.\d+)?\s?(?:l|lpa|k)\b|\bsalary\b.*\d/i.test(text)) {
+      out.push({ reason: 'money_shorthand', field, message: 'This looks like a pay figure (for example 4.5L, 6 LPA, 20% or OTE). Pay can only go under the Pay heading.' });
+    }
+  }
+  if (heading === 'the_call' && bot !== 'christy') out.push({ reason: 'wrong_heading', field: 'body', message: "'The phone call' is for Christy only." });
+  if (heading === 'the_interview' && bot !== 'lexy') out.push({ reason: 'wrong_heading', field: 'body', message: "'The interview' is for Lexy only." });
+  return out;
+}
+
+function roleOf(db: Dataset): 'admin' | 'interviewer' | 'viewer' {
+  const role = (db.me as { role?: string }).role;
+  return role === 'interviewer' || role === 'viewer' ? role : 'admin';
+}
+
+/** The router-wide gate of the API (section 3.8): viewers never; interviewers only with ta_access. */
+function gate(db: Dataset, s: BkState): MockResponse | null {
+  const role = roleOf(db);
+  if (role === 'viewer') return { status: 403, json: { error: 'admin_only' } };
+  if (role === 'interviewer' && !s.settings.ta_access) return { status: 403, json: { error: 'admin_only' } };
+  if (!s.armed) return { status: 503, json: { error: 'not_armed' } };
+  return null;
+}
+
+function guarded(handler: (req: MockRequest, s: BkState, db: Dataset) => MockResponse): Handler {
+  return (req, db) => {
+    const s = stateOf(db);
+    const refused = gate(db, s);
+    if (refused) return refused;
+    if (req.method === 'POST' || req.method === 'PUT') s.writes.push({ method: req.method, path: req.path, body: req.body });
+    return handler(req, s, db);
+  };
+}
+
+function find(s: BkState, id: string): KnowledgeItem | undefined {
+  return s.items.find((i) => i.id === id);
+}
+
+function versionGuard(item: KnowledgeItem, body: Record<string, unknown> | null): MockResponse | null {
+  return Number(body?.expected_version) === item.version ? null : { status: 409, json: { error: 'version_conflict', version: item.version } };
+}
+
+function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTryResponse {
+  const chat = Array.isArray(body?.chat) ? (body?.chat as Array<{ from: string; text: string }>) : [];
+  const last = chat[chat.length - 1]?.text ?? '';
+  const bot = body?.bot === 'lexy' ? 'lexy' : 'christy';
+  const job = typeof body?.job_mapping_id === 'string' ? body.job_mapping_id : null;
+  const useDrafts = body?.use === 'draft';
+  const given = s.items
+    .filter((i) => i.status !== 'archived' && (useDrafts || i.status === 'live'))
+    .filter((i) => i.bot === bot || i.bot === 'both')
+    .filter((i) => i.job_mapping_id === null || i.job_mapping_id === job)
+    .filter((i) => i.heading !== 'pay');
+  const items_given = given.map((i) => ({ id: i.id, heading: i.heading, label: i.question ?? i.body.slice(0, 40) }));
+  if (/salary|pay/i.test(last)) {
+    return {
+      outcome: 'reply',
+      messages: [
+        { by: 'bot', text: 'Good question. Here is what I can share about pay.' },
+        { by: 'code', text: BK_PAY_TEXT },
+      ],
+      items_given,
+      pay_item_id: '5b000000-0000-4000-8000-000000000901',
+      website_sent: false,
+      dropped: [{ text: 'You will surely be selected for this role.', reason: 'filter_promise', message: 'A promise' }],
+      would_list_question: false,
+      ms: 1840,
+      prompt_version: 'test-k1',
+      enabled: s.settings.enabled,
+    };
+  }
+  return {
+    outcome: 'reply',
+    messages: [{ by: 'bot', text: 'The phone call takes about 10 minutes. Anything else I can help with?' }],
+    items_given,
+    pay_item_id: null,
+    website_sent: false,
+    dropped: [],
+    would_list_question: false,
+    ms: 920,
+    prompt_version: 'test-k1',
+    enabled: s.settings.enabled,
+  };
+}
+
+export function botKnowledgeRoutes(): Array<[string, string, Handler]> {
+  return [
+    ['GET', '/api/bot-knowledge/overview', (_r, db) => {
+      const s = stateOf(db);
+      const role = roleOf(db);
+      if (role === 'viewer' || (role === 'interviewer' && !s.settings.ta_access)) return { status: 403, json: { error: 'admin_only' } };
+      if (!s.armed) return ok({ armed: false });
+      return ok(overview(s, role));
+    }],
+    ['GET', '/api/bot-knowledge/items', guarded(({ query }, s) => {
+      const bot = query.get('bot');
+      const job = query.get('job');
+      const archived = query.get('archived') === '1';
+      const items = s.items
+        .filter((i) => archived || i.status !== 'archived')
+        .filter((i) => !bot || i.bot === bot || i.bot === 'both')
+        .filter((i) => !job || i.job_mapping_id === job || i.job_mapping_id === null);
+      return ok({ items, total: items.length });
+    })],
+    ['POST', '/api/bot-knowledge/check', guarded(({ body }) =>
+      ok({ blocked: check(String(body?.heading), String(body?.bot), (body?.question as string | null) ?? null, String(body?.body ?? '')) }),
+    )],
+    ['POST', '/api/bot-knowledge/items', guarded(({ body }, s) => {
+      const blocked = check(String(body?.heading), String(body?.bot), (body?.question as string | null) ?? null, String(body?.body ?? ''));
+      if (blocked.length) return { status: 422, json: { error: 'blocked_text', reasons: blocked } };
+      const item = itemOf(s, {
+        bot: body?.bot as KnowledgeBot,
+        job_mapping_id: (body?.job_mapping_id as string | null) ?? null,
+        heading: body?.heading as KnowledgeHeading,
+        question: (body?.question as string | null) ?? null,
+        body: String(body?.body ?? ''),
+      }, 0);
+      item.source_question_id = (body?.source_question_id as string | null) ?? null;
+      s.items.push(item);
+      record(s, item, 'create');
+      return { status: 201, json: { item } };
+    })],
+    ['PUT', '/api/bot-knowledge/items/:id', guarded(({ params, body }, s) => {
+      const item = find(s, params.id);
+      if (!item) return { status: 404, json: { error: 'not_found', what: 'item' } };
+      const stale = versionGuard(item, body);
+      if (stale) return stale;
+      const blocked = check(String(body?.heading), String(body?.bot), (body?.question as string | null) ?? null, String(body?.body ?? ''));
+      if (blocked.length) return { status: 422, json: { error: 'blocked_text', reasons: blocked } };
+      Object.assign(item, {
+        bot: body?.bot,
+        job_mapping_id: (body?.job_mapping_id as string | null) ?? null,
+        heading: body?.heading,
+        question: (body?.question as string | null) ?? null,
+        body: String(body?.body ?? ''),
+        updated_at: iso(0),
+      });
+      item.version += 1;
+      settle(item);
+      record(s, item, 'edit');
+      return ok({ item });
+    })],
+    ['POST', '/api/bot-knowledge/items/:id/live', guarded(({ params, body }, s, db) => {
+      const item = find(s, params.id);
+      if (!item) return { status: 404, json: { error: 'not_found', what: 'item' } };
+      const stale = versionGuard(item, body);
+      if (stale) return stale;
+      if (item.needs_admin && roleOf(db) !== 'admin') return { status: 403, json: { error: 'forbidden_scope', needs: 'admin' } };
+      if (item.status === 'live' && !item.has_changes) return ok({ item, unchanged: true });
+      goLive(item);
+      record(s, item, 'make_live');
+      if (item.source_question_id) s.dismissed.add(item.source_question_id);
+      return ok({ item });
+    })],
+    ['POST', '/api/bot-knowledge/items/:id/archive', guarded(({ params, body }, s, db) => {
+      const item = find(s, params.id);
+      if (!item) return { status: 404, json: { error: 'not_found', what: 'item' } };
+      const stale = versionGuard(item, body);
+      if (stale) return stale;
+      if (item.status === 'live' && item.live && (item.live.heading === 'pay' || item.live.job_mapping_id === null) && roleOf(db) !== 'admin') {
+        return { status: 403, json: { error: 'forbidden_scope', needs: 'admin' } };
+      }
+      item.status = 'archived';
+      item.live = null;
+      item.version += 1;
+      settle(item);
+      record(s, item, 'archive');
+      return ok({ item });
+    })],
+    ['POST', '/api/bot-knowledge/items/:id/restore', guarded(({ params, body }, s) => {
+      const item = find(s, params.id);
+      if (!item) return { status: 404, json: { error: 'not_found', what: 'item' } };
+      const stale = versionGuard(item, body);
+      if (stale) return stale;
+      const rev = s.revisions.find((r) => r.id === body?.revision_id && r.item_id === item.id);
+      if (!rev) return { status: 404, json: { error: 'not_found', what: 'revision' } };
+      Object.assign(item, { bot: rev.bot, job_mapping_id: rev.job_mapping_id, heading: rev.heading, question: rev.question, body: rev.body });
+      if (item.status === 'archived') item.status = 'draft';
+      item.version += 1;
+      settle(item);
+      record(s, item, 'restore', 0, rev.id);
+      return ok({ item });
+    })],
+    ['GET', '/api/bot-knowledge/items/:id/history', guarded(({ params }, s) =>
+      ok({ items: s.revisions.filter((r) => r.item_id === params.id), next_cursor: null }),
+    )],
+    ['GET', '/api/bot-knowledge/history', guarded((_r, s) => ok({ items: s.revisions, next_cursor: null }))],
+    ['GET', '/api/bot-knowledge/questions', guarded((_r, s) => {
+      const groups = s.groups
+        .map((g) => ({ ...g, questions: g.questions.filter((q) => !s.dismissed.has(q.id)) }))
+        .filter((g) => g.questions.length > 0);
+      return ok({ since: iso(30 * 24 * 60), total: groups.reduce((n, g) => n + g.questions.length, 0), groups });
+    })],
+    ['GET', '/api/bot-knowledge/questions/:id/words', guarded(({ params }) =>
+      ok({
+        id: params.id,
+        bot: 'lexy',
+        topic: 'salary',
+        heading: 'pay',
+        job_title: BK_LONG_JOB,
+        created_at: iso(45),
+        text: 'Hi [name] here, what is the fixed salary and is there a joining bonus? My number is [number].',
+      }),
+    )],
+    ['POST', '/api/bot-knowledge/questions/:id/dismiss', guarded(({ params }, s) => {
+      s.dismissed.add(params.id);
+      return ok({ ok: true });
+    })],
+    ['PUT', '/api/bot-knowledge/settings', guarded(({ body }, s, db) => {
+      if (roleOf(db) !== 'admin') return { status: 403, json: { error: 'admin_only' } };
+      if (Number(body?.expected_version) !== s.settings.version) return { status: 409, json: { error: 'version_conflict', version: s.settings.version } };
+      const website = body?.website === null ? null : String(body?.website ?? '');
+      if (website !== null && !/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[A-Za-z0-9._~/-]*)?$/.test(website)) {
+        return { status: 400, json: { error: 'invalid_request', field: 'website' } };
+      }
+      s.settings = {
+        enabled: body?.enabled === true,
+        pay_allowed: body?.pay_allowed === true,
+        ta_access: body?.ta_access === true,
+        website,
+        version: s.settings.version + 1,
+        updated_at: iso(0),
+        updated_by_name: 'Sample Admin',
+      };
+      return ok({ settings: s.settings });
+    })],
+    ['POST', '/api/bot-knowledge/try', guarded(({ body }, s) => ok(tryReply(s, body)))],
+  ];
+}
