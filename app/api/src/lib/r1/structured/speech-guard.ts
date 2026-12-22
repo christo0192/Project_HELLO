@@ -183,8 +183,14 @@ export const PAY_DATE_WORDS = [
 /** "notice" is a pay/date word only in these phrases. */
 export const NOTICE_PHRASES = ['notice period', 'serving notice', 'your notice', 'the notice'] as const;
 
-/** Offer phrases: refused in any sentence (the bare word "offer" is not refused). */
-export const OFFER_PHRASES = ['we offer', 'we can offer', 'i can offer'] as const;
+/**
+ * Offer phrases: Lexy making, extending or promising an offer; refused in any sentence, statement
+ * or question. The bare word "offer" is not refused ("Do you have another offer?").
+ */
+export const OFFER_PHRASES = [
+  'we offer', 'we can offer', 'i can offer', 'make you an offer', 'extend an offer', 'extend you an offer',
+  'offer you', 'offer letter', 'an offer from us',
+] as const;
 
 /** First-person offer or commitment phrases: a pay/date question carrying one is refused. */
 export const COMMITMENT_PHRASES = [

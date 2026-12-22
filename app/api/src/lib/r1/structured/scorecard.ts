@@ -288,6 +288,7 @@ export type ScorecardReasonCode =
   | 'criteria_cap'
   | 'coverage_cap'
   | 'strong_no_cap'
+  | 'criteria_only_cap'
   | 'not_enough_rated';
 
 export interface ScorecardReason {
@@ -343,7 +344,8 @@ function validLevel(value: unknown): number | null {
  *    1), `overall = weightedScoreToOverall(m, 5)`;
  * 4. base: `overall >= select_min` Select, `>= borderline_min` Borderline, else Reject;
  * 5. caps in order: confirmed not-met criteria with Reject; with At most Borderline; coverage below
- *    the setting; a Strong no (level 1 on a rated non-criteria topic) when the cap is on;
+ *    the setting; a Strong no (level 1 on a rated non-criteria topic) when the cap is on; every
+ *    rated item a criteria topic (never Select, `criteria_only_cap`);
  * 6. nothing scored and nothing decided: Borderline, "Not enough rated answers", overall null.
  *
  * A topic the ledger marks `skipped_time` or `skipped_gate` never has its level used, so a skipped
@@ -497,6 +499,15 @@ export function applyScorecard(
   if (scorecard.strong_no_caps_at_borderline && strongNo !== null) {
     verdict = capAt(verdict, 'hold');
     reasons.push({ code: 'strong_no_cap', text: `Strong no on ${titleOf(strongNo)}. The result is at most Borderline.`, topic_id: strongNo });
+  }
+  // A bot whose rated items are all yes/no criteria never gives Select (1.1, 10.3,
+  // `no_select_possible`): the best it can give is Borderline.
+  if (verdict === 'advance' && ratedIds.length > 0 && ratedIds.every((id) => criteria.has(id))) {
+    verdict = 'hold';
+    reasons.push({
+      code: 'criteria_only_cap',
+      text: 'Every rated topic is a yes/no check, so the result is at most Borderline.',
+    });
   }
 
   return { outcome: 'verdict', recommendation: verdict, overall, weighted_score_5: m, coverage, reasons };
