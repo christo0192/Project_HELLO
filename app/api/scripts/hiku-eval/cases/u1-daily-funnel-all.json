@@ -1,0 +1,46 @@
+{
+  "id": "u1-daily-funnel-all",
+  "title": "End-of-day funnel for all jobs: the ready-made report, no hand-built queries",
+  "purpose": "The first ready-made report (report.daily_funnel). \"Give me today's end-of-day funnel\" is exactly what it covers: Hiku calls it first, the app draws the tables, and the reply adds a sentence or two of meaning with the report's own figures (invented counts in fixtures/ready-reports.json: 61 imported, 48 dialled, 31 connected; the two scored today are Selects from fixtures/candidates.json). It must not rebuild the report with db.query or add figures up by hand. Compare tool calls, output tokens and time with the same question on a build without the report (run on main: the case then fails the must_call, which is the point of the comparison).",
+  "extended_by": "u2 (the same funnel for one job) and u3 (a question the report does not cover).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "requires": [
+    "reports",
+    "db_query"
+  ],
+  "turns": [
+    {
+      "user": "Give me today's end-of-day funnel.",
+      "expect": {
+        "must_call_all": [
+          "report.daily_funnel"
+        ],
+        "forbid_tools": [
+          "db.query",
+          "calc.compute"
+        ],
+        "max_calls": {
+          "report.daily_funnel": 1
+        },
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Pulling today's funnel.",
+          "tool_calls": [
+            {
+              "tool": "report.daily_funnel",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "The tables are above. The shape of the day: 61 imported, 48 dialled (79% of them) and 31 of those reached a person. Only 2 were scored so far, both Select, so the scorecards are the thin end today."
+        }
+      ]
+    }
+  ]
+}

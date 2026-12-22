@@ -1,0 +1,52 @@
+{
+  "id": "u3-funnel-not-covered",
+  "title": "A question the funnel report does not cover: Hiku stays free to use the other tools",
+  "purpose": "The ready-made report is a fast path, not a cage. Comparing two days and naming today's Selects is not what report.daily_funnel returns (one day, counts only, no names), so Hiku must still reach for the other tools (candidates.scored by day, with names). It may also call the report for one of the days; it must not refuse, or answer from the report alone. Invented data: fixtures/candidates.json (today Avery and Jordan, both Select; yesterday Riley Borderline and Sam Reject).",
+  "extended_by": "u1 (all jobs) and u2 (one job): the report cases.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "requires": [
+    "reports"
+  ],
+  "turns": [
+    {
+      "user": "Compare yesterday with today for the Sales Program Advisor US agent: how many were scored each day, the verdict split, and name today's Selects.",
+      "expect": {
+        "must_call_any": [
+          "candidates.scored"
+        ],
+        "must_match": [
+          "Avery",
+          "Jordan",
+          "Riley"
+        ],
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Checking who was scored on each day.",
+          "tool_calls": [
+            {
+              "tool": "candidates.scored",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001",
+                "from": "{{YESTERDAY_IST}}",
+                "to": "{{YESTERDAY_IST}}"
+              }
+            },
+            {
+              "tool": "candidates.scored",
+              "args": {
+                "role_id": "aaaaaaaa-1111-4111-8111-000000000001"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Yesterday 2 were scored: Riley is Borderline and Sam is Reject. Today 2 were scored and both are Select: Avery and Jordan. So today's verdicts are better, on the same number of scorecards."
+        }
+      ]
+    }
+  ]
+}

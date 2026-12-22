@@ -1,0 +1,13 @@
+{
+  "_comment": "Invented database counts for the ready-made reports (report.daily_funnel). The fake reader (fixture-ready-reports.ts) answers the report's fixed queries from here, by scope: an Ashby job mapping id, an agent id, or all jobs. No real person, job or id.",
+  "daily_funnel": {
+    "all": { "imported": 61, "dialled": 48, "connected": 31 },
+    "jobs": {
+      "ffffffff-6666-4666-8666-000000000001": { "imported": 14, "dialled": 11, "connected": 7 },
+      "ffffffff-6666-4666-8666-000000000003": { "imported": 9, "dialled": 8, "connected": 0 }
+    },
+    "agents": {
+      "aaaaaaaa-1111-4111-8111-000000000001": { "imported": 22, "dialled": 17, "connected": 12 }
+    }
+  }
+}

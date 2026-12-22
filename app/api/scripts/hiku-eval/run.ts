@@ -67,6 +67,7 @@ import {
   type TraceStep,
   type TraceTool,
 } from './checks.js';
+import { fixtureReadyDb } from './fixture-ready-reports.js';
 import { fixtureReviewService } from './fixture-reviews.js';
 import { FixtureRouteClient, fixturePipelineReader, istToday, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
 import { resolveChoicesAnswer } from '../../src/lib/hiku/choices.js';
@@ -570,6 +571,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     },
     // Calibration slice 1: job.pipeline's phone facts from fixtures/pipeline.json (invented people).
     pipeline: { facts: fixturePipelineReader(ctx.fixturesDir) },
+    // Ready-made reports: the real report over a fake database reader (fixtures/ready-reports.json), on the db_query switch as in production.
+    readyReports: { db: () => fixtureReadyDb(ctx.fixturesDir), dbReadsOn: () => ctx.config.capabilities.db_query === true },
     ...(continuous ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
     // M047 S5: the review tools exist on the continuous engine only, over fixtures/reviews.json.
     ...(continuous && ctx.config.capabilities.reviews === true
