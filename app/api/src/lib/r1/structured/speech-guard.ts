@@ -901,7 +901,8 @@ export function speakableRemainder(text: string, mode: SpeechGuardMode = 'questi
 
 /**
  * G7.6: the after-call audit of one Lexy turn. Every sentence is checked with the strict
- * statement-mode rules, plus `company_assertion` (a `COMPANY_SUBJECTS` subject with a pay word, a
+ * statement-mode rules and the question-mode pay things, date things, notice phrases, promises
+ * and offers, plus `company_assertion` (a company-side subject (`hasCompanySubject`) with a pay word, a
  * date word or an `AUDIT_TERMS_WORDS` word) and `instruction` (instruction echo or a mixed-script
  * word). Flags come in a fixed order, each once. Never throws; reads at most `HELPER_MAX_CHARS`.
  * Lines read from the TA's facts box are excluded by the caller.
@@ -914,16 +915,18 @@ export function auditSpokenTurn(text: string): { flags: AuditFlag[] } {
     for (const raw of guardSentences(stripFormatCharacters(text))) {
       const sentence = foldSpeech(raw);
       const flags = strictSentenceFlags(sentence);
-      if (flags.pay) found.add('pay');
-      if (flags.dates) found.add('dates');
-      if (flags.promise) found.add('promise');
+      // The audit also counts every question-mode pay thing and date thing, so whatever the live
+      // guard refuses for pay or dates is flagged too (G7.6: every leak is flagged).
+      if (flags.pay || hasPayThing(sentence)) found.add('pay');
+      if (flags.dates || hasDateThing(sentence) || NOTICE_RE.test(sentence)) found.add('dates');
+      if (flags.promise || isPromiseOrOffer(sentence)) found.add('promise');
       if (flags.grading) found.add('scoring');
       if (flags.praise) found.add('praise');
       if (flags.instruction) found.add('instruction');
       if (
-        (COMPANY_RE.test(sentence) || COMPANY_PAY_ASSERTION_RE.test(sentence) || DATE_ASSERTION_RE.test(sentence))
+        hasCompanySubject(sentence)
         && (PAY_WORDS_RE.test(sentence) || DATE_RE.test(sentence) || DATE_STATEMENT_EXTRA_RE.test(sentence)
-          || AUDIT_TERMS_RE.test(sentence) || hasPayAmount(sentence))
+          || AUDIT_TERMS_RE.test(sentence) || hasPayThing(sentence) || hasDateThing(sentence))
       ) found.add('company_assertion');
     }
     const order: AuditFlag[] = ['pay', 'dates', 'promise', 'scoring', 'praise', 'company_assertion', 'instruction'];
