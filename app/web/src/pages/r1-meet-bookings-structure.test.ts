@@ -175,9 +175,9 @@ describe('the Meet staff surfaces keep to their boundary', () => {
     const page = code(read(PAGE));
     expect(page).toMatch(/import \{ api \} from '\.\.\/api';/);
     expect(members(page)).toEqual(['listR1MeetBookings', 'setR1MeetStaffTrial']);
-    // The write is offered to admins only, and its answer goes through the strict reader too.
-    expect(page).toContain("const isAdmin = useAuthRole() === 'admin';");
-    expect(page).toContain('onStaffTrialChange={isAdmin ? changeStaffTrial : undefined}');
+    // The write is offered to admins and interviewers only, and its answer goes through the strict reader too.
+    expect(page).toContain('const canChangeStaffTrial = hasFullAccess(useAuthRole());');
+    expect(page).toContain('onStaffTrialChange={canChangeStaffTrial ? changeStaffTrial : undefined}');
     expect(read('src/api.ts')).toMatch(
       /setR1MeetStaffTrial: \(bookingId: string, staffTrial: boolean\) =>\s*request<unknown>\(r1MeetStaffTrialPath\(bookingId\), \{ method: 'PUT', body: r1MeetStaffTrialBody\(staffTrial\) \}\)\s*\.then\(readR1MeetStaffTrialAnswer\)/,
     );

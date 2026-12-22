@@ -468,7 +468,7 @@ function reviewNext(db: Dataset, rows: Rows, metricsOf: Metrics, req: Req): Res 
 
 function pick(db: Dataset, rows: Rows, req: Req): Res {
   if (!on(db)) return NOT_FOUND;
-  if (db.me.role !== 'admin') return { status: 403, json: { error: 'Insufficient permissions' } };
+  if (db.me.role === 'viewer') return { status: 403, json: { error: 'Insufficient permissions' } };
   if (req.method !== 'POST') return invalid('Request validation failed');
   if (Object.keys(req.body ?? {}).some((key) => key !== 'q' && key !== 'limit')) return invalid('Request validation failed');
   const q = typeof req.body?.q === 'string' ? req.body.q.trim() : '';
