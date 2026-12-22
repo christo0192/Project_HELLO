@@ -1272,6 +1272,27 @@ describe('POST /api/roles/draft is rate limited apart from the rest of /api/role
     expect(res.headers['x-ratelimit-limit']).toBe('20');
   });
 
+  it('M057 Bot knowledge: try is rate limited per user (strict bucket), the rest of the area the default', async () => {
+    // Try it calls the model, so its POST has its own strict bucket, mounted after the area's default one so
+    // the headers describe the tighter one. A bad body is refused before the model, after the limiters.
+    const app = createAuthedApp(makeAdmin());
+    const res = await request(app)
+      .post('/api/bot-knowledge/try')
+      .set('Authorization', VALID_TOKEN)
+      .send({});
+    expect(res.status).toBe(400);
+    expect(res.headers['x-ratelimit-limit']).toBe('20');
+    // A read of the same area keeps the default bucket (an invalid query is refused before the database).
+    const read = await request(app)
+      .get('/api/bot-knowledge/items?bot=nobody')
+      .set('Authorization', VALID_TOKEN);
+    expect(read.status).toBe(400);
+    expect(read.headers['x-ratelimit-limit']).toBe('100');
+    // A viewer never reaches it (403 on every route, GET included).
+    const viewer = await request(createAuthedApp(makeViewer())).get('/api/bot-knowledge/overview').set('Authorization', VALID_TOKEN);
+    expect(viewer.status).toBe(403);
+  });
+
   it('SCOREBAR ASK HIKU HAS THE STRICT BUCKET too, and only on its POST', async () => {
     // The same hole as Rephrase: without its own `app.post(...)` registration
     // the model-invoking metric draft silently falls back to the loose

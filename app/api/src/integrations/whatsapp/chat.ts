@@ -47,8 +47,20 @@ import {
   REPLY_TOMORROW,
   callSoonText,
   chatLanguageOf,
+  noDetailIndex,
   saysNoDetail,
+  websiteLine,
 } from './texts.js';
+import {
+  KNOWLEDGE_PAY_NOTE,
+  KNOWLEDGE_RULE_CHRISTY,
+  WEBSITE_RULE,
+  knowledgeForModel,
+  knowledgeTextOf,
+  sanitizeTurnKnowledge,
+  type KnowledgeTrace,
+  type TurnKnowledge,
+} from './knowledge.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (rulings, "Split" section)
@@ -95,6 +107,12 @@ export interface ChatInput {
    * propose `now`; code then sends the fixed offer with the button (`offer_now`), never a state change.
    */
   tap?: boolean;
+  /**
+   * M057 Bot knowledge: the live items for this bot and job (knowledge.ts `turnKnowledgeFrom`). Absent, or
+   * nothing in it applies (no item, no website, a pay text but no pay question): the system prompt, the
+   * user message and the filter are byte for byte as before. Pay items never reach the model.
+   */
+  knowledge?: TurnKnowledge;
 }
 
 export interface ApprovedAnswer {
@@ -103,7 +121,11 @@ export interface ApprovedAnswer {
 }
 
 export type ChatResult =
-  | { kind: 'reply'; text: string }
+  /**
+   * M057: `pay` when code added the approved Pay item's text, `website` when code added the official website
+   * line; the worker then never swaps a repeat of it for the no-detail line.
+   */
+  | { kind: 'reply'; text: string; pay?: true; website?: true }
   | { kind: 'confirm'; action: ChatConfirmAction }
   /**
    * M053 (rulings R-1): the model proposed `now` (tap on). The caller sends the fixed offer text in the
@@ -125,6 +147,8 @@ export interface ChatDeps {
   model?: string;
   /** Defaults to 8 seconds; at most 15 seconds. */
   timeoutMs?: number;
+  /** M057 Try it: called once per proposal with what the turn had and what the filter dropped. */
+  trace?: (t: KnowledgeTrace) => void;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -263,9 +287,12 @@ export function teamLineForModel(text: string): string {
     .replace(/^(\s*(?:hi|hello|hey|dear)\s+)[^,!.\n]{1,40}?([,!.])/i, `$1${NAME_PLACEHOLDER}$2`);
 }
 
-/** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap3` when TAP_RULE was sent. */
-export function chatPromptVersionFor(tap: boolean): string {
-  return tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION;
+/**
+ * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-k1` when knowledge
+ * was sent (M057: the `knowledge` key, the `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json).
+ */
+export function chatPromptVersionFor(tap: boolean, knowledge = false): string {
+  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${knowledge === true ? '-k1' : ''}`;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
@@ -380,6 +407,10 @@ interface PreparedInput {
   answers: ApprovedAnswer[] | null;
   /** M053: a call can be offered now (input.tap === true). */
   tap: boolean;
+  /** M057: undefined when absent or nothing applies (then every byte is as before). */
+  knowledge: TurnKnowledge | undefined;
+  /** M057: a pay question with a Pay item to send (code sends it; the model is told not to state pay). */
+  payTurn: boolean;
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -430,10 +461,13 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
   const recent = chat.slice(-MAX_CHAT_MESSAGES);
   const last = recent[recent.length - 1];
   if (!last || last.from !== 'candidate') return { code: 'no_candidate_text' };
+  const knowledge = sanitizeTurnKnowledge(input.knowledge);
   return {
     title, description, lane, state, allowed, hours: { open, close }, chat: recent, latest: last.text,
     answers: prepareAnswers(input.approvedAnswers),
     tap: input.tap === true,
+    knowledge,
+    payTurn: knowledge !== undefined && knowledge.payText !== null && asksAboutPay(last.text) && !isAiQuestion(last.text),
   };
 }
 
@@ -455,30 +489,59 @@ export function asksAboutTime(text: string): boolean {
 const PAY_ASK = /\b(?:salary|salaries|pay|package|ctc|lpa|in[- ]?hand|incentives?|stipend|fixed|variable|kitna milega|kitni milegi|kitna aayega)\b|\u0938\u0948\u0932\u0930\u0940|\u0935\u0947\u0924\u0928|\u092a\u0948\u0915\u0947\u091c|\u0924\u0928\u0916\u094d\u0935\u093e\u0939/i;
 const SCAM_ASK = /\b(?:scam|fake|fraud|genuine|legit|legitimate|real company|who are you|who is this|kaun ho|kaun hai|asli|farzi)\b|\u092b\u094d\u0930\u0949\u0921|\u0927\u094b\u0916\u093e|\u0915\u094c\u0928/i;
 export const PAY_NOTE = 'Pay question: in their language, kindly say it matters, you do not have the pay details here, and what you can help with; word it differently from your earlier messages. Never a figure, range or hint, and never that someone will share it.';
+/** M057: the candidate asks about pay (code then sends a live Pay item, when one applies and pay is allowed). */
+export function asksAboutPay(text: string): boolean {
+  return typeof text === 'string' && PAY_ASK.test(text);
+}
 export const SCAM_NOTE = 'Identity question: say who you are, name the role at Interview Kickstart, and that they can check with Interview Kickstart directly; the city and office in "job" may be given. No web address or contact details.';
 
 /**
  * The notes for the candidate's newest message (both bots), or undefined. When staff approved an answer
  * about pay, the pay note ("you do not have the pay details") is left out, so that answer is used.
+ * M057 `payByCode`: code sends a live Pay item after the model's words, so a pay question gets
+ * KNOWLEDGE_PAY_NOTE ("do not state pay yourself") instead. False: exactly as before.
  */
-export function notesFor(latest: string, answers: readonly ApprovedAnswer[] | null = null): string[] | undefined {
+export function notesFor(latest: string, answers: readonly ApprovedAnswer[] | null = null, payByCode = false): string[] | undefined {
   const payAnswered = (answers ?? []).some((a) => PAY_ASK.test(`${a.question} ${a.answer}`));
-  const notes = [...(PAY_ASK.test(latest) && !payAnswered ? [PAY_NOTE] : []), ...(SCAM_ASK.test(latest) ? [SCAM_NOTE] : [])];
+  const pay = payByCode
+    ? (PAY_ASK.test(latest) ? [KNOWLEDGE_PAY_NOTE] : [])
+    : (PAY_ASK.test(latest) && !payAnswered ? [PAY_NOTE] : []);
+  const notes = [...pay, ...(SCAM_ASK.test(latest) ? [SCAM_NOTE] : [])];
   return notes.length > 0 ? notes : undefined;
 }
 
+/** M057: the turn's knowledge items for the model (none: no `knowledge` key at all). */
+function knowledgeItemsOf(k: TurnKnowledge | undefined): TurnKnowledge['items'] {
+  return k === undefined ? [] : k.items;
+}
+
+/** M057: the official website is configured for this turn (the `website` action and its rule). */
+function websiteOf(k: TurnKnowledge | undefined): string | null {
+  return k === undefined ? null : k.website;
+}
+
+/** M057: knowledge reached the model this turn (`-k1`). */
+function knowledgeSent(p: PreparedInput): boolean {
+  return knowledgeItemsOf(p.knowledge).length > 0 || websiteOf(p.knowledge) !== null || p.payTurn;
+}
+
 function userPrompt(p: PreparedInput, withoutYes = false): string {
-  const notes = notesFor(p.latest, p.answers);
+  const notes = notesFor(p.latest, p.answers, p.payTurn);
+  const items = knowledgeItemsOf(p.knowledge);
+  const website = websiteOf(p.knowledge);
   return JSON.stringify({
     task: 'Write Christy\'s next WhatsApp message. Answer with one json object.',
     // Wave 2 (4): the company is a plain fact for Christy as for Lexy.
     job: { title: p.title || 'this role', company: 'Interview Kickstart', description: p.description },
+    // M057: only with live items (pay items never), and the website rule only with an official website.
+    ...(items.length > 0 ? { knowledge: knowledgeForModel(items), knowledge_rule: KNOWLEDGE_RULE_CHRISTY } : {}),
+    ...(website !== null ? { website_rule: WEBSITE_RULE } : {}),
     ...(notes ? { notes } : {}),
     lane: p.lane,
     call_status: callStatusFor(p.lane, p.state, p.tap),
     buttons: buttonLabelsFor(p.lane, p.state, p.tap),
     // M053: `now` (and its rule) only with tap, and not in the re-ask that wants an answer to a question.
-    actions: ['reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : [])],
+    actions: ['reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : []), ...(website !== null ? ['website'] : [])],
     ...(p.tap && !withoutYes ? { call_now: TAP_RULE } : {}),
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
     ...(p.answers !== null && p.answers.length > 0 ? { approved_answers: p.answers } : {}),
@@ -857,6 +920,13 @@ export function filterReply(
    * approved answer too.
    */
   approvedText?: string,
+  /**
+   * M057: the live knowledge items' text for this turn (knowledgeTextOf), else undefined (the filter is
+   * exactly as before). An allowed source for call lengths, shift times (outside call sentences), the job's
+   * own non-money numbers and the call's language; NEVER a money source (money stays `approvedText` only),
+   * and never for promises, contact or links.
+   */
+  knowledgeText?: string,
 ): string | null {
   if (typeof text !== 'string') return 'filter_empty';
   // Final round: Devanagari digits are digits for money, phone numbers and times.
@@ -876,8 +946,10 @@ export function filterReply(
     }
     if (re.test(t)) return code;
   }
-  // Bare amounts with no currency or unit (final round): money only as written in an approved answer.
-  for (const n of bareAmounts(t, jobDescription)) {
+  const knowledge = typeof knowledgeText === 'string' ? asciiDigits(knowledgeText.slice(0, MAX_ANSWERS_CHARS * 2)) : null;
+  // Bare amounts with no currency or unit (final round): money only as written in an approved answer. M057:
+  // a number knowledge states in a sentence that is not about money is the job's own number (never money).
+  for (const n of bareAmounts(t, knowledge === null ? jobDescription : `${jobDescription}\n${knowledge}`)) {
     if (moneySource === null || !new RegExp(`(?<![\\d,])${n.replace(/[.,]/g, '\\$&')}(?![\\d,])`).test(moneySource)) return 'filter_money';
   }
   if (CALLER_FILTERS.some((re) => re.test(t))) return 'filter_caller';
@@ -892,7 +964,11 @@ export function filterReply(
   }
   // Problem 12: no follow-up from a team nobody staffs.
   if (call?.team !== true && CONTACT_PROMISE_CHRISTY.some((re) => re.test(t))) return 'filter_promise';
-  if (CALL_LANGUAGE.some((re) => re.test(t))) return 'filter_call_fact';
+  if (knowledge === null) {
+    if (CALL_LANGUAGE.some((re) => re.test(t))) return 'filter_call_fact';
+  } else if (CALL_LANGUAGE.some((re) => re.test(t)) && !callLanguageInKnowledge(t, knowledge)) {
+    return 'filter_call_fact';
+  }
   // A question to the candidate about their background is a screening question.
   for (const sentence of sentencesOf(t)) {
     if (sentence.includes('?') && SCREENING_QUESTION.test(sentence)) return 'filter_screening';
@@ -900,7 +976,8 @@ export function filterReply(
   if (RELATIVE_TIME.test(t)) return 'filter_time';
   // A length for the call is not a fact Christy has; a length the job description states is.
   const jd = (typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS).toLowerCase() : '')
-    + (approved !== null ? `\n${approved.toLowerCase()}` : '');
+    + (approved !== null ? `\n${approved.toLowerCase()}` : '')
+    + (knowledge !== null ? `\n${knowledge.toLowerCase()}` : '');
   // FX-14: on a tap turn no number of minutes or hours about the call, however it is worded.
   if (call?.tap === true) {
     for (const sentence of sentencesOf(t)) {
@@ -927,6 +1004,8 @@ export function filterReply(
   if (approved !== null && approved.trim() !== '') addTimes(approved, allowed);
   const jdTimes = typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS) : '';
   if (jdTimes.trim() !== '') addTimes(jdTimes, jdAllowed);
+  // M057: a time knowledge states (a shift, office hours) is allowed as the job description's are.
+  if (knowledge !== null && knowledge.trim() !== '') addTimes(knowledge, jdAllowed);
   for (const sentence of sentencesOf(t)) {
     const aboutCall = ABOUT_THE_CALL.test(sentence) || PROMISE_TO_CALL.some((re) => re.test(sentence));
     const ok = (m: number) => allowed.has(m) || (!aboutCall && jdAllowed.has(m));
@@ -950,6 +1029,27 @@ export function filterReply(
     }
   }
   return null;
+}
+
+const LANGUAGE_WORD = /\b(english|hindi|hinglish)\b/gi;
+const CALL_WORD = /\b(?:call|screening|conversation|interview|chat)\b|\u0915\u0949\u0932/i;
+
+/**
+ * M057: every language the reply gives for the call is stated for the call in knowledge: some knowledge
+ * sentence names the same language AND speaks of the call (so "the office speaks Hindi" is no source).
+ */
+function callLanguageInKnowledge(text: string, knowledge: string): boolean {
+  const callSentences = sentencesOf(knowledge.replace(/\n+/g, '. ')).filter((s) => CALL_WORD.test(s)).map((s) => s.toLowerCase());
+  for (const re of CALL_LANGUAGE) {
+    for (const m of text.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))) {
+      const languages = [...m[0].matchAll(LANGUAGE_WORD)].map((x) => x[1].toLowerCase());
+      if (languages.length === 0) return false;
+      for (const language of languages) {
+        if (!callSentences.some((s) => new RegExp(`\\b${language}\\b`).test(s))) return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Clock times in a text, in minutes after midnight; "9 baje", "9 \u092c\u091c\u0947" or "9:00" with no am/pm is ambiguous. */
@@ -1097,14 +1197,96 @@ export function boldButtons(text: string, labels: readonly string[]): string {
   return out;
 }
 
+/** M057: what one proposal learned on the way, for the knowledge finish and Try it's trace. */
+interface ChatTurn {
+  p?: PreparedInput;
+  /** The model chose the `website` action (only possible with an official website). */
+  website: boolean;
+  dropped: Array<{ text: string; code: string }>;
+}
+
 /**
  * Ask the model for Christy's next message. Never throws, never writes, never changes state.
+ * M057: with knowledge, code adds the Pay item's text on a pay question and the website line after a
+ * `website` action (finishKnowledgeTurn); without it the result is exactly the core's.
  */
 export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): Promise<ChatResult> {
+  const turn: ChatTurn = { website: false, dropped: [] };
+  const core = await proposeChatReplyCore(input, deps, turn);
+  let result: ChatResult = core;
+  try {
+    if (turn.p !== undefined && turn.p.knowledge !== undefined) result = finishKnowledgeTurn(core, turn.p, turn.website);
+  } catch {
+    result = core;
+  }
+  if (typeof deps.trace === 'function' && turn.p !== undefined) {
+    try {
+      const p = turn.p;
+      deps.trace({
+        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p)),
+        itemIds: knowledgeItemsOf(p.knowledge).map((i) => i.id),
+        payItemId: result.kind === 'reply' && result.pay === true ? (p.knowledge?.payItemId ?? null) : null,
+        website: result.kind === 'reply' && result.website === true,
+        dropped: turn.dropped,
+      });
+    } catch {
+      /* a trace never changes a reply */
+    }
+  }
+  return result;
+}
+
+/** Most characters a settled chat message may have (0216 settle). */
+const SETTLE_MAX_CHARS = 1_000;
+
+/**
+ * M057, both bots: the model's checked words with the code-written lines after them. On a pay turn the
+ * sentences that speak of pay or say "no detail" are left out of the words (code answers pay; the model was
+ * told not to state it). Over 1,000 characters: the words go first, never the pay or website line.
+ */
+export function joinKnowledgeLines(words: string | null, payText: string | null, websiteText: string | null, dropNoDetail: boolean): string {
+  let w = words === null ? '' : words.trim();
+  if (payText !== null && w !== '') {
+    w = sentencesOf(w)
+      .filter((s) => !PAY_ASK.test(s) && noDetailIndex(s.trim()) < 0 && !(dropNoDetail && saysNoDetail(s)))
+      .join(' ')
+      .trim();
+  }
+  const join = (head: string): string => {
+    const lines = payText !== null ? [[head, payText].filter((x) => x !== '').join(' ')] : head !== '' ? [head] : [];
+    if (websiteText !== null) lines.push(websiteText);
+    return lines.join('\n');
+  };
+  const full = join(w);
+  return Array.from(full).length <= SETTLE_MAX_CHARS ? full : join('');
+}
+
+/** M057: Christy's result with the code-written pay and website lines. */
+function finishKnowledgeTurn(core: ChatResult, p: PreparedInput, websiteChosen: boolean): ChatResult {
+  const k = p.knowledge;
+  if (k === undefined) return core;
+  const pay = p.payTurn && k.payText !== null;
+  const site = websiteChosen && k.website !== null;
+  if (!pay && !site) return core;
+  // A confirmation or a Call me now offer is a decision about the call: it is never replaced.
+  if (core.kind === 'confirm' || core.kind === 'offer_now') return core;
+  const words = core.kind === 'reply' ? core.text : core.kind === 'handoff' ? (core.text ?? null) : null;
+  const text = joinKnowledgeLines(
+    words,
+    pay ? k.payText : null,
+    site ? websiteLine(chatLanguageOf(p.latest), k.website as string) : null,
+    core.kind === 'handoff',
+  );
+  if (text === '') return core;
+  return { kind: 'reply', text, ...(pay ? { pay: true as const } : {}), ...(site ? { website: true as const } : {}) };
+}
+
+async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: ChatTurn): Promise<ChatResult> {
   let aiQuestion = false;
   try {
     const p = prepare(input);
     if ('code' in p) return { kind: 'fallback', code: p.code };
+    turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
@@ -1125,6 +1307,12 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
 
     let answer = typeof raw === 'string' ? noDetailAction(parseModelAnswer(raw)) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
+    // M057: `website` exists only with an official website; its words are a reply, code adds the line.
+    const websiteOk = websiteOf(p.knowledge) !== null;
+    if (websiteOk && answer.action === 'website') {
+      turn.website = true;
+      answer = { ...answer, action: 'reply' };
+    }
     // M053: `now` is an action only with tap; without it the set (and so the answer) is as before.
     const actions = p.tap ? TAP_ACTIONS : ACTIONS;
     if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
@@ -1142,6 +1330,10 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
           maxTokens: WHATSAPP_CHAT_MAX_TOKENS,
         });
         again = typeof raw2 === 'string' ? noDetailAction(parseModelAnswer(raw2)) : null;
+        if (again !== null && websiteOk && again.action === 'website') {
+          turn.website = true;
+          again = { ...again, action: 'reply' };
+        }
       } catch {
         again = null;
       }
@@ -1160,7 +1352,16 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     const tapNote = p.tap === true;
     const team = p.chat.some((m) => m.from === 'team');
     const callCtx: FilterCallContext = { lane: p.lane, state: p.state, ...(tapNote ? { tap: true } : {}), ...(team ? { team: true } : {}) };
-    const check = (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedTextOf(p.answers));
+    const kText = knowledgeTextOf(p.knowledge);
+    const baseCheck = (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedTextOf(p.answers), kText);
+    // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
+    const check = typeof deps.trace !== 'function' ? baseCheck : (t: string) => {
+      const code = baseCheck(t);
+      if (code !== null && sentencesOf(t.trim()).length === 1 && !turn.dropped.some((d) => d.text === t.trim() && d.code === code)) {
+        turn.dropped.push({ text: t.trim(), code });
+      }
+      return code;
+    };
     if (answer.action === 'now') {
       if (canAskForYes(p)) return { kind: 'confirm', action: 'yes' };
       // FX-2: her own checked words travel with the proposal; the worker sends them as plain chat when the
@@ -1233,6 +1434,8 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
 
 export {
   AI_ADMISSION,
+  // M057: the save-time check of Bot knowledge refuses the same promises the reply filter does.
+  CONTACT_PROMISE_CHRISTY,
   CURLY_QUOTES,
   FILTERS as CHAT_REPLY_FILTERS,
   RELATIVE_TIME,

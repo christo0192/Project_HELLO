@@ -921,3 +921,16 @@ export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   REPLY_TAP_JUST_WORDS_HINGLISH,
   REPLY_TAP_JUST_WORDS_HINDI,
 ]);
+
+// ---------------------------------------------------------------------------------------------
+// M057 Bot knowledge: the official website line. Code writes it after the model's checked words (the
+// model never types an address); the address is the one an admin set in the Bot knowledge settings.
+// Not in ALL_CANDIDATE_TEXTS: it carries a web address by design.
+// ---------------------------------------------------------------------------------------------
+
+/** not yet confirmed (M057): the official website line, in the candidate's language. */
+export function websiteLine(language: ChatLanguage, url: string): string {
+  if (language === 'hinglish') return `Hamari official website hai: ${url}`;
+  if (language === 'hi') return `हमारी आधिकारिक वेबसाइट: ${url}`;
+  return `Our official website is ${url}`;
+}

@@ -1,0 +1,75 @@
+/**
+ * routes/whatsapp-knowledge-types.ts: the JSON of /api/bot-knowledge (M057 "Bot knowledge"). Types only, no
+ * imports: the web copies this file word for word to app/web/src/lib/bot-knowledge-types.ts.
+ */
+
+export type KnowledgeBot = 'christy' | 'lexy' | 'both';
+export type KnowledgeHeading = 'pay' | 'location' | 'timings' | 'the_call' | 'the_interview' | 'after' | 'company' | 'other';
+export type KnowledgeStatus = 'draft' | 'live' | 'archived';
+export type KnowledgeKind = 'note' | 'qa';
+export type KnowledgeBlockReason = 'money' | 'money_shorthand' | 'promise' | 'results' | 'contact' | 'link' | 'person_name' | 'to_the_bot' | 'source' | 'wrong_heading';
+export type KnowledgeTopic = 'salary' | 'location' | 'work_hours' | 'job_details' | 'company' | 'interview' | 'booking' | 'process' | 'other';
+
+export interface KnowledgeLiveCopy { bot: KnowledgeBot; job_mapping_id: string | null; heading: KnowledgeHeading; kind: KnowledgeKind; question: string | null; body: string; at: string; by_name: string | null }
+export interface KnowledgeItem {
+  id: string; bot: KnowledgeBot; job_mapping_id: string | null; job_title: string | null; heading: KnowledgeHeading;
+  kind: KnowledgeKind; question: string | null; body: string; status: KnowledgeStatus; version: number;
+  live: KnowledgeLiveCopy | null; has_changes: boolean; needs_admin: boolean; source_question_id: string | null;
+  created_at: string; updated_at: string; updated_by_name: string | null;
+}
+export interface KnowledgeItemList { items: KnowledgeItem[]; total: number }
+export interface KnowledgeItemWrite { bot: KnowledgeBot; job_mapping_id: string | null; heading: KnowledgeHeading; question: string | null; body: string; source_question_id?: string | null }
+export interface KnowledgeItemEdit { bot: KnowledgeBot; job_mapping_id: string | null; heading: KnowledgeHeading; question: string | null; body: string; expected_version: number }
+export interface KnowledgeVersionBody { expected_version: number }
+export interface KnowledgeRestoreBody { revision_id: string; expected_version: number }
+export interface KnowledgeItemResponse { item: KnowledgeItem; unchanged?: true }
+
+export interface KnowledgeSettings { enabled: boolean; pay_allowed: boolean; website: string | null; ta_access: boolean; version: number; updated_at: string | null; updated_by_name: string | null }
+export interface KnowledgeSettingsWrite { enabled: boolean; pay_allowed: boolean; website: string | null; ta_access: boolean; expected_version: number }
+export interface KnowledgeJob { id: string; name: string; status: string }
+export interface KnowledgePool { bot: 'christy' | 'lexy'; job_mapping_id: string | null; items: number; chars: number }
+export interface KnowledgeLimits { max_items: number; max_chars: number; body_max: number; pay_body_max: number; question_max: number }
+export type KnowledgeOverview =
+  | { armed: false }
+  | { armed: true; deployed: boolean; role: 'admin' | 'interviewer'; settings: KnowledgeSettings; counts: { draft: number; live: number; live_with_changes: number; archived: number };
+      jobs: KnowledgeJob[]; pools: KnowledgePool[]; limits: KnowledgeLimits; open_questions: number };
+
+export interface KnowledgeRevision {
+  id: string; item_id: string; item_version: number; action: 'create' | 'edit' | 'make_live' | 'archive' | 'restore'; at: string;
+  actor_name: string | null; bot: KnowledgeBot; job_mapping_id: string | null; job_title: string | null; heading: KnowledgeHeading;
+  question: string | null; body: string; status: KnowledgeStatus; restored_from: string | null;
+  previous: { question: string | null; body: string } | null;
+}
+export interface KnowledgeHistory { items: KnowledgeRevision[]; next_cursor: string | null }
+
+export interface KnowledgeCheckBody { heading: KnowledgeHeading; bot: KnowledgeBot; question: string | null; body: string }
+export interface KnowledgeBlock { reason: KnowledgeBlockReason; field: 'question' | 'body'; message: string }
+export interface KnowledgeCheckResult { blocked: KnowledgeBlock[] }
+
+export interface KnowledgeQuestionRef { id: string; bot: 'christy' | 'lexy'; job_mapping_id: string | null; job_title: string | null; created_at: string }
+export interface KnowledgeQuestionGroup { topic: KnowledgeTopic; heading: KnowledgeHeading; count: number; candidates: number; christy: number; lexy: number; last_at: string; questions: KnowledgeQuestionRef[] }
+export interface KnowledgeQuestionList { since: string; total: number; groups: KnowledgeQuestionGroup[] }
+export interface KnowledgeQuestionWords { id: string; bot: 'christy' | 'lexy'; topic: KnowledgeTopic; heading: KnowledgeHeading; job_title: string | null; created_at: string; text: string | null }
+
+export interface KnowledgeTryRequest {
+  bot: 'christy' | 'lexy'; job_mapping_id: string | null; use: 'draft' | 'live';
+  christy_situation?: 'warm_before_call' | 'cold_waiting' | 'cold_said_yes'; tap?: boolean;
+  lexy_status?: 'not_booked' | 'booked' | 'interviewed';
+  chat: Array<{ from: 'candidate' | 'bot'; text: string }>;
+}
+export interface KnowledgeTryResponse {
+  outcome: 'reply' | 'no_detail' | 'buttons' | 'call_now_offer' | 'booking_link' | 'fallback';
+  messages: Array<{ by: 'bot' | 'code'; text: string }>;
+  items_given: Array<{ id: string; heading: KnowledgeHeading; label: string }>;
+  pay_item_id: string | null; website_sent: boolean;
+  dropped: Array<{ text: string; reason: string; message: string }>;
+  would_list_question: boolean; ms: number; prompt_version: string; enabled: boolean;
+}
+
+export interface KnowledgeError {
+  error: 'invalid_request' | 'admin_only' | 'forbidden_scope' | 'not_found' | 'version_conflict' | 'invalid_state'
+    | 'blocked_text' | 'over_limit' | 'not_armed' | 'knowledge_unavailable';
+  field?: 'website'; needs?: 'admin'; what?: 'item' | 'job' | 'revision' | 'question'; version?: number;
+  reasons?: KnowledgeBlock[]; reason?: 'pool' | 'too_many_items'; bot?: 'christy' | 'lexy'; job_mapping_id?: string | null;
+  items?: number; chars?: number; max_items?: number; max_chars?: number;
+}
