@@ -533,9 +533,14 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }));
     const dialog = await screen.findByRole('dialog', { name: 'Delete this chat?' });
     expect(within(dialog).getByText(HIKU_COPY.deleteBody)).toBeInTheDocument();
+    expect(HIKU_COPY.deleteBody).toContain("Your messages and Hiku's replies are kept for the audit record.");
+    const readsBefore = [api.hikuGetConversation.mock.calls.length, api.hikuProgress.mock.calls.length, api.hikuEvents.mock.calls.length];
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete chat' }));
     expect(api.hikuDeleteConversation).toHaveBeenCalledWith(CID);
     expect(await screen.findByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
+    // After the delete the page asks for nothing of that chat (a read would be a 404 in the console).
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect([api.hikuGetConversation.mock.calls.length, api.hikuProgress.mock.calls.length, api.hikuEvents.mock.calls.length]).toEqual(readsBefore);
     expect(screen.queryByRole('link', { name: /Senior Backend Engineer screening/ })).toBeNull();
     expect(document.querySelector('[data-hiku-action-status]')).toHaveTextContent(HIKU_COPY.chatDeleted);
   });
@@ -719,7 +724,6 @@ describe('AskHikuPage: job description upload and setup details (setup slice)', 
   });
 
   const CODES: Array<[string, ApiError, string]> = [
-    ['archived', new ApiError('x', 409, 'conversation_archived'), HIKU_UPLOAD_TEXT.archived],
     ['limit', new ApiError('x', 409, 'attachment_limit'), HIKU_UPLOAD_TEXT.tooMany],
     ['too large', new ApiError('x', 413, 'file_too_large'), HIKU_UPLOAD_TEXT.tooLarge],
     ['invalid', new ApiError('x', 400, 'invalid_request'), HIKU_UPLOAD_TEXT.unsupported],
@@ -855,7 +859,7 @@ describe('AskHikuPage: job description upload and setup details (setup slice)', 
     expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_UPLOAD_TEXT.unsupported);
   });
 
-  it('off at 3 files, archived, while a reply runs, and while Hiku is blocked (its own sentence); off never opens the picker', async () => {
+  it('off at 3 files, while a reply runs, and while Hiku is blocked (its own sentence); off never opens the picker', async () => {
     api.hikuGetConversation.mockResolvedValueOnce(detail({ messages: [attachmentMessage(1), attachmentMessage(2), attachmentMessage(3)], last_seq: 3 }));
     const first = renderPage(`/ask-hiku/${CID}`);
     const atCap = await attachButton();
@@ -867,12 +871,6 @@ describe('AskHikuPage: job description upload and setup details (setup slice)', 
     click.mockRestore();
     expect(api.hikuUploadAttachment).not.toHaveBeenCalled();
     first.unmount();
-
-    api.hikuGetConversation.mockResolvedValueOnce(detail({ conversation: summary({ status: 'archived' }) }));
-    const second = renderPage(`/ask-hiku/${CID}`);
-    const archived = await attachButton();
-    await waitFor(() => expect(archived).toHaveAccessibleDescription(HIKU_UPLOAD_TEXT.archived));
-    second.unmount();
 
     api.hikuHealth.mockResolvedValueOnce({ ...healthy, halted: true });
     const third = renderPage(`/ask-hiku/${CID}`);
@@ -1062,14 +1060,6 @@ describe('AskHikuPage: the morning digest (reports slice)', () => {
     });
   }
 
-  it('an archived chat has no switch and asks for nothing', async () => {
-    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ status: 'archived', digest_opt_in: true }) }));
-    renderPage(`/ask-hiku/${CID}`);
-    await openMenu();
-    expect(await screen.findByRole('menuitem', { name: 'Delete chat' })).toBeInTheDocument();
-    expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
-    expect(api.hikuDigest).not.toHaveBeenCalled();
-  });
 });
 
 describe('AskHikuPage: the working row (R70)', () => {
@@ -1379,18 +1369,22 @@ describe('AskHikuPage: the progress panel only for agent set-up', () => {
 
   it('appears without a reload when a normal chat turns into an agent set-up (the reply ends and an agent is linked)', async () => {
     mockScreen('wide');
-    api.hikuListConversations.mockResolvedValue({ conversations: [summary(QUESTION)] });
+    // The list read when the reply ends carries the agent the server linked meanwhile.
+    api.hikuListConversations
+      .mockResolvedValueOnce({ conversations: [summary(QUESTION)] })
+      .mockResolvedValue({ conversations: [summary({ ...QUESTION, role_id: 'role-new' })] });
     api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary(QUESTION), turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
-    api.hikuProgress.mockResolvedValueOnce({ ...progress, role_id: null }).mockResolvedValue({ ...progress, role_id: 'role-new' });
+    api.hikuProgress.mockResolvedValue({ ...progress, role_id: 'role-new' });
     let finish: (r: HikuEventsResponse) => void = () => undefined;
     api.hikuEvents
       .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
       .mockResolvedValue({ events: [], idle: true });
     renderPage(`/ask-hiku/${CID}`);
     await screen.findByRole('heading', { level: 1, name: 'Weekly numbers' });
-    await waitFor(() => expect(api.hikuProgress).toHaveBeenCalledTimes(1));
     expect(progressNav()).toBeNull();
-    // The reply ends: the page reads the chat's progress again and the panel comes up, with no reload.
+    // A normal chat makes no progress read at all.
+    expect(api.hikuProgress).not.toHaveBeenCalled();
+    // The reply ends: the page reads the list again, sees the linked agent, and the panel comes up, with no reload.
     await act(async () => finish({ events: [{ type: 'message', message: message(3, { body: 'I saved a draft agent.', turn_id: 't9' }) }, { type: 'turn_end', turn_id: 't9', state: 'done' }] }));
     expect(await screen.findByText('I saved a draft agent.')).toBeInTheDocument();
     expect(await screen.findByRole('navigation', { name: 'Setup progress' }, { timeout: 4_000 })).toBeInTheDocument();
@@ -1555,5 +1549,78 @@ describe('AskHikuPage: chat names, rename and delete', () => {
     await userEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete chat' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Senior Backend Engineer screening/ })).toBeNull();
+  });
+});
+
+describe('AskHikuPage: a chat deleted in another tab, long names', () => {
+  it('S3: a send into a chat that is gone shows the not-available state, not a retry that can never work', async () => {
+    api.hikuGetConversation.mockResolvedValueOnce(detail()).mockRejectedValue(new ApiError('Not found', 404, 'not_found'));
+    api.hikuSendMessage.mockRejectedValue(new ApiError('Not found', 404, 'not_found'));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+    await userEvent.type(screen.getByRole('textbox'), 'Are you there?{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: HIKU_COPY.chatGoneTitle })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Reply to Hiku' })).toBeNull();
+    // The list is read again too, so the chat leaves it.
+    await waitFor(() => expect(api.hikuListConversations.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it('N5: the progress panel is never drawn beside the not-available state', async () => {
+    mockScreen('wide');
+    api.hikuGetConversation.mockRejectedValue(new ApiError('Not found', 404, 'not_found'));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByRole('heading', { level: 1, name: HIKU_COPY.chatGoneTitle })).toBeInTheDocument();
+    expect(progressNav()).toBeNull();
+    expect(progressButton()).toBeNull();
+    expect(api.hikuProgress).not.toHaveBeenCalled();
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  it('N8: a 404 that does not say "not found" (Hiku switched off) is not taken for a chat already gone', async () => {
+    api.hikuDeleteConversation.mockRejectedValue(new ApiError('404 Not Found', 404));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: /^More actions for/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this chat?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete chat' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(HIKU_COPY.deleteFailed);
+    expect(screen.getByRole('link', { name: /Senior Backend Engineer screening/ })).toBeInTheDocument();
+  });
+
+  it('N9: after a send into a chat that is still "New chat", the chat is read again so the name shows', async () => {
+    const fresh = summary({ title: 'New chat', kind: 'other' });
+    api.hikuListConversations.mockResolvedValue({ conversations: [fresh] });
+    api.hikuGetConversation
+      .mockResolvedValueOnce(detail({ conversation: fresh, messages: [], last_seq: 0, turn: null }))
+      .mockResolvedValue(detail({ conversation: summary({ title: 'Are you there?', kind: 'other' }) }));
+    api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't7', message: { id: 'm9', seq: 1 } });
+    api.hikuEvents.mockImplementation(() => new Promise(() => undefined));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'New chat' });
+    await userEvent.type(screen.getByRole('textbox'), 'Are you there?{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Are you there?' })).toBeInTheDocument();
+  });
+
+  it('N4: deleting the open chat from the phone\'s Chats slide-over closes the slide-over', async () => {
+    mockScreen('phone');
+    api.hikuDeleteConversation.mockResolvedValue(undefined);
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Chats' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Chats' });
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Actions for Senior Backend Engineer screening' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete chat' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Chats' })).toBeNull();
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  it('N3: titles are drawn with dir="auto", so a right-to-left name reads right', async () => {
+    const name = '\u0645\u0631\u062D\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645';
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary({ title: name })] });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ title: name }) }));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByRole('heading', { level: 1, name })).toHaveAttribute('dir', 'auto');
+    expect(screen.getByRole('link', { name: new RegExp(name) }).querySelector('span[dir="auto"]')).not.toBeNull();
   });
 });

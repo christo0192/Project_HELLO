@@ -380,9 +380,16 @@ test.describe('Ask Hiku states (axe strict)', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
     expect(app.db.hiku.deleted).toEqual([HIKU_SECOND_ID]);
     await expect(page.getByRole('link', { name: /Why did connect rate drop\?/ })).toHaveCount(0);
-    // Its address now shows the not-found state, with a way on.
+    // The page asked for nothing of the deleted chat on its way out: no 404 in the console.
+    await app.settle();
+    expect(app.consoleErrors).toEqual([]);
+    // Its address now shows the not-found state, with a way on. The one read of it that says so is a 404 the
+    // browser logs itself; that (and only that) is expected here.
     await app.goto(`/ask-hiku/${HIKU_SECOND_ID}`);
     await expect(page.getByRole('heading', { level: 1, name: 'This chat is not available' })).toBeVisible();
+    const logged = app.consoleErrors.splice(0, app.consoleErrors.length);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(/status of 404/);
     await shot(page, testInfo, 'ask-hiku-deleted');
     app.expectHealthy();
   });

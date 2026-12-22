@@ -421,8 +421,8 @@ export interface HikuDigestCard {
 }
 
 /**
- * `POST /api/hiku/conversations/:id/digest` (404 while HIKU_DIGEST_ENABLED is off; 409
- * `conversation_archived`). `posted:false` reasons: switched_off, too_early, not_due, unavailable,
+ * `POST /api/hiku/conversations/:id/digest` (404 while HIKU_DIGEST_ENABLED is off, or the chat
+ * was deleted). `posted:false` reasons: switched_off, too_early, not_due, unavailable,
  * nothing_to_report, not_posted. The page ignores every one of them.
  */
 export type HikuDigestResponse = { posted: true; message: { seq: number } } | { posted: false; reason: string };
@@ -467,7 +467,6 @@ export type HikuCard =
 
 export type HikuRefusalCode =
   | 'busy_conversation'
-  | 'conversation_archived'
   | 'busy_user'
   | 'halted'
   | 'login_expired'

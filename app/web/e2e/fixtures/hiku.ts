@@ -355,15 +355,20 @@ function decide(db: Dataset, actionId: string, decision: 'confirm' | 'decline', 
   });
 }
 
-/** The API's automatic chat name (lib/hiku/chat-title.ts): one line, about 60 characters, cut at a word with an ellipsis. */
+/** The API's automatic chat name (lib/hiku/chat-title.ts): one line, a leading mention dropped, about 60 characters cut at a word with an ellipsis. */
 function autoTitle(raw: string): string {
-  const text = raw.replace(/\s+/g, ' ').trim();
+  const hidden = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD\u061C\u3164\u2800\u115F\u1160\uFFA0\u180E]/g;
+  const collapsed = raw.replace(hidden, '').replace(/\s+/g, ' ').trim();
+  const stripped = collapsed.replace(/^(?:@\S{1,40}\s+)+/, '').trim();
+  const text = stripped === '' ? collapsed : stripped;
+  if (text === '') return 'New chat';
   const chars = Array.from(text);
-  if (chars.length <= 60) return text || 'New chat';
+  if (chars.length <= 60) return text;
   let cut = chars.slice(0, 60);
   const space = cut.lastIndexOf(' ');
   if (space >= 20) cut = cut.slice(0, space);
-  return `${cut.join('').replace(/[\s,;:.\-]+$/, '')}…`;
+  const head = cut.join('').replace(/[\s,;:.\-\u2013\u2014]+$/, '');
+  return head === '' ? 'New chat' : `${head}\u2026`;
 }
 
 /** Rows for the router (api-router.ts), one per endpoint of design 8.4. */
@@ -461,7 +466,7 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
           detail.pending_action = null;
         }
         // The first message names a chat that still has the default title (the API does this on the server).
-        if (detail.conversation.title === 'New chat' && text.trim() !== '') {
+        if (detail.conversation.title === 'New chat' && autoTitle(text) !== 'New chat') {
           const title = autoTitle(text);
           detail.conversation = { ...detail.conversation, title };
           const row = db.hiku.conversations.find((c) => c.id === params.id);
@@ -498,6 +503,7 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         if (!detail || db.hiku.deleted.includes(params.id)) return missing;
         const title = typeof body?.title === 'string' ? body.title.replace(/\s+/g, ' ').trim() : '';
         if (title === '' || Array.from(title).length > 80) return { status: 400, json: { error: { code: 'invalid_request' } } };
+        if (title === 'New chat') return { status: 400, json: { error: { code: 'invalid_request', message: 'That is the name every new chat starts with. Pick a different name.' } } };
         db.hiku.renamed.push({ conversationId: params.id, title });
         detail.conversation = { ...detail.conversation, title };
         const row = db.hiku.conversations.find((c) => c.id === params.id);

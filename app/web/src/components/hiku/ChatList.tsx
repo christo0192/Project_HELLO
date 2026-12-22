@@ -112,7 +112,7 @@ export function ChatList({ conversations, loading, error, onRetry, activeId, onN
                           current ? 'border-line-strong bg-surface' : 'border-transparent hover:bg-ink/[0.05]',
                         )}
                       >
-                        <span className={cx('block truncate text-sm text-ink', current && 'font-semibold')}>{name}</span>
+                        <span dir="auto" className={cx('block truncate text-sm text-ink', current && 'font-semibold')}>{name}</span>
                         {line && <span className={cx('block truncate text-label text-ink-secondary', current && 'font-medium')}>{line}</span>}
                       </Link>
                       {hasMenu && (

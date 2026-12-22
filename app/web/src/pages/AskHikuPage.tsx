@@ -43,7 +43,7 @@ import { cleanLine } from '../lib/hiku/text';
 import { UPLOAD_MAX_PER_CHAT, precheckUpload, uploadErrorText, uploadableFile } from '../lib/hiku/upload';
 import { cancelUpload, refuseUpload, startUpload, useHikuUpload } from '../lib/hiku/uploads';
 import type { HikuCachedDetail } from '../lib/hiku/cache';
-import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS, refusalText } from '../lib/hiku/copy';
+import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS } from '../lib/hiku/copy';
 import { saveDigestOptIn, useDigestOnOpen } from '../lib/hiku/digest';
 import {
   activeTurnKey,
@@ -162,7 +162,6 @@ export function AskHikuPage() {
 
   const list = useHikuConversations(cache);
   const detailQuery = useHikuConversation(conversationId, cache);
-  const progressQuery = useHikuProgress(conversationId, cache);
   const health = useHikuHealth(cache);
 
   const detail: HikuCachedDetail | null = detailQuery.data ?? null;
@@ -258,8 +257,9 @@ export function AskHikuPage() {
     const apiError = result.error instanceof ApiError ? result.error : null;
     // A 404: the digest is not (or no longer) on this server; read health again so the menu follows.
     if (apiError?.status === 404) void cache.client.invalidateQueries({ queryKey: queryKeys.hikuHealth(prefix), exact: true });
-    const words = apiError?.code === 'conversation_archived' ? refusalText('conversation_archived') : null;
-    setDigestError(words ?? HIKU_COPY.digestSaveFailed);
+    // A 404 may also be a chat deleted elsewhere: read it again, so its "not available" state shows.
+    if (apiError?.status === 404) void cache.client.invalidateQueries({ queryKey: detailKey, exact: true });
+    setDigestError(HIKU_COPY.digestSaveFailed);
   };
 
   const block = useMemo(() => {
@@ -320,6 +320,12 @@ export function AskHikuPage() {
     setSending(true);
     try {
       await sender.send(value);
+      // The server names a new chat from its first message, just after it answers: read it again so the title
+      // and the list show the name.
+      if (cleanLine(detail?.conversation.title ?? '') === HIKU_COPY.newChatTitle && conversationId) {
+        void cache.client.invalidateQueries({ queryKey: detailKey, exact: true });
+        void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+      }
     } catch (error) {
       noteRefusal(error);
     } finally {
@@ -468,13 +474,33 @@ export function AskHikuPage() {
   const onConfirm = (card: ConfirmCardData) => decide('confirm', () => actions.confirm(card, card.preview_hash));
   const onDecline = (card: ConfirmCardData) => decide('decline', () => actions.decline(card));
 
-  /** A chat is gone for this person (deleted here or elsewhere): out of the list and the held reads. */
+  // Chats that are gone for this person whose held reads are still to be dropped. A chat on screen keeps its
+  // reads until the page has left it: dropping them under a mounted page makes the page read the chat again.
+  const forgotten = useRef(new Set<string>());
+  const dropForgottenReads = () => {
+    for (const id of [...forgotten.current]) {
+      if (id === openChat.current) continue;
+      cache.client.removeQueries({ queryKey: queryKeys.hikuConversation(prefix, id), exact: true });
+      cache.client.removeQueries({ queryKey: queryKeys.hikuProgress(prefix, id), exact: true });
+      forgotten.current.delete(id);
+    }
+  };
+  // Once the page has moved off a deleted chat its reads go, and nothing asks for that chat again.
+  useEffect(() => {
+    dropForgottenReads();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId]);
+
+  /** A chat is gone for this person (deleted here or elsewhere): out of the list, its reads stopped and dropped. */
   const forgetChat = (id: string) => {
     cache.client.setQueryData<HikuConversationListResponse>(queryKeys.hikuConversations(prefix), (held) =>
       held ? { ...held, conversations: held.conversations.filter((c) => c.id !== id) } : held,
     );
-    cache.client.removeQueries({ queryKey: queryKeys.hikuConversation(prefix, id), exact: true });
-    cache.client.removeQueries({ queryKey: queryKeys.hikuProgress(prefix, id), exact: true });
+    // Any read of it still on its way is cancelled; the page asks for nothing of it from here on.
+    void cache.client.cancelQueries({ queryKey: queryKeys.hikuConversation(prefix, id), exact: true });
+    void cache.client.cancelQueries({ queryKey: queryKeys.hikuProgress(prefix, id), exact: true });
+    forgotten.current.add(id);
+    dropForgottenReads();
   };
 
   /**
@@ -488,7 +514,9 @@ export function AskHikuPage() {
     try {
       await api.hikuDeleteConversation(target.id);
     } catch (error) {
-      if (!(error instanceof ApiError && error.status === 404)) {
+      // Already gone is what was asked for, but only when the server says "not found" (a 404 without that code
+      // is Hiku being switched off, which deleted nothing).
+      if (!(error instanceof ApiError && error.status === 404 && error.code === 'not_found')) {
         const words = error instanceof ApiError && error.code && !/^\d{3}\b/.test(error.message) ? error.message.trim() : null;
         return words || HIKU_COPY.deleteFailed;
       }
@@ -497,6 +525,7 @@ export function AskHikuPage() {
     setChatAction(null);
     setActionSaid(HIKU_COPY.chatDeleted);
     if (target.id === openChat.current) {
+      setChatsOpen(false);
       navigate('/ask-hiku');
       focusComposer();
     } else {
@@ -527,7 +556,10 @@ export function AskHikuPage() {
         // Deleted elsewhere meanwhile: it is gone, so leave it.
         forgetChat(target.id);
         setChatAction(null);
-        if (target.id === openChat.current) navigate('/ask-hiku');
+        if (target.id === openChat.current) {
+          setChatsOpen(false);
+          navigate('/ask-hiku');
+        }
         return null;
       }
       return HIKU_COPY.renameFailed;
@@ -559,16 +591,18 @@ export function AskHikuPage() {
   const title = cleanLine(detail?.conversation.title ?? summary?.title ?? '');
   // The right panel is for agent set-up only. A chat is setting one up from its first moment when it was
   // started as a Christy or Lexy set-up (its kind), and in any chat from the moment the server links an agent
-  // to it (`role_id`, on the chat, the list or the progress read, all read again when a reply ends). Both stay
-  // true for the life of the chat; nothing is guessed from the words typed, and while nothing is known yet the
-  // panel is simply not there (it never flickers on for a chat that turns out not to be a set-up).
+  // to it (`role_id`, on the chat or on the list, which is read again when a reply ends). Both stay true for
+  // the life of the chat; nothing is guessed from the words typed, and while nothing is known yet the panel is
+  // simply not there (it never flickers on for a chat that turns out not to be a set-up). Never beside the
+  // "not available" state. The progress read is made only for a chat that is setting up an agent.
   const chatKind = detail?.conversation.kind ?? summary?.kind ?? null;
+  // A chat deleted elsewhere answers 404 to the chat read: the page shows that and nothing else of the chat.
+  const chatGone = Boolean(conversationId) && detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
   const settingUpAgent =
     Boolean(conversationId) &&
-    (chatKind === 'setup_christy' ||
-      chatKind === 'setup_lexy' ||
-      Boolean(detail?.conversation.role_id || summary?.role_id || progressQuery.data?.role_id));
-  const chatGone = Boolean(conversationId) && detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
+    !chatGone &&
+    (chatKind === 'setup_christy' || chatKind === 'setup_lexy' || Boolean(detail?.conversation.role_id || summary?.role_id));
+  const progressQuery = useHikuProgress(settingUpAgent ? conversationId : null, cache);
   const subtitle = detail?.conversation.subtitle?.trim() || KIND_SUBTITLE[detail?.conversation.kind ?? summary?.kind ?? 'other'] || null;
   // The chat's agent (the conversation view, else the progress read); no link when the server says the
   // agent is gone. One "Open in Agents" for the page: the header's.
@@ -633,13 +667,11 @@ export function AskHikuPage() {
   const attachmentCount = (detail?.messages ?? []).filter((m) => parseCard(m.card)?.kind === 'attachment').length;
   const attachReason = block
     ? block.text
-    : detail?.conversation.status === 'archived'
-      ? HIKU_UPLOAD_TEXT.archived
-      : attachmentCount >= UPLOAD_MAX_PER_CHAT
-        ? HIKU_UPLOAD_TEXT.tooMany
-        : active
-          ? HIKU_UPLOAD_TEXT.waitForReply
-          : null;
+    : attachmentCount >= UPLOAD_MAX_PER_CHAT
+      ? HIKU_UPLOAD_TEXT.tooMany
+      : active
+        ? HIKU_UPLOAD_TEXT.waitForReply
+        : null;
 
   /**
    * Check, then upload into THIS chat. However it ends (a file stored, a refusal, a Cancel after the
@@ -693,7 +725,7 @@ export function AskHikuPage() {
             <header className="flex flex-wrap items-start gap-3 border-b border-line-strong px-4 py-3 sm:px-8">
               <div className="min-w-0 basis-full md:flex-1 md:basis-0" data-hiku-chat-title="">
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <h1 className="min-w-0 truncate text-section text-ink">{title || ' '}</h1>
+                  <h1 dir="auto" className="min-w-0 truncate text-section text-ink">{title || ' '}</h1>
                   {detail && (
                     <button
                       type="button"
