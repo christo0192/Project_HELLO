@@ -173,6 +173,28 @@ export interface WhatsappOverview {
   jobs_without_r1: WhatsappJobWithoutR1[];
   /** What the caller may do; the server checks again on every write. */
   caller: { role: 'admin' | 'interviewer' | 'viewer'; can_switch: boolean; can_invite: boolean; can_edit_answers: boolean };
+  /** M053 "Call me now" button; null (or absent on an older API) when the read is not there. */
+  tap?: WhatsappOverviewTap | null;
+}
+
+/** M053: the "Call me now" switch, its no-tap wait and today's counts (IST day). */
+export interface WhatsappOverviewTap {
+  on: boolean;
+  /** Christy calls by herself this many minutes after the message when the candidate does not tap. */
+  wait_minutes: number;
+  /** Compare-and-set token for POST /switches `{switch: 'tap'}`. */
+  version: number;
+  /** The new warm template is set up; without it warm candidates get today's message. */
+  template_ready: boolean;
+  today: { taps: number; dialled_2min: number; missed: number; lapsed: number };
+}
+
+/** M053: POST /api/whatsapp/switches for the tap switch. 409 `not_armed` while the server setting is off. */
+export interface WhatsappTapSwitchRequest {
+  switch: 'tap';
+  on: boolean;
+  wait_minutes?: number;
+  expected_version: number;
 }
 
 // ── POST /api/whatsapp/switches (admin) ───────────────────────────────────────────────────────────
@@ -223,6 +245,10 @@ export interface WhatsappStaffMessage {
   text: string;
   /** Delivery status of our messages (queued, sent, delivered, read, failed, ...); null for the candidate's. */
   status: string | null;
+  /** M054 (from 'staff' only): the sending TA's first name, or null when none can be shown. */
+  by?: string | null;
+  /** M054 (from 'staff' only): why it was not delivered (failed), e.g. window_closed, meta_131047. */
+  failure_code?: string | null;
 }
 
 export interface LexyInviteDetail {

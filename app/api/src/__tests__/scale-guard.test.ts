@@ -1052,6 +1052,8 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/whatsapp/overview': 'one SQL function: switches, counts and the enabled jobs without an R1 stage (configuration); no id-list read',
   '/api/whatsapp/conversations': 'one SQL function pages in the database (at most 100 rows); no id-list read',
   '/api/whatsapp/conversations/:threadId': 'one conversation by key: one SQL function, its messages; no id-list read',
+  '/api/whatsapp/conversations/:threadId/reply-state': 'one conversation by key: one SQL function answers whether a teammate may reply; no id-list read',
+  '/api/whatsapp/staff-reply/settings': 'one SQL function: the control row (the switch and its version); no id-list read',
   '/api/whatsapp/questions': 'one SQL function pages in the database (50 a page); no id-list read',
   '/api/whatsapp/answers': 'one SQL function; at most 200 active answers (CHECK in the writer); no id-list read',
   '/api/whatsapp/lexy/eligible': 'one SQL function pages one job in the database (50 a page); no id-list read',

@@ -37,6 +37,13 @@ const fns = vi.hoisted(() => ({
   addLexyTestNumber: vi.fn(),
   clearLexyTestNumbers: vi.fn(),
   listCandidateAshbyJobs: vi.fn(),
+  // M054 (and M053's tap switch)
+  getWhatsappReplyState: vi.fn(),
+  sendWhatsappReply: vi.fn(),
+  handBackWhatsappChat: vi.fn(),
+  getWhatsappStaffReplySettings: vi.fn(),
+  setWhatsappStaffReplySwitch: vi.fn(),
+  setWhatsappTapSwitch: vi.fn(),
 }));
 
 vi.mock('../api', async () => ({ api: fns, ApiError: (await import('../lib/api-client')).ApiError }));
@@ -191,6 +198,22 @@ beforeEach(() => {
     ],
     next_cursor: null,
   });
+  fns.getWhatsappReplyState.mockResolvedValue({
+    can_reply: true,
+    code: null,
+    may_send: true,
+    switch_on: true,
+    bot: 'lexy',
+    last_inbound_at: '2026-12-18T04:30:00Z',
+    window_open_until: '2026-12-19T04:28:00Z',
+    quiet_until: null,
+    bot_quiet: false,
+  });
+  fns.sendWhatsappReply.mockResolvedValue({ status: 'ok', message_id: 'm-9', duplicate: false, quiet_until: '2026-12-19T05:00:00Z' });
+  fns.handBackWhatsappChat.mockResolvedValue({ status: 'ok', changed: true });
+  fns.getWhatsappStaffReplySettings.mockResolvedValue({ on: true, version: 7, can_send: true });
+  fns.setWhatsappStaffReplySwitch.mockResolvedValue({ status: 'ok', version: 8 });
+  fns.setWhatsappTapSwitch.mockResolvedValue({ status: 'ok', version: 8 });
   fns.inviteToLexy.mockResolvedValue({
     results: [
       { application_link_id: LINK_1, outcome: 'queued', code: null, invite_id: 'i-1' },
@@ -439,6 +462,67 @@ describe('WhatsAppPage: chats', () => {
     const panel = await screen.findByRole('dialog', { name: 'Ritika Made-Up' });
     await within(panel).findByText('what is the salary? <b>now</b>');
     expect(within(panel).queryByRole('button', { name: 'Mark done' })).toBeNull();
+  });
+
+  it('M054: a TA replies from the side panel; the chat reloads and shows the message as sent by the team', async () => {
+    const user = userEvent.setup();
+    renderPage('?tab=chats');
+    await user.click(await screen.findByRole('button', { name: 'Ritika Made-Up' }));
+    const panel = await screen.findByRole('dialog', { name: 'Ritika Made-Up' });
+    const box = await within(panel).findByRole('textbox', { name: 'Reply to Ritika Made-Up' });
+    const c = conversation();
+    fns.getWhatsappConversation.mockResolvedValue({
+      ...c,
+      messages: [
+        ...c.messages,
+        { id: 'm3', at: '2026-12-18T04:40:00Z', from: 'staff', kind: 'text', text: 'The salary is in the job post.\n\n- Priya, Interview Kickstart hiring team', status: 'queued', by: 'Priya', failure_code: null },
+      ],
+    });
+    fns.getWhatsappReplyState.mockResolvedValue({
+      can_reply: true, code: null, may_send: true, switch_on: true, bot: 'lexy',
+      last_inbound_at: '2026-12-18T04:30:00Z', window_open_until: '2026-12-19T04:28:00Z', quiet_until: '2026-12-19T04:40:00Z', bot_quiet: true,
+    });
+    await user.type(box, 'The salary is in the job post.');
+    await user.click(within(panel).getByRole('button', { name: 'Send' }));
+    expect(fns.sendWhatsappReply).toHaveBeenCalledWith('00000000-0000-4000-8000-00000000c001', {
+      text: 'The salary is in the job post.',
+      client_key: expect.any(String),
+      seen_until: '2026-12-18T04:30:00Z',
+    });
+    expect(await within(panel).findByText('Sent by Priya (team)')).toBeInTheDocument();
+    expect(within(panel).getByText('Sending')).toBeInTheDocument();
+    expect(await within(panel).findByText(/Lexy is paused on this chat until/)).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Hand back to the bot' })).toBeInTheDocument();
+    expect(box).toHaveValue('');
+    // The panel never blanked: the same box is still there.
+    expect(within(panel).getByRole('textbox', { name: 'Reply to Ritika Made-Up' })).toBe(box);
+  });
+
+  it('M054: a viewer reads the chat but gets no reply box', async () => {
+    signedIn.me = VIEWER;
+    fns.getWhatsappOverview.mockResolvedValue(overview({ caller: VIEWER_CALLER }));
+    fns.getWhatsappReplyState.mockResolvedValue({
+      can_reply: false, code: null, may_send: false, switch_on: true, bot: 'lexy',
+      last_inbound_at: '2026-12-18T04:30:00Z', window_open_until: '2026-12-19T04:28:00Z', quiet_until: null, bot_quiet: false,
+    });
+    const user = userEvent.setup();
+    renderPage('?tab=chats');
+    await user.click(await screen.findByRole('button', { name: 'Ritika Made-Up' }));
+    const panel = await screen.findByRole('dialog', { name: 'Ritika Made-Up' });
+    expect(await within(panel).findByText('Only TAs and admins can reply.')).toBeInTheDocument();
+    expect(within(panel).queryByRole('textbox')).toBeNull();
+  });
+
+  it('M054: no reply API yet (404): the chat shows as before, with no box', async () => {
+    fns.getWhatsappReplyState.mockRejectedValue(new ApiError('not_found', 404, 'not_found'));
+    const user = userEvent.setup();
+    renderPage('?tab=chats');
+    await user.click(await screen.findByRole('button', { name: 'Ritika Made-Up' }));
+    const panel = await screen.findByRole('dialog', { name: 'Ritika Made-Up' });
+    await within(panel).findByText('what is the salary? <b>now</b>');
+    await waitFor(() => expect(fns.getWhatsappReplyState).toHaveBeenCalled());
+    expect(within(panel).queryByRole('textbox')).toBeNull();
+    expect(within(panel).queryByText(/reply box couldn't load/)).toBeNull();
   });
 
   it('has no axe violations with the side panel open', async () => {

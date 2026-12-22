@@ -42,6 +42,7 @@ import type {
   WhatsappConversationListItem,
   WhatsappOpenQuestion,
   WhatsappOverview,
+  WhatsappOverviewTap,
   WhatsappQuestionList,
   WhatsappStaffError,
   WhatsappSwitchResponse,
@@ -106,10 +107,12 @@ export function hasContactOrLink(text: string): boolean {
 const TEXT_OK = (max: number) => z.string().trim().min(1).max(max).refine((t) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(t));
 
 const switchBody = z.object({
-  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto']),
+  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap']),
   on: z.boolean(),
+  // M053: only for `tap` (Christy's no-tap wait, 10 to 480 minutes; absent keeps the stored wait).
+  wait_minutes: z.number().int().min(10).max(480).optional(),
   expected_version: z.number().int().min(0).max(2_147_483_647),
-}).strict();
+}).strict().refine((b) => b.wait_minutes === undefined || b.switch === 'tap');
 
 const answerBody = z.object({
   bot: z.enum(['lexy', 'christy', 'both']),
@@ -209,6 +212,23 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     if (j.status === 'not_deployed') j = {};
     const sw = obj(j.switches);
     const sender = obj(j.sender);
+    // M053: the "Call me now" switch and today's counts; null when 0230 is not there (F9) or the read failed.
+    let tap: WhatsappOverviewTap | null = null;
+    const s = store();
+    if (typeof s.tapOverview === 'function') {
+      const t = await s.tapOverview(nowIso());
+      if (t.status === 'ok') {
+        const td = obj(t.today);
+        tap = {
+          on: bool(t.tap_on),
+          wait_minutes: num(t.tap_wait_minutes) || 120,
+          version: num(t.version),
+          // The template's name is set (M054 SF-3): arming is the switch route's not_armed, not this hint's.
+          template_ready: c.templateWarmTap !== null,
+          today: { taps: num(td.taps), dialled_2min: num(td.dialled_2min), missed: num(td.missed), lapsed: num(td.lapsed) },
+        };
+      }
+    }
     const today = obj(j.today);
     const christy = obj(today.christy);
     const lexy = obj(today.lexy);
@@ -260,6 +280,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
         can_invite: actor.role !== 'viewer',
         can_edit_answers: actor.role === 'admin',
       },
+      tap,
     };
     return res.json(out);
   }));
@@ -270,6 +291,15 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     const b = body(switchBody, req);
     if (b === null) return fail(res, 400, 'invalid_request');
     const s = store();
+    if (b.switch === 'tap') {
+      // FX-8: the env flag is the deploy arm; the database switch cannot be turned on while it is off.
+      if (b.on && !config().tapEnabled) return fail(res, 409, 'refused', { code: 'not_armed' });
+      if (typeof s.setTapSwitch !== 'function') return fail(res, 503, 'whatsapp_write_error');
+      const t = await s.setTapSwitch(b.on, b.wait_minutes ?? null, b.expected_version, actor.id, nowIso());
+      const tapFailed = writeFailure(res, t);
+      if (tapFailed) return tapFailed;
+      return res.json({ status: 'ok', version: num(t.version) } satisfies WhatsappSwitchResponse);
+    }
     const j = b.switch === 'lexy_manual' || b.switch === 'lexy_auto'
       ? await s.setLexySwitch(b.switch, b.on, b.expected_version, actor.id, nowIso())
       : await s.setChristySwitch(b.switch, b.on, b.expected_version, actor.id, nowIso());

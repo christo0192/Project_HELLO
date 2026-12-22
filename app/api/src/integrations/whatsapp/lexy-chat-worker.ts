@@ -34,6 +34,11 @@ export function lexyHistoryForModel(item: ClaimedLexyChat): LexyChatMessage[] {
       else if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'candidate', text: h.text });
       continue;
     }
+    // M054 (F7): a TA's reply from HIKU is the team's, never Lexy's own.
+    if (h.from === 'team') {
+      if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'team', text: h.text });
+      continue;
+    }
     if (h.kind === 'template') {
       const key = templateKeyOf(typeof h.code === 'string' ? h.code : 'lexy_invite') ?? 'lexy_invite';
       out.push({ from: 'lexy', text: templateBodyForModelFor(key, item.job_title ?? '') });

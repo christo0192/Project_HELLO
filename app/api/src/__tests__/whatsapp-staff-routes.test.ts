@@ -120,7 +120,7 @@ function fakeStore(over: Partial<Record<keyof Store, (...a: never[]) => unknown>
 }
 
 /** The real gates of app.ts, in their order, behind a fake sign-in. */
-function appAs(who: Who, s: Store) {
+function appAs(who: Who, s: Store, env: NodeJS.ProcessEnv = {}) {
   const app = express();
   app.use(express.json());
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -135,7 +135,7 @@ function appAs(who: Who, s: Store) {
   app.use(viewerReadOnly);
   app.use('/api/whatsapp', createWhatsappStaffRouter({
     store: () => s,
-    config: () => loadWhatsappConfig({ WHATSAPP_DAILY_CAP: '200', WHATSAPP_LEXY_DAILY_CAP: '100', WHATSAPP_CHRISTY_RESERVE: '100' }),
+    config: () => loadWhatsappConfig({ WHATSAPP_DAILY_CAP: '200', WHATSAPP_LEXY_DAILY_CAP: '100', WHATSAPP_CHRISTY_RESERVE: '100', ...env }),
     booking: () => ({ publicOn: true, bookUrl: 'https://hiku.example.test/book', requireR1Stage: false }),
     clock: () => new Date('2026-12-18T05:00:00Z'),
   }));
@@ -437,6 +437,70 @@ describe('what the routes answer', () => {
   it('a thrown store is a closed 503 that echoes nothing', async () => {
     const { store } = fakeStore({ answersWrite: () => { throw new Error(`boom ${PHONE}`); } });
     const r = await request(appAs(AS.admin, store)).post('/api/whatsapp/answers').send({ bot: 'lexy', job_mapping_id: null, question: 'Q?', answer: 'A.' });
+    expect([r.status, r.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
+  });
+});
+
+describe('M053 leftovers (M054 PR): the "Call me now" overview and switch', () => {
+  const tapOk = () => ({ status: 'ok', tap_on: true, tap_wait_minutes: 90, version: 7, today: { taps: 4, dialled_2min: 3, missed: 1, lapsed: 0 } });
+  const ARMED = { WHATSAPP_TAP_ENABLED: 'true', WHATSAPP_TEMPLATE_WARM_TAP: 'christy_warm_tap_v1' };
+
+  it('the overview carries tap from the SQL read; template_ready when the template is set, armed or not', async () => {
+    const { store } = fakeStore({ tapOverview: tapOk });
+    const r = await request(appAs(AS.viewer, store)).get('/api/whatsapp/overview');
+    expect(r.body.tap).toEqual({ on: true, wait_minutes: 90, version: 7, template_ready: false, today: { taps: 4, dialled_2min: 3, missed: 1, lapsed: 0 } });
+    const armed = await request(appAs(AS.viewer, store, ARMED)).get('/api/whatsapp/overview');
+    expect(armed.body.tap.template_ready).toBe(true);
+    const noTemplate = await request(appAs(AS.viewer, store, { WHATSAPP_TAP_ENABLED: 'true' })).get('/api/whatsapp/overview');
+    expect(noTemplate.body.tap.template_ready).toBe(false);
+    // Not armed but the template is set: the hint "isn't set up yet" would be untrue (review minor 10).
+    const unarmed = await request(appAs(AS.viewer, store, { WHATSAPP_TEMPLATE_WARM_TAP: 'christy_warm_tap_v1' })).get('/api/whatsapp/overview');
+    expect(unarmed.body.tap.template_ready).toBe(true);
+  });
+
+  it('tap is null when the store has no tap read, when 0230 is missing, or when the read fails', async () => {
+    const { store } = fakeStore();
+    expect((await request(appAs(AS.admin, store)).get('/api/whatsapp/overview')).body.tap).toBeNull();
+    for (const status of ['not_deployed', 'db_error']) {
+      const { store: s2 } = fakeStore({ tapOverview: () => ({ status }) });
+      const r = await request(appAs(AS.admin, s2)).get('/api/whatsapp/overview');
+      expect([r.status, r.body.tap], status).toEqual([200, null]);
+    }
+  });
+
+  it('switching tap ON while the server setting is off answers 409 not_armed and changes nothing', async () => {
+    const { store, calls } = fakeStore({ setTapSwitch: () => ({ status: 'ok', version: 8 }) });
+    const r = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send({ switch: 'tap', on: true, expected_version: 7 });
+    expect([r.status, r.body]).toEqual([409, { error: 'refused', code: 'not_armed' }]);
+    expect(calls.filter((c) => c[0] === 'setTapSwitch')).toEqual([]);
+    // OFF is always allowed (the wait stays as stored).
+    const off = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send({ switch: 'tap', on: false, expected_version: 7 });
+    expect([off.status, off.body]).toEqual([200, { status: 'ok', version: 8 }]);
+    expect(calls.find((c) => c[0] === 'setTapSwitch')![1]).toEqual([false, null, 7, ADMIN, '2026-12-18T05:00:00.000Z']);
+  });
+
+  it('armed: ON with a wait goes to set_whatsapp_tap_switch; a version conflict is 409 with the version', async () => {
+    const { store, calls } = fakeStore({ setTapSwitch: () => ({ status: 'ok', version: 8 }) });
+    const r = await request(appAs(AS.admin, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'tap', on: true, wait_minutes: 30, expected_version: 7 });
+    expect([r.status, r.body]).toEqual([200, { status: 'ok', version: 8 }]);
+    expect(calls.find((c) => c[0] === 'setTapSwitch')![1]).toEqual([true, 30, 7, ADMIN, '2026-12-18T05:00:00.000Z']);
+    expect(calls.some((c) => c[0] === 'setChristySwitch' || c[0] === 'setLexySwitch')).toBe(false);
+    const { store: s2 } = fakeStore({ setTapSwitch: () => ({ status: 'version_conflict', version: 9 }) });
+    const c = await request(appAs(AS.admin, s2, ARMED)).post('/api/whatsapp/switches').send({ switch: 'tap', on: true, expected_version: 7 });
+    expect([c.status, c.body]).toEqual([409, { error: 'version_conflict', version: 9 }]);
+  });
+
+  it('the body is checked: wait 10 to 480 and only for tap; admin only; a store without the setter is 503', async () => {
+    const { store, calls } = fakeStore({ setTapSwitch: () => ({ status: 'ok', version: 8 }) });
+    const admin = appAs(AS.admin, store, ARMED);
+    for (const b of [{ switch: 'tap', on: true, wait_minutes: 5, expected_version: 7 }, { switch: 'tap', on: true, wait_minutes: 481, expected_version: 7 },
+      { switch: 'warm', on: true, wait_minutes: 30, expected_version: 7 }, { switch: 'tap', on: true, wait_minutes: 30.5, expected_version: 7 }]) {
+      expect((await request(admin).post('/api/whatsapp/switches').send(b)).status, JSON.stringify(b)).toBe(400);
+    }
+    expect((await request(appAs(AS.interviewer, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'tap', on: true, expected_version: 7 })).status).toBe(403);
+    expect(calls).toEqual([]);
+    const { store: bare } = fakeStore();
+    const r = await request(appAs(AS.admin, bare, ARMED)).post('/api/whatsapp/switches').send({ switch: 'tap', on: true, expected_version: 7 });
     expect([r.status, r.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
   });
 });

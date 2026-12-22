@@ -7352,8 +7352,9 @@ paths:
               additionalProperties: false
               required: [switch, on, expected_version]
               properties:
-                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto] }
+                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap] }
                 on: { type: boolean }
+                wait_minutes: { type: integer, minimum: 10, maximum: 480, description: 'M053, only with switch tap: the no-tap wait; absent keeps the stored wait.' }
                 expected_version: { type: integer, minimum: 0 }
       responses:
         '200':
@@ -7392,7 +7393,7 @@ paths:
                   code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
                   version: { type: integer }
         '409':
-          description: version_conflict, with the current version.
+          description: version_conflict, with the current version; or refused code not_armed (switch tap ON while WHATSAPP_TAP_ENABLED is off; nothing changes).
           content:
             application/json:
               schema:
@@ -7630,6 +7631,408 @@ paths:
                   version: { type: integer }
         '404':
           description: not_found, or outside the caller scope.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '503':
+          description: whatsapp_write_error. Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+  /api/whatsapp/conversations/{threadId}/reply-state:
+    get:
+      tags: [whatsapp]
+      operationId: getWhatsappReplyState
+      summary: 'M054: whether a TA can reply to this chat now and why not (switch, connection, pause, hold, STOP, number, 24-hour window, a bot answer in flight), the window end and the bot''s quiet; codes only (viewer and up; may_send false for viewers).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [can_reply, code, may_send, switch_on, bot, last_inbound_at, window_open_until, quiet_until, bot_quiet]
+                properties:
+                  can_reply: { type: boolean }
+                  code: { type: string, nullable: true, enum: [off, not_connected, paused, dsar_hold, opted_out, number_changed, window_closed, bot_replying] }
+                  may_send: { type: boolean }
+                  switch_on: { type: boolean }
+                  bot: { type: string, enum: [christy, lexy] }
+                  last_inbound_at: { type: string, nullable: true }
+                  window_open_until: { type: string, nullable: true }
+                  quiet_until: { type: string, nullable: true }
+                  bot_quiet: { type: boolean }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: Below the route's role, a viewer write, or a shared view-only visitor (the uniform 403).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '400':
+          description: invalid_request; never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '404':
+          description: not_found, outside the caller scope, or 0231 not applied.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '503':
+          description: whatsapp_read_error. Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+  /api/whatsapp/conversations/{threadId}/reply:
+    post:
+      tags: [whatsapp]
+      operationId: sendWhatsappStaffReply
+      summary: 'M054: a TA''s typed reply to the candidate, inside the 24-hour window, signed with the TA''s first name and queued on the WhatsApp outbox; the bot then stays quiet on this chat for 24 hours. Every rule is checked in SQL under the thread''s lock (interviewer and up, own candidates only).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text, client_key, seen_until]
+              properties:
+                text: { type: string, maxLength: 4000, description: '1 to 1,000 characters after trimming; no link but the open booking page, no email or phone number.' }
+                client_key: { type: string, format: uuid }
+                seen_until: { type: string, description: 'The at of the newest message the panel shows, sent back as received.' }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message_id, duplicate, quiet_until]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  message_id: { type: string, format: uuid, nullable: true }
+                  duplicate: { type: boolean }
+                  quiet_until: { type: string, nullable: true }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: Below the route's role, a viewer write, a shared view-only visitor (the uniform 403), or refused code off (the switch is off; nothing stored).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '400':
+          description: invalid_request; never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '404':
+          description: not_found, or outside the caller scope.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '409':
+          description: refused: not_connected, paused, dsar_hold, opted_out, number_changed, window_closed, bot_replying or stale_view.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '422':
+          description: refused: empty, too_long, bad_characters, link_not_allowed or contact_in_text.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '429':
+          description: refused: rate_limited_thread or rate_limited_you.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '503':
+          description: whatsapp_write_error. Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+  /api/whatsapp/conversations/{threadId}/handback:
+    post:
+      tags: [whatsapp]
+      operationId: handBackWhatsappChat
+      summary: 'M054: end the bot''s quiet on this chat now; the bot answers the candidate''s next message. Audited; allowed with the switch off (interviewer and up, own candidates only).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, changed]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  changed: { type: boolean }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: Below the route's role, a viewer write, or a shared view-only visitor (the uniform 403).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '400':
+          description: invalid_request; never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '404':
+          description: not_found, or outside the caller scope.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '503':
+          description: whatsapp_write_error. Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+  /api/whatsapp/staff-reply/settings:
+    get:
+      tags: [whatsapp]
+      operationId: getWhatsappStaffReplySettings
+      summary: 'M054: the TA reply switch, its compare-and-set version and whether a WhatsApp sender is configured (viewer and up).'
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [on, version, can_send]
+                properties:
+                  on: { type: boolean }
+                  version: { type: integer }
+                  can_send: { type: boolean }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: Below the route's role, a viewer write, or a shared view-only visitor (the uniform 403).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '503':
+          description: whatsapp_read_error. Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+  /api/whatsapp/staff-reply/switch:
+    post:
+      tags: [whatsapp]
+      operationId: setWhatsappStaffReplySwitch
+      summary: 'M054: turn TA replies on or off, compare-and-set on the control version, audited; off ends every bot quiet at once (admin).'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [on, expected_version]
+              properties:
+                on: { type: boolean }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, version]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  version: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: Below the route's role, a viewer write, or a shared view-only visitor (the uniform 403).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '400':
+          description: invalid_request; never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, not_found, version_conflict, refused, whatsapp_read_error, whatsapp_write_error] }
+                  code: { type: string, pattern: '^[a-z0-9_]{1,48}$' }
+                  version: { type: integer }
+        '409':
+          description: version_conflict, with the current version.
           content:
             application/json:
               schema:

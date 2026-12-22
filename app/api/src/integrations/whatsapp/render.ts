@@ -131,6 +131,8 @@ export function renderReply(
       return { kind: 'buttons', body: c.body, buttons: c.buttons };
     }
     case 'chat':
+    // M054: a TA's reply from HIKU: the stored words (signature included), plain text like a chat reply.
+    case 'staff':
       return typeof chatText === 'string' && chatText.trim() !== '' ? { kind: 'text', body: chatText } : null;
     // ── M053 "Call me now": fixed tap replies (text), follow-ups and the chat offer (one button).
     case 'tap_calling':
@@ -178,7 +180,7 @@ export function panelText(
   const key = kind === 'template' ? templateKeyOf(code) : null;
   if (key === 'warm' || key === 'cold') return renderTemplateBody(key as WhatsappLane, firstName ?? '', jobTitle ?? '');
   if (key !== null) return renderTemplateBodyFor(key, firstName ?? '', jobTitle ?? '');
-  if (code === 'chat' || code === 'chat_tap') return text ?? '';
+  if (code === 'chat' || code === 'chat_tap' || code === 'staff') return text ?? '';
   const r = renderReply(code, handoffContact, text, ctx);
   // The team still sees what the link message said while the booking page is closed.
   if (r === null && code === 'lexy_link') return `${LEXY_LINK_LINE_1} ${LEXY_BOOK_PATH}\n${LEXY_LINK_LINE_2}`;
@@ -200,6 +202,10 @@ export interface PanelMessage {
   kind: 'template' | 'text' | 'button' | 'media';
   text: string;
   status: string | null;
+  /** M054, from 'staff' only: the sending TA's first name, or null. */
+  by?: string | null;
+  /** M054, from 'staff' only: why it was not delivered (a code), or null. */
+  failure_code?: string | null;
 }
 
 export interface PanelThread {
@@ -212,6 +218,8 @@ export interface PanelThread {
 }
 
 const FROMS: readonly string[] = ['christy', 'lexy', 'candidate', 'staff'];
+const STAFF_BY = /^[A-Z][A-Za-z'-]{0,29}$/;
+const STAFF_FAILURE = /^[a-z0-9_]{1,48}$/;
 
 /**
  * Messages of one thread as the team reads them: our codes rendered from texts.ts, the chat words and
@@ -244,6 +252,11 @@ export function panelMessages(
       kind: kind === 'template' || kind === 'button' || kind === 'media' ? kind : 'text',
       text: shown,
       status: typeof r.status === 'string' ? r.status : null,
+      // M054: only a staff message carries who sent it and why it failed (shape-checked; nothing else passes).
+      ...(from === 'staff' ? {
+        by: typeof r.by === 'string' && STAFF_BY.test(r.by) ? r.by : null,
+        failure_code: typeof r.failure_code === 'string' && STAFF_FAILURE.test(r.failure_code) ? r.failure_code : null,
+      } : {}),
     });
   }
   return out;

@@ -24,8 +24,10 @@ on:
       - 'scripts/test-whatsapp.sh'
       - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-whatsapp-tap.sh'
+      - 'scripts/test-whatsapp-staff-reply.sh'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
+      - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
       - 'app/api/src/integrations/whatsapp/**'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
@@ -97,8 +99,10 @@ on:
       - 'scripts/test-whatsapp.sh'
       - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-whatsapp-tap.sh'
+      - 'scripts/test-whatsapp-staff-reply.sh'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
+      - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
       - 'app/api/src/integrations/whatsapp/**'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
@@ -399,6 +403,55 @@ jobs:
       # that the switch off gives today's answer, and that every hard rule holds for a tap.
       - name: Call me now on WhatsApp 0230 (isolated real Postgres)
         run: bash scripts/test-whatsapp-tap.sh
+
+  whatsapp-staff-reply-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # 0231 (M054, TAs reply to WhatsApp chats from HIKU) re-declares five functions (the two chat
+      # claims, the panel's thread read, the two apply actions) and adds the staff reply. Only a real
+      # Postgres running the production RPCs proves that Christy's, Lexy's and the tap's answers are
+      # unchanged with it applied (as a non-superuser role, twice), that the switch off stores nothing,
+      # every reply rule on real rows, and (two sessions) that a Lexy turn in flight refuses a reply at
+      # once.
+      - name: TA replies on WhatsApp 0231 (isolated real Postgres)
+        run: bash scripts/test-whatsapp-staff-reply.sh
+      # Its end-to-end suite (the API against the real chain in PGlite, Meta faked) skips itself unless
+      # WHATSAPP_E2E_PGLITE is set. Here it MUST run in full: a skipped or failed test fails the job.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/api/package-lock.json
+      - name: Install the API and the pinned PGlite (temporary folder, never a dependency)
+        run: |
+          npm ci --prefix app/api --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/pglite"
+          cd "$RUNNER_TEMP/pglite"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --save-exact @electric-sql/pglite@0.5.17
+      - name: TA replies end to end (PGlite + fake Meta; a skip fails)
+        working-directory: app/api
+        env:
+          WHATSAPP_E2E_PGLITE: ${{ runner.temp }}/pglite
+        run: |
+          npx vitest run --maxWorkers=1 --testTimeout=120000 --reporter=default --reporter=json \
+            --outputFile.json="$RUNNER_TEMP/whatsapp-staff-reply-e2e.json" \
+            src/__tests__/whatsapp-staff-reply-e2e.test.ts
+          cat > "$RUNNER_TEMP/whatsapp-staff-reply-e2e-check.mjs" <<'JS'
+          import { readFileSync } from 'node:fs';
+          const [report, file] = process.argv.slice(2);
+          const r = JSON.parse(readFileSync(report, 'utf8'));
+          const t = (r.testResults ?? []).find((x) => String(x.name).replace(/\\/g, '/').endsWith(file));
+          const results = t?.assertionResults ?? [];
+          const passed = results.filter((a) => a.status === 'passed').length;
+          const other = results.filter((a) => a.status !== 'passed').map((a) => a.status);
+          console.log(`${file}: ${passed} passed, ${other.length} not passed (${[...new Set(other)].join(', ') || 'none'})`);
+          if (!t || passed === 0 || other.length > 0) { console.error('the staff reply e2e suite must run in full here'); process.exit(1); }
+          JS
+          node "$RUNNER_TEMP/whatsapp-staff-reply-e2e-check.mjs" "$RUNNER_TEMP/whatsapp-staff-reply-e2e.json" \
+            src/__tests__/whatsapp-staff-reply-e2e.test.ts
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

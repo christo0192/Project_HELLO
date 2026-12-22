@@ -36,6 +36,7 @@ import { plivoWebhookRouter } from './routes/plivo-webhook.js';
 import { recallWebhookRouter } from './routes/recall-webhook.js';
 import { whatsappWebhookRouter } from './routes/whatsapp-webhook.js';
 import { whatsappStaffRouter } from './routes/whatsapp-staff.js';
+import { whatsappStaffReplyRouter } from './routes/whatsapp-staff-reply.js';
 import { ashbyPartnerRouter } from './integrations/ashby-partner/routes.js';
 import { ashbyMissionControlRouter } from './routes/ashby-mission-control.js';
 import { ashbyReviewRouter } from './routes/ashby-review.js';
@@ -818,6 +819,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/phone', phoneApiRouter);
   // M052 WhatsApp page (dark by default: every switch off; F9 empty reads before 0222 is applied).
   app.use('/api/whatsapp', whatsappStaffRouter);
+  // M054 TA replies to WhatsApp chats (dark: staff_reply_on is false; F9 404 / off before 0231 applies).
+  app.use('/api/whatsapp', whatsappStaffReplyRouter);
   // Ask Hiku (M047, dark): mounted only with the runtime; the router checks role, pilot list and
   // chat ownership itself. `/api/me` reads app.locals.hikuVisibleFor for its hiku flag.
   if (hiku) {

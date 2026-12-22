@@ -63,6 +63,11 @@ export function historyForModel(item: ClaimedChat): ChatMessage[] {
       else if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'candidate', text: h.text });
       continue;
     }
+    // M054 (F7): a TA's reply from HIKU is the team's, never Christy's own.
+    if (h.from === 'team') {
+      if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'team', text: h.text });
+      continue;
+    }
     if (h.kind === 'template') {
       out.push({ from: 'christy', text: modelTemplateText(item.lane, item.job_title) });
     } else if (h.kind === 'reply') {
