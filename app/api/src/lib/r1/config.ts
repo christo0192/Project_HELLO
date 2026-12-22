@@ -62,3 +62,28 @@ export function r1VerdictAlwaysActsEnabled(source: NodeJS.ProcessEnv = process.e
   const raw: unknown = source === process.env ? process.env.R1_VERDICT_ALWAYS_ACTS : source?.R1_VERDICT_ALWAYS_ACTS;
   return typeof raw !== 'string' || !R1_INDIA_PLAYBOOK_OFF.has(raw.trim().toLowerCase());
 }
+
+/** `off | on` switches: on only for "on" (trimmed, any case); unset, blank and anything else is off. */
+function switchOn(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'on';
+}
+
+/**
+ * Structured Lexy bots, the builder (design v3, section 3.1): on, the `/api/r1-bots` routes answer
+ * and `/api/me` says `lexy_bots: true`; off (default), those routes answer 404 `not_enabled`.
+ * On only for "on" (trimmed, any case); unset, "off", "staff" and any other value read off.
+ * Never throws; read lazily, never by env.ts.
+ */
+export function r1StructuredBuilderEnabled(source: NodeJS.ProcessEnv = process.env): boolean {
+  return switchOn(source === process.env ? process.env.R1_STRUCTURED_BUILDER : source?.R1_STRUCTURED_BUILDER);
+}
+
+/**
+ * Structured Lexy interviews (design v3, sections 3.1 and 8.1): on, bots go live, attach to jobs,
+ * are chosen on a dashboard send, and the tie sweep runs; off (default), none of that, while rounds
+ * already tied or pinned to a bot still run on it. On only for "on" (trimmed, any case); unset,
+ * "off", "staff" and any other value read off. Never throws; read lazily, never by env.ts.
+ */
+export function r1StructuredInterviewsEnabled(source: NodeJS.ProcessEnv = process.env): boolean {
+  return switchOn(source === process.env ? process.env.R1_STRUCTURED_INTERVIEWS : source?.R1_STRUCTURED_INTERVIEWS);
+}
