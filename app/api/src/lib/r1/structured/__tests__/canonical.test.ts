@@ -217,3 +217,26 @@ describe('from_sha sources (section 4)', () => {
     expect(levelsSourceSha(reverseKeys(l))).toBe(levelsSourceSha(l));
   });
 });
+
+// =============================================================================================
+// Review ruling P3: canonicalJson refuses non-plain objects, ill-formed Unicode and deep nesting,
+// each with CanonicalJsonError (reported interface: exported class `CanonicalJsonError`).
+// =============================================================================================
+describe('P3: canonicalJson refuses what it cannot hash reproducibly', () => {
+  const CanonicalJsonError = (): new (...a: never[]) => Error => exported<new (...a: never[]) => Error>('CanonicalJsonError');
+  const refuses = (value: unknown) => expect(() => canonicalJson(value)).toThrow(CanonicalJsonError());
+  class Thing { constructor(public readonly a = 1) {} }
+  const nest = (depth: number): unknown => { let v: unknown = 1; for (let i = 0; i < depth; i += 1) v = [v]; return v; };
+
+  it('refuses a Date', () => refuses({ at: new Date(0) }));
+  it('refuses a Map', () => refuses({ m: new Map([['a', 1]]) }));
+  it('refuses a Set', () => refuses([new Set([1])]));
+  it('refuses a class instance', () => refuses({ t: new Thing() }));
+  it('refuses a lone high surrogate in a string', () => refuses({ text: 'abc\uD800' }));
+  it('refuses a lone low surrogate in a key', () => refuses({ ['k\uDC00']: 1 }));
+  it('refuses nesting far deeper than 64', () => refuses(nest(200)));
+  it('accepts ordinary nesting and a well-formed surrogate pair', () => {
+    expect(() => canonicalJson(nest(10))).not.toThrow();
+    expect(canonicalJson({ e: '😀' })).toBe(referenceCanonical({ e: '😀' }));
+  });
+});

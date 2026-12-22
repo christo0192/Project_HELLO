@@ -70,7 +70,8 @@ interface T {
 }
 type EndReason = 'completed' | 'time' | 'gate_failed' | 'candidate_end' | 'candidate_left' | 'silence' | 'system';
 interface Gate { status: 'not_run' | 'passed' | 'failed'; failed_topic_id: string | null; confirmed: boolean; heard: string | null }
-interface Scenario { scorecard: ScorecardJson; topics: T[]; gate?: Gate; end_reason?: EndReason }
+/** rated_part_reached: true by default; null leaves the field out of the ledger (V4: derived). */
+interface Scenario { scorecard: ScorecardJson; topics: T[]; gate?: Gate; end_reason?: EndReason; rated_part_reached?: boolean | null }
 
 const ANSWERED: TopicStatus[] = ['covered', 'partial', 'declined'];
 
@@ -78,13 +79,13 @@ function ledgerOf(s: Scenario) {
   const hasCheck = s.topics.some((t) => t.block === 'qualify');
   const gate: Gate = s.gate ?? { status: hasCheck ? 'passed' : 'not_run', failed_topic_id: null, confirmed: false, heard: null };
   let turn = 0;
-  return {
+  const ledger: Record<string, unknown> = {
     schema: 1,
     bot_version_id: '00000000-0000-4000-8000-000000000001',
     content_sha: hex64('c'),
     interview_seconds: 1500,
     end_reason: s.end_reason ?? 'completed',
-    rated_part_reached: true,
+    rated_part_reached: s.rated_part_reached ?? true,
     gate,
     topics: s.topics.map((t) => {
       const answered = ANSWERED.includes(t.status);
@@ -99,6 +100,8 @@ function ledgerOf(s: Scenario) {
     }),
     pacing: { downgrades: 0, skipped_for_time: s.topics.filter((t) => t.status === 'skipped_time').length, effective_minutes: 30 },
   };
+  if (s.rated_part_reached === null) delete ledger.rated_part_reached;
+  return ledger as { gate: Gate; topics: { topic_id: string; status: string }[] } & Record<string, unknown>;
 }
 function levelsOf(s: Scenario): LevelEntry[] {
   return s.topics.filter((t) => t.block !== 'qualify').map((t) => ({
@@ -181,7 +184,8 @@ describe('step 0: the cut-short floor (owner A2, decision 27)', () => {
   });
   it('a declined topic counts as answered', () => {
     const s = ratedCore(4, (i) => (i < 2 ? { status: 'declined', level: 2 } : { status: 'not_reached' }));
-    expect(run({ ...s, end_reason: 'candidate_left' }).outcome).toBe('reject'); // m 2 -> 25
+    // a verdict, not "no result"; m 2 -> 25 is a score-only Reject at coverage 50% < 60%, so V5 makes it Borderline
+    expect(run({ ...s, end_reason: 'candidate_left' }).outcome).toBe('borderline');
   });
   it('a partial topic counts as answered', () => {
     const s = ratedCore(4, (i) => (i < 2 ? { status: 'partial', level: 3 } : { status: 'not_reached' }));
@@ -709,5 +713,256 @@ describe('default scorecard (6.2.3) and sync on save (2.3.1)', () => {
     const synced = syncScorecard(s, sc);
     expect(synced.items.find((i) => i.topic_id === B.comp)?.weight_bps).toBe(7000);
     expect(synced.items.find((i) => i.topic_id === B.open)?.weight_bps).toBe(3000);
+  });
+});
+
+// =============================================================================================
+// Review rulings V1 to V7 (`s2-review-rulings.md` section V). One describe per rule.
+// =============================================================================================
+const RAW_ID = /\bt_[a-z0-9]{10}\b/;
+const critEntry = (over: Partial<T>): T => ({ id: CRIT, block: 'core', status: 'covered', title: 'Can join in time', ...over });
+
+describe('V1: levels are any finite number from 1 to 5; others are "no level"', () => {
+  it('medians 3.5 and 4.5 are kept: m 4, overall 75, Select', () => {
+    const s = ratedCore(2, (i) => covered((i === 0 ? 3.5 : 4.5) as Level));
+    const r = run(s);
+    expect(r.overall).toBe(75);
+    expect(r.outcome).toBe('select');
+  });
+  it('a single level of 4.5 gives overall 88', () => {
+    expect(run(ratedCore(1, () => covered(4.5 as Level))).overall).toBe(88);
+  });
+  it('a single level of 3.5 gives overall 63, Borderline', () => {
+    const r = run(ratedCore(1, () => covered(3.5 as Level)));
+    expect(r.overall).toBe(63);
+    expect(r.outcome).toBe('borderline');
+  });
+  it.each([6, 0, -1, 0.5, 5.5, Number.NaN, Number.POSITIVE_INFINITY])('a level of %s is treated as no level', (bad) => {
+    const s = ratedCore(2, (i) => covered((i === 0 ? 5 : bad) as Level));
+    const r = run(s);
+    expect(r.overall).toBe(100); // only the 5 is scored
+    expect(r.outcome).toBe('borderline'); // coverage 1 of 2 = 50% < 60%
+  });
+});
+
+describe('V2: never throws; malformed input is normalised', () => {
+  const s = ratedCore(2, (i) => covered(i === 0 ? 5 : 3));
+  const call = (levels: unknown, ledger: unknown, scorecard: unknown, gate: unknown) =>
+    normalise(applyScorecardFn()(levels as LevelEntry[], ledger, scorecard as ScorecardJson, gate as ReviewGate));
+
+  it.each([
+    ['null', null], ['undefined', undefined], ['a string', 'scorecard'], ['an empty object', {}],
+    ['a scorecard without thresholds', { schema: 1, weights_mode: 'equal', items: [], criteria: [] }],
+    ['items that are not an array', { ...s.scorecard, items: 'all' }],
+  ])('a missing or malformed scorecard (%s) gives the no-result outcome with scorecard_invalid', (_what, scorecard) => {
+    const r = call(levelsOf(s), ledgerOf(s), scorecard, reviewGateOf(s));
+    expect(r.outcome).toBe('none');
+    expect(r.codes).toContain('scorecard_invalid');
+  });
+  it.each([
+    ['negative', -5000], ['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY],
+  ])('a %s custom weight counts as 0', (_what, weight) => {
+    const r = run({ ...s, scorecard: card([{ id: c(0), weight: 10000 }, { id: c(1), weight }]) });
+    expect(r.overall).toBe(100); // levels 5 and 3; the bad weight counts as 0
+  });
+  it('all-zero custom weights fall back to equal weights', () => {
+    const r = run({ ...s, scorecard: card([{ id: c(0), weight: 0 }, { id: c(1), weight: 0 }]) });
+    expect(r.overall).toBe(75);
+    expect(r.outcome).toBe('select');
+  });
+  it('junk entries in levels, ledger topics and gate checks are skipped', () => {
+    const clean = run(s);
+    const junk = [null, undefined, 7, 'x', [], { topic_id: 5 }, { level: 5 }];
+    const ledger = ledgerOf(s);
+    const r = call([...junk, ...levelsOf(s)], { ...ledger, topics: [...junk, ...ledger.topics] }, s.scorecard,
+      { checks: [...junk, ...reviewGateOf(s).checks] });
+    expect(r.outcome).toBe(clean.outcome);
+    expect(r.overall).toBe(clean.overall);
+  });
+  it('a malformed-input fuzz never throws and always returns a known outcome', () => {
+    const rand = seeded(424242);
+    const junkValues: unknown[] = [null, undefined, 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '', 'x', true, [], {},
+      [null], [{}], [{ topic_id: null }], { topics: 'no' }, { checks: 3 }, { topic_id: c(0), level: '5' },
+      { topic_id: c(0), level: 99, criteria: 'maybe', confirmed: 'yes' }];
+    const pick = <X>(xs: readonly X[]): X => xs[Math.floor(rand() * xs.length)]!;
+    const mutate = (value: unknown): unknown => {
+      if (rand() < 0.3) return pick(junkValues);
+      if (Array.isArray(value)) return value.map((v) => (rand() < 0.2 ? pick(junkValues) : mutate(v)));
+      if (value !== null && typeof value === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value)) if (rand() > 0.1) out[k] = rand() < 0.2 ? pick(junkValues) : mutate(v);
+        return out;
+      }
+      return value;
+    };
+    const base = { ...ratedCore(4, (i) => covered((i + 2) as Level)), topics: [check({}), ...ratedCore(4, (i) => covered((i + 2) as Level)).topics] };
+    for (let k = 0; k < 500; k += 1) {
+      const args = [mutate(levelsOf(base)), mutate(ledgerOf(base)), mutate(base.scorecard), mutate(reviewGateOf(base))];
+      let r: Normalised;
+      try {
+        r = call(args[0], args[1], args[2], args[3]);
+      } catch (error) {
+        throw new Error(`fuzz case ${k} threw: ${(error as Error).message}\n${JSON.stringify(args)}`);
+      }
+      expect(['select', 'borderline', 'reject', 'none']).toContain(r.outcome);
+      if (r.overall !== null) expect(Number.isFinite(r.overall)).toBe(true);
+    }
+  });
+});
+
+describe('V3: a criteria topic\'s value comes only from `criteria`; its `level` is ignored', () => {
+  const sc = () => withCriteria(card([{ id: c(0) }, { id: CRIT }]), [{ topic_id: CRIT, when_not_met: 'no_effect', rated: true }]);
+  it('criteria null with level 1 has no value (not a Strong no)', () => {
+    const r = run({ topics: [{ id: c(0), block: 'core', ...covered(5) }, critEntry({ criteria: null, level: 1 })], scorecard: sc() });
+    expect(r.overall).toBe(100);
+    expect(r.codes).not.toContain('strong_no_cap');
+  });
+  it('criteria "met" counts as 5 even when level says 1', () => {
+    const r = run({ topics: [{ id: c(0), block: 'core', ...covered(5) }, critEntry({ criteria: 'met', level: 1 })], scorecard: sc() });
+    expect(r.overall).toBe(100);
+    expect(r.outcome).toBe('select');
+  });
+  it('an unconfirmed "not_met" with level 1 has no value', () => {
+    const r = run({ topics: [{ id: c(0), block: 'core', ...covered(5) }, critEntry({ criteria: 'not_met', confirmed: false, level: 1 })], scorecard: sc() });
+    expect(r.overall).toBe(100);
+  });
+  it('a confirmed "not_met" counts as 1 even when level says 5', () => {
+    const r = run({ topics: [{ id: c(0), block: 'core', ...covered(5) }, critEntry({ criteria: 'not_met', confirmed: true, level: 5 })], scorecard: sc() });
+    expect(r.overall).toBe(50); // m (5 + 1) / 2 = 3
+  });
+});
+
+describe('V4: rated_part_reached', () => {
+  const nothingRated = (): Scenario => ({
+    topics: [{ id: tid('warm1'), block: 'intro', status: 'covered' }, critEntry({ status: 'not_reached', criteria: 'met' })],
+    scorecard: withCriteria(card([]), [{ topic_id: CRIT, when_not_met: 'reject', rated: false }]),
+  });
+  it('false on a bot with nothing rated gives too_little_interview', () => {
+    const r = run({ ...nothingRated(), rated_part_reached: false, end_reason: 'candidate_left' });
+    expect(r.outcome).toBe('none');
+    expect(r.cutShort).toBe(true);
+  });
+  it('false gives too_little_interview whatever the scorecard contains', () => {
+    const s = ratedCore(2, () => covered(5));
+    expect(run({ ...s, rated_part_reached: false }).cutShort).toBe(true);
+  });
+  it('false with a confirmed must-have fail still gives Reject', () => {
+    const s = nothingRated();
+    expect(run({ ...s, topics: [check({ criteria: 'not_met', confirmed: true }), ...s.topics], rated_part_reached: false }).outcome).toBe('reject');
+  });
+  it('false with a live gate fail still gives Borderline', () => {
+    const s = nothingRated();
+    const r = run({ ...s, topics: [check({ criteria: 'unclear' }), ...s.topics], gate: failedGate, rated_part_reached: false });
+    expect(r.outcome).toBe('borderline');
+  });
+  it('missing: derived false when no check or main-interview topic got past not reached / skipped', () => {
+    const r = run({ ...nothingRated(), rated_part_reached: null }); // only the warm-up was covered
+    expect(r.cutShort).toBe(true);
+  });
+  it('missing: derived true when a main-interview topic was covered (nothing rated: Borderline, step 6)', () => {
+    const s = nothingRated();
+    const r = run({ ...s, topics: [s.topics[0]!, critEntry({ status: 'covered', criteria: 'met' })], rated_part_reached: null });
+    expect(r.outcome).toBe('borderline');
+  });
+  it('missing: derived true when a main-interview topic was covered', () => {
+    const s = ratedCore(2, () => covered(5));
+    expect(run({ ...s, rated_part_reached: null }).outcome).toBe('select');
+  });
+});
+
+describe('V5: a score-only Reject needs coverage at or above the setting', () => {
+  it('the review case: 10 rated, 5 covered, one level of 2 is Borderline with coverage_cap', () => {
+    const s = ratedCore(10, (i) => (i === 0 ? covered(2) : i < 5 ? covered(null) : { status: 'not_reached' }));
+    const r = run({ ...s, end_reason: 'candidate_left' });
+    expect(r.overall).toBe(25);
+    expect(r.outcome).toBe('borderline');
+    expect(r.codes).toContain('coverage_cap');
+  });
+  it('the coverage reason counts topics with a rating out of rated topics (1 of 10)', () => {
+    const s = ratedCore(10, (i) => (i === 0 ? covered(2) : i < 5 ? covered(null) : { status: 'not_reached' }));
+    const r = run(s);
+    const text = r.reasons[r.codes.indexOf('coverage_cap')] ?? '';
+    expect(text).toMatch(/\b1\b/);
+    expect(text).toMatch(/\b10\b/);
+  });
+  it('a score-only Reject at exactly the coverage setting stays Reject, with no coverage reason', () => {
+    const s = ratedCore(5, (i) => (i < 3 ? covered(2) : { status: 'skipped_time' }));
+    const r = run(s);
+    expect(r.outcome).toBe('reject');
+    expect(r.codes).not.toContain('coverage_cap');
+  });
+  it('a criteria "Reject" below the coverage setting stays Reject', () => {
+    const s = ratedCore(5, (i) => (i < 1 ? covered(5) : { status: 'skipped_time' }));
+    const r = run({ topics: [...s.topics, critEntry({ criteria: 'not_met', confirmed: true })],
+      scorecard: withCriteria(s.scorecard, [{ topic_id: CRIT, when_not_met: 'reject', rated: false }]) });
+    expect(r.outcome).toBe('reject');
+  });
+  it('a must-have Reject below the coverage setting stays Reject', () => {
+    const s = ratedCore(5, (i) => (i < 1 ? covered(5) : { status: 'skipped_time' }));
+    expect(run({ ...s, topics: [check({ criteria: 'not_met', confirmed: true }), ...s.topics] }).outcome).toBe('reject');
+  });
+  it('a cap that changes nothing leaves no reason (Strong no on a Reject at full coverage)', () => {
+    const r = run(ratedCore(2, () => covered(1)));
+    expect(r.outcome).toBe('reject');
+    expect(r.codes).not.toContain('strong_no_cap');
+    expect(r.codes).not.toContain('coverage_cap');
+  });
+  it('a cap that changes nothing leaves no reason (low coverage on a Borderline)', () => {
+    const r = run(ratedCore(4, (i) => covered(i === 0 ? 3 : null)));
+    expect(r.outcome).toBe('borderline'); // overall 50
+    expect(r.codes).not.toContain('coverage_cap');
+  });
+});
+
+describe('V6: a must-have the review reads as not met without confirmation caps at Borderline', () => {
+  it('live gate passed, review not_met unconfirmed: Borderline with gate_unconfirmed, never Select', () => {
+    const s = ratedCore(2, () => covered(5));
+    const r = run({ ...s, topics: [check({ criteria: 'not_met', confirmed: false }), ...s.topics] });
+    expect(r.outcome).toBe('borderline');
+    expect(r.codes).toContain('gate_unconfirmed');
+  });
+  it('the split must-have does not raise a Reject', () => {
+    const s = ratedCore(2, () => covered(2));
+    expect(run({ ...s, topics: [check({ criteria: 'not_met', confirmed: false }), ...s.topics] }).outcome).toBe('reject');
+  });
+  it('a must-have the review reads as unclear does not cap', () => {
+    const s = ratedCore(2, () => covered(5));
+    expect(run({ ...s, topics: [check({ criteria: 'unclear' }), ...s.topics] }).outcome).toBe('select');
+  });
+  it('in every generated scenario, Select never stands with an unconfirmed not-met must-have', () => {
+    const rand = seeded(17);
+    const pick = <X>(xs: readonly X[]): X => xs[Math.floor(rand() * xs.length)]!;
+    for (let k = 0; k < 300; k += 1) {
+      const n = 1 + Math.floor(rand() * 6);
+      const s = ratedCore(n, () => covered(pick([3, 4, 5] as const)));
+      const r = run({ ...s, topics: [check({ criteria: 'not_met', confirmed: false }), ...s.topics] });
+      expect(r.outcome).not.toBe('select');
+    }
+  });
+});
+
+describe('V7: reasons carry topic titles, never raw topic ids', () => {
+  const scenarios: [string, Scenario][] = [
+    ['must-have not met', (() => { const s = ratedCore(2, () => covered(5)); return { ...s, topics: [check({ criteria: 'not_met', confirmed: true }), ...s.topics] }; })()],
+    ['gate unconfirmed', (() => { const s = ratedCore(2, () => ({ status: 'skipped_gate' as const })); return { ...s, topics: [check({ criteria: 'unclear' }), ...s.topics], gate: failedGate }; })()],
+    ['split must-have', (() => { const s = ratedCore(2, () => covered(5)); return { ...s, topics: [check({ criteria: 'not_met', confirmed: false }), ...s.topics] }; })()],
+    ['criteria reject', (() => { const s = ratedCore(2, () => covered(5)); return { topics: [...s.topics, critEntry({ criteria: 'not_met', confirmed: true })], scorecard: withCriteria(s.scorecard, [{ topic_id: CRIT, when_not_met: 'reject', rated: false }]) }; })()],
+    ['criteria cap', (() => { const s = ratedCore(2, () => covered(5)); return { topics: [...s.topics, critEntry({ criteria: 'not_met', confirmed: true })], scorecard: withCriteria(s.scorecard, [{ topic_id: CRIT, when_not_met: 'at_most_borderline', rated: false }]) }; })()],
+    ['strong no', ratedCore(4, (i) => covered(i < 3 ? 5 : 1))],
+    ['coverage', ratedCore(5, (i) => (i < 2 ? covered(5) : { status: 'skipped_time' as const }))],
+    ['nothing rated', ratedCore(3, () => covered(null))],
+  ];
+  it.each(scenarios)('%s: no reason text shows a raw topic id', (_what, s) => {
+    const r = run(s);
+    expect(r.reasons.length).toBeGreaterThan(0);
+    for (const text of r.reasons) expect(text).not.toMatch(RAW_ID);
+  });
+  it('a criteria reason names the topic title', () => {
+    const r = run(scenarios[3]![1]);
+    expect(r.reasons.some((x) => x.includes('Can join in time'))).toBe(true);
+  });
+  it('a must-have reason names the check title', () => {
+    const r = run(scenarios[0]![1]);
+    expect(r.reasons.some((x) => x.includes('Right to work'))).toBe(true);
   });
 });

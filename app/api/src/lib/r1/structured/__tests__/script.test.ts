@@ -658,3 +658,99 @@ describe('the builder never mutates its input', () => {
     expect({ s, sc }).toEqual(before);
   });
 });
+
+// =============================================================================================
+// Review rulings P1, P2 and P4 (`s2-review-rulings.md` section P). P3 is in canonical.test.ts,
+// plus the validators' half of P3 below.
+// =============================================================================================
+describe('P1: text_unsafe also covers topic titles and the role name', () => {
+  it('a URL in a topic title is a text_unsafe error', () => {
+    expect(publish(edit((s) => { coreTopic(s).title = 'See www.example.com'; })).errors).toContain('text_unsafe');
+  });
+  it('an e-mail address in a warm-up title is a text_unsafe error', () => {
+    expect(publish(edit((s) => { s.intro.topics[0]!.title = 'Mail jobs@example.com'; })).errors).toContain('text_unsafe');
+  });
+  it('an e-mail address in the role name is a text_unsafe error', () => {
+    expect(publish(baselineScript(), baselineScorecard(), { ...baselineSpoken(), role_name: 'Engineer hr@example.com' }).errors)
+      .toContain('text_unsafe');
+  });
+  it('braces in the role name are a text_unsafe error', () => {
+    expect(publish(baselineScript(), baselineScorecard(), { ...baselineSpoken(), role_name: 'Engineer {level}' }).errors)
+      .toContain('text_unsafe');
+  });
+});
+
+describe('P2: at publish the scorecard must match the script (scorecard_out_of_sync)', () => {
+  it('the baseline scorecard is in sync', () => {
+    expect(publish(baselineScript()).errors).not.toContain('scorecard_out_of_sync');
+  });
+  it('a closing topic as a rated item is out of sync', () => {
+    const sc = baselineScorecard();
+    sc.items.push({ topic_id: B.close, rated: true, weight_bps: 0 });
+    expect(publish(baselineScript(), sc).errors).toContain('scorecard_out_of_sync');
+  });
+  it('a must-have check as a rated item is out of sync', () => {
+    const sc = baselineScorecard();
+    sc.items.push({ topic_id: B.check, rated: true, weight_bps: 0 });
+    expect(publish(baselineScript(), sc).errors).toContain('scorecard_out_of_sync');
+  });
+  it('a criteria entry on a competency topic is out of sync', () => {
+    const sc = baselineScorecard();
+    sc.criteria.push({ topic_id: B.comp, when_not_met: 'reject', rated: false });
+    expect(publish(baselineScript(), sc).errors).toContain('scorecard_out_of_sync');
+  });
+  it('a duplicated item is out of sync', () => {
+    const sc = baselineScorecard();
+    sc.items.push({ ...sc.items[0]! });
+    expect(publish(baselineScript(), sc).errors).toContain('scorecard_out_of_sync');
+  });
+  it('a rateable topic missing from the items is out of sync', () => {
+    const sc = baselineScorecard();
+    sc.items = sc.items.filter((i) => i.topic_id !== B.open);
+    expect(publish(baselineScript(), sc).errors).toContain('scorecard_out_of_sync');
+  });
+  it('a main-interview criteria topic missing from the criteria entries is out of sync', () => {
+    const s = edit((x) => { x.core.sections[0]!.topics.push(topic('crit1', 'criteria', 'minimal')); });
+    expect(publish(s, baselineScorecard()).errors).toContain('scorecard_out_of_sync');
+  });
+  it('a rateable topic present but turned off (rated: false) is in sync', () => {
+    const sc = baselineScorecard();
+    sc.items = sc.items.map((i) => (i.topic_id === B.open ? { ...i, rated: false, weight_bps: 0 } : i));
+    expect(publish(baselineScript(), sc).errors).not.toContain('scorecard_out_of_sync');
+  });
+});
+
+describe('P3: the validators refuse ill-formed Unicode in any text field', () => {
+  const lone = '\uD800';
+  it('a lone surrogate in a question is refused at publish', () => {
+    expect(publish(edit((s) => { coreTopic(s).question = typed(`What did you build${lone}?`); })).errors.length).toBeGreaterThan(0);
+  });
+  it('a lone surrogate in the intro text is refused at publish', () => {
+    expect(publish(edit((s) => { s.intro.intro_text = `${INTRO_TEXT}${lone}`; })).errors.length).toBeGreaterThan(0);
+  });
+  it('a lone surrogate in the facts is refused at publish', () => {
+    expect(publish(baselineScript(), baselineScorecard(), { ...baselineSpoken(), candidate_facts: `Based in Pune${lone}` }).errors.length)
+      .toBeGreaterThan(0);
+  });
+  it('a lone surrogate in a topic title is refused by the draft rules', () => {
+    expect(draftErrors(edit((s) => { coreTopic(s).title = `Search${'\uDC00'}`; }), baselineScorecard()).length).toBeGreaterThan(0);
+  });
+});
+
+describe('P4: the starter intro', () => {
+  const intro = (roleName?: string) => exported<(r?: string) => string>('starterIntroText', scriptExports)(roleName);
+  it.each(['Sales role', 'Sales Role', 'Sales role ', 'Sales'])('never says "role role" (role name %j)', (roleName) => {
+    expect(intro(roleName).toLowerCase()).not.toMatch(/\brole\s+role\b/);
+  });
+  it('a trailing "role" in the role name is stripped before composing', () => {
+    expect(intro('Sales role')).toBe(intro('Sales'));
+  });
+  it('the starter script promises time for questions only because its closing has the questions topic', () => {
+    const s = exported<(o?: { roleName?: string }) => ScriptJson>('starterScript', scriptExports)({ roleName: 'Sales role' });
+    expect(s.intro.intro_text.toLowerCase()).not.toMatch(/\brole\s+role\b/);
+    if (/your own questions/i.test(s.intro.intro_text)) {
+      expect(s.wrapup.answer_candidate_questions).toBe(true);
+      expect(s.wrapup.topics.some((t) => t.title === 'Your questions')).toBe(true);
+    }
+  });
+});
