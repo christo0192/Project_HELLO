@@ -223,7 +223,7 @@ describe('(c) a question about the job is answered, never turned into a Yes', ()
   it('short round: on the retry "yes" is not an available action', async () => {
     const s = sequence({ action: 'yes', reply: '' }, { action: 'handoff', reply: '' });
     await proposeChatReply(input('kaam kya karna hoga?'), { runner: s.runner });
-    expect(JSON.parse(s.prompts[1]).actions).toEqual(['reply', 'handoff', 'no', 'stop']);
+    expect(JSON.parse(s.prompts[1]).actions).toEqual(['reply', 'unknown', 'no', 'stop']);
   });
   it('short round: a real typed yes and "yes" next to a question keep the Yes confirmation (pro-13, pro-15)', async () => {
     for (const say of ['Interested! when will you call?', 'ok cool, yes you can call me', 'yes']) {
@@ -236,8 +236,8 @@ describe('(c) a question about the job is answered, never turned into a Yes', ()
 
 describe('prompts: (d) time requests, (f) the part she cannot answer; versions and lengths', () => {
   it('wa-chat-6 and wa-lexy-4, under 4,000 characters', () => {
-    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-7');
+    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-8');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-8');
     expect(CHAT_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
     expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
@@ -278,6 +278,6 @@ describe('short round: Lexy keeps the facts a refused offer sentence would have 
   it('job-06: the company is a fact she always has', async () => {
     const { LEXY_FACTS } = await import('../integrations/whatsapp/texts.js');
     expect(LEXY_FACTS).toContain('The role is at Interview Kickstart.');
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-7');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-8');
   });
 });

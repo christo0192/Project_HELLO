@@ -78,7 +78,7 @@ describe('P5 Lexy: several questions or "what to keep ready": the true facts go 
     expect(LEXY_SYSTEM_PROMPT).toMatch(/"unknown"[^\n]*every true fact/);
   });
   it('version and length', () => {
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-7');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-8');
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
   });
 });

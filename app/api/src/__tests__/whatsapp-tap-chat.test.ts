@@ -38,6 +38,8 @@ import {
   REPLY_TAP_GAP,
   REPLY_TAP_GAP_HINGLISH,
   REPLY_TAP_GAP_HINDI,
+  REPLY_TAP_JUST_WORDS_HINDI,
+  REPLY_TAP_JUST_WORDS_HINGLISH,
   REPLY_TAP_OFFER_HINGLISH,
   tapOfferText,
 } from '../integrations/whatsapp/texts.js';
@@ -151,8 +153,8 @@ describe('switch off: byte for byte the chat before M053', () => {
     expect(buttonLabelsFor('warm', 'notice_sent')).toEqual(['Call me tomorrow', "Don't call me"]);
     expect(buttonLabelsFor('cold', 'asked', false)).toEqual(buttonLabelsFor('cold', 'asked'));
     expect(CHAT_SYSTEM_PROMPT).not.toContain('Call me now');
-    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
-    expect(chatPromptVersionFor(false)).toBe('wa-chat-7');
+    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-8');
+    expect(chatPromptVersionFor(false)).toBe('wa-chat-8');
   });
 });
 
@@ -189,8 +191,8 @@ describe('tap on: the prompt', () => {
     expect(seen[0].system).toBe(chatSystemPromptFor(true));
     expect(JSON.parse(seen[0].prompt).call_now).toBe(TAP_RULE);
   });
-  it('version wa-chat-7-tap3 with tap (FX-14 changed the rule)', () => {
-    expect(chatPromptVersionFor(true)).toBe('wa-chat-7-tap3');
+  it('version wa-chat-8-tap3 with tap (FX-14 changed the rule; the base moved to wa-chat-8 in the 2026-12-22 fixes)', () => {
+    expect(chatPromptVersionFor(true)).toBe('wa-chat-8-tap3');
     expect(chatPromptVersionFor(false)).toBe(CHAT_PROMPT_VERSION);
   });
   it('the rule: button or typed words, not in every message, action now, never a number of minutes or hours', () => {
@@ -213,7 +215,7 @@ describe('tap on: the prompt', () => {
     await proposeChatReply(input('where is the office?'), { runner: runner({ action: 'reply', reply: 'It is in our Pune office.' }, seen) });
     expect(seen[0].system).toBe(CHAT_SYSTEM_PROMPT);
     const user = JSON.parse(seen[0].prompt);
-    expect(user.actions).toEqual(['reply', 'handoff', 'no', 'stop', 'tomorrow', 'now']);
+    expect(user.actions).toEqual(['reply', 'unknown', 'no', 'stop', 'tomorrow', 'now']);
     expect(user.call_now).toBe(TAP_RULE);
     expect(user.buttons).toEqual([BUTTON_CALL_ME_NOW, 'Call me tomorrow', "Don't call me"]);
     expect(user.call_status).toMatch(/Call me now/);
@@ -420,8 +422,11 @@ describe('tap on: the worker', () => {
       ['hello? can we do it now?', undefined, REPLY_TAP_GAP],
       ['hello? can we do it now?', 'Tap Call me now and I will ring you.', REPLY_TAP_GAP],
       ['hello? can we do it now?', 'Calling you now!', REPLY_TAP_GAP],
-      ['abhi free hoon, call kar lo na', undefined, REPLY_TAP_GAP_HINGLISH],
-      ['मैं अभी फ्री हूँ, कॉल कर दीजिए', undefined, REPLY_TAP_GAP_HINDI],
+      // Simulation 2026-12-22 (problem 6): a message that itself asks for the call now gets the words that act on
+      // their own, not "you can type call me now" (still no button named, FX-2).
+      ['abhi free hoon, call kar lo na', undefined, REPLY_TAP_JUST_WORDS_HINGLISH],
+      ['मैं अभी फ्री हूँ, कॉल कर दीजिए', undefined, REPLY_TAP_JUST_WORDS_HINDI],
+      ['I am free right now', undefined, REPLY_TAP_GAP],
     ] as const) {
       const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'gap', tap: false })) }, said);
       await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,

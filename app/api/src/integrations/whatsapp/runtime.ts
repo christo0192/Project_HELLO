@@ -24,10 +24,17 @@
  * the signal worker and the Ashby client it needs, not here: one place, so it never runs twice.
  *
  * Every switch is read per tick. Logs: codes and counts only.
+ *
+ * Simulation 2026-12-22 (reply speed): the chat loop is woken by `whatsapp:chat` (the webhook stored a typed
+ * message for the chat) and the sender by `whatsapp:sender` (a chat turn settled with a reply queued, or the
+ * webhook's action queued a fixed reply), through the process wake bus. Only with LOOP_WAKE_MODE=on, and only
+ * on the machine that got the webhook; the timers stay as the fallback, so a missed wake costs exactly the
+ * old delay.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../../lib/scheduler.js';
 import { createLogger } from '../../lib/logger.js';
+import { wake } from '../../lib/wake-bus.js';
 import { supabase } from '../../lib/supabase.js';
 import { createAshbyClient } from '../ashby/client.js';
 import { loadAshbyRuntimeConfig } from '../ashby/config.js';
@@ -56,6 +63,12 @@ export const WHATSAPP_RUNTIME_BOUNDS = Object.freeze({
   reconcileBatch: 200,
 });
 
+/** The wake keys each WhatsApp loop subscribes to (simulation 2026-12-22). The reconcile loop keeps its timer. */
+export const WHATSAPP_LOOP_WAKE_KEYS = Object.freeze({
+  'whatsapp-sender': Object.freeze(['whatsapp:sender'] as const),
+  'whatsapp-chat': Object.freeze(['whatsapp:chat'] as const),
+});
+
 export interface WhatsappRuntimeHandle {
   scheduler: LoopSchedulerHandle;
   tickAll(): Promise<void>;
@@ -72,6 +85,8 @@ export interface WhatsappRuntimeOptions {
   lexyStore?: LexyStore;
   lexyBooking?: () => LexyBooking;
   lexyPreflight?: ((ashbyApplicationId: string | null | undefined) => Promise<LexyPreflightResult>) | null;
+  /** Test seam: what a chat settle calls to wake the sender. Default: the process wake bus `whatsapp:sender`. */
+  wakeSender?: () => void;
 }
 
 /**
@@ -93,6 +108,50 @@ export function withHandoffQuestions(
         if (!listed) log('whatsapp_open_question_error', {});
       }
       return settled;
+    },
+  };
+}
+
+/**
+ * Wake the sender after a chat settle that queued something (`status` ok and anything but `none` sent), so
+ * the reply goes now instead of at the sender's next timer. Never throws; with wakes off it does nothing.
+ */
+export function wakeSenderAfterSettle(settled: { status?: unknown; sent?: unknown } | null | undefined, wakeSender: () => void): void {
+  try {
+    if (settled !== null && typeof settled === 'object' && settled.status === 'ok' && settled.sent !== 'none') wakeSender();
+  } catch {
+    /* a wake never breaks a settle */
+  }
+}
+
+/** The store with every chat settle followed by a sender wake (Christy's two settles; Lexy's below). */
+export function withSenderWake(store: WhatsappStore, wakeSender: () => void): WhatsappStore {
+  const out: WhatsappStore = {
+    ...store,
+    chatSettle: async (...a) => {
+      const r = await store.chatSettle(...a);
+      wakeSenderAfterSettle(r, wakeSender);
+      return r;
+    },
+  };
+  if (typeof store.chatSettleTap === 'function') {
+    const settleTap = store.chatSettleTap.bind(store);
+    out.chatSettleTap = async (...a) => {
+      const r = await settleTap(...a);
+      wakeSenderAfterSettle(r, wakeSender);
+      return r;
+    };
+  }
+  return out;
+}
+
+export function withLexySenderWake(store: LexyStore, wakeSender: () => void): LexyStore {
+  return {
+    ...store,
+    chatSettle: async (...a) => {
+      const r = await store.chatSettle(...a);
+      wakeSenderAfterSettle(r, wakeSender);
+      return r;
     },
   };
 }
@@ -173,13 +232,15 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     }
   };
 
+  const wakeSender = options.wakeSender ?? (() => { wake('whatsapp:sender'); });
+
   const chatTick = async (): Promise<boolean> => {
     const c = config();
     if (!c.chatEnabled || !whatsappCanSend(c)) return false;
     try {
       // M053: the Call me now offer only while WHATSAPP_TAP_ENABLED (read per tick, like every switch).
       const r = await runChatTick({
-        store: withHandoffQuestions(store, lexyStore, log),
+        store: withSenderWake(withHandoffQuestions(store, lexyStore, log), wakeSender),
         dailyTurns: c.chatDailyTurns,
         tapEnabled: c.tapEnabled === true,
         clock,
@@ -187,7 +248,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       });
       let lexyClaimed = 0;
       try {
-        lexyClaimed = (await runLexyChatTick({ store: lexyStore, dailyTurns: c.chatDailyTurns, clock, log })).claimed;
+        lexyClaimed = (await runLexyChatTick({ store: withLexySenderWake(lexyStore, wakeSender), dailyTurns: c.chatDailyTurns, clock, log })).claimed;
       } catch {
         log('whatsapp_lexy_chat_throw', {});
       }
@@ -203,9 +264,9 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     ...(options.scheduler ?? {}),
     metricPrefix: 'whatsapp',
     loops: [
-      { name: 'whatsapp-sender', intervalMs: WHATSAPP_RUNTIME_BOUNDS.senderPollMs, idleCeilingMs: 60_000, tick: senderTick },
+      { name: 'whatsapp-sender', intervalMs: WHATSAPP_RUNTIME_BOUNDS.senderPollMs, idleCeilingMs: 60_000, tick: senderTick, wakeKeys: WHATSAPP_LOOP_WAKE_KEYS['whatsapp-sender'] },
       { name: 'whatsapp-reconcile', intervalMs: WHATSAPP_RUNTIME_BOUNDS.reconcilePollMs, idleCeilingMs: 60_000, tick: reconcileTick },
-      { name: 'whatsapp-chat', intervalMs: WHATSAPP_RUNTIME_BOUNDS.chatPollMs, idleCeilingMs: 60_000, tick: chatTick },
+      { name: 'whatsapp-chat', intervalMs: WHATSAPP_RUNTIME_BOUNDS.chatPollMs, idleCeilingMs: 60_000, tick: chatTick, wakeKeys: WHATSAPP_LOOP_WAKE_KEYS['whatsapp-chat'] },
     ],
   });
 

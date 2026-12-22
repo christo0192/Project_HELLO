@@ -756,7 +756,8 @@ begin
   perform _ws.ok(s, 'limit_kept', v -> 'actions' ->> 'kept' = '1'
                  and _ws.replies(q, array['fallback', 'fallback_buttons']) = 0 and (_ws.thr(q)).needs_team, v::text);
   v := _ws.inbound_chat(w, 'text', 'other', 'one more question', _ws.at(4, 6), true);
-  perform _ws.ok(s, 'twin_limit_fallback', _ws.replies(w, array['fallback']) = 1, v::text);
+  -- 0235: after the day's limit line a typed message gets nothing more that day (was the fixed fallback).
+  perform _ws.ok(s, 'twin_limit_quiet', _ws.replies(w, array['fallback']) = 0 and v -> 'actions' ->> 'quiet' = '1', v::text);
   -- Quiet: a typed no still asks to confirm, STOP still stops (the chat off).
   q := _ws.christy(244, _ws.at(4, -10));
   perform _ws.ok(s, 'reply_no', _ws.code(q, 'Hello', _ws.at(4, 2)) = 'ok');

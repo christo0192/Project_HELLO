@@ -27,9 +27,20 @@
  * `chatSettleTap` settles the offer text as a plain reply. FX-11: when the call is already on its way the
  * database answers `calling` and queues nothing; then only her own checked words go, or nothing.
  */
-import { proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
+import { candidateAsked, mayPromiseCall, proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
+import { mentionsCallNow } from './classify.js';
 import { modelTemplateText, renderReply } from './render.js';
-import { chatLanguageOf, nextNoDetailIndex, noDetailText, tapGapText, tapOfferText, wordsStandAlone } from './texts.js';
+import {
+  chatLanguageOf,
+  chatLimitText,
+  nextNoDetailIndex,
+  noDetailText,
+  saysNoDetail,
+  tapJustWordsText,
+  tapGapText,
+  tapOfferText,
+  templateBodyForModelFor,
+} from './texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from './store.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
@@ -69,7 +80,11 @@ export function historyForModel(item: ClaimedChat): ChatMessage[] {
       continue;
     }
     if (h.kind === 'template') {
-      out.push({ from: 'christy', text: modelTemplateText(item.lane, item.job_title) });
+      // Simulation 2026-12-22 (problem 5): a warm notice sent with the Call me now template (0230 variant
+      // 'tap', carried by the 0235 claim) is shown to the model as the candidate read it.
+      out.push({ from: 'christy', text: item.lane === 'warm' && h.variant === 'tap'
+        ? templateBodyForModelFor('warm_tap', item.job_title ?? '')
+        : modelTemplateText(item.lane, item.job_title) });
     } else if (h.kind === 'reply') {
       const r = renderReply(typeof h.code === 'string' ? h.code : null, null);
       if (r !== null) out.push({ from: 'christy', text: r.body });
@@ -166,6 +181,18 @@ export async function runChatTick(deps: {
     }
   }
   for (const item of claim.items) {
+    // Simulation 2026-12-22 (problem 1): the day's chat limit was reached on this thread just now (0235). No
+    // model turn: one honest line in the candidate's language, sent once; the database keeps her quiet for
+    // the rest of the day and the team sees the thread.
+    if (item.limit === true) {
+      const hist = historyForModel(item);
+      const lastWords = [...hist].reverse().find((m) => m.from === 'candidate')?.text ?? null;
+      const call = mayPromiseCall(item.lane, item.state) ? 'promise' : item.lane === 'cold' && item.state === 'asked' ? 'ask' : 'none';
+      const settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'reply', chatLimitText(chatLanguageOf(lastWords), call), null, clock().toISOString());
+      const key = settled.status === 'ok' ? 'chat_limit' : `error_${String(settled.status)}`;
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+      continue;
+    }
     const approvedAnswers = answersForChristy(answerRows, item.job_title);
     const history = historyForModel(item);
     // M053: can a call be offered on this thread now? Asked only while the switch is on; never throws.
@@ -216,13 +243,16 @@ export async function runChatTick(deps: {
     }
     if (proposal.kind === 'handoff') {
       // Her checked words go instead of the fixed line, as a chat message marked handoff (the question is
-      // listed for staff); words that do not stand alone get the no-detail line after them.
+      // listed for staff). Simulation 2026-12-22 (problems 3, 10): the no-detail line follows her words
+      // whenever the candidate asked something and the words do not already say she has no detail, however
+      // long they are; after a thank-you (nothing asked) her words go alone and nothing is listed.
       const words = proposal.text && !same(proposal.text) ? proposal.text.slice(0, 1000) : null;
-      const swap = words !== null && wordsStandAlone(words) ? words : noDetailWords(proposal.text !== undefined && words === null, words);
+      const asked = candidateAsked(latestCandidate);
+      const swap = words !== null && (saysNoDetail(words) || !asked) ? words : noDetailWords(proposal.text !== undefined && words === null, words);
       if (swap !== null) {
         kind = 'reply';
         text = swap.slice(0, 1000);
-        action = 'handoff';
+        action = words !== null && swap === words && !asked ? null : 'handoff';
       }
     }
     if (proposal.kind === 'confirm') action = proposal.action;
@@ -259,7 +289,14 @@ export async function runChatTick(deps: {
         // call (reason off: booked, closed or opted out meanwhile) typing it would bring no call, so her
         // checked words or the no-detail line go instead.
         const gapTrue = settled.status === 'not_deployed' || settled.reason === 'gap';
-        if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
+        // Simulation 2026-12-22 (problem 6): inside the gap the candidate typed "call me now" in a sentence
+        // ("Yes please, call me now. I'm free."). The sentence does not act (rulings D2) and no second button
+        // goes (R-1); instead of "you can type 'call me now'" (which they just did) she says what does act: the
+        // words on their own. No button is named (FX-2).
+        const justWords = tapJustWordsText(language);
+        if (settled.reason === 'gap' && latestCandidate !== null && mentionsCallNow(latestCandidate) && !same(justWords)) {
+          text = justWords;
+        } else if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
           text = words;
         } else if (gapTrue && !same(gap)) {
           text = gap;

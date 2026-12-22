@@ -19,7 +19,8 @@
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
 import type { ClaimedLexyChat, LexyStore } from './store.js';
-import { chatLanguageOf, nextNoDetailIndex, noDetailText, templateBodyForModelFor, wordsStandAlone } from './texts.js';
+import { candidateAsked } from './chat.js';
+import { chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
 const MEDIA_WORDS = '(sent a voice note, picture or file)';
@@ -132,7 +133,10 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettle
       const words = p.text ? p.text.slice(0, 1000) : null;
       if (words === null) return noDetail(p.topic, last, latest, false);
       if (same(words)) return noDetail(p.topic, last, latest, true);
-      if (wordsStandAlone(words)) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      // Simulation 2026-12-22 (problems 9, 10): her words go alone only when they already say she has no detail,
+      // or when the candidate asked nothing (a thank-you); otherwise the no-detail line follows, however long
+      // the words are (L02: "No Google account is needed..." answered neither question).
+      if (saysNoDetail(words) || !candidateAsked(latest)) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
       return noDetail(p.topic, last, latest, false, words);
     }
     case 'confirm':

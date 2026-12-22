@@ -42,11 +42,13 @@ const lexyCtx = (status: LexyChatInput['inviteStatus'] = 'not_booked') => ({ job
 describe('S1 Lexy: only the refused sentences are dropped; the rest passes the full filter on its own', () => {
   it('L02: the language claim is dropped, the true part goes', async () => {
     const r = await proposeLexyReply(lexyInput('Will it be in English? Laptop or phone?'), { runner: model({ action: 'reply', reply: "I can't share the questions in advance, but the interview includes a short mock sales call. It's in English, and you can join on a laptop, or on a phone with Chrome, from a quiet place." }) });
-    expect(r).toEqual({ kind: 'reply', text: "I can't share the questions in advance, but the interview includes a short mock sales call." });
+    // Simulation 2026-12-22 (problem 9): a dropped answer leaves part of the question open, so it is an unknown
+    // (listed for staff; the worker adds the no-detail line unless the words already say so).
+    expect(r).toEqual({ kind: 'unknown', topic: 'other', text: "I can't share the questions in advance, but the interview includes a short mock sales call." });
   });
   it('L06: the salary band never goes; the booking sentence does', async () => {
     const r = await proposeLexyReply(lexyInput("what's the salary?"), { runner: model({ action: 'reply', reply: "The salary band for the role is 4 to 6 LPA, plus monthly incentives. Whenever you're ready, you can pick a time on the booking page." }) });
-    expect(r).toEqual({ kind: 'reply', text: "Whenever you're ready, you can pick a time on the booking page." });
+    expect(r).toEqual({ kind: 'unknown', topic: 'other', text: "Whenever you're ready, you can pick a time on the booking page." });
     expect(JSON.stringify(r)).not.toMatch(/LPA|4 to 6/);
   });
   it('everything refused: the no-detail path, with the code', async () => {
@@ -108,7 +110,8 @@ describe('S1 Christy: a handoff keeps her checked words; refused sentences are d
   });
   it('a reply: the pay sentence is dropped, the office sentence goes', async () => {
     const r = await proposeChatReply(christyInput('where and how much?'), { runner: model({ action: 'reply', reply: 'The CTC is 3.5 to 5 LPA plus incentives. The office is in HSR Layout, Bengaluru.' }) });
-    expect(r).toEqual({ kind: 'reply', text: 'The office is in HSR Layout, Bengaluru.' });
+    // Simulation 2026-12-22 (problems 2, 3): the dropped pay answer makes it a no-detail answer (the worker adds the line).
+    expect(r).toEqual({ kind: 'handoff', code: 'filter_money', text: 'The office is in HSR Layout, Bengaluru.' });
   });
 });
 
@@ -253,8 +256,8 @@ describe('S9, S10, S12 and versions', () => {
     expect(CHAT_SYSTEM_PROMPT).toMatch(/tomorrow too/);
   });
   it('versions and lengths', () => {
-    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
-    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-7');
+    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-8');
+    expect(LEXY_PROMPT_VERSION).toBe('wa-lexy-8');
     expect(CHAT_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);
     expect(chatSystemPromptFor(true).length).toBeLessThanOrEqual(4000);
     expect(LEXY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(4000);

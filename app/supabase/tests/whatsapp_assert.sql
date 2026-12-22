@@ -1248,14 +1248,24 @@ begin
   perform _wa.ok(s, 'reply_claimed_with_text', exists (select 1 from jsonb_array_elements(
     screening_v2.whatsapp_claim(_wa.at(15, 10), 50)->'items') i where i->>'reply_code' = 'chat'
       and i->>'text' = 'Christy will call you shortly.'));
-  -- limits: 6 a day per thread; then the fixed reply once and silence.
+  -- limits: 20 a day per thread (0235; was 6); then ONE limit item (the API sends one line) and silence.
   update screening_v2.whatsapp_threads set chat_turns_day = 6, chat_day = screening_v2.phone_ist_date(_wa.at(15)) where id = t.id;
   r := _wa.inbound(e, 'text', null, 'other', 'One more thing', _wa.at(15, 11), null, true);
   r := screening_v2.whatsapp_chat_claim(_wa.at(15, 12), 5, 300);
-  perform _wa.ok(s, 'limited', (r->>'limited')::int = 1 and jsonb_array_length(r->'items') = 0
-    and (_wa.thread(e)).chat_limited_day = screening_v2.phone_ist_date(_wa.at(15)), r::text);
-  r := _wa.inbound(e, 'text', null, 'other', 'Hello?', _wa.at(15, 13), null, true);
-  perform _wa.ok(s, 'silent_after_limit', (r->'actions'->>'fallback')::int = 1, r::text);
+  perform _wa.ok(s, 'six_is_not_the_limit', (r->>'limited')::int = 0 and jsonb_array_length(r->'items') = 1
+    and (r->'items'->0->>'limit')::boolean = false and (_wa.thread(e)).chat_limited_day is null, r::text);
+  r := screening_v2.whatsapp_chat_settle(t.id, _wa.at(15, 12), 'reply', 'Answered.', null, _wa.at(15, 12));
+  update screening_v2.whatsapp_threads set chat_turns_day = 20, chat_day = screening_v2.phone_ist_date(_wa.at(15)) where id = t.id;
+  r := _wa.inbound(e, 'text', null, 'other', 'One more thing', _wa.at(15, 13), null, true);
+  r := screening_v2.whatsapp_chat_claim(_wa.at(15, 14), 5, 300);
+  perform _wa.ok(s, 'limited', (r->>'limited')::int = 1 and jsonb_array_length(r->'items') = 1
+    and (r->'items'->0->>'limit')::boolean
+    and (_wa.thread(e)).chat_limited_day = screening_v2.phone_ist_date(_wa.at(15))
+    and (_wa.thread(e)).chat_turns_day = 20
+    and not exists (select 1 from screening_v2.whatsapp_messages m where m.thread_id = t.id and m.reply_code like 'fallback%'), r::text);
+  r := _wa.inbound(e, 'text', null, 'other', 'Hello?', _wa.at(15, 15), null, true);
+  perform _wa.ok(s, 'silent_after_limit', (r->'actions'->>'quiet')::int = 1 and (r->'actions'->>'fallback') is null
+    and not exists (select 1 from screening_v2.whatsapp_messages m where m.thread_id = t.id and m.reply_code like 'fallback%'), r::text);
   update screening_v2.phone_engagements set state = 'cancelled', state_reason = 'test', terminal_at = _wa.at(0) where id = e and terminal_at is null;
 end;
 $$;

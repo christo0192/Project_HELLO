@@ -80,6 +80,16 @@ export const WAKE_KEYS = [
   'phone:finalize',
   /** Candidate list facts refresher (step 3, S9). No loop subscribes in S3. */
   'candidate-facts',
+  /**
+   * WhatsApp chat (simulation 2026-12-22): the webhook stored a typed message the chat answers (Christy or
+   * Lexy). Wakes the `whatsapp-chat` loop instead of waiting for its timer (up to 60 s when idle).
+   */
+  'whatsapp:chat',
+  /**
+   * WhatsApp sender: a reply was queued (a chat turn settled, or the webhook's action queued a fixed reply).
+   * Wakes the `whatsapp-sender` loop instead of waiting for its timer (up to 60 s when idle).
+   */
+  'whatsapp:sender',
 ] as const;
 
 export type WakeKey = (typeof WAKE_KEYS)[number];

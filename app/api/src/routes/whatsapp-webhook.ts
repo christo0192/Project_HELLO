@@ -23,6 +23,12 @@
  * due pass is woken (`phone:due`) after the write returned, so the urgent read dials it at once. The wake
  * is synchronous, never throws and never delays the answer; with the wake switches off it does nothing
  * and the due loop's own timer serves the tap.
+ *
+ * Simulation 2026-12-22 (reply speed): after a chunk is recorded, a typed message handed to the chat (action
+ * `chat` or `interviewed_chat`) wakes the chat loop (`whatsapp:chat`), and any other action wakes the sender
+ * (`whatsapp:sender`), which sends the fixed reply it may have queued (a button's answer, a STOP, a
+ * confirmation). Delivery statuses wake nothing. Same rules as the tap wake: after the write, synchronous,
+ * never throws, a no-op with LOOP_WAKE_MODE off.
  */
 import { timingSafeEqual } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
@@ -50,6 +56,30 @@ export interface WhatsappWebhookDeps {
   clock?: () => Date;
   /** M053: wakes the phone due pass after a stamped tap. Default: the process wake bus. */
   wakeDue?: () => void;
+  /** Wakes the WhatsApp chat loop after a typed message went to the chat. Default: the process wake bus. */
+  wakeChat?: () => void;
+  /** Wakes the WhatsApp sender after an action that may have queued a reply. Default: the process wake bus. */
+  wakeSender?: () => void;
+}
+
+/** The actions of a record_inbound answer that hand the message to a chat (Christy's or Lexy's). */
+const CHAT_ACTIONS: ReadonlySet<string> = new Set(['chat', 'interviewed_chat']);
+
+/**
+ * What a record_inbound answer asks to wake: the chat loop when an action handed a message to the chat, the
+ * sender when any other action ran (it may have queued a reply). Nothing for an unreadable answer.
+ */
+export function inboundWakes(answer: unknown): { chat: boolean; sender: boolean } {
+  const actions = answer !== null && typeof answer === 'object' ? (answer as { actions?: unknown }).actions : undefined;
+  if (actions === null || typeof actions !== 'object' || Array.isArray(actions)) return { chat: false, sender: false };
+  let chat = false;
+  let sender = false;
+  for (const [key, value] of Object.entries(actions as Record<string, unknown>)) {
+    if (!(Number(value) > 0)) continue;
+    if (CHAT_ACTIONS.has(key)) chat = true;
+    else sender = true;
+  }
+  return { chat, sender };
 }
 
 /** M053: the number of taps a record_inbound answer stamped (`actions.tap_stamped`), 0 when none or unreadable. */
@@ -72,6 +102,12 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
   const clock = deps.clock ?? (() => new Date());
   const wakeDue = deps.wakeDue ?? (() => {
     wake('phone:due');
+  });
+  const wakeChat = deps.wakeChat ?? (() => {
+    wake('whatsapp:chat');
+  });
+  const wakeSender = deps.wakeSender ?? (() => {
+    wake('whatsapp:sender');
   });
   let lazyStore: WhatsappStore | null = null;
   const store = deps.store ?? (() => {
@@ -140,6 +176,14 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
             } catch {
               /* a wake never breaks the webhook */
             }
+          }
+          // The chat answers a typed message now, and a queued fixed reply goes now (not at the next timer).
+          const wakes = inboundWakes(r);
+          try {
+            if (wakes.chat) wakeChat();
+            if (wakes.sender) wakeSender();
+          } catch {
+            /* a wake never breaks the webhook */
           }
         }
         for (let i = 0; i < parsed.statuses.length; i += STATUS_CHUNK) {

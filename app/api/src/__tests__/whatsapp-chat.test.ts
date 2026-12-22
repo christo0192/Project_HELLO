@@ -107,7 +107,8 @@ describe('proposeChatReply: request shape', () => {
     const parsed = JSON.parse(prompt) as { chat: Array<{ from: string; text: string }>; actions: string[] };
     expect(parsed.chat[parsed.chat.length - 1]).toEqual({ from: 'candidate', text: attack });
     expect(Object.keys(parsed)).toEqual(['task', 'job', 'lane', 'call_status', 'buttons', 'actions', 'chat']);
-    expect(parsed.actions).toEqual(['reply', 'handoff', 'yes', 'no', 'stop']);
+    // Simulation 2026-12-22: the model's no-detail action is named 'unknown' (as Lexy's); 'handoff' is still read.
+    expect(parsed.actions).toEqual(['reply', 'unknown', 'yes', 'no', 'stop']);
   });
 
   it('only the last 10 messages, each cut to 1,000 characters, control characters removed', async () => {
@@ -126,7 +127,7 @@ describe('proposeChatReply: request shape', () => {
 
   it('stop is always allowed; unknown proposals are dropped', async () => {
     const parsed = JSON.parse(buildChatUserPrompt(input('x', { allowed: ['bogus' as 'yes', 'tomorrow'] }))!) as { actions: string[] };
-    expect(parsed.actions).toEqual(['reply', 'handoff', 'stop', 'tomorrow']);
+    expect(parsed.actions).toEqual(['reply', 'unknown', 'stop', 'tomorrow']);
   });
 
   it('calling hours are written as people write them', () => {
@@ -167,7 +168,7 @@ describe('proposeChatReply: request shape', () => {
     expect(CHAT_SYSTEM_PROMPT).toContain("Write \"I'll call you\"");
     expect(CHAT_SYSTEM_PROMPT).toMatch(/how many minutes, which language, who else is on it, what you will ask/);
     expect(CHAT_SYSTEM_PROMPT.toLowerCase()).toContain('json');
-    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-7');
+    expect(CHAT_PROMPT_VERSION).toBe('wa-chat-8');
   });
 });
 
@@ -278,6 +279,10 @@ describe('proposeChatReply: reply filter refusals become a handoff with a code',
     ['Roughly half an hour.', 'filter_call_fact'],
     ['x'.repeat(501), 'filter_long'],
     ['   ', 'filter_empty'],
+    // Simulation 2026-12-22 (problem 12): a follow-up from a team nobody staffs (owner 2026-12-17: no team inbox).
+    // These two were allowed under the first design, when the handoff line still promised the team's reply.
+    ['The hiring team will share salary details on the call.', 'filter_promise'],
+    ['The shift is described in the job post. Our hiring team can tell you more.', 'filter_promise'],
   ];
   it.each(refused)('%j -> %s', async (reply, code) => {
     expect(filterReply(reply)).toBe(code);
@@ -290,13 +295,10 @@ describe('proposeChatReply: reply filter refusals become a handoff with a code',
     'This is Christy from Interview Kickstart.',
     "I'm Christy, an AI assistant.",
     'Good spoken English is needed for this role, and Hindi is a plus.',
-    'The hiring team will share salary details on the call.',
     'The role offers training in the first month.',
     'Selected candidates join the Bengaluru team.',
-    'The hiring team will share salary details on the call.',
     'Yes, I am an AI assistant at Interview Kickstart.',
     'Haan, main ek AI assistant hoon. Hiring team aapka message dekh sakti hai.',
-    'The shift is described in the job post. Our hiring team can tell you more.',
     'Please tap Yes, call me if you would like the call.',
     'It is a full-time role in our Bengaluru office, Monday to Friday.',
     'Office hours.',
