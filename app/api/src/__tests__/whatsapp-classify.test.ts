@@ -122,14 +122,11 @@ const TABLE: ReadonlyArray<readonly [string, InboundClass]> = [
   ['मुझे कॉल मत करो', 'stop'],
   ['परेशान मत करो', 'stop'],
   // STOP phrase inside a longer message: confirmation only, never a do-not-call
-  // Simulation 2026-12-22 (problem 7): a "don't call" that only names a time is not a STOP. The confirmation held
-  // the call and, unanswered for 48 hours, closed the cycle as an opt-out for someone who wanted the call later;
-  // these now go to the chat (which can still propose the confirmation or "tomorrow").
-  ["don't call me now, call after 6", 'other'],
-  ['Do not call before 6pm please', 'other'],
-  ['I am in office, dont call me during work hours', 'other'],
+  ["don't call me now, call after 6", 'stop_maybe'],
+  ['Do not call before 6pm please', 'stop_maybe'],
+  ['I am in office, dont call me during work hours', 'stop_maybe'],
   ['stop, I already have a job', 'stop_maybe'],
-  ['abhi call mat karo, shaam ko karna', 'other'],
+  ['abhi call mat karo, shaam ko karna', 'stop_maybe'],
   ['please remove my number from your list, I never applied', 'stop_maybe'],
   // Not STOP words
   ['block', 'other'],

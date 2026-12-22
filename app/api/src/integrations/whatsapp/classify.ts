@@ -185,65 +185,51 @@ export function classifyInbound(text: string): InboundClass {
 
   const allJoined = without(tokens, POLITE).join(' ');
   if (stopTokens[0] === 'stop' && stopTokens.length > 1) return 'stop_maybe';
-  // Simulation 2026-12-22 (problem 7): a phrase inside a longer message is not a STOP when it is negated
-  // ("No no, don't stop calls") or only names a time ("please don't call before 5.30"). A whole-message
-  // STOP (above) and a message that also says "again", "ever", "anymore" or "at all" are never excused.
-  const forever = FOREVER.some((w) => containsPhrase(allJoined, w));
+  // Simulation 2026-12-22 (problem 7), narrowed after review: the one exception to main's STOP phrases inside a
+  // longer message is a stop word negated by the word right before it, with nothing but a space between them
+  // ("No no, don't stop calls", "do not stop calling me", "call mat band karo", "कॉल मत बंद करो"). A "don't
+  // call" that names a time ("please don't call before 5.30") still asks, by decision.
+  const negated = negatedStopTokens(text);
+  const inStop = negated === null ? stopJoined : without(without(negated, POLITE), STOP_EXTRA).join(' ');
+  const inAll = negated === null ? allJoined : without(negated, POLITE).join(' ');
   for (const phrase of STOP_INSIDE) {
-    for (const joined of [stopJoined, allJoined]) {
-      if (!containsPhrase(joined, phrase)) continue;
-      if (!forever && excusedStopPhrase(joined.split(' '), phrase.split(' '))) continue;
-      return 'stop_maybe';
-    }
+    if (containsPhrase(inStop, phrase) || containsPhrase(inAll, phrase)) return 'stop_maybe';
   }
   return 'other';
 }
 
-/** Words that make a "don't call" absolute, whatever time it names. */
-const FOREVER: readonly string[] = ['again', 'ever', 'anymore', 'any more', 'at all', 'kabhi', 'kabhi bhi', 'dobara', 'phir se', 'कभी', 'दोबारा'];
-/** Words before a STOP phrase that negate it ("dont stop calls"). */
-const STOP_NEGATORS: ReadonlySet<string> = new Set(['dont', 'not', 'never', 'na', 'mat', 'नहीं', 'मत', 'mt']);
-/** Words after a "don't call" that make it a time ("don't call before 5.30", "call mat karo abhi"). */
-const TIME_AFTER: ReadonlySet<string> = new Set([
-  'before', 'till', 'until', 'untill', 'between', 'during', 'now', 'today', 'tonight', 'right', 'in', 'at', 'after',
-  'abhi', 'aaj', 'subah', 'shaam', 'sham', 'raat', 'dopahar', 'pehle', 'baad', 'अभी', 'आज', 'पहले', 'बाद',
-]);
-/** Words just before a "don't call" that make it a time ("abhi call mat karo", "aaj call mat karna"). */
-const TIME_BEFORE: ReadonlySet<string> = new Set(['abhi', 'aaj', 'now', 'today', 'अभी', 'आज']);
-
-function indexOfPhrase(tokens: readonly string[], phrase: readonly string[]): number[] {
-  const out: number[] = [];
-  for (let i = 0; i + phrase.length <= tokens.length; i += 1) {
-    if (phrase.every((p, k) => tokens[i + k] === p)) out.push(i);
-  }
-  return out;
-}
+/** The stop words a negator can stand right before ("dont stop", "mat band", "मत बंद"). */
+const STOP_HEADS: ReadonlySet<string> = new Set(['stop', 'band', 'बंद']);
+/** Replaces a negated stop word and its negator, so no STOP phrase can match there. */
+const NEGATED_MARK = '\u00b7';
 
 /**
- * Every occurrence of `phrase` in `tokens` is excused: negated just before it ("dont stop calls"), or a
- * "don't call" kind of phrase followed (after an optional me/us) by a time word, or preceded by one.
+ * The message's tokens (as `normaliseInbound`) with every negated stop word and its negator replaced by a mark,
+ * or null when there is none. Negated means the token right before the stop word is "dont", "do not", "mat" or
+ * "मत", separated from it by spaces only (a comma or a full stop between them breaks it: "Not. Stop calling").
+ * "not" alone, "never", "na", "nahi" and "नहीं" do not count ("Not interested, stop calling", "नहीं, बंद करो").
  */
-function excusedStopPhrase(tokens: readonly string[], phrase: readonly string[]): boolean {
-  const at = indexOfPhrase(tokens, phrase);
-  if (at.length === 0) return false;
-  const dontCall = phrase.includes('call') || phrase.includes('calls') || phrase.includes('calling') || phrase.includes('कॉल')
-    || phrase.includes('phone') || phrase.includes('फोन');
-  return at.every((i) => {
-    const before = tokens.slice(Math.max(0, i - 2), i);
-    if (before.some((t) => STOP_NEGATORS.has(t)) && (phrase[0] === 'stop' || phrase[0] === 'band' || phrase[0] === 'बंद')) return true;
-    if (!dontCall) return false;
-    let j = i + phrase.length;
-    while (j < tokens.length && (tokens[j] === 'me' || tokens[j] === 'us' || tokens[j] === 'mujhe')) j += 1;
-    const next = tokens[j];
-    // A clock time right after it ("call mat karo 6 baje tak").
-    if (next !== undefined && /^\d/.test(next)) return true;
-    if (next !== undefined && TIME_AFTER.has(next)) {
-      // "after" or "at" count only with a number next ("after 6"), so "after this" stays a STOP.
-      if ((next === 'after' || next === 'at' || next === 'in') && !/^\d/.test(tokens[j + 1] ?? '') && tokens[j + 1] !== 'the') return false;
-      return true;
-    }
-    return before.some((t) => TIME_BEFORE.has(t));
-  });
+function negatedStopTokens(text: string): string[] | null {
+  if (typeof text !== 'string' || text.length === 0) return null;
+  const flat = text
+    .slice(0, MAX_INPUT_CHARS)
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/['\u2018\u2019\u02bc`\u00b4]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, (run) => (/^\s+$/u.test(run) ? ' ' : ' | '))
+    .trim();
+  if (flat === '') return null;
+  const toks = flat.split(/\s+/).map((t) => SPELLING[t] ?? t);
+  let found = false;
+  for (let i = 1; i < toks.length; i += 1) {
+    if (!STOP_HEADS.has(toks[i]!)) continue;
+    const prev = toks[i - 1];
+    const n = prev === 'dont' || prev === 'mat' || prev === '\u092e\u0924' ? 1 : prev === 'not' && toks[i - 2] === 'do' ? 2 : 0;
+    if (n === 0) continue;
+    for (let k = i - n; k <= i; k += 1) toks[k] = NEGATED_MARK;
+    found = true;
+  }
+  return found ? toks.filter((t) => t !== '|') : null;
 }
 
 /** Words that make a whole-message yes a request for a phone call ("call me", "call karo"). */
@@ -333,15 +319,16 @@ const CALL_TOKENS: ReadonlySet<string> = new Set(['call', 'phone', 'ring', 'fone
 const NOW_TOKENS: ReadonlySet<string> = new Set(['now', 'abhi', 'abi', 'turant', 'अभी', 'तुरंत']);
 /** A negation or delay anywhere near makes it not a request now ("don't call me now", "abhi nahi"). */
 // "na" / "ना" are left out: in "call karo na" and "kah diya na" they only stress the request.
+// Review of #680: "driving", "back" and "callback" too ("I am driving now, will call back" is no request).
 const NOT_NOW: ReadonlySet<string> = new Set(['dont', 'not', 'never', 'cant', 'cannot', 'nahi', 'mat', 'busy', 'later', 'baad',
-  'tomorrow', 'kal', 'नहीं', 'मत', 'बाद', 'कल']);
+  'tomorrow', 'kal', 'नहीं', 'मत', 'बाद', 'कल', 'driving', 'back', 'callback']);
 
 /**
  * The candidate asks for the call now somewhere in a message ("Yes please, call me now. I'm free.", "haan
- * abhi call kar lo, main free hoon", "अभी कॉल कर दीजिए"): a call word and a now word at most three words
- * apart, with no negation or delay word in the message and no question mark. Never acts by itself (rulings
- * D2: only the exact phrases of `asksForCallNow` act without a tap); it only picks which line the chat
- * sends. Never throws.
+ * abhi call kar lo, main free hoon", "अभी कॉल कर दीजिए"): a call word and a now word at most six words
+ * apart ("I'm free right now, please go ahead with the call"), with no negation or delay word in the message
+ * and no question mark. Never acts by itself (rulings D2: only the exact phrases of `asksForCallNow` act
+ * without a tap); it only picks which line the chat sends. Never throws.
  */
 export function mentionsCallNow(text: string): boolean {
   try {
@@ -350,11 +337,36 @@ export function mentionsCallNow(text: string): boolean {
     if (tokens.length === 0 || tokens.some((t) => NOT_NOW.has(t))) return false;
     for (let i = 0; i < tokens.length; i += 1) {
       if (!CALL_TOKENS.has(tokens[i]!)) continue;
-      for (let j = Math.max(0, i - 3); j <= Math.min(tokens.length - 1, i + 3); j += 1) {
+      for (let j = Math.max(0, i - 6); j <= Math.min(tokens.length - 1, i + 6); j += 1) {
         if (NOW_TOKENS.has(tokens[j]!)) return true;
       }
     }
     return false;
+  } catch {
+    return false;
+  }
+}
+
+// ── Review of #680: a call promise is never added to a message that may ask for no calls ──────────────
+
+/** Words that may refuse calls or messages, and the words for calls and messages (loose on purpose). */
+const REFUSE_WORDS: ReadonlySet<string> = new Set(['stop', 'unsubscribe', 'optout', 'dont', 'dnt', 'never', 'mat', 'band', 'block',
+  'remove', 'delete', 'मत', 'बंद']);
+const CONTACT_WORDS: ReadonlySet<string> = new Set(['call', 'calls', 'calling', 'callng', 'phone', 'ring', 'message', 'messages',
+  'messaging', 'text', 'texts', 'contact', 'disturb', 'number', 'कॉल', 'फोन', 'मैसेज']);
+
+/**
+ * The message may ask for no calls or messages: a STOP (`stop`, `stop_maybe`), a "no", or a refusing word with a
+ * call or message word anywhere ("Pls dnt call me", which the STOP list does not know). Loose on purpose: it only
+ * leaves a call promise out of a fixed line; it never acts. Never throws.
+ */
+export function mayAskForNoCalls(text: string | null | undefined): boolean {
+  try {
+    if (typeof text !== 'string' || text.trim() === '') return false;
+    const c = classifyInbound(text);
+    if (c === 'stop' || c === 'stop_maybe' || c === 'no') return true;
+    const tokens = normaliseInbound(text);
+    return tokens.some((t) => REFUSE_WORDS.has(t)) && tokens.some((t) => CONTACT_WORDS.has(t));
   } catch {
     return false;
   }

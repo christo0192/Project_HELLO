@@ -469,12 +469,12 @@ describe('6. "call me now" typed in a sentence', () => {
 // ── 7. STOP phrase inside a message ──────────────────────────────────────────────────────────────
 
 describe('7. the STOP confirmation only when a stop is meant', () => {
-  it('C04: a time and a negation are not a STOP', () => {
-    expect(classifyInbound('I have meetings till 5.30 today, so please don\'t call before that. After that I\'m free, call anytime after 6.')).toBe('other');
+  it('C04: only the negated stop is not a STOP; a time-only "don\'t call" still asks (review of #680, by decision)', () => {
     expect(classifyInbound('No no, don\'t stop calls. I do want the call')).toBe('other');
-    expect(classifyInbound('abhi call mat karo, meeting mein hoon')).toBe('other');
-    expect(classifyInbound('call mat karo 6 baje tak, uske baad free hoon')).toBe('other');
-    expect(classifyInbound('Please don\'t call me in the morning, evenings are better')).toBe('other');
+    expect(classifyInbound('I have meetings till 5.30 today, so please don\'t call before that. After that I\'m free, call anytime after 6.')).toBe('stop_maybe');
+    expect(classifyInbound('abhi call mat karo, meeting mein hoon')).toBe('stop_maybe');
+    expect(classifyInbound('call mat karo 6 baje tak, uske baad free hoon')).toBe('stop_maybe');
+    expect(classifyInbound('Please don\'t call me in the morning, evenings are better')).toBe('stop_maybe');
   });
 
   it('every real STOP still asks or acts', () => {
@@ -542,10 +542,10 @@ describe('9, 10. the no-detail line', () => {
     expect(b).toMatchObject({ kind: 'unknown', fixed: false, text: 'I don\'t have any detail on how soon results come.' });
   });
 
-  it('10: C01 "Thanks for the call Christy, was nice talking to you" gets her words alone, nothing listed', async () => {
+  it('10: C01 "Thanks for the call Christy, was nice talking to you" gets her words alone (still listed: review of #680)', async () => {
     const store = fakeStore({ chatClaim: async () => ({ status: 'ok', items: [item({}, 'Thanks for the call Christy, was nice talking to you')] }) });
     await runChatTick({ store, dailyTurns: 300, propose: async () => ({ kind: 'handoff', text: 'Glad it was helpful.' }) });
-    expect(settledText(store)).toEqual([['reply', 'Glad it was helpful.', null]]);
+    expect(settledText(store)).toEqual([['reply', 'Glad it was helpful.', 'handoff']]);
     const lexy = settleArgs({ kind: 'unknown', topic: 'other', text: 'Glad it helped.' },
       { job: { title: 'x', description: '' }, inviteStatus: 'not_booked', approvedAnswers: [], chat: [{ from: 'candidate', text: 'ok thanks' }] });
     expect(lexy).toMatchObject({ fixed: false, text: 'Glad it helped.' });

@@ -126,9 +126,11 @@ async function offMatrix(chat: ChatMod, worker: WorkerMod, extra: Record<string,
 /**
  * sha256 of offMatrix(...) with Call me now off. Was the chat before M053 (dfdc79417, d6eedf10...); re-pinned for the
  * WhatsApp simulation fixes of 2026-12-22, which change the switched-off chat on purpose (the prompt's no-detail
- * action is "unknown", the reply filters, the no-detail line). Every tap-off variant below must still equal it.
+ * action is "unknown", the reply filters, the no-detail line), and again for the review of #680 (a model yes with no
+ * words is main's answer unless the candidate asked for the call now; a no-detail answer is always listed for staff).
+ * Every tap-off variant below must still equal it.
  */
-const BEFORE_M053 = '6fdd666d0c4dfb7c866589726466c521b41322fe76f85cd5532493731f73923b';
+const BEFORE_M053 = '12a272dbbc13622610039561eb901eec92759bad1ae15a3cf07a76b80a58697e';
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 describe('switch off: byte for byte the chat before M053', () => {

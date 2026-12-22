@@ -10,7 +10,8 @@
 -- S1 Christy's chat limit: 20 a day (was 6), the limit item once (no model turn, no turn counted, no
 -- fixed fallback), then quiet that day; the next IST day chats again. S2 a message already pending when
 -- the line went: silence. S3 the cycle limit 60 and the daily total. S4 the chat switched off: today's
--- fallback, unchanged. S5 the history carries a first message's variant (tap notice).
+-- fallback, unchanged. S5 the history carries a first message's variant (tap notice). S6 the Yes and Call me
+-- tomorrow buttons still act after the limit line.
 -- All people, numbers and ids are invented.
 -- =====================================================================
 
@@ -235,6 +236,30 @@ begin
   perform _wx.ok(s, 'tap_variant', h ->> 'variant' = 'tap' and h ->> 'code' = 'warm', coalesce(h::text, c::text));
   select x into h from jsonb_array_elements(_wx.item(c, w) -> 'chat') x where x ->> 'kind' = 'template';
   perform _wx.ok(s, 'plain_variant', h is not null and h -> 'variant' = 'null'::jsonb and h ->> 'code' = 'warm', coalesce(h::text, c::text));
+end;
+$$;
+
+-- ── S6 buttons still act after the limit line (review of #680) ──────────
+do $$
+declare s constant text := 'S6_buttons_after_limit'; t uuid; v jsonb;
+begin
+  t := _wx.christy(8);
+  update screening_v2.whatsapp_threads set chat_limited_day = screening_v2.phone_ist_date(_wx.at(1)) where id = t;
+  -- A typed message gets nothing more today (the line went) ...
+  v := _wx.typed(t, 'Hello?', _wx.at(1, 50));
+  perform _wx.ok(s, 'typed_quiet', v -> 'actions' ->> 'quiet' = '1', v::text);
+  -- ... but the Yes button still acts (a warm Yes is acknowledged), never quiet.
+  v := screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in-yes-wx8'), 'from_sha', (_wx.thr(t)).recipient_sha256,
+    'kind', 'button', 'choice', 'yes', 'label', 'Yes, call me',
+    'at', to_char(_wx.at(1, 51) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))), true, _wx.at(1, 51));
+  perform _wx.ok(s, 'yes_button_acts', v -> 'actions' ->> 'ack' = '1' and (v -> 'actions' ->> 'quiet') is null, v::text);
+  -- The Call me tomorrow button reaches its own branch (no cycle in this fixture: refused, the team flagged).
+  v := screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in-tomorrow-wx8'), 'from_sha', (_wx.thr(t)).recipient_sha256,
+    'kind', 'button', 'choice', 'tomorrow', 'label', 'Call me tomorrow',
+    'at', to_char(_wx.at(1, 52) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))), true, _wx.at(1, 52));
+  perform _wx.ok(s, 'tomorrow_button_acts', v -> 'actions' ->> 'tomorrow_refused' = '1' and (v -> 'actions' ->> 'quiet') is null, v::text);
 end;
 $$;
 

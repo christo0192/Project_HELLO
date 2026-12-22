@@ -28,9 +28,11 @@
  * database answers `calling` and queues nothing; then only her own checked words go, or nothing.
  */
 import { candidateAsked, mayPromiseCall, proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
-import { mentionsCallNow } from './classify.js';
+import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
+  REPLY_ALREADY_NO,
+  REPLY_ALREADY_YES,
   chatLanguageOf,
   chatLimitText,
   nextNoDetailIndex,
@@ -187,7 +189,11 @@ export async function runChatTick(deps: {
     if (item.limit === true) {
       const hist = historyForModel(item);
       const lastWords = [...hist].reverse().find((m) => m.from === 'candidate')?.text ?? null;
-      const call = mayPromiseCall(item.lane, item.state) ? 'promise' : item.lane === 'cold' && item.state === 'asked' ? 'ask' : 'none';
+      // Review of #680: no call line after a message that may ask for no calls ("Pls dnt call me").
+      const trailing: string[] = [];
+      for (let i = hist.length - 1; i >= 0 && hist[i]!.from === 'candidate'; i -= 1) trailing.push(hist[i]!.text);
+      const call = trailing.some((t) => mayAskForNoCalls(t)) ? 'none'
+        : mayPromiseCall(item.lane, item.state) ? 'promise' : item.lane === 'cold' && item.state === 'asked' ? 'ask' : 'none';
       const settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'reply', chatLimitText(chatLanguageOf(lastWords), call), null, clock().toISOString());
       const key = settled.status === 'ok' ? 'chat_limit' : `error_${String(settled.status)}`;
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
@@ -250,16 +256,23 @@ export async function runChatTick(deps: {
     }
     if (proposal.kind === 'handoff') {
       // Her checked words go instead of the fixed line, as a chat message marked handoff (the question is
-      // listed for staff). Simulation 2026-12-22 (problems 3, 10): the no-detail line follows her words
+      // listed for staff, always). Simulation 2026-12-22 (problems 3, 10): the no-detail line follows her words
       // whenever the candidate asked something and the words do not already say she has no detail, however
-      // long they are; after a thank-you (nothing asked) her words go alone and nothing is listed.
+      // long they are; after a thank-you (nothing asked) her words go alone. Review of #680: "asked" reads
+      // every message since her last one, and it decides only the line, never the listing.
       const words = proposal.text && !same(proposal.text) ? proposal.text.slice(0, 1000) : null;
-      const asked = candidateAsked(latestCandidate);
-      const swap = words !== null && (saysNoDetail(words) || !asked) ? words : noDetailWords(proposal.text !== undefined && words === null, words);
+      const asked = trailingCandidate.some((t) => candidateAsked(t));
+      // Review of #680 (minor 8): every word of hers was dropped and nothing was asked ("Please try after 6:30"):
+      // a short fixed acknowledgement, never the no-detail line; a call is named only where one is planned and
+      // the candidate did not ask for no calls.
+      const ack = mayPromiseCall(item.lane, item.state) && !trailingCandidate.some((t) => mayAskForNoCalls(t)) ? REPLY_ALREADY_YES : REPLY_ALREADY_NO;
+      const swap = words !== null && (saysNoDetail(words) || !asked) ? words
+        : words === null && proposal.text === undefined && !asked && !same(ack) ? ack
+          : noDetailWords(proposal.text !== undefined && words === null, words);
       if (swap !== null) {
         kind = 'reply';
         text = swap.slice(0, 1000);
-        action = words !== null && swap === words && !asked ? null : 'handoff';
+        action = 'handoff';
       }
     }
     if (proposal.kind === 'confirm') action = proposal.action;
