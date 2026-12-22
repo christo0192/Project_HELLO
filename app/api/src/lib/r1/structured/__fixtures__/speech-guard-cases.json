@@ -2756,6 +2756,160 @@
       "mode": "question",
       "text": "Your team used L2 and L3 support tiers, how did escalation work?",
       "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What did the 3 a.m. pager alert in December turn out to be?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "The deploy ran at 9 p.m. on Friday, what broke?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Mr. Rao was your manager, what did he expect?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Mrs. Iyer ran the audit, how did you prepare for it?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Ms. Das owned the roadmap, how did you work with her?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Dr. Mehta reviewed the model, what did she change?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Prof. Sen supervised your thesis, what was it about?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "You compared Postgres vs. MySQL, which did you pick?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "You handled logs, metrics etc. in one place, how did you search them?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "The import took approx. two hours, how did you speed it up?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Ticket no. 4521 was the hardest, what was wrong?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "The office on MG Road St. was busy, how did you handle walk-ins?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "You worked at Acme Ltd. before, what did you build there?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "You moved from Foo Inc. to a startup, what changed?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "For a tool, e.g. Jira, how did you set up the workflow?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "For the main metric, i.e. churn, how did you measure it?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Would forty thousand a month be okay for you?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Would 60,000 per month be fine for you?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "The package includes health insurance and perks, right?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "Our salary comes with a yearly bonus, okay?",
+      "ok": false,
+      "reason": "company_terms"
+    },
+    {
+      "mode": "question",
+      "text": "Does your current package include health insurance?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Does your current salary come with a bonus?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you scale to 5 lakh users?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you migrate 2 crore records without downtime?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you handle 10 lakh requests a day?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you process 50 lakh transactions a day?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How do you begin each sprint on Monday?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What do you usually start with on Monday mornings?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Do you start every release on a Tuesday?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Did you begin the audit on Friday?",
+      "ok": true
     }
   ]
 }
