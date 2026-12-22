@@ -140,8 +140,22 @@ describe('the owner of a bucket that fills itself', () => {
     await waitFor(() => expect(header()).toHaveTextContent('Showing the first 500 of 50,000 or more'));
   });
 
+  it('paused: the owner reads that it is their own access that went, with no way to change the filters or open them', async () => {
+    m.getBucket.mockResolvedValue(open({ rows: [], total: null, facts_as_of: null, paused: true }));
+    renderBucket();
+    const nobody = await waitFor(() => {
+      const el = document.querySelector('[data-bucket-nobody]') as HTMLElement;
+      expect(el).not.toBeNull();
+      return el;
+    });
+    expect(nobody).toHaveTextContent('You no longer have access to candidates, so nobody is listed.');
+    expect(nobody).not.toHaveTextContent('The owner no longer has access');
+    expect(nobody).not.toHaveTextContent('To change the filters');
+    expect(screen.queryByRole('link', { name: 'Open as filters' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete bucket' })).toBeInTheDocument();
+  });
+
   it.each([
-    ['paused', { paused: true }, 'The owner no longer has access, so nobody is listed.'],
     ['stale job', { stale: 'job' as const }, 'The job in this bucket’s filters is closed, so nobody is listed.'],
     ['stale metric', { stale: 'metric' as const }, 'A scorecard question in this bucket’s filters was removed, so nobody is listed.'],
     ['stale filter', { stale: 'filter' as const }, 'One of this bucket’s filters no longer exists, so nobody is listed.'],
@@ -156,6 +170,8 @@ describe('the owner of a bucket that fills itself', () => {
     expect(nobody).toHaveTextContent(reason);
     expect(nobody).toHaveTextContent('To change the filters, delete this bucket and save a new one.');
     expect(header()).not.toHaveTextContent('match now');
+    // Its filters no longer work, so they are not offered as filters either.
+    expect(screen.queryByRole('link', { name: 'Open as filters' })).toBeNull();
   });
 
   it('nobody matching right now is said plainly', async () => {
@@ -255,6 +271,87 @@ describe('the chat', () => {
     renderBucket(AUTO, `?candidate=${cid(9)}`, { candidateName: 'Meera Iyer' });
     const chat = await screen.findByRole('complementary', { name: 'Chat' });
     expect(await within(chat).findByText('Meera Iyer no longer matches this bucket’s filters.')).toBeInTheDocument();
+  });
+});
+
+describe('the chat stays on its person (review 674 S3)', () => {
+  const heading = () => (within(screen.getByRole('complementary', { name: 'Chat' })).getByRole('heading', { level: 3 }) as HTMLElement).textContent;
+
+  it('a read that sorts someone new first never moves the chat, clears what is typed or takes the focus', async () => {
+    const user = userEvent.setup();
+    renderBucket();
+    await screen.findAllByText('Made Up 1');
+    const box = await screen.findByRole('textbox', { name: /Comment/ });
+    expect(heading()).toBe('Made Up 1');
+    await user.type(box, 'Strong on APIs, call her');
+    // Someone who has just arrived matches and sorts first.
+    m.getBucket.mockResolvedValue(open({ rows: [row(3), row(1), row(2)], total: 3 }));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    await screen.findAllByText('Made Up 3');
+    expect(heading()).toBe('Made Up 1');
+    const now = screen.getByRole('textbox', { name: /Comment/ }) as HTMLTextAreaElement;
+    expect(now.value).toBe('Strong on APIs, call her');
+    expect(document.activeElement).toBe(now);
+  });
+
+  it('the pinned person stops matching: the chat stays on them and says so', async () => {
+    renderBucket();
+    await screen.findAllByText('Made Up 1');
+    expect(heading()).toBe('Made Up 1');
+    m.getBucket.mockResolvedValue(open({ rows: [row(2)], total: 1 }));
+    m.getBucketThread.mockResolvedValue({ messages: [], can_post: false, matches: false });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    const chat = screen.getByRole('complementary', { name: 'Chat' });
+    expect(await within(chat).findByText('Made Up 1 no longer matches this bucket’s filters.')).toBeInTheDocument();
+    expect(heading()).toBe('Made Up 1');
+  });
+
+  it('choosing someone moves the chat to them, and it stays there', async () => {
+    const user = userEvent.setup();
+    renderBucket();
+    await screen.findAllByText('Made Up 2');
+    await user.click(screen.getByRole('button', { name: 'Chat about Made Up 2' }));
+    await waitFor(() => expect(heading()).toBe('Made Up 2'));
+    m.getBucket.mockResolvedValue(open({ rows: [row(3), row(1), row(2)], total: 3 }));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    await screen.findAllByText('Made Up 3');
+    expect(heading()).toBe('Made Up 2');
+  });
+
+  it('a picked bucket: a chat asked for someone no longer in it falls back to the first row (release 1)', async () => {
+    m.getBucket.mockResolvedValue(open({ total: null, rule_params: null }, { id: PICKED, name: 'Strong on APIs', kind: 'picked', size: 2 }));
+    renderBucket(PICKED, `?candidate=${cid(9)}`);
+    await screen.findAllByText('Made Up 1');
+    await waitFor(() => expect(heading()).toBe('Made Up 1'));
+    expect(m.getBucketThread).not.toHaveBeenCalledWith(PICKED, cid(9));
+  });
+});
+
+describe('a chat answered 404 (review 674 N4)', () => {
+  it('while the bucket still opens: the person is not in this bucket', async () => {
+    m.getBucketThread.mockRejectedValue(Object.assign(new Error('not_found'), { status: 404, code: 'not_found' }));
+    renderBucket();
+    const chat = await screen.findByRole('complementary', { name: 'Chat' });
+    expect(await within(chat).findByRole('alert')).toHaveTextContent('This person is not in this bucket.');
+    expect(screen.queryByText('This bucket could not be found')).toBeNull();
+  });
+
+  it('when the bucket itself went (deleted, or no longer shared): the page says the bucket could not be found', async () => {
+    m.getBucket.mockResolvedValueOnce(open({ total: null, rule_params: null }, { id: PICKED, kind: 'picked', size: 2 }));
+    m.getBucket.mockRejectedValue(Object.assign(new Error('not_found'), { status: 404, code: 'not_found' }));
+    m.getBucketThread.mockRejectedValue(Object.assign(new Error('not_found'), { status: 404, code: 'not_found' }));
+    renderBucket(PICKED);
+    expect(await screen.findByText('This bucket could not be found')).toBeInTheDocument();
+    expect(screen.queryByText('This person is not in this bucket.')).toBeNull();
   });
 });
 

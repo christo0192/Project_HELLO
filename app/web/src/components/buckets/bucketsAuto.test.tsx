@@ -4,7 +4,7 @@
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   getBucketsForCandidate: vi.fn(),
   editBucketMembers: vi.fn(),
   createBucket: vi.fn(),
+  getBucket: vi.fn(),
 }));
 vi.mock('../../api', () => ({ api: m }));
 vi.mock('../../lib/auth', () => ({
@@ -25,7 +26,9 @@ vi.mock('../../lib/auth', () => ({
 import { BucketChat } from './BucketChat';
 import { BucketFeedback } from './BucketFeedback';
 import { AddToBucketOne } from './AddToBucketMenu';
+import { NotificationBell } from './NotificationBell';
 import { refreshBuckets, resetBucketsForTests, useBuckets } from '../../lib/buckets';
+import type { BellState } from '../../lib/buckets';
 
 const AUTO = 'b0c4e700-0000-4000-8000-000000000300';
 const PICKED = 'b0c4e700-0000-4000-8000-000000000100';
@@ -104,8 +107,39 @@ describe('the chat of a bucket that fills itself', () => {
 
   it('a 404 (no match and no messages) says the person is not in this bucket', async () => {
     m.getBucketThread.mockRejectedValue(apiError(404, 'not_found'));
-    render(<BucketChat bucketId={AUTO} candidateId={CAND} candidateName="Meera Iyer" />);
+    m.getBucket.mockResolvedValue({ bucket: autoCard(), rows: [], shares: [] });
+    const gone = vi.fn();
+    render(<BucketChat bucketId={AUTO} candidateId={CAND} candidateName="Meera Iyer" onBucketGone={gone} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('This person is not in this bucket.');
+    expect(gone).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['deleted', 404, 'not_found'],
+    ['no longer shared', 403, 'forbidden'],
+  ])('a 404 when the bucket itself went (%s) says the bucket could not be found, and tells the page', async (_what, status, code) => {
+    m.getBucketThread.mockRejectedValue(apiError(404, 'not_found'));
+    m.getBucket.mockRejectedValue(apiError(status, code));
+    const gone = vi.fn();
+    render(<BucketChat bucketId={PICKED} candidateId={CAND} candidateName="Meera Iyer" onBucketGone={gone} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This bucket could not be found. It may have been deleted, or it is no longer shared with you.');
+    expect(screen.queryByText('This person is not in this bucket.')).toBeNull();
+    expect(gone).toHaveBeenCalledTimes(1);
+  });
+
+  it('a post answered 409 not_matching keeps what was typed on screen, readable and not sendable (review 674 N2)', async () => {
+    const user = userEvent.setup();
+    m.getBucketThread.mockResolvedValueOnce({ messages: [], can_post: true, matches: true });
+    m.getBucketThread.mockResolvedValue({ messages: [], can_post: false, matches: false });
+    m.postBucketMessage.mockRejectedValue(apiError(409, 'not_matching'));
+    render(<BucketChat bucketId={AUTO} candidateId={CAND} candidateName="Meera Iyer" />);
+    await user.type(await screen.findByRole('textbox', { name: /Comment/ }), 'A long careful note about this person');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Meera Iyer no longer matches this bucket’s filters.')).toBeInTheDocument();
+    const kept = screen.getByRole('textbox', { name: 'Your message was not sent. What you typed is below, so you can copy it.' }) as HTMLTextAreaElement;
+    expect(kept.value).toBe('A long careful note about this person');
+    expect(kept).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   });
 });
 
@@ -170,5 +204,38 @@ describe('the candidate page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('This bucket fills itself from filters, so people cannot be added or removed by hand.');
     await waitFor(() => expect(m.listBuckets.mock.calls.length).toBeGreaterThan(reads));
     expect(m.getBucketsForCandidate.mock.calls.length).toBeGreaterThan(forCandidate);
+  });
+});
+
+describe('the bell', () => {
+  function Where() {
+    const here = useLocation();
+    return <p data-testid="where">{`${here.pathname}${here.search}|${JSON.stringify(here.state)}`}</p>;
+  }
+
+  it('hands over the person\'s name, so the chat of someone no longer listed can name them', async () => {
+    const user = userEvent.setup();
+    const bell: BellState = {
+      state: 'ready',
+      unread: 1,
+      items: [{
+        key: 'message:1', kind: 'message', bucket_id: AUTO, bucket_name: 'Fresh advance', candidate_id: CAND, candidate_name: 'Meera Iyer',
+        actor_name: 'Rahul Verma', count: 1, unread: true, created_at: '2026-12-21T10:00:00.000Z',
+      }],
+      refresh: vi.fn(async () => {}),
+      markSeen: vi.fn(async () => {}),
+      markAll: vi.fn(async () => {}),
+    };
+    render(
+      <MemoryRouter initialEntries={['/candidates']}>
+        <NotificationBell bell={bell} />
+        <Routes>
+          <Route path="*" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Notifications, 1 unread' }));
+    await user.click(screen.getByRole('link', { name: /Meera Iyer/ }));
+    expect(screen.getByTestId('where')).toHaveTextContent(`/buckets/${AUTO}?candidate=${CAND}|{"candidateName":"Meera Iyer"}`);
   });
 });

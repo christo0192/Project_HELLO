@@ -35,6 +35,8 @@ export interface BucketChatProps {
   bucketName?: string;
   /** Called after a message is saved, so a list that shows marks can read again. */
   onPosted?: () => void;
+  /** Called when the bucket itself no longer opens (deleted, or no longer shared): the page says so its own way. */
+  onBucketGone?: () => void;
   /** On the candidate page: no heading or empty line, and the composer is one line until it is used. */
   compact?: boolean;
   className?: string;
@@ -65,7 +67,7 @@ export function MarkWord({ mark }: { mark: BucketMark }) {
   );
 }
 
-export function BucketChat({ bucketId, candidateId, candidateName, bucketName, onPosted, compact = false, className }: BucketChatProps) {
+export function BucketChat({ bucketId, candidateId, candidateName, bucketName, onPosted, onBucketGone, compact = false, className }: BucketChatProps) {
   const [messages, setMessages] = useState<BucketMessage[] | null>(null);
   const [canPost, setCanPost] = useState(false);
   /** False: this person no longer matches the bucket's filters (a bucket that fills itself). */
@@ -80,6 +82,8 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
   const [open, setOpen] = useState(() => drafts.has(key));
   const sendingRef = useRef(false);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const goneRef = useRef(onBucketGone);
+  goneRef.current = onBucketGone;
   const headingId = useId();
   const commentId = useId();
 
@@ -115,7 +119,24 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
       nudgeBell();
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status;
-      setLoadError(status === 404 ? AUTO_WORDS.notInBucket : bucketErrorWords(error, 'The conversation could not be loaded.'));
+      if (status !== 404) {
+        setLoadError(bucketErrorWords(error, 'The conversation could not be loaded.'));
+        return;
+      }
+      // "Not in this bucket" only while the bucket itself still opens; one that went is said as a bucket that went.
+      let opens = true;
+      try {
+        await api.getBucket(bucketId);
+      } catch (check) {
+        const checkStatus = (check as { status?: unknown } | null)?.status;
+        opens = !(checkStatus === 404 || checkStatus === 403);
+      }
+      if (opens) {
+        setLoadError(AUTO_WORDS.notInBucket);
+      } else {
+        setLoadError(AUTO_WORDS.bucketGone);
+        goneRef.current?.();
+      }
     }
   }, [bucketId, candidateId]);
 
@@ -237,6 +258,16 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
         <p data-bucket-no-match="" role="status" className="mt-2 rounded-control bg-surface-secondary px-3 py-2 text-sm text-ink">
           {noLongerMatchesWords(candidateName)}
         </p>
+      )}
+
+      {!matches && body.trim() !== '' && (
+        // What was typed and not sent stays readable (and can be copied); it cannot be sent here any more.
+        <div data-bucket-kept="" className="mt-2">
+          <label htmlFor={commentId} className="form-label">
+            {AUTO_WORDS.keptText}
+          </label>
+          <TextArea id={commentId} value={body} readOnly rows={3} className="mt-1.5 !min-h-[4.5rem]" />
+        </div>
       )}
 
       {messages === null && !loadError && <p className="mt-3 text-sm text-ink-secondary">Loading the conversation…</p>}

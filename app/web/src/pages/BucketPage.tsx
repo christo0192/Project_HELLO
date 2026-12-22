@@ -254,13 +254,20 @@ function OneBucket({ id }: { id: string }) {
   for (const r of rows) namesSeen.current.set(r.candidate_id, rowName(r));
   // A notification hands over the name of the person it is about (they may not be listed any more).
   const handedName = (useLocation().state as { candidateName?: unknown } | null)?.candidateName;
-  const pickedRow = rows.find((r) => r.candidate_id === picked) ?? null;
-  // A bucket that fills itself: the chat asked for (a notification, or one open when they stopped matching)
-  // stays open though they are no longer listed; it says so and cannot be added to.
+  // A bucket that fills itself: the chat shown first is pinned to its person, so a read that sorts someone
+  // new to the top never moves it (nor clears what is being typed, nor takes the keyboard focus away).
+  const firstChat = useRef<{ bucket: string; candidate: string } | null>(null);
+  if (auto && !picked && rows[0] && firstChat.current?.bucket !== id) {
+    firstChat.current = { bucket: id, candidate: rows[0].candidate_id };
+  }
+  const pinned = auto ? picked ?? (firstChat.current?.bucket === id ? firstChat.current.candidate : null) : picked;
+  const pickedRow = rows.find((r) => r.candidate_id === pinned) ?? null;
+  // A bucket that fills itself: the chat asked for or pinned (a notification, the first one shown, or one open
+  // when they stopped matching) stays open though they are no longer listed; it says so and cannot be added to.
   const chatTarget: { id: string; name: string } | null = pickedRow
     ? { id: pickedRow.candidate_id, name: rowName(pickedRow) }
-    : auto && picked
-      ? { id: picked, name: namesSeen.current.get(picked) ?? (typeof handedName === 'string' && handedName.trim() ? handedName : 'This candidate') }
+    : auto && pinned
+      ? { id: pinned, name: namesSeen.current.get(pinned) ?? (typeof handedName === 'string' && handedName.trim() ? handedName : 'This candidate') }
       : rows[0]
         ? { id: rows[0].candidate_id, name: rowName(rows[0]) }
         : null;
@@ -369,7 +376,8 @@ function OneBucket({ id }: { id: string }) {
     ? `${bucket.mine ? 'Yours' : `From ${bucket.owner_name}`} · ${reviewed}`
     : `${bucket.mine ? 'Yours' : `From ${bucket.owner_name}`} · ${size.toLocaleString()} ${size === 1 ? 'candidate' : 'candidates'} · ${reviewed}`;
   /** Why a bucket that fills itself lists nobody, when it is not just that nobody matches. */
-  const nobodyBecause = !auto ? null : data.paused ? AUTO_WORDS.paused : data.stale ? staleWords(data.stale) : null;
+  // The owner is told it is their own access that went; a colleague that the owner's did.
+  const nobodyBecause = !auto ? null : data.paused ? (isOwner ? AUTO_WORDS.pausedOwner : AUTO_WORDS.paused) : data.stale ? staleWords(data.stale) : null;
 
   return (
     <div data-bucket-page="">
@@ -385,7 +393,7 @@ function OneBucket({ id }: { id: string }) {
         actions={
           isOwner ? (
             <>
-              {auto && ruleParams !== null && (
+              {auto && ruleParams !== null && !data.paused && !data.stale && (
                 <Link to={`/candidates?${ruleParams}`} className={buttonClass('secondary', 'md')}>
                   Open as filters
                 </Link>
@@ -433,7 +441,7 @@ function OneBucket({ id }: { id: string }) {
               <div data-bucket-nobody="">
                 <EmptyPanel
                   title={nobodyBecause ?? AUTO_WORDS.nobody}
-                  hint={nobodyBecause !== null && isOwner ? AUTO_WORDS.ownerChange : undefined}
+                  hint={nobodyBecause !== null && isOwner && !data.paused ? AUTO_WORDS.ownerChange : undefined}
                 />
               </div>
             ) : rows.length === 0 ? (
@@ -470,6 +478,7 @@ function OneBucket({ id }: { id: string }) {
               candidateId={chatTarget.id}
               candidateName={chatTarget.name}
               onPosted={() => void read()}
+              onBucketGone={() => setMissing(true)}
             />
           ) : (
             <p className="text-sm text-ink-secondary">Pick a candidate to see marks and comments.</p>
