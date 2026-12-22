@@ -420,6 +420,11 @@ function titleMap(source: unknown): Map<string, string> {
   return out;
 }
 
+// The verdict reads weights as any finite number of at least 0 (V2); everything else as ScorecardV1.
+const ScorecardForVerdict = ScorecardV1.extend({
+  items: z.array(ScorecardItem.extend({ weight_bps: z.number().min(0) }).strict()).max(30),
+}).strict();
+
 const EMPTY_COVERAGE: ScorecardCoverage = { rated: 0, scored: 0, eligible: 0, answered: 0, pct: null };
 
 function noResult(code: ScorecardReasonCode, text: string): ScorecardOutcome {
@@ -479,9 +484,18 @@ function applyScorecardUnsafe(
   gateInput: unknown,
   titlesInput: unknown,
 ): ScorecardOutcome {
-  const parsed = ScorecardV1.safeParse(scorecardInput);
+  // V2: a weight that is not a finite number of at least 0 counts as 0; the rest must parse.
+  const normalisedInput = isRecord(scorecardInput) && Array.isArray(scorecardInput.items)
+    ? {
+      ...scorecardInput,
+      items: scorecardInput.items.map((item) => (isRecord(item)
+        ? { ...item, weight_bps: typeof item.weight_bps === 'number' && Number.isFinite(item.weight_bps) && item.weight_bps >= 0 ? item.weight_bps : 0 }
+        : item)),
+    }
+    : scorecardInput;
+  const parsed = ScorecardForVerdict.safeParse(normalisedInput);
   if (!parsed.success) return noResult('scorecard_invalid', 'The scorecard could not be read, so there is no result.');
-  const scorecard = parsed.data;
+  const scorecard = parsed.data as ScorecardV1Value;
 
   const ratingsList = topicRows<TopicRating>(levelsInput);
   const ledger = isRecord(ledgerInput) ? ledgerInput : null;
