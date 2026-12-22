@@ -36,7 +36,7 @@ npx tsx scripts/hiku-eval/run.ts --confirm-real-model --max-calls 150
 ```
 
 Options: `--max-calls N` (default 150, ruling R8; over 200 needs `--allow-over-200-calls`), `--cases a,d,g`
-(ids or id prefixes), `--out DIR` (default `C:\tmp\m047\eval`), `--claude PATH` (default `claude` from PATH),
+(ids or id prefixes), `--set release` (the fixed release set, below), `--out DIR` (default `C:\tmp\m047\eval`), `--claude PATH` (default `claude` from PATH),
 `--on writes,reports,ashby_go_live` (switches to turn on; `--writes on` still works) or `--all-on`. The
 switches on are stated at the top of `summary.md`; a case whose switch is off is skipped with the reason.
 
@@ -71,6 +71,40 @@ npx tsx scripts/hiku-eval/run.ts --dry-run --engine both
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --engine both --cases q,d,e,f,g,h,p --max-calls 150
 ```
 
+### The release set and the before / after benchmark
+
+Run the same small set before every change to the prompt, the tools, the model or the engine, on `main` and on the
+branch, and put the two side by side. `--set release` is one flag for the fixed list in `release-set.ts`: eight
+existing cases (a greeting, a read-only lookup, two refusals, a report question, a set-up conversation from a pasted
+JD, a multi-turn figure follow-up, and an injection in a tool result), 23 expected model calls. It brings the
+switches those cases need (`--on writes,reports`) and cannot be combined with `--cases`; the plan prints the set's
+name and switches. The list is pinned by a test: change it in a change of its own, because every later
+comparison is about those cases.
+
+```
+# on main, then on the branch (same machine, same signed-in account, same --engine)
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp\m047\eval\main
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp\m047\eval\branch
+# both engines: add --engine both (the folders are <run-id>-step and <run-id>-continuous; compare like with like)
+
+npx tsx scripts/hiku-eval/compare.ts --before C:\tmp\m047\eval\main\<run-id> --after C:\tmp\m047\eval\branch\<run-id> --out C:\tmp\m047\eval\benchmark.md
+```
+
+`compare.ts` reads the two run folders' `run.json` and writes one markdown file: the two runs (engine, model, system
+prompt sha, switches), a verdict, the totals, and one table per case. Per case and in total, before and after:
+machine checks passed / failed / warned (and the checks that changed), tool calls and which tools, model steps and
+turns, input / cache read / cache write / output tokens, estimated cost and wall-clock seconds.
+
+The verdict lists **regressions**: a check that passed (or warned) before and fails after; a case that finished before
+and does not after; more than 20% more output tokens, or more than 20% more wall-clock seconds, on a case or in
+total. **Improvements** are the mirror image. **To watch**: a check that passed and now only warns. **Notes**: a
+case that is on one side only (listed, never compared, with the reason the run gave), and runs that differ in engine,
+model, system prompt, switches or case set (a comparison across engines is not like for like, and the report says so).
+A change under 20 output tokens or 2 seconds is ignored as noise (`--min-tokens`, `--min-seconds`; `--threshold 20`
+changes the percentage; all three are printed in the verdict). `--fail-on-regression` makes the exit code 1 when there
+is a regression; without it the exit code is 0 and a person reads the file. Both folders may be from either engine.
+Machine checks and figures are not a pass: a person still reads the after run's transcripts.
+
 ## What it writes
 
 `<out>/<run-id>/`:
@@ -82,7 +116,8 @@ npx tsx scripts/hiku-eval/run.ts --confirm-real-model --engine both --cases q,d,
 - `summary.md`: one row per case: machine checks, turns, calls, steps, estimated USD, seconds per step
   p50 / p95, cache reads, tokens;
 - `rating-sheet.md`: the blank human rubric from the design, with every flagged reply listed;
-- `run.json`: the same, machine-readable (no model text, no environment values).
+- `run.json`: the same, machine-readable (no model text, no environment values). It also records the engine, the
+  switches, the named set (`--set`) and, per case, the wall-clock time and the tool-call count that `compare.ts` reads.
 
 No e-mail address, token or environment value is written: every output is scrubbed.
 

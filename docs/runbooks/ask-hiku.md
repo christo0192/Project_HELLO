@@ -333,6 +333,27 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
    refusal, or a number).
 4. "Ready" only after a full pass has been read and signed.
 
+### Before any change to the prompt, the tools, the model or the engine: the release set
+
+Run the fixed release set on `main` and on the branch, then put the two side by side and attach the comparison to the
+pull request. Same laptop, same signed-in Claude account, same `--engine`; about 23 model calls each.
+
+```
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp\m047\eval\main      # on main
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp\m047\eval\branch    # on the branch
+npx tsx scripts/hiku-eval/compare.ts --before C:\tmp\m047\eval\main\<run-id> --after C:\tmp\m047\eval\branch\<run-id> --out C:\tmp\m047\eval\benchmark.md
+```
+
+`--set release` is eight existing cases (greeting, a read-only lookup, two refusals, a report question, a set-up
+conversation, a multi-turn follow-up, an injection) and brings the switches they need. The benchmark lists, per case
+and in total, the machine checks that changed, tool calls, model steps, tokens, estimated cost and seconds, and a
+verdict: a regression is a check that passed and now fails, a case that no longer finishes, or more than 20% more
+output tokens or seconds. A regression is a reason to look, not a verdict on its own (the model's wording varies
+between runs, so run both sides twice when a figure is close to the line); no regression is not a pass: a person still reads
+the branch run's transcripts. A reply a staff member rated "not helpful" (section 16) becomes a new case in
+`scripts/hiku-eval/cases` by its own change, and the release set grows only by a change of its own (a test pins the
+list). Details: `app/api/scripts/hiku-eval/README.md`.
+
 ## 7. Rollback
 
 - **Fastest:** the stops in section 3, in that order (brain only, then the runtime halt; neither restarts the
@@ -1175,3 +1196,31 @@ bucket kind), and the bucket's name is kept as the user typed it.
 
 **Switch on / off.** On the API app set `HIKU_BUCKETS_ENABLED=true` and restart; off: unset it and restart (the buckets
 stay; `bucket.list` keeps reading). Evaluation case `x1-bucket-create` (`--on buckets`) in section 6.
+
+## 16. Reply feedback: thumbs up and down on each reply (owner's item "4", 2026-12-23)
+
+**What staff see.** Under each Hiku text reply (not their own messages, cards or notices, and not while that reply's
+turn is still running) two small buttons: helpful and not helpful. Pressing one stores it; pressing it again takes it
+back; the other one switches it. "Not helpful" offers an optional note ("What was wrong?", up to 500 characters) with
+Save and Skip; the rating is stored the moment it is pressed, so a skipped note leaves it. One rating per user per
+reply, kept across reloads and on old chats. The page says beside the buttons (and the buttons are described by it for
+screen readers) that the rating, with this question and answer, is shared with HIKU admins to improve Hiku.
+
+**What is stored** (migration `0237_hiku_reply_ratings.sql`, table `screening_v2.hiku_reply_ratings`, service role
+only): the user, the chat, the reply (id and place in the chat), the turn that wrote it when known, the rating, the
+note, the model that turn reported, the engine (`step` or `continuous`), the "My Hiku agent" in use (id and name) and
+the times. It never copies chat text: the admin read joins the reply and the question to the rating at read time, and a
+rating is deleted with its reply (`ON DELETE CASCADE`). Deleting a chat only hides it, so its ratings stay readable by
+admins, flagged `chat_hidden`.
+
+**Who reads it.** One admin-only read, no page yet: `GET /api/hiku/feedback/ratings?rating=up|down&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=1..100&cursor=`
+(India days, both ends inclusive, default the last 30 days, at most 92). It answers 404 to anyone who is not an admin,
+newest first, each row with the question that led to the reply, the reply text, the note, the model, the engine, the
+agent and the user's id (never an e-mail address), plus per-day totals on the first page. Every read is audited
+(`resource.list`, counts only, no chat text). Use it to find bad answers and turn them into cases for the
+offline evaluation (section 6).
+
+**Deploy order.** Migration 0237 first (it also takes a short lock on `hiku_messages` for its one key; it gives up after
+10 seconds instead of queueing), then the API, then the web app. With the table missing, ratings answer a plain 500 and
+the chat read simply shows none (the page shows the sentence "Your rating was not saved. Try again."). No switch and no
+setting: it exists whenever Hiku does. **Rollback:** revert the pull request; the table can stay.

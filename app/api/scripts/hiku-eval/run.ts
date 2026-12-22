@@ -10,7 +10,9 @@
  *
  *   npx tsx scripts/hiku-eval/run.ts --dry-run                      scripted driver, no model call
  *   npx tsx scripts/hiku-eval/run.ts --confirm-real-model           real model, capped (default 150 calls)
- *   options: --max-calls N   --cases a,b2,d (ids or id prefixes)   --out DIR   --claude PATH   --list
+ *   npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release   the fixed release set (release-set.ts)
+ *   options: --max-calls N   --cases a,b2,d (ids or id prefixes)   --set release   --out DIR   --claude PATH   --list
+ *   to put two finished runs side by side: npx tsx scripts/hiku-eval/compare.ts --before DIR --after DIR
  *
  * A real run needs --confirm-real-model; without it (and without --dry-run) the plan is printed and
  * nothing runs. The cap counts every model call across all cases; a case is started only when its
@@ -72,6 +74,7 @@ import { fixtureReviewService } from './fixture-reviews.js';
 import { FixtureRouteClient, fixturePipelineReader, istToday, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
 import { resolveChoicesAnswer } from '../../src/lib/hiku/choices.js';
 import { writeRunOutputs, type CaseResult, type RunInfo } from './report.js';
+import { NAMED_SETS, namedSet } from './release-set.js';
 
 export const DEFAULT_MAX_CALLS = 150;
 
@@ -805,6 +808,8 @@ export interface RunOptions {
   engine?: HikuEngineKind;
   /** Test seam: a continuous-run driver factory. */
   turnDriverFactory?: (budget: HikuCallBudget) => HikuTurnDriver;
+  /** The named case set this run was started from (`--set release`); written to run.json. */
+  set?: string;
 }
 
 export interface RunOutcome {
@@ -909,6 +914,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     finishedAt: new Date().toISOString(),
     driver: driverLabel,
     engine: engineKind,
+    ...(options.set ? { set: options.set } : {}),
     switches: onNow,
     model: config.model,
     effortRequested: config.effort,
@@ -934,6 +940,8 @@ export interface CliArgs {
   help: boolean;
   maxCalls: number;
   cases?: string[];
+  /** `--set release`: the named case set (its cases and the switches it needs). */
+  set?: string;
   outRoot?: string;
   claude?: string;
   writes: boolean;
@@ -962,6 +970,12 @@ export function parseArgs(argv: readonly string[]): CliArgs {
       if (!Number.isInteger(n) || n < 0 || n > 1000) throw new Error('--max-calls must be an integer from 0 to 1000');
       args.maxCalls = n;
     } else if (a === '--cases') args.cases = next().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--set') {
+      const name = next();
+      const set = namedSet(name);
+      if (!set) throw new Error(`--set: unknown set ${name} (one of ${NAMED_SETS.map((s) => s.name).join(', ')})`);
+      args.set = set.name;
+    }
     else if (a === '--out') args.outRoot = next();
     else if (a === '--claude') args.claude = next();
     else if (a === '--allow-over-200-calls') args.allowOver200 = true;
@@ -982,6 +996,13 @@ export function parseArgs(argv: readonly string[]): CliArgs {
       args.writes = v === 'on';
     }
     else throw new Error(`unknown option ${a}`);
+  }
+  // A named set is its own list of cases and brings the switches those cases need.
+  if (args.set) {
+    if (args.cases) throw new Error('--set and --cases both choose the cases: use one');
+    const set = namedSet(args.set)!;
+    args.cases = [...set.cases];
+    args.on = [...new Set([...args.on, ...set.on])];
   }
   // R8: the evaluation is capped at 150 unless the owner allows more; beyond 200 must be explicit.
   if (args.maxCalls > 200 && !args.allowOver200) throw new Error('--max-calls over 200 needs --allow-over-200-calls (the owner approves each run, ruling R8)');
@@ -1007,6 +1028,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 0;
   }
   const cases = selectCases(loadCases(), args.cases);
+  if (args.set) console.log(`Set: ${args.set} (switches on: ${args.on.join(', ')})`);
   console.log(planText(cases, args.maxCalls));
   if (args.list) return 0;
   if (!args.dryRun && !args.confirmReal) {
@@ -1024,7 +1046,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   let code = 0;
   for (const engine of engines) {
     console.log(`\nEngine: ${engine}`);
-    const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on, engine, runId: engines.length > 1 ? `${base}-${engine}` : undefined });
+    const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on, engine, set: args.set, runId: engines.length > 1 ? `${base}-${engine}` : undefined });
     code = Math.max(code, reportOutcome(outcome));
   }
   return code;

@@ -47,6 +47,8 @@ export interface RunInfo {
   switches?: string[];
   /** Calibration slice 2: the engine under test (step when absent). */
   engine?: 'step' | 'continuous';
+  /** The named case set this run was started from (`--set release`), when it was. */
+  set?: string;
 }
 
 // ── scrubbing ───────────────────────────────────────────────────────────
@@ -407,6 +409,10 @@ export function buildRunJson(results: CaseResult[], run: RunInfo): Record<string
     model: run.model,
     effort_requested: run.effortRequested,
     prompt_sha: run.promptSha,
+    // compare.ts reads these: the engine and switches a run used, and the named case set it came from.
+    engine: run.engine ?? 'step',
+    switches: run.switches ?? ['reads'],
+    ...(run.set ? { set: run.set } : {}),
     max_calls: run.maxCalls,
     calls_used: run.callsUsed,
     stopped_at_cap: run.stoppedAtCap,
@@ -418,6 +424,9 @@ export function buildRunJson(results: CaseResult[], run: RunInfo): Record<string
       status_reason: r.trace.statusReason,
       expected_calls: r.trace.spec.expected_calls,
       metrics: r.metrics,
+      // compare.ts: the wall-clock time of the turns that ran, and every tool call that was made (refused ones too).
+      wall_ms: r.trace.turns.filter((t) => t.ran).reduce((n, t) => n + t.wallMs, 0),
+      tool_call_count: r.trace.tools.length,
       checks: r.checks,
       flags: r.flags,
       turns: r.trace.turns,
