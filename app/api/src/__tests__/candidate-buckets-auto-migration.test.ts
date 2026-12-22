@@ -26,9 +26,12 @@ const LIFTED = [
   'candidate_bucket_for_candidate', 'candidate_bucket_unread_count', 'candidate_bucket_notifications',
 ];
 const NEW = [
-  'candidate_bucket_kind_guard', 'candidate_bucket_rule_days', 'candidate_bucket_rule_clean', 'candidate_bucket_owner_role',
-  'candidate_bucket_rule_eval', 'candidate_bucket_rule_query', 'candidate_list_ids', 'candidate_bucket_matches',
+  'candidate_bucket_rule_days', 'candidate_bucket_rule_clean', 'candidate_bucket_form_encode', 'candidate_bucket_rule_params',
+  'candidate_bucket_owner_role', 'candidate_bucket_rule_eval', 'candidate_bucket_rule_query', 'candidate_list_ids',
+  'candidate_bucket_matches',
 ];
+/** The two trigger functions: invoker (they are never called, and read at most the bucket's kind). */
+const TRIGGERS = ['enforce_candidate_bucket_kind_fixed', 'enforce_candidate_bucket_member_picked'];
 
 function declaration(sql: string, name: string): string {
   const start = sql.indexOf(`create or replace function screening_v2.${name}(`);
@@ -155,7 +158,7 @@ describe('0228: shape and posture', () => {
   it('no function carries a SET clause other than search_path (a custom SET fails at release)', () => {
     const sets = M0228.split('\n').filter((l) => /^\s*set\s/i.test(l));
     expect(sets.filter((l) => l !== 'set search_path = pg_catalog, screening_v2')).toEqual(["set local lock_timeout = '10s';"]);
-    for (const name of [...LIFTED, ...NEW]) expect(declaration(M0228, name), name).toContain('set search_path = pg_catalog, screening_v2\n');
+    for (const name of [...LIFTED, ...NEW, ...TRIGGERS]) expect(declaration(M0228, name), name).toContain('set search_path = pg_catalog, screening_v2\n');
   });
 
   it('every bucket function is security definer; the id reader is the owner\'s only', () => {
@@ -169,5 +172,36 @@ describe('0228: shape and posture', () => {
     expect(M0228).toContain("raise exception 'candidate_bucket_kind_fixed'");
     expect(M0228).toContain('before update on screening_v2.candidate_buckets');
     expect(M0228).toMatch(/kind = 'picked' and rule is null and rule_params is null/);
+  });
+
+  it('the trigger functions are invoker, outside the bucket-function prefix, and no API role\'s', () => {
+    for (const name of TRIGGERS) {
+      const body = declaration(M0228, name);
+      expect(body, name).toContain('\nsecurity invoker\n');
+      expect(body, name).not.toContain('security definer');
+      expect(M0228).toContain(`revoke all on function screening_v2.${name}() from public, anon, authenticated;`);
+    }
+    expect(M0228).not.toContain('function screening_v2.candidate_bucket_kind_guard');
+  });
+
+  it('refuses member rows on an automatic bucket at the table, and a nil bucket id', () => {
+    expect(M0228).toContain('before insert or update of bucket_id on screening_v2.candidate_bucket_members');
+    expect(declaration(M0228, 'enforce_candidate_bucket_member_picked')).toContain("b.kind = 'auto'");
+    expect(M0228).toContain("check (id <> '00000000-0000-0000-0000-000000000000'::uuid) not valid;");
+    expect(M0228).toContain('alter table screening_v2.candidate_buckets validate constraint chk_candidate_buckets_id_not_nil;');
+  });
+
+  it('stores the address it writes from the cleaned rule, never p_rule_params as sent', () => {
+    const create = declaration(M0228, 'candidate_bucket_create');
+    expect(create).toContain('screening_v2.candidate_bucket_rule_params(v_rule)');
+    expect(create).not.toMatch(/else p_rule_params end/);
+  });
+
+  it('opens an automatic bucket with ONE id read (total and rows from it), never the list page', () => {
+    const open = declaration(M0228, 'candidate_bucket_open');
+    expect(open).not.toContain('candidate_list_page');
+    expect(open.match(/candidate_list_ids\(/g)).toHaveLength(1);
+    expect(open).toContain("candidate_list_ids(v_eval->'query', 50000, null)");
+    expect(open).toContain("'total_capped', case when v_kind = 'auto' then v_total >= 50000 end");
   });
 });

@@ -3,20 +3,25 @@
 -- local PGlite harness.
 --
 -- What it proves (DESIGN-3 "Tests"):
---   A  posture of every new and re-declared function; the check, the kind / rule guard; the id reader is no API role's.
+--   A  posture of every new and re-declared function; the checks (rule, id never nil), the kind / rule guard and the
+--      member guard (invoker trigger functions); the id reader is no API role's.
 --   B  the rule is cleaned; invalid_rule for a bucket, search text, an unknown key, an empty rule, rubric without a
---      job, ids with a rule, a rule already stale; the 100 live buckets limit counts both kinds.
+--      job, ids with a rule, a rule already stale; the stored address is written from the cleaned rule (never what
+--      was sent; the same strings as the API's ruleParamsOf); the 100 live buckets limit counts both kinds.
 --   C  the people are worked out at read time: a matching person is in without any insert; someone who stops
 --      matching is gone on the next read while their messages remain, and reappear with them.
 --   D  presets move with p_today; picked ranges stay.
---   E  the owner's scope now, per role; a disabled or downgraded owner = paused; a stale job, metric or key = nobody,
---      with the reason.
+--   E  the owner's scope now, per role; a disabled, unconfirmed, anonymous or wrongly linked owner, or a downgraded
+--      one = paused; a candidate moved to another owner before the facts catch up is not the old owner's; a stale
+--      job, metric or key = nobody, with the reason.
 --   F  hand edits refused (add, remove, move both ways = auto_bucket); a post to someone who does not match refused;
 --      the thread of someone who stopped matching stays readable; for-candidate lists it only with a message.
 --   G  candidate_list_ids equals the page's ids, in order, for each filter; a bucket in the query is refused.
 --   H  masking for a shared interviewer and a shared viewer; rule_params to the owner only.
 --   I  notifications and the unread count work without evaluating the rule (a paused owner still counts).
 --   J  erasing a candidate removes an automatic bucket's messages and notifications.
+--   K  the total and the rows come from one read: 499, 500 and 501 matches.
+--   L  no member row on an automatic bucket, even written directly; no bucket id is the nil uuid.
 
 begin;
 
@@ -172,7 +177,7 @@ begin
   foreach s in array array['screening_v2.candidate_bucket_rule_clean(jsonb)', 'screening_v2.candidate_bucket_rule_days(jsonb,date)',
       'screening_v2.candidate_bucket_owner_role(uuid)', 'screening_v2.candidate_bucket_rule_eval(uuid,jsonb,date)',
       'screening_v2.candidate_bucket_rule_query(uuid,date)', 'screening_v2.candidate_bucket_matches(uuid,uuid)',
-      'screening_v2.candidate_bucket_kind_guard()',
+      'screening_v2.candidate_bucket_form_encode(text)', 'screening_v2.candidate_bucket_rule_params(jsonb)',
       'screening_v2.candidate_bucket_create(uuid,text,text,uuid[],uuid,jsonb,text)']::regprocedure[] loop
     perform _ba.ok(s is not null, 'declared: ' || s::text);
   end loop;
@@ -192,6 +197,18 @@ begin
                           and conname = 'chk_candidate_buckets_rule'), 'the rule check exists');
   perform _ba.ok(exists (select 1 from pg_trigger where tgrelid = 'screening_v2.candidate_buckets'::regclass
                           and tgname = 'trg_candidate_bucket_kind_guard' and not tgisinternal), 'the kind guard exists');
+  perform _ba.ok(exists (select 1 from pg_trigger where tgrelid = 'screening_v2.candidate_bucket_members'::regclass
+                          and tgname = 'trg_candidate_bucket_member_picked' and not tgisinternal), 'the member guard exists');
+  perform _ba.ok((select c.convalidated from pg_constraint c where c.conrelid = 'screening_v2.candidate_buckets'::regclass
+                   and c.conname = 'chk_candidate_buckets_id_not_nil'), 'the nil-id check exists and is validated');
+  perform _ba.ok(to_regprocedure('screening_v2.candidate_bucket_kind_guard()') is null, 'no definer trigger function under the bucket prefix');
+  foreach s in array array['screening_v2.enforce_candidate_bucket_kind_fixed()', 'screening_v2.enforce_candidate_bucket_member_picked()']::regprocedure[] loop
+    perform _ba.ok(not (select p.prosecdef from pg_proc p where p.oid = s)
+               and (select p.proconfig from pg_proc p where p.oid = s) = array['search_path=pg_catalog, screening_v2'],
+               s::text || ': invoker, search_path only');
+    perform _ba.ok(not has_function_privilege('anon', s, 'execute') and not has_function_privilege('authenticated', s, 'execute')
+               and not has_function_privilege('public', s, 'execute'), s::text || ': no API role');
+  end loop;
 end $$;
 
 -- ═══ B. The rule: cleaned, refused, limited ════════════════════════════════════
@@ -229,8 +246,32 @@ begin
   v := _ba.mkauto('NEW', 1, 'New this month', '{"statuses": ["auto_new"]}');
   perform _ba.ok((v->>'ok')::boolean and v->'bucket'->>'kind' = 'auto' and v->'bucket'->'size' = 'null'::jsonb
                  and (v->>'added')::int = 0, 'create an automatic bucket: ' || v::text);
-  perform _ba.ok((select b.kind = 'auto' and b.rule = '{"statuses": ["auto_new"]}'::jsonb and b.rule_params = 'x=1'
-                    from screening_v2.candidate_buckets b where b.id = _ba.b('NEW')), 'stored kind, rule, rule_params');
+  perform _ba.ok((select b.kind = 'auto' and b.rule = '{"statuses": ["auto_new"]}'::jsonb and b.rule_params = 'status=auto_new'
+                    from screening_v2.candidate_buckets b where b.id = _ba.b('NEW')), 'stored kind, rule, and the address written from the rule (not ''x=1'')');
+  -- What was sent is never stored: search text in p_rule_params and a value the cleaner drops leave no trace.
+  v := screening_v2.candidate_bucket_create(p_user => _ba.uid(1), p_name => 'Sent with search', p_colour => null, p_ids => null,
+         p_scope_owner => null, p_rule => '{"statuses": ["auto_new"], "arriving": false}', p_rule_params => 'status=auto_new&q=Priya%20Sharma');
+  perform _ba.ok((v->>'ok')::boolean and (select b.rule = '{"statuses": ["auto_new"]}'::jsonb and b.rule_params = 'status=auto_new'
+                    from screening_v2.candidate_buckets b where b.id = (v->'bucket'->>'id')::uuid), 'stored: the cleaned rule and its own address: ' || v::text);
+  delete from screening_v2.candidate_buckets where id = (v->'bucket'->>'id')::uuid;
+  -- The address is the API's (lib/bucket-rule.ts ruleParamsOf; the same literals in bucket-rule.test.ts).
+  perform _ba.ok(screening_v2.candidate_bucket_rule_params('{"statuses": ["auto_new", "hold"], "lead": "cold"}') = 'status=auto_new%2Chold&lead=cold',
+                 'address of a short rule');
+  perform _ba.ok(screening_v2.candidate_bucket_rule_params(jsonb_build_object(
+      'statuses', jsonb_build_array('new', 'hold'), 'recommendations', jsonb_build_array('select'), 'resume', jsonb_build_array('pending'),
+      'intake', jsonb_build_array('ashby'), 'arriving', true, 'assessed', true, 'role_id', '11111111-1111-4111-8111-111111111111',
+      'job_id', '22222222-2222-4222-8222-222222222222', 'job_state', 'enabled', 'review', 'not_reviewed',
+      'rubric', jsonb_build_array(jsonb_build_object('key', 'communication', 'levels', jsonb_build_array(3, 4)),
+                                  jsonb_build_object('key', 'stability', 'levels', jsonb_build_array(1))),
+      'ta', jsonb_build_array('accepted'), 'groups', jsonb_build_array('select', 'borderline'), 'lead', 'warm',
+      'added', jsonb_build_object('preset', '7d'), 'scored', jsonb_build_object('from', '2026-12-01', 'to', '2026-12-10')))
+    = 'status=new%2Chold&recommendation=select&resume=pending&intake=ashby&arriving=1&assessed=1'
+      || '&role=11111111-1111-4111-8111-111111111111&ashby=active&job=22222222-2222-4222-8222-222222222222&review=not_reviewed'
+      || '&rubric=communication%3A3.4%3Bstability%3A1&ta=accepted&group=select%2Cborderline&added=7d&scored=2026-12-01..2026-12-10&lead=warm',
+    'address of a full rule, key for key');
+  perform _ba.ok(screening_v2.candidate_bucket_rule_params('{"job_state": "paused", "added": {"from": "2026-12-01", "to": "2026-12-01"}}')
+                 = 'ashby=paused&added=2026-12-01..2026-12-01', 'paused job state and a one-day range');
+  perform _ba.ok(screening_v2.candidate_bucket_form_encode('a b,c:é*_-.~') = 'a+b%2Cc%3A%C3%A9*_-.%7E', 'form encoding as URLSearchParams');
   perform _ba.ok(not exists (select 1 from screening_v2.candidate_bucket_members where bucket_id = _ba.b('NEW')), 'no member rows');
   v := screening_v2.candidate_bucket_create(p_user => _ba.uid(1), p_name => 'Picked one', p_colour => 'blue',
          p_ids => array[_ba.cid(1)], p_scope_owner => null);
@@ -269,7 +310,7 @@ begin
   v := _ba.open(1, 'NEW');
   perform _ba.ok(_ba.sorted(_ba.rows(v)) = _ba.set_of(1, 2, 3, 4, 6), 'the admin owner sees every match: ' || v::text);
   perform _ba.ok((v->>'total')::int = 5 and v->'total_capped' = 'false'::jsonb and v->'paused' = 'false'::jsonb
-                 and v->'stale' = 'null'::jsonb and v->>'rule_params' = 'x=1' and v->'facts_as_of' is not null
+                 and v->'stale' = 'null'::jsonb and v->>'rule_params' = 'status=auto_new' and jsonb_typeof(v->'facts_as_of') = 'string'
                  and jsonb_typeof(v->'shares') = 'array', 'the auto fields');
   perform _ba.ok(not exists (select 1 from jsonb_array_elements(v->'rows') r where r->'added_at' <> 'null'::jsonb or not (r->>'can_open')::boolean),
                  'rows: added_at null, the owner can open each');
@@ -395,6 +436,47 @@ begin
   perform _ba.ok(screening_v2.candidate_bucket_owner_role(gen_random_uuid()) is null and screening_v2.candidate_bucket_owner_role(null) is null
                  and screening_v2.candidate_bucket_owner_role(_ba.uid(5)) is null, 'no role: unknown, null, a login with no entry');
   perform _ba.ok(screening_v2.candidate_bucket_owner_role(_ba.uid(1)) = 'admin', 'admin role');
+
+  -- Eve (admin): each guard of the owner's role on its own. Entry and membership both off (as 0133 leaves them after
+  -- the next sign-in, or the admin page turns both off): no role back.
+  perform _ba.mkuser(7, 'auto.eve@interviewkickstart.com', 'Eve Auto', 'admin');
+  perform _ba.mkauto('EVE', 7, 'Eve new', '{"statuses": ["auto_new"]}');
+  perform _ba.ok(_ba.open(7, 'EVE')->'paused' = 'false'::jsonb and jsonb_array_length(_ba.open(7, 'EVE')->'rows') > 0, 'Eve reads as admin');
+  update screening_v2.email_allowlist set active = false where linked_user_id = _ba.uid(7);
+  update screening_v2.recruiter_memberships set active = false where user_id = _ba.uid(7);
+  v := _ba.open(7, 'EVE');
+  perform _ba.ok(v->'paused' = 'true'::jsonb and jsonb_array_length(v->'rows') = 0, 'entry and membership both inactive: paused: ' || v::text);
+  update screening_v2.email_allowlist set active = true where linked_user_id = _ba.uid(7);
+  update screening_v2.recruiter_memberships set active = true where user_id = _ba.uid(7);
+  -- Her entry linked to another login (5 has no entry of its own).
+  update screening_v2.email_allowlist set linked_user_id = _ba.uid(5) where email_normalized = 'auto.eve@interviewkickstart.com';
+  perform _ba.ok(_ba.open(7, 'EVE')->'paused' = 'true'::jsonb and screening_v2.candidate_bucket_owner_role(_ba.uid(7)) is null,
+                 'the entry linked to another login: paused');
+  update screening_v2.email_allowlist set linked_user_id = _ba.uid(7) where email_normalized = 'auto.eve@interviewkickstart.com';
+  -- An unconfirmed login.
+  update auth.users set email_confirmed_at = null where id = _ba.uid(7);
+  perform _ba.ok(_ba.open(7, 'EVE')->'paused' = 'true'::jsonb, 'an unconfirmed login: paused');
+  update auth.users set email_confirmed_at = now() - interval '1 day' where id = _ba.uid(7);
+  -- An anonymous login.
+  update auth.users set is_anonymous = true where id = _ba.uid(7);
+  perform _ba.ok(_ba.open(7, 'EVE')->'paused' = 'true'::jsonb, 'an anonymous login: paused');
+  update auth.users set is_anonymous = false where id = _ba.uid(7);
+  perform _ba.ok(_ba.open(7, 'EVE')->'paused' = 'false'::jsonb, 'Eve restored');
+
+  -- Candidate 1 moved from the interviewer (2) to the colleague (4) before the facts refresher ran: the facts still
+  -- say 2. The page does not list 1 for 2, and neither do the ids nor the bucket.
+  update screening_v2.candidates set owner_id = _ba.uid(4) where id = _ba.cid(1);
+  delete from screening_v2.candidate_list_dirty;
+  perform _ba.ok((select f.owner_id from screening_v2.candidate_list_facts f where f.candidate_id = _ba.cid(1)) = _ba.uid(2), 'the facts are stale');
+  v := screening_v2.candidate_list_page(screening_v2.candidate_bucket_rule_query(_ba.b('IVYJOB'))->'query', 50);
+  perform _ba.ok(array(select screening_v2.candidate_list_ids(screening_v2.candidate_bucket_rule_query(_ba.b('IVYJOB'))->'query', 50, null))
+                 = array(select (r->>'id')::uuid from jsonb_array_elements(v->'rows') with ordinality e(r, i) order by i),
+                 'ids = page with a stale facts owner');
+  v := _ba.open(2, 'IVYJOB', true, 2);
+  perform _ba.ok(_ba.rows(v) = array[_ba.cid(2)] and (v->>'total')::int = 1, 'a candidate moved away is not the old owner''s: ' || v::text);
+  perform _ba.ok(not screening_v2.candidate_bucket_matches(_ba.b('IVYJOB'), _ba.cid(1)), 'nor does it match for them');
+  update screening_v2.candidates set owner_id = _ba.uid(2) where id = _ba.cid(1);
+  delete from screening_v2.candidate_list_dirty;
 
   -- Stale: a job archived; a metric the job's agent no longer offers; a filter the list no longer reads.
   perform _ba.mkauto('J2', 1, 'Job two', jsonb_build_object('job_id', _ba.xid(32)));
@@ -547,6 +629,76 @@ begin
   -- The owner reading the bell marks nothing; the count is the same after the list was read.
   perform _ba.ok((screening_v2.candidate_bucket_notifications(_ba.uid(1))->>'unread')::int
                  = screening_v2.candidate_bucket_unread_count(_ba.uid(1), 'auto.admin@interviewkickstart.com'), 'the bell''s count is the unread count');
+end $$;
+
+-- ═══ K. Total and rows from one read: 499, 500, 501 matches ═══════════════════════
+do $$
+declare
+  v jsonb;
+  n int;
+begin
+  insert into screening_v2.candidates (id, name, email, status, role_id, created_at)
+  select ('02280000-0000-4000-d000-' || lpad(g::text, 12, '0'))::uuid, 'Bulk ' || g, 'bulk' || g || '@example.test', 'screened',
+         _ba.xid(1), timestamptz '2026-10-01' + make_interval(mins => g)
+    from generate_series(1, 501) g;
+  insert into screening_v2.candidate_list_facts
+    (candidate_id, role_id, owner_id, created_at, status, status_key, status_key_viewer, decision_blocked, dial_count,
+     latest_score, latest_recommendation, review_state, in_flight_shell, waiting_since, candidate_group, candidate_group_viewer,
+     facts_version, source_stamp, source_claimed_at)
+  select c.id, c.role_id, null, c.created_at, 'screened', case when c.name in ('Bulk 500', 'Bulk 501') then 'auto_later' else 'auto_bulk' end,
+         'auto_bulk', false, 1, 50, 'advance', 'not_reviewed', false, c.created_at, 'in_process', 'in_process', 27, md5(c.id::text), now()
+    from screening_v2.candidates c where c.name like 'Bulk %';
+  delete from screening_v2.candidate_list_dirty;
+  perform _ba.mkauto('BULK', 1, 'Bulk', '{"statuses": ["auto_bulk"]}');
+  foreach n in array array[499, 500, 501] loop
+    if n = 500 then
+      update screening_v2.candidate_list_facts set status_key = 'auto_bulk' where candidate_id = '02280000-0000-4000-d000-000000000500';
+    elsif n = 501 then
+      update screening_v2.candidate_list_facts set status_key = 'auto_bulk' where candidate_id = '02280000-0000-4000-d000-000000000501';
+    end if;
+    delete from screening_v2.candidate_list_dirty;
+    v := _ba.open(1, 'BULK');
+    perform _ba.ok((v->>'total')::int = n and jsonb_array_length(v->'rows') = least(n, 500) and v->'total_capped' = 'false'::jsonb,
+                   n || ' matches: total ' || coalesce(v->>'total', 'null') || ', rows ' || jsonb_array_length(v->'rows'));
+    -- The total is the list's own count for the same query.
+    perform _ba.ok((screening_v2.candidate_list_page(screening_v2.candidate_bucket_rule_query(_ba.b('BULK'))->'query', 1)->>'total')::int = n,
+                   n || ' matches: the list counts the same');
+  end loop;
+  -- The 500 rows are the first 500 in the list's order.
+  perform _ba.ok(_ba.rows(v) = array(select screening_v2.candidate_list_ids(screening_v2.candidate_bucket_rule_query(_ba.b('BULK'))->'query', 500, null)),
+                 'the rows are the first 500 in order');
+  delete from screening_v2.candidate_list_facts where candidate_id in (select id from screening_v2.candidates where name like 'Bulk %');
+  delete from screening_v2.candidates where name like 'Bulk %';
+  delete from screening_v2.candidate_list_dirty;
+  delete from screening_v2.candidate_buckets where id = _ba.b('BULK');
+end $$;
+
+-- ═══ L. No member row on an automatic bucket; no nil bucket id ══════════════════
+do $$
+begin
+  begin
+    insert into screening_v2.candidate_bucket_members (bucket_id, candidate_id) values (_ba.b('NEW'), _ba.cid(5));
+    raise exception 'ba FAIL: a member row on an automatic bucket was accepted';
+  exception when sqlstate '22023' then
+    perform _ba.ok(sqlerrm = 'auto_bucket', 'a direct member insert on an automatic bucket: auto_bucket');
+  end;
+  begin
+    update screening_v2.candidate_bucket_members set bucket_id = _ba.b('NEW') where bucket_id = _ba.b('PICK') and candidate_id = _ba.cid(1);
+    raise exception 'ba FAIL: a member row moved onto an automatic bucket';
+  exception when sqlstate '22023' then
+    perform _ba.ok(sqlerrm = 'auto_bucket', 'moving a member row onto an automatic bucket: auto_bucket');
+  end;
+  perform _ba.ok(not exists (select screening_v2.candidate_bucket_member_ids(_ba.b('NEW'))), '0227''s member reader lists nobody for it');
+  insert into screening_v2.candidate_bucket_members (bucket_id, candidate_id) values (_ba.b('PICK'), _ba.cid(5));
+  perform _ba.ok(_ba.cid(5) = any(_ba.rows(_ba.open(1, 'PICK'))), 'a picked bucket still takes a direct member row');
+  delete from screening_v2.candidate_bucket_members where bucket_id = _ba.b('PICK') and candidate_id = _ba.cid(5);
+  begin
+    insert into screening_v2.candidate_buckets (id, owner_id, owner_name, owner_email, name)
+    values ('00000000-0000-0000-0000-000000000000', _ba.uid(1), 'x', 'x', 'Nil bucket');
+    raise exception 'ba FAIL: a nil bucket id was accepted';
+  exception when check_violation then
+    perform _ba.ok(sqlerrm like '%chk_candidate_buckets_id_not_nil%', 'a nil bucket id is refused: ' || sqlerrm);
+  end;
 end $$;
 
 -- ═══ B2. Kind, rule and address fixed; the 100 live buckets ════════════════════════

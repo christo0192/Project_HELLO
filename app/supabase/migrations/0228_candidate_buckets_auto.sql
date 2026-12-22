@@ -5,9 +5,11 @@
 -- filters (`rule`, cleaned) and its content is the people who match them NOW, worked out when it is read,
 -- with the OWNER's current access (owner, 2026-12-19: "no it has to match the filter. that's the whole point").
 --
---   candidate_buckets.rule_params      the cleaned page address of the rule (the API rebuilds it from the
---                                      cleaned rule; never stored as received). A check ties kind, rule and
---                                      rule_params; a trigger keeps all three as they were created.
+--   candidate_buckets.rule_params      the page address of the cleaned rule, written here from it
+--                                      (candidate_bucket_rule_params; never stored as received). A check ties
+--                                      kind, rule and rule_params; a trigger keeps all three as they were
+--                                      created; another refuses member rows on an automatic bucket; a third
+--                                      check keeps a bucket id from being the nil uuid (0227's no-access answer).
 --   candidate_bucket_rule_clean        the rule, checked and cleaned (`invalid_rule` otherwise).
 --   candidate_bucket_owner_role        the owner's role now, from the email allowlist (0182's predicate minus
 --                                      the session part); null = no access (the bucket is `paused`).
@@ -34,8 +36,8 @@
 -- candidate_bucket_is_member / candidate_bucket_member_ids are NOT changed and get no overload (0227 calls
 -- the one-argument member_ids; an automatic bucket has no member rows, so both answer none for it).
 --
--- ADDITIVE and re-runnable: one nullable column, one check (added once, in a guard), one trigger, new and
--- replaced functions. Nothing is deleted or rewritten. Functions: search_path only, no other SET clause.
+-- ADDITIVE and re-runnable: one nullable column, two checks (each added once, in a guard), two triggers, new
+-- and replaced functions. Nothing is deleted or rewritten. Functions: search_path only, no other SET clause.
 -- DEPLOY ORDER: this migration before the API. An older API never sends a rule; an API on an older database
 -- sees no `auto` flag in GET /api/buckets and the web hides the feature.
 -- =====================================================================
@@ -58,12 +60,26 @@ begin
   end if;
 end $$;
 
+-- A bucket id is never the nil uuid: 0227 answers "no access" with the nil uuid as the bucket to filter by, so a
+-- bucket whose id were nil would show its members to every read without access. gen_random_uuid() never makes
+-- it; the check says so. The table already holds the add-column lock of this transaction and is small (at most
+-- 100 live buckets per owner): added NOT VALID, then validated.
+do $$
+begin
+  if not exists (select 1 from pg_constraint
+                  where conrelid = 'screening_v2.candidate_buckets'::regclass and conname = 'chk_candidate_buckets_id_not_nil') then
+    alter table screening_v2.candidate_buckets add constraint chk_candidate_buckets_id_not_nil
+      check (id <> '00000000-0000-0000-0000-000000000000'::uuid) not valid;
+  end if;
+end $$;
+alter table screening_v2.candidate_buckets validate constraint chk_candidate_buckets_id_not_nil;
+
 -- A bucket never changes kind, and an automatic bucket's rule never changes ("Edit rule" is not offered:
--- delete the bucket and save a new one).
-create or replace function screening_v2.candidate_bucket_kind_guard()
+-- delete the bucket and save a new one). A trigger function: invoker (it reads nothing), never callable.
+create or replace function screening_v2.enforce_candidate_bucket_kind_fixed()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = pg_catalog, screening_v2
 as $$
 begin
@@ -77,7 +93,31 @@ $$;
 
 create or replace trigger trg_candidate_bucket_kind_guard
   before update on screening_v2.candidate_buckets
-  for each row execute function screening_v2.candidate_bucket_kind_guard();
+  for each row execute function screening_v2.enforce_candidate_bucket_kind_fixed();
+
+-- An automatic bucket holds no member rows, at the table too (every function already refuses; this stops a
+-- direct write, which 0227's `bucket=` filter would otherwise list). Invoker: the writers are the bucket
+-- functions (definer) and service_role, both of which read candidate_buckets.
+create or replace function screening_v2.enforce_candidate_bucket_member_picked()
+returns trigger
+language plpgsql
+security invoker
+set search_path = pg_catalog, screening_v2
+as $$
+begin
+  if exists (select 1 from screening_v2.candidate_buckets b where b.id = new.bucket_id and b.kind = 'auto') then
+    raise exception 'auto_bucket' using errcode = '22023';
+  end if;
+  return new;
+end;
+$$;
+
+create or replace trigger trg_candidate_bucket_member_picked
+  before insert or update of bucket_id on screening_v2.candidate_bucket_members
+  for each row execute function screening_v2.enforce_candidate_bucket_member_picked();
+
+revoke all on function screening_v2.enforce_candidate_bucket_kind_fixed() from public, anon, authenticated;
+revoke all on function screening_v2.enforce_candidate_bucket_member_picked() from public, anon, authenticated;
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- 2. The rule: clean, owner scope, evaluation
@@ -213,6 +253,62 @@ begin
   end if;
   return v;
 end;
+$$;
+
+-- One value written as a page address writes it (application/x-www-form-urlencoded, as the browser's
+-- URLSearchParams: letters, digits and *-._ kept, a space as +, every other byte as %XX).
+create or replace function screening_v2.candidate_bucket_form_encode(p_value text)
+returns text
+language sql
+immutable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select coalesce(string_agg(
+           case when t.c ~ '^[A-Za-z0-9*._-]$' then t.c
+                when t.c = ' ' then '+'
+                else (select string_agg('%' || upper(lpad(to_hex(get_byte(convert_to(t.c, 'UTF8'), i)), 2, '0')), '' order by i)
+                        from generate_series(0, octet_length(convert_to(t.c, 'UTF8')) - 1) i) end,
+           '' order by t.n), '')
+    from regexp_split_to_table(coalesce(p_value, ''), '') with ordinality t(c, n);
+$$;
+
+-- The page address of a CLEANED rule, keys in the API's fixed order (lib/bucket-rule.ts ruleParamsOf; both are
+-- held to the same strings by candidate_buckets_auto_assert.sql and bucket-rule.test.ts). This is what an
+-- automatic bucket stores as rule_params: what the caller sent is never stored.
+create or replace function screening_v2.candidate_bucket_rule_params(p_rule jsonb)
+returns text
+language sql
+immutable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select string_agg(k.key || '=' || screening_v2.candidate_bucket_form_encode(k.val), '&' order by k.ord)
+    from (
+      select 1 as ord, 'status' as key, (select string_agg(x, ',' order by i) from jsonb_array_elements_text(p_rule->'statuses') with ordinality e(x, i)) as val
+      union all select 2, 'recommendation', (select string_agg(x, ',' order by i) from jsonb_array_elements_text(p_rule->'recommendations') with ordinality e(x, i))
+      union all select 3, 'resume', (select string_agg(x, ',' order by i) from jsonb_array_elements_text(p_rule->'resume') with ordinality e(x, i))
+      union all select 4, 'intake', (select string_agg(x, ',' order by i) from jsonb_array_elements_text(p_rule->'intake') with ordinality e(x, i))
+      union all select 5, 'arriving', case when p_rule->'arriving' = 'true'::jsonb then '1' end
+      union all select 6, 'assessed', case when p_rule->'assessed' = 'true'::jsonb then '1' end
+      union all select 7, 'role', p_rule->>'role_id'
+      union all select 8, 'ashby', case p_rule->>'job_state' when 'enabled' then 'active' when 'paused' then 'paused' end
+      union all select 9, 'job', p_rule->>'job_id'
+      union all select 10, 'review', p_rule->>'review'
+      union all select 11, 'rubric', (select string_agg((r.x->>'key') || ':' ||
+                                                (select string_agg(((l.y #>> '{}')::numeric)::integer::text, '.' order by l.j)
+                                                   from jsonb_array_elements(r.x->'levels') with ordinality l(y, j)), ';' order by r.i)
+                                         from jsonb_array_elements(case when jsonb_typeof(p_rule->'rubric') = 'array'
+                                                                        then p_rule->'rubric' else '[]'::jsonb end) with ordinality r(x, i))
+      union all select 12, 'ta', (select string_agg(x, ',' order by i) from jsonb_array_elements_text(p_rule->'ta') with ordinality e(x, i))
+      union all select 13, 'group', (select string_agg(x, ',' order by i) from jsonb_array_elements_text(p_rule->'groups') with ordinality e(x, i))
+      union all select 14, 'added', case when p_rule->'added' ? 'preset' then p_rule->'added'->>'preset'
+                                         when p_rule->'added' ? 'from' then (p_rule->'added'->>'from') || '..' || (p_rule->'added'->>'to') end
+      union all select 15, 'scored', case when p_rule->'scored' ? 'preset' then p_rule->'scored'->>'preset'
+                                          when p_rule->'scored' ? 'from' then (p_rule->'scored'->>'from') || '..' || (p_rule->'scored'->>'to') end
+      union all select 16, 'lead', p_rule->>'lead'
+    ) k
+   where k.val is not null and k.val <> '';
 $$;
 
 -- The owner's role NOW, or null when they no longer have access: 0182 staff_access_check's predicate minus
@@ -559,7 +655,7 @@ declare
   v_kind text;
   v_eval jsonb;
   v_ids uuid[] := array[]::uuid[];
-  v_page jsonb;
+  v_total integer := 0;
   v_rule_params text;
   -- ▲ 0228
 begin
@@ -577,17 +673,18 @@ begin
   end if;
 
   -- ▼ 0228: an automatic bucket's rows are the first 500 people its rule matches now, read with the OWNER's
-  -- access (candidate_bucket_rule_query), in the list's order; its total is the list's own count for that
-  -- query. Paused or stale: nobody. The rows are then built and masked exactly as a picked bucket's.
+  -- access (candidate_bucket_rule_query), in the list's order; its total is how many it matches, from the
+  -- same one read (at most 50,000, as the list counts; `total_capped` at the cap). Paused or stale: nobody.
+  -- The rows are then built and masked exactly as a picked bucket's.
   select b.kind, b.rule_params into v_kind, v_rule_params from screening_v2.candidate_buckets b where b.id = p_bucket;
   if v_kind = 'auto' then
     v_eval := screening_v2.candidate_bucket_rule_query(p_bucket);
     if v_eval ? 'query' then
-      v_ids := array(select screening_v2.candidate_list_ids(v_eval->'query', 500, null));
-      -- Under 500 the ids are every match; at 500 the list's own count (one more read) says how many there are.
-      v_page := case when cardinality(v_ids) < 500
-                     then jsonb_build_object('total', cardinality(v_ids), 'total_capped', false, 'facts_as_of', now())
-                     else screening_v2.candidate_list_page(v_eval->'query', 1) end;
+      -- One read: every match up to the list's own count cap (the window sorts every match anyway, so the cap
+      -- costs little more than 500); the total is its length and the rows are its first 500.
+      v_ids := array(select screening_v2.candidate_list_ids(v_eval->'query', 50000, null));
+      v_total := cardinality(v_ids);
+      v_ids := v_ids[1:500];
     end if;
   end if;
 
@@ -661,11 +758,11 @@ begin
     -- ▼ 0228: for an automatic bucket: the total, why nobody is listed, the facts' time; the rule to the owner only
     -- was:     'rows', v_rows, 'shares', v_shares);
     'rows', v_rows, 'shares', v_shares,
-    'total', case when v_kind = 'auto' then coalesce((v_page->>'total')::bigint, 0) end,
-    'total_capped', case when v_kind = 'auto' then coalesce((v_page->>'total_capped')::boolean, false) end,
+    'total', case when v_kind = 'auto' then v_total end,
+    'total_capped', case when v_kind = 'auto' then v_total >= 50000 end,
     'paused', coalesce(v_kind = 'auto' and (v_eval->>'paused')::boolean, false),
     'stale', case when v_kind = 'auto' then v_eval->>'stale' end,
-    'facts_as_of', case when v_kind = 'auto' then v_page->'facts_as_of' end,
+    'facts_as_of', case when v_kind = 'auto' and v_eval ? 'query' then to_jsonb(now()) end,
     'rule_params', case when v_kind = 'auto' and v_access = 'owner' then v_rule_params end);
     -- ▲ 0228
 end;
@@ -714,6 +811,10 @@ begin
     exception when sqlstate '22023' then
       return jsonb_build_object('ok', false, 'code', 'invalid_rule');
     end;
+    -- What is stored is the address rebuilt here from the cleaned rule, never p_rule_params as sent.
+    if octet_length(coalesce(screening_v2.candidate_bucket_rule_params(v_rule), '')) not between 1 and 4096 then
+      return jsonb_build_object('ok', false, 'code', 'invalid_rule');
+    end if;
     v_eval := screening_v2.candidate_bucket_rule_eval(p_user, v_rule);
     if v_eval ? 'stale' then
       return jsonb_build_object('ok', false, 'code', 'invalid_rule');
@@ -736,7 +837,7 @@ begin
     insert into screening_v2.candidate_buckets (owner_id, owner_name, owner_email, name, colour, kind, rule, rule_params)
     values (p_user, v_actor.name, coalesce(v_actor.email, ''), v_name, v_colour,
             case when v_rule is null then 'picked' else 'auto' end, v_rule,
-            case when v_rule is null then null else p_rule_params end)
+            case when v_rule is null then null else screening_v2.candidate_bucket_rule_params(v_rule) end)
     -- ▲ 0228
     returning id into v_id;
   exception when unique_violation then
