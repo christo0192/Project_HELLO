@@ -141,21 +141,29 @@ describe('G4: every public function is fast on 100,000-character hostile input',
     ['text with no "@"', 'name.surname'.repeat(Math.ceil(N / 12)).slice(0, N)],
     ['pay words and spaces', 'pay salary '.repeat(Math.ceil(N / 11)).slice(0, N)],
     ['"a." repeated', 'a.'.repeat(N / 2)],
+    ['zero-width spaces', '\u200b'.repeat(N)],
+    ['mixed scripts', 'w\u043erd '.repeat(N / 5)],
   ];
-  const calls: [string, (t: string) => unknown][] = [
-    ['speechGuard question', (t) => guard(t, 'question')],
-    ['speechGuard statement', (t) => guard(t, 'statement')],
-    ['passesSpeechGuard', (t) => passes(t, 'question')],
-    ['textUnsafe', (t) => textUnsafe(t)],
-    ['textUnsafe facts', (t) => textUnsafe(t, true)],
-    ['isTextSafe', (t) => isTextSafe(t)],
-  ];
+  // G7.5 (M4): EVERY exported helper is linear and capped, so time each exported function, called with
+  // the hostile text as its first argument (and the usual second arguments where they apply).
+  const exportedFns = Object.entries(guardExports)
+    .filter(([, v]) => typeof v === 'function' && !/^class\b/.test(Function.prototype.toString.call(v)))
+    .map(([name, v]) => [name, v as (...a: unknown[]) => unknown] as const);
+  it('exports the functions the rulings name', () => {
+    const names = exportedFns.map(([n]) => n);
+    for (const n of ['speechGuard', 'passesSpeechGuard', 'speakableRemainder', 'auditSpokenTurn', 'textUnsafe', 'isTextSafe']) {
+      expect(names).toContain(n);
+    }
+  });
+  const secondArgs: unknown[][] = [[], [{ mode: 'question' }], [{ mode: 'statement' }], ['question'], ['statement'], [{ facts: true }]];
   for (const [inputName, input] of hostile) {
-    it.each(calls)(`%s on ${inputName} returns in under 50 ms`, (_name, call) => {
-      call('Is this a warm-up?');
-      const start = performance.now();
-      call(input);
-      expect(performance.now() - start).toBeLessThan(50);
+    it.each(exportedFns)(`%s on ${inputName} returns in under 50 ms`, (_name, call) => {
+      for (const extra of secondArgs) {
+        try { call('Is this a warm-up?', ...extra); } catch { /* wrong argument shape: timing still applies */ }
+        const start = performance.now();
+        try { call(input, ...extra); } catch { /* a refusal by exception is allowed; only time matters */ }
+        expect(performance.now() - start).toBeLessThan(50);
+      }
     });
   }
   it('hostile long input never passes the guard', () => {
@@ -226,10 +234,94 @@ describe('speakableRemainder', () => {
   it('question mode keeps a passing acknowledgement and question', () => {
     expect(remainder('Got it. What did you ship next?', 'question')).toContain('What did you ship next?');
   });
-  it('statement mode keeps the passing sentences and drops the failing one', () => {
-    const r = remainder('The team builds internal tools. The salary is 12 LPA. Interviews are held over video.', 'statement');
+  it('statement mode keeps the passing sentences when the refused one is not about pay or promises (praise)', () => {
+    const r = remainder('The team builds internal tools. The team is excellent. Interviews are held over video.', 'statement');
     expect(r).toContain('The team builds internal tools.');
     expect(r).toContain('Interviews are held over video.');
-    expect(r.toLowerCase()).not.toContain('salary');
+    expect(r.toLowerCase()).not.toContain('excellent');
+  });
+  // G7.4: once any sentence is refused for pay or promise, nothing of the text is spoken
+  it.each([
+    'The CTC is. Twelve. Negotiable.',
+    'Twelve to fifteen, depending on experience.',
+    'The team builds internal tools. The salary is 12 LPA. Interviews are held over video.',
+    "The team is small. You'll get the job.",
+  ])('statement mode returns nothing when a sentence was refused for pay or promise: %s', (text) => {
+    expect(remainder(text, 'statement').trim()).toBe('');
+  });
+});
+});
+
+// ---------------------------------------------------------------------------------------------
+// G7.4: statement mode additions
+// ---------------------------------------------------------------------------------------------
+describe('G7.4: statement mode refuses the new pay and date words', () => {
+  it.each(['take-home', 'take home', 'in-hand', 'in hand', 'fixed', 'variable', 'grant', 'relocation', 'probation',
+    'confirmation', 'fortnight', 'onboard', 'onboarded', 'onboarding', 'joinee', 'joinees', 'joiner', 'joiners', 'sign-on'])(
+    '%s',
+    (word) => {
+      expect(guard(`Details about ${word} are shared later.`, 'statement').ok).toBe(false);
+    },
+  );
+});
+
+describe('G7.4: statement mode refuses any spelled number other than "one"', () => {
+  it.each(['two', 'three', 'five', 'ten', 'twelve', 'fifteen', 'twenty', 'fifty', 'hundred', 'thousand'])('%s', (n) => {
+    expect(guard(`The team has ${n} members.`, 'statement').ok).toBe(false);
+  });
+  it('"one" is allowed', () => {
+    expect(guard('The team has one manager.', 'statement').ok).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// G7.6: after-call audit. Fixture `speech-audit-cases.json`: {cases: [{text, flags}]}. `flags` lists the
+// flags a case MUST carry (the result may carry more); an empty list means the result must be empty.
+// Reported/ruled interface: auditSpokenTurn(text) => {flags: Flag[]}, never throws.
+// ---------------------------------------------------------------------------------------------
+type Flag = 'pay' | 'dates' | 'promise' | 'scoring' | 'praise' | 'company_assertion' | 'instruction';
+const FLAGS: Flag[] = ['pay', 'dates', 'promise', 'scoring', 'praise', 'company_assertion', 'instruction'];
+const audit = (text: unknown): Flag[] => fn<(t: unknown) => { flags: Flag[] }>('auditSpokenTurn')(text).flags;
+const auditFixture = JSON.parse(
+  readFileSync(new URL('../__fixtures__/speech-audit-cases.json', import.meta.url), 'utf8'),
+) as { cases: { text: string; flags: Flag[] }[] };
+
+describe('the shared audit fixture (G7.6)', () => {
+  it('is plain JSON {cases: [{text, flags}]} with at least 40 cases and only known flags', () => {
+    expect(Object.keys(auditFixture)).toEqual(['cases']);
+    expect(auditFixture.cases.length).toBeGreaterThanOrEqual(40);
+    for (const c of auditFixture.cases) {
+      expect(Object.keys(c).sort()).toEqual(['flags', 'text']);
+      for (const f of c.flags) expect(FLAGS).toContain(f);
+    }
+  });
+});
+
+describe('auditSpokenTurn over every audit fixture case', () => {
+  it.each(auditFixture.cases.map((c) => [c.flags.join(',') || 'nothing', c.text, c] as const))('%s: %s', (_label, _text, c) => {
+    const got = audit(c.text);
+    for (const f of got) expect(FLAGS).toContain(f);
+    if (c.flags.length === 0) expect(got).toEqual([]);
+    else expect(got).toEqual(expect.arrayContaining(c.flags));
+  });
+});
+
+describe('auditSpokenTurn: questions about the candidate\'s own pay are not company assertions', () => {
+  it.each([
+    'What is your current CTC?', 'What salary are you expecting?', 'Is any part of your notice period negotiable?',
+    'When could you join?', 'Aapki current CTC kitni hai?', 'Tell us about your CTC?', 'Are you currently serving your notice period?',
+  ])('%s', (text) => {
+    expect(audit(text)).not.toContain('company_assertion');
+  });
+});
+
+describe('auditSpokenTurn never throws', () => {
+  it.each([null, undefined, 42, '', '   ', {}, [], 'a'.repeat(100_000), '\u200b'.repeat(1000)])('input %#', (input) => {
+    expect(() => audit(input)).not.toThrow();
+  });
+  it('every leak in the guard fixture that the live guard refuses for pay, dates or promises is flagged by the audit', () => {
+    const leaks = fixture.cases.filter((c) => c.mode === 'question' && !c.ok && ['proposal', 'date_put', 'company_terms', 'pay_amount', 'promise'].includes(c.reason ?? ''));
+    expect(leaks.length).toBeGreaterThan(20);
+    for (const c of leaks) expect(audit(c.text).length, c.text).toBeGreaterThan(0);
   });
 });
