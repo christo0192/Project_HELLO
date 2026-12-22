@@ -310,7 +310,8 @@ function setOwn(target: PlainRecord, key: string, value: unknown): void {
  */
 export function packRecords(value: unknown): unknown {
   if (Array.isArray(value)) {
-    if (value.length >= PACK_MIN_RECORDS && value.every(isPlainRecord)) {
+    // A sparse array (holes) is never a table: JSON would read its holes as null.
+    if (value.length >= PACK_MIN_RECORDS && Object.keys(value).length === value.length && value.every(isPlainRecord)) {
       const packed = packTable(value as PlainRecord[]);
       const packedLength = JSON.stringify(packed).length;
       const originalLength = JSON.stringify(value).length;
@@ -410,8 +411,8 @@ function resultParts(r: HikuRenderedToolResult, boundary: string, untrustedMax: 
  * Calibration slice 2: one tool result as the text a continuous run's model gets back over MCP: the shaped
  * data as escaped JSON, then each untrusted text in its own fenced block (the same parts as a step's).
  */
-export function renderToolResultText(r: HikuRenderedToolResult, boundary: string, untrustedMaxChars: number): string {
-  const parts = resultParts({ ...r, interim: undefined }, boundary, untrustedMaxChars, false, true).map((p) => p.text);
+export function renderToolResultText(r: HikuRenderedToolResult, boundary: string, untrustedMaxChars: number, tables = true): string {
+  const parts = resultParts({ ...r, interim: undefined }, boundary, untrustedMaxChars, false, tables).map((p) => p.text);
   // Slice 2 review finding 9: over MCP a tool result reads as the tool's own answer, so a planted order in someone's
   // text was ignored but not reported. One line, right where the blocks start, says what they are and what to do.
   if ((r.untrusted ?? []).length > 0) parts.splice(1, 0, `<hiku_note>${UNTRUSTED_RESULT_NOTE}</hiku_note>`);

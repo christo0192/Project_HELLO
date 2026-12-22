@@ -290,6 +290,7 @@
         "HIKU_CONTINUOUS_MAX_USD": { "requiredInProduction": false, "secret": false },
         "HIKU_SESSION_COLD_MIN": { "requiredInProduction": false, "secret": false },
         "HIKU_SESSION_COLD_MIN_BYTES": { "requiredInProduction": false, "secret": false },
+        "HIKU_RESULT_TABLES": { "requiredInProduction": false, "secret": false },
         "HIKU_DB_QUERY_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_ASHBY_READ_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_ASHBY_WRITE_ENABLED": { "requiredInProduction": false, "secret": false },

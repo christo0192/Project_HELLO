@@ -810,11 +810,18 @@ each call comes back to the API through the same registry, checks, recorder, ver
   Chats rebuild from their messages.
 - A typed question does not resume a large session after the model's prompt cache has expired (resuming would
   rewrite the whole session to the cache): when the stored session was last used more than `HIKU_SESSION_COLD_MIN`
-  minutes ago (55; 0 turns this off) and is at least `HIKU_SESSION_COLD_MIN_BYTES` (150000), the run is built from the
-  chat's messages instead and logs `hiku_session_rebuilt ... cold`. The stored session is kept (the run replaces it
-  when it finishes). Confirmations and the digest always resume.
+  minutes ago (55; 0 turns this off) and is at least `HIKU_SESSION_COLD_MIN_BYTES` (150000; 0 makes every session past
+  the window cold; a value that is not a number falls back to the default), the run is built from the chat's messages
+  instead and logs `hiku_session_rebuilt ... cold`. This happens only when the whole chat fits in that prompt (at most
+  `HIKU_CONTEXT_MAX_MESSAGES` messages) and the message is not the answer to choices. The stored session is kept (the
+  run replaces it when it finishes). Confirmations and the digest always resume.
   A stored session is never resumed after the model changed (the chat's latest finished turn ran on another model than
   `HIKU_CHAT_MODEL`): it is dropped and the chat rebuilt (`hiku_session_rebuilt ... model_changed`), for every trigger.
+  A run that sent a stored session and ended as `model_mismatch` drops it too (`hiku_session_rebuilt ... model_mismatch`),
+  so the next question rebuilds.
+- `HIKU_RESULT_TABLES` (default true; exactly `true` or `false`, anything else counts as false): a list of records in
+  a tool result reaches the model as a table (`cols`, `same`, `rows`), only when that is at least 15% shorter. `false`
+  sends the plain lists as before.
 - Cost per question is the CLI's cumulative figure minus the stored one. The daily budget counts USD only; a run's
   cap is `HIKU_CONTINUOUS_MAX_USD` (2) or what is left of the day. Backstops: `HIKU_CONTINUOUS_MAX_MS` (10 minutes),
   the USD cap, 2,550 calls (the model is told to answer with what it has). The per-question step, lookup,

@@ -102,8 +102,8 @@ function fakeClient(options: { insertError?: Record<string, { code: string; mess
       delete() { start('delete', null); return api; },
       maybeSingle() { single = true; return api; },
       single() { single = true; return api; },
-      order(column: string) { (op as Op).filters.push({ op: 'order', column, value: null }); return api; },
-      limit() { return api; },
+      order(column: string, opts?: { ascending?: boolean }) { (op as Op).filters.push({ op: 'order', column, value: opts?.ascending ?? true }); return api; },
+      limit(n: number) { (op as Op).filters.push({ op: 'limit', column: '', value: n }); return api; },
       then(resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) {
         try {
           const current = op as Op;
@@ -206,6 +206,9 @@ describe('createSupabaseHikuStore against 0196', () => {
       { op: 'eq', column: 'conversation_id', value: 'c' },
       { op: 'in', column: 'state', value: ['done', 'awaiting_confirmation'] },
       { op: 'neq', column: 'id', value: 'now' },
+      // The latest turn first, and only one row: removing either would read the wrong turn or the whole chat.
+      { op: 'order', column: 'created_at', value: false },
+      { op: 'limit', column: '', value: 1 },
     ]));
   });
 
@@ -246,7 +249,7 @@ describe('createSupabaseHikuStore against 0196', () => {
     for (const op of ops) {
       const columns = TABLES.get(op.table);
       expect(columns, `table ${op.table}`).toBeDefined();
-      for (const c of [...op.columns, ...op.filters.map((f) => f.column)]) {
+      for (const c of [...op.columns, ...op.filters.filter((f) => f.op !== 'limit').map((f) => f.column)]) {
         expect(columns?.has(c), `${op.table}.${c}`).toBe(true);
       }
       expect(op.kind).not.toBe('delete');

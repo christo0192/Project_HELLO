@@ -162,6 +162,22 @@ describe('packRecords', () => {
     expect(packed.rows).toEqual([[1, null], [2, null], [3, 'x'], [4, null]]);
   });
 
+  it('a sparse array (holes) is not a table and does not break the rest of the result', () => {
+    const shared = 'a long text shared by every single record';
+    const sparse: unknown[] = [{ id: 1, s: shared }, { id: 2, s: shared }, { id: 3, s: shared }, { id: 4, s: shared }, { id: 5, s: shared }];
+    delete sparse[2];
+    expect(sparse).toHaveLength(5);
+    const good = [1, 2, 3, 4].map((i) => ({ id: i, s: shared }));
+    const out = packRecords({ sparse, good }) as { sparse: unknown[]; good: unknown };
+    expect(out.sparse).toHaveLength(5);
+    expect(2 in out.sparse).toBe(false);
+    expect(Array.isArray(out.sparse)).toBe(true);
+    expect(JSON.stringify(out.sparse)).toBe(JSON.stringify(sparse));
+    expect(out.good).toMatchObject({ cols: ['id'], same: { s: shared } });
+    // And it renders: the hole is null in the text, exactly as it was.
+    expect(() => JSON.stringify(packRecords(sparse))).not.toThrow();
+  });
+
   it('a record key named __proto__ is kept as a key and does not touch any prototype', () => {
     const data = JSON.parse('[{"__proto__":1,"id":1,"t":"shared shared shared"},{"__proto__":2,"id":2,"t":"shared shared shared"},{"__proto__":3,"id":3,"t":"shared shared shared"}]') as unknown[];
     const packed = packRecords(data) as { cols: string[]; rows: unknown[][] };

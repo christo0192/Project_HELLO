@@ -109,6 +109,8 @@ export interface HikuConfig {
     readonly sessionColdMin: number;
     /** Only a stored session of at least this many bytes is rebuilt from the chat's messages when cold. */
     readonly sessionColdMinBytes: number;
+    /** HIKU_RESULT_TABLES: record lists in a tool result go to the model as a table (render.ts packRecords). */
+    readonly resultTables: boolean;
   };
   readonly brain: {
     readonly url: string | null;
@@ -337,6 +339,7 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
       maxCalls: HIKU_CONTINUOUS_MAX_CALLS,
       sessionColdMin: reader.int('HIKU_SESSION_COLD_MIN', 55, 0, 10_080),
       sessionColdMinBytes: reader.int('HIKU_SESSION_COLD_MIN_BYTES', 150_000, 0, 268_435_456),
+      resultTables: reader.bool('HIKU_RESULT_TABLES', true),
     },
     brain: {
       url,

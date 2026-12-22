@@ -582,3 +582,221 @@ describe('continuous engine: a session written under another model is not resume
     expect(t.logs.filter((l) => l.event === 'session_rebuilt').map((l) => l.code)).toEqual(['model_changed']);
   });
 });
+
+describe('continuous engine: a cold rebuild never shrinks the chat\'s memory', () => {
+  function age(t: ReturnType<typeof setup>, minutesAgo: number, bytes: number) {
+    const s = t.sessions.sessions.get(t.conversation.id);
+    if (!s) throw new Error('no stored session');
+    s.lastUsedAt = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    s.bytes = bytes;
+    return s;
+  }
+
+  it('a chat longer than the context window stays resumed even when cold and large', async () => {
+    const t = setup([{ reply: 'a' }, { reply: 'b' }, { reply: 'c' }, { reply: 'd' }], { HIKU_CONTEXT_MAX_MESSAGES: '5' });
+    await t.send('one');
+    await t.send('two');
+    await t.send('three');
+    const old = age(t, 600, 200_000);
+    // lastSeq is 7 here (three exchanges and the new question), above the 5 messages a rebuilt prompt holds.
+    await t.send('four');
+    expect(t.driver.runs[3].input.session?.id).toBe(old.sessionId);
+    expect(t.driver.runs[3].input.prompt).toContain('session: resumed');
+    expect(t.logs.some((l) => l.code === 'cold')).toBe(false);
+  });
+
+  it('a chat that exactly fits the window can go cold', async () => {
+    const t = setup([{ reply: 'a' }, { reply: 'b' }], { HIKU_CONTEXT_MAX_MESSAGES: '3' });
+    await t.send('one');
+    age(t, 600, 200_000);
+    await t.send('two');
+    // The chat is 3 messages long (one, a, two): all of it is in the rebuilt prompt.
+    expect(t.driver.runs[1].input.session).toBeNull();
+    expect(t.driver.runs[1].input.prompt).toContain('<user seq=1>one</user>');
+  });
+
+  it('a message that answers choices stays resumed even when cold and large', async () => {
+    const t = setup([{ reply: 'First.' }, { reply: 'Second.' }]);
+    await t.send('one');
+    const old = age(t, 600, 200_000);
+    await t.store.appendMessage({
+      conversationId: t.conversation.id, author: 'user', kind: 'text', body: 'Sales: Cold', clientMessageId: randomUUID(),
+      card: { type: 'choices_answer', message_id: randomUUID(), seq: 2, answers: [{ header: 'Sales', picked: ['Cold'], other: null }] },
+    });
+    const queued = await t.engine.enqueue({ conversationId: t.conversation.id, userId: t.user.id, trigger: 'message' });
+    if (queued.status !== 'queued') throw new Error('not queued');
+    await t.engine.runTurn({ turnId: queued.turnId, user: t.user });
+    expect(t.driver.runs[1].input.session?.id).toBe(old.sessionId);
+    expect(t.driver.runs[1].input.prompt).toContain('session: resumed');
+    expect(t.logs.some((l) => l.code === 'cold')).toBe(false);
+  });
+
+  it('a cold rebuilt run that ends with a live card whose text is not kept leaves the old session in place', async () => {
+    const t = setup([{ reply: 'First.' }, { events: [{ call: 'test__go_live', args: { mapping_id: MAPPING_ID } }], reply: '' }]);
+    await t.send('one');
+    const old = age(t, 600, 200_000);
+    const outcome = await t.send('put it live');
+    expect(outcome.state).toBe('awaiting_confirmation');
+    expect(t.driver.runs[1].input.session).toBeNull();
+    expect(t.logs.some((l) => l.event === 'session_saved' && l.code === 'kept_previous')).toBe(true);
+    const after = await t.sessions.get(t.conversation.id, USER_ID);
+    expect(after?.sessionId).toBe(old.sessionId);
+  });
+});
+
+describe('continuous engine: the session blob is read only when it will be used', () => {
+  function spy(t: ReturnType<typeof setup>) {
+    const calls = { get: 0, peek: 0 };
+    const get = t.sessions.get.bind(t.sessions);
+    const peek = t.sessions.peek.bind(t.sessions);
+    t.sessions.get = async (c, o) => { calls.get += 1; return get(c, o); };
+    t.sessions.peek = async (c, o) => { calls.peek += 1; return peek(c, o); };
+    return calls;
+  }
+
+  it('a cold turn never reads the blob', async () => {
+    const t = setup([{ reply: 'First.' }, { reply: 'Second.' }]);
+    await t.send('one');
+    const s = t.sessions.sessions.get(t.conversation.id);
+    if (!s) throw new Error('no stored session');
+    s.lastUsedAt = new Date(Date.now() - 600 * 60_000).toISOString();
+    s.bytes = 200_000;
+    const calls = spy(t);
+    await t.send('two');
+    expect(calls).toEqual({ get: 0, peek: 1 });
+    expect(t.driver.runs[1].input.session).toBeNull();
+  });
+
+  it('a model-changed turn never reads the blob, and the session is dropped', async () => {
+    const t = setup([{ reply: 'First.' }, { reply: 'Second.' }]);
+    await t.send('one');
+    for (const turn of t.store.turns.values()) {
+      turn.modelRequested = 'claude-opus-5-5';
+      if (turn.totals) turn.totals.modelReported = 'claude-opus-5-5';
+    }
+    const calls = spy(t);
+    await t.send('two');
+    expect(calls).toEqual({ get: 0, peek: 1 });
+    expect(t.driver.runs[1].input.session).toBeNull();
+  });
+
+  it('a resumed turn peeks once and reads the blob once', async () => {
+    const t = setup([{ reply: 'First.' }, { reply: 'Second.' }]);
+    await t.send('one');
+    const calls = spy(t);
+    await t.send('two');
+    expect(calls).toEqual({ get: 1, peek: 1 });
+    expect(t.driver.runs[1].input.prompt).toContain('session: resumed');
+  });
+
+  it('a peek that throws rebuilds from the messages (read_failed) and the chat still answers', async () => {
+    const t = setup([{ reply: 'First.' }, { reply: 'Second.' }]);
+    await t.send('one');
+    t.sessions.peek = async () => { throw new Error('down'); };
+    const outcome = await t.send('two');
+    expect(outcome.state).toBe('done');
+    expect(t.driver.runs[1].input.session).toBeNull();
+    expect(t.logs.some((l) => l.event === 'session_rebuilt' && l.code === 'read_failed')).toBe(true);
+  });
+
+  it('a damaged blob (sha mismatch) is dropped and rebuilt', async () => {
+    const t = setup([{ reply: 'First.' }, { reply: 'Second.' }]);
+    await t.send('one');
+    const s = t.sessions.sessions.get(t.conversation.id);
+    if (!s) throw new Error('no stored session');
+    s.dataB64 = `${s.dataB64}x`;
+    await t.send('two');
+    expect(t.driver.runs[1].input.session).toBeNull();
+    expect(t.logs.some((l) => l.code === 'sha_mismatch')).toBe(true);
+  });
+});
+
+describe('continuous engine: a model mismatch on a resumed session drops it', () => {
+  it('the engine\'s own check: the run reports another model -> the turn fails as before, the session is dropped, the next question rebuilds', async () => {
+    const t = setup([{ reply: 'First.' }, { reply: 'Wrong model.', model: 'claude-sonnet-x' }, { reply: 'Third.' }]);
+    await t.send('one');
+    const old = await t.sessions.get(t.conversation.id, USER_ID);
+    const dropped: string[] = [];
+    const drop = t.sessions.drop.bind(t.sessions);
+    t.sessions.drop = async (c, o) => { dropped.push(c); await drop(c, o); };
+    // A finished turn on the configured model exists (as after step-engine turns): lastSessionModel sees nothing wrong.
+    const outcome = await t.send('two');
+    expect(outcome).toMatchObject({ state: 'failed', errorCode: 'model_mismatch' });
+    expect(t.driver.runs[1].input.session?.id).toBe(old?.sessionId);
+    expect(dropped).toEqual([t.conversation.id]);
+    expect(t.logs).toContainEqual({ event: 'session_rebuilt', code: 'model_mismatch', bytes: undefined });
+    expect(t.driver.runs).toHaveLength(2);
+    const next = await t.send('three');
+    expect(next.state).toBe('done');
+    expect(t.driver.runs[2].input.session).toBeNull();
+    expect(t.driver.runs[2].input.prompt).toContain('session: new');
+  });
+
+  it('a driver failure with code model_mismatch drops it too', async () => {
+    const t = setup([{ reply: 'First.' }, { fail: { code: 'model_mismatch', detail: 'init_model:claude-sonnet-x' } }, { reply: 'Third.' }]);
+    await t.send('one');
+    const outcome = await t.send('two');
+    expect(outcome.state).toBe('failed');
+    expect(t.logs.some((l) => l.event === 'session_rebuilt' && l.code === 'model_mismatch')).toBe(true);
+    expect(await t.sessions.get(t.conversation.id, USER_ID)).toBeNull();
+    await t.send('three');
+    expect(t.driver.runs[2].input.session).toBeNull();
+  });
+
+  it('a run that sent no session does not touch the store on a mismatch', async () => {
+    const t = setup([{ reply: 'Wrong model.', model: 'claude-sonnet-x' }]);
+    const outcome = await t.send('one');
+    expect(outcome.state).toBe('failed');
+    expect(t.logs.some((l) => l.code === 'model_mismatch' && l.event === 'session_rebuilt')).toBe(false);
+  });
+});
+
+describe('continuous engine: HIKU_RESULT_TABLES', () => {
+  const agents = Array.from({ length: 6 }, (_, i) => ({ id: `id-${i}`, team: 'the same team name', state: 'a state shared by all' }));
+  const TABLE_TOOL: HikuToolDefinition = {
+    name: 'test.list_things', class: 'read', roles: ['admin'], capability: 'reads', description: 'Lists things (test tool).',
+    input: z.object({}).strict(), label: 'Listing things',
+    handler: async () => ({ status: 'ok', raw: { things: agents } }),
+    shaper: (raw: unknown) => ({ data: raw as Record<string, unknown> }),
+  };
+
+  async function answerText(env: Record<string, string>) {
+    const config = hikuTestConfig({ HIKU_ENGINE: 'continuous', ...env });
+    const store = new MemoryHikuStore();
+    const registry = new HikuToolRegistry([...fakeTools(newToolState()), TABLE_TOOL]);
+    const driver = new ScriptedTurnDriver([{ events: [{ call: 'test__list_things' }], reply: 'Six things.' }]);
+    const engine = new HikuContinuousEngine(
+      { config, store, driver: new ScriptedDriver([]), registry, systemPrompt: PROMPT, events: new HikuEventBus(), machineId: 'test-machine', log: () => undefined, timing: { renewEveryMs: 1_000, claimRetryMs: 10, cancelPollMs: 0 } },
+      { driver, sessions: new MemoryHikuSessionStore(), systemPrompt: PROMPT },
+    );
+    const user: HikuTurnUser = { id: USER_ID, role: 'admin', firstName: 'Dana Tester' };
+    const conversation = store.addConversation({ ownerId: user.id, kind: 'other' });
+    await store.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: 'list', clientMessageId: randomUUID() });
+    const queued = await engine.enqueue({ conversationId: conversation.id, userId: user.id, trigger: 'message' });
+    if (queued.status !== 'queued') throw new Error('not queued');
+    await engine.runTurn({ turnId: queued.turnId, user });
+    return driver.runs[0].answers[0].answer.text;
+  }
+
+  it('on by default: the list reaches the model as a table', async () => {
+    expect(readHikuConfig({}).config.continuous.resultTables).toBe(true);
+    const text = await answerText({});
+    expect(text).toContain('"cols":["id"]');
+    expect(text).toContain('"same":{"team":"the same team name","state":"a state shared by all"}');
+  });
+
+  it('HIKU_RESULT_TABLES=false: exactly the plain list', async () => {
+    const text = await answerText({ HIKU_RESULT_TABLES: 'false' });
+    expect(text).not.toContain('"cols"');
+    expect(text).toContain(`"things":${JSON.stringify(agents)}`);
+    expect(text).toBe(renderToolResultText({ callRef: 'c1_0', tool: 'test.list_things', status: 'ok', data: { things: agents }, afterSeq: 2 }, 'b'.repeat(32), 30_000, false));
+  });
+
+  it('config: true and false are read; anything else counts as false with a problem', () => {
+    expect(readHikuConfig({ HIKU_RESULT_TABLES: 'false' }).config.continuous.resultTables).toBe(false);
+    expect(readHikuConfig({ HIKU_RESULT_TABLES: 'true' }).config.continuous.resultTables).toBe(true);
+    const bad = readHikuConfig({ HIKU_RESULT_TABLES: 'yes' });
+    expect(bad.config.continuous.resultTables).toBe(false);
+    expect(bad.problems).toHaveLength(1);
+  });
+});
