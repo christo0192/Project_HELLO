@@ -318,6 +318,13 @@ describe('0138 shape', () => {
       // 0231_whatsapp_staff_reply.sql (M054, TA replies to WhatsApp chats from HIKU) adds whatsapp_* columns and functions and
       // re-declares three WhatsApp functions; it alters none of these tables.
       '0231_whatsapp_staff_reply.sql',
+      // 0233_r1_structured_bots.sql (structured Lexy bots, S1) adds NEW r1_bot* / r1_structured_* / r1_round_preparations
+      // tables and functions and four bot columns on interview_rounds; it only reads ashby_application_links and
+      // ashby_job_mappings and alters none of these tables.
+      '0233_r1_structured_bots.sql',
+      // 0234_r1_structured_phases.sql (structured Lexy bots, S1) widens the transcript_turns phase CHECK and re-declares
+      // r1_settle_attempt (0159 plus one hunk); it touches none of these tables.
+      '0234_r1_structured_phases.sql',
     ]);
   });
 
