@@ -213,11 +213,12 @@ $$;
 -- P3. Structured cases (pinned rounds), and role-play rounds keeping 0159's list (ruling R2).
 -- =============================================================================================
 do $$
+declare sid uuid;
 begin
-  perform _r1s1p.ok('P3 setup: a structured fixture round is pinned, a role-play one is not',
-    (select r1_bot_version_id is not null from screening_v2.interview_rounds
-      where id = (select a.round_id from screening_v2.interview_round_attempts a
-                   where a.session_id = _r1s1p.fixture(19, array['opening'], 'live', 2, true))));
+  sid := _r1s1p.fixture(19, array['opening'], 'live', 2, true);
+  perform _r1s1p.ok('P3 setup: a structured fixture round is pinned',
+    (select r.r1_bot_version_id is not null from screening_v2.interview_rounds r
+       join screening_v2.interview_round_attempts a on a.round_id = r.id where a.session_id = sid));
   perform _r1s1p.case_('P3 structured: candidate_left with only opening, intro, wrapup and closing turns is not counted', 20,
     array['opening', 'intro', 'wrapup', 'closing'], 'candidate_left', false, 'failed', 'live', true);
   perform _r1s1p.case_('P3 structured: candidate_left with one qualify turn counts', 21,
