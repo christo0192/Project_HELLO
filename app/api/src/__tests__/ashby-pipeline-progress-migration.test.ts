@@ -318,6 +318,9 @@ describe('0138 shape', () => {
       // 0231_whatsapp_staff_reply.sql (M054, TA replies to WhatsApp chats from HIKU) adds whatsapp_* columns and functions and
       // re-declares three WhatsApp functions; it alters none of these tables.
       '0231_whatsapp_staff_reply.sql',
+      // 0232_livekit_cloud_usage_warning.sql (LiveKit Cloud usage warning) adds one nullable column and one CHECK to
+      // phone_call_attempts, the livekit_usage_settings table and a read-only meter function; it alters none of these tables.
+      '0232_livekit_cloud_usage_warning.sql',
     ]);
   });
 
