@@ -84,9 +84,11 @@ TRANSCRIPT_PHASES = frozenset(
 # The phases a structured interview adds; none is ever entered by a role-play session.
 STRUCTURED_PHASES = frozenset({R1Phase.INTRO, R1Phase.QUALIFY, R1Phase.CORE})
 # The one live-phase set (design B1): the candidate is in the interview and Lexy may speak.  A
-# disconnect or a media pause may interrupt any of them, and the session, the media gate (with the
-# face and identity episodes it gates) read this same set.  The structured members never occur in a
-# role-play session, so for the role-play it is exactly the old seven.
+# disconnect or a media pause may interrupt any of them.  The phase machine below reads this set
+# today; the session, the media gate (with the face and identity episodes it gates) still hold
+# their own seven-member copies and take this set in the voice engine slice, together with the
+# test that pins them to it.  The structured members never occur in a role-play session, so for
+# the role-play it is exactly the old seven.
 LIVE_PHASES = frozenset(
     {
         R1Phase.OPENING,
