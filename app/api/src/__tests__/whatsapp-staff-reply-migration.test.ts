@@ -291,5 +291,10 @@ describe('the docker harness (scripts/test-whatsapp-staff-reply.sh)', () => {
   it('the NOWAIT step waits until the holder really holds the lock, not a fixed sleep', () => {
     expect(HARNESS).toContain("query like '%pg_sleep(15)%'");
     expect(HARNESS).not.toMatch(/^sleep 3$/m);
+    // Re-review minor 5: the query text shows pg_sleep(15) before `for update` has run; only the PgSleep
+    // wait event proves the lock is held. And a holder that never sleeps fails the job, loudly.
+    expect(HARNESS).toContain("where wait_event = 'PgSleep' and query like '%pg_sleep(15)%'");
+    expect(HARNESS).not.toContain("where state = 'active' and query like '%pg_sleep(15)%'");
+    expect(HARNESS).toMatch(/\[ "\$held" = "1" \] \|\| \{ log "ERROR: [^"]+"; exit 1; \}/);
   });
 });

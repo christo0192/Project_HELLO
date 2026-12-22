@@ -405,11 +405,12 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      # 0231 (M054, TAs reply to WhatsApp chats from HIKU) re-declares the two chat claims and the
-      # panel's thread read and adds the staff reply. Only a real Postgres running the production RPCs
-      # proves that Christy's, Lexy's and the tap's answers are unchanged with it applied (as a
-      # non-superuser role, twice), that the switch off stores nothing, every reply rule on real rows,
-      # and (two sessions) that a Lexy turn in flight refuses a reply at once.
+      # 0231 (M054, TAs reply to WhatsApp chats from HIKU) re-declares five functions (the two chat
+      # claims, the panel's thread read, the two apply actions) and adds the staff reply. Only a real
+      # Postgres running the production RPCs proves that Christy's, Lexy's and the tap's answers are
+      # unchanged with it applied (as a non-superuser role, twice), that the switch off stores nothing,
+      # every reply rule on real rows, and (two sessions) that a Lexy turn in flight refuses a reply at
+      # once.
       - name: TA replies on WhatsApp 0231 (isolated real Postgres)
         run: bash scripts/test-whatsapp-staff-reply.sh
       # Its end-to-end suite (the API against the real chain in PGlite, Meta faked) skips itself unless

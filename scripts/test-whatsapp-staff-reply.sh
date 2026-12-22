@@ -267,11 +267,18 @@ docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -c "begin; select 1 fr
   where ashby_application_id = '00000000-0000-4000-8099-000000000011' for update; select pg_sleep(15); commit;" >/dev/null &
 holder=$!
 # Wait until the holder really sleeps with the lock taken (a fixed sleep raced a slow docker exec).
+# psql sends the whole -c as one query, so its text shows pg_sleep(15) before `for update` has run; the
+# PgSleep wait event is only reached after the lock is taken (the statements run in order).
+held=0
 for _ in $(seq 1 20); do
-  [ "$(docker exec "$CTR" psql -U postgres -q -tAc "select count(*) from pg_stat_activity
-         where state = 'active' and query like '%pg_sleep(15)%' and pid <> pg_backend_pid()")" = "1" ] && break
+  if [ "$(docker exec "$CTR" psql -U postgres -q -tAc "select count(*) from pg_stat_activity
+         where wait_event = 'PgSleep' and query like '%pg_sleep(15)%' and pid <> pg_backend_pid()")" = "1" ]; then
+    held=1
+    break
+  fi
   sleep 0.5
 done
+[ "$held" = "1" ] || { log "ERROR: the lock holder never reached its sleep (10 s); the NOWAIT step cannot run."; exit 1; }
 started=$(date +%s)
 # Every psql whose output is captured runs with -q: since PostgreSQL 15 psql prints the result of every
 # statement of a multi-statement -c, and without -q the command tag of the SET ("SET") lands in $got too.

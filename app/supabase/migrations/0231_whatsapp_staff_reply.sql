@@ -27,7 +27,9 @@
 --        whatsapp_thread_messages (0222)  staff filter / staff rows: a TA's message is shown as
 --                                         from 'staff', with the sender's first name and failure code;
 --        whatsapp_apply_action (0230)     quiet: while quiet, a typed message gets no fixed fallback
---        whatsapp_lexy_apply_action (0222) (chat off or limited today); the team sees it. Buttons, STOP,
+--        whatsapp_lexy_apply_action (0222) (chat off or limited today); the team sees it. A message with
+--                                         no reply context on a number with several threads (ambiguous)
+--                                         gets none while ANY thread of the number is quiet. Buttons, STOP,
 --                                         Yes / No, tomorrow and "Call me now" act as before.
 --
 -- NEVER ON = TODAY. With staff_reply_on false whatsapp_staff_reply answers `off` before any write; the
