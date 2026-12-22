@@ -28,7 +28,8 @@ export interface ClaimedMessage {
 }
 
 export interface ChatHistoryItem {
-  from: 'christy' | 'candidate';
+  /** M054 (0231): 'team' is a TA's reply from HIKU. */
+  from: 'christy' | 'candidate' | 'team';
   kind: string;
   text?: string | null;
   code?: string | null;
@@ -263,7 +264,8 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
 // ── M052 Lexy (0222) ────────────────────────────────────────────────────────────────────────────────
 
 export interface LexyChatHistoryItem {
-  from: 'lexy' | 'candidate';
+  /** M054 (0231): 'team' is a TA's reply from HIKU. */
+  from: 'lexy' | 'candidate' | 'team';
   kind: string;
   text?: string | null;
   code?: string | null;
@@ -375,6 +377,10 @@ export interface WhatsappStaffStore {
   lexyTestNumber(action: 'add' | 'clear', digest: string | null, expectedVersion: number, actorId: string, now: string): Promise<Json>;
   /** whatsapp_candidate_view_v2, falling back to the 0216 view when 0222 is not deployed (F9). */
   candidateView(candidateId: string, publicBookingOn: boolean): Promise<Json | null>;
+  /** M053 (0230) `whatsapp_tap_overview`, for the staff overview. Optional so older doubles still fit. */
+  tapOverview?(now: string): Promise<Json>;
+  /** M053 (0230) `set_whatsapp_tap_switch`. `waitMinutes` null keeps the stored wait. */
+  setTapSwitch?(on: boolean, waitMinutes: number | null, expectedVersion: number, actorId: string, now: string): Promise<Json>;
 }
 
 export function createSupabaseWhatsappStaffStore(client: SupabaseClient): WhatsappStaffStore {
@@ -433,5 +439,10 @@ export function createSupabaseWhatsappStaffStore(client: SupabaseClient): Whatsa
       }
       return j.status === 'db_error' || j.status === 'bad_answer' ? null : j;
     },
+    tapOverview: (now) => call('whatsapp_tap_overview', { p_now: now }),
+    setTapSwitch: (on, waitMinutes, expectedVersion, actorId, now) =>
+      call('set_whatsapp_tap_switch', {
+        p_on: on, p_wait_minutes: waitMinutes, p_expected_version: expectedVersion, p_actor: actorId, p_now: now,
+      }),
   };
 }

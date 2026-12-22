@@ -5,18 +5,37 @@
  * Every switch asks first and says in one line what the change will do (SWITCH_COPY). Only admins
  * see switches they can flip; everyone else sees On or Off. Each change sends the version the page
  * read; when someone else changed a switch first the API refuses (409) and the page reloads.
+ *
+ * M054 adds two rows on the same pattern: "Replies from the team" (GET/POST /api/whatsapp/staff-reply/
+ * settings|switch; no row while that read is not there) and M053's "Call me now button" (the overview's
+ * `tap` field and POST /switches `{switch: 'tap'}`; no row when `tap` is null or absent). The tap switch
+ * answers 409 `not_armed` while the server setting is off, said in its own words.
  */
-import { useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import { formatDateTime } from '../../lib/datetime';
-import { SWITCH_COPY, type WhatsappOverview, type WhatsappSwitchName } from '../../lib/whatsapp';
+import { SWITCH_COPY, type SwitchCopy, type WhatsappOverview, type WhatsappOverviewTap, type WhatsappSwitchName } from '../../lib/whatsapp';
+import {
+  EXTRA_SWITCH_COPY,
+  TAP_NOT_ARMED_LINE,
+  TAP_TEMPLATE_HINT,
+  tapWaitLine,
+  type ExtraSwitchName,
+} from '../../lib/whatsapp-staff-reply';
+import type { WhatsappStaffReplySettings } from '../../lib/whatsapp-staff-reply-types';
 import { Button, Dialog, GlassPanel, InlineNotice, SectionHeader, StatusBadge, Switch, TextField, Field, cx } from '../design';
-import { whatsappErrorLine } from './whatsappErrors';
+import { isNotArmed, whatsappErrorLine } from './whatsappErrors';
+
+type AnySwitch = WhatsappSwitchName | ExtraSwitchName;
 
 interface PendingSwitch {
-  name: WhatsappSwitchName;
+  name: AnySwitch;
   on: boolean;
+}
+
+function copyOf(name: AnySwitch): SwitchCopy {
+  return name === 'staff_reply' || name === 'tap' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
 }
 
 export function WhatsappOverviewTab({
@@ -36,10 +55,25 @@ export function WhatsappOverviewTab({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const returnRef = useRef<HTMLElement | null>(null);
+  const [staffReply, setStaffReply] = useState<WhatsappStaffReplySettings | null>(null);
   const s = overview.switches;
   const lexyHeld = s.lexy.auto_held;
+  const tap: WhatsappOverviewTap | null = overview.tap && typeof overview.tap === 'object' ? overview.tap : null;
 
-  function ask(name: WhatsappSwitchName, on: boolean, from: HTMLElement | null) {
+  // M054: the staff reply switch has its own read; while it is not there the row is not drawn.
+  const readStaffReply = useCallback(async () => {
+    try {
+      const r = await api.getWhatsappStaffReplySettings();
+      setStaffReply(r && typeof r === 'object' && typeof r.version === 'number' ? r : null);
+    } catch {
+      setStaffReply(null);
+    }
+  }, []);
+  useEffect(() => {
+    void readStaffReply();
+  }, [readStaffReply]);
+
+  function ask(name: AnySwitch, on: boolean, from: HTMLElement | null) {
     returnRef.current = from;
     setError(null);
     setNotice(null);
@@ -51,23 +85,31 @@ export function WhatsappOverviewTab({
     setBusy(true);
     setError(null);
     try {
-      await api.setWhatsappSwitch(pending.name, pending.on, s.version);
-      setNotice(`${SWITCH_COPY[pending.name].title} is now ${pending.on ? 'on' : 'off'}.`);
+      if (pending.name === 'staff_reply') {
+        await api.setWhatsappStaffReplySwitch(pending.on, staffReply?.version ?? s.version);
+      } else if (pending.name === 'tap') {
+        await api.setWhatsappTapSwitch(pending.on, tap?.version ?? s.version);
+      } else {
+        await api.setWhatsappSwitch(pending.name, pending.on, s.version);
+      }
+      setNotice(`${copyOf(pending.name).title} is now ${pending.on ? 'on' : 'off'}.`);
       setPending(null);
       onChanged();
+      void readStaffReply();
     } catch (e) {
-      setError(whatsappErrorLine(e, 'switch'));
+      setError(pending.name === 'tap' && isNotArmed(e) ? TAP_NOT_ARMED_LINE : whatsappErrorLine(e, 'switch'));
       onChanged();
+      void readStaffReply();
     } finally {
       setBusy(false);
     }
   }
 
-  const switchRow = (name: Exclude<WhatsappSwitchName, 'cold_rule'>, checked: boolean) => (
+  const switchRow = (name: Exclude<AnySwitch, 'cold_rule'>, checked: boolean) => (
     <SwitchRow key={name} name={name} checked={checked} canSwitch={canSwitch} onAsk={ask} />
   );
 
-  const copy = pending ? SWITCH_COPY[pending.name] : null;
+  const copy = pending ? copyOf(pending.name) : null;
   const t = overview.today;
 
   return (
@@ -106,6 +148,20 @@ export function WhatsappOverviewTab({
             {switchRow('cold', s.christy.cold)}
             {switchRow('tests', s.christy.tests)}
             <ColdRuleRow inForce={s.christy.cold_rule_in_force} canEnd={canSwitch && !s.christy.cold && !s.christy.tests} onAsk={ask} />
+            {tap && (
+              <SwitchRow name="tap" checked={tap.on} canSwitch={canSwitch} onAsk={ask}>
+                <p className="mt-1 text-meta text-ink-secondary">{tapWaitLine(tap.wait_minutes)}</p>
+                {!tap.template_ready && <p className="mt-1 text-meta text-ink-secondary">{TAP_TEMPLATE_HINT}</p>}
+                <div role="group" aria-label="Call me now today">
+                  <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2">
+                    <Figure label="Taps today" value={String(tap.today.taps)} />
+                    <Figure label="Called within 2 minutes" value={String(tap.today.dialled_2min)} />
+                    <Figure label="Missed after a tap" value={String(tap.today.missed)} />
+                    <Figure label="Could not call" value={String(tap.today.lapsed)} />
+                  </dl>
+                </div>
+              </SwitchRow>
+            )}
           </div>
         </GlassPanel>
 
@@ -121,15 +177,17 @@ export function WhatsappOverviewTab({
 
       <GlassPanel as="section" level="ruled" padding="md" aria-labelledby="wa-both-heading">
         <SectionHeader id="wa-both-heading" level={2} title="Both bots" />
-        <div className="mt-3">
-          {switchRow('pause', s.christy.paused)}
-          {/* Review minor 6: an admin's pause stores the reason 'operator'; only another reason is a sending fault. */}
-          {s.christy.paused && s.christy.pause_reason === 'operator' && (
-            <p className="mt-1 text-meta text-ink-secondary">Paused by an admin.</p>
-          )}
-          {s.christy.paused && s.christy.pause_reason && s.christy.pause_reason !== 'operator' && (
-            <p className="mt-1 text-meta text-ink-secondary">Paused by the system after a sending problem. Check the setup before switching it off.</p>
-          )}
+        <div className="mt-3 divide-y divide-rule">
+          <SwitchRow name="pause" checked={s.christy.paused} canSwitch={canSwitch} onAsk={ask}>
+            {/* Review minor 6: an admin's pause stores the reason 'operator'; only another reason is a sending fault. */}
+            {s.christy.paused && s.christy.pause_reason === 'operator' && (
+              <p className="mt-1 text-meta text-ink-secondary">Paused by an admin.</p>
+            )}
+            {s.christy.paused && s.christy.pause_reason && s.christy.pause_reason !== 'operator' && (
+              <p className="mt-1 text-meta text-ink-secondary">Paused by the system after a sending problem. Check the setup before switching it off.</p>
+            )}
+          </SwitchRow>
+          {staffReply && switchRow('staff_reply', staffReply.on)}
         </div>
       </GlassPanel>
 
@@ -221,13 +279,16 @@ function SwitchRow({
   checked,
   canSwitch,
   onAsk,
+  children,
 }: {
-  name: Exclude<WhatsappSwitchName, 'cold_rule'>;
+  name: Exclude<AnySwitch, 'cold_rule'>;
   checked: boolean;
   canSwitch: boolean;
-  onAsk: (name: WhatsappSwitchName, on: boolean, from: HTMLElement | null) => void;
+  onAsk: (name: AnySwitch, on: boolean, from: HTMLElement | null) => void;
+  /** Lines under the switch (M054: the tap row's wait and counts; the pause row's reason). */
+  children?: ReactNode;
 }) {
-  const copy = SWITCH_COPY[name];
+  const copy = copyOf(name);
   const line = checked ? copy.on : copy.whileOff;
   return (
     <div className="py-3 first:pt-0 last:pb-0" data-switch={name}>
@@ -247,6 +308,7 @@ function SwitchRow({
           <StatusBadge tone={checked ? 'success' : 'neutral'}>{checked ? 'On' : 'Off'}</StatusBadge>
         </div>
       )}
+      {children}
     </div>
   );
 }
@@ -258,7 +320,7 @@ function ColdRuleRow({
 }: {
   inForce: boolean;
   canEnd: boolean;
-  onAsk: (name: WhatsappSwitchName, on: boolean, from: HTMLElement | null) => void;
+  onAsk: (name: AnySwitch, on: boolean, from: HTMLElement | null) => void;
 }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-3 py-3 last:pb-0">

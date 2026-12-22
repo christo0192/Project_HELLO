@@ -107,6 +107,13 @@
 # offer are new (a missing one fails the regprocedure cast), pinned on `phone_due_sibling_blocked`,
 # `whatsapp_tap_honoured`, `whatsapp_tap_press` and `whatsapp_chat_settle`.
 #
+# 0231 (M054, TAs reply to WhatsApp chats from HIKU) re-declares two chat claims and the panel's thread
+# read: the claims are pinned on `staff_quiet_until` (the quiet after a TA's reply), the read on
+# `whatsapp_staff_first_name` (the sender's first name on a staff row). Its send, check, hand back and
+# switch are new (a missing one fails the regprocedure cast), pinned on `rate_limited_thread`,
+# `bot_replying`, `staff_handback` and `staff_reply_on`. Its fix round re-declares the two apply
+# actions too (no fixed fallback while quiet), both pinned on `staff_quiet_until`. Appended at the end only.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -186,6 +193,15 @@ CHECKS=(
   "screening_v2.whatsapp_tap_press(uuid,timestamptz)|whatsapp_tap_honoured"
   "screening_v2.whatsapp_tap_apply(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_tap_press"
   "screening_v2.whatsapp_chat_settle_tap(uuid,timestamptz,text,text,text,timestamptz)|whatsapp_chat_settle"
+  "screening_v2.whatsapp_chat_claim(timestamptz,integer,integer)|staff_quiet_until"
+  "screening_v2.whatsapp_lexy_chat_claim(timestamptz,integer,integer)|staff_quiet_until"
+  "screening_v2.whatsapp_thread_messages(uuid)|whatsapp_staff_first_name"
+  "screening_v2.whatsapp_staff_reply(uuid,uuid,uuid,text,text,uuid,timestamptz,timestamptz)|rate_limited_thread"
+  "screening_v2.whatsapp_staff_reply_check(uuid,uuid,timestamptz)|bot_replying"
+  "screening_v2.whatsapp_staff_handback(uuid,uuid,uuid,timestamptz)|staff_handback"
+  "screening_v2.set_whatsapp_staff_reply_switch(boolean,integer,uuid,timestamptz)|staff_reply_on"
+  "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|staff_quiet_until"
+  "screening_v2.whatsapp_lexy_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|staff_quiet_until"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

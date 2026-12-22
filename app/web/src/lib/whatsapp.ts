@@ -22,6 +22,10 @@ export interface WhatsappMessage {
   text: string;
   /** Delivery status of our messages (queued, sent, delivered, read, failed, ...); null for the candidate's. */
   status: string | null;
+  /** M054, a TA's message only: the sender's first name, or null. */
+  by?: string | null;
+  /** M054, a TA's message only: why it was not delivered. */
+  failure_code?: string | null;
 }
 
 export interface WhatsappThread {
@@ -37,6 +41,7 @@ export interface WhatsappThread {
 export const WHATSAPP_MESSAGES_SHOWN = 200;
 
 const CODE = /^[a-z0-9_]{1,48}$/;
+const FIRST_NAME = /^[A-Za-z][A-Za-z'-]{0,29}$/;
 
 function str(v: unknown, max: number): string {
   return typeof v === 'string' ? v.slice(0, max) : '';
@@ -51,7 +56,13 @@ function parseMessage(raw: unknown): WhatsappMessage | null {
   if (m.from !== 'christy' && m.from !== 'lexy' && m.from !== 'candidate' && m.from !== 'staff') return null;
   const kind: WhatsappKind = m.kind === 'template' || m.kind === 'button' || m.kind === 'media' ? m.kind : 'text';
   const status = typeof m.status === 'string' && CODE.test(m.status) ? m.status : null;
-  return { id, at, from: m.from, kind, text: str(m.text, 4096), status };
+  const out: WhatsappMessage = { id, at, from: m.from, kind, text: str(m.text, 4096), status };
+  // M054: a TA's message carries the sender's first name and, when it failed, why. Kept closed.
+  if (m.from === 'staff') {
+    out.by = typeof m.by === 'string' && FIRST_NAME.test(m.by) ? m.by : null;
+    out.failure_code = typeof m.failure_code === 'string' && CODE.test(m.failure_code) ? m.failure_code : null;
+  }
+  return out;
 }
 
 function parseThread(raw: unknown): WhatsappThread | null {
@@ -176,6 +187,7 @@ export type {
   WhatsappJobWithoutR1,
   WhatsappOpenQuestion,
   WhatsappOverview,
+  WhatsappOverviewTap,
   WhatsappQuestionList,
   WhatsappQuestionTopic,
   WhatsappStaffMessage,

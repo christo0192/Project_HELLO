@@ -315,6 +315,9 @@ describe('0138 shape', () => {
       // 0230_whatsapp_tap_to_call.sql (M053, "Call me now" on WhatsApp) adds whatsapp_* columns and functions and
       // re-declares five WhatsApp functions; it alters none of these tables.
       '0230_whatsapp_tap_to_call.sql',
+      // 0231_whatsapp_staff_reply.sql (M054, TA replies to WhatsApp chats from HIKU) adds whatsapp_* columns and functions and
+      // re-declares three WhatsApp functions; it alters none of these tables.
+      '0231_whatsapp_staff_reply.sql',
     ]);
   });
 

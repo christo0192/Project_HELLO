@@ -46,6 +46,8 @@ import {
   notesFor,
   parseModelAnswer,
   sentencesOf,
+  TEAM_NOTE,
+  teamLineForModel,
 } from './chat.js';
 import {
   BUTTON_NOT_INTERESTED,
@@ -84,7 +86,8 @@ export interface LexyApprovedAnswer {
 }
 
 export interface LexyChatMessage {
-  from: 'lexy' | 'candidate';
+  /** M054: 'team' is a line a human on the hiring team wrote from HIKU (0231 labels it so). */
+  from: 'lexy' | 'candidate' | 'team';
   text: string;
 }
 
@@ -233,8 +236,8 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
   if (!Array.isArray(input.chat)) return { code: 'bad_input' };
   const chat: LexyChatMessage[] = [];
   for (const m of input.chat) {
-    if (!m || (m.from !== 'lexy' && m.from !== 'candidate') || typeof m.text !== 'string') continue;
-    let text = flatten(m.text);
+    if (!m || (m.from !== 'lexy' && m.from !== 'candidate' && m.from !== 'team') || typeof m.text !== 'string') continue;
+    let text = flatten(m.from === 'team' ? teamLineForModel(m.text) : m.text);
     if (m.from === 'lexy') text = redactLexyFirstName(text);
     text = cut(text, MAX_MESSAGE_CHARS);
     if (text === '') continue;
@@ -291,6 +294,8 @@ function userPrompt(p: Prepared): string {
     buttons: p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : [],
     actions: actionsFor(p.status),
     topics: LEXY_TOPICS,
+    // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
+    ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     chat: p.chat,
   });
 }

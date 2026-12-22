@@ -857,7 +857,10 @@ describe('OpenAPI document integrity', () => {
     //   /api/bucket-notifications and /api/bucket-notifications/seen. Inline bodies, no new schema. 272 + 10 = 282.
     // Hiku's review on the candidate page (M047) adds ONE admin read: GET /api/candidates/{id}/hiku-review
     //   (inline body, no new schema). 282 + 1 = 283.
-    expect(Object.keys(paths).length).toBe(283);
+    // M054 (0231, TA replies to WhatsApp chats, dark) adds FIVE under /api/whatsapp:
+    //   conversations/{threadId}/reply-state, .../reply, .../handback, staff-reply/settings and
+    //   staff-reply/switch. Inline bodies, no new schema. 283 + 5 = 288.
+    expect(Object.keys(paths).length).toBe(288);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
