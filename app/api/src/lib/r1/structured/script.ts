@@ -13,7 +13,7 @@ import { estimateOverLimit, estimateScript } from './estimate.js';
 import {
   ScorecardV1, defaultScorecard, scorecardPublishIssues, scorecardSyncIssues, type ScorecardV1Value,
 } from './scorecard.js';
-import { textUnsafe } from './speech-guard.js';
+import { hasInstructionEcho, textUnsafe } from './speech-guard.js';
 
 // ---------------------------------------------------------------------------------------------
 // Schemas (2.3)
@@ -410,7 +410,10 @@ export function validateForPublish(input: PublishInput): ValidationReport {
   const jobDescription = spoken?.job_description ?? '';
   for (const { topic, block, path, section } of scriptTopics(script)) {
     if (topic.title.trim() === '') errors.push({ path: `${path}.title`, code: 'title_required' });
-    else if (textUnsafe(topic.title) !== null) errors.push({ path: `${path}.title`, code: 'text_unsafe' });
+    // P1, and G7.5: a title is spoken in S-REWORD-FALLBACK, so it also passes the instruction-echo rule.
+    else if (textUnsafe(topic.title) !== null || hasInstructionEcho(topic.title)) {
+      errors.push({ path: `${path}.title`, code: 'text_unsafe' });
+    }
 
     const questionText = topic.question.text.trim();
     if (questionText === '') {

@@ -315,6 +315,8 @@ export interface MustHaveReview {
 
 export interface ScorecardGate {
   checks: ReadonlyArray<MustHaveReview>;
+  /** G7.7f: the script's must-have topic ids; a check with no `met` or confirmed reading caps (V6). */
+  must_have_topic_ids?: ReadonlyArray<string>;
 }
 
 /** Where reason texts take topic titles from (V7): the script, a map, or a plain record. */
@@ -456,7 +458,9 @@ function noResult(code: ScorecardReasonCode, text: string): ScorecardOutcome {
  *    below the setting caps a Select at Borderline and lifts a Reject from the score alone to
  *    Borderline (V5, `coverage_cap`); a Strong no (level below 1.5 on a rated non-criteria topic)
  *    caps when on (`strong_no_cap`); every rated item a criteria topic caps (`criteria_only_cap`);
- *    a must-have the review read as not met without confirmation caps (V6, `gate_unconfirmed`).
+ *    a must-have check whose review reading is not `met` and not a confirmed `not_met` (unclear,
+ *    unconfirmed, or no reading at all) caps (V6 with G7.5, `gate_unconfirmed`). The must-have ids
+ *    are `gate.must_have_topic_ids` (G7.7f; missing means none) plus every reviewed check.
  *    A cap's reason is stored only when it changed the verdict (V5);
  * 8. nothing scored: Reject when a criteria Reject applies, else Borderline (`not_enough_rated`).
  *
@@ -475,6 +479,12 @@ export function applyScorecard(
   } catch {
     return noResult('scorecard_invalid', 'The scorecard could not be applied to this interview.');
   }
+}
+
+/** G7.7f: the must-have topic ids, from `gate.must_have_topic_ids`; missing means none. */
+function mustHaveIdsFrom(gate: unknown): string[] {
+  if (!isRecord(gate) || !Array.isArray(gate.must_have_topic_ids)) return [];
+  return gate.must_have_topic_ids.filter((id): id is string => typeof id === 'string');
 }
 
 function applyScorecardUnsafe(
@@ -636,8 +646,16 @@ function applyScorecardUnsafe(
     if (entry.when_not_met === 'reject' && rejectFail === null) rejectFail = entry.topic_id;
     if (entry.when_not_met === 'at_most_borderline' && capFail === null) capFail = entry.topic_id;
   }
-  // V6: a must-have the review read as not met without confirmation.
-  const splitCheck = checks.find((check) => check.result === 'not_met' && check.confirmed !== true);
+  // V6 as extended by G7.5 (M5): a must-have check whose review reading is not `met` and not a
+  // confirmed `not_met` (unclear, unconfirmed not met, or no reading at all).
+  const checkById = new Map<string, MustHaveReview>();
+  for (const check of checks) if (!checkById.has(check.topic_id)) checkById.set(check.topic_id, check);
+  const mustHaveIds = [...new Set([...mustHaveIdsFrom(gateInput), ...checkById.keys()])];
+  const splitCheckId = mustHaveIds.find((id) => {
+    const check = checkById.get(id);
+    return !check || !(check.result === 'met' || (check.result === 'not_met' && check.confirmed === true));
+  });
+  const splitCheck = splitCheckId === undefined ? undefined : { topic_id: splitCheckId };
 
   if (overall === null) {
     // Step 8.
@@ -702,7 +720,7 @@ function applyScorecardUnsafe(
   if (splitCheck) {
     cap(capAt(verdict, 'hold'), {
       code: 'gate_unconfirmed',
-      text: `The review read ${titleOf(splitCheck.topic_id, 'a must-have check')} as not met but could not confirm it. A person should decide.`,
+      text: `The review could not confirm that ${titleOf(splitCheck.topic_id, 'a must-have check')} was met. A person should decide.`,
       topic_id: splitCheck.topic_id,
     });
   }
