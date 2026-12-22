@@ -127,7 +127,7 @@ test('health: version, pinned CLI match, model, effort, token age and renew warn
     assert.match(json.version, /^1\.0\.0\+abc123$/);
     assert.deepEqual(json.cli, { pinned: PINNED, found: PINNED, match: true });
     assert.equal(json.enabled, true);
-    assert.equal(json.model, 'claude-opus-5-5');
+    assert.equal(json.model, 'claude-opus-5-6');
     assert.equal(json.effort_requested, 'medium');
     assert.equal(json.login_state, 'unknown', 'nothing ran yet');
     assert.equal(json.token_present, true);
