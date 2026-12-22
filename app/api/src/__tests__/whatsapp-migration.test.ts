@@ -83,6 +83,9 @@ describe('0216 / 0217 placement', () => {
     // 0231 (M054, TA replies from HIKU) re-declares these two 0216 functions (and three 0222 ones), the
     // newest body byte for byte plus marked hunks; whatsapp-staff-reply-migration.test.ts pins that.
     const staff = new Set(['whatsapp_chat_claim', 'whatsapp_apply_action']);
+    // 0235 (the WhatsApp simulation fixes) re-declares the same two, the newest (0231) body byte for byte plus
+    // marked hunks; whatsapp-sim-fixes-migration.test.ts pins that.
+    const sim = new Set(['whatsapp_chat_claim', 'whatsapp_apply_action']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -90,6 +93,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0222_whatsapp_lexy.sql' && lexy.has(name)) continue;
         if (later === '0230_whatsapp_tap_to_call.sql' && tap.has(name)) continue;
         if (later === '0231_whatsapp_staff_reply.sql' && staff.has(name)) continue;
+        if (later === '0235_whatsapp_sim_fixes.sql' && sim.has(name)) continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }

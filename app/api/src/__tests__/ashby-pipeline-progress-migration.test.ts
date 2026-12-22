@@ -328,6 +328,9 @@ describe('0138 shape', () => {
       // 0234_r1_structured_phases.sql (structured Lexy bots, S1) widens the transcript_turns phase CHECK and re-declares
       // r1_settle_attempt (0159 plus one hunk); it touches none of these tables.
       '0234_r1_structured_phases.sql',
+      // 0235_whatsapp_sim_fixes.sql (WhatsApp simulation fixes) re-declares Christy's chat claim and the apply action;
+      // it alters no table.
+      '0235_whatsapp_sim_fixes.sql',
     ]);
   });
 

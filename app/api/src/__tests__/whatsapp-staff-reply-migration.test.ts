@@ -262,7 +262,9 @@ describe('dark at release and privacy', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
   const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
-  const ours = checks.slice(-9);
+  // The nine 0231 lines; later migrations append after them (0235, the WhatsApp simulation fixes: two more).
+  const start = checks.indexOf('"screening_v2.whatsapp_chat_claim(timestamptz,integer,integer)|staff_quiet_until"');
+  const ours = checks.slice(start, start + 9);
   it('appends nine 0231 checks at the end, each token in the 0231 body and (re-declared) in no earlier body', () => {
     expect(ours.map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_thread_messages', 'whatsapp_staff_reply',

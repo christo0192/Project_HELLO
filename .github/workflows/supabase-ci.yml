@@ -25,6 +25,7 @@ on:
       - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-whatsapp-tap.sh'
       - 'scripts/test-whatsapp-staff-reply.sh'
+      - 'scripts/test-whatsapp-sim-fixes.sh'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -101,6 +102,7 @@ on:
       - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-whatsapp-tap.sh'
       - 'scripts/test-whatsapp-staff-reply.sh'
+      - 'scripts/test-whatsapp-sim-fixes.sh'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -454,6 +456,19 @@ jobs:
           JS
           node "$RUNNER_TEMP/whatsapp-staff-reply-e2e-check.mjs" "$RUNNER_TEMP/whatsapp-staff-reply-e2e.json" \
             src/__tests__/whatsapp-staff-reply-e2e.test.ts
+
+  whatsapp-sim-fixes-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # 0235 (the WhatsApp simulation fixes of 2026-12-22) re-declares Christy's chat claim (the chat limit
+      # and its one line, the first message's variant) and the apply action (quiet after the limit line).
+      # Only a real Postgres running the production RPCs proves that Christy's, Lexy's, the tap's and the
+      # staff replies' answers hold with it applied (as a non-superuser role, twice) and every 0235 rule on
+      # real rows.
+      - name: WhatsApp simulation fixes 0235 (isolated real Postgres)
+        run: bash scripts/test-whatsapp-sim-fixes.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

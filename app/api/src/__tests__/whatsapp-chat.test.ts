@@ -282,7 +282,7 @@ describe('proposeChatReply: reply filter refusals become a handoff with a code',
     // Simulation 2026-12-22 (problem 12): a follow-up from a team nobody staffs (owner 2026-12-17: no team inbox).
     // These two were allowed under the first design, when the handoff line still promised the team's reply.
     ['The hiring team will share salary details on the call.', 'filter_promise'],
-    ['The shift is described in the job post. Our hiring team can tell you more.', 'filter_promise'],
+    ['Our hiring team can tell you more.', 'filter_promise'],
   ];
   it.each(refused)('%j -> %s', async (reply, code) => {
     expect(filterReply(reply)).toBe(code);
