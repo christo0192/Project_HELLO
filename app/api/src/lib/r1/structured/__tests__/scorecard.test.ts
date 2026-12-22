@@ -758,6 +758,8 @@ describe('V2: never throws; malformed input is normalised', () => {
     const r = call(levelsOf(s), ledgerOf(s), scorecard, reviewGateOf(s));
     expect(r.outcome).toBe('none');
     expect(r.codes).toContain('scorecard_invalid');
+    // ruling: the explicit no-result outcome is `no_result` with a null recommendation
+    expect(r.raw).toMatchObject({ outcome: 'no_result', recommendation: null });
   });
   it.each([
     ['negative', -5000], ['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY],
