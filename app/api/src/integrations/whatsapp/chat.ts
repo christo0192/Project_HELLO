@@ -721,7 +721,8 @@ const TELL_ME = /\b(?:message|msg|text|ping|tell|inform|write|type|let me know|b
 const CONTACT_PROMISE_CHRISTY: readonly RegExp[] = [
   /\b(?:team|hiring team|recruiters?|hr|someone|somebody|a colleague|they|we)(?:'ll|\s+will|\s+would|\s+shall|\s+is going to|\s+are going to)\s+(?:also\s+|soon\s+|then\s+)?(?:get back|contact|reach out|update|inform|let you know|follow up|be in touch|message you|email you|send you|share|take (?:it|this|that|things) (?:from here|forward)|take over|help|answer|explain|clarify|guide|look into)\b/i,
   /\b(?:hiring team|the team|our team|recruiters?|hr team|someone)\s+(?:can|could|may|might)\s+(?:help|assist|answer|explain|clarify|guide|share|tell|confirm)\b/i,
-  /\byou(?:'ll| will| should)\s+(?:soon\s+)?(?:hear (?:back|from)|be contacted|get (?:a |an )?(?:update|reply|response|email))\b/i,
+  // "You'll hear from me" is her own call (where one is planned): only a reply from the team is refused here.
+  /\byou(?:'ll| will| should)\s+(?:soon\s+)?(?:hear back|hear from (?:the |our )?(?:team|hiring team|them|someone|hr|recruiters?)|be contacted|get (?:a |an )?(?:update|reply|response|email))\b/i,
   /\b(?:team|hr)\b[^.?!\n]{0,20}\b(?:aapse|aapko|apko|apse)\b[^.?!\n]{0,25}\b(?:karegi|karega|karenge|degi|dega|denge|bataegi|batayegi|batayenge)\b/i,
   /\u091f\u0940\u092e[^\u0964?!\n]{0,25}(?:\u0906\u092a\u0938\u0947|\u0906\u092a\u0915\u094b)[^\u0964?!\n]{0,25}(?:\u0915\u0930\u0947\u0917\u0940|\u0915\u0930\u0947\u0902\u0917\u0947|\u0926\u0947\u0917\u0940|\u0926\u0947\u0902\u0917\u0947|\u092c\u0924\u093e\u090f\u0917\u0940|\u092c\u0924\u093e\u090f\u0901\u0917\u0947|\u092c\u0924\u093e\u090f\u0902\u0917\u0947)/,
 ];

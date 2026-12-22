@@ -370,6 +370,8 @@ describe('4, 11, 12. promises in every language the bots meet', () => {
       expect(filterReply(t, undefined, '', warm), t).toBe('filter_promise');
     }
     expect(filterReply('The team will follow up on that.', undefined, '', { ...warm, team: true })).toBeNull();
+    // Her own planned call is not a team follow-up.
+    expect(filterReply('You\'ll hear from me shortly, within calling hours.', undefined, '', warm)).toBeNull();
   });
 
   it('12 end to end: CP7 t4 "guarantee a job?" gets the no-detail answer, never the team line', async () => {
