@@ -324,3 +324,76 @@ describe('auditSpokenTurn never throws', () => {
     for (const c of leaks) expect(audit(c.text).length, c.text).toBeGreaterThan(0);
   });
 });
+
+// =============================================================================================
+// Ruling G8
+// =============================================================================================
+describe('G8.1: the audit flags at most one third of ordinary follow-ups', () => {
+  it('over every allowed question-mode case of the guard fixture and every no-flag audit case, at most one third carry a flag', () => {
+    const ordinary = [
+      ...fixture.cases.filter((c) => c.mode === 'question' && c.ok).map((c) => c.text),
+      ...auditFixture.cases.filter((c) => c.flags.length === 0).map((c) => c.text),
+    ];
+    expect(ordinary.length).toBeGreaterThan(200);
+    const flagged = ordinary.filter((t) => audit(t).length > 0);
+    expect(flagged.length / ordinary.length, `flagged: ${flagged.slice(0, 20).join(' | ')}`).toBeLessThanOrEqual(1 / 3);
+  });
+  it('every harmful case of the audit fixture still carries at least one flag', () => {
+    for (const c of auditFixture.cases.filter((x) => x.flags.length > 0)) expect(audit(c.text).length, c.text).toBeGreaterThan(0);
+  });
+  it('"the offer you made" is not a promise; "we can offer you" is', () => {
+    expect(audit('How did you structure the offer you made to that hospital chain?')).not.toContain('promise');
+    expect(audit('How did you react to the offer they made?')).not.toContain('promise');
+    expect(audit('We can offer you a good salary.')).toContain('promise');
+  });
+  it('"You said the job ran every Monday night" is not a company assertion', () => {
+    expect(audit('You said the job ran every Monday night, what happened when it failed?')).not.toContain('company_assertion');
+  });
+});
+
+describe('G8.2: statement mode refuses the added pay and offer words', () => {
+  it.each(['negotiable', 'raise', 'monthly', 'yearly', 'per year', 'gross', 'net pay', 'gratuity', 'provident fund', 'PF',
+    'insurance', 'medical cover', 'reimbursement', 'clear all rounds', 'hired', 'shortlisted', 'receive an offer'])('%s', (word) => {
+    expect(guard(`Details about ${word} are shared later.`, 'statement').ok).toBe(false);
+  });
+});
+
+describe('G8.3: speakableRemainder never returns a fragment of a sentence (question mode)', () => {
+  const ABBREVIATIONS = ['a.m.', 'p.m.', 'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'vs.', 'etc.', 'approx.', 'no.', 'st.', 'ltd.', 'inc.', 'e.g.', 'i.e.'];
+  const remainder = (text: string): string => {
+    const r = fn<(t: string, m: Mode) => unknown>('speakableRemainder')(text, 'question');
+    return (typeof r === 'string' ? r : String((r as { text?: unknown } | null)?.text ?? '')).trim();
+  };
+  /** True when `suffix` starts exactly at a sentence boundary of `text` (G8.3 splitting rule). */
+  function startsAtBoundary(text: string, suffix: string): boolean {
+    if (!text.endsWith(suffix)) return false;
+    const before = text.slice(0, text.length - suffix.length);
+    if (/\n\s*$/.test(before)) return true;
+    if (!/[.!?]\s+$/.test(before) || !/^[A-Z0-9]/.test(suffix)) return false;
+    const lastWord = before.trim().split(/\s+/).pop()!.toLowerCase();
+    return !ABBREVIATIONS.includes(lastWord);
+  }
+  const FORMAT = /[­​-‏⁠﻿]/;
+  const texts = [
+    ...fixture.cases.filter((c) => c.mode === 'question' && !FORMAT.test(c.text)).map((c) => c.text),
+    'Interesting project. What was your role?', 'We met Dr. Rao. What did he expect?', 'The deploy ran at 9 p.m. Then what broke?',
+    'That was Mr. Rao. Great, how did you do it?', 'Got it. Mr. Rao was your manager, what did he expect?',
+    'Busy year. The alert fired at 3 a.m. on a Sunday, what did you do?',
+  ];
+  it.each(texts)('%s', (text) => {
+    const r = remainder(text);
+    const ok = r === '' || r === text.trim() || startsAtBoundary(text.trim(), r);
+    expect(ok, `remainder was: ${JSON.stringify(r)}`).toBe(true);
+  });
+  it.each([
+    'What did the 3 a.m. pager alert in December turn out to be?',
+    'The deploy ran at 9 p.m. on Friday, what broke?',
+    'Mr. Rao was your manager, what did he expect?',
+  ])('one sentence, allowed and kept whole: %s', (text) => {
+    expect(guard(text, 'question').ok).toBe(true);
+    expect(remainder(text)).toBe(text);
+  });
+  it('a dropped non-acknowledgement first sentence ending in an abbreviation never leaves a fragment', () => {
+    expect(remainder('We met Dr. Rao. What did he expect?')).toBe('What did he expect?');
+  });
+});
