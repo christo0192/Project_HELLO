@@ -1245,11 +1245,13 @@ grant select on screening_v2.r1_bot_job_attachments to service_role;
 grant select, insert, update, delete on screening_v2.r1_round_preparations to service_role;
 grant select on screening_v2.r1_structured_runs to service_role;
 
--- Trigger functions and the two internal helpers (called only inside the functions above): no API role.
+-- Trigger functions: no API role. The two internal helpers (called only inside the functions above):
+-- no API role at all, service_role included (the 0001 default privileges would otherwise hand it
+-- EXECUTE; the 0143 r1_meet_public_day_count precedent).
 revoke all on function screening_v2.prevent_r1_bot_version_mutation() from public, anon, authenticated;
 revoke all on function screening_v2.reject_interview_round_bot_pin_change() from public, anon, authenticated;
-revoke all on function screening_v2.r1_structured_round_job(uuid) from public, anon, authenticated;
-revoke all on function screening_v2.r1_structured_version_personalises(jsonb) from public, anon, authenticated;
+revoke all on function screening_v2.r1_structured_round_job(uuid) from public, anon, authenticated, service_role;
+revoke all on function screening_v2.r1_structured_version_personalises(jsonb) from public, anon, authenticated, service_role;
 
 -- The RPCs: service_role only.
 revoke all on function screening_v2.r1_bot_publish(uuid, integer, text, text, jsonb, boolean, uuid)
