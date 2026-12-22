@@ -107,11 +107,14 @@ export function refreshBuckets(owner: string | null): Promise<void> {
     .then(() => api.listBuckets())
     .then(
       (answer) => {
+        // Let go first: a read asked for by the render this answer causes must go out, not get this one back.
+        if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         const buckets = Array.isArray(answer?.buckets) ? answer.buckets : [];
         publish({ owner, state: 'ready', buckets, at: Date.now() });
       },
       (error: unknown) => {
+        if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         // A blip keeps what was held; "not on this API" draws nothing.
         publish({ owner, state: unavailable(error) ? 'off' : snapshot.state === 'ready' ? 'ready' : 'off', buckets: snapshot.state === 'ready' ? snapshot.buckets : [], at: Date.now() });

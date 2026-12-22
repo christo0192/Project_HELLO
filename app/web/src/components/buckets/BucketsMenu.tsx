@@ -53,9 +53,14 @@ export interface BucketsMenuProps {
   activeId?: string | null;
   /** Given: the rows filter the list (toggle; null = every candidate). Absent: the rows open the bucket page. */
   onFilter?: (id: string | null) => void;
+  /**
+   * The page found the active bucket missing: not in a fresh read of the list, and the server's list for it
+   * is empty. Only then does the button say "not available"; a bucket it cannot name yet reads "Bucket".
+   */
+  activeMissing?: boolean;
 }
 
-export function BucketsMenu({ className, activeId = null, onFilter }: BucketsMenuProps) {
+export function BucketsMenu({ className, activeId = null, onFilter, activeMissing = false }: BucketsMenuProps) {
   const { state, buckets } = useBuckets();
   const owner = useAuthUserId();
   const [open, setOpen] = useState(false);
@@ -89,8 +94,13 @@ export function BucketsMenu({ className, activeId = null, onFilter }: BucketsMen
 
   const anyNew = buckets.some((b) => !b.mine && b.is_new);
   const active = activeId ? buckets.find((b) => b.id.toLowerCase() === activeId) ?? null : null;
-  const activeName = active ? active.name : activeId ? 'not available' : null;
-  const name = `Buckets, ${buckets.length}${anyNew ? ', new shared bucket' : ''}${activeName ? `, showing ${activeName}` : ''}`;
+  const activeName = active ? active.name : activeId && activeMissing ? 'not available' : null;
+  const newWords = anyNew ? ', new shared bucket' : '';
+  // WCAG 2.5.3: with a bucket shown, the spoken name starts with the words on the button.
+  const shownText = activeName ? `Bucket: ${activeName}` : activeId ? 'Bucket' : null;
+  const name = shownText
+    ? `${shownText}, ${buckets.length} ${buckets.length === 1 ? 'bucket' : 'buckets'}${newWords}`
+    : `Buckets, ${buckets.length}${newWords}`;
 
   function choose(id: string) {
     setOpen(false);
@@ -124,12 +134,12 @@ export function BucketsMenu({ className, activeId = null, onFilter }: BucketsMen
           'focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
         )}
       >
-        {activeName ? (
+        {shownText ? (
           // The bucket the list shows, as the date controls say theirs ("Added: …").
           <span aria-hidden="true" data-buckets-active="" className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 font-normal text-ink-tertiary">Bucket:</span>
+            <span className="shrink-0 font-normal text-ink-tertiary">{activeName ? 'Bucket:' : 'Bucket'}</span>
             {active && <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: bucketColourCss(active.colour) }} />}
-            <span className="min-w-0 truncate">{activeName}</span>
+            {activeName && <span className="min-w-0 truncate">{activeName}</span>}
           </span>
         ) : (
           <span aria-hidden="true" className="shrink-0">
@@ -137,7 +147,7 @@ export function BucketsMenu({ className, activeId = null, onFilter }: BucketsMen
             <span className="ml-1.5 font-normal tabular-nums text-ink-tertiary">{buckets.length}</span>
           </span>
         )}
-        {anyNew && !activeName && (
+        {anyNew && !shownText && (
           // The word, not colour alone; the button's name says it too. With a bucket shown, its name has the room.
           <span aria-hidden="true" data-buckets-new="" className="shrink-0 rounded-chip bg-ink px-1 py-px text-meta font-medium text-surface">
             New

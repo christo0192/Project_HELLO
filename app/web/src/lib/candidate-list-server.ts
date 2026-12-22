@@ -105,6 +105,9 @@ export function useServerCandidateListMode(): boolean {
   if (me !== boundMe) {
     boundMe = me;
     groupFlagRefused = false;
+    // The same for the bucket filter (0227): a 422 refusal does not outlive an API that now has it. (A full
+    // page load starts from nothing anyway: this is module memory.)
+    bucketFilterRefused = false;
     // A new /api/me answer (a deploy may have finished): the server is asked about groups again.
     // Set quietly (this runs during a render): the page reading it renders on with the new value.
     if (groupCapability === 'no') groupCapability = 'unknown';
