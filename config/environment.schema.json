@@ -255,6 +255,8 @@
         "WHATSAPP_CHAT_DAILY_TURNS": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_TEMPLATE_LEXY_INVITE": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_TEMPLATE_LEXY_REMINDER": { "requiredInProduction": false, "secret": false },
+        "WHATSAPP_TAP_ENABLED": { "requiredInProduction": false, "secret": false },
+        "WHATSAPP_TEMPLATE_WARM_TAP": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_LEXY_DAILY_CAP": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_CHRISTY_RESERVE": { "requiredInProduction": false, "secret": false },
         "HIKU_ENABLED": { "requiredInProduction": false, "secret": false },

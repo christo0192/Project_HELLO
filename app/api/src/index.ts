@@ -149,7 +149,12 @@ try {
 // running deployment until an operator turns two switches on deliberately.
 let phoneRuntime: PhoneRuntimeHandle | null = null;
 try {
-  phoneRuntime = createPhoneRuntime({ callNowEnabled: () => loadAshbyPartnerCallNowEnabled() });
+  phoneRuntime = createPhoneRuntime({
+    callNowEnabled: () => loadAshbyPartnerCallNowEnabled(),
+    // M053: the WhatsApp "Call me now" taps join the urgent read while the
+    // WhatsApp tap env switch is on (read per due pass; default off).
+    waTapEnabled: () => loadWhatsappConfig(process.env).tapEnabled,
+  });
 } catch {
   // Sanitized: the error is not logged verbatim because it can carry config text.
   startupLogger.warn('unknown_event', { error_category: 'phone_runtime_start_failed' });

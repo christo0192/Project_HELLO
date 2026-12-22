@@ -309,6 +309,9 @@ describe('0138 shape', () => {
       // 0229_hiku_candidate_reviews.sql (Ask Hiku own reviews, storage slice S1) adds three NEW hiku_* tables and two
       // hiku_read views; it alters none of these tables.
       '0229_hiku_candidate_reviews.sql',
+      // 0230_whatsapp_tap_to_call.sql (M053, "Call me now" on WhatsApp) adds whatsapp_* columns and functions and
+      // re-declares five WhatsApp functions; it alters none of these tables.
+      '0230_whatsapp_tap_to_call.sql',
     ]);
   });
 

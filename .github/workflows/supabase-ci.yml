@@ -23,6 +23,7 @@ on:
       - 'scripts/test-phone-routing.sh'
       - 'scripts/test-whatsapp.sh'
       - 'scripts/test-whatsapp-lexy.sh'
+      - 'scripts/test-whatsapp-tap.sh'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/integrations/whatsapp/**'
@@ -94,6 +95,7 @@ on:
       - 'scripts/test-phone-routing.sh'
       - 'scripts/test-whatsapp.sh'
       - 'scripts/test-whatsapp-lexy.sh'
+      - 'scripts/test-whatsapp-tap.sh'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/integrations/whatsapp/**'
@@ -382,6 +384,19 @@ jobs:
           JS
           node "$RUNNER_TEMP/whatsapp-e2e-check.mjs" "$RUNNER_TEMP/whatsapp-e2e.json" \
             src/__tests__/whatsapp-e2e.test.ts src/__tests__/whatsapp-lexy-e2e.test.ts
+
+  whatsapp-tap-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # 0230 (M053, "Call me now") re-declares five WhatsApp functions (the action dispatch, the inbound
+      # map, the warm gate, the planner, the wait) and adds the tap, its urgent read, the follow-ups and
+      # the chat offer. Only a real Postgres running the production RPCs proves that Christy's and
+      # Lexy's answers are unchanged with it applied (0230 applied as a non-superuser role, twice),
+      # that the switch off gives today's answer, and that every hard rule holds for a tap.
+      - name: Call me now on WhatsApp 0230 (isolated real Postgres)
+        run: bash scripts/test-whatsapp-tap.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest
