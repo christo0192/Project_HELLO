@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import * as scorecardModule from '../scorecard.js';
 import {
-  clone, hex64, seeded, tid,
+  B, baselineScript, clone, hex64, openMinimal, seeded, tid, topic,
   type Block, type ScorecardCriteriaJson, type ScorecardItemJson, type ScorecardJson, type TopicStatus,
 } from './builders.js';
 
@@ -635,5 +635,79 @@ describe('property sweep: a verdict or the explicit "no result" for every input 
       if (ratedIds.length === 0 || !ratedIds.every((id) => critIds.has(id))) continue;
       expect(run(s).outcome, JSON.stringify(s)).not.toBe('select');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Defaults and keeping the draft scorecard in step with the script (2.3.1, 6.2.2, 6.2.3).
+// Reported interface: defaultScorecard(script), syncScorecard(script, scorecard), both returning a ScorecardV1.
+// ---------------------------------------------------------------------------------------------
+describe('default scorecard (6.2.3) and sync on save (2.3.1)', () => {
+  type ScriptArg = ReturnType<typeof baselineScript>;
+  const defaultScorecard = (s: ScriptArg): ScorecardJson =>
+    (scorecardExports.defaultScorecard as (x: ScriptArg) => ScorecardJson)(s);
+  const syncScorecard = (s: ScriptArg, sc: ScorecardJson): ScorecardJson =>
+    (scorecardExports.syncScorecard as (x: ScriptArg, y: ScorecardJson) => ScorecardJson)(s, sc);
+  const ratedIds = (sc: ScorecardJson) => sc.items.filter((i) => i.rated).map((i) => i.topic_id);
+  const ratedSum = (sc: ScorecardJson) => sc.items.filter((i) => i.rated).reduce((a, i) => a + i.weight_bps, 0);
+
+  it('defaults: equal weights, Select 65, Borderline 45, coverage 60%, strong-no cap on', () => {
+    expect(defaultScorecard(baselineScript())).toMatchObject({
+      schema: 1, weights_mode: 'equal', select_min: 65, borderline_min: 45, select_needs_coverage_pct: 60, strong_no_caps_at_borderline: true,
+    });
+  });
+  it('rates every main-interview competency topic and open-ended topic with requirements, equal weights summing to 10000', () => {
+    const sc = defaultScorecard(baselineScript());
+    expect(ratedIds(sc).sort()).toEqual([B.comp, B.open].sort());
+    expect(ratedSum(sc)).toBe(10000);
+  });
+  it('never rates warm-ups, must-have checks or closing topics', () => {
+    const ids = defaultScorecard(baselineScript()).items.map((i) => i.topic_id);
+    for (const id of [B.warm, B.check, B.close]) expect(ids).not.toContain(id);
+  });
+  it('a main-interview open-ended topic without requirements is not rated', () => {
+    const s = baselineScript();
+    s.core.sections[0]!.topics.push(openMinimal('open2', { requirements: '' }));
+    expect(ratedIds(defaultScorecard(s))).not.toContain(tid('open2'));
+  });
+  it('a main-interview criteria topic defaults to "At most Borderline", not rated', () => {
+    const s = baselineScript();
+    s.core.sections[0]!.topics.push(topic('crit1', 'criteria', 'minimal'));
+    const sc = defaultScorecard(s);
+    expect(sc.criteria).toEqual([{ topic_id: tid('crit1'), when_not_met: 'at_most_borderline', rated: false }]);
+    expect(ratedIds(sc)).not.toContain(tid('crit1'));
+  });
+  it('sync adds a new rateable topic as rated and recomputes equal weights', () => {
+    const s = baselineScript();
+    const sc = defaultScorecard(s);
+    s.core.sections[0]!.topics.push(topic('comp2'));
+    const synced = syncScorecard(s, sc);
+    expect(ratedIds(synced).sort()).toEqual([B.comp, B.open, tid('comp2')].sort());
+    expect(ratedSum(synced)).toBe(10000);
+    const weights = synced.items.filter((i) => i.rated).map((i) => i.weight_bps);
+    expect(Math.max(...weights) - Math.min(...weights)).toBeLessThanOrEqual(1);
+  });
+  it('sync drops a deleted topic', () => {
+    const s = baselineScript();
+    const sc = defaultScorecard(s);
+    s.core.sections[0]!.topics = s.core.sections[0]!.topics.filter((t) => t.id !== B.open);
+    const synced = syncScorecard(s, sc);
+    expect(synced.items.map((i) => i.topic_id)).not.toContain(B.open);
+    expect(ratedSum(synced)).toBe(10000);
+  });
+  it('sync keeps a TA choice: a topic turned off stays off', () => {
+    const s = baselineScript();
+    const sc = defaultScorecard(s);
+    sc.items = sc.items.map((i) => (i.topic_id === B.open ? { ...i, rated: false } : i));
+    expect(ratedIds(syncScorecard(s, sc))).toEqual([B.comp]);
+  });
+  it('sync keeps typed weights in custom mode', () => {
+    const s = baselineScript();
+    const sc: ScorecardJson = { ...defaultScorecard(s), weights_mode: 'custom', items: [
+      { topic_id: B.comp, rated: true, weight_bps: 7000 }, { topic_id: B.open, rated: true, weight_bps: 3000 },
+    ] };
+    const synced = syncScorecard(s, sc);
+    expect(synced.items.find((i) => i.topic_id === B.comp)?.weight_bps).toBe(7000);
+    expect(synced.items.find((i) => i.topic_id === B.open)?.weight_bps).toBe(3000);
   });
 });
