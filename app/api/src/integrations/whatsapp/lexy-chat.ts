@@ -37,7 +37,6 @@ import {
   WHATSAPP_CHAT_MAX_TOKENS,
   asciiDigits,
   asksForPay,
-  DETAILS_LATER_PROMISE,
   asksOnlyForPay,
   bareAmounts,
   chatErrorCode,
@@ -55,6 +54,7 @@ import {
   sentencesOf,
   TEAM_NOTE,
   teamLineForModel,
+  promisesLater,
   withoutLinkRefusal,
 } from './chat.js';
 import {
@@ -414,8 +414,6 @@ const CONTACT_PROMISE: readonly RegExp[] = [
   /\b(?:team|hiring team|recruiters?|hr|someone|somebody|a colleague|we|they|i)(?:'ll|\s+will|\s+would|\s+shall|\s+is going to|\s+are going to)\s+(?:also\s+|soon\s+)?(?:get back|contact|call|ring|phone|reach out|update|inform|let you know|follow up|be in touch|message you|email you|send you (?:the )?results?)\b/i,
   /\byou(?:'ll| will| should)\s+(?:soon\s+)?(?:hear (?:back|from)|get a call|receive a call|be contacted|get (?:the |your )?results?)\b/i,
   /\b(?:i'll|i will|i can|let me)\s+(?:also\s+)?(?:call|ring|phone)\b/i,
-  // M057 quality round: details "in the interview", a reply "by email", a review timeline (shared with Christy's).
-  ...DETAILS_LATER_PROMISE,
 ];
 /** A length of time, English, Hinglish ("aadha ghanta", "das minute") and Hindi ("\u0906\u0927\u093e \u0918\u0902\u091f\u093e"). */
 const DURATION = /\b(?:\d+(?:\.\d+)?|one|two|three|five|ten|fifteen|twenty|thirty|forty|forty-five|sixty|half an?|an?|a few|few|a couple of|couple of)\s*(?:-|to|or)?\s*\d*\s*(?:minutes?|mins?|hours?|hrs?)\b|\bhalf\s*(?:an?\s*)?hour\b|\b(?:\d+|ek|do|teen|char|chaar|paanch|das|pandrah|bees|tees|chalis|pachas|aadha|aadhe|aadhi|dedh|dhai|dhaai|sava|saadhe)\s*(?:ghanta|ghante|ghanton|minute|minutes|minat|mint|min)\b|(?:\d+|\u090f\u0915|\u0926\u094b|\u0924\u0940\u0928|\u091a\u093e\u0930|\u092a\u093e\u0902\u091a|\u092a\u093e\u0901\u091a|\u0926\u0938|\u092a\u0902\u0926\u094d\u0930\u0939|\u092c\u0940\u0938|\u0924\u0940\u0938|\u091a\u093e\u0932\u0940\u0938|\u0938\u093e\u0920|\u0906\u0927\u093e|\u0906\u0927\u0947|\u0921\u0947\u0922\u093c|\u0922\u093e\u0908|\u0938\u0935\u093e|\u0938\u093e\u0922\u093c\u0947)\s*(?:\u092e\u093f\u0928\u091f|\u0918\u0902\u091f\u093e|\u0918\u0902\u091f\u0947|\u0918\u0902\u091f\u094b\u0902)/gi;
@@ -494,6 +492,9 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
   if (BOOKING_ACT.some((re) => re.test(t))) return 'filter_booking_claim';
   if (ctx.inviteStatus !== 'booked' && YOU_ARE_BOOKED.some((re) => re.test(t))) return 'filter_booking_claim';
   if (CONTACT_PROMISE.some((re) => re.test(t))) return 'filter_promise';
+  // M057 quality round: with knowledge, no details "in the interview", reply "by email" or review timeline
+  // (never against an approved answer's own words; without knowledge the filter is as before).
+  if (kText !== null && promisesLater(t, approvedOnly)) return 'filter_promise';
   for (const sentence of sentencesOf(t)) {
     if (sentence.includes('?') && SCREENING_QUESTION.test(sentence)) return 'filter_screening';
   }

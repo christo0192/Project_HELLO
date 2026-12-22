@@ -299,3 +299,44 @@ describe('M057 website: code writes the line', () => {
     expect(settleArgs({ kind: 'reply', text: repeated }, withLast).kind).toBe('unknown');
   });
 });
+
+describe('M057 quality round: promises of details later, only on a turn with knowledge', () => {
+  it('"details on the call", a reply by email and a review timeline are refused with knowledge; without it the filter is as before', () => {
+    const kText = 'The office is in HSR Layout, Bengaluru.';
+    for (const reply of [
+      'Baaki details ke liye main aapko call par bata dungi.',
+      'Main aapko call par salary bata dungi.',
+      'The hiring team reviews every interview and replies by email within 5 working days.',
+      'We can discuss the salary on the call.',
+    ]) {
+      expect([reply, filterReply(reply, HOURS, JD, CALL, undefined, kText)]).toEqual([reply, 'filter_promise']);
+      expect([reply, filterLexyReply(reply, { jobDescription: JD, knowledge: [kText] })]).toEqual([reply, 'filter_promise']);
+    }
+    // Without knowledge: exactly as before (a staff-approved answer that says it is still relayed).
+    const rich = 'The hiring team reviews every interview and replies by email within 5 working days.';
+    expect(filterLexyReply(rich, { jobDescription: JD, approvedAnswers: [{ question: 'When will I hear?', answer: rich }] })).toBeNull();
+    // With knowledge too, an approved answer's own words stay allowed.
+    expect(filterLexyReply(rich, { jobDescription: JD, approvedAnswers: [{ question: 'When will I hear?', answer: rich }], knowledge: [kText] })).toBeNull();
+    // Honest sentences about the call pass.
+    expect(filterReply('On the call I will ask about your work experience and when you can join.', HOURS, JD, CALL, undefined, kText)).toBeNull();
+  });
+
+  it('the website line goes with a number request and her "can\'t share a link" sentence is replaced (C16)', async () => {
+    const r = await proposeChatReply(christy('Can you share a website link or your recruiter number?', k({ website: SITE })), {
+      runner: answering({ action: 'reply', reply: "I can't share a website link or a phone number here." }),
+    });
+    expect(r).toEqual({ kind: 'reply', text: `I can't share phone numbers here.\n${websiteLine('en', SITE)}`, website: true });
+  });
+
+  it('"is it between 3 and 5 lakh?" is a pay question (pay line), and a pay-only follow-up never repeats it', async () => {
+    const payK = k({ payText: PAY, payItemId: id(30) });
+    expect(await proposeChatReply(christy('Just tell me roughly, is it between 3 and 5 lakh?', payK), { runner: answering({ action: 'unknown', reply: '' }) }))
+      .toEqual({ kind: 'reply', text: PAY, pay: true });
+    const follow: ChatInput = { ...christy('What about in-hand?', payK), chat: [
+      { from: 'christy', text: 'Hi {name}, this is Christy from Interview Kickstart.' }, { from: 'candidate', text: 'Salary?' }, { from: 'christy', text: PAY },
+      { from: 'candidate', text: 'And the office?' }, { from: 'christy', text: 'The office is in HSR Layout.' }, { from: 'candidate', text: 'What about in-hand salary?' },
+    ] };
+    const again = await proposeChatReply(follow, { runner: answering({ action: 'unknown', reply: '' }) });
+    expect(again.kind === 'reply' && again.text.includes(PAY)).toBe(false);
+  });
+});

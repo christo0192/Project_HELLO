@@ -943,8 +943,19 @@ const CONTACT_PROMISE_CHRISTY: readonly RegExp[] = [
   // Hinglish: "Team ko inform kar dungi", "Aapko jaldi update mil jayega", "aapka note dhyan mein rakhungi".
   /\binform\s+(?:kar\s*(?:dungi|dunga|denge|deti|rahi|lungi)|karungi|karunga|karenge)\b|\b(?:update|jawab|reply|response|information)\s+(?:mil|aa)\s*(?:jayega|jaayega|jaega|jayegi|jaegi|egi|ega|enge|jaenge|jayenge)\b|\bdhyan\s+(?:mein|me|main|mai)\s+rakh(?:ungi|unga|enge|ti|ta|lungi|lunga|lenge)\b/i,
   /\u0927\u094d\u092f\u093e\u0928\s*\u092e\u0947\u0902\s*\u0930\u0916|\u0905\u092a\u0921\u0947\u091f\s*\u092e\u093f\u0932\s*\u091c\u093e\u090f\u0917\u093e/,
-  ...REPLY_LATER_PROMISE,
 ];
+
+/**
+ * M057 quality round: REPLY_LATER_PROMISE in a reply, checked only on a turn with knowledge (without it the filter
+ * is byte for byte as before), and never against words a staff-approved answer itself states.
+ */
+export function promisesLater(text: string, approvedText: string | null): boolean {
+  const approved = (approvedText ?? '').toLowerCase();
+  return REPLY_LATER_PROMISE.some((re) => {
+    const m = re.exec(text);
+    return m !== null && !(approved !== '' && approved.includes(m[0].toLowerCase()));
+  });
+}
 /** Simulation 2026-12-22 (problem 11): a sentence about the call itself; a shift time from the job is not a call time. */
 const ABOUT_THE_CALL = /\b(?:call|ring|phone)(?:ing)?\s+(?:you|aapko|apko)\b|\b(?:the|my|your|our)\s+call\b|\bcall\s+(?:at|after|before|around|by|between)\b|\u0915\u0949\u0932/i;
 /**
@@ -1130,6 +1141,8 @@ export function filterReply(
   }
   // Problem 12: no follow-up from a team nobody staffs.
   if (call?.team !== true && CONTACT_PROMISE_CHRISTY.some((re) => re.test(t))) return 'filter_promise';
+  // M057 quality round: with knowledge, no "details on the call", reply "by email" or review timeline.
+  if (knowledge !== null && call?.team !== true && promisesLater(t, approved)) return 'filter_promise';
   if (knowledge === null) {
     if (CALL_LANGUAGE.some((re) => re.test(t))) return 'filter_call_fact';
   } else if (CALL_LANGUAGE.some((re) => re.test(t)) && !callLanguageInKnowledge(t, knowledge)) {
