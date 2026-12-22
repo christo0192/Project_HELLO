@@ -4,6 +4,8 @@ import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode
 import type { R1Clock } from '../../lib/r1/r1-clock';
 import type { R1MeetFeed } from '../../lib/r1/r1-meet-feed';
 import { R1_NO_PHASE_LABELS, R1_PHASE_LABELS, type R1Phase } from '../../lib/r1/r1-phase';
+import type { R1ReadTextId } from '../../lib/r1/r1-read-texts';
+import { R1ReadText } from '../candidate-r1/R1ReadText';
 import { R1RoleplayTimer } from '../candidate-r1/R1RoleplayTimer';
 import { R1ScenarioCard } from '../candidate-r1/R1ScenarioCard';
 import { R1_MEET_INTERVIEWER_NAME, R1_MEET_TILE_COPY } from '../candidate-r1/r1-meet-copy';
@@ -24,6 +26,8 @@ export interface R1MeetGlowTileProps {
   leadName: string | null;
   leadVisible: boolean;
   roleplayClock: R1Clock | null;
+  /** The read-aloud passage the interviewer names (`readtext`), or null/absent for none. */
+  readText?: R1ReadTextId | null;
   /** The live signals the room writes (r1-meet-feed.ts). */
   feed: R1MeetFeed;
   /** The glow tile cannot run: the page puts the classic tile back. Called at most once. */
@@ -82,6 +86,7 @@ function textOf(stage: MeetStage): { title: string; body: string | null } {
  */
 export function R1MeetGlowTile(props: R1MeetGlowTileProps) {
   const { stage, phase, agentPresent, leadName, leadVisible, roleplayClock, feed } = props;
+  const readText = props.readText ?? null;
   const rootRef = useRef<HTMLElement | null>(null);
   const orbRef = useRef<HTMLCanvasElement | null>(null);
   const fxRef = useRef<HTMLCanvasElement | null>(null);
@@ -217,6 +222,7 @@ export function R1MeetGlowTile(props: R1MeetGlowTileProps) {
             <R1RoleplayTimer clock={roleplayClock} running={phase === 'roleplay'} />
           )}
         </div>
+        {live && <R1ReadText id={readText} className="r1-glow__read" />}
       </div>
     </section>
   );

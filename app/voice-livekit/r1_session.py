@@ -203,6 +203,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import itertools
 import json
@@ -297,6 +298,8 @@ from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
 from r1_lexy_sight import SIGHT_TOPIC, SightMixin  # SIGHT hook (r1_lexy_sight, slice 1)
 # FACE hook (r1_face_episode): None unless switched on
 from r1_face_episode import FACE_PAUSE_PHASE, FaceEpisodeMixin
+# IDENTITY hook (r1_identity_episode, design v2 packet A2): None unless R1_LEXY_IDENTITY_SPEAK=on
+from r1_identity_episode import READ_SWITCH, SMALL_TALK_SWITCH, IdentityEpisodeMixin, switch_on
 from r1_lexy_scene import (  # SCENE hook: None unless R1_LEXY_SCENE=on
     SCENE_TOPIC, SceneMixin, closed_guard_for,
 )
@@ -510,6 +513,8 @@ _PHASE_QUEUE_MAX = 16
 #             active or paused and on a heartbeat while it runs, ``""`` once it is over.
 LEADNAME_ATTRIBUTE = "leadname"
 AWAITING_ATTRIBUTE = "awaiting"
+# Design v2 section 0.5: the read-aloud passage's id on the tile (p1..p4, or empty).
+READTEXT_ATTRIBUTE = "readtext"
 AWAITING_READY = "ready"
 RPLEFT_ATTRIBUTE = "rpleft"
 RPLEFT_HEARTBEAT_SECONDS = 30.0
@@ -576,6 +581,21 @@ OPEN_HELLO_FOLLOW_SECONDS = 1.5
 OPEN_CHECK_ANSWER_WORDS = 12
 # A whole-turn complaint ("Not really.", "It's a bit low.") is read as one only up to this length.
 OPEN_CHECK_COMPLAINT_MAX_WORDS = 6
+# Design v2 O3-O8 (R1_LEXY_SMALL_TALK, R1_LEXY_READ_ALOUD): the small talk waits this much candidate
+# silence for the reply (and this much in all), then at most this long past the settle for the
+# look-now note; the read-aloud listens up to 8 s for a start and 35 s in all (10 s per fallback
+# sentence), ends after 2.5 s of quiet after speech, and under 6 s of speech is the fallback.
+OPEN_SMALL_TALK_WAIT_SECONDS = 8.0
+OPEN_SMALL_TALK_HARD_SECONDS = 30.0
+OPEN_SMALL_TALK_LOOK_GRACE_SECONDS = 1.5
+READ_START_SECONDS = 8.0
+READ_CEILING_SECONDS = 35.0
+READ_SENTENCE_CEILING_SECONDS = 10.0
+READ_END_QUIET_SECONDS = 2.5
+READ_MIN_SPEECH_SECONDS = 6.0
+# A row whose speech began before her read-aloud thanks ended is still the passage when its first
+# final comes this long after the thanks (the STT hands a final over a second or two late).
+READ_TAIL_GRACE_SECONDS = 4.0
 # Review of S7C: the never-heard ladder in the opening has no phase budget of its own, so it is
 # bounded from its start: its line (about 8 s) and ``NO_AUDIO_END_SECONDS`` of silence fit with
 # room to spare.  A candidate who mutes after the line, or a steady noise that keeps restarting the
@@ -4185,8 +4205,8 @@ def _epoch_ms(seconds: Any) -> int | None:
     return millis if 0 < millis < _EPOCH_MS_LIMIT else None
 
 
-class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
-    MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMixin, SceneMixin
+class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, IDENTITY, SCENE hooks
+    MeetMediaMixin, MeetIntegrityMixin, SightMixin, FaceEpisodeMixin, IdentityEpisodeMixin, SceneMixin
 ):
     """Drive one interview with prompt stop handling and one ordered exit invariant.
 
@@ -4248,6 +4268,7 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         self._integrity_init(meet, _log)  # M-INTEGRITY hook (r1_meet_integrity)
         self._sight_init(meet, _log)  # SIGHT hook (r1_lexy_sight): None unless R1_LEXY_SIGHT=on
         self._face_init(meet, _log)  # FACE hook (r1_face_episode): None unless R1_LEXY_FACE_EVERY_TIME
+        self._ident_init(meet, _log)  # IDENTITY hook (r1_identity_episode): None unless switched on
         self._scene_init(meet, _log)  # SCENE hook (r1_lexy_scene): None unless R1_LEXY_SCENE=on
         self._candidate_identity = (
             meet.candidate_identity if meet is not None else self._context_candidate_identity()
@@ -4280,6 +4301,20 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         self._sound_check_open = False
         self._sound_check_rows: set[int] = set()
         self._sound_check_final_quiet = False
+        # Design v2 O7 (R1_LEXY_READ_ALOUD): the rows heard while the read-aloud listens, and her
+        # small-talk and read-aloud speeches (``_say_opening_extra``); none reaches a model's context.
+        self._read_open = False
+        self._read_rows: set[int] = set()
+        self._read_handles: set[str] = set()
+        # The end of her thanks (epoch ms) and the grace after it: a row begun before it is the
+        # read-aloud too.
+        self._read_tail_ms: int | None = None
+        self._read_tail_until = 0.0
+        # The candidate was speaking when her thanks ended: a row with no start time is the passage.
+        self._read_tail_speaking = False
+        # Design v2 O3-O5: while the small talk runs, and its reply rows (kept from every model).
+        self._small_talk_open = False
+        self._history_skip_rows: set[int] = set()
         # Review of S7C: every non-empty final counts here, so the sound check's settle can tell a
         # reply that goes on (a new final) from one that has ended.
         self._finals_heard = 0
@@ -5248,6 +5283,8 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             self._integrity_close()
         if self._face is not None:  # FACE hook (r1_face_episode)
             self._face_close()
+        if self._ident is not None:  # IDENTITY hook (r1_identity_episode)
+            self._ident_close()
         if self._scene is not None:  # SCENE hook (r1_lexy_scene)
             self._scene_close()
         self._cancel_deadlines()
@@ -5714,13 +5751,17 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             self._latency.say_created(str(handle_id), marker, self.machine.transcript_phase())
         if self._face_switch != "off":  # FACE hook (r1_face_episode): queued lines are re-queued after a hold
             self._face_note_queued(handle, text, voice, marker, interruptible)
+        if self._ident is not None:  # IDENTITY hook (r1_identity_episode): the same, for its holds
+            self._ident_note_queued(handle, text, voice, marker, interruptible)
         if self._scene is not None:  # SCENE hook (r1_lexy_scene): her ask and step-out rows
             self._scene_note_queued(handle, marker)
         return handle
 
     async def _await_playout(self, handle: Any, marker: str, timeout: float) -> None:
         """``_say_text``'s second half: wait, at most ``timeout``, for the line to finish."""
-        if self._face is not None and self._face.mode == "say":  # FACE hook (r1_face_episode)
+        if (self._face is not None and self._face.mode == "say") or (
+            self._ident is not None and self._ident_live() is not None  # IDENTITY hook
+        ):  # FACE hook (r1_face_episode)
             if await self._face_await_playout(handle, marker, timeout):
                 return  # (False after a face failure: the plain wait below)
         wait_for_playout = getattr(handle, "wait_for_playout", None)
@@ -6992,6 +7033,8 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
     def _note_candidate_turn(self, text: str, index: int | None) -> dict[str, Any]:
         """Add the candidate's whole turn to the history the context filter selects from."""
         entry = self._candidate_entry(text, index)
+        if index is not None and (index in self._read_rows or index in self._history_skip_rows):
+            return entry  # design v2 O3/O7: the small talk and the read-aloud never reach a model
         self._history.append(entry)
         return entry
 
@@ -7073,6 +7116,8 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             raise StopResponse()
         if self._face is not None and self._face_turn_held(turn):  # FACE hook (r1_face_episode)
             raise StopResponse()
+        if self._ident is not None and self._ident_turn_held(turn):  # IDENTITY hook
+            raise StopResponse()
         if self._integrity is not None and self._integrity_turn_held(turn):  # M-INTEGRITY hook
             raise StopResponse()
         self._finish_turn(turn, message_id)
@@ -7093,6 +7138,8 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             raise StopResponse()
         if self._face is not None and self._face_turn_held(turn):  # FACE hook (r1_face_episode)
             raise StopResponse()
+        if self._ident is not None and self._ident_turn_held(turn):  # IDENTITY hook
+            raise StopResponse()
         if self._integrity is not None and self._integrity_turn_held(turn):  # M-INTEGRITY hook
             raise StopResponse()
         try:
@@ -7112,6 +7159,9 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             self._write_candidate_row(turn.row)
             raise
         if self._face is not None and self._face_turn_held(turn):  # FACE hook (B3): a hold began in the waits
+            self._cancel_spec("discarded_mode", live=False)
+            raise StopResponse()
+        if self._ident is not None and self._ident_turn_held(turn):  # IDENTITY hook: the same
             self._cancel_spec("discarded_mode", live=False)
             raise StopResponse()
         if self._scene is not None and await self._scene_turn_wait(turn):  # SCENE hook: look now
@@ -9243,6 +9293,10 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             if spec is not None:
                 self._discard_spec(spec, "discarded_mode")
             return self._nothing()
+        if self._ident is not None and self._ident_llm_held(reply):  # IDENTITY hook: the same
+            if spec is not None:
+                self._discard_spec(spec, "discarded_mode")
+            return self._nothing()
         if reply is None:
             _log.warn(
                 "unknown_event",
@@ -10213,9 +10267,19 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             # (the SDK drops a turn spoken over an uninterruptible line).
             self._sound_check_rows.add(row.index)
             self._sound_check_final_quiet = self._agent_state in _QUIET_AGENT_STATES
+            if self._small_talk_open:  # design v2 O3: the small talk never reaches a model either
+                self._history_skip_rows.add(row.index)
+        read_tail = not self._read_open and self._read_tail_covers(row)
+        if self._read_open or read_tail:
+            # Design v2 O7: everything said from the read request until her thanks has been spoken
+            # is the passage: no icebreaker answer, no reply, never in a model's context.
+            self._sound_check_rows.add(row.index)
+            self._read_rows.add(row.index)
         row.parts.append(text)
         row.last_final_at = self._event_seconds(event)
         self._latest_candidate_index = row.index  # the SDK turn that follows is judged at this row
+        if read_tail or (not self._read_open and row.index in self._read_rows):
+            return  # the read-aloud's tail is no turn for the driver (nor a name, nor a reply)
         if self._integrity is not None and self._integrity_take_final(text):  # M-INTEGRITY hook
             return  # inside her clarification window the reply goes nowhere but its row
         self._learn_spoken_name(" ".join(row.parts))
@@ -10752,6 +10816,8 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         )
         if self._face is not None:  # FACE hook: a face line's utterance row, once it has ended
             self._face_after_bot_turn(index, slot, interrupted)
+        if self._ident is not None:  # IDENTITY hook: an identity line's utterance row
+            self._ident_after_bot_turn(index, slot, interrupted)
         if self._scene is not None:  # SCENE hook: a vision row, after the face's (face kinds win)
             self._scene_after_bot_turn(index, slot, interrupted, text)
         self._record_learner_speech(slot, text, interrupted, index=index)
@@ -10798,8 +10864,12 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         }
         if slot is not None and slot.source == "say":
             entry["scripted"] = True  # a reviewed line (``select_context`` may leave it out)
+        if handle_id is not None and str(handle_id) in self._read_handles:
+            return bound  # design v2 O7: the read-aloud's spoken passage never reaches a model
         if self._face is not None and self._face_is_line(slot):
             return bound  # FACE hook: her face lines never reach a model's context
+        if self._ident is not None and self._ident_is_line(slot):
+            return bound  # IDENTITY hook: nor her identity lines
         if self._integrity is not None and self._integrity_note_bot_turn(index, entry, slot):
             return bound  # M-INTEGRITY hook: her integrity lines never reach a model's context
         self._history.append(entry)
@@ -10971,6 +11041,8 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         else:
             if stopped_speaking:
                 self._user_stopped_at = getattr(event, "created_at", None)
+                if self._ident is not None:  # IDENTITY hook: a first line waiting for a pause (V3)
+                    self._ident_user_quiet()
             if self._fragment_unjudged:
                 # The final came first (Sarvam ends the speech right after it): judge it now.
                 self._judge_fragment()
@@ -11450,6 +11522,7 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
             or self._media_pause_due()  # M-MEDIA hook (r1_meet_media)
             or (self._integrity is not None and self._integrity_due())  # M-INTEGRITY hook
             or (self._scene is not None and self._scene_ask_due())  # SCENE hook (r1_lexy_scene)
+            or (self._ident is not None and self._ident_due())  # IDENTITY hook (r1_identity_episode)
         )
 
     async def _await_turn(
@@ -11587,6 +11660,10 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         media_stop = await self._media_handle_attention()  # M-MEDIA hook (r1_meet_media)
         if media_stop is not None:
             return media_stop
+        if self._ident is not None and self._ident_due():  # IDENTITY hook: after media and face (V1)
+            ident_stop = await self._ident_hold()
+            if ident_stop is not None:
+                return ident_stop
         if self._scene is not None:  # SCENE hook (r1_lexy_scene): the second-person ask, only here
             await self._scene_handle_attention()
         if self._integrity is not None:  # M-INTEGRITY hook (r1_meet_integrity)
@@ -11939,23 +12016,58 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         here. With ``R1_OPENING_NO_HEARING_CHECK`` on, the hello and plain agenda play at once.
         """
         if not opening_sound_check_enabled():
+            self._opening_extras_skipped()
             await self.say("L-OPEN")
             return None
         if opening_no_hearing_check_enabled():
             return await self._hello_then_agenda()
+        self._opening_extras_skipped()
         self._sound_check_open = True
         try:
             return await self._sound_check()
         finally:
             self._sound_check_open = False
 
-    async def _hello_then_agenda(self) -> None:
+    def _opening_switches(self) -> tuple[bool, bool]:
+        """``(small talk, read-aloud)``: design v2 O2 (an invalid word reads off, one alert each)."""
+        small_talk, bad_small = switch_on(SMALL_TALK_SWITCH)
+        read_aloud, bad_read = switch_on(READ_SWITCH)
+        for name, bad in ((SMALL_TALK_SWITCH, bad_small), (READ_SWITCH, bad_read)):
+            if bad:
+                _log.error("unknown_event", error_type="r1_opening_switch_invalid", schema=name)
+        return small_talk, read_aloud
+
+    def _opening_extras_skipped(self) -> None:
+        """Design v2 O1: the small talk and the read-aloud run on the no-hearing-check path only."""
+        small_talk, read_aloud = self._opening_switches()
+        if small_talk or read_aloud:
+            _log.info("unknown_event", error_type="r1_opening", error_category="opening_extras_skipped")
+
+    async def _hello_then_agenda(self) -> str | None:
         """Say L-OPEN-HI and the plain agenda at once (``R1_OPENING_NO_HEARING_CHECK``).
 
         Early answers are counted as on L-OPEN by ``_count_icebreaker_answer``; a never-heard
-        candidate is handled by the icebreaker's existing no-audio ladder.
+        candidate is handled by the icebreaker's existing no-audio ladder.  Design v2 O2: between
+        them, the small talk (``R1_LEXY_SMALL_TALK``) and the read-aloud (``R1_LEXY_READ_ALOUD``),
+        neither an icebreaker answer nor a model turn; their span is credited to S (O10).
         """
         await self.say("L-OPEN-HI")
+        small_talk, read_aloud = self._opening_switches()
+        if small_talk or read_aloud:
+            mark = self.machine.session_credit_mark()
+            self._sound_check_open = True
+            try:
+                if small_talk:
+                    stop = await self._opening_small_talk()
+                    if stop is not None:
+                        return stop
+                if read_aloud:
+                    stop = await self._opening_read_aloud()
+                    if stop is not None:
+                        return stop
+            finally:
+                self._sound_check_open = False
+                self._opening_credit(mark)
         _log.info(
             "unknown_event",
             error_type="r1_opening",
@@ -11964,6 +12076,236 @@ class R1Interview(  # M-MEDIA, M-INTEGRITY, SIGHT, FACE, SCENE hooks
         )
         await self.say("L-OPEN-AGENDA-PLAIN")
         return None
+
+    def _opening_credit(self, mark: tuple[float, float]) -> None:
+        """O10: the small talk and the read-aloud do not count toward S, each second once (a pause
+        inside them already stopped S); the S=30:00 forced close is scheduled again from the S
+        left, the corrected total (as after a media pause)."""
+        span = self.machine.credit_session_since(mark)
+        if span <= 0:
+            return
+        _log.info(
+            "unknown_event", error_type="r1_opening", error_category="credited",
+            duration_sec=round(span, 3),
+        )
+        handle = self._forced_close_handle
+        if handle is not None:
+            handle.cancel()
+            self._forced_close_handle = None
+            self._schedule_forced_close()
+
+    def _opening_variant(self, salt: str, count: int) -> int:
+        """A fixed variant per session (the same room always hears the same one)."""
+        room = getattr(getattr(self, "ctx", None), "room", None)
+        seed = f"{getattr(room, 'name', '') or ''}:{salt}"
+        return hashlib.sha256(seed.encode("utf-8")).digest()[0] % max(1, count)
+
+    async def _opening_small_talk(self) -> str | None:
+        """O3-O5: "How are you doing today?", the reply read in code, a fixed acknowledgement and,
+        when every rule allows it, one code-built compliment in the same utterance."""
+        self._small_talk_open = True
+        try:
+            return await self._opening_small_talk_inner()
+        finally:
+            self._small_talk_open = False
+
+    async def _opening_small_talk_inner(self) -> str | None:
+        from r1_script import (
+            SMALL_TALK_ACK_MARKER, SMALL_TALK_ACKS, SMALL_TALK_MARKER, SMALL_TALK_NEGATIVE_WORDS,
+            SMALL_TALK_QUESTIONS, SMALL_TALK_SORRY,
+        )
+
+        question = SMALL_TALK_QUESTIONS[self._opening_variant("small_talk", len(SMALL_TALK_QUESTIONS))]
+        look = self._scene_small_talk_look() if self._scene is not None else None  # O3: look now
+        await self._say_opening_extra(question, SMALL_TALK_MARKER, interruptible=False)
+        queued = self._take_queued_turns()
+        started = self._clock()
+        kind, value = await self._await_turn(
+            OPEN_SMALL_TALK_WAIT_SECONDS,
+            hard=lambda: OPEN_SMALL_TALK_HARD_SECONDS - (self._clock() - started),
+        )
+        if kind == STOP:
+            if look is not None:
+                look.cancel()
+            return value
+        texts = [*queued, value or ""] if kind == TURN else queued
+        if kind == TURN or queued:
+            texts += await self._settle_sound_check_reply(OPEN_SMALL_TALK_WAIT_SECONDS)
+        reply = " ".join(part for part in texts if part).strip()
+        if not reply:
+            _log.info("unknown_event", error_type="r1_opening", error_category="small_talk_silence")
+            return self._stop_outcome()
+        lowered = reply.lower()
+        negative = any(
+            re.search(r"\b" + re.escape(word) + r"\b", lowered) for word in SMALL_TALK_NEGATIVE_WORDS
+        )
+        compliment = None
+        if negative:
+            line = SMALL_TALK_SORRY
+        else:
+            line = SMALL_TALK_ACKS[self._opening_variant("small_talk_ack", len(SMALL_TALK_ACKS))]
+            if self._scene is not None:
+                compliment = await self._scene_small_talk_compliment(
+                    look, OPEN_SMALL_TALK_LOOK_GRACE_SECONDS
+                )
+            if compliment:
+                line = f"{line} {compliment}"
+        _log.info(
+            "unknown_event", error_type="r1_opening", error_category="small_talk",
+            schema="negative" if negative else "compliment" if compliment else "ack",
+        )
+        await self._say_opening_extra(line, SMALL_TALK_ACK_MARKER, interruptible=False)
+        if compliment and self._stop_outcome() is None and self._scene is not None:
+            self._scene_small_talk_said()  # given once it was spoken, not when it was picked
+        return self._stop_outcome()
+
+    async def _say_opening_extra(self, text: str, marker: str, *, interruptible: bool) -> None:
+        """One of her small-talk or read-aloud lines: spoken like any scripted line, and kept out
+        of every model's context (design v2 O2-O8: the opening extras are not interview turns)."""
+        handle = self._start_text(
+            text, interruptible=interruptible, marker=marker, voice=INTERVIEWER
+        )
+        handle_id = getattr(handle, "id", None)
+        if handle_id is not None:
+            self._read_handles.add(str(handle_id))
+        await self._await_playout(handle, marker, SAY_PLAYOUT_SECONDS)
+
+    def _read_tail_covers(self, row: _CandidateRow) -> bool:
+        """A row begun before her read-aloud thanks ended (its first final within the grace)."""
+        if self._read_tail_ms is None or self._clock() > self._read_tail_until:
+            return False
+        started = row.started_at_ms
+        if started is None:
+            # No speaking event of its own (a VAD miss, or speech carried across her thanks): the
+            # passage only if the candidate was still speaking when the thanks ended.
+            return self._read_tail_speaking
+        return started <= self._read_tail_ms
+
+    def _set_readtext(self, value: str) -> None:
+        """Design v2 section 0.5: the tile's ``readtext`` attribute (an id or empty, never the text)."""
+        if self._ended_announced and value:
+            return
+        with contextlib.suppress(Exception):
+            self._enqueue_attributes({READTEXT_ATTRIBUTE: value})
+
+    async def _read_aloud_listen(
+        self, start_seconds: float, ceiling_seconds: float
+    ) -> tuple[float, str | None]:
+        """O7: the candidate's speech (by the session's VAD) until 2.5 s of quiet after it, nothing
+        heard in ``start_seconds``, the ``ceiling_seconds``, or a stop.  Their words are not read.
+
+        V1: a media pause (or a face hold) that becomes due is handled at once, as in any wait; the
+        listening then starts again (her repeated request asks for it again).  Identity speech
+        waits for the end of the read-aloud (``_ident_may_hold``).
+        Returns ``(speech seconds, stop outcome or None)``."""
+        loop = asyncio.get_running_loop()
+        started = previous = loop.time()
+        speech = 0.0
+        last_speech: float | None = None
+        restarts = 0
+        while self._stop_outcome() is None:
+            departed = self._candidate_departed
+            if departed or self._media_pause_due():  # never identity speech (``_ident_may_hold``)
+                if departed:
+                    # As anywhere in the opening: the rejoin grace, then the read-aloud goes on, or
+                    # the stop (nothing more is said to an empty room).
+                    self._candidate_departed = False
+                    stop = await self._handle_disconnect()
+                else:  # the media pause (or a face hold)
+                    stop = await self._media_handle_attention()
+                if stop is None:
+                    stop = self._stop_outcome()
+                if stop is not None:
+                    self._take_queued_turns()
+                    return speech, stop
+                restarts += 1
+                if restarts <= 3:  # bounded: a wait that keeps waking still ends at its ceiling
+                    started = loop.time()
+                    last_speech = None
+                previous = loop.time()
+                await asyncio.sleep(0.05)
+                continue
+            now = loop.time()
+            if self._user_state == "speaking":
+                speech += now - previous
+                last_speech = now
+            previous = now
+            if now - started >= ceiling_seconds:
+                break
+            if last_speech is None and now - started >= start_seconds:
+                break
+            if last_speech is not None and now - last_speech >= READ_END_QUIET_SECONDS:
+                break
+            await asyncio.sleep(0.05)
+        self._take_queued_turns()  # the passage read out is never a reply, nor a model turn
+        return speech, self._stop_outcome()
+
+    async def _opening_read_aloud(self) -> str | None:
+        """O6-O8: the passage on the tile (``readtext``), the request, the listening, one spoken
+        fallback when under 6 s of speech, then the thanks.  Never scored; never blocks anything."""
+        from r1_meet_integrity import session_id_of_room
+        from r1_script import read_text_id
+
+        room = getattr(getattr(self, "ctx", None), "room", None)
+        name = getattr(room, "name", None)
+        text_id = read_text_id(session_id_of_room(name) or str(name or ""))
+        self._read_open = True
+        self._read_tail_ms = None
+        try:
+            return await self._opening_read_aloud_inner(text_id)
+        finally:
+            # Design v2 O7: the passage runs until her thanks has been spoken; a row begun before
+            # that is the passage too, whenever its first final comes (within the grace).
+            self._read_open = False
+            self._read_tail_ms = int(time.time() * 1000)
+            self._read_tail_until = self._clock() + READ_TAIL_GRACE_SECONDS
+            self._read_tail_speaking = self._user_state == "speaking"
+            self._take_queued_turns()
+
+    async def _opening_read_aloud_inner(self, text_id: str) -> str | None:
+        from r1_script import (
+            READ_FALLBACK, READ_MARKER, READ_REQUEST, READ_THANKS, READ_THANKS_SHORT,
+            read_sentences,
+        )
+
+        fallback = False
+        speech = 0.0
+        self._set_readtext(text_id)
+        try:
+            await self._say_opening_extra(READ_REQUEST, READ_MARKER, interruptible=False)
+            self._take_queued_turns()
+            speech, stop = await self._read_aloud_listen(READ_START_SECONDS, READ_CEILING_SECONDS)
+            if stop is not None:
+                return stop
+            if speech < READ_MIN_SPEECH_SECONDS:
+                fallback = True
+                await self._say_opening_extra(
+                    READ_FALLBACK, READ_MARKER + "-FALLBACK", interruptible=False
+                )
+                for sentence in read_sentences(text_id):
+                    handle = self._start_text(
+                        sentence, interruptible=False, marker=READ_MARKER + "-SENTENCE", voice=INTERVIEWER
+                    )
+                    handle_id = getattr(handle, "id", None)
+                    if handle_id is not None:
+                        self._read_handles.add(str(handle_id))
+                    await self._await_playout(handle, READ_MARKER + "-SENTENCE", SAY_PLAYOUT_SECONDS)
+                    heard, stop = await self._read_aloud_listen(
+                        READ_START_SECONDS, READ_SENTENCE_CEILING_SECONDS
+                    )
+                    speech += heard
+                    if stop is not None:
+                        return stop
+        finally:
+            self._set_readtext("")  # O8: cleared whatever happened
+            _log.info(
+                "unknown_event", error_type="r1_read_aloud",
+                error_category="fallback" if fallback else "read",
+                schema=text_id, duration_sec=round(speech, 3),
+            )
+        thanks = READ_THANKS_SHORT if fallback else READ_THANKS
+        await self._say_opening_extra(thanks, READ_MARKER + "-THANKS", interruptible=False)
+        return self._stop_outcome()
 
     def _take_queued_turns(self) -> list[str]:
         """The finals the driver has not read yet (said over the line that just played)."""
