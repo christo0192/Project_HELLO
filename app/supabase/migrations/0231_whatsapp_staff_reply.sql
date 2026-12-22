@@ -1062,9 +1062,17 @@ begin
   -- ▼ 0231 staff quiet
   -- A TA answered this thread from HIKU: while it is quiet, a typed message gets no fixed fallback either
   -- (chat off, or the chat limit reached today); the team sees it. Buttons, STOP, Yes / No, tomorrow and
-  -- "Call me now" acted above, as before.
-  if v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now then
-    update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+  -- "Call me now" acted above, as before. `ambiguous` (no reply context, several threads written to this
+  -- number in 7 days; the inbound picked the newest one): no fixed fallback while ANY thread of the
+  -- number is quiet, and every quiet one is flagged for the team too.
+  if (v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now)
+     or (v_action = 'ambiguous' and exists (select 1 from screening_v2.whatsapp_threads o
+                                             where o.recipient_sha256 = v_thr.recipient_sha256
+                                               and o.staff_quiet_until is not null and o.staff_quiet_until > p_now)) then
+    update screening_v2.whatsapp_threads set needs_team = true
+     where id = v_thr.id
+        or (v_action = 'ambiguous' and recipient_sha256 = v_thr.recipient_sha256
+            and staff_quiet_until is not null and staff_quiet_until > p_now);
     return 'kept';
   end if;
   -- ▲ 0231 staff quiet
@@ -1232,8 +1240,16 @@ begin
   -- ▼ 0231 staff quiet
   -- A TA answered this thread from HIKU: while it is quiet, a typed message gets no fixed fallback either
   -- (Lexy's chat off); the team sees it. Buttons, STOP, Yes / No and the link acted above, as before.
-  if v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now then
-    update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+  -- `ambiguous` (no reply context, several threads on this number): no fixed fallback while ANY thread of
+  -- the number is quiet, and every quiet one is flagged for the team too.
+  if (v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now)
+     or (v_action = 'ambiguous' and exists (select 1 from screening_v2.whatsapp_threads o
+                                             where o.recipient_sha256 = v_thr.recipient_sha256
+                                               and o.staff_quiet_until is not null and o.staff_quiet_until > p_now)) then
+    update screening_v2.whatsapp_threads set needs_team = true
+     where id = v_thr.id
+        or (v_action = 'ambiguous' and recipient_sha256 = v_thr.recipient_sha256
+            and staff_quiet_until is not null and staff_quiet_until > p_now);
     return 'kept';
   end if;
   -- ▲ 0231 staff quiet

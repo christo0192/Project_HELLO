@@ -121,7 +121,12 @@ describe('the five re-declared functions: the newest body byte for byte plus mar
     ] as const) {
       const b = bodyIn(SQL, name);
       const quiet = b.slice(b.indexOf('-- ▼ 0231 staff quiet'), b.indexOf('-- ▲ 0231 staff quiet'));
-      expect(quiet, name).toContain("if v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now then");
+      expect(quiet, name).toContain("if (v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now)");
+      // Re-review major 1: `ambiguous` (no context, several threads on one number) is kept while ANY
+      // thread of the number is quiet, and the quiet ones are flagged for the team.
+      expect(quiet, name).toContain("or (v_action = 'ambiguous' and exists (select 1 from screening_v2.whatsapp_threads o");
+      expect(quiet, name).toContain('where o.recipient_sha256 = v_thr.recipient_sha256');
+      expect(quiet, name).toContain("or (v_action = 'ambiguous' and recipient_sha256 = v_thr.recipient_sha256");
       expect(quiet, name).toContain('set needs_team = true');
       expect(quiet, name).toContain("return 'kept';");
       expect(quiet, name).not.toContain('whatsapp_queue_reply');
