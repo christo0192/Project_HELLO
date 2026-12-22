@@ -89,7 +89,9 @@ begin
   insert into screening_v2.r1_bots (id, name, owner_id, draft_script, draft_scorecard, created_at, updated_at)
   values (_r1s1p.id(30, 1), 'S1 phases bot', owner, '{}'::jsonb, '{}'::jsonb, now(), now());
   insert into screening_v2.r1_bot_versions (id, bot_id, version, script, scorecard, spoken, content_sha, scorecard_sha)
-  values (_r1s1p.id(50, 1), _r1s1p.id(30, 1), 1, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, _r1s1p.sha('content'), _r1s1p.sha('scorecard'));
+  values (_r1s1p.id(50, 1), _r1s1p.id(30, 1), 1, '{}'::jsonb, '{}'::jsonb,
+          '{"max_minutes":30,"role_name":"","job_description":"","candidate_facts":""}'::jsonb,
+          _r1s1p.sha('content'), _r1s1p.sha('scorecard'));
 end;
 $$;
 
