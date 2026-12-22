@@ -36,7 +36,11 @@ import { cleanLine } from '../lib/hiku/text';
 import { UPLOAD_MAX_PER_CHAT, precheckUpload, uploadErrorText, uploadableFile } from '../lib/hiku/upload';
 import { cancelUpload, refuseUpload, startUpload, useHikuUpload } from '../lib/hiku/uploads';
 import type { HikuCachedDetail } from '../lib/hiku/cache';
-import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS, refusalText } from '../lib/hiku/copy';
+import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_PICTURE_TEXT, HIKU_PICTURES_ONLY_BODY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS, refusalText } from '../lib/hiku/copy';
+// M047 pasted pictures: the composer's drafts, their upload and the card a message carries.
+import { usePictureDrafts } from '../lib/hiku/picture-drafts';
+import { PictureUploadError, uploadDraftPictures } from '../lib/hiku/picture-send';
+import { parsePicturesCard, picturesCardOf } from '../lib/hiku/pictures';
 import { saveDigestOptIn, useDigestOnOpen } from '../lib/hiku/digest';
 import {
   activeTurnKey,
@@ -51,7 +55,7 @@ import {
   useHikuProgress,
   useHikuSend,
 } from '../lib/hiku/queries';
-import type { HikuConversationKind, HikuConversationListResponse, HikuHealthResponse } from '../lib/hiku/types';
+import type { HikuConversationKind, HikuConversationListResponse, HikuHealthResponse, HikuPictureRef } from '../lib/hiku/types';
 import { isSeriousText, isWaiting, plainReason } from '../lib/hiku/working';
 import { queryKeys } from '../lib/query/keys';
 import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
@@ -185,6 +189,15 @@ export function AskHikuPage() {
   // The JD upload (setup slice): THIS chat's upload state (lib/hiku/uploads.ts keeps it per chat, so it
   // neither follows the person into another chat nor is lost when they come back).
   const upload = useHikuUpload(conversationId);
+  // M047 pasted pictures: the pictures waiting in the composer (up to 4), uploaded when the message is sent.
+  const drafts = usePictureDrafts();
+  const composerPictures = {
+    items: drafts.items,
+    onAdd: drafts.add,
+    onRemove: drafts.remove,
+    error: drafts.error,
+    announcement: drafts.announcement,
+  };
   const [archiveError, setArchiveError] = useState<string | null>(null);
   // The per-chat morning digest (S7, lib/hiku/digest.ts): the switch in the chat's menu (shown only when
   // the health read says the digest exists here; its state is the chat read's), and one request for
@@ -306,11 +319,26 @@ export function AskHikuPage() {
   };
 
   /** A message in an open chat. */
-  const sendInChat = async (value: string) => {
+  const sendInChat = async (value: string, retryPictures?: readonly HikuPictureRef[]) => {
+    // A retry of an earlier message sends that message's own pictures; the composer's pictures are not touched.
+    const picked = retryPictures === undefined ? drafts.ready() : [];
     setText('');
     setSending(true);
     try {
-      await sender.send(value);
+      let refs: readonly HikuPictureRef[] = retryPictures ?? [];
+      if (picked.length > 0 && conversationId) {
+        // Pictures first (each is uploaded into this chat), then the message that names them. A refused upload keeps
+        // the text and every picture where they were, with the reason under the thumbnails.
+        try {
+          refs = await uploadDraftPictures(conversationId, picked, drafts.markUploaded);
+        } catch (error) {
+          drafts.setError(error instanceof PictureUploadError ? error.text : HIKU_PICTURE_TEXT.failed);
+          setText(value);
+          return;
+        }
+        drafts.clear();
+      }
+      await sender.send(value, refs);
     } catch (error) {
       noteRefusal(error);
     } finally {
@@ -323,12 +351,14 @@ export function AskHikuPage() {
   const startChat = async (value: string) => {
     setSending(true);
     setHomeError(null);
+    // M047 pasted pictures: the ones ready now go into the new chat once it exists, before the message that names them.
+    const picked = drafts.ready();
     // The character shrinks into the new chat's waiting row (a View Transition where the browser has
     // one and motion is allowed; otherwise the row simply appears).
     // Never after the chat has opened (a transition's update runs a frame later).
     let over = false;
     const begin = () => {
-      if (!over && !openChat.current) setStarting({ text: value, kind });
+      if (!over && !openChat.current) setStarting({ text: value !== '' ? value : HIKU_PICTURE_TEXT.startingLabel(picked.length), kind });
     };
     type Transition = { ready?: Promise<unknown>; finished?: Promise<unknown>; updateCallbackDone?: Promise<unknown> };
     const doc = document as Document & { startViewTransition?: (update: () => void) => Transition };
@@ -362,14 +392,36 @@ export function AskHikuPage() {
       const key = queryKeys.hikuConversation(prefix, conversation.id);
       const seed = emptyDetail(conversation);
       const clientMessageId = newClientMessageId();
+      let refs: HikuPictureRef[] = [];
+      if (picked.length > 0) {
+        try {
+          refs = await uploadDraftPictures(conversation.id, picked, drafts.markUploaded);
+        } catch (error) {
+          // The chat is made; the pictures that did upload stay on their thumbnails. Nothing is sent: the text and the
+          // pictures wait in the open chat, with the reason shown.
+          drafts.setError(error instanceof PictureUploadError ? error.text : HIKU_PICTURE_TEXT.failed);
+          over = true;
+          void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+          navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
+          return;
+        }
+      }
+      const pictureCard = refs.length > 0 ? picturesCardOf(refs) : null;
+      const shown = value === '' && pictureCard ? HIKU_PICTURES_ONLY_BODY : value;
       try {
-        const answer = await api.hikuSendMessage(conversation.id, { client_message_id: clientMessageId, text: value });
+        const answer = await api.hikuSendMessage(conversation.id, {
+          client_message_id: clientMessageId,
+          ...(value !== '' ? { text: value } : {}),
+          ...(refs.length > 0 ? { picture_ids: refs.map((r) => r.id) } : {}),
+        });
         const now = new Date().toISOString();
-        cache.client.setQueryData<HikuCachedDetail>(key, afterSend(addOptimistic(seed, clientMessageId, value, now), clientMessageId, answer));
+        cache.client.setQueryData<HikuCachedDetail>(key, afterSend(addOptimistic(seed, clientMessageId, shown, now, pictureCard), clientMessageId, answer));
+        if (refs.length > 0) drafts.clear();
       } catch (error) {
         noteRefusal(error);
         const now = new Date().toISOString();
-        cache.client.setQueryData<HikuCachedDetail>(key, failOptimistic(addOptimistic(seed, clientMessageId, value, now), clientMessageId, sendErrorText(error)));
+        cache.client.setQueryData<HikuCachedDetail>(key, failOptimistic(addOptimistic(seed, clientMessageId, shown, now, pictureCard), clientMessageId, sendErrorText(error)));
+        if (refs.length > 0) drafts.clear();
       }
       void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
       setText('');
@@ -408,8 +460,11 @@ export function AskHikuPage() {
   const retryLast = useMemo(() => {
     const lastUser = [...(detail?.messages ?? [])].reverse().find((m) => m.author === 'user' && !m.local);
     if (!lastUser?.body || active || block) return null;
-    const body = lastUser.body;
-    return () => void sendInChat(body);
+    // M047 pasted pictures: a message that carried pictures is sent again with the same pictures (a new copy of each
+    // is not needed: they are already in this chat).
+    const pictures = parsePicturesCard(lastUser.card);
+    const body = pictures.length > 0 && lastUser.body === HIKU_PICTURES_ONLY_BODY ? '' : lastUser.body;
+    return () => void sendInChat(body, pictures);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail, active, block]);
 
@@ -753,6 +808,7 @@ export function AskHikuPage() {
                 <div className={agentsOn ? 'min-h-10' : undefined}>{mine.chip}</div>
                 <Composer
                   mention={mine.mention}
+                  pictures={composerPictures}
                   attach={{
                     onFile: attachFile,
                     disabledReason: attachReason,
@@ -840,6 +896,7 @@ export function AskHikuPage() {
                 </>
               }
               mention={mine.mention}
+              pictures={composerPictures}
               extra={<div className="mt-3 flex flex-wrap justify-end gap-2">{mine.buttons}</div>}
               attention={mine.home}
               attentionOn={health.data ? (health.data.capabilities_on ?? []).includes('reads') : null}

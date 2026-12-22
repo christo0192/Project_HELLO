@@ -160,6 +160,7 @@ import type {
   HikuDigestResponse,
   HikuEventsResponse,
   HikuHealthResponse,
+  HikuPictureUploadResponse,
   HikuProgressResponse,
   HikuReportPrintResponse,
   HikuReportResponse,
@@ -1273,6 +1274,19 @@ export const api = {
       signal,
     });
   },
+  /** M047 pasted pictures: upload one picture into a chat (multipart, one field `file`), before the message that carries it. */
+  hikuUploadPicture: (conversationId: string, file: File, signal?: AbortSignal) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<HikuPictureUploadResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures`, {
+      method: 'POST',
+      body: form,
+      signal,
+    });
+  },
+  /** M047 pasted pictures: a stored picture's bytes (the page's own sign-in; the chat's owner only). */
+  hikuPicture: (conversationId: string, pictureId: string, signal?: AbortSignal) =>
+    apiClient.requestFile(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { signal }),
   /** Archive a chat (409 `busy_conversation` while a turn is active). */
   hikuArchiveConversation: (conversationId: string) =>
     request<HikuArchiveResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/archive`, { method: 'POST' }),

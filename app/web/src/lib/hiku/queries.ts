@@ -32,7 +32,8 @@ import {
 } from './cache';
 import type { HikuCachedDetail } from './cache';
 import type { HikuChoicesAnswerPayload } from './choices';
-import { HIKU_ALREADY_DONE_TEXT, HIKU_COPY, refusalText } from './copy';
+import { HIKU_ALREADY_DONE_TEXT, HIKU_COPY, HIKU_PICTURES_ONLY_BODY, refusalText } from './copy';
+import { parsePicturesCard, picturesCardOf } from './pictures';
 import { HikuPoller } from './poller';
 import type {
   HikuActionInfo,
@@ -40,6 +41,7 @@ import type {
   HikuConversationListResponse,
   HikuConversationSummary,
   HikuHealthResponse,
+  HikuPictureRef,
   HikuProgressResponse,
   HikuSendMessageResponse,
   HikuTurnInfo,
@@ -252,13 +254,21 @@ function setTurn(client: QueryClient, key: readonly unknown[], turn: HikuTurnInf
 export function useHikuSend(conversationId: string | null, cache: AppQueryClient) {
   const prefix = useQueryPrefix();
   const post = useCallback(
-    async (clientMessageId: string, text: string) => {
+    async (clientMessageId: string, text: string, pictures: readonly HikuPictureRef[] = []) => {
       if (!conversationId) return;
       const { client } = cache;
       const key = queryKeys.hikuConversation(prefix, conversationId);
-      client.setQueryData<HikuCachedDetail>(key, (held) => (held ? addOptimistic(held, clientMessageId, text, new Date().toISOString()) : held));
+      // M047 pasted pictures: they travel as ids of pictures already uploaded; a pictures-only message shows no words.
+      const card = pictures.length > 0 ? picturesCardOf(pictures) : null;
+      client.setQueryData<HikuCachedDetail>(key, (held) =>
+        held ? addOptimistic(held, clientMessageId, text === '' && card ? HIKU_PICTURES_ONLY_BODY : text, new Date().toISOString(), card) : held,
+      );
       try {
-        const answer = await api.hikuSendMessage(conversationId, { client_message_id: clientMessageId, text });
+        const answer = await api.hikuSendMessage(conversationId, {
+          client_message_id: clientMessageId,
+          ...(text !== '' ? { text } : {}),
+          ...(pictures.length > 0 ? { picture_ids: pictures.map((p) => p.id) } : {}),
+        });
         client.setQueryData<HikuCachedDetail>(key, (held) => (held ? afterSend(held, clientMessageId, answer) : held));
       } catch (error) {
         client.setQueryData<HikuCachedDetail>(key, (held) =>
@@ -269,8 +279,17 @@ export function useHikuSend(conversationId: string | null, cache: AppQueryClient
     },
     [cache, conversationId, prefix],
   );
-  const send = useCallback((text: string) => post(newClientMessageId(), text), [post]);
-  const retry = useCallback((clientMessageId: string, text: string) => post(clientMessageId, text), [post]);
+  const send = useCallback((text: string, pictures: readonly HikuPictureRef[] = []) => post(newClientMessageId(), text, pictures), [post]);
+  const retry = useCallback(
+    (clientMessageId: string, text: string) => {
+      // A message that carried pictures is sent again with the same pictures (they are uploaded already).
+      const held = conversationId ? cache.client.getQueryData<HikuCachedDetail>(queryKeys.hikuConversation(prefix, conversationId)) : undefined;
+      const mine = held?.messages.find((m) => m.local && m.client_message_id === clientMessageId);
+      const pictures = parsePicturesCard(mine?.card);
+      return post(clientMessageId, pictures.length > 0 && text === HIKU_PICTURES_ONLY_BODY ? '' : text, pictures);
+    },
+    [cache, conversationId, post, prefix],
+  );
   /**
    * Calibration slice 1: answer the chat's choices. Shown at once as our message (the server's plain words
    * replace the preview); a refused answer leaves no message and rejects with the sentence the card shows.

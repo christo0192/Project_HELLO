@@ -49,6 +49,8 @@ export interface HikuHomeProps {
   agentsOn?: boolean | null;
   /** M047 slice M mount point: the composer's "@" menu. */
   mention?: ComponentProps<typeof Composer>['mention'];
+  /** M047 pasted pictures: the composer's pictures (absent: text only). */
+  pictures?: ComponentProps<typeof Composer>['pictures'];
 }
 
 /** The view-transition name the character shares with the new chat's waiting row. */
@@ -94,7 +96,7 @@ function useAttentionPlace(attentionOn: boolean | null | undefined, agentsOn: bo
   return { place, settled };
 }
 
-export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, attention, attentionOn, agentsOn, mention }: HikuHomeProps) {
+export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabledReason, notice, textareaRef, onStarter, extra, attention, attentionOn, agentsOn, mention, pictures }: HikuHomeProps) {
   const { place, settled } = useAttentionPlace(attention ? attentionOn : false, attention ? agentsOn : false);
   // A starter that fills the box is not typing (no listening for it).
   const fromStarter = useRef(false);
@@ -212,6 +214,7 @@ export function HikuHome({ text, onText, kind, onKind, onSend, sending, disabled
             rows={3}
             footer={false}
             mention={mention}
+            pictures={pictures}
           />
           {extra}
         </div>
