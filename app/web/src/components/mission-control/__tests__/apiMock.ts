@@ -47,7 +47,27 @@ const hoisted = vi.hoisted(() => {
     labelAshbyStage: vi.fn(),
     // The Overview's Ashby sync line (M045 S1w).
     getAshbyHealth: vi.fn(),
+    // The Overview's LiveKit Cloud usage card (0232). Answers an ok, below-70% month by default.
+    getLiveKitUsage: vi.fn(),
   };
+
+  /** The default LiveKit usage answer: ok, both meters below the 70% line. */
+  const livekitUsageOk = () =>
+    Promise.resolve({
+      state: 'ok',
+      month_start: '2026-12-01',
+      computed_at: '2026-12-10T12:00:00.000Z',
+      plan_label: 'ship',
+      warn_percent: 70,
+      alert_percent: 90,
+      level: 'ok',
+      worst_meter: 'sip',
+      webrtc: { used_minutes: 5113, phone_minutes: 5113, browser_minutes: 0, allowance_minutes: 150000, percent: 3.4, projected_percent: 10.5 },
+      sip: { used_minutes: 2942, allowance_minutes: 5000, percent: 58.8, projected_percent: 85.3 },
+      cloud_calls: 4583,
+      live_calls: 0,
+      startup_seconds: 19,
+    });
 
   const api = {
     getMe: fns.getMe,
@@ -72,6 +92,9 @@ const hoisted = vi.hoisted(() => {
     refreshAshbyStageCatalog: fns.refreshAshbyStageCatalog,
     labelAshbyStage: fns.labelAshbyStage,
     getAshbyHealth: fns.getAshbyHealth,
+    // A test may configure fns.getLiveKitUsage; left unconfigured (or reset) it answers the ok month.
+    getLiveKitUsage: (...args: unknown[]) =>
+      (fns.getLiveKitUsage as (...a: unknown[]) => unknown)(...args) ?? livekitUsageOk(),
   };
 
   return { api, fns, ApiError };

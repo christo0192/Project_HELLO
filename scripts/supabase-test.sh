@@ -1293,6 +1293,19 @@ fi
 log '0227: PASS - candidate bucket filter assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0232: LiveKit Cloud usage meter - the SIP and WebRTC sums, the start-up seconds, the selfhost exclusion,
+# live and abandoned attempts, the UTC month edge, the settings and livekit_target CHECKs, the posture and a
+# re-apply, in one rolled-back transaction.
+# =====================================================================
+log '0232: LiveKit Cloud usage meter assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-livekit-usage.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0232 LiveKit Cloud usage meter assertions FAILED.'
+  exit 1
+fi
+log '0232: PASS - LiveKit Cloud usage meter assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

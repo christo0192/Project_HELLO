@@ -137,6 +137,7 @@ import type {
   R1SettingsResponse,
   R1UsageResponse,
 } from './lib/r1-types';
+import type { LiveKitUsageResponse } from './lib/livekitUsage';
 import type {
   AshbyStageCatalogRefreshResponse,
   AshbyStageCatalogResponse,
@@ -460,6 +461,8 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   getR1Usage: () => request<R1UsageResponse>('/api/admin/r1/usage'),
+  /** 0232, admin only: month-to-date LiveKit Cloud usage against the plan allowances (read only). */
+  getLiveKitUsage: () => request<LiveKitUsageResponse>('/api/admin/livekit-usage'),
 
   // Screening
   startScreening: (candidateId: string) =>
