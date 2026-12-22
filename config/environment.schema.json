@@ -40,6 +40,8 @@
         "R1_IK_OFFERS": { "requiredInProduction": false, "secret": false },
         "R1_VERDICT_ALWAYS_ACTS": { "requiredInProduction": false, "secret": false },
         "R1_STAGED_ROLEPLAY_ENABLED": { "requiredInProduction": false, "secret": false },
+        "R1_STRUCTURED_BUILDER": { "requiredInProduction": false, "secret": false },
+        "R1_STRUCTURED_INTERVIEWS": { "requiredInProduction": false, "secret": false },
         "R1_RECORDING_S3_ENDPOINT": { "requiredInProduction": false, "secret": false },
         "R1_RECORDING_S3_REGION": { "requiredInProduction": false, "secret": false },
         "R1_RECORDING_S3_BUCKET": { "requiredInProduction": false, "secret": false },
