@@ -25,6 +25,7 @@ import { confirmCardAnchor, parseCard, type ConfirmCardData } from '../../lib/hi
 import type { ActionOutcome } from '../../lib/hiku/queries';
 import { HikuMark, type HikuMarkMood } from './Avatars';
 import { HikuText } from './HikuText';
+import { ReplyFeedback } from './ReplyFeedback';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
 import { DigestCard } from './cards/DigestCard';
@@ -361,6 +362,7 @@ export function MessageList(props: MessageListProps) {
               </span>
               <div className={cx('min-w-0 flex-1 pt-0.5', arrived(message) && 'hiku-reply-in')}>
                 <HikuBody message={message} props={props} isLast={isLast} />
+                <ReplyFeedback detail={detail} message={message} />
               </div>
             </article>
           );

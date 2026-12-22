@@ -92,6 +92,21 @@ export interface HikuMessage {
   created_at: string;
   /** Not in the API's view: set only on our own optimistic copy. */
   client_message_id?: string | null;
+  /** Reply feedback: the signed-in user's thumb on this Hiku reply, when the chat read says so. */
+  rating?: HikuRatingValue | null;
+  /** The note on a "not helpful" rating, when the chat read says so. */
+  rating_note?: string | null;
+}
+
+/** A thumb on a Hiku reply: helpful or not helpful. */
+export type HikuRatingValue = 'up' | 'down';
+
+/**
+ * `PUT /api/hiku/conversations/:id/messages/:messageId/rating` `{rating, note?}` and the matching DELETE: 200 with what is
+ * stored now (`null` after a clear). 400 `invalid_request`; 404 for a chat or reply that is not yours or is gone.
+ */
+export interface HikuRatingResponse {
+  rating: { value: HikuRatingValue; note: string | null; updated_at: string } | null;
 }
 
 /** The status of a running turn. At most one per events answer. */

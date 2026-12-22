@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AskHikuPage } from './AskHikuPage';
 import { ApiError } from '../lib/api-client';
 import { createAppQueryClient } from '../lib/query/client';
-import { HIKU_COPY, HIKU_UPLOAD_TEXT } from '../lib/hiku/copy';
+import { HIKU_COPY, HIKU_FEEDBACK_TEXT, HIKU_UPLOAD_TEXT } from '../lib/hiku/copy';
 import { resetUploadsForTests } from '../lib/hiku/uploads';
 import { resetDigestForTests } from '../lib/hiku/digest';
 import { GO_LIVE } from '../test/hikuServerFixtures';
@@ -39,6 +39,8 @@ const api = vi.hoisted(() => ({
   hikuArchiveConversation: vi.fn(),
   hikuRenameConversation: vi.fn(),
   hikuDeleteConversation: vi.fn(),
+  hikuRateReply: vi.fn(),
+  hikuClearReplyRating: vi.fn(),
   hikuUploadAttachment: vi.fn(),
   hikuDeclineAction: vi.fn(),
   hikuReportCsv: vi.fn(),
@@ -1621,5 +1623,189 @@ describe('AskHikuPage: a chat deleted in another tab, long names', () => {
     renderPage(`/ask-hiku/${CID}`);
     expect(await screen.findByRole('heading', { level: 1, name })).toHaveAttribute('dir', 'auto');
     expect(screen.getByRole('link', { name: new RegExp(name) }).querySelector('span[dir="auto"]')).not.toBeNull();
+
+describe('AskHikuPage: thumbs under a Hiku reply (reply feedback)', () => {
+  const helpfulButton = () => screen.getByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel });
+  const notHelpfulButton = () => screen.getByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel });
+  const stored = (value: 'up' | 'down', note: string | null = null) => ({ rating: { value, note, updated_at: T0 } });
+
+  it('puts two real buttons under each Hiku text reply, and none under our message, a card or a notice', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({
+      messages: [
+        message(1, { author: 'user', body: 'Hello' }),
+        message(2, { body: 'First answer.' }),
+        message(3, { kind: 'notice', author: 'system', body: 'Job description uploaded.' }),
+        message(4, { kind: 'error', body: 'Something went wrong on my side.' }),
+        message(5, { body: 'Second answer.' }),
+      ],
+      last_seq: 5,
+    }));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText('Second answer.')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel })).toHaveLength(2);
+    for (const b of [...screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel }), ...screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel })]) {
+      expect(b).toHaveAttribute('aria-pressed', 'false');
+      expect(b.tagName).toBe('BUTTON');
+    }
+    // Our own message holds none.
+    expect(within(screen.getByRole('article', { name: 'You said' })).queryByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel })).toBeNull();
+  });
+
+  it('says where a rating goes: in plain sight under the newest reply, and as the description of every group', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({ messages: [message(1, { body: 'Older answer.' }), message(2, { body: 'Newest answer.' })], last_seq: 2 }));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText('Newest answer.')).toBeInTheDocument();
+    const visible = screen.getAllByText(HIKU_FEEDBACK_TEXT.disclosure).filter((el) => !el.classList.contains('sr-only'));
+    expect(visible).toHaveLength(1);
+    const groups = screen.getAllByRole('group', { name: HIKU_FEEDBACK_TEXT.groupLabel });
+    expect(groups).toHaveLength(2);
+    for (const g of groups) expect(g).toHaveAccessibleDescription(HIKU_FEEDBACK_TEXT.disclosure);
+  });
+
+  it('shows the rating the chat read carries, on a reload of an old chat', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({
+      messages: [message(1, { body: 'Answer A.', rating: 'down', rating_note: 'Wrong week' }), message(2, { body: 'Answer B.', rating: 'up' })],
+      last_seq: 2,
+    }));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText('Answer B.')).toBeInTheDocument();
+    const [firstNot, secondNot] = screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel });
+    const [firstUp, secondUp] = screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel });
+    expect([firstNot, firstUp, secondNot, secondUp].map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'true']);
+    // A stored rating does not reopen the note box.
+    expect(screen.queryByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel })).toBeNull();
+  });
+
+  it('helpful: stored at once, pressed again it is taken back; the polite status says each', async () => {
+    api.hikuRateReply.mockResolvedValue(stored('up'));
+    api.hikuClearReplyRating.mockResolvedValue({ rating: null });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel }));
+    expect(api.hikuRateReply).toHaveBeenCalledWith(CID, 'm2', { rating: 'up' });
+    await waitFor(() => expect(helpfulButton()).toHaveAttribute('aria-pressed', 'true'));
+    expect(await screen.findByText(HIKU_FEEDBACK_TEXT.markedHelpful)).toBeInTheDocument();
+    await userEvent.click(helpfulButton());
+    expect(api.hikuClearReplyRating).toHaveBeenCalledWith(CID, 'm2');
+    await waitFor(() => expect(helpfulButton()).toHaveAttribute('aria-pressed', 'false'));
+    expect(await screen.findByText(HIKU_FEEDBACK_TEXT.cleared)).toBeInTheDocument();
+    expect(api.hikuRateReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('not helpful: stored, then the optional note; Save sends it, the rating stays either way', async () => {
+    api.hikuRateReply.mockResolvedValueOnce(stored('down')).mockResolvedValueOnce(stored('down', 'It named the wrong week.'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel }));
+    expect(api.hikuRateReply).toHaveBeenCalledWith(CID, 'm2', { rating: 'down' });
+    const box = await screen.findByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel });
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(box).toHaveAttribute('maxlength', '500');
+    expect(screen.getByText(new RegExp(HIKU_FEEDBACK_TEXT.noteHint.replace('.', '\\.')))).toBeInTheDocument();
+    await userEvent.type(box, '  It named   the wrong week. ');
+    await userEvent.click(screen.getByRole('button', { name: HIKU_FEEDBACK_TEXT.noteSave }));
+    expect(api.hikuRateReply).toHaveBeenLastCalledWith(CID, 'm2', { rating: 'down', note: 'It named the wrong week.' });
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel })).toBeNull());
+    expect(notHelpfulButton()).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText(HIKU_FEEDBACK_TEXT.noteSaved)).toBeInTheDocument();
+  });
+
+  it('Skip and Escape close the note box without a second request; the rating stays and focus returns to the button', async () => {
+    api.hikuRateReply.mockResolvedValue(stored('down'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel }));
+    await screen.findByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel });
+    await userEvent.click(screen.getByRole('button', { name: HIKU_FEEDBACK_TEXT.noteSkip }));
+    expect(screen.queryByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel })).toBeNull();
+    await waitFor(() => expect(notHelpfulButton()).toHaveFocus());
+    expect(notHelpfulButton()).toHaveAttribute('aria-pressed', 'true');
+    expect(api.hikuRateReply).toHaveBeenCalledTimes(1);
+
+    // Switching to helpful and back to not helpful opens the box again; Escape skips.
+    api.hikuRateReply.mockResolvedValue(stored('up'));
+    await userEvent.click(helpfulButton());
+    await waitFor(() => expect(helpfulButton()).toHaveAttribute('aria-pressed', 'true'));
+    api.hikuRateReply.mockResolvedValue(stored('down'));
+    await userEvent.click(notHelpfulButton());
+    const box = await screen.findByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel });
+    await userEvent.type(box, 'x{Escape}');
+    expect(screen.queryByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel })).toBeNull();
+    expect(notHelpfulButton()).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a note of only spaces is the same as Skip: nothing is sent', async () => {
+    api.hikuRateReply.mockResolvedValue(stored('down'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel }));
+    const box = await screen.findByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel });
+    await userEvent.type(box, '   ');
+    await userEvent.click(screen.getByRole('button', { name: HIKU_FEEDBACK_TEXT.noteSave }));
+    expect(screen.queryByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel })).toBeNull();
+    expect(api.hikuRateReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed press goes back with a plain sentence; a failed note keeps the box open with what was typed', async () => {
+    api.hikuRateReply.mockRejectedValueOnce(new ApiError('Server error', 500, 'hiku_error'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_FEEDBACK_TEXT.failed);
+    expect(helpfulButton()).toHaveAttribute('aria-pressed', 'false');
+
+    api.hikuRateReply.mockResolvedValueOnce(stored('down')).mockRejectedValueOnce(new ApiError('Server error', 500, 'hiku_error'));
+    await userEvent.click(notHelpfulButton());
+    const box = await screen.findByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel });
+    await userEvent.type(box, 'Wrong job');
+    await userEvent.click(screen.getByRole('button', { name: HIKU_FEEDBACK_TEXT.noteSave }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_FEEDBACK_TEXT.noteFailed);
+    expect(screen.getByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel })).toHaveValue('Wrong job');
+    expect(notHelpfulButton()).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a second press while one is in flight waits: one request, and the button says it is busy', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    api.hikuRateReply.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel }));
+    expect(helpfulButton()).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(notHelpfulButton());
+    await userEvent.click(helpfulButton());
+    expect(api.hikuRateReply).toHaveBeenCalledTimes(1);
+    expect(api.hikuClearReplyRating).not.toHaveBeenCalled();
+    await act(async () => { finish(stored('up')); });
+    await waitFor(() => expect(helpfulButton()).not.toHaveAttribute('aria-disabled'));
+    expect(helpfulButton()).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows no thumbs while the reply is still being written, and shows them when the turn ends', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({
+      messages: [message(1, { author: 'user', body: 'Go.' }), message(2, { body: 'Partway there.', turn_id: 't9' })],
+      last_seq: 2,
+      turn: { id: 't9', state: 'running', status: { kind: 'thinking' } },
+    }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => undefined));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText('Partway there.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel })).toBeNull();
+    expect(screen.queryByRole('group', { name: HIKU_FEEDBACK_TEXT.groupLabel })).toBeNull();
+  });
+
+  it('leaves older replies of a finished turn rateable while a later turn runs', async () => {
+    api.hikuGetConversation.mockResolvedValue(detail({
+      messages: [message(1, { body: 'Old answer.', turn_id: 't1' }), message(2, { author: 'user', body: 'More.' }), message(3, { body: 'Writing…', turn_id: 't9' })],
+      last_seq: 3,
+      turn: { id: 't9', state: 'running', status: { kind: 'thinking' } },
+    }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => undefined));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByText('Writing…')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel })).toHaveLength(1);
+  });
+
+  it('writes the stored rating into the chat\'s cache, so another visit shows it before the next read', async () => {
+    api.hikuRateReply.mockResolvedValue(stored('up'));
+    const { client } = renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel }));
+    await waitFor(() => expect(helpfulButton()).toHaveAttribute('aria-pressed', 'true'));
+    const held = client.getQueriesData<{ messages: HikuMessage[] }>({ queryKey: [] }).flatMap(([, data]) => data?.messages ?? []);
+    expect(held.find((m) => m.id === 'm2')?.rating).toBe('up');
   });
 });

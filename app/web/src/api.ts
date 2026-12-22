@@ -149,6 +149,8 @@ import type { IntegrityDecision } from './lib/r1-integrity';
 import type {
   HikuArchiveResponse,
   HikuRenameResponse,
+  HikuRatingResponse,
+  HikuRatingValue,
   HikuCancelResponse,
   HikuConfirmInput,
   HikuConversationDetailResponse,
@@ -1280,6 +1282,18 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ title }),
     }),
+  /** Set my thumb on one Hiku reply (`note` only with a "not helpful"; left out keeps the note a repeated "not helpful" had). */
+  hikuRateReply: (conversationId: string, messageId: string, body: { rating: HikuRatingValue; note?: string | null }) =>
+    request<HikuRatingResponse>(
+      `/api/hiku/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/rating`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+  /** Take my thumb off one Hiku reply (the same end state when there was none). */
+  hikuClearReplyRating: (conversationId: string, messageId: string) =>
+    request<HikuRatingResponse>(
+      `/api/hiku/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/rating`,
+      { method: 'DELETE' },
+    ),
   /** Delete my chat: it is hidden, never removed (409 `busy_conversation` while Hiku answers, 409 `card_waiting` while a card waits). 204. */
   hikuDeleteConversation: (conversationId: string) =>
     request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),

@@ -403,3 +403,27 @@ export const STICKY_REFUSALS: ReadonlySet<string> = new Set([
   'user_daily_limit',
   'global_daily_limit',
 ]);
+
+/**
+ * Reply feedback: the thumbs under each Hiku reply (owner's item "4"). The disclosure is the one sentence that
+ * says where a rating goes; it sits beside the buttons (and is read with them) and again at the note box.
+ */
+export const HIKU_FEEDBACK_TEXT = Object.freeze({
+  groupLabel: 'Rate this reply',
+  helpfulLabel: 'Mark this reply as helpful',
+  notHelpfulLabel: 'Mark this reply as not helpful',
+  helpfulTip: 'Helpful',
+  notHelpfulTip: 'Not helpful',
+  disclosure: 'Your rating, with this question and answer, is shared with HIKU admins to improve Hiku.',
+  markedHelpful: 'Marked as helpful.',
+  markedNotHelpful: 'Marked as not helpful.',
+  cleared: 'Rating removed.',
+  noteSaved: 'Note saved.',
+  noteLabel: 'What was wrong?',
+  noteHint: 'Optional. Up to 500 characters.',
+  noteSave: 'Save',
+  noteSkip: 'Skip',
+  noteMax: 500,
+  failed: 'Your rating was not saved. Try again.',
+  noteFailed: 'Your note was not saved. Try again.',
+});
