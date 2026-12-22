@@ -439,6 +439,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       db: () => readsDeps.db,
       dbReadsOn: () => config.capabilities.db_query,
       countCallsSince: (userId, tool, sinceIso) => readsDeps.countCallsSince(userId, tool, sinceIso),
+      toolTimeoutMs: config.toolTimeoutMs,
     },
     ...(config.engine === 'continuous' ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
     ...(reviewPart.toolDeps() ? { reviews: reviewPart.toolDeps()! } : {}),

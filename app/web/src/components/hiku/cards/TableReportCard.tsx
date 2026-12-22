@@ -4,21 +4,61 @@
  * scope="col", the first column as row headers, counts and shares right-aligned in tabular figures, zero shown
  * as 0, a dash where a share has no base, "n/a" where a count could not be read), then the footnotes as plain
  * text. Every word is the server's. On a narrow screen a table scrolls sideways inside its own box rather than
- * squeezing its figures; the box takes focus so the keyboard can scroll it.
+ * squeezing its figures; the box takes focus (so the keyboard can scroll it) ONLY while it really overflows, so a
+ * table that fits adds no empty tab stop. A share with no base is a dash with "no base" for a screen reader.
  */
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { cx } from '../../design/cx';
 import { tableCellText, type TableReportCardData, type TableReportTable } from '../../../lib/hiku/table-report';
 
+/** Does the box scroll sideways? Measured on mount and whenever its size changes. */
+function useOverflows(ref: RefObject<HTMLElement | null>): boolean {
+  const [overflows, setOverflows] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const measure = () => setOverflows(el.scrollWidth > el.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return overflows;
+}
+
+function CellText({ format, cell }: { format: 'text' | 'count' | 'percent'; cell: number | string | null }) {
+  const text = tableCellText(format, cell);
+  // The dash alone says nothing to a screen reader: "no base" is the reason there is no share.
+  if (cell === null && format === 'percent') {
+    return (
+      <>
+        <span aria-hidden="true">{text}</span>
+        <span className="sr-only">no base</span>
+      </>
+    );
+  }
+  return <>{text}</>;
+}
+
 function ReportTable({ table }: { table: TableReportTable }) {
   const id = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const overflows = useOverflows(box);
   return (
     <div className="space-y-1.5 break-inside-avoid">
       <h4 id={`${id}-title`} className="text-sm font-semibold text-ink">
         {table.title}
       </h4>
-      {/* The box scrolls on a narrow screen; it is focusable only so a keyboard user can scroll it. */}
-      <div role="region" aria-labelledby={`${id}-title`} tabIndex={0} className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-ink">
+      {/* The box scrolls on a narrow screen; it is a focus stop (a labelled region) only while it overflows, so a keyboard user can scroll it. */}
+      <div
+        ref={box}
+        {...(overflows ? { role: 'region', 'aria-labelledby': `${id}-title`, tabIndex: 0 } : {})}
+        className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+      >
         <table className="w-full border-collapse text-sm tabular-nums">
           <caption className="sr-only">{table.title}</caption>
           <thead>
@@ -39,18 +79,17 @@ function ReportTable({ table }: { table: TableReportTable }) {
               <tr key={`${String(row.cells[0])}-${i}`} className="border-b border-line last:border-b-0">
                 {row.cells.map((cell, k) => {
                   const column = table.columns[k];
-                  const text = tableCellText(column.format, cell);
                   const align = column.align === 'right' ? 'text-right' : 'text-left';
                   if (k === 0) {
                     return (
                       <th key={k} scope="row" className={cx('py-1.5 pr-4 align-top text-ink [overflow-wrap:anywhere]', align, row.total ? 'font-semibold' : 'font-normal')}>
-                        {text}
+                        <CellText format={column.format} cell={cell} />
                       </th>
                     );
                   }
                   return (
                     <td key={k} className={cx('whitespace-nowrap py-1.5 pl-4 align-top', align, cell === null ? 'text-ink-secondary' : 'text-ink', row.total && 'font-semibold')}>
-                      {text}
+                      <CellText format={column.format} cell={cell} />
                     </td>
                   );
                 })}

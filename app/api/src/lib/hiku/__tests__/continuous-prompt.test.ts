@@ -15,8 +15,8 @@ import { continuousSystemPrompt, createHikuRuntime, type HikuRuntimeHandle } fro
 import { ScriptedTurnDriver } from '../scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../session-store.js';
 
-/** Change only with the prompt, in the same commit, saying why. (M047 S5/S7: the REVIEWS paragraph and the CANDIDATES line on hearing calls. Ready-made reports: the READY-MADE REPORTS paragraph after READS: report.daily_funnel first when it covers the question, the app draws its tables, add the meaning, other tools stay free.) */
-const SYSTEM_CONTINUOUS_MD_SHA256 = '0d1f7e41318250961b7c47fc252cc978ee5b6358cc84dd7d07544af24d30b14f';
+/** Change only with the prompt, in the same commit, saying why. (M047 S5/S7: the REVIEWS paragraph and the CANDIDATES line on hearing calls. Ready-made reports: the READY-MADE REPORTS paragraph after READS: report.daily_funnel first when it covers the question, the app draws its tables, add the meaning, other tools stay free. S6: the older reports count people by the day they entered HIKU, report.daily_funnel counts the IST day; the paragraph names when the tool exists.) */
+const SYSTEM_CONTINUOUS_MD_SHA256 = '79dd806db34d1fa86f920975680899de7f33eb7938c889bd702a7abca5206553';
 
 /** The system.md lines the continuous prompt leaves out or rewrites, and why. */
 const LIFTED: ReadonlyArray<[string, string]> = [
@@ -77,9 +77,14 @@ describe('prompt/system-continuous.md', () => {
     expect(text).toContain('the stored copy first (application_progress.archive_reason,');
     expect(text).not.toContain('10 calls each per');
     // Ready-made reports: a fast path chosen when it fits, never a cage.
-    expect(text).toMatch(/^READY-MADE REPORTS: when report\.daily_funnel covers the question/m);
-    expect(text).toContain('so do not retype them or rebuild them with queries');
-    expect(text).toContain('with the other tools, as freely as ever');
+    const flat = text.replace(/\s+/g, ' ');
+    expect(text).toMatch(/^READY-MADE REPORTS: when report\.daily_funnel is among the enabled tools and covers the question/m);
+    expect(flat).toContain('so do not retype them or rebuild them with queries');
+    expect(flat).toContain('with the other tools, as freely as ever');
+    // S6: the older sentence is scoped, so the two rules do not contradict each other; no role wording in the paragraph.
+    expect(flat).toContain('The older reports (report.job_week, report.agent_performance, report.funnel, report.stakeholder_summary) count people by the day they ENTERED HIKU');
+    expect(flat).toContain('report.daily_funnel counts what happened on that IST day');
+    expect(text.slice(text.indexOf('READY-MADE REPORTS'), text.indexOf('NUMBERS:'))).not.toMatch(/admin|interviewer/i);
   });
 });
 

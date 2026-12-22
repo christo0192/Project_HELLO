@@ -51,6 +51,11 @@ export interface TableReportTable {
   title: string;
   columns: TableReportColumn[];
   rows: TableReportRow[];
+  /**
+   * The row labels of this table (except a total row's) are text from data (a stage name staff wrote in Ashby). The page
+   * draws them; the model's transcript of the card prints those rows by position and count only (B1).
+   */
+  labels_from_data?: true;
 }
 
 export interface TableReportCard {
@@ -66,6 +71,11 @@ export interface TableReportCard {
    * card on later turns. The page does not draw it.
    */
   model_note?: string;
+  /**
+   * Whole numbers the transcript keeps beside the tables (the "N more without an AI scorecard" figures): codes and
+   * integers only, never free text. The page does not draw them.
+   */
+  model_numbers?: Record<string, number>;
   tables: TableReportTable[];
   footnotes: string[];
 }
@@ -75,8 +85,11 @@ const REPORT_KEY_RE = /^[a-z][a-z0-9_]{0,40}$/;
 const BAD_TEXT = /[\u0000-\u001f\u007f\u2028\u2029]/;
 
 function okText(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.trim() !== '' && value.length <= max && !BAD_TEXT.test(value) && !value.includes('@');
+  // The at sign is refused in any width (NFKC folds the fullwidth one): text that could be an address never goes on a card.
+  return typeof value === 'string' && value.trim() !== '' && value.length <= max && !BAD_TEXT.test(value) && !value.normalize('NFKC').includes('@');
 }
+
+const NUMBER_KEY_RE = /^[a-z][a-z0-9_]{0,60}$/;
 
 function column(raw: unknown): TableReportColumn | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -130,7 +143,7 @@ export function buildTableReportCard(input: unknown): TableReportCard | null {
         }
         rows.push({ cells, ...(rr.total === true ? { total: true as const } : {}) });
       }
-      tables.push({ title: tt.title, columns, rows });
+      tables.push({ title: tt.title, columns, rows, ...(tt.labels_from_data === true ? { labels_from_data: true as const } : {}) });
     }
     const rawNotes = i.footnotes === undefined ? [] : i.footnotes;
     if (!Array.isArray(rawNotes) || rawNotes.length > TABLE_REPORT_LIMITS.footnotes) return null;
@@ -140,6 +153,17 @@ export function buildTableReportCard(input: unknown): TableReportCard | null {
       footnotes.push(n);
     }
     if (i.model_note !== undefined && !okText(i.model_note, TABLE_REPORT_LIMITS.text * 2)) return null;
+    let modelNumbers: Record<string, number> | undefined;
+    if (i.model_numbers !== undefined) {
+      if (!i.model_numbers || typeof i.model_numbers !== 'object' || Array.isArray(i.model_numbers)) return null;
+      const entries = Object.entries(i.model_numbers as Record<string, unknown>);
+      if (entries.length > 12) return null;
+      modelNumbers = {};
+      for (const [k, v] of entries) {
+        if (!NUMBER_KEY_RE.test(k) || typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 1e9) return null;
+        modelNumbers[k] = v;
+      }
+    }
     const card: TableReportCard = {
       type: TABLE_REPORT_CARD_TYPE,
       v: TABLE_REPORT_CARD_VERSION,
@@ -147,6 +171,7 @@ export function buildTableReportCard(input: unknown): TableReportCard | null {
       title: i.title,
       covers: i.covers as string,
       ...(typeof i.model_note === 'string' ? { model_note: i.model_note } : {}),
+      ...(modelNumbers && Object.keys(modelNumbers).length > 0 ? { model_numbers: modelNumbers } : {}),
       tables,
       footnotes,
     };
@@ -169,17 +194,22 @@ function cellText(format: TableColumnFormat, cell: TableCell): string {
 }
 
 /**
- * What the model reads of this card on LATER turns (render.ts): the numbers, once, compactly, one line
- * per table ("Funnel: Imported 120; Dialled 80 (67%); ..."), then a reminder that the app drew the tables.
- * Built from the stored card only, so it can never differ from what the user saw.
+ * What the model reads of this card on LATER turns (render.ts): the numbers, once, compactly, one line per table
+ * ("Funnel [Candidates / Share of previous step]: Imported 120; Dialled 80 (67%); ..."), the card's own extra numbers,
+ * then a reminder that the app drew the tables. Built from the stored card only, so it can never differ from what the
+ * user saw. TEXT FROM DATA never goes in: the rows of a `labels_from_data` table print as "#1 5; #2 2" (position and
+ * count), because a stage name is text staff wrote in Ashby and the model reads such text only inside untrusted blocks.
  */
 export function tableReportTranscript(card: unknown): string {
   const built = buildTableReportCard(card);
   if (!built) return 'report card';
   const tables = built.tables.map((t) => {
+    let position = 0;
     const rows = t.rows.map((r) => {
       const [first, ...rest] = r.cells;
-      const label = cellText(t.columns[0].format, first);
+      const fromData = t.labels_from_data === true && r.total !== true;
+      position += fromData ? 1 : 0;
+      const label = fromData ? `#${position}` : cellText(t.columns[0].format, first);
       const figures = rest.map((c, k) => {
         const col = t.columns[k + 1];
         return col.format === 'percent' ? `(${cellText('percent', c)})` : cellText(col.format, c);
@@ -189,5 +219,6 @@ export function tableReportTranscript(card: unknown): string {
     const heads = t.columns.slice(1).map((c) => c.label).join(' / ');
     return `${t.title}${heads ? ` [${heads}]` : ''}: ${rows.join('; ')}`;
   });
-  return `report card shown to the user, drawn by the app (do not retype it): ${built.title}. ${built.model_note ?? 'period and scope as drawn'}. ${tables.join('. ')}.`;
+  const numbers = built.model_numbers ? Object.entries(built.model_numbers).map(([k, v]) => `${k}=${v}`).join(', ') : '';
+  return `report card shown to the user, drawn by the app (do not retype it): ${built.title}. ${built.model_note ?? 'period and scope as drawn'}. ${tables.join('. ')}.${numbers ? ` Also: ${numbers}.` : ''}`;
 }

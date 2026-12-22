@@ -376,16 +376,23 @@ describe('catalog: the hiku_read views as migrations 0201, 0223, 0229 and 0236 c
 
   it('0236 adds only new views (it replaces none), keeps the 0198 rule verbatim, and hides a blocked candidate and untracked applications', () => {
     expect(parse(MIGRATION_0236).map((v) => v.name)).toEqual(['ashby_stages', 'ta_decisions']);
-    // The rule is candidate_ta_decisions' own, line for line (0198's file is the source).
-    const rule198 = readFileSync(path.join(REPO, 'app/supabase/migrations/0198_candidate_ta_decision.sql'), 'utf8');
-    const conds = ["when p.status = 'Archived' then 'rejected'", "when p.status = 'Hired' then 'accepted'", "and coalesce(cc.stage_type, '') not in ('Archived', 'Lead')",
-      "and cc.milestone is distinct from 'archived'", "and cc.stage_id is distinct from coalesce(m.ai_screening_stage_id, l.external_stage_id)", "and cc.milestone is distinct from 'christy'",
-      'and (coalesce(mr.milestone_rank, 0) >= 1', 'or (cc.interview_plan_id = cp.interview_plan_id and cc.order_in_plan > cp.order_in_plan))'];
-    for (const c of conds) {
-      expect(rule198, c).toContain(c);
-      expect(MIGRATION_0236, c).toContain(c);
-    }
-    expect(MIGRATION_0236).toContain("left join (values ('christy', 0), ('r1', 1), ('r2', 2), ('r3', 3), ('r4', 4), ('r5', 5), ('reference', 6), ('offer', 7), ('hired', 8)) as mr (milestone, milestone_rank)");
+    // The rule is candidate_ta_decisions' own: the CASE of the LATEST migration that defines that function (0198 today; a later
+    // one that changes the rule must change this view's CASE too), compared as normalised text, comment lines and spacing aside.
+    const dir = path.join(REPO, 'app/supabase/migrations');
+    const definers = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()
+      .filter((f) => /create or replace function screening_v2\.candidate_ta_decisions\(/i.test(readFileSync(path.join(dir, f), 'utf8')));
+    expect(definers.length).toBeGreaterThan(0);
+    const caseOf = (sql: string): string => {
+      const m = /case\s+when p\.status = 'Archived' then 'rejected'[\s\S]*?else 'pending'\s+end/.exec(sql.replace(/--[^\n]*/g, ''));
+      return (m ? m[0] : '').replace(/\s+/g, ' ').trim();
+    };
+    const fromFunction = caseOf(readFileSync(path.join(dir, definers[definers.length - 1]), 'utf8'));
+    expect(fromFunction.length).toBeGreaterThan(300);
+    expect(caseOf(MIGRATION_0236)).toBe(fromFunction);
+    // The milestone ranks of the rule are the same list in both.
+    const ranks = (sql: string): string[] => [...sql.replace(/--[^\n]*/g, '').matchAll(/\('(christy|r[1-5]|reference|offer|hired)', (\d)\)/g)].map((m) => `${m[1]}=${m[2]}`);
+    expect(ranks(MIGRATION_0236)).toEqual(ranks(readFileSync(path.join(dir, definers[definers.length - 1]), 'utf8')));
+    expect(ranks(MIGRATION_0236)).toHaveLength(9);
     // The fences of 0198, inlined.
     for (const fence of ["l.provider = 'ashby'", "l.terminal_reason is distinct from 'subject_erasure'", "(l.terminal_state is null or l.candidate_id is not null)",
       "d.request_type in ('restrict', 'delete')", 'ashby_erased_application_links ea', "l.intake_type is distinct from 'r1_public_booking'"]) expect(MIGRATION_0236, fence).toContain(fence);

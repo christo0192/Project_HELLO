@@ -2,7 +2,7 @@
   "id": "u2-daily-funnel-job",
   "title": "The same funnel for one job, named in the user's own words",
   "purpose": "report.daily_funnel with a job_name: the tool finds the job on the user's own jobs list (Sales Program Advisor US) and runs the same definitions for it. Hiku makes one call, not a lookup of the job first and not hand-built queries; the reply names the job and adds meaning (invented counts: 14 imported, 11 dialled, 7 connected, 2 scored; 2 TA select decided today, both now in TA Screen, 1 TA rejected, 2 more archived without an AI scorecard). Compare tool calls, output tokens and time with the same question on main.",
-  "extended_by": "u1 (all jobs) and u3 (a question the report does not cover).",
+  "extended_by": "u1, u3, u4 and u5: the other report cases (all jobs, not covered, yesterday, the instruction in full).",
   "role": "admin",
   "first_name": "Dana",
   "expected_calls": 2,

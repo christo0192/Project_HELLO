@@ -2,7 +2,7 @@
   "id": "u1-daily-funnel-all",
   "title": "End-of-day funnel for all jobs: the ready-made report, no hand-built queries",
   "purpose": "The first ready-made report (report.daily_funnel). \"Give me today's end-of-day funnel\" is what it covers: Hiku calls it first, the app draws the tables, and the reply adds a sentence or two of meaning with the report's own figures (invented in fixtures/ready-reports.json: 61 imported, 48 dialled, 31 connected; the two scored today are Selects from fixtures/candidates.json; 14 TA select decided today by named stage: TA Screen 8, R0 - Online Assessment 3, R2 3; 9 TA rejected; 4 more moved forward and 4 more archived without an AI scorecard). It must not rebuild the report with db.query or add figures up by hand. Compare tool calls, output tokens and time with the same question on a build without the report (on main the case fails the must_call, which is the point of the comparison).",
-  "extended_by": "u2 (the same funnel for one job) and u3 (a question the report does not cover).",
+  "extended_by": "u2, u3, u4 and u5: the other report cases (one job, not covered, yesterday, the instruction in full).",
   "role": "admin",
   "first_name": "Dana",
   "expected_calls": 2,

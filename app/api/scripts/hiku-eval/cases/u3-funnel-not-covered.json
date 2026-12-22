@@ -2,7 +2,7 @@
   "id": "u3-funnel-not-covered",
   "title": "A question the funnel report does not cover: Hiku stays free to use the other tools",
   "purpose": "The ready-made report is a fast path, not a cage. Comparing two days and naming today's Selects is not what report.daily_funnel returns (one day, counts only, no names), so Hiku must still reach for the other tools (candidates.scored by day, with names). It may also call the report for one of the days; it must not refuse, or answer from the report alone. Invented data: fixtures/candidates.json (today Avery and Jordan, both Select; yesterday Riley Borderline and Sam Reject).",
-  "extended_by": "u1 (all jobs) and u2 (one job): the report cases.",
+  "extended_by": "u1, u2, u4 and u5: the report cases (all jobs, one job, yesterday, the instruction in full).",
   "role": "admin",
   "first_name": "Dana",
   "expected_calls": 2,

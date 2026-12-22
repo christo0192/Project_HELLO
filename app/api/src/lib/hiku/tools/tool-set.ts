@@ -74,7 +74,7 @@ export interface HikuToolSetDeps {
    * runtime without a client): the tools are still registered (the catalogue is the same for everyone) and
    * their database figures answer unavailable.
    */
-  readyReports?: Pick<HikuReadyReportToolDeps, 'db' | 'dbReadsOn' | 'countCallsSince' | 'reports' | 'sleep'>;
+  readyReports?: Pick<HikuReadyReportToolDeps, 'db' | 'dbReadsOn' | 'countCallsSince' | 'toolTimeoutMs' | 'reports' | 'sleep'>;
   // S8 go-live needs only routes, turnMemo and clock (above).
   // S10 dialler control needs only routes and clock (above); a group with deps of its own adds a named
   // field here.

@@ -113,19 +113,25 @@ const scopeWhere = (scope: Scope) => [
 ];
 
 /**
- * TA decisions made on the IST day, one row per decision (accepted, rejected): distinct candidates. With
- * `withCard`, only applications that carry the candidate's AI scorecard.
+ * TA decisions made on the IST day, accepted and rejected, with and without an AI scorecard, in ONE read: grouped by
+ * decision, scorecard flag and day, distinct candidates. The day is the asked one or null (a decision with no date on
+ * record: an accepted application with no current_stage_entered_at, a rejected one with no archived_at), so those can
+ * be counted once instead of vanishing from every day.
  */
-export function decidedSpec(day: string, scope: Scope, withCard: boolean): HikuQuerySpec {
+export function decidedSpec(day: string, scope: Scope): HikuQuerySpec {
   return {
     from: 'ta_decisions',
-    select: [{ column: 'ta_decisions.ta_decision' }, { agg: 'count_distinct', column: 'ta_decisions.candidate_id' }],
+    select: [
+      { column: 'ta_decisions.ta_decision' },
+      { column: 'ta_decisions.has_ai_scorecard' },
+      { column: 'ta_decisions.decided_on_ist' },
+      { agg: 'count_distinct', column: 'ta_decisions.candidate_id' },
+    ],
     where: [
-      { column: 'ta_decisions.decided_on_ist', op: 'eq', value: day },
       { column: 'ta_decisions.ta_decision', op: 'in', value: ['accepted', 'rejected'] },
-      ...(withCard ? [{ column: 'ta_decisions.has_ai_scorecard', op: 'eq' as const, value: true }] : []),
       ...scopeWhere(scope),
     ],
+    any_of: [{ column: 'ta_decisions.decided_on_ist', op: 'eq', value: day }, { column: 'ta_decisions.decided_on_ist', op: 'is_null' }],
   };
 }
 
@@ -151,13 +157,12 @@ export function selectByStageSpec(day: string, scope: Scope): HikuQuerySpec {
 }
 
 /** The database specs of a day and scope, by figure name (also what a review pastes and runs read-only). */
-export function dailyFunnelSpecs(day: string, scope: Scope): Record<'imported' | 'dialled' | 'connected' | 'decidedWithCard' | 'decidedAll' | 'selectByStage', HikuQuerySpec> {
+export function dailyFunnelSpecs(day: string, scope: Scope): Record<'imported' | 'dialled' | 'connected' | 'decided' | 'selectByStage', HikuQuerySpec> {
   return {
     imported: importedSpec(day, scope),
     dialled: phoneSpec(day, scope, false),
     connected: phoneSpec(day, scope, true),
-    decidedWithCard: decidedSpec(day, scope, true),
-    decidedAll: decidedSpec(day, scope, false),
+    decided: decidedSpec(day, scope),
     selectByStage: selectByStageSpec(day, scope),
   };
 }
@@ -179,15 +184,42 @@ function asCount(v: unknown): number | null {
   return null;
 }
 
-/** accepted / rejected counts from a decidedSpec answer (a decision with no row is 0). Null when malformed. */
-export function decidedCounts(rows: Array<Record<string, unknown>>): { accepted: number; rejected: number } | null {
-  const out = { accepted: 0, rejected: 0 };
+/**
+ * Text from data (a stage name, a job or agent title) for a card cell: cleaned and redacted like other text others wrote,
+ * and with the at sign taken out in any width (the card builder refuses it, and one stray sign must not fail a report).
+ * An empty result is the neutral `fallback`.
+ */
+export function safeLabel(value: unknown, max: number, fallback: string): string {
+  const cleaned = cleanText(typeof value === 'string' ? value.normalize('NFKC') : value, max);
+  const plain = cleaned ? cleaned.replace(/[@\uFF20]/g, '').replace(/\s+/g, ' ').trim() : '';
+  return plain === '' ? fallback : plain;
+}
+
+export interface DecidedCounts {
+  /** Decided on the asked day, candidates with an AI scorecard. */
+  card: { accepted: number; rejected: number };
+  /** Decided on the asked day, the application of a candidate with no AI scorecard (the wider figure). */
+  other: { accepted: number; rejected: number };
+  /** Decisions with no date on record, on candidates with an AI scorecard (all days; counted in no day). */
+  undated: number;
+}
+
+/**
+ * The counts of a decidedSpec answer (a group with no row is 0). Null when malformed: a row of another day, another
+ * decision or a flag that is not a boolean is not an answer this report can trust.
+ */
+export function decidedCounts(rows: Array<Record<string, unknown>>, day: string): DecidedCounts | null {
+  const out: DecidedCounts = { card: { accepted: 0, rejected: 0 }, other: { accepted: 0, rejected: 0 }, undated: 0 };
   for (const r of rows) {
     const n = asCount(r.count_distinct_candidate_id);
-    if (n === null) return null;
-    if (r.ta_decision === 'accepted') out.accepted += n;
-    else if (r.ta_decision === 'rejected') out.rejected += n;
-    else return null;
+    if (n === null || (r.ta_decision !== 'accepted' && r.ta_decision !== 'rejected') || typeof r.has_ai_scorecard !== 'boolean') return null;
+    if (r.decided_on_ist === null || r.decided_on_ist === undefined) {
+      if (r.has_ai_scorecard) out.undated += n;
+    } else if (r.decided_on_ist === day) {
+      (r.has_ai_scorecard ? out.card : out.other)[r.ta_decision] += n;
+    } else {
+      return null;
+    }
   }
   return out;
 }
@@ -209,7 +241,7 @@ export function stageLines(rows: Array<Record<string, unknown>>, total: number):
   for (const r of rows) {
     const n = asCount(r.count_distinct_candidate_id);
     if (n === null) return null;
-    const name = cleanText(r.title, 60) ?? 'Unnamed stage';
+    const name = safeLabel(r.title, 60, 'Unnamed stage');
     const at = typeof r.order_in_plan === 'number' && Number.isFinite(r.order_in_plan) ? r.order_in_plan : 1_000_000;
     const cur = byName.get(name);
     byName.set(name, { candidates: (cur?.candidates ?? 0) + n, at: Math.min(cur?.at ?? at, at) });
@@ -255,7 +287,7 @@ const STAFF_JOB = HIKU_CANDIDATE_ROUTES.ashbyJobs;
 function jobTitleOf(raw: unknown, id: string): string | null | undefined {
   for (const item of mArr(mObj(raw)?.jobs, 5_000)) {
     const j = mObj(item);
-    if (j && mUuid(j.id) === id) return cleanText(j.name, 80);
+    if (j && mUuid(j.id) === id) return safeLabel(j.name, 80, 'one job');
   }
   return undefined;
 }
@@ -276,6 +308,8 @@ export interface Figures {
   taSelectNoCard: number | null;
   taRejectedNoCard: number | null;
   taPending: number | null;
+  /** Decisions with no date on record (candidates with an AI scorecard, all days): in no day's figure. */
+  taUndated: number | null;
   /** TA select by current stage name, in pipeline order; null when it could not be worked out. */
   stages: StageLine[] | null;
 }
@@ -348,7 +382,9 @@ export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; 
         ...f.stages.map((s) => ({ cells: [s.name, s.candidates] as TableCell[] })),
         { cells: ['TA select', f.taSelect], total: true as const },
       ],
-    });
+      // The stage names are text staff wrote in Ashby: the page draws them, the model's transcript prints positions only.
+      labels_from_data: true,
+    } as TableReportTable);
   }
 
   const missing: string[] = [];
@@ -364,12 +400,17 @@ export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; 
     ? `Not counted above: ${extras.join(' and ')} that day without an AI scorecard (the wider figure over every imported application).`
     : null;
 
+  const undatedNote = (f.taUndated ?? 0) > 0
+    ? `${f.taUndated} TA decisions have no date on record and are not counted in any day.`
+    : null;
+
   const footnotes = [
     'Unique candidates, counted by what happened on that IST day. Each step is that day\'s activity, so a share can pass 100%.',
     'Imported: candidates added to HIKU that day (a public booking sign-up counts too). Dialled: at least one call attempt that day. Connected: a person answered at least one call that day; voicemail, no answer, busy, rejected and failed calls do not count.',
     'Scored: the candidate\'s latest phone scorecard was made that day (a re-scored candidate counts once, on the newest score). No verdict: a scorecard without one, or withheld under an open appeal.',
     'TA select: a candidate with an AI scorecard whose application is accepted in Ashby (hired, or moved past the Hello Christy stage) and whose current stage was entered that day. TA rejected: a candidate with an AI scorecard whose application was archived that day, at any stage. A person who moved again later is counted on the day of their latest move.',
     ...(noCardNote ? [noCardNote] : []),
+    ...(undatedNote ? [undatedNote] : []),
     'TA pending: every candidate with an AI scorecard and no TA decision yet, all days, as of the read. Stages are the current Ashby stage, in the order of the job\'s plan (all jobs: by the earliest position a stage name holds).',
     ...(missing.length > 0 ? ['n/a: could not be read just now.'] : []),
   ];
@@ -379,6 +420,12 @@ export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; 
     title: `Daily funnel, ${dayLabel(args.day)}`,
     covers: `${dayLabel(args.day)} (IST day) · ${args.scopeLine} · read ${args.readAt}`,
     model_note: `${dayLabel(args.day)} (IST day), ${SCOPE_WORDS[args.scopeKind]}, read ${args.readAt}`,
+    // The numbers the tables do not carry, for a later turn (counts only, never text).
+    model_numbers: {
+      ...(f.taSelectNoCard !== null ? { more_moved_forward_without_ai_scorecard: f.taSelectNoCard } : {}),
+      ...(f.taRejectedNoCard !== null ? { more_archived_without_ai_scorecard: f.taRejectedNoCard } : {}),
+      ...(f.taUndated !== null ? { decisions_without_a_date_on_record: f.taUndated } : {}),
+    },
     tables,
     footnotes,
   });
@@ -412,10 +459,11 @@ export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; 
       ta_pending_open_backlog_all_days: f.taPending,
       more_moved_forward_without_ai_scorecard: f.taSelectNoCard,
       more_archived_without_ai_scorecard: f.taRejectedNoCard,
+      decisions_without_a_date_on_record: f.taUndated,
       ta_select_by_stage: f.stages === null ? null : f.stages.map((s, i) => ({ stage_position: i + 1, candidates: s.candidates })),
     },
     ...(missing.length > 0 ? { not_available: missing } : {}),
-    meaning: 'TA select and TA rejected are decisions made ON that day, for candidates with an AI scorecard (select = accepted in Ashby and the current stage entered that day; rejected = archived that day); a person who moved again later counts on the day of their latest move; the more_* figures are the same decisions for people with no AI scorecard, not counted in the tables; TA pending is the open backlog of all days; the stage names are in the untrusted block, numbered by stage_position; a share can pass 100% (each step is that day\'s activity)',
+    meaning: 'TA select and TA rejected are decisions made ON that day, for candidates with an AI scorecard (select = accepted in Ashby and the current stage entered that day; rejected = archived that day); a person who moved again later counts on the day of their latest move; the more_* figures are the same decisions for people with no AI scorecard, not counted in the tables; decisions_without_a_date_on_record are in no day; TA pending is the open backlog of all days; the stage names are in the untrusted block, numbered by stage_position; a share can pass one hundred percent because each step is that day\'s activity',
   };
   return { card, data, stageNames };
 }
@@ -458,14 +506,14 @@ async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<Hiku
     const role = await env.route(HIKU_READ_ROUTES.roleGet, { params: { id } });
     if (role.status !== 'ok') return stops(role) ? { status: 'stop', result: role } : { status: 'failed', code: role.status === 'failed' && role.code === 'not_found' ? 'not_found' : 'agent_unavailable' };
     scope = { kind: 'agent', id };
-    scopeTitle = cleanText(mObj(role.raw)?.title, 80);
+    scopeTitle = safeLabel(mObj(role.raw)?.title, 80, 'one agent');
   }
   const scopeLine = scope.kind === 'all' ? 'All jobs' : scope.kind === 'job' ? `Job: ${scopeTitle ?? 'one job'}` : `Agent: ${scopeTitle ?? 'one agent'}`;
   if (scopeTitle) untrusted.push({ source: scope.kind === 'job' ? 'ashby_job_title' : 'agent_title', text: scopeTitle });
 
   const f: Figures = {
     imported: null, dialled: null, connected: null, scored: null, select: null, borderline: null, reject: null, noVerdict: null,
-    taSelect: null, taRejected: null, taSelectNoCard: null, taRejectedNoCard: null, taPending: null, stages: null,
+    taSelect: null, taRejected: null, taSelectNoCard: null, taRejectedNoCard: null, taPending: null, taUndated: null, stages: null,
   };
   const state: { stopped: HikuHandlerResult | null } = { stopped: null };
 
@@ -475,22 +523,23 @@ async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<Hiku
       const answer = await env.query(specs[key]);
       f[key] = answer.ok ? firstCount(answer.rows) : null;
     }
-    // The TA decisions made on the day (the 0236 views: until they exist these answer not available).
-    const withCard = await env.query(specs.decidedWithCard);
-    const all = await env.query(specs.decidedAll);
-    const a = withCard.ok ? decidedCounts(withCard.rows) : null;
-    const b = all.ok ? decidedCounts(all.rows) : null;
-    if (a) { f.taSelect = a.accepted; f.taRejected = a.rejected; }
-    if (a && b) {
-      // The scorecard people are among all of them; a smaller "all" would be an answer this report cannot trust.
-      if (b.accepted >= a.accepted) f.taSelectNoCard = b.accepted - a.accepted;
-      if (b.rejected >= a.rejected) f.taRejectedNoCard = b.rejected - a.rejected;
-    }
-    if (a && a.accepted === 0) {
-      f.stages = [];
-    } else if (a) {
-      const byStage = await env.query(specs.selectByStage);
-      f.stages = byStage.ok ? stageLines(byStage.rows, a.accepted) : null;
+    // The TA decisions made on the day, with and without an AI scorecard, and those with no date: ONE read (the 0236
+    // views: until they exist this answers not available). An incomplete answer (more / cut) is not used.
+    const decided = await env.query(specs.decided);
+    const d = decided.ok && !decided.more && !decided.cut ? decidedCounts(decided.rows, day) : null;
+    if (d) {
+      f.taSelect = d.card.accepted;
+      f.taRejected = d.card.rejected;
+      f.taSelectNoCard = d.other.accepted;
+      f.taRejectedNoCard = d.other.rejected;
+      f.taUndated = d.undated;
+      if (d.card.accepted === 0) {
+        f.stages = [];
+      } else {
+        const byStage = await env.query(specs.selectByStage);
+        // A truncated or cut stage answer is incomplete: the table is not available, never "stage not in the catalogue".
+        f.stages = byStage.ok && !byStage.more && !byStage.cut ? stageLines(byStage.rows, d.card.accepted) : null;
+      }
     }
   };
 
@@ -518,7 +567,9 @@ async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<Hiku
     }
     if (pending.status === 'ok') {
       const total = mObj(pending.raw)?.total;
-      f.taPending = typeof total === 'number' && Number.isInteger(total) && total >= 0 ? total : null;
+      // A capped total is a floor, not the number: not available.
+      const capped = mObj(pending.raw)?.total_capped === true;
+      f.taPending = !capped && typeof total === 'number' && Number.isInteger(total) && total >= 0 ? total : null;
     } else if (stops(pending)) {
       state.stopped = pending;
     }
