@@ -16,6 +16,8 @@ import { OverflowMenu } from '../design/OverflowMenu';
 import type { OverflowMenuItem } from '../design/OverflowMenu';
 import { BucketFormDialog } from './BucketFormDialog';
 import { bucketErrorWords, refreshBuckets, useBuckets } from '../../lib/buckets';
+import { markCandidateListsStale } from '../../lib/query/candidates';
+import { useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
 import { useAuthUserId } from '../../lib/auth';
 import type { BucketColour, BucketForCandidate } from '../../lib/buckets-types';
 
@@ -59,12 +61,16 @@ export function AddToBucketBulk({ candidateIds, onAdded, onMessage, excludeId = 
   const setMessage = onMessage;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const mine = buckets.filter((b) => b.mine && b.id.toLowerCase() !== excludeId);
+  // A list filtered by a bucket shows other people after any change to its members.
+  const { client } = useAppQueryClient();
+  const prefix = useQueryPrefix();
 
   const addTo = useCallback(
     async (id: string, name: string) => {
       setMessage(null);
       try {
         const done = await api.editBucketMembers(id, { add: candidateIds });
+        markCandidateListsStale(client, prefix);
         setMessage({ text: addedLine(done.added, done.skipped, name), tone: 'ok', openId: id, openName: name });
         void refreshBuckets(owner);
         onAdded();
@@ -72,7 +78,7 @@ export function AddToBucketBulk({ candidateIds, onAdded, onMessage, excludeId = 
         setMessage({ text: bucketErrorWords(error, 'These candidates were not added. Try again.'), tone: 'error' });
       }
     },
-    [candidateIds, onAdded, owner, setMessage],
+    [candidateIds, client, onAdded, owner, prefix, setMessage],
   );
 
   if (state !== 'ready') return null;
@@ -88,6 +94,7 @@ export function AddToBucketBulk({ candidateIds, onAdded, onMessage, excludeId = 
 
   async function create(name: string, colour: BucketColour) {
     const made = await api.createBucket({ name, colour, candidate_ids: candidateIds });
+    markCandidateListsStale(client, prefix);
     setDialog(false);
     setMessage({ text: addedLine(made.added, made.skipped, made.bucket.name), tone: 'ok', openId: made.bucket.id, openName: made.bucket.name });
     void refreshBuckets(owner);
@@ -129,6 +136,8 @@ export function AddToBucketOne({ candidateId, onChanged }: AddToBucketOneProps) 
   const [dialog, setDialog] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const { client } = useAppQueryClient();
+  const prefix = useQueryPrefix();
 
   const load = useCallback(async () => {
     try {
@@ -149,6 +158,7 @@ export function AddToBucketOne({ candidateId, onChanged }: AddToBucketOneProps) 
     setError(null);
     try {
       await api.editBucketMembers(id, inBucket ? { remove: [candidateId] } : { add: [candidateId] });
+      markCandidateListsStale(client, prefix);
       await load();
       void refreshBuckets(owner);
       onChanged?.();
@@ -159,6 +169,7 @@ export function AddToBucketOne({ candidateId, onChanged }: AddToBucketOneProps) 
 
   async function create(name: string, colour: BucketColour) {
     await api.createBucket({ name, colour, candidate_ids: [candidateId] });
+    markCandidateListsStale(client, prefix);
     setDialog(false);
     await load();
     void refreshBuckets(owner);

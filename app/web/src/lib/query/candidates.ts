@@ -91,3 +91,12 @@ export function markCandidateAdded(client: QueryClient, prefix: QueryPrefix): vo
   void client.invalidateQueries({ queryKey: areaKeys.candidates(prefix), refetchType: 'none' });
   void client.invalidateQueries({ queryKey: areaKeys.dashboard(prefix), refetchType: 'none' });
 }
+
+/**
+ * After a bucket's members change (added, removed, moved, a new bucket made with people, a bucket deleted):
+ * a Candidates list filtered by a bucket (0227) shows other people now, so every list read is marked stale.
+ * Nothing is read now; the list reads again when it is next shown.
+ */
+export function markCandidateListsStale(client: QueryClient, prefix: QueryPrefix): void {
+  void client.invalidateQueries({ queryKey: areaKeys.candidates(prefix), refetchType: 'none' });
+}
