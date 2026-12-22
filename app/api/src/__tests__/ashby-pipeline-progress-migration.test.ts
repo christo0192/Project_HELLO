@@ -333,6 +333,8 @@ describe('0138 shape', () => {
       '0235_whatsapp_sim_fixes.sql',
       // 0236_hiku_read_ta_decisions.sql (Ask Hiku ready-made reports) adds two NEW hiku_read views over these tables and alters none of them.
       '0236_hiku_read_ta_decisions.sql',
+      // 0242_hiku_documents.sql (Ask Hiku documents) adds one NEW table, screening_v2.hiku_documents, and alters none of these.
+      '0242_hiku_documents.sql',
     ]);
   });
 

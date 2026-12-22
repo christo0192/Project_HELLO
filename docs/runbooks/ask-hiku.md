@@ -110,6 +110,7 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_WRITES_ENABLED` | off | Draft writes (create, change, copy agents; set scorecards; the JD upload), each read back after saving. Built (S6). |
 | `HIKU_REPORTS_ENABLED` | off | Job, agent and funnel reports with CSV and print. Built (S7). |
 | `HIKU_BUCKETS_ENABLED` | off | Candidate buckets: `bucket.create` and `bucket.add_candidates`, each after one click on a card (15). `bucket.list` is a plain read and needs only `HIKU_READS_ENABLED`. |
+| `HIKU_DOCUMENTS_ENABLED` | off | Documents: `doc.create`, `doc.update` and `doc.get`. Hiku writes a designed page (HTML, CSS, inline SVG) that the chat shows in a sandboxed frame without scripts; the person downloads it as PDF, PNG or HTML. The source is stored in `hiku_documents` (0242), read only through `GET /api/hiku/documents/:id` by the chat's owner. Continuous engine only (the tools do not exist on the step engine). |
 | `HIKU_REVIEWS_ENABLED` | off | Hiku's own review of a candidate's screening call: `review.start` and `review.results`, admins only, continuous engine only (14.3). Needs `HIKU_ENGINE=continuous`. |
 | `HIKU_REVIEW_CONCURRENCY` | 1 (at most 2) | Reviews run at once on the brain, out of its 3 slots shared with the chat. |
 | `HIKU_REVIEW_DAILY_USD` | 3 | USD of reviews per IST day (about 25). Counted in the global daily figure the chat budget uses. |
