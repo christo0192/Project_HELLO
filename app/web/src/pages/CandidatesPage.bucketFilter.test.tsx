@@ -475,7 +475,12 @@ describe('a bucket as a filter, after the first answer (review 670 S1-S3)', () =
       .mockResolvedValueOnce({ buckets: [bucket(STRONG, 'Strong on APIs')] })
       .mockResolvedValue({ buckets: [bucket(STRONG, 'Strong on APIs'), bucket(FRESH, 'Just made', { size: 0 })] });
     renderPage(`/candidates?bucket=${FRESH}`);
-    const activeLine = await waitFor(() => document.querySelector('[data-active-filters]') as HTMLElement);
+    // The chip waits until a fresh read of the person's buckets says what this one is (0228).
+    const activeLine = await waitFor(() => {
+      const line = document.querySelector('[data-active-filters]') as HTMLElement | null;
+      expect(line).not.toBeNull();
+      return line!;
+    });
     expect(await within(activeLine).findByText('Bucket: Just made')).toBeInTheDocument();
     expect(screen.queryByText('This bucket is not available')).not.toBeInTheDocument();
     expect(screen.queryByText(/may have been deleted/)).not.toBeInTheDocument();

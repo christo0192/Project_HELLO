@@ -1307,7 +1307,9 @@ export const api = {
     }),
   // ── Candidate buckets (DESIGN.md). A 404 / 403 / network error on the two reads means "not on this API". ──
   listBuckets: (signal?: AbortSignal) => request<BucketListResponse>('/api/buckets', { signal }),
-  createBucket: (body: { name: string; colour?: BucketColour; candidate_ids?: string[] }) =>
+  createBucket: (
+    body: { name: string; colour?: BucketColour; candidate_ids?: string[] } | { name: string; colour?: BucketColour; rule_params: string },
+  ) =>
     request<BucketCreateResponse>('/api/buckets', { method: 'POST', body: JSON.stringify(body) }),
   updateBucket: (id: string, body: { name?: string; colour?: BucketColour }) =>
     request<{ bucket: Bucket }>(`/api/buckets/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
