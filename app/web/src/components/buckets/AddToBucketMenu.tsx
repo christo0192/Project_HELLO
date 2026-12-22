@@ -8,6 +8,9 @@
  *
  * Both use the shared design menu (keyboard, Escape, focus return) and the one name-and-colour dialog.
  * Nothing is drawn on an API without buckets. A refusal is said in words next to the button.
+ *
+ * Only picked buckets are offered (0228): a bucket that fills itself takes nobody by hand. If the list was read
+ * before one became that (422 `auto_bucket`), the refusal is said and the list is read again.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -15,13 +18,19 @@ import { api } from '../../api';
 import { OverflowMenu } from '../design/OverflowMenu';
 import type { OverflowMenuItem } from '../design/OverflowMenu';
 import { BucketFormDialog } from './BucketFormDialog';
-import { bucketErrorWords, refreshBuckets, useBuckets } from '../../lib/buckets';
+import { bucketErrorWords, isPickedBucket, refreshBuckets, useBuckets } from '../../lib/buckets';
 import { markCandidateListsStale } from '../../lib/query/candidates';
 import { useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
 import { useAuthUserId } from '../../lib/auth';
 import type { BucketColour, BucketForCandidate } from '../../lib/buckets-types';
 
 const NEW_KEY = 'new';
+
+/** A bucket that fills itself refused a hand edit: the list held is out of date. */
+function isAutoRefusal(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === 'auto_bucket' || message === 'auto_bucket';
+}
 
 function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -60,7 +69,7 @@ export function AddToBucketBulk({ candidateIds, onAdded, onMessage, excludeId = 
   const [dialog, setDialog] = useState(false);
   const setMessage = onMessage;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const mine = buckets.filter((b) => b.mine && b.id.toLowerCase() !== excludeId);
+  const mine = buckets.filter((b) => b.mine && isPickedBucket(b) && b.id.toLowerCase() !== excludeId);
   // A list filtered by a bucket shows other people after any change to its members.
   const { client } = useAppQueryClient();
   const prefix = useQueryPrefix();
@@ -75,6 +84,7 @@ export function AddToBucketBulk({ candidateIds, onAdded, onMessage, excludeId = 
         void refreshBuckets(owner);
         onAdded();
       } catch (error) {
+        if (isAutoRefusal(error)) void refreshBuckets(owner);
         setMessage({ text: bucketErrorWords(error, 'These candidates were not added. Try again.'), tone: 'error' });
       }
     },
@@ -130,7 +140,7 @@ export interface AddToBucketOneProps {
 }
 
 export function AddToBucketOne({ candidateId, onChanged }: AddToBucketOneProps) {
-  const { state } = useBuckets();
+  const { state, buckets } = useBuckets();
   const owner = useAuthUserId();
   const [mine, setMine] = useState<BucketForCandidate['mine'] | null>(null);
   const [dialog, setDialog] = useState(false);
@@ -163,6 +173,10 @@ export function AddToBucketOne({ candidateId, onChanged }: AddToBucketOneProps) 
       void refreshBuckets(owner);
       onChanged?.();
     } catch (e) {
+      if (isAutoRefusal(e)) {
+        void refreshBuckets(owner);
+        void load();
+      }
       setError(bucketErrorWords(e, 'The bucket was not changed. Try again.'));
     }
   }
@@ -176,8 +190,10 @@ export function AddToBucketOne({ candidateId, onChanged }: AddToBucketOneProps) 
     onChanged?.();
   }
 
+  // The API lists picked buckets only; one the list held says is not picked is left out too.
+  const notPicked = new Set(buckets.filter((b) => !isPickedBucket(b)).map((b) => b.id.toLowerCase()));
   const items: OverflowMenuItem[] = [
-    ...mine.map((b) => ({
+    ...mine.filter((b) => !notPicked.has(b.id.toLowerCase())).map((b) => ({
       key: b.id,
       label: b.name,
       checked: b.in,

@@ -68,7 +68,8 @@ export function NotificationBell({ bell, align = 'left', variant = 'icon', onNav
     onNavigate?.();
     // A share is marked seen by opening the bucket; asking for the whole bucket here would also clear its comments.
     if (item.candidate_id) void bell.markSeen(item.bucket_id, item.candidate_id);
-    navigate(notificationTarget(item));
+    // The person's name rides along, so a chat of someone no longer listed (a bucket that fills itself) can name them.
+    navigate(notificationTarget(item), item.candidate_name ? { state: { candidateName: item.candidate_name } } : undefined);
   }
 
   return (

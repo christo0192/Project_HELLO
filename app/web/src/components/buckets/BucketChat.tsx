@@ -5,6 +5,11 @@
  *
  * One request at a time: a second press while one is in flight sends nothing. A failed post keeps what
  * was typed and says so. The thread is read again every 20 s and on focus, only while the page is visible.
+ *
+ * A bucket that fills itself (0228): someone who no longer matches its filters keeps their conversation, which
+ * everyone with access can still read; it says so above the messages and has no composer (a post answered
+ * 409 `not_matching` says the same and reads the thread again). Someone with no match and no messages is
+ * "not in this bucket".
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -14,7 +19,7 @@ import { TextArea } from '../design/Field';
 import { InlineNotice } from '../design/Notice';
 import { cx } from '../design/cx';
 import { useAuthUserId } from '../../lib/auth';
-import { MARKS, MARK_WORDS, bucketErrorWords, bucketTime, drafts, nudgeBell } from '../../lib/buckets';
+import { AUTO_WORDS, MARKS, MARK_WORDS, bucketErrorWords, bucketTime, drafts, noLongerMatchesWords, nudgeBell } from '../../lib/buckets';
 import type { BucketDraft } from '../../lib/buckets';
 import type { BucketMark, BucketMessage } from '../../lib/buckets-types';
 
@@ -63,6 +68,8 @@ export function MarkWord({ mark }: { mark: BucketMark }) {
 export function BucketChat({ bucketId, candidateId, candidateName, bucketName, onPosted, compact = false, className }: BucketChatProps) {
   const [messages, setMessages] = useState<BucketMessage[] | null>(null);
   const [canPost, setCanPost] = useState(false);
+  /** False: this person no longer matches the bucket's filters (a bucket that fills itself). */
+  const [matches, setMatches] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const person = useAuthUserId();
   const key = `${person}:${bucketId}:${candidateId}`;
@@ -72,7 +79,7 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
   const [sendError, setSendError] = useState<string | null>(null);
   const [open, setOpen] = useState(() => drafts.has(key));
   const sendingRef = useRef(false);
-  const logRef = useRef<HTMLOListElement | null>(null);
+  const logRef = useRef<HTMLDivElement | null>(null);
   const headingId = useId();
   const commentId = useId();
 
@@ -82,6 +89,7 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
     setHeldKey(key);
     setMessages(null);
     setCanPost(false);
+    setMatches(true);
     setLoadError(null);
     setMarkState(drafts.get(key)?.mark ?? null);
     setBodyState(drafts.get(key)?.body ?? '');
@@ -101,11 +109,13 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
       const answer = await api.getBucketThread(bucketId, candidateId);
       setMessages(Array.isArray(answer.messages) ? answer.messages : []);
       setCanPost(answer.can_post === true);
+      setMatches(answer.matches !== false);
       setLoadError(null);
       // Reading a thread marks its notifications seen on the server: the bell reads again.
       nudgeBell();
     } catch (error) {
-      setLoadError(bucketErrorWords(error, 'The conversation could not be loaded.'));
+      const status = (error as { status?: unknown } | null)?.status;
+      setLoadError(status === 404 ? AUTO_WORDS.notInBucket : bucketErrorWords(error, 'The conversation could not be loaded.'));
     }
   }, [bucketId, candidateId]);
 
@@ -152,7 +162,14 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
       onPosted?.();
       void read();
     } catch (error) {
-      setSendError(bucketErrorWords(error, 'Your message was not sent.'));
+      const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+      if (code === 'not_matching' || message === 'not_matching') {
+        // They stopped matching since the thread was read: say so in place of the composer, and read again.
+        setMatches(false);
+        void read();
+      } else {
+        setSendError(bucketErrorWords(error, 'Your message was not sent.'));
+      }
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -216,34 +233,43 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
         </InlineNotice>
       )}
 
+      {!matches && (
+        <p data-bucket-no-match="" role="status" className="mt-2 rounded-control bg-surface-secondary px-3 py-2 text-sm text-ink">
+          {noLongerMatchesWords(candidateName)}
+        </p>
+      )}
+
       {messages === null && !loadError && <p className="mt-3 text-sm text-ink-secondary">Loading the conversation…</p>}
 
-      {empty && !compact && <p className="mt-3 text-sm text-ink-secondary">No marks or comments yet.{canPost ? ' Be the first.' : ''}</p>}
+      {empty && !compact && <p className="mt-3 text-sm text-ink-secondary">No marks or comments yet.{canPost && matches ? ' Be the first.' : ''}</p>}
 
       {messages !== null && messages.length > 0 && (
-        <ol
+        // The log is a wrapper, so the messages stay a real list (an <ol> given role="log" orphans its <li>s).
+        <div
           ref={logRef}
           role="log"
           aria-label={`Conversation about ${candidateName}`}
-          className="mt-3 max-h-[26rem] min-h-0 space-y-3 overflow-y-auto overscroll-contain pr-1"
+          className="mt-3 max-h-[26rem] min-h-0 overflow-y-auto overscroll-contain pr-1"
         >
-          {messages.map((m) => (
-            <li key={m.id} data-bucket-message="" className="min-w-0">
-              <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="text-sm font-semibold text-ink">{m.author_name}</span>
-                {m.mine && <span className="text-meta text-ink-tertiary">(you)</span>}
-                <time dateTime={m.created_at} className="text-meta text-ink-tertiary">
-                  {bucketTime(m.created_at)}
-                </time>
-                {m.mark && <MarkWord mark={m.mark} />}
-              </p>
-              {m.body && <p className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-ink">{m.body}</p>}
-            </li>
-          ))}
-        </ol>
+          <ol className="space-y-3">
+            {messages.map((m) => (
+              <li key={m.id} data-bucket-message="" className="min-w-0">
+                <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-sm font-semibold text-ink">{m.author_name}</span>
+                  {m.mine && <span className="text-meta text-ink-tertiary">(you)</span>}
+                  <time dateTime={m.created_at} className="text-meta text-ink-tertiary">
+                    {bucketTime(m.created_at)}
+                  </time>
+                  {m.mark && <MarkWord mark={m.mark} />}
+                </p>
+                {m.body && <p className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-ink">{m.body}</p>}
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
 
-      {canPost && (
+      {canPost && matches && (
         <form
           className={cx('space-y-2.5', compact ? 'mt-3' : 'mt-4 border-t border-line-strong pt-3')}
           onSubmit={(event) => {
@@ -266,7 +292,7 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
           )}
         </form>
       )}
-      {messages !== null && !canPost && !loadError && (
+      {messages !== null && !canPost && matches && !loadError && (
         <p className="mt-3 text-label text-ink-tertiary">You can read this conversation but not add to it.</p>
       )}
     </section>
