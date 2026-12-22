@@ -860,7 +860,9 @@ describe('OpenAPI document integrity', () => {
     // M054 (0231, TA replies to WhatsApp chats, dark) adds FIVE under /api/whatsapp:
     //   conversations/{threadId}/reply-state, .../reply, .../handback, staff-reply/settings and
     //   staff-reply/switch. Inline bodies, no new schema. 283 + 5 = 288.
-    expect(Object.keys(paths).length).toBe(288);
+    // The LiveKit Cloud usage warning (0232) adds ONE admin read: GET /api/admin/livekit-usage
+    //   (inline body, no new schema). 288 + 1 = 289.
+    expect(Object.keys(paths).length).toBe(289);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

@@ -51,6 +51,7 @@ import {
   countTone,
 } from '../design';
 import { MetricStrip } from '../design/MetricStrip';
+import { LiveKitUsageCard } from './LiveKitUsageCard';
 import type { MetricItem } from '../design/MetricStrip';
 import { BarList, LineChart } from '../charts';
 import { countPerDay, formatDayTime } from '../charts/dates';
@@ -271,6 +272,9 @@ export function OverviewSection() {
           )}
         </div>
       </div>
+
+      {/* 0232: LiveKit Cloud usage against the plan, the first panel (its own read and Retry). */}
+      <LiveKitUsageCard />
 
       <GlassPanel level="ruled" padding="none" className="overflow-hidden border-b border-line-strong">
         <MetricStrip
