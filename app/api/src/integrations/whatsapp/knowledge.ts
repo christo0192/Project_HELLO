@@ -69,16 +69,16 @@ export interface KnowledgeTrace {
 }
 
 // Each rule is a note in the USER json (like TAP_RULE and TEAM_NOTE), sent only when knowledge is.
-export const KNOWLEDGE_RULE_CHRISTY = 'Facts from the hiring team are in "knowledge". When the candidate asks about one, answer from it as written (you may translate it, never add to it). For what it says it wins over rules 4, 5 and 9, but the call facts and "call_status" win over it on how and when you call. Never promise anything from it.';
-export const KNOWLEDGE_RULE_LEXY = 'Facts from the hiring team are in "knowledge". Use them like "approved_answers": as written (you may translate them), never add to them. Your "facts" win over them on booking, joining, moving or cancelling the interview. Never promise anything from them.';
-export const KNOWLEDGE_PAY_NOTE = 'Pay question: the system sends the approved pay line right after your words. Do not mention pay, money or any amount yourself; answer only the other parts of the message, or leave "reply" empty.';
+export const KNOWLEDGE_RULE_CHRISTY = 'Facts from the hiring team are in "knowledge". When the candidate asks about one, answer from it as written (you may translate it, never add to it). For what it says it wins over rules 4, 5 and 9, but the call facts and "call_status" win over it on how and when you call. Where it and "job" differ, use only "knowledge" and do not mention the other. Never promise anything from it.';
+export const KNOWLEDGE_RULE_LEXY = 'Facts from the hiring team are in "knowledge". Use them like "approved_answers": as written (you may translate them), never add to them. Your "facts" win over them on booking, joining, moving or cancelling the interview. Where they and "job" differ, use only "knowledge" and do not mention the other. Never promise anything from them.';
+export const KNOWLEDGE_PAY_NOTE = 'Pay question: the system sends the approved pay line right after your words. Do not mention pay, money or any amount yourself, and do not say anything will be shared later or on a call; answer only the other parts of the message in the candidate\'s language and script, or leave "reply" empty.';
 /**
  * Fix round (review B2): the candidate speaks of pay again right after the pay line went (a thank-you, or the
  * same question): the line is not sent twice; she points to it in a few words, or just answers the rest.
  */
-export const KNOWLEDGE_PAY_SENT_NOTE = 'Pay: your previous message already gave the approved pay line. Do not repeat it or state any amount; if they ask about pay again, point to that message in a few words, otherwise just answer the rest.';
-export const WEBSITE_RULE = 'For our official website, or when the candidate asks whether we are real, you may use action "website": the system sends the official address after your words. Never write a web address yourself.';
-export const LEXY_BOOKING_GENUINE_FACT = 'The booking link in your messages is the official Interview Kickstart booking page.';
+export const KNOWLEDGE_PAY_SENT_NOTE = 'Pay: one of your earlier messages already gave the approved pay line, and it is all the pay detail you have. Do not repeat it, state any amount or say more will be shared later or on a call; if they ask about pay again, say in a few words in their language that the pay detail you have is in that message, then answer the rest.';
+export const WEBSITE_RULE = 'For our official website, a link to check us, or when the candidate asks whether we are real, use action "website", also when the same message asks something else (answer that part in "reply"): the system sends the official address after your words. Never write a web address yourself.';
+export const LEXY_BOOKING_GENUINE_FACT = 'The booking link in your messages is the official Interview Kickstart booking page. It runs on HIKU, the hiring platform Interview Kickstart uses, so its address differs from the company website.';
 
 /** The same pattern as the 0238 settings check (lower-case host, https only, a dot in the host). */
 const WEBSITE = /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(\/[A-Za-z0-9._~/-]*)?$/;

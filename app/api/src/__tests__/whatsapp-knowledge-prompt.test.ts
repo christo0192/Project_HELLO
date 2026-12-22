@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHAT_SYSTEM_PROMPT,
+  CHRISTY_KNOWLEDGE_NOTE_QUESTIONS,
   PAY_NOTE,
   buildChatUserPrompt,
   chatPromptVersionFor,
@@ -168,11 +169,11 @@ describe('M057 prompt: parity and placement', () => {
   });
 
   it('the rule constants are under 500 characters and pinned word for word', () => {
-    expect(KNOWLEDGE_RULE_CHRISTY).toBe('Facts from the hiring team are in "knowledge". When the candidate asks about one, answer from it as written (you may translate it, never add to it). For what it says it wins over rules 4, 5 and 9, but the call facts and "call_status" win over it on how and when you call. Never promise anything from it.');
-    expect(KNOWLEDGE_RULE_LEXY).toBe('Facts from the hiring team are in "knowledge". Use them like "approved_answers": as written (you may translate them), never add to them. Your "facts" win over them on booking, joining, moving or cancelling the interview. Never promise anything from them.');
-    expect(KNOWLEDGE_PAY_NOTE).toBe('Pay question: the system sends the approved pay line right after your words. Do not mention pay, money or any amount yourself; answer only the other parts of the message, or leave "reply" empty.');
-    expect(WEBSITE_RULE).toBe('For our official website, or when the candidate asks whether we are real, you may use action "website": the system sends the official address after your words. Never write a web address yourself.');
-    expect(LEXY_BOOKING_GENUINE_FACT).toBe('The booking link in your messages is the official Interview Kickstart booking page.');
+    expect(KNOWLEDGE_RULE_CHRISTY).toBe('Facts from the hiring team are in "knowledge". When the candidate asks about one, answer from it as written (you may translate it, never add to it). For what it says it wins over rules 4, 5 and 9, but the call facts and "call_status" win over it on how and when you call. Where it and "job" differ, use only "knowledge" and do not mention the other. Never promise anything from it.');
+    expect(KNOWLEDGE_RULE_LEXY).toBe('Facts from the hiring team are in "knowledge". Use them like "approved_answers": as written (you may translate them), never add to them. Your "facts" win over them on booking, joining, moving or cancelling the interview. Where they and "job" differ, use only "knowledge" and do not mention the other. Never promise anything from them.');
+    expect(KNOWLEDGE_PAY_NOTE).toBe('Pay question: the system sends the approved pay line right after your words. Do not mention pay, money or any amount yourself, and do not say anything will be shared later or on a call; answer only the other parts of the message in the candidate\'s language and script, or leave "reply" empty.');
+    expect(WEBSITE_RULE).toBe('For our official website, a link to check us, or when the candidate asks whether we are real, use action "website", also when the same message asks something else (answer that part in "reply"): the system sends the official address after your words. Never write a web address yourself.');
+    expect(LEXY_BOOKING_GENUINE_FACT).toBe('The booking link in your messages is the official Interview Kickstart booking page. It runs on HIKU, the hiring platform Interview Kickstart uses, so its address differs from the company website.');
     for (const c of [KNOWLEDGE_RULE_CHRISTY, KNOWLEDGE_RULE_LEXY, KNOWLEDGE_PAY_NOTE, WEBSITE_RULE, LEXY_BOOKING_GENUINE_FACT]) expect(c.length).toBeLessThan(500);
   });
 
@@ -216,6 +217,53 @@ describe('M057 prompt: parity and placement', () => {
     expect(await versionOf(ITEMS, 'Where is the office?', 'christy')).toBe('wa-chat-8-k1');
     expect(await versionOf(EMPTY, 'Where is the office?', 'lexy')).toBe('wa-lexy-8');
     expect(await versionOf(ITEMS, 'Where is the office?', 'lexy')).toBe('wa-lexy-8-k1');
+  });
+
+  it('quality round: Christy gets her items about the call and after it as approved answers (the rule that wins over rules 4, 5, 7 and 9)', async () => {
+    const call: TurnKnowledge = {
+      items: [
+        { id: id(1), heading: 'location', question: null, text: 'The office is in HSR Layout, Bengaluru, near the metro.' },
+        { id: id(3), heading: 'the_call', question: null, text: 'The phone call takes about 10 minutes. It covers your work experience and when you can join.' },
+        { id: id(4), heading: 'after', question: 'What happens after the call?', text: 'After the call, the hiring team listens to the recording and decides the next step.' },
+      ],
+      payText: null, payItemId: null, website: null,
+    };
+    const r = recorder({ action: 'reply', reply: 'The phone call takes about 10 minutes. It covers your work experience and when you can join.' });
+    let t: KnowledgeTrace | null = null;
+    const out = await proposeChatReply(christy('How long will the call be?', { knowledge: call }), { runner: r.runner, trace: (x) => { t = x; } });
+    const u = JSON.parse(r.seen[0].prompt);
+    expect(u.knowledge).toEqual([{ heading: 'Location and office', text: 'The office is in HSR Layout, Bengaluru, near the metro.' }]);
+    expect(u.knowledge_rule).toBe(KNOWLEDGE_RULE_CHRISTY);
+    expect(u.approved_answers).toEqual([
+      { question: CHRISTY_KNOWLEDGE_NOTE_QUESTIONS.the_call, answer: call.items[1]!.text },
+      { question: 'What happens after the call?', answer: call.items[2]!.text },
+    ]);
+    // The system prompt is the one with the approved-answers rule (unchanged text, under the cap).
+    expect(r.seen[0].system).toBe(chatSystemPromptFor(true));
+    expect((t as KnowledgeTrace | null)?.promptVersion).toBe('wa-chat-8-k1');
+    expect((t as KnowledgeTrace | null)?.itemIds).toEqual([id(1), id(3), id(4)]);
+    // The call length the item states passes the filter, also on a turn with Call me now (its length, not a wait).
+    expect(out).toEqual({ kind: 'reply', text: 'The phone call takes about 10 minutes. It covers your work experience and when you can join.' });
+    const tap = await proposeChatReply(christy('How long will the call be?', { knowledge: call, tap: true }), { runner: recorder({ action: 'reply', reply: 'The call takes about 10 minutes.' }).runner });
+    expect(tap).toEqual({ kind: 'reply', text: 'The call takes about 10 minutes.' });
+    // A wait is still refused on a tap turn, and a length no item states is still refused.
+    const wait = await proposeChatReply(christy('When will you call?', { knowledge: call, tap: true }), { runner: recorder({ action: 'reply', reply: 'Please wait, I will call after about 10 minutes.' }).runner });
+    expect(wait.kind === 'reply' && wait.text.includes('10 minutes')).toBe(false);
+    const other = await proposeChatReply(christy('How long will the call be?', { knowledge: call }), { runner: recorder({ action: 'reply', reply: 'The call takes about 25 minutes.' }).runner });
+    expect(other.kind === 'reply' && other.text.includes('25')).toBe(false);
+    // Knowledge is never a money source, also as an approved answer: the real answers (none here) stay the only one.
+    const money: TurnKnowledge = { ...call, items: [{ id: id(5), heading: 'after', question: null, text: 'After the call the hiring team decides the next step.' }] };
+    const m = await proposeChatReply(christy('How long will the call be?', { knowledge: money }), { runner: recorder({ action: 'reply', reply: 'The role pays 4 LPA.' }).runner });
+    expect(m.kind === 'reply' && m.text.includes('LPA')).toBe(false);
+    // Real approved answers come first, then knowledge's; the system prompt is the same either way.
+    const both = recorder();
+    await proposeChatReply(christy('How long will the call be?', { knowledge: call, approvedAnswers: [{ question: 'Is there a fee?', answer: 'There is no fee.' }] }), { runner: both.runner });
+    expect(JSON.parse(both.seen[0].prompt).approved_answers.map((a: { question: string }) => a.question)).toEqual(['Is there a fee?', CHRISTY_KNOWLEDGE_NOTE_QUESTIONS.the_call, 'What happens after the call?']);
+    // Lexy keeps every item under "knowledge" (her rule 3 already names approved answers).
+    const l = recorder();
+    await proposeLexyReply(lexy('What happens after the interview?', { knowledge: call }), { runner: l.runner });
+    expect(JSON.parse(l.seen[0].prompt).knowledge.length).toBe(3);
+    expect(JSON.parse(l.seen[0].prompt).approved_answers).toEqual([]);
   });
 
   it('pay items never reach the model', async () => {

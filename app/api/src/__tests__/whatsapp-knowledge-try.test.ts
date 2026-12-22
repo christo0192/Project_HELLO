@@ -155,8 +155,11 @@ describe('M057 Try it', () => {
     expect(out.items_given.map((i) => i.id)).toEqual([id(1), id(2)]);
     // The pay line goes in the same WhatsApp message as her words, as the worker sends it; `added` says so.
     expect(out.pay_item_id).toBe(id(3));
-    expect(out.messages).toEqual([{ by: 'bot', kind: 'chat', text: 'Happy to share. Fixed pay is 4.5 LPA.', added: ['pay'] }]);
+    // Quality round: a message about pay alone gets the pay line alone, so the system wrote all of it.
+    expect(out.messages).toEqual([{ by: 'code', kind: 'chat', text: 'Fixed pay is 4.5 LPA.', added: ['pay'] }]);
     expect(out.pay_reason).toBe('Sent: the candidate asked about pay, so the system added the Pay text word for word.');
+    expect([out.pay_code, out.pay_asked]).toEqual(['sent', true]);
+    expect(out.dropped).toEqual([]);
     // Lexy with the website: the website line goes on its own line of the same message.
     const lexy = await runKnowledgeTry({ bot: 'lexy', job_mapping_id: null, use: 'draft', lexy_status: 'booked', chat: [{ from: 'candidate', text: 'Is the company genuine?' }] }, {
       store: onlyTryItems({ ...ANSWER, enabled: false, website: 'https://www.example-hiring.test' }).store,
@@ -165,7 +168,8 @@ describe('M057 Try it', () => {
     });
     if ('error' in lexy) throw new Error('unexpected');
     expect(lexy.website_sent).toBe(true);
-    expect(lexy.messages).toEqual([{ by: 'bot', kind: 'chat', text: 'Yes, it is.\nOur official website is https://www.example-hiring.test', added: ['website'] }]);
+    // Quality round: asked whether we are genuine, the booking-page line goes with the website line.
+    expect(lexy.messages).toEqual([{ by: 'bot', kind: 'chat', text: 'Yes, it is.\nOur official website is https://www.example-hiring.test\nThe booking page runs on HIKU, the hiring platform Interview Kickstart uses, so its address is different from the company website.', added: ['website'] }]);
     expect(lexy.website_reason).toBe('Sent: the candidate asked for the website or whether we are genuine.');
     expect(lexy.prompt_version).toBe('wa-lexy-8-k1');
   });
@@ -234,8 +238,17 @@ describe('M057 Try it', () => {
     });
     if ('error' in twice) throw new Error('unexpected');
     expect(twice.pay_item_id).toBeNull();
-    expect(twice.messages).toEqual([{ by: 'code', kind: 'chat', text: 'The pay details are in my message just above.' }]);
-    expect(twice.pay_reason).toBe('Not sent again: the previous message already had the Pay text.');
+    expect(twice.messages).toEqual([{ by: 'code', kind: 'chat', text: 'The pay details I have are in my message above.' }]);
+    expect(twice.pay_reason).toBe('Not sent again: an earlier message already had the Pay text.');
+    expect([twice.pay_code, twice.pay_asked]).toEqual(['repeat', true]);
+    // Quality round: also when the line went two messages back (never again in the chat the model sees).
+    const later = await runKnowledgeTry({ ...REQ, chat: [{ from: 'bot', text: 'Sure. Fixed pay is 4.5 LPA.' }, { from: 'candidate', text: 'And the office?' },
+      { from: 'bot', text: 'The office is in HSR Layout, Bengaluru.' }, { from: 'candidate', text: 'What is the in-hand salary?' }] }, {
+      store: onlyTryItems(read).store, runner: runnerAnswering({ action: 'unknown', reply: '' }).runner, log: () => undefined,
+    });
+    if ('error' in later) throw new Error('unexpected');
+    expect([later.pay_item_id, later.pay_code]).toEqual([null, 'repeat']);
+    expect(later.messages.map((m) => m.text).join(' ')).not.toContain('Fixed pay is 4.5 LPA.');
     const notPay = await runKnowledgeTry({ ...REQ, chat: [{ from: 'candidate', text: 'Is the shift timing fixed?' }] }, {
       store: onlyTryItems(read).store, runner: runnerAnswering({ action: 'reply', reply: 'Yes, shifts are 10 AM to 7 PM.' }).runner, log: () => undefined,
     });

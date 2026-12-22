@@ -20,8 +20,8 @@
  */
 import type { DeepseekRunner } from '../../lib/deepseek.js';
 import { createLogger } from '../../lib/logger.js';
-import { knowledgeTurnOf, proposeChatReply, type ChatResult } from './chat.js';
-import { runChatTick } from './chat-worker.js';
+import { asksForPay, knowledgeTurnOf, proposeChatReply, type ChatResult } from './chat.js';
+import { readAnswerRows, runChatTick } from './chat-worker.js';
 import {
   KNOWLEDGE_HEADING_LABELS,
   turnKnowledgeFrom,
@@ -34,7 +34,7 @@ import { proposeLexyReply, type LexyChatResult } from './lexy-chat.js';
 import { runLexyChatTick } from './lexy-chat-worker.js';
 import { renderReply } from './render.js';
 import type { ChatHistoryItem, ClaimedChat, ClaimedLexyChat, Json, LexyChatHistoryItem, LexyStore, WhatsappStore } from './store.js';
-import { LEXY_LINK_LINE_1, chatLanguageOf, lexyReply, noDetailText, payPointerText, tapOfferText, type ChatLanguage } from './texts.js';
+import { LEXY_LINK_LINE_1, bookingDomainLine, chatLanguageOf, lexyReply, noDetailText, payPointerText, tapOfferText, type ChatLanguage } from './texts.js';
 
 export type { KnowledgeTrace } from './knowledge.js';
 
@@ -87,7 +87,18 @@ export interface KnowledgeTryResponse {
   website_reason: string;
   /** Fix round: why the bot answered with its standard fallback line, in plain words; null otherwise. */
   fallback_reason: string | null;
+  /** Quality round: `pay_reason` as a stable code. */
+  pay_code: KnowledgeTryPayCode;
+  /** Quality round: the candidate's last message is a pay question (whatever the settings). */
+  pay_asked: boolean;
 }
+
+/**
+ * Quality round: why the Pay text went or not, as a code. `sent`; `off` (pay off in Settings); `no_item` (no Pay
+ * text for this bot and job); `repeat` (an earlier bot message already had it); `held` (a pay question, but the bot
+ * answered with a confirmation or its standard line); `not_asked` (not a pay question).
+ */
+export type KnowledgeTryPayCode = 'sent' | 'off' | 'no_item' | 'repeat' | 'held' | 'not_asked';
 
 export interface KnowledgeTryDeps {
   /** tryItems ONLY. */
@@ -99,6 +110,12 @@ export interface KnowledgeTryDeps {
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
   /** WHATSAPP_HANDOFF_CONTACT, as the sender adds it to the fixed no-detail and fallback lines. */
   handoffContact?: string | null;
+  /**
+   * Quality round (minor 8): a read of the staff-approved answers (0222 `whatsapp_answers_list`, active rows), so
+   * the bot gets the approved answers the worker would (and Christy the same system prompt). Absent or a failed
+   * read: none (production has none).
+   */
+  answers?: () => Promise<Json>;
 }
 
 /** A dropped sentence's reason, in words a TA reads (keyed by the filter code). */
@@ -181,8 +198,13 @@ function addedOf(text: string, k: TurnKnowledge | undefined): Array<'pay' | 'web
 
 /** A chat message the worker settled: the model's words, a no-detail line, or words with one after them. */
 function chatMessage(text: string, handoff: boolean, language: ChatLanguage, k: TurnKnowledge | undefined): KnowledgeTryMessage {
-  const fixedOnly = [0, 1, 2].some((i) => text === noDetailText(i, language)) || text === payPointerText(language);
   const added = addedOf(text, k);
+  // Quality round: with the pay and website lines taken out, nothing of the model's is left (pay alone, the line alone).
+  let rest = text;
+  if (k?.payText) rest = rest.split(k.payText).join('');
+  if (k?.website) rest = rest.split('\n').filter((line) => !line.includes(k.website as string) && ![bookingDomainLine('en'), bookingDomainLine('hinglish'), bookingDomainLine('hi')].includes(line)).join('\n');
+  const fixedOnly = [0, 1, 2].some((i) => text === noDetailText(i, language)) || text === payPointerText(language)
+    || (added.length > 0 && rest.trim() === '');
   return {
     by: fixedOnly ? 'code' : 'bot',
     text,
@@ -196,13 +218,21 @@ function fixedMessage(r: { kind: 'text'; body: string } | { kind: 'buttons'; bod
   return { by: 'code', text: r.body, kind, ...(r.kind === 'buttons' ? { buttons: r.buttons.map((b) => b.label) } : {}) };
 }
 
-/** The pay line's story for the tester. */
-function payReason(answer: Json, k: TurnKnowledge | undefined, mode: ReturnType<typeof knowledgeTurnOf>['payMode'], sent: boolean, use: 'draft' | 'live'): string {
-  if (sent) return 'Sent: the candidate asked about pay, so the system added the Pay text word for word.';
-  if (answer.pay_allowed !== true) return 'Pay is switched off in Settings, so the bots never send Pay text.';
-  if (!k?.payText) return use === 'draft' ? 'No Pay text applies to this bot and job.' : 'No live Pay text applies to this bot and job.';
-  if (mode === 'sent') return 'Not sent again: the previous message already had the Pay text.';
-  if (mode === 'ask') return 'Not sent: the bot answered with a confirmation or its standard line instead.';
+/** The pay line's story for the tester, as a code (quality round) and in plain words. */
+function payCode(answer: Json, k: TurnKnowledge | undefined, mode: ReturnType<typeof knowledgeTurnOf>['payMode'], sent: boolean): KnowledgeTryPayCode {
+  if (sent) return 'sent';
+  if (answer.pay_allowed !== true) return 'off';
+  if (!k?.payText) return 'no_item';
+  if (mode === 'sent') return 'repeat';
+  if (mode === 'ask') return 'held';
+  return 'not_asked';
+}
+function payReason(code: KnowledgeTryPayCode, use: 'draft' | 'live'): string {
+  if (code === 'sent') return 'Sent: the candidate asked about pay, so the system added the Pay text word for word.';
+  if (code === 'off') return 'Pay is switched off in Settings, so the bots never send Pay text.';
+  if (code === 'no_item') return use === 'draft' ? 'No Pay text applies to this bot and job.' : 'No live Pay text applies to this bot and job.';
+  if (code === 'repeat') return 'Not sent again: an earlier message already had the Pay text.';
+  if (code === 'held') return 'Not sent: the bot answered with a confirmation or its standard line instead.';
   return "Not sent: the candidate's message is not a question about pay.";
 }
 
@@ -237,7 +267,16 @@ export async function runKnowledgeTry(
   const latest = [...req.chat].reverse().find((m) => m.from === 'candidate')?.text ?? '';
   const language = chatLanguageOf(latest);
   const lastBotLine = [...req.chat.slice(0, -1)].reverse().find((m) => m.from === 'bot')?.text ?? null;
-  const turnFacts = knowledgeTurnOf(knowledge, lastBotLine, latest);
+  const turnFacts = knowledgeTurnOf(knowledge, lastBotLine, latest, req.chat.filter((m) => m.from === 'bot').map((m) => m.text));
+  // Quality round (minor 8): the approved answers the worker would read (one read-only call; none on failure).
+  let answerRows: ReturnType<typeof readAnswerRows> = null;
+  if (typeof deps.answers === 'function') {
+    try {
+      answerRows = readAnswerRows(await deps.answers());
+    } catch {
+      answerRows = null;
+    }
+  }
   const now = new Date().toISOString();
 
   let trace: KnowledgeTrace | null = null;
@@ -268,6 +307,8 @@ export async function runKnowledgeTry(
         settled.push({ kind, text, action });
         return { status: 'ok', sent: kind };
       },
+      // The worker filters these by bot and job title itself, as on WhatsApp.
+      ...(answerRows !== null ? { answersList: async () => ({ status: 'ok', items: answerRows }) } : {}),
       ...(req.tap === true ? {
         tapOfferable: async () => true,
         chatSettleTap: async (_t: string, _c: string, kind: string, text: string | null, action: string | null) => {
@@ -333,7 +374,11 @@ export async function runKnowledgeTry(
     ];
     const claim: ClaimedLexyChat = {
       thread_id: TRY_THREAD, invite_id: TRY_INVITE, claimed_at: now, job_title: title, job_description: description,
-      invite_status: status, approved_answers: [], chat,
+      // 0222's claim gives Lexy's answers: bot lexy or both, this job or all jobs.
+      invite_status: status, chat,
+      approved_answers: (answerRows ?? [])
+        .filter((r) => (r.bot === 'lexy' || r.bot === 'both') && (r.job_mapping_id === null || r.job_mapping_id === req.job_mapping_id))
+        .map((r) => ({ question: r.question, answer: r.answer })),
     };
     const store = {
       chatClaim: async () => ({ status: 'ok', items: [claim] }),
@@ -395,6 +440,7 @@ export async function runKnowledgeTry(
   const given = new Set(t?.itemIds ?? []);
   const websiteSent = knowledge?.website != null && messages.some((m) => m.added?.includes('website') === true);
   const paySent = payFlag;
+  const code = payCode(answer, knowledge, turnFacts.payMode, paySent);
   log('bot_knowledge_try', { bot: req.bot, outcome, ms });
   return {
     outcome,
@@ -407,9 +453,11 @@ export async function runKnowledgeTry(
     ms,
     prompt_version: t?.promptVersion ?? '',
     enabled: answer.enabled === true,
-    pay_reason: payReason(answer, knowledge, turnFacts.payMode, paySent, req.use),
+    pay_reason: payReason(code, req.use),
     website_reason: websiteReason(knowledge, turnFacts.websiteTurn, websiteSent, lastBotLine),
     fallback_reason: outcome === 'fallback' ? fallbackReasonMessage(fallbackCode ?? 'internal') : null,
+    pay_code: code,
+    pay_asked: asksForPay(latest),
   };
 }
 

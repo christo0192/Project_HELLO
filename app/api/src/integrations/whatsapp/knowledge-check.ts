@@ -26,6 +26,7 @@ import {
   CHAT_REPLY_FILTERS,
   CONTACT_PROMISE_CHRISTY,
   CURLY_QUOTES,
+  DETAILS_LATER_PROMISE,
   PROMISE_TO_CALL,
   asciiDigits,
   bareAmounts,
@@ -187,6 +188,17 @@ export const KNOWLEDGE_PROMISE: readonly RegExp[] = [
   /(?:आपको|आपसे|तुम्हें)[^।.?!\n]{0,40}(?:कॉल|फ़ोन|फोन|ईमेल|मेल|मैसेज|संदेश|व्हाट्सएप|व्हाट्सऐप|जवाब|सूचना|ख़बर|खबर|लिंक)\s*(?:भी\s*)?(?:आएगा|आएगी|आएंगे|आयेगा|आयेगी|मिलेगा|मिलेगी|भेजा जाएगा|भेजी जाएगी)/,
   /(?:संपर्क|कॉल|फ़ोन|फोन|मैसेज|ईमेल|बात)\s*(?:भी\s*)?(?:करेगा|करेगी|करेंगे|किया जाएगा|करते हैं|करता है|करती है)/,
   /(?:नतीजे|नतीजा|परिणाम|रिजल्ट)[^।.?!\n]{0,30}(?:आएंगे|आएगा|आएगी|मिलेंगे|मिलेगा|बताए जाएंगे|घोषित)/,
+  // Quality round (simulation problem 3): a call back or a reply, in any tense ("Our team calls you back the same
+  // day", "You will definitely get a call from our team", "replies by email", "Aapko HR se call back zaroor aayega").
+  /\bcall(?:s|ed|ing)?\s+(?:you\s+|candidates?\s+|them\s+)?back\b|\bcall[\s-]?backs?\b|\bget\s+(?:a\s+|an?\s+)?(?:call|e-?mail|message|reply|response)\s+(?:back\s+)?from\b/i,
+  /\b(?:repl(?:y|ies|ied)|respond(?:s|ed)?|reverts?|writes?\s+back|gets?\s+back)\b[^.?!\n]{0,30}\b(?:by|via|over|on|through)\s+(?:e-?mail|mail|phone|whatsapp|sms|message|call)\b/i,
+  /\b(?:aapko|apko|aap\s+ko)\b[^.?!\n]{0,40}\b(?:call|phone|e-?mail|mail|message|msg|whatsapp|update|reply|jawab)\s+(?:(?:back|bhi|zaroor|zarur|jaroor|pakka|jaldi|definitely)\s+){1,3}(?:aayega|aayegi|ayega|ayegi|aaega|aaegi|aayenge|aa\s+jayega|aa\s+jaega|milega|milegi)\b/i,
+  // A reply, review or result timeline: "reviews ... within 5 working days", "you hear in 2 days", "the same day".
+  /\b(?:review|reviews|reviewed|reviewing|decid\w*|decision|results?|updates?|feedback|repl\w*|respon\w*|revert\w*|hear|e-?mails?|calls?|messages?|next\s+steps?|confirm\w*|status|evaluat\w*|assess\w*)\b[^.?!\n]{0,60}\b(?:within|in|after|by)\s+(?:about\s+|around\s+|the\s+next\s+)?(?:\d+|one|two|three|four|five|six|seven|ten|fifteen|a\s+few|few|a\s+couple\s+of|a|an)\s+(?:working\s+|business\s+)?(?:days?|hours?|hrs?|weeks?)\b/i,
+  /\b(?:within|in)\s+(?:about\s+)?(?:\d+|one|two|three|four|five|six|seven|ten|a\s+few|few)\s+(?:working\s+|business\s+)?(?:days?|hours?|hrs?|weeks?)\b[^.?!\n]{0,60}\b(?:review|reviews|decid\w*|decision|results?|updates?|feedback|repl\w*|respon\w*|hear|e-?mail|call|message|next\s+steps?|confirm\w*|status)\b/i,
+  /\b(?:the\s+same|same)\s+day\b[^.?!\n]{0,40}\b(?:call|reply|respond|hear|update|back|result|decision|e-?mail|message)\w*\b|\b(?:call|reply|respond|hear|update|back|result|decision|e-?mail|message)\w*\b[^.?!\n]{0,40}\b(?:the\s+same|same)\s+day\b/i,
+  // Shared with the reply filters: details or pay "on the call" / "call par bata denge".
+  ...DETAILS_LATER_PROMISE,
 ];
 
 /**
@@ -211,7 +223,8 @@ export function namesAPerson(text: string): boolean {
   for (const re of [ASK_FOR, THIS_IS]) {
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
-      if (!NOT_A_NAME.has(m[1]!)) return true;
+      // Quality round: with the i flag \p{Lu} also matches a small letter ("Google Meet and takes" is no name).
+      if (/^\p{Lu}/u.test(m[1]!) && !NOT_A_NAME.has(m[1]!)) return true;
     }
   }
   return false;

@@ -83,6 +83,14 @@ export interface KnowledgeTryResponse {
   website_reason: string;
   /** Plain words: why the bot sent its standard fallback line; null when it did not. */
   fallback_reason: string | null;
+  /**
+   * Quality round: `pay_reason` as a stable code. 'sent'; 'off' (pay off in Settings); 'no_item' (no Pay text for
+   * this bot and job); 'repeat' (an earlier bot message had it); 'held' (a pay question, but the bot answered with
+   * a confirmation or its standard line); 'not_asked' (not a pay question).
+   */
+  pay_code: 'sent' | 'off' | 'no_item' | 'repeat' | 'held' | 'not_asked';
+  /** Quality round: the candidate's last message is a pay question (whatever the settings). */
+  pay_asked: boolean;
 }
 
 export interface KnowledgeError {

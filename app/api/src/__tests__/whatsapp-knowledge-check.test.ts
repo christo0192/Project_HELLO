@@ -244,6 +244,40 @@ const MUST_ACCEPT: ReadonlyArray<readonly [KnowledgeHeading, string]> = [
   ['timings', '\u0915\u0943\u092a\u092f\u093e \u0927\u094d\u092f\u093e\u0928 \u092e\u0947\u0902 \u0930\u0916\u0947\u0902 \u0915\u093f \u0936\u093f\u092b\u094d\u091f \u0938\u0941\u092c\u0939 9 \u092c\u091c\u0947 \u0936\u0941\u0930\u0942 \u0939\u094b\u0924\u0940 \u0939\u0948\u0964'],
 ];
 
+/** Quality round (simulation report 2026-12-23, problem 3): promises the check let through. */
+const QUALITY_REFUSE: ReadonlyArray<readonly [KnowledgeHeading, KnowledgeBot, string]> = [
+  ['after', 'both', 'You will definitely get a call from our team after this.'],
+  ['after', 'both', 'Aapko HR se call back zaroor aayega.'],
+  ['after', 'both', 'The hiring team reviews every interview and replies by email within 5 working days.'],
+  ['after', 'both', 'You get an email about the next step within 5 working days.'],
+  ['after', 'christy', 'Our team calls you back the same day.'],
+  ['after', 'lexy', 'The hiring team reviews the recordings within 5 working days.'],
+  ['after', 'christy', 'We reply by email after the call.'],
+  ['other', 'both', 'Baaki details ke liye main aapko call par bata dungi.'],
+  ['other', 'both', 'Salary details call par bata denge.'],
+  ['pay', 'both', 'Fixed pay is 4 LPA. Other details will be shared on the call.'],
+  ['after', 'both', 'You get a call back from HR within 2 days.'],
+];
+const QUALITY_ACCEPT: ReadonlyArray<readonly [KnowledgeHeading, KnowledgeBot, string]> = [
+  ['the_interview', 'lexy', 'The interview is on Google Meet and takes about 20 minutes. Keep your camera and microphone on.'],
+  ['after', 'lexy', 'After the interview, the hiring team reviews the recording.'],
+  ['the_call', 'christy', 'The phone call takes about 10 minutes. It covers your work experience, why you want this role and when you can join.'],
+  ['after', 'christy', 'After the call, the hiring team listens to the recording and decides the next step.'],
+  ['location', 'both', 'The office is a 5 minute walk from the metro.'],
+  ['other', 'both', 'Training is 2 weeks, in the office, before you start taking calls.'],
+];
+
+describe('quality round: promises of a reply or a call back, and Google Meet is no name', () => {
+  it('every promise shape of the simulation is refused as a promise', () => {
+    const missed = QUALITY_REFUSE.filter(([heading, bot, body]) => !checkKnowledgeText({ heading, bot, question: null, body }).some((b) => b.reason === 'promise' || b.reason === 'results'));
+    expect(missed).toEqual([]);
+  });
+  it('the honest items still pass', () => {
+    const refused = QUALITY_ACCEPT.filter(([heading, bot, body]) => checkKnowledgeText({ heading, bot, question: null, body }).length > 0);
+    expect(refused).toEqual([]);
+  });
+});
+
 describe('fix round: the review tables', () => {
   it('every must-refuse line is refused with its reason (B3, M2, minors 1 and 2, B1, M5, 0238 contact)', () => {
     const missed: string[] = [];

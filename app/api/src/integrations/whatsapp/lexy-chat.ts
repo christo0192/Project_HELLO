@@ -37,6 +37,8 @@ import {
   WHATSAPP_CHAT_MAX_TOKENS,
   asciiDigits,
   asksForPay,
+  DETAILS_LATER_PROMISE,
+  asksOnlyForPay,
   bareAmounts,
   chatErrorCode,
   clampChatTimeout,
@@ -53,6 +55,7 @@ import {
   sentencesOf,
   TEAM_NOTE,
   teamLineForModel,
+  withoutLinkRefusal,
 } from './chat.js';
 import {
   BUTTON_NOT_INTERESTED,
@@ -63,6 +66,7 @@ import {
   LEXY_REPLY_CANCEL_HOW,
   NAME_PLACEHOLDER,
   LEXY_LINK_LINE_1,
+  bookingDomainLine,
   chatLanguageOf,
   payPointerText,
   websiteLine,
@@ -289,7 +293,7 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
   return {
     title, description, status, answers, chat: recent, latest: last.text,
     knowledge,
-    ...knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text),
+    ...knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text, own.map((m) => m.text)),
   };
 }
 
@@ -410,6 +414,8 @@ const CONTACT_PROMISE: readonly RegExp[] = [
   /\b(?:team|hiring team|recruiters?|hr|someone|somebody|a colleague|we|they|i)(?:'ll|\s+will|\s+would|\s+shall|\s+is going to|\s+are going to)\s+(?:also\s+|soon\s+)?(?:get back|contact|call|ring|phone|reach out|update|inform|let you know|follow up|be in touch|message you|email you|send you (?:the )?results?)\b/i,
   /\byou(?:'ll| will| should)\s+(?:soon\s+)?(?:hear (?:back|from)|get a call|receive a call|be contacted|get (?:the |your )?results?)\b/i,
   /\b(?:i'll|i will|i can|let me)\s+(?:also\s+)?(?:call|ring|phone)\b/i,
+  // M057 quality round: details "in the interview", a reply "by email", a review timeline (shared with Christy's).
+  ...DETAILS_LATER_PROMISE,
 ];
 /** A length of time, English, Hinglish ("aadha ghanta", "das minute") and Hindi ("\u0906\u0927\u093e \u0918\u0902\u091f\u093e"). */
 const DURATION = /\b(?:\d+(?:\.\d+)?|one|two|three|five|ten|fifteen|twenty|thirty|forty|forty-five|sixty|half an?|an?|a few|few|a couple of|couple of)\s*(?:-|to|or)?\s*\d*\s*(?:minutes?|mins?|hours?|hrs?)\b|\bhalf\s*(?:an?\s*)?hour\b|\b(?:\d+|ek|do|teen|char|chaar|paanch|das|pandrah|bees|tees|chalis|pachas|aadha|aadhe|aadhi|dedh|dhai|dhaai|sava|saadhe)\s*(?:ghanta|ghante|ghanton|minute|minutes|minat|mint|min)\b|(?:\d+|\u090f\u0915|\u0926\u094b|\u0924\u0940\u0928|\u091a\u093e\u0930|\u092a\u093e\u0902\u091a|\u092a\u093e\u0901\u091a|\u0926\u0938|\u092a\u0902\u0926\u094d\u0930\u0939|\u092c\u0940\u0938|\u0924\u0940\u0938|\u091a\u093e\u0932\u0940\u0938|\u0938\u093e\u0920|\u0906\u0927\u093e|\u0906\u0927\u0947|\u0921\u0947\u0922\u093c|\u0922\u093e\u0908|\u0938\u0935\u093e|\u0938\u093e\u0922\u093c\u0947)\s*(?:\u092e\u093f\u0928\u091f|\u0918\u0902\u091f\u093e|\u0918\u0902\u091f\u0947|\u0918\u0902\u091f\u094b\u0902)/gi;
@@ -673,6 +679,9 @@ function withoutBelowResult(result: LexyChatResult, input: LexyChatInput): LexyC
   return text === null ? (p.status === 'not_booked' ? { kind: 'send_link', text: null } : linkWhenBooked(p)) : { kind: 'reply', text };
 }
 
+/** Quality round: the candidate asks whether the link, the page or the company is genuine (not just for the website). */
+const GENUINE_ASK = /\b(?:scam|fake|fraud|genuine|legit|legitimate|real|safe|trust\w*|asli|farzi|suspicious|fishy|phishing|verify)\b|\u092b\u094d\u0930\u0949\u0921|\u0927\u094b\u0916\u093e|\u0905\u0938\u0932\u0940|\u092b\u0930\u094d\u091c\u0940/i;
+
 /** M057: Lexy's result with the code-written pay and website lines (a send_link stays one: the link follows). */
 function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared): LexyChatResult {
   const k = p.knowledge;
@@ -690,16 +699,23 @@ function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared): LexyChatRes
   }
   // Fix round (review minor 6): the website line with a "no detail" answer keeps it one: the no-detail line
   // still follows and the question is still listed for staff.
+  const language = chatLanguageOf(p.latest);
+  // Quality round (simulation problem 4): asked whether the link or the company is genuine, the line that the
+  // booking page runs on HIKU (so its address differs from the website's) goes with the website line.
+  const siteLine = site ? (GENUINE_ASK.test(p.latest) ? `${websiteLine(language, k.website as string)}\n${bookingDomainLine(language)}` : websiteLine(language, k.website as string)) : null;
   if (core.kind === 'unknown' && !pay) {
-    const line = websiteLine(chatLanguageOf(p.latest), k.website as string);
-    const own = core.text ? joinKnowledgeLines(core.text, null, null, false) : '';
+    const line = siteLine as string;
+    const kept = withoutLinkRefusal(core.text ?? null, language);
+    const own = kept ? joinKnowledgeLines(kept, null, null, false) : '';
     return { ...core, text: own !== '' ? `${own}\n${line}` : line };
   }
-  const words = core.kind === 'reply' ? core.text : core.kind === 'send_link' || core.kind === 'unknown' ? (core.text ?? null) : null;
+  const raw = core.kind === 'reply' ? core.text : core.kind === 'send_link' || core.kind === 'unknown' ? (core.text ?? null) : null;
+  // Quality round: a message about pay alone gets the pay line alone; with the website line, no "I can't share a link".
+  const words = pay && asksOnlyForPay(p.latest) ? null : site ? withoutLinkRefusal(raw, language) : raw;
   const text = joinKnowledgeLines(
     words,
     pay ? k.payText : null,
-    site ? websiteLine(chatLanguageOf(p.latest), k.website as string) : null,
+    siteLine,
     core.kind === 'unknown',
   );
   if (text === '') return core;
@@ -751,7 +767,8 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const filter = typeof deps.trace !== 'function' ? filterLexyReply : (x: string, ctx: LexyFilterContext) => {
       const code = filterLexyReply(x, ctx);
-      if (code !== null && sentencesOf(x.trim()).length === 1 && !turn.dropped.some((d) => d.text === x.trim() && d.code === code)) {
+      // Quality round (minor 7): an empty "reply" is no dropped sentence.
+      if (code !== null && code !== 'filter_empty' && x.trim() !== '' && sentencesOf(x.trim()).length === 1 && !turn.dropped.some((d) => d.text === x.trim() && d.code === code)) {
         turn.dropped.push({ text: x.trim(), code });
       }
       return code;

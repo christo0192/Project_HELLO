@@ -44,6 +44,8 @@ export interface KnowledgeStore {
   /** whatsapp_open_question_resolve(p_id, 'dismiss', null, p_actor, p_now) (0222, reused unchanged). */
   questionDismiss(questionId: string, actorId: string, now: string): Promise<Json>;
   tryItems(bot: 'christy' | 'lexy', jobMappingId: string | null, useDrafts: boolean): Promise<Json>;
+  /** Quality round: Try it's read of the staff-approved answers (0222 `whatsapp_answers_list`, active rows only). */
+  answersList?(): Promise<Json>;
   forThread(threadId: string): Promise<Json>;
   forInvite(inviteId: string): Promise<Json>;
 }
@@ -123,6 +125,7 @@ export function createSupabaseKnowledgeStore(client: SupabaseClient): KnowledgeS
       p_id: questionId, p_op: 'dismiss', p_answer_id: null, p_actor: actorId, p_now: now,
     }),
     tryItems: (bot, jobMappingId, useDrafts) => call('whatsapp_knowledge_try_items', { p_bot: bot, p_job_mapping_id: jobMappingId, p_use_drafts: useDrafts }),
+    answersList: () => call('whatsapp_answers_list', { p_include_archived: false }),
     forThread: (threadId) => call('whatsapp_knowledge_for_thread', { p_thread_id: threadId }),
     forInvite: (inviteId) => call('whatsapp_knowledge_for_invite', { p_invite_id: inviteId }),
   };

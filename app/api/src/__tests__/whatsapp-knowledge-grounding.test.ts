@@ -14,7 +14,7 @@ import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { KNOWLEDGE_PAY_SENT_NOTE, turnKnowledgeFrom, type TurnKnowledge } from '../integrations/whatsapp/knowledge.js';
 import { filterLexyReply, proposeLexyReply, type LexyChatInput } from '../integrations/whatsapp/lexy-chat.js';
 import { settleArgs } from '../integrations/whatsapp/lexy-chat-worker.js';
-import { websiteLine } from '../integrations/whatsapp/texts.js';
+import { bookingDomainLine, websiteLine } from '../integrations/whatsapp/texts.js';
 
 const HOURS = { open: '09:00', close: '21:00' };
 const JD = 'Inside sales for an online upskilling programme.';
@@ -142,9 +142,9 @@ describe('M057 pay: code sends the Pay item word for word', () => {
     expect(JSON.parse(seen[0]).notes).toEqual([KNOWLEDGE_PAY_SENT_NOTE]);
     // The same pay question again right after the line: a short pointer, not the line twice.
     const again: ChatInput = { ...thanks, chat: [...thanks.chat.slice(0, 3), { from: 'candidate', text: 'What is the salary?' }] };
-    expect(await proposeChatReply(again, { runner: answering({ action: 'unknown', reply: '' }) })).toEqual({ kind: 'reply', text: 'The pay details are in my message just above.' });
+    expect(await proposeChatReply(again, { runner: answering({ action: 'unknown', reply: '' }) })).toEqual({ kind: 'reply', text: 'The pay details I have are in my message above.' });
     const lexyAgain: LexyChatInput = { ...lexy('What is the salary?', payK), chat: [{ from: 'lexy', text: `Sure. ${PAY}` }, { from: 'candidate', text: 'Kitna milega?' }] };
-    expect(await proposeLexyReply(lexyAgain, { runner: answering({ action: 'unknown', topic: 'salary', reply: '' }) })).toEqual({ kind: 'reply', text: 'Pay ki details mere upar wale message mein hain.' });
+    expect(await proposeLexyReply(lexyAgain, { runner: answering({ action: 'unknown', topic: 'salary', reply: '' }) })).toEqual({ kind: 'reply', text: 'Pay ki jo details mere paas hain, woh upar wale message mein hain.' });
     // Only money sentences are dropped from her words: an answer about timings stays.
     expect(await proposeChatReply(christy('What is the salary and the shift timing?', shiftK), { runner: answering({ action: 'reply', reply: 'The shift is 10 AM to 7 PM. The pay is good.' }) }))
       .toEqual({ kind: 'reply', text: `The shift is 10 AM to 7 PM. ${PAY}`, pay: true });
@@ -156,8 +156,11 @@ describe('M057 pay: code sends the Pay item word for word', () => {
     // Sentences about pay, or a no-detail answer the model gave for pay, are not kept: code answers pay.
     expect(await proposeChatReply(christy('What is the salary?', payK), { runner: answering({ action: 'unknown', reply: "I don't have the pay details right now." }) }))
       .toEqual({ kind: 'reply', text: PAY, pay: true });
+    // Quality round: a message about pay alone gets the pay line alone (no filler before it).
     expect(await proposeLexyReply(lexy('What is the salary?', payK), { runner: answering({ action: 'reply', reply: 'Good question!' }) }))
-      .toEqual({ kind: 'reply', text: `Good question! ${PAY}`, pay: true });
+      .toEqual({ kind: 'reply', text: PAY, pay: true });
+    expect(await proposeLexyReply(lexy('What is the salary? And the timings?', payK), { runner: answering({ action: 'reply', reply: 'Timings are in the job description.' }) }))
+      .toEqual({ kind: 'reply', text: `Timings are in the job description. ${PAY}`, pay: true });
     expect(await proposeLexyReply(lexy('salary kitna milega?', payK), { runner: answering({ action: 'unknown', topic: 'salary', reply: "Mere paas pay details nahi hai." }) }))
       .toEqual({ kind: 'reply', text: PAY, pay: true });
     // Lexy's link still follows when she sends it.
@@ -220,10 +223,11 @@ describe('M057 website: code writes the line', () => {
     expect(hinglish).toEqual({ kind: 'reply', text: `Hamari official website hai: ${SITE}`, website: true });
     // "Is the company real?" in Hindi.
     const hindi = await proposeLexyReply(lexy('क्या कंपनी असली है?', siteK), { runner: answering({ action: 'website', reply: '' }) });
-    expect(hindi).toEqual({ kind: 'reply', text: websiteLine('hi', SITE), website: true });
+    // Quality round: asked whether we are genuine, Lexy's website line comes with the booking-page line.
+    expect(hindi).toEqual({ kind: 'reply', text: `${websiteLine('hi', SITE)}\n${bookingDomainLine('hi')}`, website: true });
     // "Is this real?" also asks whether she is a bot: the honest answer goes first, then the website line.
     const aiToo = await proposeLexyReply(lexy('क्या यह असली है?', siteK), { runner: answering({ action: 'website', reply: '' }) });
-    expect(aiToo.kind === 'reply' && aiToo.text.endsWith(`\n${websiteLine('hi', SITE)}`)).toBe(true);
+    expect(aiToo.kind === 'reply' && aiToo.text.endsWith(`\n${websiteLine('hi', SITE)}\n${bookingDomainLine('hi')}`)).toBe(true);
     expect(aiToo.kind === 'reply' && /AI/.test(aiToo.text)).toBe(true);
     // Without a configured website the action does not exist (today's answer to an unknown action).
     expect(await proposeChatReply(christy('Is this company real?'), { runner: answering({ action: 'website', reply: 'Yes.' }) }))

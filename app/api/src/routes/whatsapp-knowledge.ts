@@ -565,12 +565,14 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
     const b = parse(tryBody, req.body);
     if (b === null) return fail(res, 400, 'invalid_request');
     const s = store();
-    // Try it gets ONE read and nothing else: it cannot write.
+    // Try it gets reads only (the items, and the approved answers the worker would read): it cannot write.
     const out = await runKnowledgeTry(b, {
       store: { tryItems: (bot, job, drafts) => s.tryItems(bot, job, drafts) },
       runner: tryRunner(),
       // The sender adds the handoff contact to the fixed no-detail and fallback lines; Try it shows them the same.
       handoffContact: config().handoffContact,
+      // Quality round: the staff-approved answers the worker would send (read only).
+      ...(typeof s.answersList === 'function' ? { answers: () => (s.answersList as () => Promise<Json>)() } : {}),
     });
     if ('error' in out) return out.error === 'not_found' ? fail(res, 404, 'not_found', { what: 'job' }) : fail(res, 503, 'knowledge_unavailable');
     return res.json(out);
