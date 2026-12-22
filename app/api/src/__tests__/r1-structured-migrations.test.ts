@@ -383,7 +383,7 @@ describe('structured bots migrations: behavioural assertions are in place and wi
         'S0 every object of the structured bots migration exists',
         'S3 update of a version row', 'S3 delete of a version row',
         'S4 an identical publish makes no version; go-live still makes the bot live',
-        "S4 copy v1 into the draft and publish: version 3 with v1's sha, latest is v3 (M7)",
+        "S4 copy v1 into the draft and publish: version 3 with v1''s sha, latest is v3 (M7)", // SQL doubles the quote
         'S4 r1_bot_publish refuses a 31-minute bot (release 1 is 10..30) and writes nothing',
         'S6 ...never a send tie, never a pin',
         'S7 a send with a draft bot is refused and creates no round',
