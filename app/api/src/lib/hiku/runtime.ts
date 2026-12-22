@@ -313,6 +313,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     insert: (r) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).insert(r),
     countPending: (c, o) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).countPending(c, o),
     claim: (ids, o, c, m) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).claim(ids, o, c, m),
+    release: (ids, o, c, m) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).release(ids, o, c, m),
     read: (id, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).read(id, o, c),
     readMany: (ids, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).readMany(ids, o, c),
   };
