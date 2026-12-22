@@ -51,6 +51,9 @@ for _ in $(seq 1 90); do
   sleep 1
 done
 docker exec "$CTR" pg_isready -h 127.0.0.1 -U postgres -q || { log 'ERROR: postgres never became ready.'; exit 1; }
+# 0238's text checks fold with normalize(.., NFKC), which needs a UTF8 database (production's is).
+[ "$(docker exec "$CTR" psql -U postgres -q -tAc 'show server_encoding')" = "UTF8" ] \
+  || { log 'ERROR: the test database is not UTF8 (0238 normalises text).'; exit 1; }
 
 # The roles every migration grants to, and the Supabase schemas a bare
 # Postgres lacks — identical to the sibling harnesses.

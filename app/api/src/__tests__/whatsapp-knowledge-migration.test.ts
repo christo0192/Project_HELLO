@@ -30,6 +30,8 @@ const FUNCTIONS = [
   'whatsapp_knowledge_restore', 'whatsapp_knowledge_history', 'whatsapp_knowledge_settings_write',
   'whatsapp_knowledge_settings_read', 'whatsapp_knowledge_for_thread', 'whatsapp_knowledge_for_invite',
   'whatsapp_knowledge_try_items', 'whatsapp_knowledge_questions', 'whatsapp_knowledge_question_words',
+  'whatsapp_knowledge_question_window_days', 'whatsapp_knowledge_fold', 'whatsapp_knowledge_text_has_contact',
+  'whatsapp_knowledge_text_has_hidden',
 ];
 const READS = [
   'whatsapp_knowledge_item_json', 'whatsapp_knowledge_overview', 'whatsapp_knowledge_list', 'whatsapp_knowledge_history',
@@ -63,7 +65,7 @@ describe('0238 placement', () => {
 });
 
 describe('new functions only: nothing earlier is re-declared', () => {
-  it('declares exactly the 22 whatsapp_knowledge_ functions of the contract, each once', () => {
+  it('declares exactly the 26 whatsapp_knowledge_ functions (22 of the contract, 4 text and window helpers), each once', () => {
     expect(declared(SQL).sort()).toEqual([...FUNCTIONS].sort());
     for (const f of FUNCTIONS) expect(() => bodyIn(SQL, f), f).not.toThrow();
   });
@@ -80,8 +82,21 @@ describe('new functions only: nothing earlier is re-declared', () => {
     // The recorder is not even called: Christy already records her open questions (spec 0.1).
     expect(CODE).not.toContain('whatsapp_open_question_add');
   }, 60_000);
-  it('calls the reused helpers as they are', () => {
-    expect(CODE).toContain('screening_v2.whatsapp_text_has_contact(');
+  it('calls the reused helpers as they are; the contact backstop is 0238\'s own', () => {
+    // 0222's whatsapp_text_has_contact is neither re-declared nor called: a later change to it cannot lock
+    // existing knowledge items (every update re-checks the row) nor widen what they may hold.
+    expect(CODE).not.toContain('screening_v2.whatsapp_text_has_contact(');
+    for (const c of ['body', 'question', 'live_body', 'live_question']) {
+      expect(CODE, c).toContain(`not screening_v2.whatsapp_knowledge_text_has_contact(${c})`);
+      expect(CODE, c).toContain(`not screening_v2.whatsapp_knowledge_text_has_hidden(${c})`);
+    }
+    expect(bodyIn(SQL, 'whatsapp_knowledge_save')).toContain('screening_v2.whatsapp_knowledge_text_has_contact(v_b)');
+    expect(bodyIn(SQL, 'whatsapp_knowledge_save')).toContain('screening_v2.whatsapp_knowledge_text_has_hidden(v_b)');
+    // The helpers are declared before the table whose checks call them.
+    expect(SQL.indexOf('function screening_v2.whatsapp_knowledge_text_has_contact(')).toBeLessThan(
+      SQL.indexOf('create table if not exists screening_v2.whatsapp_knowledge_items ('));
+    expect(SQL.indexOf('function screening_v2.whatsapp_knowledge_fold(')).toBeLessThan(
+      SQL.indexOf('function screening_v2.whatsapp_knowledge_text_has_contact('));
     expect(CODE).toContain('screening_v2.whatsapp_staff_first_name(');
     expect(bodyIn(SQL, 'whatsapp_knowledge_make_live')).toContain(
       "perform screening_v2.whatsapp_open_question_resolve(v_row.source_question_id, 'answered', p_id, p_actor, p_now);");
@@ -114,7 +129,8 @@ describe('posture: security definer, search_path only, service_role only', () =>
     for (const f of READS) expect(headOf(f), f).toMatch(/\bstable\b/);
     for (const f of ['whatsapp_knowledge_max_items', 'whatsapp_knowledge_max_chars', 'whatsapp_knowledge_max_pay_items',
       'whatsapp_knowledge_max_open_items', 'whatsapp_knowledge_heading_ok', 'whatsapp_knowledge_heading_rank',
-      'whatsapp_knowledge_topic_heading']) {
+      'whatsapp_knowledge_topic_heading', 'whatsapp_knowledge_question_window_days', 'whatsapp_knowledge_fold',
+      'whatsapp_knowledge_text_has_contact', 'whatsapp_knowledge_text_has_hidden']) {
       expect(headOf(f), f).toMatch(/\bimmutable\b/);
     }
     for (const f of ['whatsapp_knowledge_save', 'whatsapp_knowledge_make_live', 'whatsapp_knowledge_archive',
@@ -145,6 +161,15 @@ describe('posture: security definer, search_path only, service_role only', () =>
     expect(CODE).toContain("execute format('revoke all on screening_v2.%I from service_role', t);");
     expect(CODE).not.toMatch(/grant [^;]*\b(update|delete)\b[^;]*whatsapp_knowledge_revisions/i);
   });
+  it('items are never deleted and the audit is append only, even for the service role (no delete, no cascade)', () => {
+    expect(CODE).toContain(
+      "if t in ('whatsapp_knowledge_revisions', 'whatsapp_knowledge_events') then\n" +
+      "      execute format('grant select, insert on screening_v2.%I to service_role', t);\n" +
+      "    elsif t = 'whatsapp_knowledge_items' then\n" +
+      "      execute format('grant select, insert, update on screening_v2.%I to service_role', t);");
+    // No function deletes a knowledge row.
+    for (const f of FUNCTIONS) expect(bodyIn(SQL, f), f).not.toMatch(/\bdelete\s+from\b/i);
+  });
 });
 
 describe('the contract: tables, seed, rules', () => {
@@ -154,7 +179,7 @@ describe('the contract: tables, seed, rules', () => {
       'values (1, true, false, null, false, 1, null, now())\non conflict (id) do nothing;');
   });
   it('names every item check of the contract', () => {
-    for (const c of ['bot', 'heading', 'heading_bot', 'question', 'body', 'status', 'live', 'no_contact', 'version']) {
+    for (const c of ['bot', 'heading', 'heading_bot', 'question', 'body', 'status', 'live', 'no_contact', 'no_hidden', 'version']) {
       expect(CODE, c).toContain(`constraint chk_whatsapp_knowledge_items_${c} check (`);
     }
     expect(CODE).toContain("char_length(btrim(body)) between 1 and (case when heading = 'pay' then 400 else 1200 end)");
@@ -180,10 +205,18 @@ describe('the contract: tables, seed, rules', () => {
     for (const f of ['whatsapp_knowledge_make_live', 'whatsapp_knowledge_archive']) {
       const b = bodyIn(SQL, f);
       expect(b, f).toContain("p_actor_role not in ('admin', 'interviewer')");
-      expect(b, f).toContain('select s.ta_access from screening_v2.whatsapp_knowledge_settings s where s.id = 1');
+      // Read under a share lock: an admin switching ta_access off and this write are serialised.
+      expect(b, f).toContain('select s.ta_access into v_ta from screening_v2.whatsapp_knowledge_settings s where s.id = 1 for share;');
+      expect(b, f).toContain('if v_ta is not true then');
       expect(b, f).toContain("'forbidden_scope', 'needs', 'admin'");
       expect(b, f).toContain('for update');
     }
+    // Two make-lives at once run one after the other (not testable in the one-session assert file).
+    const live = bodyIn(SQL, 'whatsapp_knowledge_make_live');
+    const lock = live.indexOf("perform pg_advisory_xact_lock(hashtext('screening_v2.whatsapp_knowledge_make_live'));");
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(live.indexOf('select * into v_row from screening_v2.whatsapp_knowledge_items where id = p_id for update;'));
+    expect(lock).toBeLessThan(live.indexOf('foreach v_job in array v_jobs loop'));
     expect(bodyIn(SQL, 'whatsapp_knowledge_make_live')).toContain(
       "(v_row.heading = 'pay' or v_row.job_mapping_id is null\n          or (v_row.status = 'live' and (v_row.live_heading = 'pay' or v_row.live_job_mapping_id is null)))");
   });
@@ -205,6 +238,29 @@ describe('the contract: tables, seed, rules', () => {
     for (const m of ["'[email]'", "'[link]'", "'[number]'", "'[name]'"]) expect(w, m).toContain(m);
     expect(w).toContain("'question_read'");
     expect(w).toContain('left(v_text, 1000)');
+    // Only a question Teach lists: unresolved, inside the window; the text is folded before masking.
+    expect(w).toContain('where id = p_question_id and resolved_at is null');
+    expect(w).toContain('created_at >= p_now - make_interval(days => screening_v2.whatsapp_knowledge_question_window_days())');
+    expect(w).toContain('v_text := screening_v2.whatsapp_knowledge_fold(v_text);');
+  });
+  it("Teach's window is one number: the SQL constant, the overview count and the API's `since` agree", () => {
+    expect(bodyIn(SQL, 'whatsapp_knowledge_question_window_days')).toContain('select 30');
+    expect(bodyIn(SQL, 'whatsapp_knowledge_overview')).toContain('screening_v2.whatsapp_knowledge_question_window_days()');
+    expect(CODE).not.toMatch(/interval '30 days'/);
+    const route = repoFile('app/api/src/routes/whatsapp-knowledge.ts');
+    expect(route).toContain('export const KNOWLEDGE_QUESTIONS_WINDOW_DAYS = 30;');
+  });
+  it('save: a new source question must be open; the asking candidate is never named (person_name)', () => {
+    const b = bodyIn(SQL, 'whatsapp_knowledge_save');
+    expect(b).toContain("where oq.id = p_source_question_id and oq.resolved_at is null) then\n    return jsonb_build_object('status', 'not_found', 'what', 'question');");
+    expect(b).toContain("jsonb_build_array('person_name')");
+  });
+  it('the website refuses punycode labels, all-number hosts and empty path segments, in the write and the table check', () => {
+    const w = bodyIn(SQL, 'whatsapp_knowledge_settings_write');
+    for (const re of ["'^https://([^/]*\\.)?xn--'", "'^https://[^/]*\\.[0-9]+(/|$)'", "'^https://.+//'"]) {
+      expect(w, re).toContain(`or v_web ~ ${re}`);
+      expect(CODE, re).toContain(`and website !~ ${re}`);
+    }
   });
 });
 
@@ -285,6 +341,14 @@ describe('the assert file (app/supabase/tests/whatsapp_knowledge_assert.sql)', (
       ['read', 'lexy_thread_not_christy'], ['try', 'drafts_and_live'], ['try', 'no_writes'],
       ['questions', 'groups_counts'], ['questions', 'no_ids_no_words'], ['words', 'masked'], ['history', 'previous_text'],
       ['history', 'cursor_paging'],
+      // Database fix round (review of 0238).
+      ['posture', 'items_never_deleted'], ['posture', 'events_append_only'], ['scope', 'to_other_job'],
+      ['scope', 'to_all_jobs'], ['scope', 'to_other_bot'], ['scope', 'to_pay'], ['scope', 'made_live_moves'],
+      ['filters', 'invite_pay_off'], ['filters', 'try_other_job_live'], ['roles', 'make_live_forbidden'],
+      ['roles', 'settings_write_forbidden'], ['same_instant', 'previous_by_version'], ['contact', 'has_contact'],
+      ['contact', 'honest_saved'], ['contact', 'hidden_table_check'], ['source', 'unknown_question'],
+      ['source', 'resolved_question'], ['source', 'name_in_body'], ['words_masking', 'masked'],
+      ['words_masking', 'too_old'], ['words_masking', 'resolved'], ['website', 'refused'],
     ];
     for (const [scenario, check] of cases) {
       const named = ASSERT.includes(`'${check}'`) && (ASSERT.includes(`'${scenario}'`));

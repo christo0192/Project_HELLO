@@ -8,10 +8,12 @@
 -- WHAT IT ADDS:
 --   §1 constants: the per-turn caps (40 items, 8,000 characters), at most 3 pay items, at most 500 open
 --      items, the heading rule ("The phone call" is Christy only, "The interview" is Lexy only), the
---      heading order and the open-question topic to heading map.
---   §2 tables: whatsapp_knowledge_items (working copy plus live copy), whatsapp_knowledge_revisions
---      (append only: History), whatsapp_knowledge_settings (one row: area on/off, pay allowed, the
---      official website, TA access), whatsapp_knowledge_events (audit, codes only).
+--      heading order and the open-question topic to heading map; Teach's 30-day window; the text helpers
+--      (fold, the knowledge contact check, the hidden-character check).
+--   §2 tables: whatsapp_knowledge_items (working copy plus live copy; never deleted, archived instead),
+--      whatsapp_knowledge_revisions (append only: History), whatsapp_knowledge_settings (one row: area
+--      on/off, pay allowed, the official website, TA access), whatsapp_knowledge_events (audit, codes only,
+--      append only).
 --   §3 the item shape every write and the list answer with.
 --   §4 staff functions: overview, list, save, make live, archive, restore, history, settings read and
 --      write, the open-question groups (Teach) and one question's masked words (audited).
@@ -78,9 +80,61 @@ returns text language sql immutable security definer set search_path = pg_catalo
            else 'other' end
 $$;
 
+-- Teach's window: unresolved questions of the last N days. The overview count and the words read use it;
+-- the API's KNOWLEDGE_QUESTIONS_WINDOW_DAYS (the `since` it passes to whatsapp_knowledge_questions) must
+-- equal it (pinned by whatsapp-knowledge-migration.test.ts).
+create or replace function screening_v2.whatsapp_knowledge_question_window_days()
+returns integer language sql immutable security definer set search_path = pg_catalog, screening_v2 as $$ select 30 $$;
+
+-- A text as the checks below read it: compatibility forms folded (NFKC: full-width "ｗｗｗ", "９", "＠" and
+-- mathematical digits become ASCII), the digits of the Indian scripts and Arabic as ASCII digits, and the
+-- invisible characters (zero-width, joiners, bidirectional marks, soft hyphen) taken out, so "h<ZWSP>ttps"
+-- reads "https". Needs a UTF8 database (normalize); Supabase is.
+create or replace function screening_v2.whatsapp_knowledge_fold(p_text text)
+returns text language sql immutable security definer set search_path = pg_catalog, screening_v2 as $$
+  select regexp_replace(
+           translate(normalize(coalesce(p_text, ''), nfkc),
+                     U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06F0\06F1\06F2\06F3\06F4\06F5\06F6\06F7\06F8\06F9\0966\0967\0968\0969\096A\096B\096C\096D\096E\096F\09E6\09E7\09E8\09E9\09EA\09EB\09EC\09ED\09EE\09EF\0A66\0A67\0A68\0A69\0A6A\0A6B\0A6C\0A6D\0A6E\0A6F\0AE6\0AE7\0AE8\0AE9\0AEA\0AEB\0AEC\0AED\0AEE\0AEF\0B66\0B67\0B68\0B69\0B6A\0B6B\0B6C\0B6D\0B6E\0B6F\0BE6\0BE7\0BE8\0BE9\0BEA\0BEB\0BEC\0BED\0BEE\0BEF\0C66\0C67\0C68\0C69\0C6A\0C6B\0C6C\0C6D\0C6E\0C6F\0CE6\0CE7\0CE8\0CE9\0CEA\0CEB\0CEC\0CED\0CEE\0CEF\0D66\0D67\0D68\0D69\0D6A\0D6B\0D6C\0D6D\0D6E\0D6F',
+                     '0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789'),
+           '[­؜᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]', '', 'g')
+$$;
+
+-- 0238's own contact backstop for knowledge texts (0222's whatsapp_text_has_contact is NOT re-declared and
+-- no longer called here: see the note on chk_whatsapp_knowledge_items_no_contact). On the folded text: a
+-- link (scheme, www., a host with a well-known top-level part, a host followed by a path), an email address
+-- (also without a top-level part, and spelled "x at y dot com"), a phone number (10 or more digits with at
+-- most 2 spaces, dots, dashes, brackets or underscores between two digits: "98765  43210", "98765.43210",
+-- "+91 (987) 654-3210") or one read out (7 or more digit words in a row). Honest text passes: a PIN code
+-- (6 digits), a year, "IK-2025-114", "2024-2025", "11 AM to 8 PM", "10000 - 20000", "₹15,000-₹25,000".
+create or replace function screening_v2.whatsapp_knowledge_text_has_contact(p_text text)
+returns boolean language sql immutable security definer set search_path = pg_catalog, screening_v2 as $$
+  select f ~* '(https?:/|\mwww\.|[[:alnum:]._%+-]@[[:alnum:]-]{2,})'
+      or f ~* '\m[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*\.(com|in|org|net|co|io|ai|me|info|biz|app|dev|xyz|online|site|tech|store|link|page|live|cloud|ly|careers|jobs)\M'
+      or f ~* '\m[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+[[:space:]]?/[[:alnum:]]'
+      or f ~* '(\mat\M|\(at\)|\[at\])[[:space:]]*[a-z0-9-]+[[:space:]]*(\mdot\M|\(dot\)|\[dot\])[[:space:]]*[a-z]{2,}'
+      or f ~ '[0-9]([[:space:].()_-]{0,2}[0-9]){9,}'
+      or f ~* '\m(zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple)\M([^[:alnum:]]+(zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple)\M){6,}'
+    from (select screening_v2.whatsapp_knowledge_fold(p_text) as f) x
+$$;
+
+-- A control character (tab, line feed and carriage return allowed), a bidirectional override or isolate, a
+-- direction mark or a zero-width space / word joiner / byte-order mark. The Pay line reaches WhatsApp word
+-- for word. ZWNJ and ZWJ (U+200C, U+200D) are allowed: Indian scripts and emoji use them (the contact
+-- check reads the text with them taken out).
+create or replace function screening_v2.whatsapp_knowledge_text_has_hidden(p_text text)
+returns boolean language sql immutable security definer set search_path = pg_catalog, screening_v2 as $$
+  select coalesce(p_text, '')
+         ~ '[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F؜᠎​‎‏‪-‮⁠-⁤⁦-⁩﻿]'
+$$;
+
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- §2. Tables.
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
+-- The job is the ashby_job_mappings row id. One live mapping per Ashby job (uq_ashby_job_mappings_live_job)
+-- and cold and warm share it, so no item crosses lanes. But archiving a mapping and adding the job again
+-- gives a NEW id: that job's one-job items stay on the old id and silently stop reaching new candidates
+-- (fails safe: less knowledge, never a wrong scope), and the overview's job list (non-archived only) hides
+-- the old mapping. A later release should show live items on archived mappings with a warning.
 create table if not exists screening_v2.whatsapp_knowledge_items (
   id                  uuid primary key default gen_random_uuid(),
   bot                 text not null,
@@ -124,11 +178,20 @@ create table if not exists screening_v2.whatsapp_knowledge_items (
     and (live_body is null) = (live_at is null)
     and (live_body is null) = (live_heading is null)
     and (live_body is null) = (live_bot is null)),
+  -- Every UPDATE re-checks the whole row. A later migration that TIGHTENS whatsapp_knowledge_text_has_contact
+  -- (or _has_hidden) would leave any existing item that now matches unable to be archived, restored or made
+  -- live (check_violation: the API answers 503 knowledge_unavailable). Such a migration must first find and
+  -- fix (or archive with the old rule) the matching rows, in the same file.
   constraint chk_whatsapp_knowledge_items_no_contact check (
-    not screening_v2.whatsapp_text_has_contact(body)
-    and not screening_v2.whatsapp_text_has_contact(coalesce(question, ''))
-    and not screening_v2.whatsapp_text_has_contact(coalesce(live_body, ''))
-    and not screening_v2.whatsapp_text_has_contact(coalesce(live_question, ''))),
+    not screening_v2.whatsapp_knowledge_text_has_contact(body)
+    and not screening_v2.whatsapp_knowledge_text_has_contact(question)
+    and not screening_v2.whatsapp_knowledge_text_has_contact(live_body)
+    and not screening_v2.whatsapp_knowledge_text_has_contact(live_question)),
+  constraint chk_whatsapp_knowledge_items_no_hidden check (
+    not screening_v2.whatsapp_knowledge_text_has_hidden(body)
+    and not screening_v2.whatsapp_knowledge_text_has_hidden(question)
+    and not screening_v2.whatsapp_knowledge_text_has_hidden(live_body)
+    and not screening_v2.whatsapp_knowledge_text_has_hidden(live_question)),
   constraint chk_whatsapp_knowledge_items_version check (version >= 1)
 );
 create index if not exists idx_whatsapp_knowledge_items_job
@@ -183,7 +246,10 @@ create table if not exists screening_v2.whatsapp_knowledge_settings (
   constraint chk_whatsapp_knowledge_settings_website check (
     website is null
     or (char_length(website) <= 200
-        and website ~ '^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[A-Za-z0-9._~/-]*)?$')),
+        and website ~ '^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[A-Za-z0-9._~/-]*)?$'
+        and website !~ '^https://([^/]*\.)?xn--'
+        and website !~ '^https://[^/]*\.[0-9]+(/|$)'
+        and website !~ '^https://.+//')),
   constraint chk_whatsapp_knowledge_settings_version check (version >= 1)
 );
 
@@ -216,10 +282,14 @@ begin
                            'whatsapp_knowledge_events'] loop
     execute format('alter table screening_v2.%I enable row level security', t);
     execute format('revoke all on screening_v2.%I from public, anon, authenticated', t);
-    if t = 'whatsapp_knowledge_revisions' then
-      -- History is append only, even for the service role.
-      execute format('revoke all on screening_v2.%I from service_role', t);
+    -- History and the audit are append only and items are never deleted (archive instead), even for the
+    -- service role: no delete means no cascade that would wipe an item's History. No function deletes a
+    -- row of these tables; every write goes through a security definer function owned by the migration role.
+    execute format('revoke all on screening_v2.%I from service_role', t);
+    if t in ('whatsapp_knowledge_revisions', 'whatsapp_knowledge_events') then
       execute format('grant select, insert on screening_v2.%I to service_role', t);
+    elsif t = 'whatsapp_knowledge_items' then
+      execute format('grant select, insert, update on screening_v2.%I to service_role', t);
     else
       execute format('grant select, insert, update, delete on screening_v2.%I to service_role', t);
     end if;
@@ -342,7 +412,9 @@ begin
     'jobs', v_jobs,
     'pools', v_pools,
     'open_questions', (select count(*) from screening_v2.whatsapp_open_questions q
-                        where q.resolved_at is null and q.created_at >= p_now - interval '30 days'));
+                        where q.resolved_at is null
+                          and q.created_at >= p_now - make_interval(
+                                days => screening_v2.whatsapp_knowledge_question_window_days())));
 end;
 $$;
 
@@ -394,24 +466,66 @@ declare
   v_b   text := btrim(coalesce(p_body, ''));
   v_row screening_v2.whatsapp_knowledge_items%rowtype;
   v_id  uuid;
+  v_src uuid;
+  v_tok text;
 begin
   if p_now is null or not isfinite(p_now) or p_actor is null
      or p_bot is null or p_bot not in ('christy', 'lexy', 'both')
      or p_heading is null
      or p_heading not in ('pay', 'location', 'timings', 'the_call', 'the_interview', 'after', 'company', 'other')
      or char_length(v_b) < 1 or char_length(v_b) > (case when p_heading = 'pay' then 400 else 1200 end)
-     or (v_q is not null and char_length(v_q) > 300) then
+     or (v_q is not null and char_length(v_q) > 300)
+     -- Control characters, bidirectional overrides, zero-width characters (the API refuses the C0 ones too).
+     or screening_v2.whatsapp_knowledge_text_has_hidden(v_b) or screening_v2.whatsapp_knowledge_text_has_hidden(v_q) then
     return jsonb_build_object('status', 'invalid_request');
   end if;
   if not screening_v2.whatsapp_knowledge_heading_ok(p_heading, p_bot) then
     return jsonb_build_object('status', 'blocked_text', 'reasons', jsonb_build_array('wrong_heading'));
   end if;
-  if screening_v2.whatsapp_text_has_contact(v_b) or screening_v2.whatsapp_text_has_contact(coalesce(v_q, '')) then
+  if screening_v2.whatsapp_knowledge_text_has_contact(v_b) or screening_v2.whatsapp_knowledge_text_has_contact(v_q) then
     return jsonb_build_object('status', 'blocked_text', 'reasons', jsonb_build_array('contact'));
   end if;
   if p_job_mapping_id is not null and not exists (
        select 1 from screening_v2.ashby_job_mappings m where m.id = p_job_mapping_id and m.archived_at is null) then
     return jsonb_build_object('status', 'not_found', 'what', 'job');
+  end if;
+
+  if p_id is not null then
+    if p_expected_version is null then
+      return jsonb_build_object('status', 'invalid_request');
+    end if;
+    select * into v_row from screening_v2.whatsapp_knowledge_items where id = p_id for update;
+    if v_row.id is null then
+      return jsonb_build_object('status', 'not_found', 'what', 'item');
+    end if;
+  end if;
+  -- "Answer this": a NEW source question must be one Teach can list (it exists and is unresolved), or
+  -- make live would resolve any question by its id. An edit that passes null (the API always does) keeps
+  -- the stored one, which may have been resolved since.
+  if p_source_question_id is not null and p_source_question_id is distinct from v_row.source_question_id
+     and not exists (select 1 from screening_v2.whatsapp_open_questions oq
+                      where oq.id = p_source_question_id and oq.resolved_at is null) then
+    return jsonb_build_object('status', 'not_found', 'what', 'question');
+  end if;
+  -- The candidate who asked must never be named in what every candidate will read: refuse any word of 3 or
+  -- more letters of their name (whole word, any case) in the question or the text. Reachable while the
+  -- question row exists (an erased conversation takes it with it).
+  v_src := coalesce(p_source_question_id, v_row.source_question_id);
+  if v_src is not null then
+    for v_tok in
+      select distinct w
+        from screening_v2.whatsapp_open_questions oq
+        join screening_v2.whatsapp_threads t on t.id = oq.thread_id
+        join screening_v2.candidates k on k.id = t.candidate_id
+       cross join lateral regexp_split_to_table(screening_v2.whatsapp_knowledge_fold(k.name), '[^[:alpha:]]+') w
+       where oq.id = v_src and char_length(w) >= 3
+    loop
+      -- Letters only (split on everything else): no regex character can reach the pattern.
+      if screening_v2.whatsapp_knowledge_fold(v_b || ' ' || coalesce(v_q, ''))
+           ~* ('(?<![[:alpha:]])' || v_tok || '(?![[:alpha:]])') then
+        return jsonb_build_object('status', 'blocked_text', 'reasons', jsonb_build_array('person_name'));
+      end if;
+    end loop;
   end if;
 
   if p_id is null then
@@ -435,13 +549,6 @@ begin
     return jsonb_build_object('status', 'ok', 'item', screening_v2.whatsapp_knowledge_item_json(v_id));
   end if;
 
-  if p_expected_version is null then
-    return jsonb_build_object('status', 'invalid_request');
-  end if;
-  select * into v_row from screening_v2.whatsapp_knowledge_items where id = p_id for update;
-  if v_row.id is null then
-    return jsonb_build_object('status', 'not_found', 'what', 'item');
-  end if;
   if v_row.version <> p_expected_version then
     return jsonb_build_object('status', 'version_conflict', 'version', v_row.version);
   end if;
@@ -477,6 +584,7 @@ declare
   v_n     integer;
   v_c     integer;
   v_jobs  uuid[];
+  v_ta    boolean;
 begin
   if p_id is null or p_expected_version is null or p_actor is null or p_now is null or not isfinite(p_now) then
     return jsonb_build_object('status', 'invalid_request');
@@ -484,11 +592,17 @@ begin
   if p_actor_role is null or p_actor_role not in ('admin', 'interviewer') then
     return jsonb_build_object('status', 'forbidden');
   end if;
-  if p_actor_role = 'interviewer' and coalesce(
-       (select s.ta_access from screening_v2.whatsapp_knowledge_settings s where s.id = 1), false) is not true then
-    return jsonb_build_object('status', 'forbidden');
+  -- Under a share lock: an admin turning ta_access off waits for this write, or this write waits and then
+  -- reads it off (no make live / archive commits just after the switch went off).
+  if p_actor_role = 'interviewer' then
+    select s.ta_access into v_ta from screening_v2.whatsapp_knowledge_settings s where s.id = 1 for share;
+    if v_ta is not true then
+      return jsonb_build_object('status', 'forbidden');
+    end if;
   end if;
-  -- One make-live at a time, so two at once cannot both pass the pool cap.
+  -- One make-live at a time, so two at once cannot both pass the pool cap (each reads the pools, then
+  -- writes; without the lock both could count the same 39 and leave 41 live, and the read cap would then
+  -- silently drop the newest).
   perform pg_advisory_xact_lock(hashtext('screening_v2.whatsapp_knowledge_make_live'));
   select * into v_row from screening_v2.whatsapp_knowledge_items where id = p_id for update;
   if v_row.id is null then
@@ -556,7 +670,11 @@ begin
     (item_id, item_version, action, actor_id, at, bot, heading, job_mapping_id, question, body, status)
   values (p_id, v_row.version + 1, 'make_live', p_actor, p_now, v_row.bot, v_row.heading, v_row.job_mapping_id,
           v_row.question, v_row.body, 'live');
-  -- "Answer this": the question it was written from is answered once the bots know it.
+  -- "Answer this": the question it was written from is answered once the bots know it. 0222 requires an
+  -- answer id for 'answered': it gets this knowledge item's id. Neither whatsapp_open_questions.
+  -- resolved_answer_id nor whatsapp_staff_events.answer_id has a foreign key, and no reader joins them to
+  -- whatsapp_answers (the WhatsApp page lists only unresolved questions). A question resolved since the
+  -- save (dismissed, or by another item) is left as it is: the call answers not_found, ignored here.
   if v_row.source_question_id is not null then
     perform screening_v2.whatsapp_open_question_resolve(v_row.source_question_id, 'answered', p_id, p_actor, p_now);
   end if;
@@ -573,6 +691,7 @@ set search_path = pg_catalog, screening_v2
 as $$
 declare
   v_row screening_v2.whatsapp_knowledge_items%rowtype;
+  v_ta  boolean;
 begin
   if p_id is null or p_expected_version is null or p_actor is null or p_now is null or not isfinite(p_now) then
     return jsonb_build_object('status', 'invalid_request');
@@ -580,9 +699,13 @@ begin
   if p_actor_role is null or p_actor_role not in ('admin', 'interviewer') then
     return jsonb_build_object('status', 'forbidden');
   end if;
-  if p_actor_role = 'interviewer' and coalesce(
-       (select s.ta_access from screening_v2.whatsapp_knowledge_settings s where s.id = 1), false) is not true then
-    return jsonb_build_object('status', 'forbidden');
+  -- Under a share lock: an admin turning ta_access off waits for this write, or this write waits and then
+  -- reads it off (no make live / archive commits just after the switch went off).
+  if p_actor_role = 'interviewer' then
+    select s.ta_access into v_ta from screening_v2.whatsapp_knowledge_settings s where s.id = 1 for share;
+    if v_ta is not true then
+      return jsonb_build_object('status', 'forbidden');
+    end if;
   end if;
   select * into v_row from screening_v2.whatsapp_knowledge_items where id = p_id for update;
   if v_row.id is null then
@@ -746,8 +869,13 @@ begin
       v_web := lower(substring(v_web from '^[A-Za-z][A-Za-z0-9+.-]*://[^/]*'))
                || substring(v_web from char_length(substring(v_web from '^[A-Za-z][A-Za-z0-9+.-]*://[^/]*')) + 1);
     end if;
+    -- Also refused: a punycode label (xn--: a look-alike of a known name), a host whose last part is all
+    -- digits (an IP address), and an empty path segment ("https://a.example//b.example").
     if char_length(v_web) > 200
-       or v_web !~ '^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[A-Za-z0-9._~/-]*)?$' then
+       or v_web !~ '^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[A-Za-z0-9._~/-]*)?$'
+       or v_web ~ '^https://([^/]*\.)?xn--'
+       or v_web ~ '^https://[^/]*\.[0-9]+(/|$)'
+       or v_web ~ '^https://.+//' then
       return jsonb_build_object('status', 'invalid_request', 'field', 'website');
     end if;
   end if;
@@ -859,25 +987,54 @@ begin
   if p_question_id is null or p_actor is null or p_now is null or not isfinite(p_now) then
     return jsonb_build_object('status', 'invalid_request');
   end if;
-  select * into v_q from screening_v2.whatsapp_open_questions where id = p_question_id;
+  -- Only a question Teach lists: unresolved and inside the window (whatsapp_knowledge_question_window_days,
+  -- the overview's count and the API's `since` use the same number). An item keeps its source_question_id
+  -- for good; that id no longer opens the words once the question is answered, dismissed or old.
+  select * into v_q from screening_v2.whatsapp_open_questions
+   where id = p_question_id and resolved_at is null
+     and created_at >= p_now - make_interval(days => screening_v2.whatsapp_knowledge_question_window_days());
   if v_q.id is null then
     return jsonb_build_object('status', 'not_found', 'what', 'question');
   end if;
   select cm.body into v_text from screening_v2.whatsapp_chat_messages cm where cm.id = v_q.chat_message_id;
   if v_text is not null then
-    v_text := regexp_replace(v_text, '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '[email]', 'g');
-    v_text := regexp_replace(v_text, 'https?://[^[:space:]]+', '[link]', 'gi');
-    v_text := regexp_replace(v_text, 'www\.[^[:space:]]+', '[link]', 'gi');
-    v_text := regexp_replace(v_text, '[0-9]([ -]?[0-9]){5,}', '[number]', 'g');
+    -- Read as the checks read it: full-width forms and other scripts' digits as ASCII, invisible characters
+    -- out ("98<ZWSP>765" is a number, "Ra<ZWSP>hul" a name). Over-masking is fine here.
+    v_text := screening_v2.whatsapp_knowledge_fold(v_text);
+    -- Emails, also without a top-level part and spelled out ("x dot y at gmail dot com").
+    v_text := regexp_replace(v_text, '[[:alnum:]._%+-]+@[[:alnum:]-]+(\.[[:alnum:]-]+)*', '[email]', 'g');
+    v_text := regexp_replace(v_text,
+                '[[:alnum:]._-]+([[:space:]]+(\mdot\M|\(dot\)|\[dot\])[[:space:]]+[[:alnum:]_-]+)*[[:space:]]*(\mat\M|\(at\)|\[at\])[[:space:]]*[[:alnum:]-]+([[:space:]]*(\mdot\M|\(dot\)|\[dot\])[[:space:]]*[[:alpha:]]{2,})+',
+                '[email]', 'gi');
+    -- Links: a scheme, or any host (a last part of 2 or more characters starting with a letter, so "e.g.",
+    -- "7.5" and "No.12" stay), with its path.
+    v_text := regexp_replace(v_text, 'https?:/[^[:space:]]*', '[link]', 'gi');
+    v_text := regexp_replace(v_text, '\m[[:alnum:]][[:alnum:]-]*(\.[[:alnum:]-]+)*\.[[:alpha:]][[:alnum:]-]+(/[^[:space:]]*)?',
+                             '[link]', 'g');
+    -- Numbers of 6 or more digits with up to 3 other characters between two digits ("98765  43210",
+    -- "98765.43210", "+91 (987) 654-3210", a PIN code), and 6 or more digit words in a row.
+    v_text := regexp_replace(v_text, '[0-9]([^[:alnum:]]{0,3}[0-9]){5,}', '[number]', 'g');
+    v_text := regexp_replace(v_text,
+                '\m(zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple)\M([^[:alnum:]]+(zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple)\M){5,}',
+                '[number]', 'gi');
     select k.name into v_name
       from screening_v2.whatsapp_threads t join screening_v2.candidates k on k.id = t.candidate_id
      where t.id = v_q.thread_id;
-    -- Each word of the name (letters only, 2 or more) as a whole word, any case. Letters only: no regex
-    -- character can reach the pattern.
+    -- Each word of the name (letters only, 2 or more), any case, longest first. 4 or more letters: anywhere,
+    -- so "RahulVerma", "RAHUL_VERMA" and "Rahulji" are caught; 2 or 3 letters: only where no letter is next
+    -- to it ("RAO_IYER" and "rao2" are caught, the "rao" inside a longer word is not).
+    -- Letters only: no regex character can reach the pattern.
     for v_tok in
-      select distinct w from regexp_split_to_table(coalesce(v_name, ''), '[^[:alpha:]]+') w where char_length(w) >= 2
+      select w from (select distinct w from regexp_split_to_table(screening_v2.whatsapp_knowledge_fold(v_name),
+                                                                  '[^[:alpha:]]+') w) x
+       where char_length(w) >= 2
+       order by char_length(w) desc, w
     loop
-      v_text := regexp_replace(v_text, '\m' || v_tok || '\M', '[name]', 'gi');
+      if char_length(v_tok) >= 4 then
+        v_text := regexp_replace(v_text, v_tok, '[name]', 'gi');
+      else
+        v_text := regexp_replace(v_text, '(?<![[:alpha:]])' || v_tok || '(?![[:alpha:]])', '[name]', 'gi');
+      end if;
     end loop;
     v_text := left(v_text, 1000);
   end if;

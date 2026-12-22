@@ -260,7 +260,7 @@ begin
   -- 4, 5. Every whatsapp_knowledge_ function: service_role only, security definer, search_path only.
   select count(*) into cnt from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
    where ns.nspname = 'screening_v2' and p.proname like 'whatsapp\_knowledge\_%';
-  perform _wk.ok(s, 'function_count', cnt = 22, cnt::text);
+  perform _wk.ok(s, 'function_count', cnt = 26, cnt::text);
   for r in select p.oid, p.proname, p.prosecdef, p.proconfig from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
             where ns.nspname = 'screening_v2' and p.proname like 'whatsapp\_knowledge\_%' loop
     perform _wk.ok(s, 'no_anon_exec', not has_function_privilege('anon', r.oid, 'EXECUTE')
@@ -278,6 +278,24 @@ begin
                  and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_revisions', 'UPDATE')
                  and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_revisions', 'DELETE')
                  and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_revisions', 'TRUNCATE'));
+  -- 6b. Items are never deleted (archive instead: a delete would cascade the item's History away) and the
+  -- audit is append only, even for the service role. No function deletes from either table.
+  perform _wk.ok(s, 'items_never_deleted',
+                 has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_items', 'SELECT')
+                 and has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_items', 'INSERT')
+                 and has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_items', 'UPDATE')
+                 and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_items', 'DELETE')
+                 and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_items', 'TRUNCATE'));
+  perform _wk.ok(s, 'events_append_only',
+                 has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_events', 'SELECT')
+                 and has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_events', 'INSERT')
+                 and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_events', 'UPDATE')
+                 and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_events', 'DELETE')
+                 and not has_table_privilege('service_role', 'screening_v2.whatsapp_knowledge_events', 'TRUNCATE'));
+  perform _wk.ok(s, 'no_function_deletes', not exists (
+                   select 1 from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
+                    where ns.nspname = 'screening_v2' and p.proname like 'whatsapp\_knowledge\_%'
+                      and p.prosrc ~* 'delete\s+from'));
   -- 7. The open-question recorder is 0222's, untouched: one function of the name, the same body. The docker
   -- harness records its definition before 0238 (public.wk_before_0238); the PGlite harness has no such
   -- table, and the body's md5 is compared with the 0222 text's.
@@ -1030,8 +1048,8 @@ begin
   delete from screening_v2.whatsapp_knowledge_events;
   v := screening_v2.whatsapp_knowledge_question_words(q, _wk.ta(2), _wk.at(0, 1));
   perform _wk.ok('words', 'masked', _wk.st(v) = 'ok' and v ->> 'text' =
-                   'Hi, I am [name] [name]. Is the salary fixed? Mail [email] or see [link] and [link] my number '
-                   || '[number], pin [number], room 12, [name] road, Kavyashree', v::text);
+                   'Hi, I am [name] [name]. Is the salary fixed? Mail [email] or see [link] and [link], my number '
+                   || '[number], pin [number], room 12, [name] road, [name]shree', v::text);
   perform _wk.ok('words', 'shape', (v ->> 'id')::uuid = q and v ->> 'bot' = 'christy' and v ->> 'topic' = 'salary'
                  and v ->> 'heading' = 'pay' and v ->> 'job_title' = 'Sales Associate Pune'
                  and (v ->> 'created_at')::timestamptz = _wk.at(0, -2)
@@ -1163,6 +1181,424 @@ begin
                  = screening_v2.whatsapp_knowledge_item_json(a), v::text);
   perform _wk.ok('list', 'invalid', _wk.st(screening_v2.whatsapp_knowledge_list('both', null, false)) = 'invalid_request');
   delete from screening_v2.whatsapp_open_questions where thread_id = t;
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- scope: an edit to the WORKING copy never moves what the bots read. The bots and Try it (live) follow the
+-- live job, the live bot and the live heading until the item is made live again.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'scope'; ta uuid; tb uuid; ia uuid; ib uuid; x uuid; v jsonb; e record; n integer := 0;
+begin
+  -- Pay allowed: a working copy moved to Pay would show up as a pay item if a read used it.
+  perform _wk.set(true, true, 'https://careers.example-hiring.test', false);
+  ta := _wk.christy(70, _wk.k('A'));
+  tb := _wk.christy(71, _wk.k('B'));
+  ia := _wk.lexy(72, _wk.k('A'));
+  ib := _wk.lexy(73, _wk.k('B'));
+  x := _wk.new_live('christy', _wk.k('A'), 'location', 'The office is in Baner, Pune.');
+  for e in select * from (values
+             ('to_other_job', 'christy', _wk.k('B'), 'location'),
+             ('to_all_jobs', 'christy', null::uuid, 'location'),
+             ('to_other_bot', 'lexy', _wk.k('A'), 'location'),
+             ('to_both_bots_all_jobs', 'both', null::uuid, 'location'),
+             ('to_pay', 'christy', _wk.k('A'), 'pay'),
+             ('to_other_bot_job_pay', 'lexy', _wk.k('B'), 'pay'),
+             ('to_everything', 'both', null::uuid, 'pay')) a(nm, bot, job, heading) loop
+    n := n + 1;
+    v := _wk.save(x, e.bot, e.job, e.heading, null, 'Working copy ' || n || ', never made live.', _wk.ver(x));
+    perform _wk.ok(s, e.nm || '_saved', _wk.st(v) = 'ok' and (v -> 'item' ->> 'has_changes')::boolean, v::text);
+    -- Christy on the live job still reads the LIVE copy: same text, same heading, not pay.
+    v := screening_v2.whatsapp_knowledge_for_thread(ta);
+    perform _wk.ok(s, e.nm || '_thread_live_job', _wk.ids(v) = array[x]
+                   and v -> 'items' -> 0 ->> 'text' = 'The office is in Baner, Pune.'
+                   and v -> 'items' -> 0 ->> 'heading' = 'location'
+                   and not (v -> 'items' -> 0 ->> 'is_pay')::boolean
+                   and not (v -> 'items' @> '[{"is_pay": true}]'::jsonb), v::text);
+    -- Nobody else gets it: Christy on another job, Lexy on either job.
+    v := screening_v2.whatsapp_knowledge_for_thread(tb);
+    perform _wk.ok(s, e.nm || '_thread_other_job', v -> 'items' = '[]'::jsonb, v::text);
+    v := screening_v2.whatsapp_knowledge_for_invite(ia);
+    perform _wk.ok(s, e.nm || '_invite_live_job', v -> 'items' = '[]'::jsonb, v::text);
+    v := screening_v2.whatsapp_knowledge_for_invite(ib);
+    perform _wk.ok(s, e.nm || '_invite_other_job', v -> 'items' = '[]'::jsonb, v::text);
+    -- Try it on the live copies agrees with the bots.
+    v := screening_v2.whatsapp_knowledge_try_items('christy', _wk.k('A'), false);
+    perform _wk.ok(s, e.nm || '_try_live_job', _wk.ids(v) = array[x]
+                   and v -> 'items' -> 0 ->> 'text' = 'The office is in Baner, Pune.'
+                   and not (v -> 'items' -> 0 ->> 'is_pay')::boolean, v::text);
+    perform _wk.ok(s, e.nm || '_try_elsewhere',
+                   screening_v2.whatsapp_knowledge_try_items('christy', _wk.k('B'), false) -> 'items' = '[]'::jsonb
+                   and screening_v2.whatsapp_knowledge_try_items('christy', null, false) -> 'items' = '[]'::jsonb
+                   and screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('A'), false) -> 'items' = '[]'::jsonb
+                   and screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('B'), false) -> 'items' = '[]'::jsonb);
+  end loop;
+  -- Made live again (by an admin), the reads follow the new live copy: both bots, all jobs, Pay.
+  perform _wk.ok(s, 'made_live_moves', _wk.st(_wk.live(x)) = 'ok');
+  perform _wk.ok(s, 'made_live_moves_reads',
+                 _wk.ids(screening_v2.whatsapp_knowledge_for_thread(tb)) = array[x]
+                 and _wk.ids(screening_v2.whatsapp_knowledge_for_invite(ib)) = array[x]
+                 and (screening_v2.whatsapp_knowledge_for_invite(ib) -> 'items' -> 0 ->> 'is_pay')::boolean);
+  perform _wk.wipe();
+  perform _wk.set(true, true, 'https://careers.example-hiring.test', false);
+  -- The same for Lexy: a live Lexy item on job A.
+  x := _wk.new_live('lexy', _wk.k('A'), 'location', 'The office is in Baner, Pune.');
+  n := 0;
+  for e in select * from (values
+             ('lexy_to_other_job', 'lexy', _wk.k('B'), 'location'),
+             ('lexy_to_all_jobs', 'lexy', null::uuid, 'location'),
+             ('lexy_to_other_bot', 'christy', _wk.k('A'), 'location'),
+             ('lexy_to_pay', 'lexy', _wk.k('A'), 'pay'),
+             ('lexy_to_everything', 'both', null::uuid, 'pay')) a(nm, bot, job, heading) loop
+    n := n + 1;
+    v := _wk.save(x, e.bot, e.job, e.heading, null, 'Lexy working copy ' || n || ', never made live.', _wk.ver(x));
+    perform _wk.ok(s, e.nm || '_saved', _wk.st(v) = 'ok', v::text);
+    v := screening_v2.whatsapp_knowledge_for_invite(ia);
+    perform _wk.ok(s, e.nm || '_invite_live_job', _wk.ids(v) = array[x]
+                   and v -> 'items' -> 0 ->> 'text' = 'The office is in Baner, Pune.'
+                   and not (v -> 'items' @> '[{"is_pay": true}]'::jsonb), v::text);
+    perform _wk.ok(s, e.nm || '_elsewhere',
+                   screening_v2.whatsapp_knowledge_for_invite(ib) -> 'items' = '[]'::jsonb
+                   and screening_v2.whatsapp_knowledge_for_thread(ta) -> 'items' = '[]'::jsonb
+                   and screening_v2.whatsapp_knowledge_for_thread(tb) -> 'items' = '[]'::jsonb
+                   and _wk.ids(screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('A'), false)) = array[x]
+                   and screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('B'), false) -> 'items' = '[]'::jsonb
+                   and screening_v2.whatsapp_knowledge_try_items('christy', _wk.k('A'), false) -> 'items' = '[]'::jsonb);
+  end loop;
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- filters: the Pay filter in for_invite, the job filter in try_items.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'filters'; ia uuid; lp uuid; bp uuid; loc uuid; bl uuid; bd uuid; v jsonb;
+begin
+  ia := _wk.lexy(80, _wk.k('A'));
+  -- Pay not allowed (the seeded row): a live Lexy Pay item and a live both-bots Pay item are never read.
+  loc := _wk.new_live('lexy', _wk.k('A'), 'location', 'The office is in Baner, Pune.');
+  lp := _wk.new_live('lexy', _wk.k('A'), 'pay', 'Fixed pay for this job is shared on the call.');
+  bp := _wk.new_live('both', null, 'pay', 'Pay is shared on the call.');
+  v := screening_v2.whatsapp_knowledge_for_invite(ia);
+  perform _wk.ok(s, 'invite_pay_off', _wk.ids(v) = array[loc] and not (v ->> 'pay_allowed')::boolean
+                 and not (v -> 'items' @> '[{"is_pay": true}]'::jsonb), v::text);
+  perform _wk.ok(s, 'try_pay_off', _wk.ids(screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('A'), false)) = array[loc]);
+  perform _wk.set(true, true, null, false);
+  v := screening_v2.whatsapp_knowledge_for_invite(ia);
+  perform _wk.ok(s, 'invite_pay_on', _wk.ids(v) = array[lp, bp, loc] and (v -> 'items' -> 0 ->> 'is_pay')::boolean
+                 and (v -> 'items' -> 1 ->> 'is_pay')::boolean and not (v -> 'items' -> 2 ->> 'is_pay')::boolean, v::text);
+  -- try_items: an item of another job is never in the block, live or draft.
+  bl := _wk.new_live('lexy', _wk.k('B'), 'other', 'Job B only, live.');
+  bd := _wk.new('lexy', _wk.k('B'), 'other', 'Job B only, draft.');
+  perform _wk.ok(s, 'try_other_job_live', not (_wk.ids(screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('A'), false)) && array[bl, bd]));
+  perform _wk.ok(s, 'try_other_job_draft', not (_wk.ids(screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('A'), true)) && array[bl, bd]));
+  perform _wk.ok(s, 'try_no_job_all_jobs_only', _wk.ids(screening_v2.whatsapp_knowledge_try_items('lexy', null, true)) = array[bp]);
+  perform _wk.ok(s, 'try_own_job', _wk.ids(screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('B'), false)) @> array[bl]
+                 and _wk.ids(screening_v2.whatsapp_knowledge_try_items('lexy', _wk.k('B'), true)) @> array[bl, bd]);
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- roles: the role is an exact, case-sensitive code. Every other spelling answers forbidden.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'roles'; i uuid; j uuid; r text; v jsonb; sv integer;
+begin
+  perform _wk.set(true, true, null, true);
+  sv := _wk.sver();
+  i := _wk.new('christy', _wk.k('A'), 'location', 'The office is in Baner, Pune.');
+  j := _wk.new_live('christy', _wk.k('A'), 'timings', 'The shift is 10 to 7.');
+  foreach r in array array['ADMIN', ' admin', 'admin ', E'admin\n', E'\tadmin', 'Admin', 'Interviewer', 'interviewer ',
+                           'owner', 'service_role', 'authenticated', ''] loop
+    v := _wk.live(i, r);
+    perform _wk.ok(s, 'make_live_forbidden', _wk.st(v) = 'forbidden', quote_literal(r) || ' ' || v::text);
+    v := screening_v2.whatsapp_knowledge_archive(j, _wk.ver(j), _wk.ta(1), r, _wk.at(0, 2));
+    perform _wk.ok(s, 'archive_forbidden', _wk.st(v) = 'forbidden', quote_literal(r) || ' ' || v::text);
+    v := screening_v2.whatsapp_knowledge_settings_write(false, false, null, false, sv, _wk.ta(1), r, _wk.at(0, 2));
+    perform _wk.ok(s, 'settings_write_forbidden', _wk.st(v) = 'forbidden' and v ->> 'needs' = 'admin',
+                   quote_literal(r) || ' ' || v::text);
+  end loop;
+  perform _wk.ok(s, 'nothing_changed', (_wk.item(i)).status = 'draft' and (_wk.item(j)).status = 'live'
+                 and _wk.sver() = sv and (select enabled and ta_access from screening_v2.whatsapp_knowledge_settings));
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- same_instant: History pairs revisions by item version, even when several share one timestamp.
+--
+-- Concurrency (not testable here): make live takes a transaction advisory lock before it reads the pools,
+-- so two make-lives at once run one after the other and the second counts the first's item; without it both
+-- could pass the 40 / 8,000 cap and the read cap would silently drop the newest item. Make live and archive
+-- read ta_access under a share lock, so an admin switching TA access off waits for (or is waited on by) an
+-- interviewer's write. Neither can be exercised in this file: it runs in ONE transaction on one session (and
+-- the local harness, PGlite, is single-connection), so a second, concurrent transaction is not possible.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'same_instant'; i uuid; v jsonb; e jsonb; t timestamptz := _wk.at(2, 0);
+begin
+  i := _wk.new('christy', _wk.k('A'), 'location', 'Text v1.', null, t);
+  perform _wk.save(i, 'christy', _wk.k('A'), 'location', null, 'Text v2.', 1, _wk.ta(1), t);
+  perform _wk.save(i, 'christy', _wk.k('A'), 'location', 'Where?', 'Text v3.', 2, _wk.ta(1), t);
+  perform _wk.ok(s, 'make_live', _wk.st(_wk.live(i, 'admin', t)) = 'ok');
+  perform _wk.ok(s, 'all_same_at', (select count(distinct at) from screening_v2.whatsapp_knowledge_revisions where item_id = i) = 1
+                 and (select count(*) from screening_v2.whatsapp_knowledge_revisions where item_id = i) = 4);
+  v := screening_v2.whatsapp_knowledge_history(i, null, 50);
+  perform _wk.ok(s, 'four_rows', jsonb_array_length(v -> 'items') = 4, v::text);
+  for e in select x from jsonb_array_elements(v -> 'items') x loop
+    perform _wk.ok(s, 'previous_by_version',
+                   case (e ->> 'item_version')::integer
+                     when 1 then e -> 'previous' = 'null'::jsonb
+                     when 2 then e -> 'previous' = '{"question": null, "body": "Text v1."}'::jsonb
+                     when 3 then e -> 'previous' = '{"question": null, "body": "Text v2."}'::jsonb
+                     when 4 then e -> 'previous' = '{"question": "Where?", "body": "Text v3."}'::jsonb
+                   end, e::text);
+  end loop;
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- contact: 0238's own contact backstop and the hidden-character rule (save and the table checks).
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'contact'; x text; v jsonb; n integer := 0;
+begin
+  -- Refused: the 13 forms 0222's check let through, then a joiner inside the scheme and a few more.
+  foreach x in array array[
+      'Call 90000.12345 for help.',
+      'Call 90000  12345 for help.',
+      'Call +91 (900) 001-2345 for help.',
+      U&'Call \096F\0966\0966\0966\0966\0967\0968\0969\096A\096B for help.',
+      U&'Call \FF19\FF10\FF10\FF10\FF10\FF11\FF12\FF13\FF14\FF15 for help.',
+      U&'See \FF57\FF57\FF57.example-hiring.test for more.',
+      U&'See w\200Bww.example-hiring.test for more.',
+      U&'See h\200Bttps://example-hiring.test for more.',
+      'See example.com/jobs for more.',
+      'Mail tarun at gmail dot com for help.',
+      'Mail tarun@gmail for help.',
+      U&'Mail tarun\FF20gmail.com for help.',
+      'Call nine zero zero zero zero one two three four five.',
+      U&'See h\200Dttps://example-hiring.test for more.',
+      'See careers.example-hiring.test/jobs for more.',
+      'See bit.ly/abc for more.',
+      'Call +91-90000-12345.',
+      U&'Call \09EF\09E6\09E6\09E6\09E6\09E7\09E8\09E9\09EA\09EB for help.'] loop
+    n := n + 1;
+    perform _wk.ok(s, 'has_contact', screening_v2.whatsapp_knowledge_text_has_contact(x), n || ' ' || x);
+    v := _wk.save(null, 'christy', null, 'other', null, x);
+    perform _wk.ok(s, 'save_refused', (_wk.st(v) = 'blocked_text' and v -> 'reasons' = '["contact"]'::jsonb)
+                   -- a zero-width space is refused first, as a hidden character
+                   or (_wk.st(v) = 'invalid_request' and x ~ '​'), n || ' ' || v::text);
+    v := _wk.save(null, 'christy', null, 'other', x, 'Yes.');
+    perform _wk.ok(s, 'save_refused_question', _wk.st(v) in ('blocked_text', 'invalid_request'), n || ' ' || v::text);
+    begin
+      insert into screening_v2.whatsapp_knowledge_items (bot, heading, body, created_at, updated_at)
+      values ('christy', 'other', x, _wk.at(0), _wk.at(0));
+      perform _wk.ok(s, 'table_check', false, n || ' insert passed');
+    exception when check_violation then
+      perform _wk.ok(s, 'table_check', true);
+    end;
+  end loop;
+  perform _wk.ok(s, 'none_stored', not exists (select 1 from screening_v2.whatsapp_knowledge_items));
+  -- Accepted: honest text with numbers. A phone number is refused, not every run of digits.
+  n := 0;
+  foreach x in array array[
+      'The office is at Office 402, Building 7, Baner Road, Pune 411045.',
+      'The office is at Plot 12, Sector 5, Hinjewadi Phase 1, Pune - 411057, near the metro.',
+      'Survey No. 12/3, Kharadi, Pune 411014.',
+      'The shift is 11 AM to 8 PM.',
+      'The shift is Monday to Saturday, 10:00 to 19:00.',
+      'We work 6 days a week.',
+      'There are 3 rounds.',
+      'We hire people with 2 to 5 years of experience.',
+      'The call takes 20 minutes.',
+      'The job code is IK-2025-114.',
+      'The batch runs 2024-2025 and 2025-2026.',
+      'Joining on 05.01.2027 at 10 AM.',
+      'Training is 1.5 months, e.g. product and sales.',
+      'We are in Pune. The team is friendly.',
+      'Interviews are at 9.30/10.30 AM.',
+      U&'The interview can be in Hindi (\0939\093F\0902\0926\0940) or English.',
+      U&'\0915\094D\200D\0937 is fine.'] loop
+    n := n + 1;
+    perform _wk.ok(s, 'honest_not_contact', not screening_v2.whatsapp_knowledge_text_has_contact(x)
+                   and not screening_v2.whatsapp_knowledge_text_has_hidden(x), n || ' ' || x);
+    v := _wk.save(null, 'christy', null, 'other', null, x);
+    perform _wk.ok(s, 'honest_saved', _wk.st(v) = 'ok', n || ' ' || v::text);
+  end loop;
+  foreach x in array array['Pay is 10000 - 20000 a month.', U&'Pay is \20B915,000-\20B925,000 a month.',
+                           'Pay is 15,000 to 25,000 a month.'] loop
+    v := _wk.save(null, 'christy', null, 'pay', null, x);
+    perform _wk.ok(s, 'honest_pay_saved', _wk.st(v) = 'ok', x || ' ' || v::text);
+  end loop;
+  -- Hidden characters: refused in the body and the question by save, and by the table checks.
+  n := 0;
+  foreach x in array array[U&'The office \202Eis in Pune.', U&'The office is\200E in Pune.', U&'The office\2066 is in Pune.',
+                           U&'The office is in\FEFF Pune.', U&'The office is in\2060 Pune.', E'The office is in\x07 Pune.',
+                           E'The office\x1b is in Pune.', U&'The office is\0085 in Pune.'] loop
+    n := n + 1;
+    perform _wk.ok(s, 'hidden_detected', screening_v2.whatsapp_knowledge_text_has_hidden(x), n::text);
+    perform _wk.ok(s, 'hidden_save_body', _wk.st(_wk.save(null, 'christy', null, 'other', null, x)) = 'invalid_request', n::text);
+    perform _wk.ok(s, 'hidden_save_question', _wk.st(_wk.save(null, 'christy', null, 'other', x, 'Yes.')) = 'invalid_request', n::text);
+    begin
+      insert into screening_v2.whatsapp_knowledge_items (bot, heading, question, body, created_at, updated_at)
+      values ('christy', 'other', x, 'Yes.', _wk.at(0), _wk.at(0));
+      perform _wk.ok(s, 'hidden_table_check', false, n || ' insert passed');
+    exception when check_violation then
+      perform _wk.ok(s, 'hidden_table_check', true);
+    end;
+  end loop;
+  -- The live copy is checked too.
+  begin
+    insert into screening_v2.whatsapp_knowledge_items
+      (bot, heading, body, status, live_bot, live_heading, live_body, live_at, created_at, updated_at)
+    values ('christy', 'pay', 'Pay is shared on the call.', 'live', 'christy', 'pay', U&'Pay is shared \202Eon the call.',
+            _wk.at(0), _wk.at(0), _wk.at(0));
+    perform _wk.ok(s, 'hidden_table_check_live', false, 'insert passed');
+  exception when check_violation then
+    perform _wk.ok(s, 'hidden_table_check_live', true);
+  end;
+  -- Line breaks and tabs are text.
+  perform _wk.ok(s, 'newline_ok', _wk.st(_wk.save(null, 'christy', null, 'other', null, E'Line one.\nLine two.\r\n\tLine three.')) = 'ok');
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- source: "Answer this". The source question must exist and be unresolved; the asking candidate's name
+-- never goes into the text.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'source'; t uuid; q1 uuid; q2 uuid; i uuid; v jsonb; cnt integer;
+begin
+  t := _wk.christy(90, _wk.k('A'), 'Tarun Mehra');
+  insert into screening_v2.whatsapp_open_questions (thread_id, bot, job_mapping_id, topic, created_at)
+  values (t, 'christy', _wk.k('A'), 'location', _wk.at(0, -30)) returning id into q1;
+  insert into screening_v2.whatsapp_open_questions (thread_id, bot, job_mapping_id, topic, created_at, resolved_at, resolution)
+  values (t, 'christy', _wk.k('A'), 'company', _wk.at(0, -30), _wk.at(0, -20), 'dismissed') returning id into q2;
+  cnt := (select count(*) from screening_v2.whatsapp_knowledge_items);
+  -- An unknown or resolved question is refused; nothing is written.
+  v := _wk.save(null, 'christy', _wk.k('A'), 'location', null, 'There is two-wheeler parking.', null, null, null, gen_random_uuid());
+  perform _wk.ok(s, 'unknown_question', _wk.st(v) = 'not_found' and v ->> 'what' = 'question', v::text);
+  v := _wk.save(null, 'christy', _wk.k('A'), 'company', null, 'We teach working professionals.', null, null, null, q2);
+  perform _wk.ok(s, 'resolved_question', _wk.st(v) = 'not_found' and v ->> 'what' = 'question', v::text);
+  perform _wk.ok(s, 'refused_writes_nothing', (select count(*) from screening_v2.whatsapp_knowledge_items) = cnt
+                 and (select resolved_at from screening_v2.whatsapp_open_questions where id = q2) = _wk.at(0, -20));
+  -- Any word of 3 or more letters of the asking candidate's name, any case, body or question.
+  v := _wk.save(null, 'christy', _wk.k('A'), 'location', null, 'Tarun asked: there is two-wheeler parking.', null, null, null, q1);
+  perform _wk.ok(s, 'name_in_body', _wk.st(v) = 'blocked_text' and v -> 'reasons' = '["person_name"]'::jsonb, v::text);
+  v := _wk.save(null, 'christy', _wk.k('A'), 'location', 'Can MEHRA park?', 'There is two-wheeler parking.', null, null, null, q1);
+  perform _wk.ok(s, 'name_in_question', _wk.st(v) = 'blocked_text' and v -> 'reasons' = '["person_name"]'::jsonb, v::text);
+  -- An unresolved question: saved, then made live, which resolves it.
+  v := _wk.save(null, 'christy', _wk.k('A'), 'location', 'Is there parking?', 'There is two-wheeler parking.', null, null, null, q1);
+  perform _wk.ok(s, 'open_question_ok', _wk.st(v) = 'ok' and (v -> 'item' ->> 'source_question_id')::uuid = q1, v::text);
+  i := (v -> 'item' ->> 'id')::uuid;
+  perform _wk.ok(s, 'made_live', _wk.st(_wk.live(i)) = 'ok');
+  -- The question's answer id and the staff event hold the KNOWLEDGE ITEM's id (no foreign key, no reader
+  -- joins either to whatsapp_answers).
+  perform _wk.ok(s, 'resolved_by_item', exists (select 1 from screening_v2.whatsapp_open_questions
+                                                 where id = q1 and resolution = 'answered' and resolved_answer_id = i));
+  perform _wk.ok(s, 'staff_event_item_id', exists (select 1 from screening_v2.whatsapp_staff_events
+                                                    where action = 'question_answered' and question_id = q1 and answer_id = i));
+  -- An edit (the API passes no source) keeps the resolved source, and its name rule still holds.
+  v := _wk.save(i, 'christy', _wk.k('A'), 'location', 'Is there parking?', 'There is two-wheeler and car parking.', _wk.ver(i));
+  perform _wk.ok(s, 'edit_keeps_resolved_source', _wk.st(v) = 'ok' and (v -> 'item' ->> 'source_question_id')::uuid = q1, v::text);
+  v := _wk.save(i, 'christy', _wk.k('A'), 'location', 'Is there parking?', 'Yes tarun, there is parking.', _wk.ver(i));
+  perform _wk.ok(s, 'edit_name_refused', _wk.st(v) = 'blocked_text' and v -> 'reasons' = '["person_name"]'::jsonb, v::text);
+  -- An edit that passes a NEW, resolved source is refused.
+  v := _wk.save(i, 'christy', _wk.k('A'), 'location', 'Is there parking?', 'There is parking.', _wk.ver(i), null, null, q2);
+  perform _wk.ok(s, 'edit_new_resolved_source', _wk.st(v) = 'not_found' and v ->> 'what' = 'question', v::text);
+  -- An item with no source has no name rule; a name inside a longer word ("Mehrauli") is not the name.
+  v := _wk.save(null, 'christy', _wk.k('A'), 'location', null, 'The office is near Mehrauli Road.');
+  perform _wk.ok(s, 'no_source_no_rule', _wk.st(v) = 'ok', v::text);
+  t := _wk.christy(91, _wk.k('A'), 'Tarun Mehra');
+  insert into screening_v2.whatsapp_open_questions (thread_id, bot, job_mapping_id, topic, created_at)
+  values (t, 'christy', _wk.k('A'), 'location', _wk.at(0, -30)) returning id into q1;
+  v := _wk.save(null, 'christy', _wk.k('A'), 'location', null, 'The office is near Mehrauli Road.', null, null, null, q1);
+  perform _wk.ok(s, 'whole_word_only', _wk.st(v) = 'ok', v::text);
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- words_masking: what a TA reads of a candidate's question (masked), and which questions open at all.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'words_masking'; t uuid; m uuid; q uuid; v jsonb; e record; n integer := 0; ev integer;
+begin
+  t := _wk.christy(95, _wk.k('A'), 'Tarun Mehra');
+  for e in select * from (values
+      ('I am tarun. call 90000  12345 or 90000.12345 or +91 (900) 001-2345',
+       'I am [name]. call [number] or [number] or +[number]'),
+      (U&'call \096F\0966\0966\0966\0966 \0967\0968\0969\096A\096B now', 'call [number] now'),
+      (U&'call \FF19\FF10\FF10\FF10\FF10\FF11\FF12\FF13\FF14\FF15 now', 'call [number] now'),
+      (U&'call \09EF\09E6\09E6\09E6\09E6\09E7\09E8\09E9\09EA\09EB now', 'call [number] now'),
+      ('call nine zero zero zero zero one two three four five', 'call [number]'),
+      ('see linkedin.com/in/tarunmehra and TarunMehra and TARUN_MEHRA', 'see [link] and [name][name] and [name]_[name]'),
+      (U&'I am Ta\200Brun Meh\2060ra', 'I am [name] [name]'),
+      ('mail tarun dot mehra at gmail dot com', 'mail [email]'),
+      ('my site is example.com and mail tarun@gmail', 'my site is [link] and mail [email]'),
+      (U&'mail tarun\FF20example.test or \FF57\FF57\FF57.example.test', 'mail [email] or [link]'),
+      ('Is the office near the metro? I can join in 2 weeks, e.g. on 7.5 or so.',
+       'Is the office near the metro? I can join in 2 weeks, e.g. on 7.5 or so.')) a(msg, want) loop
+    n := n + 1;
+    insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at)
+    values (t, 'in', 'text', e.msg, _wk.at(0, -3)) returning id into m;
+    insert into screening_v2.whatsapp_open_questions (thread_id, chat_message_id, bot, job_mapping_id, topic, created_at)
+    values (t, m, 'christy', _wk.k('A'), 'other', _wk.at(0, -2)) returning id into q;
+    v := screening_v2.whatsapp_knowledge_question_words(q, _wk.ta(2), _wk.at(0, 1));
+    perform _wk.ok(s, 'masked', _wk.st(v) = 'ok' and v ->> 'text' = e.want, n || ' ' || coalesce(v ->> 'text', v::text));
+  end loop;
+  -- Only a question Teach lists opens: unresolved, inside the 30-day window. A refused read writes nothing.
+  insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at)
+  values (t, 'in', 'text', 'Is there parking?', _wk.at(-40)) returning id into m;
+  insert into screening_v2.whatsapp_open_questions (thread_id, chat_message_id, bot, job_mapping_id, topic, created_at)
+  values (t, m, 'christy', _wk.k('A'), 'location', _wk.at(0) - interval '31 days') returning id into q;
+  ev := (select count(*) from screening_v2.whatsapp_knowledge_events);
+  v := screening_v2.whatsapp_knowledge_question_words(q, _wk.ta(2), _wk.at(0));
+  perform _wk.ok(s, 'too_old', _wk.st(v) = 'not_found' and v ->> 'what' = 'question' and v -> 'text' is null, v::text);
+  update screening_v2.whatsapp_open_questions set created_at = _wk.at(0) - interval '29 days' where id = q;
+  v := screening_v2.whatsapp_knowledge_question_words(q, _wk.ta(2), _wk.at(0));
+  perform _wk.ok(s, 'inside_window', _wk.st(v) = 'ok' and v ->> 'text' = 'Is there parking?', v::text);
+  update screening_v2.whatsapp_open_questions set resolved_at = _wk.at(0), resolution = 'dismissed' where id = q;
+  v := screening_v2.whatsapp_knowledge_question_words(q, _wk.ta(2), _wk.at(0, 1));
+  perform _wk.ok(s, 'resolved', _wk.st(v) = 'not_found' and v ->> 'what' = 'question', v::text);
+  perform _wk.ok(s, 'refused_not_audited', (select count(*) from screening_v2.whatsapp_knowledge_events) = ev + 1);
+  perform _wk.ok(s, 'window_constant', screening_v2.whatsapp_knowledge_question_window_days() = 30);
+  delete from screening_v2.whatsapp_open_questions where thread_id = t;
+  perform _wk.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- website: look-alike and address hosts are refused (save and the table check).
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'website'; x text; v jsonb;
+begin
+  foreach x in array array['https://xn--80ak6aa92e.com', 'https://careers.xn--p1ai', 'https://xn--e1afmkfd.example-hiring.test/jobs',
+                           'https://1.2.3.4', 'https://10.0.0.1/jobs', 'https://careers.example-hiring.123',
+                           'https://careers.example-hiring.test//evil.example.test'] loop
+    v := screening_v2.whatsapp_knowledge_settings_write(true, false, x, false, _wk.sver(), _wk.ta(1), 'admin', _wk.at(0, 1));
+    perform _wk.ok(s, 'refused', _wk.st(v) = 'invalid_request' and v ->> 'field' = 'website', x || ' ' || v::text);
+    begin
+      update screening_v2.whatsapp_knowledge_settings set website = x;
+      perform _wk.ok(s, 'table_check', false, x || ' update passed');
+    exception when check_violation then
+      perform _wk.ok(s, 'table_check', true);
+    end;
+  end loop;
+  -- Still accepted: digits and "xn" inside a name, a path with single slashes.
+  foreach x in array array['https://careers2.example-hiring.test/jobs/sales-2027', 'https://xnet.example-hiring.test',
+                           'https://www.example-hiring.test/a/b'] loop
+    v := screening_v2.whatsapp_knowledge_settings_write(true, false, x, false, _wk.sver(), _wk.ta(1), 'admin', _wk.at(0, 1));
+    perform _wk.ok(s, 'accepted', _wk.st(v) = 'ok' and v -> 'settings' ->> 'website' = x, x || ' ' || v::text);
+  end loop;
   perform _wk.wipe();
 end;
 $$;
