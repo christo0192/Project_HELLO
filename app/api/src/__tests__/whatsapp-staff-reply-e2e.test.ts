@@ -9,17 +9,17 @@
  * It applies every migration, then the `_ws` fixture helpers of
  * app/supabase/tests/whatsapp_staff_reply_assert.sql (invented TAs with Google names, people, threads).
  *
- * SLICE A1: the sender does not render a staff row yet (render.ts learns the 'staff' code in slice A2,
- * after M053 merges), so a queued staff row is never handed to the sender here: the delivery steps are
- * `it.todo` below, enabled in A2. Every other step runs for real.
+ * The staff row goes through the real sender (render.ts 'staff'), Meta statuses and a Meta refusal.
  *
  * Walks, on one Christy person and one Lexy person:
  *   1. dark: the reply is refused `off`, nothing is stored;
  *   2. an admin turns the switch on; the candidate writes; Christy's model answers as plain text;
  *   3. the owning TA reads the chat and replies; a double click sends once; another interviewer gets 404;
- *      a second TA who read the chat before that reply gets stale_view;
+ *      a second TA who read the chat before that reply gets stale_view; the sender sends it as plain text
+ *      (preview_url false, signed); delivered and read reach the panel;
  *   4. the candidate writes again: the model is NOT asked; the chat is back in "Needs the team";
- *   5. hand back: the next message is answered by the model, and the TA's words are in what it reads;
+ *   5. hand back: the next message is answered by the model, which reads the TA's words as the team's;
+ *      a Meta 131047 refusal fails a staff reply and the panel carries the code;
  *   6. 25 hours later the window is closed; after STOP the reply is refused opted_out;
  *   7. Lexy: the same quiet and hand back with Lexy's chat worker;
  *   8. switch off: refused, every quiet ends;
@@ -52,7 +52,7 @@ import {
 import { createWhatsappStaffReplyRouter } from '../routes/whatsapp-staff-reply.js';
 import { createWhatsappStaffRouter } from '../routes/whatsapp-staff.js';
 import { createWhatsappWebhookRouter } from '../routes/whatsapp-webhook.js';
-import { metaInboundBody, signMetaWebhook, startFakeMetaServer, type FakeMetaServer } from './support/fake-meta-whatsapp.js';
+import { metaInboundBody, metaStatusBody, signMetaWebhook, startFakeMetaServer, type FakeMetaServer } from './support/fake-meta-whatsapp.js';
 
 const PGLITE_DIR = process.env.WHATSAPP_E2E_PGLITE;
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -303,9 +303,35 @@ describe.skipIf(!PGLITE_DIR)('TA replies to WhatsApp chats from HIKU, end to end
     expect(st2.body).toMatchObject({ bot_quiet: true, quiet_until: expect.any(String) });
   });
 
-  it.todo('A2: the queued staff row goes to Meta as one plain text with preview_url false and the signature (render.ts "staff")');
-  it.todo('A2: Meta delivered then read webhooks show on the staff message; the panel shows "Hiring team · Priya"');
-  it.todo('A2: Meta 131047 fails the staff row and the panel shows "The 24-hour window had closed."');
+  it('3a. the sender sends the staff row as one plain text with preview_url false and the signature', async () => {
+    now = T(5);
+    const before = meta.requests.length;
+    const t = await tick();
+    expect(t).toMatchObject({ sent: 1, failed: 0 });
+    expect(meta.requests.length).toBe(before + 1);
+    const q = meta.requests.at(-1)!.body as { to: string; type: string; text: { body: string; preview_url: boolean } };
+    expect(q).toMatchObject({ to: DIGITS, type: 'text' });
+    expect(q.text).toEqual({ preview_url: false, body: `The pay band is shared in the next call.${SIGNED}` });
+  });
+
+  it('3b. Meta delivered then read: the panel shows the staff message as read, from the hiring team, by Priya', async () => {
+    const id = meta.ids.at(-1)!;
+    for (const status of ['delivered', 'read']) {
+      const raw = JSON.stringify(metaStatusBody(PHONE_ID, [{ id, status, timestamp: String(Math.floor(now.getTime() / 1000)), recipient_id: DIGITS }]));
+      const r = await request(hook()).post('/wa/webhook').set('content-type', 'application/json').set('x-hub-signature-256', signMetaWebhook(raw, SECRET)).send(raw);
+      expect(r.status).toBe(200);
+    }
+    const conv = await request(priya()).get(`/api/whatsapp/conversations/${thread}`);
+    const staffMsgs = (conv.body.messages as { from: string; text: string; status: string; by?: string | null; failure_code?: string | null }[])
+      .filter((m) => m.from === 'staff');
+    expect(staffMsgs).toEqual([expect.objectContaining({
+      from: 'staff', kind: 'text', status: 'read', by: 'Priya', failure_code: null,
+      text: `The pay band is shared in the next call.${SIGNED}`,
+    })]);
+    // The bot's own messages carry no staff fields.
+    const bot = (conv.body.messages as Record<string, unknown>[]).find((m) => m.from === 'christy')!;
+    expect('by' in bot).toBe(false);
+  });
 
   it('4. the candidate writes again within 24 hours: the model is NOT asked; the chat needs the team', async () => {
     now = T(10);
@@ -333,12 +359,27 @@ describe.skipIf(!PGLITE_DIR)('TA replies to WhatsApp chats from HIKU, end to end
     expect(c.claimed).toBe(1);
     const input = seen.at(-1)!;
     expect(input.chat.at(-1)).toEqual({ from: 'candidate', text: 'thanks!' });
-    expect(JSON.stringify(input.chat)).toContain('The pay band is shared in the next call.');
-    // The SQL labels these lines 'team' (whatsapp_staff_reply_assert.sql S11); the worker's mapping and the
-    // prompt line about them are slice A2 (chat-worker.ts is M053's file).
+    // F7: the TA's words are the team's, never Christy's own.
+    expect(input.chat).toContainEqual({ from: 'team', text: `The pay band is shared in the next call.${SIGNED}` });
+    expect(input.chat.some((m) => m.from === 'christy' && m.text.includes('pay band'))).toBe(false);
   });
 
-  it.todo('A2: the model reads the TA\'s lines as the hiring team\'s, not as Christy\'s own (chat-worker maps "team")');
+  it('5b. Meta answers 131047 for a staff reply: failed, and the panel carries the code', async () => {
+    now = T(15);
+    await tick(); // the model's answer from step 5 goes first
+    const r = await replyAs(priya(), thread, 'One more detail for you.', key(10), await newestAt(thread));
+    expect(r.status).toBe(200);
+    meta.failNext(400, 131047);
+    now = T(16);
+    const t = await tick();
+    expect(t.failed).toBe(1);
+    const conv = await request(priya()).get(`/api/whatsapp/conversations/${thread}`);
+    const last = (conv.body.messages as { from: string; status: string; failure_code?: string | null; text: string }[])
+      .filter((m) => m.from === 'staff').at(-1)!;
+    expect(last).toMatchObject({ status: 'failed', failure_code: 'meta_131047', text: `One more detail for you.${SIGNED}` });
+    // Hand back again so the later steps start from a bot that answers.
+    await request(priya()).post(`/api/whatsapp/conversations/${thread}/handback`).send({});
+  });
 
   it('6. 25 hours after the last message the window is closed; after STOP the reply is refused opted_out', async () => {
     now = T(13 + 25 * 60);
