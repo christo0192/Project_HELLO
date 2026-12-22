@@ -33,6 +33,8 @@ export interface ChatHistoryItem {
   kind: string;
   text?: string | null;
   code?: string | null;
+  /** 0235 (problem 5): a first message's 0230 variant; 'tap' = sent with the Call me now template. */
+  variant?: string | null;
 }
 
 export interface ClaimedChat {
@@ -44,6 +46,11 @@ export interface ClaimedChat {
   job_description: string | null;
   deferrals_left: number;
   chat: ChatHistoryItem[];
+  /**
+   * 0235 (simulation 2026-12-22, problem 1): the day's chat limit was reached on this thread just now. The
+   * worker sends the one limit line instead of a model turn. Absent before 0235.
+   */
+  limit?: boolean;
 }
 
 export interface InboundItem {

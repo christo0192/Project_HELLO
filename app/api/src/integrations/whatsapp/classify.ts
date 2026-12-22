@@ -185,10 +185,51 @@ export function classifyInbound(text: string): InboundClass {
 
   const allJoined = without(tokens, POLITE).join(' ');
   if (stopTokens[0] === 'stop' && stopTokens.length > 1) return 'stop_maybe';
+  // Simulation 2026-12-22 (problem 7), narrowed after review: the one exception to main's STOP phrases inside a
+  // longer message is a stop word negated by the word right before it, with nothing but a space between them
+  // ("No no, don't stop calls", "do not stop calling me", "call mat band karo", "कॉल मत बंद करो"). A "don't
+  // call" that names a time ("please don't call before 5.30") still asks, by decision.
+  const negated = negatedStopTokens(text);
+  const inStop = negated === null ? stopJoined : without(without(negated, POLITE), STOP_EXTRA).join(' ');
+  const inAll = negated === null ? allJoined : without(negated, POLITE).join(' ');
   for (const phrase of STOP_INSIDE) {
-    if (containsPhrase(stopJoined, phrase) || containsPhrase(allJoined, phrase)) return 'stop_maybe';
+    if (containsPhrase(inStop, phrase) || containsPhrase(inAll, phrase)) return 'stop_maybe';
   }
   return 'other';
+}
+
+/** The stop words a negator can stand right before ("dont stop", "mat band", "मत बंद"). */
+const STOP_HEADS: ReadonlySet<string> = new Set(['stop', 'band', 'बंद']);
+/** Replaces a negated stop word and its negator, so no STOP phrase can match there. */
+const NEGATED_MARK = '\u00b7';
+
+/**
+ * The message's tokens (as `normaliseInbound`) with every negated stop word and its negator replaced by a mark,
+ * or null when there is none. Negated means the token right before the stop word is "dont", "do not", "mat" or
+ * "मत", separated from it by spaces only (a comma or a full stop between them breaks it: "Not. Stop calling").
+ * "not" alone, "never", "na", "nahi" and "नहीं" do not count ("Not interested, stop calling", "नहीं, बंद करो").
+ */
+function negatedStopTokens(text: string): string[] | null {
+  if (typeof text !== 'string' || text.length === 0) return null;
+  const flat = text
+    .slice(0, MAX_INPUT_CHARS)
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/['\u2018\u2019\u02bc`\u00b4]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, (run) => (/^\s+$/u.test(run) ? ' ' : ' | '))
+    .trim();
+  if (flat === '') return null;
+  const toks = flat.split(/\s+/).map((t) => SPELLING[t] ?? t);
+  let found = false;
+  for (let i = 1; i < toks.length; i += 1) {
+    if (!STOP_HEADS.has(toks[i]!)) continue;
+    const prev = toks[i - 1];
+    const n = prev === 'dont' || prev === 'mat' || prev === '\u092e\u0924' ? 1 : prev === 'not' && toks[i - 2] === 'do' ? 2 : 0;
+    if (n === 0) continue;
+    for (let k = i - n; k <= i; k += 1) toks[k] = NEGATED_MARK;
+    found = true;
+  }
+  return found ? toks.filter((t) => t !== '|') : null;
 }
 
 /** Words that make a whole-message yes a request for a phone call ("call me", "call karo"). */
@@ -266,6 +307,66 @@ export function asksForCallNow(text: string): boolean {
     // FX-3: a question is a request only in its explicit form.
     if (/[?？]/.test(text)) return NOW_QUESTION.has(key);
     return NOW.has(key);
+  } catch {
+    return false;
+  }
+}
+
+// ── Simulation 2026-12-22 (problem 6): "call me now" inside a longer message ─────────────────────────
+
+/** Call words and "now" words for the in-sentence check (English, Hinglish, Hindi). */
+const CALL_TOKENS: ReadonlySet<string> = new Set(['call', 'phone', 'ring', 'fone', 'कॉल', 'फोन']);
+const NOW_TOKENS: ReadonlySet<string> = new Set(['now', 'abhi', 'abi', 'turant', 'अभी', 'तुरंत']);
+/** A negation or delay anywhere near makes it not a request now ("don't call me now", "abhi nahi"). */
+// "na" / "ना" are left out: in "call karo na" and "kah diya na" they only stress the request.
+// Review of #680: "driving", "back" and "callback" too ("I am driving now, will call back" is no request).
+const NOT_NOW: ReadonlySet<string> = new Set(['dont', 'not', 'never', 'cant', 'cannot', 'nahi', 'mat', 'busy', 'later', 'baad',
+  'tomorrow', 'kal', 'नहीं', 'मत', 'बाद', 'कल', 'driving', 'back', 'callback']);
+
+/**
+ * The candidate asks for the call now somewhere in a message ("Yes please, call me now. I'm free.", "haan
+ * abhi call kar lo, main free hoon", "अभी कॉल कर दीजिए"): a call word and a now word at most six words
+ * apart ("I'm free right now, please go ahead with the call"), with no negation or delay word in the message
+ * and no question mark. Never acts by itself (rulings D2: only the exact phrases of `asksForCallNow` act
+ * without a tap); it only picks which line the chat sends. Never throws.
+ */
+export function mentionsCallNow(text: string): boolean {
+  try {
+    if (typeof text !== 'string' || /[?？]/.test(text)) return false;
+    const tokens = nowTokens(text);
+    if (tokens.length === 0 || tokens.some((t) => NOT_NOW.has(t))) return false;
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!CALL_TOKENS.has(tokens[i]!)) continue;
+      for (let j = Math.max(0, i - 6); j <= Math.min(tokens.length - 1, i + 6); j += 1) {
+        if (NOW_TOKENS.has(tokens[j]!)) return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+// ── Review of #680: a call promise is never added to a message that may ask for no calls ──────────────
+
+/** Words that may refuse calls or messages, and the words for calls and messages (loose on purpose). */
+const REFUSE_WORDS: ReadonlySet<string> = new Set(['stop', 'unsubscribe', 'optout', 'dont', 'dnt', 'never', 'mat', 'band', 'block',
+  'remove', 'delete', 'मत', 'बंद']);
+const CONTACT_WORDS: ReadonlySet<string> = new Set(['call', 'calls', 'calling', 'callng', 'phone', 'ring', 'message', 'messages',
+  'messaging', 'text', 'texts', 'contact', 'disturb', 'number', 'कॉल', 'फोन', 'मैसेज']);
+
+/**
+ * The message may ask for no calls or messages: a STOP (`stop`, `stop_maybe`), a "no", or a refusing word with a
+ * call or message word anywhere ("Pls dnt call me", which the STOP list does not know). Loose on purpose: it only
+ * leaves a call promise out of a fixed line; it never acts. Never throws.
+ */
+export function mayAskForNoCalls(text: string | null | undefined): boolean {
+  try {
+    if (typeof text !== 'string' || text.trim() === '') return false;
+    const c = classifyInbound(text);
+    if (c === 'stop' || c === 'stop_maybe' || c === 'no') return true;
+    const tokens = normaliseInbound(text);
+    return tokens.some((t) => REFUSE_WORDS.has(t)) && tokens.some((t) => CONTACT_WORDS.has(t));
   } catch {
     return false;
   }

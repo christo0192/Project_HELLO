@@ -240,6 +240,11 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       'REPLY_TAP_OFFER_HINGLISH', 'REPLY_TAP_OFFER_HINDI',
       // M053 fix round 1 (FX-2): the gap line, no button.
       'REPLY_TAP_GAP', 'REPLY_TAP_GAP_HINGLISH', 'REPLY_TAP_GAP_HINDI',
+      // Simulation 2026-12-22 fixes: the chat limit line, the "can't call this minute" line, the just-the-words line.
+      'REPLY_CHAT_LIMIT', 'REPLY_CHAT_LIMIT_HINGLISH', 'REPLY_CHAT_LIMIT_HINDI', 'REPLY_CHAT_LIMIT_CALL',
+      'REPLY_CHAT_LIMIT_CALL_HINGLISH', 'REPLY_CHAT_LIMIT_CALL_HINDI', 'REPLY_CHAT_LIMIT_ASK', 'REPLY_CHAT_LIMIT_ASK_HINGLISH',
+      'REPLY_CHAT_LIMIT_ASK_HINDI', 'REPLY_CALL_SOON_HINGLISH', 'REPLY_CALL_SOON_HINDI', 'REPLY_TAP_JUST_WORDS',
+      'REPLY_TAP_JUST_WORDS_HINGLISH', 'REPLY_TAP_JUST_WORDS_HINDI',
     ]);
     const lines = src.split('\n');
     const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);

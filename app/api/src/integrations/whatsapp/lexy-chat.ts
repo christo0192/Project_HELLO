@@ -42,6 +42,7 @@ import {
   clockTimes,
   getWhatsappChatRunner,
   isAiQuestion,
+  keepPassing,
   keepPassingSentences,
   notesFor,
   parseModelAnswer,
@@ -134,7 +135,7 @@ export interface LexyChatDeps {
 // ---------------------------------------------------------------------------------------------
 
 /** Version of the prompt below; bump on every change so transcripts can be compared. */
-export const LEXY_PROMPT_VERSION = 'wa-lexy-7';
+export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
 
 /** Appears only in Lexy's system prompt: a reply that contains it leaked the prompt. Not a secret. */
 export const LEXY_PROMPT_TRIPWIRE = 'heron-73';
@@ -257,7 +258,9 @@ function actionsFor(status: LexyInviteStatus): string[] {
 function linkRecent(chat: readonly LexyChatMessage[]): boolean {
   return chat.slice(-6).some((m) => m.from === 'lexy' && (m.text === '(sent the booking page link)' || m.text.startsWith(LEXY_LINK_LINE_1)));
 }
-export const LINK_SENT_NOTE = 'A booking link is already in this chat: call it "the link I sent above", never "below".';
+// Simulation 2026-12-22 (minor): the model copied the English words into Hinglish ("the link I sent above par");
+// the note now says to put them in the candidate's language.
+export const LINK_SENT_NOTE = 'A booking link is already in this chat: call it "the link I sent above" in their language (Hinglish "upar bheja link"), never "below".';
 export const MANY_PARTS_NOTE = 'Several questions, or what to keep ready: answer every part you can from "facts" and "job" (joining tips, camera and microphone), then say you have no detail for the rest.';
 const MANY_PARTS = /\b(?:keep ready|be ready|prepare|preparation|bring|need to have|kya chahiye|taiyari)\b|\u0924\u0948\u092f\u093e\u0930\u0940/i;
 
@@ -346,6 +349,19 @@ const CAMERA = /\bcamera\b|\bwebcam\b|\bvideo\s+(?:on|off)\b|\u0915\u0948\u092e\
 /** Final round (a): "nothing to prepare" is a fact Lexy does not have (the interview includes a mock call). */
 const PREP_CLAIM = /\b(?:nothing|no)\s+(?:specific|special|particular|much|in particular)?\s*(?:you need\s+)?to\s+prepare\b|\bno\s+(?:special\s+|specific\s+)?preparation\b|\b(?:don't|do not|doesn't|does not|won't|will not)\s+need\s+(?:to\s+)?(?:prepare|any preparation)|\b(?:prepare|preparation|taiyari|tayyari)\b[^.?!\n]{0,25}\b(?:zaroorat|zarurat|jarurat)\s+nahi|\u0924\u0948\u092f\u093e\u0930\u0940[^\u0964?!\n]{0,25}(?:\u091c\u093c\u0930\u0942\u0930\u0924|\u091c\u0930\u0942\u0930\u0924)\s*\u0928\u0939\u0940\u0902/i;
 const NEXT_ROUND = /\b(?:next|second|final|another|2nd|3rd)\s+(?:round|interview|stage)\b|\bresults?\s+(?:will|would|come|comes|in)\b/i;
+/**
+ * Simulation 2026-12-22 (problem 9): a sentence that says she has no detail ABOUT it ("I don't have any detail
+ * on how soon results come", "I can't say how soon results come") promises nothing: NEXT_ROUND is not checked
+ * in it.
+ */
+const NO_DETAIL_ABOUT = /\b(?:don'?t|do not|doesn'?t)\s+have\s+(?:any\s+|the\s+|that\s+|a\s+)?(?:detail|details|information|info|update|updates|idea)\b[^.?!\n]{0,15}\b(?:on|about|regarding|of|for)\b|\b(?:can'?t|cannot)\s+(?:say|tell|confirm)\s+(?:how|when|whether|if)\b|\bnot\s+sure\s+(?:how|when|whether|if)\b|\b(?:detail|details|jaankari|jankari)\s+nahi\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902/i;
+/** Where a clause ends for NO_DETAIL_ABOUT: a comma or semicolon, or "but", "however", "though", "lekin", "magar". */
+const NO_DETAIL_CLAUSE_BREAK = /\s*[,;]\s*|\s+(?:but|however|though|although|lekin|magar|\u0932\u0947\u0915\u093f\u0928)\s+/iu;
+/** The interview's language in other Indian languages typed in Latin letters ("Interview-ai naan English-la dhaan"). */
+const INTERVIEW_LANGUAGE_INDIC = /\b(?:interview|call)\w*\b[^.?!\n]{0,40}\b(english|hindi)[\s-](?:la|lo|lone|le|il|ile|ey|e|te)\b/gi;
+
+/** Codes of a dropped sentence that was an answer she may not give (simulation 2026-12-22). */
+const LEXY_CONTENT_CODES: ReadonlySet<string> = new Set(['filter_unapproved_fact', 'filter_promise', 'filter_money', 'filter_leak']);
 
 function lower(value: string): string {
   return value.toLowerCase().replace(/\s+/g, ' ');
@@ -405,9 +421,14 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
   // Simulation round S9: camera and microphone on is now one of LEXY_FACTS, so it may be said.
   if (CAMERA.test(t) && !/camera|webcam|\u0915\u0948\u092e\u0930\u093e/.test(`${approvedOnly}\n${lower(LEXY_FACTS.join(' '))}`)) return 'filter_unapproved_fact';
   if (PREP_CLAIM.test(t) && !/prepar|taiyari|tayyari|\u0924\u0948\u092f\u093e\u0930\u0940/.test(approvedOnly)) return 'filter_unapproved_fact';
-  if (NEXT_ROUND.test(t)) {
-    const m = NEXT_ROUND.exec(t);
-    if (m && !source.includes(lower(m[0]))) return 'filter_promise';
+  // Review of #680: the no-detail exemption holds only for its own clause ("I don't have details on that, but
+  // you will move to the next round" is still a promise).
+  for (const clause of sentencesOf(t).flatMap((x) => x.split(NO_DETAIL_CLAUSE_BREAK))) {
+    const m = NEXT_ROUND.exec(clause);
+    if (m && !source.includes(lower(m[0])) && !NO_DETAIL_ABOUT.test(clause)) return 'filter_promise';
+  }
+  for (const m of t.matchAll(INTERVIEW_LANGUAGE_INDIC)) {
+    if (!approvedOnly.includes((m[1] ?? '').toLowerCase())) return 'filter_unapproved_fact';
   }
   const relative = RELATIVE_TIME.exec(t);
   if (relative && !source.includes(lower(relative[0]))) return 'filter_time';
@@ -602,8 +623,12 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     const refused = filterLexyReply(text, filterCtx);
     if (refused !== null) {
       if (refused === 'filter_empty') return honest({ kind: 'fallback', code: 'model_empty_reply' }, aiQuestion);
-      const kept = withoutRefusedSentences(text, filterCtx);
+      const { kept, dropped } = keepPassing(text, (x) => filterLexyReply(x, filterCtx));
       if (kept === null) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), code: refused }, aiQuestion);
+      // Simulation 2026-12-22 (problem 9): a dropped sentence that answered what she may not (an invented fact,
+      // a promise, money) leaves part of the question open: the no-detail line follows her kept words (the
+      // worker decides, as for "unknown").
+      if (dropped.some((c) => LEXY_CONTENT_CODES.has(c))) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), text: kept }, aiQuestion);
       text = kept;
     }
     // "Here is the link" with no link: the code sends it (or, once booked, says where the booking is).

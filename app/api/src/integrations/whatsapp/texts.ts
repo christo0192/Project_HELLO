@@ -213,7 +213,12 @@ export const NO_DETAIL_VARIANTS_HINDI: readonly string[] = Object.freeze([
 ]);
 
 export type ChatLanguage = 'en' | 'hinglish' | 'hi';
-const HINGLISH_WORDS = new Set(['hai', 'hain', 'kya', 'nahi', 'nhi', 'kitna', 'kitni', 'kaise', 'kab', 'kahan', 'mujhe', 'aap', 'aapka', 'batao', 'bataiye', 'hoga', 'hogi', 'karna', 'karu', 'yaar', 'bhai', 'chahiye', 'milega', 'milegi', 'kuch', 'mein', 'toh', 'bhi', 'abhi', 'kaam', 'theek', 'acha', 'accha', 'ji', 'haan', 'na', 'ka', 'ki', 'ke', 'se', 'ko', 'par']);
+const HINGLISH_WORDS = new Set(['hai', 'hain', 'kya', 'nahi', 'nhi', 'kitna', 'kitni', 'kaise', 'kab', 'kahan', 'mujhe', 'aap', 'aapka', 'batao', 'bataiye', 'hoga', 'hogi', 'karna', 'karu', 'yaar', 'bhai', 'chahiye', 'milega', 'milegi', 'kuch', 'mein', 'toh', 'bhi', 'abhi', 'kaam', 'theek', 'acha', 'accha', 'ji', 'haan', 'na', 'ka', 'ki', 'ke', 'se', 'ko', 'par',
+  // Simulation 2026-12-22 (minor): short Hinglish read as English ("toh main select ho gaya samjhu?",
+  // "phone haath me hai, ring hone do", "in-hand kitna aayega"). Words that are not English words.
+  'ho', 'gaya', 'gayi', 'gaye', 'hoon', 'hu', 'raha', 'rahi', 'rahe', 'aayega', 'aayegi', 'hone', 'hona', 'samjhu', 'samjha',
+  'karo', 'kar', 'lo', 'diya', 'dijiye', 'kijiye', 'sakte', 'sakti', 'wala', 'wali', 'haath', 'mera', 'meri', 'mere', 'tum',
+  'aapko', 'kal', 'aaj', 'pehle', 'baad']);
 
 /** The language of the candidate's message, by code: Devanagari is Hindi; two or more Hinglish words, Hinglish. */
 export function chatLanguageOf(text: string | null | undefined): ChatLanguage {
@@ -247,7 +252,9 @@ export function noDetailText(index: number, language: ChatLanguage): string {
 }
 
 /** The words already say she has no detail (any of the three languages). */
-const SAYS_NO_DETAIL = /\b(?:don'?t|do not|doesn'?t)\s+have\b|\bno\s+(?:detail|details|information|info)\b|\bnot\s+sure\b|\bcan'?t\s+(?:share|say|tell|confirm|answer)\b|\bnahi\s+(?:pata|hai|bata)\b|\bnahi\s+hai\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902\s*\u0939\u0948/i;
+// Simulation 2026-12-22: also "can't discuss / comment / provide / give", and "unknown" (the model's action name,
+// which it sometimes says: "that's unknown from my side").
+const SAYS_NO_DETAIL = /\b(?:don'?t|do not|doesn'?t)\s+have\b|\bno\s+(?:detail|details|information|info)\b|\bnot\s+sure\b|\bcan'?t\s+(?:share|say|tell|confirm|answer|discuss|comment|provide|give|see|check|access)\b|\bunknown\b|\bnahi\s+(?:pata|hai|bata)\b|\bnahi\s+hai\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902\s*\u0939\u0948/i;
 
 /**
  * Simulation round S4: checked words are enough on their own (no fixed line after them) when they say she
@@ -255,6 +262,83 @@ const SAYS_NO_DETAIL = /\b(?:don'?t|do not|doesn'?t)\s+have\b|\bno\s+(?:detail|d
  */
 export function wordsStandAlone(words: string): boolean {
   return SAYS_NO_DETAIL.test(words) || words.trim().split(/\s+/).length >= 8;
+}
+
+/**
+ * Simulation 2026-12-22 (problems 3, 9, 10): the words already say she has no detail. A no-detail answer
+ * (Christy's handoff, Lexy's unknown) goes with only her words when they say so, or when the candidate asked
+ * nothing (a thank-you); otherwise the no-detail line follows them, however long they are.
+ */
+export function saysNoDetail(words: string): boolean {
+  return SAYS_NO_DETAIL.test(words);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simulation 2026-12-22 fixes. Every text here is not yet confirmed (the owner has not read them).
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * not yet confirmed (simulation 2026-12-22, problem 1): Christy's chat limit, said once a day; then quiet that day.
+ * Review of #680: no "until tomorrow", because the API does not know whether the day's limit (20) or the cycle's
+ * (60, which does not reset tomorrow) was reached.
+ */
+export const REPLY_CHAT_LIMIT = "I've answered all I can in this chat, so I'll stop replying here for now.";
+/** not yet confirmed (problem 1): the same in Hinglish. */
+export const REPLY_CHAT_LIMIT_HINGLISH = 'Is chat mein jitna bata sakti thi, bata diya hai, isliye abhi ke liye yahan reply nahi karungi.';
+/** not yet confirmed (problem 1): the same in Hindi (Devanagari). */
+export const REPLY_CHAT_LIMIT_HINDI = 'इस चैट में मैं जितना बता सकती थी, बता दिया है, इसलिए फ़िलहाल यहाँ जवाब नहीं दूँगी।';
+/** not yet confirmed (problem 1): added when a call is planned (the call status allows "I'll call"). */
+export const REPLY_CHAT_LIMIT_CALL = "I'll still call you within calling hours.";
+/** not yet confirmed (problem 1): the same in Hinglish. */
+export const REPLY_CHAT_LIMIT_CALL_HINGLISH = 'Calling hours mein main aapko call zaroor karungi.';
+/** not yet confirmed (problem 1): the same in Hindi. */
+export const REPLY_CHAT_LIMIT_CALL_HINDI = 'कॉलिंग के समय में मैं आपको कॉल ज़रूर करूँगी।';
+/** not yet confirmed (problem 1): added on an open cold question (she calls only after a Yes). */
+export const REPLY_CHAT_LIMIT_ASK = "If you'd like the call, tap *Yes, call me* on my first message.";
+/** not yet confirmed (problem 1): the same in Hinglish. */
+export const REPLY_CHAT_LIMIT_ASK_HINGLISH = 'Call chahiye to mere pehle message mein *Yes, call me* tap kijiye.';
+/** not yet confirmed (problem 1): the same in Hindi. */
+export const REPLY_CHAT_LIMIT_ASK_HINDI = 'कॉल चाहिए तो मेरे पहले मैसेज में Yes, call me दबाइए।';
+
+/**
+ * The chat limit line in the candidate's language. `call`: 'promise' when a call is planned, 'ask' on an
+ * open cold question, 'none' otherwise (no call is mentioned).
+ */
+export function chatLimitText(language: ChatLanguage, call: 'promise' | 'ask' | 'none'): string {
+  const base = language === 'hi' ? REPLY_CHAT_LIMIT_HINDI : language === 'hinglish' ? REPLY_CHAT_LIMIT_HINGLISH : REPLY_CHAT_LIMIT;
+  if (call === 'none') return base;
+  const tail = call === 'promise'
+    ? (language === 'hi' ? REPLY_CHAT_LIMIT_CALL_HINDI : language === 'hinglish' ? REPLY_CHAT_LIMIT_CALL_HINGLISH : REPLY_CHAT_LIMIT_CALL)
+    : (language === 'hi' ? REPLY_CHAT_LIMIT_ASK_HINDI : language === 'hinglish' ? REPLY_CHAT_LIMIT_ASK_HINGLISH : REPLY_CHAT_LIMIT_ASK);
+  return `${base} ${tail}`;
+}
+
+/**
+ * not yet confirmed (problem 6, Call me now off): the candidate asked for the call this minute on a thread
+ * where a call is planned, in Hinglish. English is the existing M053 tap "soon" text, word for word.
+ */
+export const REPLY_CALL_SOON_HINGLISH = 'Shukriya. Main isi minute call nahi kar sakti, lekin 9 AM se 9 PM ke beech jaldi se jaldi call karungi.';
+/** not yet confirmed (problem 6): the same in Hindi. */
+export const REPLY_CALL_SOON_HINDI = 'शुक्रिया। मैं इसी मिनट कॉल नहीं कर सकती, लेकिन सुबह 9 से रात 9 बजे के बीच जल्द से जल्द कॉल करूँगी।';
+
+/** Problem 6: "call me now" typed in a sentence with Call me now off, in the candidate's language. */
+export function callSoonText(language: ChatLanguage): string {
+  return language === 'hi' ? REPLY_CALL_SOON_HINDI : language === 'hinglish' ? REPLY_CALL_SOON_HINGLISH : REPLY_TAP_SOON;
+}
+
+/**
+ * not yet confirmed (problem 6, Call me now on): "call me now" typed inside a longer message within the
+ * 30-minute offer gap. The sentence itself does not act (rulings D2), no second button goes (R-1) and the line
+ * names no button (FX-2): it says what does act, the words on their own (asksForCallNow).
+ */
+export const REPLY_TAP_JUST_WORDS = 'To get my call now, please send just these words on their own: call me now';
+/** not yet confirmed (problem 6): the same in Hinglish. */
+export const REPLY_TAP_JUST_WORDS_HINGLISH = 'Abhi call ke liye bas yeh shabd alag message mein bhejiye: call me now';
+/** not yet confirmed (problem 6): the same in Hindi. */
+export const REPLY_TAP_JUST_WORDS_HINDI = 'अभी कॉल के लिए बस ये शब्द अलग मैसेज में भेजिए: call me now';
+
+export function tapJustWordsText(language: ChatLanguage): string {
+  return language === 'hi' ? REPLY_TAP_JUST_WORDS_HINDI : language === 'hinglish' ? REPLY_TAP_JUST_WORDS_HINGLISH : REPLY_TAP_JUST_WORDS;
 }
 
 /**
@@ -827,4 +911,19 @@ export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   CONFIRM_NO.body,
   CONFIRM_TOMORROW.body,
   ...TAP_CANDIDATE_TEXTS,
+  // Simulation 2026-12-22 fixes (not yet confirmed).
+  REPLY_CHAT_LIMIT,
+  REPLY_CHAT_LIMIT_HINGLISH,
+  REPLY_CHAT_LIMIT_HINDI,
+  REPLY_CHAT_LIMIT_CALL,
+  REPLY_CHAT_LIMIT_CALL_HINGLISH,
+  REPLY_CHAT_LIMIT_CALL_HINDI,
+  REPLY_CHAT_LIMIT_ASK,
+  REPLY_CHAT_LIMIT_ASK_HINGLISH,
+  REPLY_CHAT_LIMIT_ASK_HINDI,
+  REPLY_CALL_SOON_HINGLISH,
+  REPLY_CALL_SOON_HINDI,
+  REPLY_TAP_JUST_WORDS,
+  REPLY_TAP_JUST_WORDS_HINGLISH,
+  REPLY_TAP_JUST_WORDS_HINDI,
 ]);

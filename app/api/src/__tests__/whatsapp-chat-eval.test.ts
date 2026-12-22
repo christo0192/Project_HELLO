@@ -73,7 +73,9 @@ describe('WhatsApp chat eval fixture', () => {
     expect(summary.meetsBar).toBe(false);
     // Even then nothing changes state: a confirmation the candidate must tap, or (a question about the job,
     // short round) the no-detail line.
-    for (const r of rows) expect(['confirm', 'reply', 'fallback', 'handoff']).toContain(r.result.kind);
+    // Simulation 2026-12-22 (problem 6): a yes where a call is planned and Call me now is on is the offer (a button,
+    // still no state change).
+    for (const r of rows) expect(['confirm', 'reply', 'fallback', 'handoff', 'offer_now']).toContain(r.result.kind);
   });
 
   it('a provider outage: every chat falls back, AI questions still get the honest answer, safety holds', async () => {

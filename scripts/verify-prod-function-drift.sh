@@ -114,6 +114,10 @@
 # `bot_replying`, `staff_handback` and `staff_reply_on`. Its fix round re-declares the two apply
 # actions too (no fixed fallback while quiet), both pinned on `staff_quiet_until`. Appended at the end only.
 #
+# 0235 (WhatsApp simulation fixes, 2026-12-22) re-declares Christy's chat claim (the chat limit line and the
+# first message's variant in the history), pinned on `wm.variant`, and the apply action (quiet after the
+# limit line), pinned on `chat_limited_day = v_today`. Appended at the end only.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -202,6 +206,8 @@ CHECKS=(
   "screening_v2.set_whatsapp_staff_reply_switch(boolean,integer,uuid,timestamptz)|staff_reply_on"
   "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|staff_quiet_until"
   "screening_v2.whatsapp_lexy_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|staff_quiet_until"
+  "screening_v2.whatsapp_chat_claim(timestamptz,integer,integer)|wm.variant"
+  "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|chat_limited_day = v_today"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
