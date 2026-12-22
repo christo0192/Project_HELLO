@@ -1304,6 +1304,8 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'integrations/ashby-partner/store.ts', values: 'list', sites: 1, why: 'one mail address hashed under the current and the previous key, cut to 2 before the read' },
   { file: 'integrations/ashby/access-check.ts', values: '[...jobByMapping.keys()]', sites: 1, why: 'the enabled mappings the check read, at most MAPPING_READ_CAP (50) ids' },
   { file: 'integrations/ashby/runtime-health.ts', values: 'names', sites: 5, why: 'a copy of the constant ASHBY_QUEUE_NAMES' },
+  // M047 pasted pictures: one message's pictures, checked to be at most HIKU_PICTURES_PER_MESSAGE (4) before the reads.
+  { file: 'lib/hiku/picture-store.ts', values: 'wanted', sites: 3, why: "one message's pictures: at most 4 ids, refused before the read otherwise" },
   { file: 'lib/hiku/change-log.ts', values: '[...actions]', sites: 1, why: 'the action names counted for the daily Ashby write cap: a constant list of two' },
   { file: 'lib/hiku/change-log.ts', values: 'from', sites: 1, why: 'the open outcomes a completion may come from: one or two constant states' },
   { file: 'integrations/ashby/stage-catalog.ts', values: 'christyIds', sites: 1, why: 'the Christy stage ids of the enabled mappings read, at most MAPPING_READ_CAP (50)' },

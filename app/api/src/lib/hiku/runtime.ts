@@ -57,6 +57,7 @@ import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
 import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from './continuous-prompt.js';
 import { HikuContinuousEngine } from './continuous-engine.js';
 import { createSupabaseHikuSessionStore, type HikuSessionStore } from './session-store.js';
+import { createSupabaseHikuPictureStore, type HikuPictureStore } from './picture-store.js';
 import { BrainTurnClient, turnFailure, type HikuTurnDriver } from './turn-client.js';
 import { agentUnavailablePersonal } from './mine/personal.js';
 import type { HikuMineStore } from './mine/store.js';
@@ -142,6 +143,8 @@ export interface HikuRuntimeHandle {
   readonly setup: HikuSetupStore;
   /** S6: the JD upload's scanner and parser (design 3.7). */
   readonly uploads: HikuUploadDeps;
+  /** M047 pasted pictures: their bytes, kept with the chat (migration 0241), built on first use. */
+  readonly pictures: HikuPictureStore;
   /** S7: stored reports, their export audit, and the digest's once-a-day claim and opt-in. */
   readonly reports: HikuReportStore;
   /**
@@ -214,6 +217,8 @@ export interface CreateHikuRuntimeOptions {
   /** Calibration slice 2 test seams (HIKU_ENGINE=continuous): the run driver and the session store. */
   makeTurnDriver?: (config: HikuConfig) => HikuTurnDriver;
   makeSessionStore?: () => HikuSessionStore;
+  /** M047 pasted pictures test seam: the picture store (production builds the Supabase one on first use). */
+  makePictureStore?: () => HikuPictureStore;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -301,6 +306,15 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     put: (s, epoch) => realSessions().put(s, epoch),
     drop: (c, o) => realSessions().drop(c, o),
     dropIdle: (before) => realSessions().dropIdle(before),
+  };
+  // M047 pasted pictures (0241): built on first use, so a deployment before its migration only fails a picture upload.
+  let pictureStore: HikuPictureStore | null = null;
+  const pictures: HikuPictureStore = {
+    insert: (r) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).insert(r),
+    countPending: (c, o) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).countPending(c, o),
+    claim: (ids, o, c, m) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).claim(ids, o, c, m),
+    read: (id, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).read(id, o, c),
+    readMany: (ids, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).readMany(ids, o, c),
   };
   const driver = options.makeDriver
     ? options.makeDriver(config)
@@ -469,7 +483,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       if (event === 'guard_repair' || event === 'grounding_removed') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'claims_replaced') log('hiku_claims_replaced', { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       // Calibration slice 2: the continuous engine's ids-only events, and the stored session's size (decision 1).
-      if (event === 'guard_would_replace' || event === 'turn_retry' || event === 'session_rebuilt' || event === 'cost_baseline_unknown') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''}` });
+      if (event === 'guard_would_replace' || event === 'turn_retry' || event === 'session_rebuilt' || event === 'cost_baseline_unknown' || event === 'pictures_not_sent') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''}` });
       if (event === 'session_saved') log('hiku_session_saved', { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''} bytes=${fields.bytes ?? 0}` });
       if (event === 'reconcile_unresolved') log('hiku_reconcile_unresolved', { code: `${fields.code ?? 'tool'} age_ms=${Math.round(fields.age_ms ?? 0)}` });
     },
@@ -484,6 +498,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
           ? new BrainTurnClient({ url: config.brain.url, secret: config.brain.secret })
           : UNCONFIGURED_TURN_DRIVER,
       sessions,
+      pictures,
       systemPrompt: continuousSystemPrompt(),
     })
     : new HikuEngine(engineDeps);
@@ -536,6 +551,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     systemPrompt,
     setup,
     uploads,
+    pictures,
     reports,
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
     reads: readsDeps,
