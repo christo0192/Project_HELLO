@@ -17,7 +17,7 @@
 --      (DSAR / erasure, F11), the text rule (mirrors app/api/src/integrations/whatsapp/staff-reply.ts).
 --   §4 whatsapp_staff_reply_check (read), whatsapp_staff_reply (send), whatsapp_staff_handback,
 --      set_whatsapp_staff_reply_switch, whatsapp_staff_reply_settings.
---   §5 three earlier functions re-declared, each its NEWEST body byte for byte plus insert-only hunks
+--   §5 five earlier functions re-declared, each its NEWEST body byte for byte plus insert-only hunks
 --      marked `-- ▼ 0231 staff <tag>` / `-- ▲ 0231 staff <tag>` (whatsapp-staff-reply-migration.test.ts
 --      strips them back):
 --        whatsapp_chat_claim (0216)       quiet: a thread a TA answered is not given to the model for
@@ -25,17 +25,20 @@
 --                                         TA's lines reach the model labelled 'team', not 'christy' (F7);
 --        whatsapp_lexy_chat_claim (0222)  the same three hunks for Lexy's invites;
 --        whatsapp_thread_messages (0222)  staff filter / staff rows: a TA's message is shown as
---                                         from 'staff', with the sender's first name and failure code.
+--                                         from 'staff', with the sender's first name and failure code;
+--        whatsapp_apply_action (0230)     quiet: while quiet, a typed message gets no fixed fallback
+--        whatsapp_lexy_apply_action (0222) (chat off or limited today); the team sees it. Buttons, STOP,
+--                                         Yes / No, tomorrow and "Call me now" act as before.
 --
 -- NEVER ON = TODAY. With staff_reply_on false whatsapp_staff_reply answers `off` before any write; the
--- claim hunks act only on threads with staff_quiet_until in the future, which only that function
--- writes; the history and view hunks act only on rows with reply_code 'staff', which only that function
+-- claim and apply-action hunks act only on threads with staff_quiet_until in the future, which only
+-- that function writes; the history and view hunks act only on rows with reply_code 'staff', which only that function
 -- queues. Nothing here writes a row at apply time.
 --
 -- DEPLOY: additive. New nullable or constant-default columns, constraint swaps validated in place,
 -- partial indexes, function declarations. No custom SET clause (the migration role is not a superuser).
 -- Forward only, re-runnable. ROLLBACK: switch off (no new reply; every quiet ends at once). To take it
--- out entirely, a forward migration re-declares the three functions from their earlier files (each is
+-- out entirely, a forward migration re-declares the five functions from their earlier files (each is
 -- this file's body with its hunks stripped, which the migration test pins) and drops the new objects.
 
 set local lock_timeout = '10s';
@@ -171,7 +174,7 @@ begin
   if v ~ '[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]' then
     return 'bad_characters';
   end if;
-  n := regexp_replace(lower(normalize(v, NFKC)), '[\u00ad\u200b-\u200d\u2060\ufeff]', '', 'g');
+  n := regexp_replace(lower(normalize(v, NFKC)), '[\u00ad\u061c\u200b-\u200f\u2060\ufeff]', '', 'g');
   if p_allowed_url is not null then
     -- Only the exact URL: not when a path, query or domain continues it ("/booking", "/book?x",
     -- "/book.evil.com"); a full stop that ends the sentence is fine.
@@ -460,7 +463,14 @@ begin
   if v_thr.staff_quiet_until is null or v_thr.staff_quiet_until <= p_now then
     return jsonb_build_object('status', 'ok', 'changed', false);
   end if;
-  update screening_v2.whatsapp_threads set staff_quiet_until = null, updated_at = p_now where id = v_thr.id;
+  -- A message that came in while quiet was the TA's to answer: a turn still pending for it is dropped
+  -- with the quiet, so the bot answers only the NEXT message, as the panel says.
+  update screening_v2.whatsapp_threads
+     set staff_quiet_until = null, chat_pending_at = null, updated_at = p_now
+   where id = v_thr.id;
+  update screening_v2.whatsapp_lexy_invites
+     set chat_pending_at = null, updated_at = p_now
+   where thread_id = v_thr.id and chat_pending_at is not null;
   insert into screening_v2.whatsapp_staff_events (at, actor_id, action, thread_id, count)
   values (p_now, p_actor, 'staff_handback', v_thr.id, 1);
   return jsonb_build_object('status', 'ok', 'changed', true);
@@ -610,14 +620,16 @@ begin
             from screening_v2.whatsapp_chat_messages cm where cm.thread_id = t.id
           -- ▼ 0231 staff team filter
             and not exists (select 1 from screening_v2.whatsapp_messages s
-                             where s.chat_message_id = cm.id and s.reply_code = 'staff')
+                             where s.thread_id = cm.thread_id and s.chat_message_id = cm.id
+                               and s.reply_code = 'staff')
           -- ▲ 0231 staff team filter
           -- ▼ 0231 staff team rows
           union all
           select jsonb_build_object('from', 'team', 'kind', 'text', 'text', left(cm.body, 1000)),
                  cm.created_at, 1
             from screening_v2.whatsapp_chat_messages cm
-            join screening_v2.whatsapp_messages s on s.chat_message_id = cm.id and s.reply_code = 'staff'
+            join screening_v2.whatsapp_messages s
+              on s.thread_id = cm.thread_id and s.chat_message_id = cm.id and s.reply_code = 'staff'
            where cm.thread_id = t.id and s.status not in ('failed', 'skipped')
           -- ▲ 0231 staff team rows
           union all
@@ -736,14 +748,16 @@ begin
             from screening_v2.whatsapp_chat_messages cm where cm.thread_id = v_thr.id
           -- ▼ 0231 staff team filter
             and not exists (select 1 from screening_v2.whatsapp_messages s
-                             where s.chat_message_id = cm.id and s.reply_code = 'staff')
+                             where s.thread_id = cm.thread_id and s.chat_message_id = cm.id
+                               and s.reply_code = 'staff')
           -- ▲ 0231 staff team filter
           -- ▼ 0231 staff team rows
           union all
           select jsonb_build_object('from', 'team', 'kind', 'text', 'text', left(cm.body, 1000)),
                  cm.created_at, 1
             from screening_v2.whatsapp_chat_messages cm
-            join screening_v2.whatsapp_messages s on s.chat_message_id = cm.id and s.reply_code = 'staff'
+            join screening_v2.whatsapp_messages s
+              on s.thread_id = cm.thread_id and s.chat_message_id = cm.id and s.reply_code = 'staff'
            where cm.thread_id = v_thr.id and s.status not in ('failed', 'skipped')
           -- ▲ 0231 staff team rows
           union all
@@ -814,6 +828,418 @@ as $$
              cm.created_at, 1
         from screening_v2.whatsapp_chat_messages cm
        where cm.thread_id = p_thread_id and cm.direction = 'in') x), '[]'::jsonb);
+$$;
+
+-- 0230's apply action (it already holds the 0222 lexy dispatch and the 0230 tap dispatch, kept as they
+-- are): while a TA's quiet runs, a typed message gets no fixed fallback (SF-2).
+create or replace function screening_v2.whatsapp_apply_action(
+  p_thread_id    uuid,
+  p_action       text,
+  p_source       text,
+  p_at           timestamptz,
+  p_paused       boolean,
+  p_chat_enabled boolean,
+  p_now          timestamptz)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_thr     screening_v2.whatsapp_threads%rowtype;
+  v_eng     screening_v2.phone_engagements%rowtype;
+  v_cand    uuid;
+  v_link    uuid;
+  v_today   date := screening_v2.phone_ist_date(p_now);
+  v_open    boolean;
+  v_action  text := p_action;
+begin
+  select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
+  if not found then
+    return 'no_thread';
+  end if;
+  select e.* into v_eng from screening_v2.phone_engagements e
+   where e.application_link_id = v_thr.application_link_id
+   order by e.cycle_number desc, e.created_at desc, e.id desc
+   limit 1;
+  -- An opted-out number gets nothing more from us (do-not-call is lifted only by an operator).
+  if v_thr.opted_out_at is not null then
+    update screening_v2.whatsapp_threads set needs_team = true, updated_at = p_now where id = v_thr.id;
+    return 'opted_out';
+  end if;
+  -- ▼ 0222 lexy dispatch
+  -- A Lexy thread: every action but a STOP is Lexy's (a STOP runs the line-wide code below).
+  if v_thr.lane = 'lexy' and v_action <> 'stop' then
+    return screening_v2.whatsapp_lexy_apply_action(p_thread_id, v_action, p_source, p_at, p_paused,
+                                                   p_chat_enabled, p_now);
+  end if;
+  -- ▲ 0222 lexy dispatch
+  -- ▼ 0230 tap dispatch
+  -- "Call me now" (0230): with the switch on, a tap on a Christy thread (the `now` action, or the cold
+  -- Yes button on an open question) is tap code's. Opted-out and Lexy threads never get here.
+  if screening_v2.whatsapp_tap_takes(p_thread_id, v_action, p_source, p_now) then
+    return screening_v2.whatsapp_tap_apply(p_thread_id, v_action, p_source, p_at, p_paused, p_chat_enabled, p_now);
+  end if;
+  -- FX-7: the warm "Call me now" button after the switch went off: today's warm Yes (clears a
+  -- confirmation) plus today's Yes acknowledgement text (yes_out_of_hours, else yes_soon: the notice
+  -- keeps its wait, so never "shortly"), at most once per whatsapp_tap_offer_gap_minutes().
+  -- FX-16: the text only when it is true: a thread deferred to tomorrow on this cycle, or a cycle with a
+  -- booked call (scheduled, or a live appointment), gets nothing, as today's warm Yes.
+  if v_action = 'tap_off' then
+    update screening_v2.whatsapp_threads
+       set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+     where id = v_thr.id and pending_confirm in ('yes', 'no', 'tomorrow');
+    if v_eng.id is not null and v_eng.terminal_at is null
+       and not coalesce(v_thr.deferred_until > p_now and v_thr.deferral_cycle = v_eng.cycle_number, false)
+       and v_eng.state <> 'scheduled'
+       and not exists (select 1 from screening_v2.phone_appointments ap
+                        where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed'))
+       and not exists (select 1 from screening_v2.whatsapp_messages m
+                        where m.thread_id = v_thr.id and m.purpose = 'reply'
+                          and m.reply_code in ('yes_soon', 'yes_out_of_hours')
+                          and m.created_at > p_now - make_interval(mins => screening_v2.whatsapp_tap_offer_gap_minutes())) then
+      perform screening_v2.whatsapp_queue_reply(
+        v_thr.id, case when screening_v2.phone_ist_window_open(p_now) then 'yes_soon' else 'yes_out_of_hours' end, p_now);
+    end if;
+    return 'ack';
+  end if;
+  -- ▲ 0230 tap dispatch
+  v_open := v_thr.lane = 'cold' and v_thr.answer is null and v_thr.closed_reason is null;
+
+  -- "Call me" on a confirmation: on an unanswered cold question that is a Yes (a tap); else it only
+  -- clears the confirmation.
+  if v_action = 'keep' then
+    v_action := case when v_open then 'yes' else 'keep' end;
+  end if;
+  -- "Call me later" on the STOP confirmation: keep the application, call another day.
+  if v_action = 'later' then
+    update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null
+     where id = v_thr.id;
+    v_thr.pending_confirm := null;
+    v_action := case when v_open then 'buttons' else 'tomorrow' end;
+  end if;
+
+  if v_action = 'stop' then
+    -- THE WHOLE LINE (0094 do-not-call), every application on it, then the waiting cycles closed.
+    for v_cand in select distinct t.candidate_id from screening_v2.whatsapp_threads t
+                   where t.recipient_sha256 = v_thr.recipient_sha256 loop
+      perform screening_v2.suppress_candidate_phone(v_cand, 'candidate_opt_out', 'candidate', null, p_now);
+    end loop;
+    update screening_v2.whatsapp_threads
+       set opted_out_at = coalesce(opted_out_at, p_now), pending_confirm = null, pending_confirm_at = null,
+           chat_pending_at = null, last_activity_at = p_now, updated_at = p_now
+     where recipient_sha256 = v_thr.recipient_sha256;
+    for v_link in select t.application_link_id from screening_v2.whatsapp_threads t
+                   where t.recipient_sha256 = v_thr.recipient_sha256 loop
+      perform screening_v2.whatsapp_close_cycle(v_link, 'whatsapp_opt_out', p_now);
+    end loop;
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'stop', p_now);
+    return 'stop';
+  end if;
+
+  if v_action = 'stop_maybe' then
+    update screening_v2.whatsapp_threads
+       set pending_confirm = 'stop', pending_confirm_at = p_now, last_activity_at = p_now, updated_at = p_now
+     where id = v_thr.id;
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_stop', p_now);
+    return 'stop_maybe';
+  end if;
+
+  -- An older message never overrides a newer answer (F10): by the message's own time.
+  if v_action in ('yes', 'no', 'tomorrow') and v_thr.answer_at is not null and p_at is not null
+     and p_at < v_thr.answer_at then
+    return 'stale';
+  end if;
+
+  if v_action = 'yes' then
+    if v_thr.lane <> 'cold' then
+      update screening_v2.whatsapp_threads
+         set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+       where id = v_thr.id and pending_confirm in ('yes', 'no', 'tomorrow');
+      return 'ack';         -- a warm "yes" needs nothing: the call is coming
+    end if;
+    if v_thr.answer = 'yes' then
+      return 'yes_again';
+    end if;
+    if v_thr.closed_reason is not null or v_thr.answer = 'no' or v_eng.id is null or v_eng.terminal_at is not null then
+      -- A LATE YES: no automatic call (the closed cycle stays closed). The team sees it; the answer
+      -- is now yes, so an HR re-screen (a new cycle) calls without asking again.
+      update screening_v2.whatsapp_threads
+         set late_yes_at = coalesce(late_yes_at, p_now), needs_team = true,
+             answer = 'yes', answer_at = coalesce(p_at, p_now), answer_source = p_source,
+             last_activity_at = p_now, updated_at = p_now
+       where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'late_yes', p_now);
+      return 'late_yes';
+    end if;
+    update screening_v2.whatsapp_threads
+       set answer = 'yes', answer_at = p_at, answer_source = p_source,
+           pending_confirm = null, pending_confirm_at = null, last_activity_at = p_now, updated_at = p_now
+     where id = v_thr.id;
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, screening_v2.whatsapp_yes_reply_code(v_eng.id, p_now), p_now);
+    return 'yes';
+  end if;
+
+  if v_action = 'no' then
+    if v_thr.answer = 'no' then
+      return 'no_again';
+    end if;
+    -- A typed "no" on a warm notice may not mean "do not call me" (F6): the two confirmation buttons,
+    -- and nothing changes until the tap. The tapped button acts at once.
+    if v_thr.lane <> 'cold' and p_source is distinct from 'button' then
+      update screening_v2.whatsapp_threads set last_activity_at = p_now, updated_at = p_now where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_no', p_now);   -- replies go out while paused too
+      return 'confirm_no';
+    end if;
+    update screening_v2.whatsapp_threads
+       set answer = 'no', answer_at = p_at, answer_source = p_source,
+           closed_reason = coalesce(closed_reason, 'whatsapp_not_interested'),
+           closed_at = coalesce(closed_at, p_now),
+           pending_confirm = null, pending_confirm_at = null, last_activity_at = p_now, updated_at = p_now
+     where id = v_thr.id;
+    if screening_v2.whatsapp_close_cycle(v_thr.application_link_id, 'whatsapp_not_interested', p_now) = 'busy' then
+      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+    end if;
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'not_interested', p_now);
+    return 'no';
+  end if;
+
+  if v_action = 'tomorrow' then
+    if v_thr.lane = 'cold' and v_thr.answer is distinct from 'yes' then
+      v_action := 'buttons';   -- a cold lead must still say Yes
+    elsif v_eng.id is null or v_eng.terminal_at is not null
+          or v_eng.state not in ('pending_prereqs', 'eligible', 'awaiting_retry') then
+      update screening_v2.whatsapp_threads set needs_team = true, last_activity_at = p_now, updated_at = p_now
+       where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'fallback', p_now);
+      return 'tomorrow_refused';
+    elsif v_thr.deferral_cycle = v_eng.cycle_number and v_thr.deferrals >= 2 then
+      update screening_v2.whatsapp_threads set needs_team = true, last_activity_at = p_now, updated_at = p_now
+       where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'no_more_deferrals', p_now);
+      return 'tomorrow_refused';
+    else
+      update screening_v2.whatsapp_threads
+         set deferred_until = screening_v2.whatsapp_ist_at(p_now, 1, screening_v2.phone_ist_window_open_at())
+                              + make_interval(mins => screening_v2.whatsapp_wait_minutes()),
+             deferrals = case when deferral_cycle = v_eng.cycle_number then deferrals + 1 else 1 end,
+             deferral_cycle = v_eng.cycle_number,
+             pending_confirm = null, pending_confirm_at = null, last_activity_at = p_now, updated_at = p_now
+       where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'tomorrow', p_now);
+      return 'tomorrow';
+    end if;
+  end if;
+
+  if v_action = 'keep' then
+    update screening_v2.whatsapp_threads
+       set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+     where id = v_thr.id;
+    return 'keep';
+  end if;
+
+  -- Anything else: kept for the hiring team. A cold thread with any reply is never closed as "no
+  -- reply" (W10).
+  if v_thr.lane = 'cold' or v_action in ('ambiguous', 'buttons') or not coalesce(p_chat_enabled, false) then
+    update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+  end if;
+  update screening_v2.whatsapp_threads set last_activity_at = p_now, updated_at = p_now where id = v_thr.id;
+  if coalesce(p_paused, false) then
+    return 'kept';
+  end if;
+  if v_action = 'media' then
+    if v_thr.media_reply_day is distinct from v_today then
+      update screening_v2.whatsapp_threads set media_reply_day = v_today where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'media', p_now);
+    end if;
+    return 'media';
+  end if;
+  if v_action = 'other' and coalesce(p_chat_enabled, false)
+     and v_thr.chat_limited_day is distinct from v_today then
+    update screening_v2.whatsapp_threads set chat_pending_at = p_now where id = v_thr.id;
+    return 'chat';
+  end if;
+  -- ▼ 0231 staff quiet
+  -- A TA answered this thread from HIKU: while it is quiet, a typed message gets no fixed fallback either
+  -- (chat off, or the chat limit reached today); the team sees it. Buttons, STOP, Yes / No, tomorrow and
+  -- "Call me now" acted above, as before.
+  if v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now then
+    update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+    return 'kept';
+  end if;
+  -- ▲ 0231 staff quiet
+  perform screening_v2.whatsapp_queue_reply(
+    v_thr.id, case when v_open and v_action <> 'ambiguous' then 'fallback_buttons' else 'fallback' end, p_now);
+  return 'fallback';
+end;
+$$;
+
+-- 0222's Lexy apply action: the same, before lexy_fallback.
+create or replace function screening_v2.whatsapp_lexy_apply_action(
+  p_thread_id    uuid,
+  p_action       text,
+  p_source       text,
+  p_at           timestamptz,
+  p_paused       boolean,
+  p_chat_enabled boolean,
+  p_now          timestamptz)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_thr    screening_v2.whatsapp_threads%rowtype;
+  v_inv    screening_v2.whatsapp_lexy_invites%rowtype;
+  v_ctl    screening_v2.whatsapp_control%rowtype;
+  v_today  date := screening_v2.phone_ist_date(p_now);
+  v_status text;
+  v_action text := p_action;
+  v_chat   boolean;
+  v_booked_now boolean := false;
+begin
+  select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
+  select * into v_inv from screening_v2.whatsapp_lexy_invites where thread_id = p_thread_id for update;
+  if v_thr.id is null or v_inv.id is null then
+    return 'no_thread';
+  end if;
+  select * into v_ctl from screening_v2.whatsapp_control where control_key = 'default';
+  update screening_v2.whatsapp_threads set last_activity_at = p_now, updated_at = p_now where id = v_thr.id;
+  -- Wave 2: booked before writing anything (the window was closed, so no booked message): the first
+  -- message after it gets the booked message once, first; then the message is answered as usual.
+  if v_inv.closed_reason = 'booked'
+     and not exists (select 1 from screening_v2.whatsapp_messages m
+                      where m.thread_id = v_thr.id and m.purpose = 'reply' and m.reply_code = 'lexy_booked') then
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_booked', p_now - interval '1 millisecond');
+    v_booked_now := true;
+  end if;
+  v_chat := coalesce(p_chat_enabled, false)
+            and (v_ctl.lexy_manual_on or v_ctl.lexy_auto_on
+                 or v_thr.recipient_sha256 = any (coalesce(v_ctl.lexy_test_digests, '{}'::text[])));
+  if v_action in ('later', 'tomorrow') then
+    v_action := case when v_action = 'later' then 'keep' else 'other' end;
+  end if;
+
+  if v_action = 'stop_maybe' then
+    if screening_v2.whatsapp_lexy_confirm_open(v_thr.id, 'stop', p_now) then
+      return 'confirm_open';   -- one STOP confirmation at a time (S5)
+    end if;
+    update screening_v2.whatsapp_threads set pending_confirm = 'stop', pending_confirm_at = p_now where id = v_thr.id;
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_confirm_stop', p_now);
+    return 'stop_maybe';
+  end if;
+
+  -- An older message never overrides a newer decision (F10).
+  if v_action in ('no', 'yes') and p_at is not null and v_inv.declined_at is not null and p_at < v_inv.declined_at then
+    return 'stale';
+  end if;
+
+  if v_action in ('no', 'yes', 'keep') then
+    -- Booked or interviewed: the live /book person gate, or what reconcile already recorded.
+    v_status := screening_v2.whatsapp_lexy_invite_status(v_inv.id, p_now);
+    if v_status = 'interviewed' or v_inv.closed_reason = 'interviewed' then
+      v_status := 'interviewed';
+    elsif v_status = 'booked' or v_inv.closed_reason = 'booked' then
+      v_status := 'booked';
+    end if;
+    if v_status in ('booked', 'interviewed') then
+      update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null where id = v_thr.id;
+    end if;
+    if v_status = 'interviewed' then
+      -- Never "already booked" after the interview: the chat answers, else the approved line.
+      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+      if coalesce(p_paused, false) then
+        return 'kept';
+      end if;
+      if v_chat and v_inv.chat_limited_day is distinct from v_today then
+        update screening_v2.whatsapp_lexy_invites set chat_pending_at = p_now, updated_at = p_now where id = v_inv.id;
+        return 'interviewed_chat';
+      end if;
+      if v_chat then
+        return 'quiet';
+      end if;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_unknown', p_now);
+      return 'interviewed_unknown';
+    end if;
+    if v_status = 'booked' and v_action = 'no' then
+      -- Booked and not interested: how to move, cancel or withdraw; nothing changes here.
+      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_cancel_how', p_now);
+      return 'cancel_how';
+    end if;
+  end if;
+
+  if v_action = 'no' then
+    if p_source is distinct from 'button' then
+      -- A typed "no" asks first (F6): nothing changes until the tap. One confirmation at a time (S5).
+      if screening_v2.whatsapp_lexy_confirm_open(v_thr.id, 'no', p_now) then
+        return 'confirm_open';
+      end if;
+      update screening_v2.whatsapp_threads set pending_confirm = 'no', pending_confirm_at = p_now where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_confirm_no', p_now);
+      return 'confirm_no';
+    end if;
+    update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null where id = v_thr.id;
+    update screening_v2.whatsapp_lexy_invites
+       set declined_at = coalesce(p_at, p_now), closed_reason = 'not_interested', closed_at = p_now,
+           refused_code = null, chat_pending_at = null, version = version + 1, updated_at = p_now
+     where id = v_inv.id;
+    perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_not_interested', p_now);
+    return 'no';
+  end if;
+
+  if v_action in ('yes', 'keep') then
+    update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null where id = v_thr.id;
+    if v_status = 'booked' then
+      if not v_booked_now then
+        perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_booked_info', p_now);
+      end if;
+      return 'booked_info';
+    end if;
+    if p_source is distinct from 'button'
+       and (v_inv.link_sent_at > p_now - interval '6 hours' or screening_v2.whatsapp_lexy_link_recent(v_thr.id, p_now)) then
+      -- "ok", "theek hai" after the link: not a request for it again; the chat answers (F8).
+      v_action := 'other';
+    else
+      update screening_v2.whatsapp_lexy_invites set link_sent_at = p_now, updated_at = p_now where id = v_inv.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_link', p_now);
+      return 'link';
+    end if;
+  end if;
+
+  -- Anything else.
+  if v_action = 'ambiguous' then
+    update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+  end if;
+  if coalesce(p_paused, false) then
+    return 'kept';
+  end if;
+  if v_action = 'media' then
+    if v_thr.media_reply_day is distinct from v_today then
+      update screening_v2.whatsapp_threads set media_reply_day = v_today where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'media', p_now);
+    end if;
+    return 'media';
+  end if;
+  if v_action = 'other' and v_chat then
+    if v_inv.chat_limited_day is not distinct from v_today then
+      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+      return 'quiet';
+    end if;
+    update screening_v2.whatsapp_lexy_invites set chat_pending_at = p_now, updated_at = p_now where id = v_inv.id;
+    return 'chat';
+  end if;
+  -- ▼ 0231 staff quiet
+  -- A TA answered this thread from HIKU: while it is quiet, a typed message gets no fixed fallback either
+  -- (Lexy's chat off); the team sees it. Buttons, STOP, Yes / No and the link acted above, as before.
+  if v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now then
+    update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
+    return 'kept';
+  end if;
+  -- ▲ 0231 staff quiet
+  perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_fallback', p_now);
+  return 'fallback';
+end;
 $$;
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════

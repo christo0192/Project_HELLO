@@ -63,11 +63,14 @@ describe('0231 placement', () => {
   });
 });
 
-describe('the three re-declared functions: the newest body byte for byte plus marked hunks', () => {
+describe('the five re-declared functions: the newest body byte for byte plus marked hunks', () => {
   const cases: [string, string, string[]][] = [
     ['whatsapp_chat_claim', '0216_whatsapp.sql', ['quiet', 'team filter', 'team rows']],
     ['whatsapp_lexy_chat_claim', '0222_whatsapp_lexy.sql', ['quiet', 'team filter', 'team rows']],
     ['whatsapp_thread_messages', '0222_whatsapp_lexy.sql', ['staff filter', 'staff rows']],
+    // Fix round SF-2: no fixed fallback while quiet. 0230's body already holds 0222's and 0230's hunks.
+    ['whatsapp_apply_action', '0230_whatsapp_tap_to_call.sql', ['quiet']],
+    ['whatsapp_lexy_apply_action', '0222_whatsapp_lexy.sql', ['quiet']],
   ];
   for (const [name, from, tags] of cases) {
     it(`${name} (newest in ${from})`, () => {
@@ -82,7 +85,10 @@ describe('the three re-declared functions: the newest body byte for byte plus ma
   it('re-declares no other earlier function, and no phone function at all', () => {
     const before = files().filter((f) => f < FILE).map(read);
     const redeclared = declared(SQL).filter((n) => before.some((t) => t.includes(`function screening_v2.${n}(`)));
-    expect(redeclared.sort()).toEqual(['whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_thread_messages']);
+    expect(redeclared.sort()).toEqual([
+      'whatsapp_apply_action', 'whatsapp_chat_claim', 'whatsapp_lexy_apply_action', 'whatsapp_lexy_chat_claim',
+      'whatsapp_thread_messages',
+    ]);
     expect(SQL).not.toMatch(/function screening_v2\.(phone_|admit_|apply_phone_event|ensure_ashby|partner_)/);
   });
 
@@ -103,6 +109,27 @@ describe('the three re-declared functions: the newest body byte for byte plus ma
       expect(rows, name).toContain("s.status not in ('failed', 'skipped')");
       const filter = b.slice(b.indexOf('-- ▼ 0231 staff team filter'), b.indexOf('-- ▲ 0231 staff team filter'));
       expect(filter, name).toContain("s.reply_code = 'staff'");
+      // Review minor 9: both joins name the thread, so they use the outbox's thread index.
+      expect(filter, name).toContain('s.thread_id = cm.thread_id');
+      expect(rows, name).toContain('s.thread_id = cm.thread_id');
+    }
+    // SF-2: the apply actions' quiet hunk: only a typed message on a quiet thread, nothing queued, just
+    // before the fixed fallback (so buttons, STOP, Yes / No, tomorrow and the tap act above it, as before).
+    for (const [name, fallback] of [
+      ['whatsapp_apply_action', "then 'fallback_buttons' else 'fallback' end, p_now);"],
+      ['whatsapp_lexy_apply_action', "perform screening_v2.whatsapp_queue_reply(v_thr.id, 'lexy_fallback', p_now);"],
+    ] as const) {
+      const b = bodyIn(SQL, name);
+      const quiet = b.slice(b.indexOf('-- ▼ 0231 staff quiet'), b.indexOf('-- ▲ 0231 staff quiet'));
+      expect(quiet, name).toContain("if v_action = 'other' and v_thr.staff_quiet_until is not null and v_thr.staff_quiet_until > p_now then");
+      expect(quiet, name).toContain('set needs_team = true');
+      expect(quiet, name).toContain("return 'kept';");
+      expect(quiet, name).not.toContain('whatsapp_queue_reply');
+      expect(b.indexOf('-- ▲ 0231 staff quiet'), name).toBeLessThan(b.lastIndexOf(fallback));
+      for (const acted of ["if v_action = 'stop_maybe' then", "if v_action = 'no' then", "if v_action = 'media' then"]) {
+        expect(b.indexOf('-- ▼ 0231 staff quiet'), `${name} ${acted}`).toBeGreaterThan(b.indexOf(acted));
+      }
+      expect(b.split('-- ▼ 0231 staff').length, name).toBe(2);
     }
     const view = bodyIn(SQL, 'whatsapp_thread_messages');
     const rows = view.slice(view.indexOf('-- ▼ 0231 staff staff rows'), view.indexOf('-- ▲ 0231 staff staff rows'));
@@ -230,19 +257,34 @@ describe('dark at release and privacy', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
   const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
-  const ours = checks.slice(-7);
-  it('appends seven 0231 checks at the end, each token in the 0231 body and (re-declared) in no earlier body', () => {
+  const ours = checks.slice(-9);
+  it('appends nine 0231 checks at the end, each token in the 0231 body and (re-declared) in no earlier body', () => {
     expect(ours.map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_thread_messages', 'whatsapp_staff_reply',
       'whatsapp_staff_reply_check', 'whatsapp_staff_handback', 'set_whatsapp_staff_reply_switch',
+      'whatsapp_apply_action', 'whatsapp_lexy_apply_action',
     ]);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];
       expect(bodyIn(SQL, name!), c).toContain(token!);
       expect(token, c).not.toContain("'"); // the script puts the token inside a quoted SQL literal
-      if (['whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_thread_messages'].includes(name!)) {
+      if (['whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_thread_messages', 'whatsapp_apply_action',
+        'whatsapp_lexy_apply_action'].includes(name!)) {
         expect(newestBefore(name!).body, c).not.toContain(token!);
       }
     }
+  });
+});
+
+describe('the docker harness (scripts/test-whatsapp-staff-reply.sh)', () => {
+  const HARNESS = readFileSync(fileURLToPath(new URL('../../../../scripts/test-whatsapp-staff-reply.sh', import.meta.url)), 'utf8');
+  it('every psql whose output is compared runs quiet (-q): psql 15+ prints a SET tag of a multi-statement -c', () => {
+    const captured = [...HARNESS.matchAll(/\$\(docker exec "\$CTR" psql ([^"]*?)-(?:t?A?c|tA)\b/g)];
+    expect(captured.length).toBeGreaterThanOrEqual(5);
+    for (const m of captured) expect(m[0], m[0]).toMatch(/ -q /);
+  });
+  it('the NOWAIT step waits until the holder really holds the lock, not a fixed sleep', () => {
+    expect(HARNESS).toContain("query like '%pg_sleep(15)%'");
+    expect(HARNESS).not.toMatch(/^sleep 3$/m);
   });
 });

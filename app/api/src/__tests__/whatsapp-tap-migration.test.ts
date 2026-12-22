@@ -210,7 +210,7 @@ describe('the challenge fixes (challenge.md, rulings R-2)', () => {
 describe('the drift script (scripts/verify-prod-function-drift.sh)', () => {
   const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
   const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
-  // The nine 0230 lines; later migrations append after them (0231, M054: seven more).
+  // The nine 0230 lines; later migrations append after them (0231, M054: nine more).
   const start = checks.indexOf('"screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_tap_gate"');
   const ours = checks.slice(start, start + 9);
   it('appends nine 0230 checks at the end, each token in the 0230 body and (re-declared) in no earlier body', () => {

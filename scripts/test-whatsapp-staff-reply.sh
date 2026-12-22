@@ -137,8 +137,9 @@ for f in "$MIG"/*.sql; do
 done
 
 # The migration role is no superuser: screening_v2 and everything in it is handed to wa_migrator, and
-# 0231 runs under `set local role wa_migrator`, twice. In production that role reads auth.identities
-# (0225 and 0231 name the acting login from it), so wa_migrator may too.
+# 0231 runs under `set local role wa_migrator`, twice. The grant on auth.identities below only makes this
+# throwaway role equal to production's migration role (`postgres`), which can read auth.identities: the
+# security definer first-name helper (0231, like 0225's actor helper) runs as its owner and reads it.
 # One owner for everything, as in production (every migration runs as the one migration role). Called
 # before the target migration and again after every later one: a later migration applied as postgres
 # would otherwise own its new functions, while a re-declared security definer function keeps
@@ -176,7 +177,7 @@ hand_to_migrator() {
 SQL
 }
 hand_to_migrator 'before 0231'
-[ "$(docker exec "$CTR" psql -U postgres -tAc "select rolsuper from pg_roles where rolname = 'wa_migrator'")" = "f" ] \
+[ "$(docker exec "$CTR" psql -U postgres -q -tAc "select rolsuper from pg_roles where rolname = 'wa_migrator'")" = "f" ] \
   || { log 'ERROR: wa_migrator must not be a superuser.'; exit 1; }
 
 apply_as_migrator() {
@@ -195,7 +196,7 @@ apply_as_migrator "$TARGET"
 
 log "applying $(basename "$TARGET") a second time, as the same role (idempotency)..."
 apply_as_migrator "$TARGET"
-[ "$(docker exec "$CTR" psql -U postgres -tAc "select pg_get_userbyid(proowner) from pg_proc where proname = 'whatsapp_staff_reply'")" = "wa_migrator" ] \
+[ "$(docker exec "$CTR" psql -U postgres -q -tAc "select pg_get_userbyid(proowner) from pg_proc where proname = 'whatsapp_staff_reply'")" = "wa_migrator" ] \
   || { log 'ERROR: 0231 did not run as wa_migrator.'; exit 1; }
 
 log "applying every migration after ${MIGRATION}..."
@@ -263,11 +264,18 @@ begin
 end $$;
 SQL
 docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -c "begin; select 1 from screening_v2.whatsapp_lexy_invites
-  where ashby_application_id = '00000000-0000-4000-8099-000000000011' for update; select pg_sleep(8); commit;" >/dev/null &
+  where ashby_application_id = '00000000-0000-4000-8099-000000000011' for update; select pg_sleep(15); commit;" >/dev/null &
 holder=$!
-sleep 3
+# Wait until the holder really sleeps with the lock taken (a fixed sleep raced a slow docker exec).
+for _ in $(seq 1 20); do
+  [ "$(docker exec "$CTR" psql -U postgres -q -tAc "select count(*) from pg_stat_activity
+         where state = 'active' and query like '%pg_sleep(15)%' and pid <> pg_backend_pid()")" = "1" ] && break
+  sleep 0.5
+done
 started=$(date +%s)
-got="$(docker exec "$CTR" psql -U postgres -tA -v ON_ERROR_STOP=1 -c "set statement_timeout = '4s';
+# Every psql whose output is captured runs with -q: since PostgreSQL 15 psql prints the result of every
+# statement of a multi-statement -c, and without -q the command tag of the SET ("SET") lands in $got too.
+got="$(docker exec "$CTR" psql -U postgres -q -tA -v ON_ERROR_STOP=1 -c "set statement_timeout = '4s';
   select screening_v2.whatsapp_staff_reply(t.id, '00000000-0000-4000-8099-000000000001', null, 'Hello from the team',
          null, gen_random_uuid(), now(), now()) ->> 'status'
     from screening_v2.whatsapp_threads t join screening_v2.whatsapp_lexy_invites i on i.thread_id = t.id
@@ -276,7 +284,7 @@ took=$(( $(date +%s) - started ))
 wait "$holder"
 [ "$got" = "bot_replying" ] || { log "ERROR: expected bot_replying while the invite is held, got '${got}'."; exit 1; }
 [ "$took" -le 3 ] || { log "ERROR: the send waited ${took}s for the invite lock (NOWAIT expected)."; exit 1; }
-again="$(docker exec "$CTR" psql -U postgres -tA -v ON_ERROR_STOP=1 -c "
+again="$(docker exec "$CTR" psql -U postgres -q -tA -v ON_ERROR_STOP=1 -c "
   select screening_v2.whatsapp_staff_reply(t.id, '00000000-0000-4000-8099-000000000001', null, 'Hello from the team',
          null, gen_random_uuid(), now(), now()) ->> 'status'
     from screening_v2.whatsapp_threads t join screening_v2.whatsapp_lexy_invites i on i.thread_id = t.id

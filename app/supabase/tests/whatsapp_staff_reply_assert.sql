@@ -10,7 +10,8 @@
 -- S1  never on, posture, constraints; S2 every box rule; S3 owner scope; S4 the bot's lease (Christy)
 -- and the Lexy invite lock (NOWAIT); S5 double click; S6 rate limits; S7 the text rule; S8 the write
 -- and the signature; S9 stale view; S10 the bots stay quiet (STOP and buttons still act); S11 hand back,
--- expiry, switch off; S12 the outbox path (claim, window, settle); S13 the panel view.
+-- expiry, switch off; S12 the outbox path (claim, window, settle); S13 the panel view; S14 no fixed
+-- fallback while quiet (chat off or limited), hand back drops a pending turn.
 -- All people, numbers and ids are invented.
 -- =====================================================================
 
@@ -409,6 +410,9 @@ begin
     ('phone_brackets', 'Call (987) 654-3210', null, 'contact_in_text'),
     ('phone_fullwidth', 'Call ９８７６５４３２１０', null, 'contact_in_text'),
     ('link_zero_width', 'See ht' || chr(8203) || 'tps://x.y', null, 'link_not_allowed'),
+    ('phone_lrm', 'Call 98765' || chr(8206) || '43210', null, 'contact_in_text'),
+    ('phone_rlm', 'Call 98765' || chr(8207) || '43210', null, 'contact_in_text'),
+    ('phone_alm', 'Call 98765' || chr(1564) || '43210', null, 'contact_in_text'),
     ('link_fullwidth', 'See ｗｗｗ．example', null, 'link_not_allowed'),
     ('date_time_ok', 'Your interview is on 23.12.2026 10.30 IST', null, null),
     ('date_slash_ok', 'Slot: 23/12/2026 at 4:30 pm', null, null),
@@ -698,6 +702,97 @@ begin
                                        where e ->> 'from' = 'christy' and e ->> 'code' = 'chat' and e ->> 'text' = 'Bot words'));
   perform _ws.ok(s, 'no_actor', v::text not like '%' || _ws.ta(1)::text || '%' and v::text not like '%' || _ws.ta(2)::text || '%');
   perform _ws.ok(s, 'conversation_view', jsonb_array_length(screening_v2.whatsapp_conversation_view(t, null) -> 'messages') = jsonb_array_length(v));
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- S14 (fix round SF-2) while quiet a typed message gets no fixed fallback either: the chat off, or the
+-- chat limit reached today. STOP, a typed no and "Call me now" act as before; a thread that is not
+-- quiet gets today's fallback unchanged (twin threads). Hand back drops a turn pending from the quiet
+-- (minor 7). (Minor 5, LRM / RLM / ALM folded out of the text rule: rows phone_lrm / _rlm / _alm of S7.)
+-- ═════════════════════════════════════════════════════════════════════
+-- One inbound from the thread's number with the chat setting given (the real inbound path).
+create function _ws.inbound_chat(p_thread uuid, p_kind text, p_class text, p_text text, p_at timestamptz,
+                                 p_chat boolean)
+returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in-' || gen_random_uuid()::text), 'from_sha', _ws.digest(_ws.link(p_thread)),
+    'kind', p_kind, 'class', p_class, 'text', p_text,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))), p_chat, p_at);
+$$;
+create function _ws.replies(p_thread uuid, p_codes text[]) returns integer language sql stable as $$
+  select count(*)::integer from screening_v2.whatsapp_messages
+   where thread_id = p_thread and purpose = 'reply' and reply_code = any (p_codes);
+$$;
+
+do $$
+declare s constant text := 'S14_quiet_fallback'; q uuid; w uuid; v jsonb; a text; b text; inv screening_v2.whatsapp_lexy_invites%rowtype;
+begin
+  -- Christy, the chat off: quiet = nothing sent, needs_team; not quiet = today's fallback.
+  q := _ws.christy(240, _ws.at(4, -10));
+  w := _ws.christy(241, _ws.at(4, -10));
+  perform _ws.ok(s, 'reply_off', _ws.code(q, 'The shift is 9 to 6, any other questions?', _ws.at(4)) = 'ok');
+  update screening_v2.whatsapp_threads set needs_team = false where id in (q, w);
+  v := _ws.inbound_chat(q, 'text', 'other', 'ok and is it WFH?', _ws.at(4, 5), false);
+  perform _ws.ok(s, 'off_kept', v -> 'actions' ->> 'kept' = '1', v::text);
+  perform _ws.ok(s, 'off_no_fallback', _ws.replies(q, array['fallback', 'fallback_buttons']) = 0);
+  perform _ws.ok(s, 'off_needs_team', (_ws.thr(q)).needs_team and (_ws.thr(q)).chat_pending_at is null);
+  v := _ws.inbound_chat(w, 'text', 'other', 'ok and is it WFH?', _ws.at(4, 5), false);
+  perform _ws.ok(s, 'twin_off_fallback', v -> 'actions' ->> 'fallback' = '1'
+                 and _ws.replies(w, array['fallback']) = 1, v::text);
+  -- Christy, the chat on but its limit reached today.
+  q := _ws.christy(242, _ws.at(4, -10));
+  w := _ws.christy(243, _ws.at(4, -10));
+  perform _ws.ok(s, 'reply_limit', _ws.code(q, 'Thanks, noted.', _ws.at(4, 1)) = 'ok');
+  update screening_v2.whatsapp_threads
+     set chat_limited_day = screening_v2.phone_ist_date(_ws.at(4, 6)), needs_team = false
+   where id in (q, w);
+  v := _ws.inbound_chat(q, 'text', 'other', 'one more question', _ws.at(4, 6), true);
+  perform _ws.ok(s, 'limit_kept', v -> 'actions' ->> 'kept' = '1'
+                 and _ws.replies(q, array['fallback', 'fallback_buttons']) = 0 and (_ws.thr(q)).needs_team, v::text);
+  v := _ws.inbound_chat(w, 'text', 'other', 'one more question', _ws.at(4, 6), true);
+  perform _ws.ok(s, 'twin_limit_fallback', _ws.replies(w, array['fallback']) = 1, v::text);
+  -- Quiet: a typed no still asks to confirm, STOP still stops (the chat off).
+  q := _ws.christy(244, _ws.at(4, -10));
+  perform _ws.ok(s, 'reply_no', _ws.code(q, 'Hello', _ws.at(4, 2)) = 'ok');
+  v := _ws.inbound_chat(q, 'text', 'no', 'not interested', _ws.at(4, 7), false);
+  perform _ws.ok(s, 'no_confirms', v -> 'actions' ->> 'confirm_no' = '1' and _ws.replies(q, array['confirm_no']) = 1, v::text);
+  v := _ws.inbound_chat(q, 'text', 'stop', 'STOP', _ws.at(4, 8), false);
+  perform _ws.ok(s, 'stop_acts', (_ws.thr(q)).opted_out_at is not null and _ws.replies(q, array['stop']) = 1, v::text);
+  -- Quiet: "Call me now" reaches the tap code as on a twin that is not quiet.
+  q := _ws.christy(246, _ws.at(4, -10));
+  w := _ws.christy(247, _ws.at(4, -10));
+  perform _ws.ok(s, 'reply_tap', _ws.code(q, 'Hello', _ws.at(4, 3)) = 'ok');
+  update screening_v2.whatsapp_control set tap_on = true where control_key = 'default';
+  a := screening_v2.whatsapp_apply_action(q, 'now', 'button', _ws.at(4, 9), false, false, _ws.at(4, 9));
+  b := screening_v2.whatsapp_apply_action(w, 'now', 'button', _ws.at(4, 9), false, false, _ws.at(4, 9));
+  update screening_v2.whatsapp_control set tap_on = false where control_key = 'default';
+  perform _ws.ok(s, 'tap_acts', a = b and a not in ('kept', 'fallback'), coalesce(a, 'null') || ' / ' || coalesce(b, 'null'));
+  -- Lexy, the chat off: quiet = nothing sent; not quiet = lexy_fallback.
+  q := _ws.lexy(248, _ws.at(4, -10));
+  w := _ws.lexy(249, _ws.at(4, -10));
+  perform _ws.ok(s, 'lexy_reply', _ws.code(q, 'Hello from the team', _ws.at(4, 4)) = 'ok');
+  update screening_v2.whatsapp_threads set needs_team = false where id in (q, w);
+  v := _ws.inbound_chat(q, 'text', 'other', 'which day works?', _ws.at(4, 10), false);
+  perform _ws.ok(s, 'lexy_kept', v -> 'actions' ->> 'kept' = '1' and _ws.replies(q, array['lexy_fallback']) = 0
+                 and (_ws.thr(q)).needs_team, v::text);
+  v := _ws.inbound_chat(w, 'text', 'other', 'which day works?', _ws.at(4, 10), false);
+  perform _ws.ok(s, 'twin_lexy_fallback', v -> 'actions' ->> 'fallback' = '1' and _ws.replies(w, array['lexy_fallback']) = 1, v::text);
+  -- Minor 7: hand back drops a turn left pending from the quiet (Christy and Lexy).
+  q := _ws.christy(250, _ws.at(4, -10));
+  perform _ws.ok(s, 'reply_hb', _ws.code(q, 'Hello', _ws.at(4, 5)) = 'ok');
+  update screening_v2.whatsapp_threads set chat_pending_at = _ws.at(4, 11) where id = q;
+  perform _ws.ok(s, 'handback', (screening_v2.whatsapp_staff_handback(q, _ws.ta(1), null, _ws.at(4, 12)) ->> 'changed')::boolean);
+  perform _ws.ok(s, 'handback_drops_pending', (_ws.thr(q)).chat_pending_at is null);
+  v := screening_v2.whatsapp_chat_claim(_ws.at(4, 13), 20, 300);
+  perform _ws.ok(s, 'handback_not_claimed', not exists (select 1 from jsonb_array_elements(v -> 'items') x
+                                                         where (x ->> 'thread_id')::uuid = q), v::text);
+  q := _ws.lexy(251, _ws.at(4, -10));
+  perform _ws.ok(s, 'lexy_reply_hb', _ws.code(q, 'Hello', _ws.at(4, 6)) = 'ok');
+  update screening_v2.whatsapp_lexy_invites set chat_pending_at = _ws.at(4, 11) where thread_id = q;
+  perform screening_v2.whatsapp_staff_handback(q, _ws.ta(1), null, _ws.at(4, 12));
+  select * into inv from screening_v2.whatsapp_lexy_invites where thread_id = q;
+  perform _ws.ok(s, 'lexy_handback_drops_pending', inv.chat_pending_at is null);
 end;
 $$;
 

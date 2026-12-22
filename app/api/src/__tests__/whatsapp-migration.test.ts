@@ -80,9 +80,9 @@ describe('0216 / 0217 placement', () => {
     // byte plus marked hunks; whatsapp-tap-migration.test.ts pins that.
     const tap = new Set(['whatsapp_apply_action', 'whatsapp_record_inbound', 'phone_whatsapp_gate', 'whatsapp_plan',
       'whatsapp_wait_until']);
-    // 0231 (M054, TA replies from HIKU) re-declares this 0216 function (and two 0222 ones), the newest body
-    // byte for byte plus marked hunks; whatsapp-staff-reply-migration.test.ts pins that.
-    const staff = new Set(['whatsapp_chat_claim']);
+    // 0231 (M054, TA replies from HIKU) re-declares these two 0216 functions (and three 0222 ones), the
+    // newest body byte for byte plus marked hunks; whatsapp-staff-reply-migration.test.ts pins that.
+    const staff = new Set(['whatsapp_chat_claim', 'whatsapp_apply_action']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);

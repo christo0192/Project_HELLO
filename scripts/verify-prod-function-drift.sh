@@ -111,7 +111,8 @@
 # read: the claims are pinned on `staff_quiet_until` (the quiet after a TA's reply), the read on
 # `whatsapp_staff_first_name` (the sender's first name on a staff row). Its send, check, hand back and
 # switch are new (a missing one fails the regprocedure cast), pinned on `rate_limited_thread`,
-# `bot_replying`, `staff_handback` and `staff_reply_on`. Appended at the end only.
+# `bot_replying`, `staff_handback` and `staff_reply_on`. Its fix round re-declares the two apply
+# actions too (no fixed fallback while quiet), both pinned on `staff_quiet_until`. Appended at the end only.
 #
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
@@ -199,6 +200,8 @@ CHECKS=(
   "screening_v2.whatsapp_staff_reply_check(uuid,uuid,timestamptz)|bot_replying"
   "screening_v2.whatsapp_staff_handback(uuid,uuid,uuid,timestamptz)|staff_handback"
   "screening_v2.set_whatsapp_staff_reply_switch(boolean,integer,uuid,timestamptz)|staff_reply_on"
+  "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|staff_quiet_until"
+  "screening_v2.whatsapp_lexy_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|staff_quiet_until"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
