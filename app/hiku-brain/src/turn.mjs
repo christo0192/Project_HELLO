@@ -29,6 +29,17 @@ const FORWARDER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-f
 export const TURN_LIMITS = Object.freeze({ tools: 120, promptChars: 400000, systemChars: 200000, sessionB64Chars: 6 * 1024 * 1024, toolResultChars: 300000 });
 /** A stored session after gzip: at most this, else it is not returned (the API rebuilds). */
 export const SESSION_MAX_GZIP_BYTES = 4 * 1024 * 1024;
+/**
+ * Pictures (M047 pasted pictures): at most this many native image blocks per run, each at most 5 MiB decoded
+ * and 16 MiB together (the model's request must stay under its 32 MiB cap with the text and the session).
+ * Only these three types; the first bytes must be the type's real signature (the API has checked the whole
+ * picture already; this is the second lock).
+ */
+export const IMAGE_LIMITS = Object.freeze({ count: 4, bytesEach: 5 * 1024 * 1024, bytesTotal: 16 * 1024 * 1024 });
+/** The most base64 a request's pictures add to the body (16 MiB decoded, four-thirds in base64, and the JSON around it). */
+export const IMAGES_EXTRA_BODY_BYTES = 22 * 1024 * 1024;
+export const IMAGE_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/webp']);
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const RUN_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -38,10 +49,57 @@ export const RESUME_AFTER_STALL_PROMPT = 'Carry on: answer the question already 
 const MAX_TURNS = 100;
 const AUTOCOMPACT_TOKENS = 200000;
 
+/** True when the decoded start of `b64` is the real signature of `mediaType`. */
+export function imageSignatureMatches(mediaType, b64) {
+  let head;
+  try { head = Buffer.from(b64.slice(0, 16), 'base64'); } catch { return false; }
+  if (head.length < 12) return false;
+  if (mediaType === 'image/png') return head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (mediaType === 'image/jpeg') return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  if (mediaType === 'image/webp') return head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP';
+  return false;
+}
+
+/** The pictures of a request, checked. Returns { value: [{mediaType, data}] } or { error }. */
+function checkImages(images) {
+  if (images === undefined || images === null) return { value: [] };
+  if (!Array.isArray(images) || images.length > IMAGE_LIMITS.count) return { error: 'images_invalid' };
+  let total = 0;
+  const out = [];
+  for (const img of images) {
+    if (!img || typeof img !== 'object' || Array.isArray(img)) return { error: 'images_invalid' };
+    for (const k of Object.keys(img)) if (k !== 'media_type' && k !== 'data') return { error: 'images_invalid' };
+    const { media_type: mediaType, data } = img;
+    if (typeof mediaType !== 'string' || !IMAGE_TYPES.includes(mediaType)) return { error: 'images_invalid' };
+    if (typeof data !== 'string' || data.length < 16 || data.length % 4 !== 0 || data.length > Math.ceil(IMAGE_LIMITS.bytesEach / 3) * 4) return { error: 'images_invalid' };
+    if (!BASE64.test(data)) return { error: 'images_invalid' };
+    const bytes = (data.length / 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+    total += bytes;
+    if (bytes > IMAGE_LIMITS.bytesEach || total > IMAGE_LIMITS.bytesTotal) return { error: 'images_invalid' };
+    if (!imageSignatureMatches(mediaType, data)) return { error: 'images_invalid' };
+    out.push({ mediaType, data });
+  }
+  return { value: out };
+}
+
+/**
+ * What goes to the CLI's stdin. No pictures: the prompt text, exactly as before. With pictures: ONE stream-json
+ * user message (`--input-format stream-json`), the pictures first in the order given, then the text. Nothing
+ * here is logged or written to disk.
+ */
+export function buildTurnStdin(prompt, images) {
+  if (!images || images.length === 0) return prompt;
+  const content = [
+    ...images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } })),
+    { type: 'text', text: prompt },
+  ];
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
+}
+
 /** Hand-written schema check for POST /v1/turn. Returns { value } or { error }. */
 export function checkTurnBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'body_not_object' };
-  const keys = new Set(['request_id', 'system_prompt', 'prompt', 'tools', 'session', 'max_usd', 'timeout_ms', 'effort']);
+  const keys = new Set(['request_id', 'system_prompt', 'prompt', 'tools', 'session', 'max_usd', 'timeout_ms', 'effort', 'images']);
   for (const k of Object.keys(body)) if (!keys.has(k)) return { error: 'unknown_field' };
   const { request_id: requestId, system_prompt: systemPrompt, prompt, tools, session, max_usd: maxUsd, timeout_ms: timeoutMs, effort } = body;
   if (typeof requestId !== 'string' || !RUN_ID.test(requestId)) return { error: 'request_id_invalid' };
@@ -62,11 +120,13 @@ export function checkTurnBody(body) {
   if (typeof maxUsd !== 'number' || !Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 5) return { error: 'max_usd_invalid' };
   if (!Number.isInteger(timeoutMs) || timeoutMs < 10000) return { error: 'timeout_invalid' };
   if (effort !== undefined && !['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) return { error: 'effort_invalid' };
-  return { value: { requestId, systemPrompt, prompt, tools, session: session ?? null, maxUsd, timeoutMs, effort: effort ?? null } };
+  const checkedImages = checkImages(body.images);
+  if (checkedImages.error) return { error: checkedImages.error };
+  return { value: { requestId, systemPrompt, prompt, tools, session: session ?? null, maxUsd, timeoutMs, effort: effort ?? null, images: checkedImages.value } };
 }
 
 /** The argv of a continuous run (the proven flags; no --disallowedTools, --max-turns 1 or --no-session-persistence). */
-export function buildTurnArgv(config, { systemPromptPath, mcpConfigPath, maxUsd, sessionId, resume, effort }) {
+export function buildTurnArgv(config, { systemPromptPath, mcpConfigPath, maxUsd, sessionId, resume, effort, streamInput = false }) {
   return [
     '-p',
     '--model', config.model,
@@ -84,6 +144,8 @@ export function buildTurnArgv(config, { systemPromptPath, mcpConfigPath, maxUsd,
     '--autocompact', String(AUTOCOMPACT_TOKENS),
     '--settings', '{"switchModelsOnFlag":false}',
     '--setting-sources', '',
+    // Pictures (M047): the prompt travels as one stream-json user message with image blocks. Only then.
+    ...(streamInput ? ['--input-format', 'stream-json'] : []),
     '--output-format', 'stream-json',
     '--verbose',
     // Review finding 2: a long answer or long thinking prints partial events, so it is never taken for a stall.
@@ -192,9 +254,11 @@ export function createTurnManager({ config, runner, cliVersion, log = () => {}, 
       await writeFile(path.join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { hiku: { command: process.execPath, args: [FORWARDER], env: { HIKU_MCP_PORT: String(port), HIKU_MCP_TOKEN: token } } } }), { encoding: 'utf8', mode: 0o600 });
       const prompt = neutralizeAt(promptOverride ?? input.prompt);
       if (prompt.includes(AT)) return { result: failure(CODES.UNSAFE_INPUT, 'at_sign_in_prompt'), stalled: false, state };
-      const argv = buildTurnArgv(config, { systemPromptPath: path.join(dir, 'system.txt'), mcpConfigPath: path.join(dir, 'mcp.json'), maxUsd: input.maxUsd, sessionId, resume, effort: input.effort });
+      // Pictures go with the question itself only: a resume after a stall (promptOverride) has them in its session.
+      const images = promptOverride === null && Array.isArray(input.images) ? input.images : [];
+      const argv = buildTurnArgv(config, { systemPromptPath: path.join(dir, 'system.txt'), mcpConfigPath: path.join(dir, 'mcp.json'), maxUsd: input.maxUsd, sessionId, resume, effort: input.effort, streamInput: images.length > 0 });
       const outcome = await runner.runOnce(argv, {
-        stdinText: prompt,
+        stdinText: buildTurnStdin(prompt, images),
         maxStdoutBytes: TURN_MAX_STDOUT_BYTES,
         env: { CLAUDE_CONFIG_DIR: configDir },
         timeoutMs: Math.min(input.timeoutMs, config.turn.maxMs),

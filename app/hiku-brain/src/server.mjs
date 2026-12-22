@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readConfig } from './env.mjs';
 import { loginStateFor } from './errors.mjs';
 import { createRunner } from './runner.mjs';
-import { checkTurnBody, createTurnManager } from './turn.mjs';
+import { checkTurnBody, createTurnManager, IMAGES_EXTRA_BODY_BYTES } from './turn.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -156,6 +156,8 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
       rate_limit: state.rateLimit,
       concurrency: { limit: runner.semaphore.limit, in_use: runner.semaphore.inUse, waiting: runner.semaphore.waiting },
       turn_enabled: config.turn?.enabled === true,
+      // What this build can do beyond the base turn route; the API reads it before it sends anything new.
+      capabilities: { turn_images: true },
       machine_id: config.turn?.machineId ?? null,
       steps_since_start: state.steps,
       uptime_s: Math.floor((now() - state.startedAt) / 1000),
@@ -234,13 +236,19 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
     }
     let raw;
     try {
-      raw = await readBody(req, config.turn.maxBodyBytes);
+      // Pictures (M047) make a request larger than the text-only cap; it is read up to the larger limit and held to the
+      // text-only cap again below when it carries no picture.
+      raw = await readBody(req, config.turn.maxBodyBytes + IMAGES_EXTRA_BODY_BYTES);
     } catch (err) {
       send(res, err instanceof BodyError ? err.status : 400, { ok: false, code: 'bad_request', detail: err?.code ?? 'body' }, { connection: 'close' });
       return;
     }
     let parsed;
     try { parsed = JSON.parse(raw.toString('utf8')); } catch { parsed = undefined; }
+    if (raw.length > config.turn.maxBodyBytes && !(Array.isArray(parsed?.images) && parsed.images.length > 0)) {
+      send(res, 413, { ok: false, code: 'bad_request', detail: 'body_too_large' }, { connection: 'close' });
+      return;
+    }
     const checked = parsed === undefined ? { error: 'body_not_json' } : checkTurnBody(parsed);
     if (checked.error) {
       log('turn_rejected', { status: 400, reason: checked.error });

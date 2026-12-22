@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { createRunner } from '../src/runner.mjs';
-import { buildTurnArgv, checkTurnBody, createTurnManager, RESUME_AFTER_STALL_PROMPT, sessionFilePath, turnIsolationProblem } from '../src/turn.mjs';
+import { buildTurnArgv, buildTurnStdin, checkTurnBody, createTurnManager, RESUME_AFTER_STALL_PROMPT, sessionFilePath, turnIsolationProblem } from '../src/turn.mjs';
 import { PINNED, TEST_DIR, scratch, testConfig } from './helpers.mjs';
 
 const FAKE_TURN = path.join(TEST_DIR, 'fake-claude-turn.mjs');
@@ -215,6 +215,103 @@ test('review 5: heartbeats flow while a run waits for a slot', async () => {
     assert.equal(waiting.some((e) => e.type === 'started'), false);
     await first;
     await second;
+  } finally {
+    t.s.cleanup();
+  }
+});
+
+// ── pictures (M047 pasted pictures) ──
+
+// A real 1x1 PNG, a JPEG start and a WebP header: only the signatures matter to the brain.
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const JPEG_B64 = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]), Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0')]).toString('base64');
+const WEBP_B64 = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x20, 0, 0, 0]), Buffer.from('WEBPVP8 '), Buffer.alloc(24)]).toString('base64');
+const IMG = (media_type = 'image/png', data = PNG_B64) => ({ media_type, data });
+
+test('pictures: the body check takes up to four real png, jpeg and webp pictures and nothing else', () => {
+  const ok = checkTurnBody(body({ images: [IMG(), IMG('image/jpeg', JPEG_B64), IMG('image/webp', WEBP_B64), IMG()] }));
+  assert.equal(ok.value.images.length, 4);
+  assert.deepEqual(ok.value.images[0], { mediaType: 'image/png', data: PNG_B64 });
+  assert.deepEqual(checkTurnBody(body()).value.images, [], 'no pictures: an empty list');
+  assert.deepEqual(checkTurnBody(body({ images: [] })).value.images, []);
+  const bad = [
+    { images: 'x' },
+    { images: [IMG(), IMG(), IMG(), IMG(), IMG()] },
+    { images: [IMG('image/gif')] },
+    { images: [IMG('image/svg+xml')] },
+    { images: [IMG('image/png', JPEG_B64)] }, // declared png, jpeg bytes
+    { images: [IMG('image/jpeg', PNG_B64)] },
+    { images: [IMG('image/png', 'not base64 !!!!')] },
+    { images: [IMG('image/png', PNG_B64.slice(0, -1))] }, // length not a multiple of four
+    { images: [{ media_type: 'image/png', data: PNG_B64, extra: 1 }] },
+    { images: [{ media_type: 'image/png' }] },
+    { images: [null] },
+    { images: [IMG('image/png', `${PNG_B64.slice(0, 16)}${'A'.repeat(7_000_000)}`)] }, // over 5 MiB decoded
+  ];
+  for (const b of bad) assert.equal(checkTurnBody(body(b)).error, 'images_invalid', JSON.stringify(b).slice(0, 80));
+  // Four pictures of 4.5 MiB each are over the 16 MiB total.
+  const big = `${PNG_B64.slice(0, 16)}${'A'.repeat(Math.floor((4.5 * 1024 * 1024 * 4) / 3 / 4) * 4 - 16)}`;
+  assert.equal(checkTurnBody(body({ images: [IMG('image/png', big), IMG('image/png', big), IMG('image/png', big), IMG('image/png', big)] })).error, 'images_invalid');
+});
+
+test('pictures: without them the argv and the stdin are exactly what they were; with them one stream-json line', () => {
+  const config = testConfig(scratch().paths, { HIKU_BRAIN_TURN_ENABLED: 'true' });
+  const plain = buildTurnArgv(config, { systemPromptPath: 'S', mcpConfigPath: 'M', maxUsd: 2, sessionId: 'id1', resume: false });
+  assert.ok(!plain.includes('--input-format'));
+  assert.deepEqual(buildTurnArgv(config, { systemPromptPath: 'S', mcpConfigPath: 'M', maxUsd: 2, sessionId: 'id1', resume: false, streamInput: false }), plain);
+  const pictured = buildTurnArgv(config, { systemPromptPath: 'S', mcpConfigPath: 'M', maxUsd: 2, sessionId: 'id1', resume: false, streamInput: true });
+  assert.deepEqual(pictured.filter((_, i) => !(pictured[i] === '--input-format' || pictured[i - 1] === '--input-format')), plain, 'the only difference is the input format');
+  assert.equal(pictured[pictured.indexOf('--input-format') + 1], 'stream-json');
+  assert.equal(buildTurnArgv(config, { systemPromptPath: 'S', mcpConfigPath: 'M', maxUsd: 2, sessionId: 'id1', resume: true, streamInput: true }).includes('--resume'), true);
+
+  assert.equal(buildTurnStdin('how many agents?', []), 'how many agents?');
+  assert.equal(buildTurnStdin('how many agents?', undefined), 'how many agents?');
+  const line = buildTurnStdin('what is in these?', [{ mediaType: 'image/png', data: PNG_B64 }, { mediaType: 'image/jpeg', data: JPEG_B64 }]);
+  assert.ok(line.endsWith('\n') && line.indexOf('\n') === line.length - 1, 'exactly one line');
+  const msg = JSON.parse(line);
+  assert.equal(msg.type, 'user');
+  assert.equal(msg.message.role, 'user');
+  assert.deepEqual(msg.message.content.map((c) => c.type), ['image', 'image', 'text'], 'the pictures first, in order, then the text');
+  assert.deepEqual(msg.message.content[1].source, { type: 'base64', media_type: 'image/jpeg', data: JPEG_B64 });
+  assert.equal(msg.message.content[2].text, 'what is in these?');
+});
+
+test('pictures: a run with them uses the stream-json input; a run without them is untouched; the stall resume carries no picture', async () => {
+  const t = setup('answer');
+  try {
+    await play(t, body({ prompt: 'plain question' }));
+    await play(t, body({ prompt: 'what is in these? @home', images: [IMG(), IMG('image/jpeg', JPEG_B64)] }));
+    const [plainArgv, picturedArgv] = t.argv();
+    assert.ok(!plainArgv.includes('--input-format'));
+    assert.equal(picturedArgv[picturedArgv.indexOf('--input-format') + 1], 'stream-json');
+    const [plainIn, picturedIn] = t.stdin();
+    assert.equal(plainIn, 'plain question', 'byte for byte the prompt');
+    const msg = JSON.parse(picturedIn);
+    assert.deepEqual(msg.message.content.map((c) => c.type), ['image', 'image', 'text']);
+    assert.equal(msg.message.content[2].text, 'what is in these? ＠home', 'the @ stand-in still applies to the text');
+    assert.equal(picturedIn.includes('@'), false);
+  } finally {
+    t.s.cleanup();
+  }
+  const stalled = setup('stall-after-tool', { HIKU_TURN_STALL_MS: '5000' });
+  try {
+    const events = await play(stalled, body({ prompt: 'read this', images: [IMG()] }));
+    assert.equal(events.at(-1).type, 'done');
+    const stdin = stalled.stdin();
+    assert.equal(JSON.parse(stdin[0]).message.content[0].type, 'image');
+    assert.equal(stdin[1], RESUME_AFTER_STALL_PROMPT, 'the picture is in the session already: the resume is the fixed line');
+    assert.ok(!stalled.argv()[1].includes('--input-format'));
+    assert.ok(stalled.argv()[1].includes('--resume'));
+  } finally {
+    stalled.s.cleanup();
+  }
+});
+
+test('pictures: the bytes never reach a log line', async () => {
+  const t = setup('answer');
+  try {
+    await play(t, body({ images: [IMG()] }));
+    assert.equal(JSON.stringify(t.logs).includes(PNG_B64.slice(0, 40)), false);
   } finally {
     t.s.cleanup();
   }
