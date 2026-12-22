@@ -20,17 +20,20 @@
 --       archived refused, audit row.
 --   S5  r1_bot_attach_job: refusals, ties (job), not other jobs, not started rounds, newest
 --       booking decides, send ties untouched, unchanged, job_has_bot, replace re-ties, advisory
---       lock; r1_bot_booked_count; set_status / archive refused while attached.
+--       lock (checked statically in r1-structured-migrations.test.ts, ruling R5.7); r1_bot_booked_count;
+--       set_status / archive refused while attached.
 --   S6  r1_bot_detach_job: keep (default and explicit) leaves ties; without keep unties job ties
---       only, never send ties or pins.
+--       only, never send ties or pins; p_expected_bot_id refuses another bot (bot_mismatch, R6);
+--       attach with replace leaves a round kept on its bot by an earlier detach (R6).
 --   S7  r1_send_round_with_bot: refuses draft, archived and unknown bots; ties with `send`;
 --       a refused r1_send_round writes no tie.
 --   S8  r1_structured_bot_for_round: stable, no lock taken, archived mapping found through the
 --       link's own external_job_id, newest booking, tie first, null cases.
---   S9  r1_structured_pin_round and trg_interview_rounds_bot_pin_locked.
+--   S9  r1_structured_pin_round and trg_interview_rounds_bot_pin_locked; an untied round pins only to
+--       the bot of its job's live attachment (bot_mismatch otherwise, R3).
 --   S10 r1_structured_return_start.
 --   S11 r1_structured_sweep_rounds and r1_structured_tie_rounds.
---   S12 r1_structured_record_run.
+--   S12 r1_structured_record_run: accepted on the version id alone, any or no sha (R4); final sticky.
 --   S13 phone rows unchanged by everything above; no trigger on call_sessions.
 --
 -- Fixture ids: 5e1c0000-0000-4000-8000-<kind:4><n:8> (unused elsewhere). Kinds: 1 auth user,
@@ -66,6 +69,39 @@ begin
     return;
   end;
   raise exception 'R1 S1 FAIL: % (statement was accepted)', p_label;
+end;
+$$;
+
+-- Runs a statement that MUST raise one of the given SQLSTATEs.
+create function _r1s1.raises_any(p_label text, p_sql text, p_sqlstates text[])
+returns void language plpgsql as $$
+declare v_state text;
+begin
+  begin
+    execute p_sql;
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate;
+    perform _r1s1.ok(p_label || ' (refused with one of ' || array_to_string(p_sqlstates, '/') || ')', v_state = any(p_sqlstates), 'got ' || v_state);
+    return;
+  end;
+  raise exception 'R1 S1 FAIL: % (statement was accepted)', p_label;
+end;
+$$;
+
+-- Runs a statement AS p_role that must succeed; the inner block is always rolled back.
+create function _r1s1.accepts_as(p_role text, p_label text, p_sql text)
+returns void language plpgsql as $$
+declare v_state text; v_msg text; v_ok boolean := false;
+begin
+  begin
+    perform set_config('role', p_role, true);
+    execute p_sql;
+    v_ok := true;
+    raise exception 'r1 s1 accepts_as sentinel' using errcode = 'P0001';
+  exception when others then
+    get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text;
+  end;
+  perform _r1s1.ok(p_label || ' as ' || p_role, v_ok, coalesce(v_state || ': ' || v_msg, ''));
 end;
 $$;
 
@@ -574,8 +610,25 @@ begin
       perform _r1s1.raises_as(who, 'S1 delete from ' || tbl, format('delete from screening_v2.%I', tbl), '42501');
     end loop;
   end loop;
-  perform _r1s1.ok('S1 the API (service_role) can autosave a draft (update r1_bots)',
-    has_table_privilege('service_role', 'screening_v2.r1_bots', 'update'));
+  -- R6: column-level UPDATE for the fields the builder API saves; status, the latest version and
+  -- the archived fields change only inside the functions.
+  perform _r1s1.ok('S1 service_role has no table-wide UPDATE on r1_bots',
+    not has_table_privilege('service_role', 'screening_v2.r1_bots', 'update'));
+  perform _r1s1.ok('S1 service_role may UPDATE exactly the draft fields of r1_bots',
+    (select bool_and(has_column_privilege('service_role', 'screening_v2.r1_bots', c, 'update'))
+       from unnest(array['name', 'role_name', 'job_description', 'candidate_facts', 'max_minutes', 'draft_script',
+                         'draft_scorecard', 'draft_revision', 'draft_valid', 'updated_at', 'updated_by']) c)
+    and not (select bool_or(has_column_privilege('service_role', 'screening_v2.r1_bots', c, 'update'))
+               from unnest(array['status', 'latest_version_id', 'archived_at', 'archived_by', 'owner_id', 'bot_type', 'id']) c));
+  perform _r1s1.accepts_as('service_role', 'S1 the API can autosave a draft (update draft_script, draft_revision, updated_at)',
+    format('update screening_v2.r1_bots set draft_script = %L::jsonb, draft_revision = draft_revision + 1, updated_at = now() where id = %L',
+           '{}', _r1s1.id(30, 0)));
+  perform _r1s1.raises_as('service_role', 'S1 the API cannot set a bot live directly (status)',
+    format('update screening_v2.r1_bots set status = %L where id = %L', 'live', _r1s1.id(30, 0)), '42501');
+  perform _r1s1.raises_as('service_role', 'S1 the API cannot point a bot at a version directly (latest_version_id)',
+    format('update screening_v2.r1_bots set latest_version_id = null where id = %L', _r1s1.id(30, 0)), '42501');
+  perform _r1s1.raises_as('service_role', 'S1 the API cannot archive a bot directly (archived_at)',
+    format('update screening_v2.r1_bots set archived_at = now() where id = %L', _r1s1.id(30, 0)), '42501');
 end;
 $$;
 
@@ -586,7 +639,7 @@ declare
   args jsonb := jsonb_build_object(
     'r1_bot_publish', '["p_bot_id","p_expected_revision","p_content_sha","p_scorecard_sha","p_spoken","p_go_live","p_actor"]'::jsonb,
     'r1_bot_attach_job', '["p_bot_id","p_external_job_id","p_job_label","p_replace","p_actor"]'::jsonb,
-    'r1_bot_detach_job', '["p_external_job_id","p_keep_booked","p_actor"]'::jsonb,
+    'r1_bot_detach_job', '["p_external_job_id","p_keep_booked","p_actor","p_expected_bot_id"]'::jsonb,
     'r1_bot_booked_count', '["p_external_job_id"]'::jsonb,
     'r1_send_round_with_bot', '["p_candidate_id","p_role_id","p_created_by","p_link_token_digest","p_candidate_status_at_send","p_expires_at","p_bot_id","p_now"]'::jsonb,
     'r1_structured_bot_for_round', '["p_round_id"]'::jsonb,
@@ -621,6 +674,16 @@ begin
     and cardinality(_r1s1.in_args(_r1s1.fn('r1_bot_set_status'))) = 3
     and _r1s1.in_args(_r1s1.fn('r1_bot_archive')) = array['p_bot_id', 'p_actor'],
     _r1s1.in_args(_r1s1.fn('r1_bot_set_status'))::text || ' / ' || _r1s1.in_args(_r1s1.fn('r1_bot_archive'))::text);
+  -- R5.3: internal helpers (no API role calls them) need no service_role grant, but are closed.
+  perform _r1s1.ok('S1 no r1_bot_* / r1_structured_* function is executable by anon, authenticated or PUBLIC',
+    not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                 where n.nspname = 'screening_v2' and (p.proname like 'r1\_bot\_%' or p.proname like 'r1\_structured\_%')
+                   and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')
+                        or exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                                    where a.grantee = 0 and a.privilege_type = 'EXECUTE'))),
+    (select string_agg(p.proname, ', ') from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'screening_v2' and (p.proname like 'r1\_bot\_%' or p.proname like 'r1\_structured\_%')
+        and has_function_privilege('authenticated', p.oid, 'execute')));
   perform _r1s1.ok('S1 r1_structured_bot_for_round is stable (read only: no row lock, no write possible)',
     (select p.provolatile = 's' from pg_proc p where p.oid = _r1s1.fn('r1_structured_bot_for_round')));
   perform _r1s1.ok('S1 r1_send_round keeps its 0147 grants (not re-declared for anyone else)',
@@ -753,8 +816,8 @@ begin
     _r1s1.version_sql(10, v_bot, 10, jsonb_build_object('script', 'jsonb_build_object(''pad'', repeat(''x'', 300000))')), '23514');
   perform _r1s1.raises('S2 version scorecard over 32768 bytes',
     _r1s1.version_sql(11, v_bot, 11, jsonb_build_object('scorecard', 'jsonb_build_object(''pad'', repeat(''x'', 40000))')), '23514');
-  perform _r1s1.raises('S2 a bot with versions cannot be deleted (FK restrict)',
-    format('delete from screening_v2.r1_bots where id = %L', v_bot), '23503');
+  perform _r1s1.raises_any('S2 a bot with versions cannot be deleted (FK restrict)',
+    format('delete from screening_v2.r1_bots where id = %L', v_bot), array['23001', '23503']);
 end;
 $$;
 
@@ -916,8 +979,27 @@ begin
   bspk := _r1s1.bot(3, 'S4 spoken thirty-one');
   begin res := _r1s1.publish(bspk, true, 'spk31', _r1s1.spoken(bspk) || '{"max_minutes": 31}');
   exception when others then res := jsonb_build_object('status', 'raised ' || sqlstate); end;
-  perform _r1s1.ok('S4 r1_bot_publish refuses spoken max_minutes 31 (what the worker reads) and writes nothing',
-    _r1s1.versions(bspk) = 0 and _r1s1.status(bspk) = 'draft', coalesce(res::text, 'null'));
+  -- R6: the stored spoken is the bot's own columns, or a differing p_spoken is refused.
+  perform _r1s1.ok('S4 a p_spoken of 31 minutes never reaches a version: refused, or stored from the bot''s own 30',
+    (_r1s1.versions(bspk) = 0 and _r1s1.status(bspk) = 'draft')
+    or (_r1s1.versions(bspk) = 1 and (select spoken = _r1s1.spoken(bspk) and spoken->>'max_minutes' = '30'
+                                        from screening_v2.r1_bot_versions where bot_id = bspk)), coalesce(res::text, 'null'));
+
+  bspk := _r1s1.bot(6, 'S4 spoken role name differs');
+  begin res := _r1s1.publish(bspk, true, 'spkrole', _r1s1.spoken(bspk) || '{"role_name": "Another role"}');
+  exception when others then res := jsonb_build_object('status', 'raised ' || sqlstate); end;
+  perform _r1s1.ok('S4 a p_spoken that differs from the bot''s columns: refused, or the bot''s own columns are stored (R6)',
+    (_r1s1.versions(bspk) = 0)
+    or (_r1s1.versions(bspk) = 1 and (select spoken = _r1s1.spoken(bspk) from screening_v2.r1_bot_versions where bot_id = bspk)),
+    coalesce(res::text, 'null'));
+
+  bspk := _r1s1.bot(7, 'S4 spoken fractional minutes');
+  begin res := _r1s1.publish(bspk, true, 'spkfrac', _r1s1.spoken(bspk) || '{"max_minutes": 29.5}');
+  exception when others then res := jsonb_build_object('status', 'raised ' || sqlstate); end;
+  perform _r1s1.ok('S4 a non-integer max_minutes never reaches a version (R6)',
+    not exists (select 1 from screening_v2.r1_bot_versions where bot_id = bspk
+                 and not (jsonb_typeof(spoken->'max_minutes') = 'number' and spoken->>'max_minutes' ~ '^[0-9]+$'
+                          and (spoken->>'max_minutes')::int between 10 and 30)), coalesce(res::text, 'null'));
 
   b10 := _r1s1.bot(4, 'S4 ten minutes', 10);
   res := _r1s1.publish(b10, true, 'm10');
@@ -949,7 +1031,7 @@ declare
   a uuid; b uuid; e uuid; c uuid; d uuid;
   ma1 uuid; mj2 uuid;
   r1 uuid; r2 uuid; r3 uuid; r4 uuid; r5 uuid; r6 uuid; r7 uuid; r8 uuid;
-  res jsonb; n0 integer; adv integer;
+  res jsonb; n0 integer;
 begin
   a := _r1s1.put('a', _r1s1.live_bot(10, 'S5 bot A'));
   b := _r1s1.put('b', _r1s1.live_bot(11, 'S5 bot B'));
@@ -998,13 +1080,11 @@ begin
     and _r1s1.tie(r1) = '-/-/unpinned' and _r1s1.tie(r8) = '-/-/unpinned');
 
   n0 := _r1s1.audits('r1_bot_job');
-  adv := _r1s1.advisory();
   res := _r1s1.attach(a, _r1s1.job(1));
   perform _r1s1.ok('S5 attach A to job 1 is accepted and makes one live attachment',
     _r1s1.live_attachments(_r1s1.job(1)) = 1 and _r1s1.attached_bot(_r1s1.job(1)) = a
     and (select attached_by = _r1s1.usr() and attached_at is not null from screening_v2.r1_bot_job_attachments
           where external_job_id = _r1s1.job(1) and detached_at is null), coalesce(res::text, 'null'));
-  perform _r1s1.ok('S5 attach takes an advisory lock (on the job)', _r1s1.advisory() > adv, adv::text || ' -> ' || _r1s1.advisory());
   perform _r1s1.ok('S5 attach writes an audit row (resource r1_bot_job)', _r1s1.audits('r1_bot_job') > n0);
   perform _r1s1.ok('S5 attach ties the unstarted rounds whose newest booking is on the job, with source job (found through the archived mapping)',
     _r1s1.tie(r1) = _r1s1.tied(a, 'job') and _r1s1.tie(r2) = _r1s1.tied(a, 'job') and _r1s1.tie(r8) = _r1s1.tied(a, 'job'),
@@ -1065,6 +1145,7 @@ do $$
 declare
   k uuid; l uuid; b uuid := _r1s1.get('b'); a uuid := _r1s1.get('a'); e uuid := _r1s1.get('e');
   mj5 uuid; mj12 uuid; k1 uuid; k2 uuid; l1 uuid; res jsonb; n0 integer;
+  x uuid; y uuid; z uuid; mj17 uuid; mj18 uuid; q1 uuid; q2 uuid; q3 uuid; y1 uuid;
 begin
   k := _r1s1.live_bot(20, 'S6 bot K');
   mj5 := _r1s1.mapping_live(_r1s1.job(5));
@@ -1101,6 +1182,37 @@ begin
     _r1s1.tie(_r1s1.get('r5')) = _r1s1.tied(e, 'send') and _r1s1.tie(_r1s1.get('r8')) = a::text || '/job/' || _r1s1.latest(a)::text,
     _r1s1.tie(_r1s1.get('r5')) || ' ' || _r1s1.tie(_r1s1.get('r8')));
   perform _r1s1.ok('S6 B is still attached to job 11 (detach is per job)', _r1s1.attached_bot(_r1s1.job(11)) = b);
+
+  -- R6: attach with replace re-ties only rounds that are untied or tied to the replaced bot; a
+  -- round an earlier detach-with-keep left on its bot stays there.
+  x := _r1s1.live_bot(22, 'S6 bot X'); y := _r1s1.live_bot(23, 'S6 bot Y'); z := _r1s1.live_bot(24, 'S6 bot Z');
+  mj17 := _r1s1.mapping_live(_r1s1.job(17));
+  q1 := _r1s1.round(221); perform _r1s1.book(1221, q1, _r1s1.job(17), mj17);
+  perform _r1s1.attach(x, _r1s1.job(17));
+  perform screening_v2.r1_bot_detach_job(p_external_job_id => _r1s1.job(17), p_keep_booked => true, p_actor => _r1s1.usr());
+  perform _r1s1.ok('setup: Q1 is kept on X after the detach', _r1s1.tie(q1) = _r1s1.tied(x, 'job'), _r1s1.tie(q1));
+  q3 := _r1s1.round(223); perform _r1s1.book(1223, q3, _r1s1.job(17), mj17);
+  perform _r1s1.attach(y, _r1s1.job(17));
+  perform _r1s1.ok('S6 a plain attach ties the untied round and leaves the round kept on X alone',
+    _r1s1.tie(q3) = _r1s1.tied(y, 'job') and _r1s1.tie(q1) = _r1s1.tied(x, 'job'), _r1s1.tie(q3) || ' ' || _r1s1.tie(q1));
+  q2 := _r1s1.round(222); perform _r1s1.book(1222, q2, _r1s1.job(17), mj17);
+  res := _r1s1.attach(z, _r1s1.job(17), true);
+  perform _r1s1.ok('S6 replace re-ties the untied round and the replaced bot''s round to Z',
+    _r1s1.attached_bot(_r1s1.job(17)) = z and _r1s1.tie(q2) = _r1s1.tied(z, 'job') and _r1s1.tie(q3) = _r1s1.tied(z, 'job'),
+    coalesce(res::text, 'null') || ' ' || _r1s1.tie(q2) || ' ' || _r1s1.tie(q3));
+  perform _r1s1.ok('S6 replace leaves a round kept on its bot by an earlier detach (R6)', _r1s1.tie(q1) = _r1s1.tied(x, 'job'), _r1s1.tie(q1));
+
+  -- R6: p_expected_bot_id.
+  mj18 := _r1s1.mapping_live(_r1s1.job(18));
+  y1 := _r1s1.round(231); perform _r1s1.book(1231, y1, _r1s1.job(18), mj18);
+  perform _r1s1.attach(x, _r1s1.job(18));
+  res := screening_v2.r1_bot_detach_job(p_external_job_id => _r1s1.job(18), p_keep_booked => false, p_actor => _r1s1.usr(), p_expected_bot_id => y);
+  perform _r1s1.ok('S6 detach naming another bot than the attached one: bot_mismatch, nothing changes',
+    _r1s1.code(res) = 'bot_mismatch' and _r1s1.attached_bot(_r1s1.job(18)) = x and _r1s1.tie(y1) = _r1s1.tied(x, 'job'),
+    coalesce(res::text, 'null'));
+  res := screening_v2.r1_bot_detach_job(p_external_job_id => _r1s1.job(18), p_keep_booked => false, p_actor => _r1s1.usr(), p_expected_bot_id => x);
+  perform _r1s1.ok('S6 detach naming the attached bot detaches as usual',
+    (res->>'detached')::boolean and _r1s1.live_attachments(_r1s1.job(18)) = 0 and _r1s1.tie(y1) = '-/-/unpinned', coalesce(res::text, 'null'));
 end;
 $$;
 
@@ -1199,6 +1311,7 @@ do $$
 declare
   q uuid; q2 uuid; g uuid := (select id from screening_v2.r1_bots where name = 'S8 bot G');
   p1 uuid; p2 uuid; p3 uuid; p4 uuid; p5 uuid; p6 uuid; p7 uuid; p8 uuid;
+  p9 uuid; p11 uuid; p12 uuid; p13 uuid; m19 uuid; m20 uuid; m21 uuid; vb uuid;
   res jsonb; adv integer; v_at timestamptz; v1 uuid; settings_locks text; budget_locks text;
 begin
   q := _r1s1.live_bot(50, 'S9 bot Q');
@@ -1236,10 +1349,43 @@ begin
   perform _r1s1.ok('S9 a cancelled round is not pinned', _r1s1.tie(p4) = '-/-/unpinned', coalesce(res::text, 'null'));
   p5 := _r1s1.round(505); res := _r1s1.pin(p5, _r1s1.get('c'));
   perform _r1s1.ok('S9 a bot with no version is not pinned', _r1s1.tie(p5) = '-/-/unpinned', coalesce(res::text, 'null'));
+  -- R3: an untied round pins only to the bot of its job's live attachment.
   p6 := _r1s1.round(506); res := _r1s1.pin(p6, q);
-  perform _r1s1.ok('S9 an untied unstarted round pins to the given bot''s latest version',
+  perform _r1s1.ok('S9 an untied round with no booked job is not pinned (bot_mismatch)',
+    _r1s1.tie(p6) = '-/-/unpinned' and _r1s1.code(res) = 'bot_mismatch', coalesce(res::text, 'null'));
+  m19 := _r1s1.mapping_live(_r1s1.job(19));
+  perform _r1s1.attach(q, _r1s1.job(19));
+  p9 := _r1s1.round(509); perform _r1s1.book(1509, p9, _r1s1.job(19), m19);
+  perform _r1s1.ok('setup: P9 is untied (booked after the attach)', _r1s1.tie(p9) = '-/-/unpinned');
+  res := _r1s1.pin(p9, g);
+  perform _r1s1.ok('S9 untied round, job attached to Q, pin with another bot: bot_mismatch, nothing written',
+    _r1s1.code(res) = 'bot_mismatch' and _r1s1.tie(p9) = '-/-/unpinned', coalesce(res::text, 'null'));
+  res := _r1s1.pin(p9, q);
+  perform _r1s1.ok('S9 untied round, job attached to Q, pin with Q pins to Q''s latest version',
     (select r1_bot_id = q and r1_bot_version_id = _r1s1.latest(q) and r1_bot_resolved_at is not null
-       from screening_v2.interview_rounds where id = p6), coalesce(res::text, 'null'));
+       from screening_v2.interview_rounds where id = p9), coalesce(res::text, 'null'));
+  m20 := _r1s1.mapping_live(_r1s1.job(20));
+  p11 := _r1s1.round(511); perform _r1s1.book(1511, p11, _r1s1.job(20), m20);
+  perform _r1s1.attach(q, _r1s1.job(20));
+  perform screening_v2.r1_bot_detach_job(p_external_job_id => _r1s1.job(20), p_keep_booked => false, p_actor => _r1s1.usr());
+  res := _r1s1.pin(p11, q);
+  perform _r1s1.ok('S9 after a detach without keep, pinning the untied round to the old bot is refused',
+    _r1s1.tie(p11) = '-/-/unpinned', coalesce(res::text, 'null'));
+  m21 := _r1s1.mapping_live(_r1s1.job(21));
+  p12 := _r1s1.round(512); perform _r1s1.book(1512, p12, _r1s1.job(21), m21);
+  perform _r1s1.attach(q, _r1s1.job(21));
+  perform screening_v2.r1_bot_detach_job(p_external_job_id => _r1s1.job(21), p_keep_booked => true, p_actor => _r1s1.usr());
+  res := _r1s1.pin(p12, q);
+  perform _r1s1.ok('S9 after a detach WITH keep the round is still tied to the bot and pins to it',
+    (select r1_bot_id = q and r1_bot_version_id = _r1s1.latest(q) from screening_v2.interview_rounds where id = p12),
+    coalesce(res::text, 'null'));
+  -- R3: the version pinned must belong to p_bot_id.
+  vb := _r1s1.live_bot(52, 'S9 bot V');
+  perform _r1s1.send(513, vb); p13 := _r1s1.round_of(513);
+  update screening_v2.r1_bots set latest_version_id = _r1s1.latest(q) where id = vb;
+  res := _r1s1.pin(p13, vb);
+  perform _r1s1.ok('S9 a version that belongs to another bot is never pinned',
+    (select r1_bot_version_id is null from screening_v2.interview_rounds where id = p13), coalesce(res::text, 'null'));
 
   -- The pin lock: none of the four columns changes once pinned; other columns still do.
   perform _r1s1.raises('S9 lock: r1_bot_id of a pinned round', format('update screening_v2.interview_rounds set r1_bot_id = %L where id = %L', g, p1), 'P0001');
@@ -1388,7 +1534,7 @@ begin
   perform _r1s1.send(801, rr); u1 := _r1s1.round_of(801); perform _r1s1.pin(u1, rr); perform _r1s1.started(u1);
   s1 := _r1s1.session(801, u1, 'in_progress');
   perform screening_v2.r1_structured_record_run(s1, 1, false, _r1s1.ledger(v, 10));
-  perform _r1s1.ok('S12 the first checkpoint of a live session of a pinned round is stored with its round and version',
+  perform _r1s1.ok('S12 the first checkpoint of a live session of a pinned round is stored with its round and version (made-up sha accepted, R4)',
     _r1s1.run(s1) = '1/false/10'
     and (select round_id = u1 and bot_version_id = v from screening_v2.r1_structured_runs where session_id = s1), coalesce(_r1s1.run(s1), 'no row'));
   perform screening_v2.r1_structured_record_run(s1, 1, false, _r1s1.ledger(v, 11));
@@ -1399,6 +1545,9 @@ begin
   perform _r1s1.ok('S12 a stale seq is ignored (even a final one)', _r1s1.run(s1) = '3/false/30', coalesce(_r1s1.run(s1), 'no row'));
   perform screening_v2.r1_structured_record_run(s1, 4, true, _r1s1.ledger(v, 40));
   perform _r1s1.ok('S12 the final ledger is stored', _r1s1.run(s1) = '4/true/40', coalesce(_r1s1.run(s1), 'no row'));
+  perform screening_v2.r1_structured_record_run(s1, 5, false, _r1s1.ledger(v, 50));
+  perform _r1s1.ok('S12 final is sticky: a later non-final checkpoint keeps final true (R4)',
+    _r1s1.run(s1) is not null and split_part(_r1s1.run(s1), '/', 2) = 'true', coalesce(_r1s1.run(s1), 'no row'));
 
   perform _r1s1.send(802, rr); u2 := _r1s1.round_of(802); perform _r1s1.pin(u2, rr); perform _r1s1.started(u2);
   s2 := _r1s1.session(802, u2, 'in_progress');
@@ -1411,8 +1560,8 @@ begin
 
   perform _r1s1.send(804, rr); u4 := _r1s1.round_of(804); perform _r1s1.pin(u4, rr); perform _r1s1.started(u4);
   s4 := _r1s1.session(804, u4, 'completed', now() - interval '5 minutes');
-  perform screening_v2.r1_structured_record_run(s4, 1, true, _r1s1.ledger(v, 10));
-  perform _r1s1.ok('S12 a session completed 5 minutes ago is still accepted', _r1s1.run(s4) = '1/true/10', coalesce(_r1s1.run(s4), 'no row'));
+  perform screening_v2.r1_structured_record_run(s4, 1, true, _r1s1.ledger(v, 10) - 'content_sha');
+  perform _r1s1.ok('S12 a session completed 5 minutes ago is still accepted, with a ledger carrying no sha at all (R4)', _r1s1.run(s4) = '1/true/10', coalesce(_r1s1.run(s4), 'no row'));
 
   perform _r1s1.send(805, rr); u5 := _r1s1.round_of(805); perform _r1s1.pin(u5, rr); perform _r1s1.started(u5);
   s5 := _r1s1.session(805, u5, 'failed', now() - interval '15 minutes');
