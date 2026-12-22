@@ -9,7 +9,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AskHikuPage } from './AskHikuPage';
 import { ApiError } from '../lib/api-client';
 import { createAppQueryClient } from '../lib/query/client';
@@ -282,6 +282,95 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     expect(await screen.findByText('It is live now.')).toBeInTheDocument();
     expect(api.hikuEvents.mock.calls[0][1]).toBe(1);
     expect(screen.queryByText(HIKU_COPY.pendingCardNote)).toBeNull();
+  });
+
+  /**
+   * After a send the composer takes focus back on the next frame. A card can arrive before that frame is
+   * drawn (a busy browser, an instant answer): its heading has focus by then and must keep it.
+   */
+  describe('focus after a send', () => {
+    let frames: FrameRequestCallback[] = [];
+    const runFrames = () =>
+      act(() => {
+        for (const frame of frames.splice(0)) frame(0);
+      });
+    beforeEach(() => {
+      frames = [];
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((frame) => frames.push(frame));
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    const cardEvents: HikuEventsResponse = {
+      events: [
+        { type: 'message', message: message(4, { kind: 'card', body: null, card: pendingCard(), turn_id: 't2' }) },
+        { type: 'turn_end', turn_id: 't2', state: 'awaiting_confirmation' },
+      ],
+    };
+
+    it('a card that arrives before the frame keeps focus on its heading', async () => {
+      api.hikuSendMessage.mockResolvedValueOnce({ status: 'queued', duplicate: false, turn_id: 't2', message: { id: 'm3', seq: 3 } });
+      api.hikuEvents.mockResolvedValueOnce(cardEvents);
+      renderPage(`/ask-hiku/${CID}`);
+      await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+      const box = screen.getByRole('textbox');
+      await userEvent.type(box, 'Go live.{Enter}');
+      const heading = await screen.findByRole('heading', { level: 3, name: 'Ready to go live' });
+      await waitFor(() => expect(heading).toHaveFocus());
+      expect(frames.length).toBeGreaterThan(0);
+      await runFrames();
+      expect(heading).toHaveFocus();
+    });
+
+    it('the frame first, then the card: the heading takes focus from the composer', async () => {
+      let releaseEvents: (r: HikuEventsResponse) => void = () => {};
+      api.hikuSendMessage.mockResolvedValueOnce({ status: 'queued', duplicate: false, turn_id: 't2', message: { id: 'm3', seq: 3 } });
+      api.hikuEvents.mockImplementationOnce(() => new Promise((resolve) => (releaseEvents = resolve)));
+      renderPage(`/ask-hiku/${CID}`);
+      await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+      const box = screen.getByRole('textbox');
+      await userEvent.type(box, 'Go live.');
+      await userEvent.click(screen.getByRole('button', { name: HIKU_COPY.send }));
+      await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(1));
+      expect(box).not.toHaveFocus();
+      await runFrames();
+      expect(box).toHaveFocus();
+      await act(async () => releaseEvents(cardEvents));
+      const heading = await screen.findByRole('heading', { level: 3, name: 'Ready to go live' });
+      await waitFor(() => expect(heading).toHaveFocus());
+    });
+
+    it('no card: a press on the Send button puts focus back in the composer', async () => {
+      let releaseEvents: (r: HikuEventsResponse) => void = () => {};
+      api.hikuSendMessage.mockResolvedValueOnce({ status: 'queued', duplicate: false, turn_id: 't2', message: { id: 'm3', seq: 3 } });
+      api.hikuEvents.mockImplementationOnce(() => new Promise((resolve) => (releaseEvents = resolve)));
+      renderPage(`/ask-hiku/${CID}`);
+      await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
+      const box = screen.getByRole('textbox');
+      await userEvent.type(box, 'Cold call.');
+      await userEvent.click(screen.getByRole('button', { name: HIKU_COPY.send }));
+      await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(1));
+      expect(box).not.toHaveFocus();
+      await runFrames();
+      expect(box).toHaveFocus();
+      await act(async () => releaseEvents({ events: [{ type: 'turn_end', turn_id: 't2', state: 'done' }] }));
+    });
+
+    it('an older card put aside by the send takes focus for its new state, then the composer has it back', async () => {
+      let releaseEvents: (r: HikuEventsResponse) => void = () => {};
+      api.hikuGetConversation.mockResolvedValue(withCard());
+      api.hikuSendMessage.mockResolvedValueOnce({ status: 'queued', duplicate: false, turn_id: 't2', message: { id: 'm2', seq: 2 } });
+      api.hikuEvents.mockImplementationOnce(() => new Promise((resolve) => (releaseEvents = resolve)));
+      renderPage(`/ask-hiku/${CID}`);
+      const heading = await screen.findByRole('heading', { level: 3, name: 'Ready to go live' });
+      const box = screen.getByRole('textbox');
+      await userEvent.type(box, 'Not this job.{Enter}');
+      // Put aside: the card says so and its heading takes focus (ConfirmCard, leaving pending).
+      await waitFor(() => expect(heading).toHaveFocus());
+      expect(heading.closest('[data-hiku-card="confirm"]')).not.toHaveAttribute('data-hiku-card-state', 'pending');
+      await runFrames();
+      expect(box).toHaveFocus();
+      await act(async () => releaseEvents({ events: [{ type: 'turn_end', turn_id: 't2', state: 'done' }] }));
+    });
   });
 
   it('200 unknown: the server sentence on the card, no buttons, and the poll settles it to executed', async () => {
