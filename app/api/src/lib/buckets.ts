@@ -3,7 +3,8 @@
  * and read its answer. The database decides access from the login's confirmed email; the route passes only
  * the acting user's id, taken from the verified login and never from the request.
  *
- * An answer is `{ ok: true, ... }` or `{ ok: false, code }`. The refusal codes map to the statuses below;
+ * An answer is `{ ok: true, ... }` or `{ ok: false, code }`. The refusal codes map to the statuses below (0228 adds
+ * `auto_bucket`, `invalid_rule` and `not_matching`);
  * anything else, or a failed call, is a 503.
  */
 import type { Request, Response } from 'express';
@@ -28,6 +29,11 @@ const REFUSAL_STATUS: Record<string, number> = {
   empty_message: 422,
   cannot_share_with_self: 422,
   same_bucket: 422,
+  // 0228: an automatic bucket takes no hand edits; a rule the database cannot keep; a post for someone who no
+  // longer matches an automatic bucket's rule.
+  auto_bucket: 422,
+  invalid_rule: 422,
+  not_matching: 409,
 };
 
 export function noStore(_req: Request, res: Response, next: () => void): void {

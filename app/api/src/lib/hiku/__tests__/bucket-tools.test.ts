@@ -196,6 +196,37 @@ describe('refused before any card, with the database\'s own rules', () => {
   });
 });
 
+describe('a bucket that fills itself (0228)', () => {
+  const AUTO_BID = 'bbbbbbbb-0000-4000-8000-000000000003';
+  const withAuto = () => {
+    const f = world();
+    f.buckets.push({ id: AUTO_BID, name: 'Strong Python this week', colour: 'violet', kind: 'auto', owner_name: 'Dana Example', mine: true, size: null, marked: 0, messages: 0, shared_with: 0 });
+    return f;
+  };
+  it('is listed with its size null (never 0) and its kind; the description says nobody is added to it by hand', async () => {
+    const f = withAuto();
+    const raw = await named('bucket.list', f.routes).handler({}, ctx) as { raw: unknown };
+    const out = shapeBucketList(raw.raw) as unknown as { data: { buckets: Array<Record<string, unknown>> } };
+    const row = out.data.buckets.find((b) => b.bucket_id === AUTO_BID);
+    expect(row).toMatchObject({ size: null, kind: 'auto', mine: true });
+    expect(out.data.buckets.find((b) => b.bucket_id === BID)).toMatchObject({ size: 2, kind: 'picked' });
+    expect(named('bucket.list', f.routes).description).toMatch(/kind auto fills itself/);
+  });
+  it('adding to it is refused before any card, with its own sentence, and no write is sent', async () => {
+    const f = withAuto();
+    expect(await named('bucket.add_candidates', f.routes).preview({ bucket_id: AUTO_BID, candidate_ids: [uuid(1)] }, ctx))
+      .toMatchObject({ status: 'failed', code: 'auto_bucket', notice: HIKU_BUCKET_TEXT.autoBucket });
+    expect(f.seen.some((x) => x.method === 'POST')).toBe(false);
+    // A row with no size is treated the same, whatever its kind says.
+    f.buckets[0]!.size = null;
+    expect(await named('bucket.add_candidates', f.routes).preview({ bucket_id: BID, candidate_ids: [uuid(1)] }, ctx)).toMatchObject({ code: 'auto_bucket' });
+  });
+  it('bucket.create stays picked-only: its input takes no rule and the create call sends none', () => {
+    const create = named('bucket.create', world().routes);
+    expect(create.input.safeParse({ name: 'x', rule_params: 'status=new' }).success).toBe(false);
+  });
+});
+
 describe('the route\'s refusal reasons arrive as their own codes, each with its own sentence', () => {
   const client = (status: number, body: unknown, spec: HikuRouteSpec) => {
     const c = new HikuRouteClient({ port: 1, maxPerTurn: 50, limiter: new HikuLoopbackLimiter(), routes: [spec], fetchImpl: async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }) });
@@ -204,7 +235,7 @@ describe('the route\'s refusal reasons arrive as their own codes, each with its 
   };
   it('a bucket route passes its reason; an odd body, a 5xx and a route that did not ask keep the generic code', async () => {
     const create = HIKU_BUCKET_ROUTE_LIST.find((r) => r.method === 'POST' && r.template === '/api/buckets')!;
-    for (const [status, reason] of [[409, 'name_taken'], [409, 'bucket_limit'], [422, 'invalid_name'], [409, 'bucket_full'], [404, 'not_found'], [403, 'forbidden'], [400, 'invalid_request']] as const) {
+    for (const [status, reason] of [[409, 'name_taken'], [409, 'bucket_limit'], [422, 'invalid_name'], [409, 'bucket_full'], [404, 'not_found'], [403, 'forbidden'], [400, 'invalid_request'], [422, 'auto_bucket']] as const) {
       expect(await client(status, { error: reason }, create).call('POST', '/api/buckets', {}, { name: 'x' }, ctx), reason).toMatchObject({ status: 'failed', code: reason, httpStatus: status });
     }
     expect(await client(409, { error: 'Not A Code!' }, create).call('POST', '/api/buckets', {}, { name: 'x' }, ctx)).toMatchObject({ code: 'conflict' });
@@ -213,7 +244,7 @@ describe('the route\'s refusal reasons arrive as their own codes, each with its 
     expect(await client(409, { error: 'name_taken' }, plain).call('POST', '/api/buckets', {}, { name: 'x' }, ctx)).toMatchObject({ code: 'conflict' });
   });
   it('invalid_name, bucket_limit, name_taken, bucket_full, not_found, forbidden and nothing_added each have their own sentence, registered on both writes', () => {
-    const own = ['invalid_name', 'bucket_limit', 'name_taken', 'bucket_full', 'not_found', 'forbidden', 'nothing_added'];
+    const own = ['invalid_name', 'bucket_limit', 'name_taken', 'bucket_full', 'not_found', 'forbidden', 'nothing_added', 'auto_bucket'];
     const sentences = own.map((k) => HIKU_BUCKET_FAILURES[k]);
     expect(sentences.every(Boolean)).toBe(true);
     expect(new Set(sentences).size).toBe(own.length);

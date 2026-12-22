@@ -558,6 +558,8 @@ export class FixtureRouteClient {
   readonly buckets: Array<Record<string, unknown>> = [
     { id: 'bbbbbbbb-0000-4000-8000-000000000001', name: 'Week one shortlist', colour: 'blue', kind: 'picked', owner_name: 'Dana Example', mine: true, size: 2, marked: 0, messages: 0, last_message_at: null, shared_with: 0, is_new: false, shared_at: null },
     { id: 'bbbbbbbb-0000-4000-8000-000000000002', name: 'Colleague favourites', colour: 'green', kind: 'picked', owner_name: 'Sam Colleague', mine: false, size: 4, marked: 1, messages: 2, last_message_at: null, shared_with: null, is_new: false, shared_at: '2026-12-10T08:00:00.000Z' },
+    // A bucket that fills itself (0228): not counted on the list (size null) and closed to hand edits (422 auto_bucket).
+    { id: 'bbbbbbbb-0000-4000-8000-000000000003', name: 'Strong Python this week', colour: 'violet', kind: 'auto', owner_name: 'Dana Example', mine: true, size: null, marked: 0, messages: 0, last_message_at: null, shared_with: 0, is_new: false, shared_at: null },
   ];
   private readonly bucketMembers = new Map<string, Set<string>>();
   /**
@@ -782,6 +784,7 @@ export class FixtureRouteClient {
     if (bm && method === 'POST') {
       const row = this.buckets.find((x) => x.id === bm[1] && x.mine === true);
       if (!row) return { status: 404, body: { error: 'not_found' } };
+      if (row.kind === 'auto') return { status: 422, body: { error: 'auto_bucket' } };
       const members = this.bucketMembers.get(bm[1]) ?? new Set<string>();
       const before = members.size;
       for (const id of Array.isArray(b.add) ? (b.add as string[]) : []) members.add(id);

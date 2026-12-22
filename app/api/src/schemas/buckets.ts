@@ -16,11 +16,16 @@ export const bucketShareParams = z.object({ id: uuidSchema, shareId: uuidSchema 
 export const bucketThreadParams = z.object({ id: uuidSchema, candidateId: uuidSchema }).strict();
 export const bucketCandidateParams = z.object({ candidateId: uuidSchema }).strict();
 
+/**
+ * A picked bucket (optionally with candidates), or (0228) a bucket that fills itself from the Candidates page's
+ * filters, sent as the page's own address text in `rule_params` (read by lib/bucket-rule.ts). Not both.
+ */
 export const createBucketBody = z.object({
   name: z.string().max(200),
   colour: colour.optional(),
   candidate_ids: ids(0).optional(),
-}).strict();
+  rule_params: z.string().max(4096).optional(),
+}).strict().refine((b) => b.candidate_ids === undefined || b.rule_params === undefined);
 
 export const updateBucketBody = z.object({
   name: z.string().max(200).optional(),
