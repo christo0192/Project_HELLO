@@ -36,7 +36,7 @@ import { extractBearerToken } from '../lib/auth.js';
 import { recordAudit } from '../lib/audit.js';
 import { firstNameFromEmail } from '../lib/hiku/access.js';
 import { HIKU_CONVERSATION_KINDS, type HikuConversationRecord } from '../lib/hiku/chat-store.js';
-import { HIKU_DEFAULT_TITLE, autoTitleFromMessage, cleanRename, isDefaultTitle } from '../lib/hiku/chat-title.js';
+import { HIKU_DEFAULT_TITLE, autoTitleFromMessage, cleanRename, isDefaultTitle, oneLine } from '../lib/hiku/chat-title.js';
 import { hikuChoicesAnswerSchema, resolveChoicesAnswer } from '../lib/hiku/choices.js';
 import { declinePendingForNewMessage } from '../lib/hiku/confirm.js';
 import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
@@ -47,8 +47,6 @@ import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import type { HikuMessage, HikuPendingActionRow, HikuTurn } from '../lib/hiku/store.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// eslint-disable-next-line no-control-regex
-const CONTROL_RE = /[\u0000-\u001F\u007F]/g;
 
 /** Messages returned by the chat read and by each poll answer. */
 export const HIKU_MESSAGES_PAGE = 50;
@@ -95,16 +93,20 @@ function serverError(res: Response): void {
   if (!res.headersSent) fail(res, 500, 'hiku_error');
 }
 
-const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-/** A chat title: one line, no control characters or lone surrogates, 1 to 120 characters; else the default. */
+/** A chat title: one line, no control, invisible or lone-surrogate characters, 1 to 120 characters; else the default. */
 export function cleanTitle(raw: string | undefined): string {
   if (typeof raw !== 'string') return HIKU_DEFAULT_TITLE;
-  const title = raw.replace(CONTROL_RE, ' ').replace(LONE_SURROGATE_RE, '').replace(/\s+/g, ' ').trim().slice(0, 120)
-    // A cut through a surrogate pair leaves a lone half: drop it.
-    .replace(LONE_SURROGATE_RE, '').trim();
+  // By characters, not UTF-16 halves: the column holds 120 characters and an ellipsis must survive.
+  const title = Array.from(oneLine(raw)).slice(0, 120).join('').trim();
   return title === '' ? HIKU_DEFAULT_TITLE : title;
 }
+
+/** Chats named in one batch by the catch-up. */
+const NAMING_BATCH = 8;
+/** The store looks for a chat's first user message among its first messages (chat-store.ts). */
+const FIRST_MESSAGE_WINDOW = 4;
+/** Chat ids that can never be named, for the life of this process (cleared when it grows past this). */
+const UNNAMEABLE_MAX = 5_000;
 
 const renameSchema = z.object({ title: z.string().max(400) }).strict();
 
@@ -225,6 +227,11 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 export function createHikuRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
+  const unnameable = new Set<string>();
+  const rememberUnnameable = (id: string): void => {
+    if (unnameable.size >= UNNAMEABLE_MAX) unnameable.clear();
+    unnameable.add(id);
+  };
 
   // Visibility first: nothing below reads anything for a user Hiku does not exist for.
   router.use((req, res, next) => {
@@ -251,36 +258,52 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
   }
 
   /**
-   * Name chats that still have the default title from their first user message (one read for all of them,
-   * a conditional write each, fail-open): the automatic name of a new chat, and a one-time catch-up for
-   * chats made before names existed. Returns the records with their titles as they now are.
+   * Name chats that still have the default title from their first user message: the automatic name of a new
+   * chat, and a one-time catch-up for chats made before names existed. Fail-open, in batches of
+   * NAMING_BATCH (one read and the conditional writes of a batch run together), and only over the chats the
+   * caller passes (the page being returned). Returns the records with their titles as they now are.
+   *
+   * A chat that can never be named is remembered for the life of this process and skipped by the list and
+   * chat reads (`force` is the message route, which always tries): its first user message is not within the
+   * store's window of first messages, or its first message names nothing (only invisible characters, or
+   * the default title itself).
    */
-  async function nameUnnamed(list: readonly HikuConversationRecord[]): Promise<HikuConversationRecord[]> {
-    const todo = list.filter((c) => c.status === 'active' && c.lastSeq > 0 && isDefaultTitle(c.title));
+  async function nameUnnamed(list: readonly HikuConversationRecord[], force = false): Promise<HikuConversationRecord[]> {
+    const todo = list.filter((c) => c.status === 'active' && c.lastSeq > 0 && isDefaultTitle(c.title) && (force || !unnameable.has(c.id)));
     if (todo.length === 0) return [...list];
-    let firsts: Map<string, string>;
-    try {
-      firsts = await rt.chats.firstUserTexts(todo.map((c) => c.id));
-    } catch {
-      return [...list];
-    }
     const named = new Map<string, string>();
-    await Promise.all(todo.map(async (c) => {
-      const text = firsts.get(c.id);
-      if (text === undefined) return;
-      const title = cleanTitle(autoTitleFromMessage(text));
-      if (title === HIKU_DEFAULT_TITLE) return;
+    for (let at = 0; at < todo.length; at += NAMING_BATCH) {
+      const batch = todo.slice(at, at + NAMING_BATCH);
+      let firsts: Map<string, string>;
       try {
-        // Only while the title is still the default: a name the person typed is never written over.
-        if (await rt.chats.setAutoTitle(c.id, c.ownerId, title)) named.set(c.id, title);
-        else {
-          const now = await rt.chats.getConversation(c.id);
-          if (now) named.set(c.id, now.title);
-        }
+        firsts = await rt.chats.firstUserTexts(batch.map((c) => c.id));
       } catch {
-        // the name shows next time
+        continue;
       }
-    }));
+      await Promise.all(batch.map(async (c) => {
+        const text = firsts.get(c.id);
+        // No user text in the window: it never will be, once the window of first messages is full.
+        if (text === undefined) {
+          if (c.lastSeq >= FIRST_MESSAGE_WINDOW) rememberUnnameable(c.id);
+          return;
+        }
+        const title = cleanTitle(autoTitleFromMessage(text));
+        if (isDefaultTitle(title)) {
+          rememberUnnameable(c.id);
+          return;
+        }
+        try {
+          // Only while the title is still the default: a name the person typed is never written over.
+          if (await rt.chats.setAutoTitle(c.id, c.ownerId, title)) named.set(c.id, title);
+          else {
+            const now = await rt.chats.getConversation(c.id);
+            if (now) named.set(c.id, now.title);
+          }
+        } catch {
+          // the name shows next time
+        }
+      }));
+    }
     return list.map((c) => (named.has(c.id) ? { ...c, title: named.get(c.id) as string } : c));
   }
 
@@ -368,16 +391,36 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       fail(res, 409, 'busy_conversation', HIKU_TEXT.busyConversation);
       return null;
     }
+    const userId = req.authUser!.id;
     const card = await rt.store.getOpenPendingAction(c.id);
-    if (card && card.userId === req.authUser!.id && Date.parse(card.expiresAt) > rt.clock()) {
+    if (card && card.userId === userId && Date.parse(card.expiresAt) > rt.clock()) {
       fail(res, 409, 'card_waiting', HIKU_TEXT.cardWaitingConversation);
       return null;
     }
-    const archived = await rt.chats.archiveConversation(c.id, req.authUser!.id);
+    // A live action the person confirmed that has not reported its outcome: never hide that outcome.
+    if ((await rt.store.listConfirmedWithoutResult(c.id, userId)).length > 0) {
+      fail(res, 409, 'card_waiting', HIKU_TEXT.actionRunningConversation);
+      return null;
+    }
+    const archived = await rt.chats.archiveConversation(c.id, userId);
     if (!archived) {
       // Hidden (or gone) between the read and the write: it is not found now.
       notFound(res);
       return null;
+    }
+    // A message may have started a turn between the checks above and the hide (nothing locks the chat):
+    // stop it, so nothing keeps working in a chat nobody can see. Best effort, never fails the delete.
+    try {
+      const late = await rt.chats.activeTurn(c.id);
+      if (late) await rt.engine.cancel(late.id);
+    } catch {
+      // the turn ends on its own at its step limit; the chat stays hidden
+    }
+    // The continuous engine's stored session for this chat is of no use any more. Best effort.
+    try {
+      await rt.dropSession(c.id, userId);
+    } catch {
+      // idle sessions are swept anyway
     }
     return archived;
   }
@@ -410,6 +453,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       const parsed = renameSchema.safeParse(req.body ?? {});
       const title = parsed.success && !hasBadText(parsed.data.title) ? cleanRename(parsed.data.title) : null;
       if (title === null) return fail(res, 400, 'invalid_request');
+      // The default title is what the automatic name may overwrite, so it cannot be chosen.
+      if (isDefaultTitle(title)) return fail(res, 400, 'invalid_request', HIKU_TEXT.renameToDefault);
       const renamed = await rt.chats.renameConversation(c.id, req.authUser!.id, title);
       if (!renamed) return notFound(res);
       res.json({ conversation: (await conversationViews(rt, [renamed]))[0] });
@@ -430,7 +475,6 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       const clientMessageId = parsed.data.client_message_id.toLowerCase();
       const c = await ownConversation(req, res);
       if (!c) return;
-      if (c.status !== 'active') return fail(res, 409, 'conversation_archived');
 
       // Idempotent on client_message_id: a repost never declines a card or stores a second message.
       const repost = await rt.chats.messageByClientId(c.id, clientMessageId);
@@ -497,15 +541,15 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         }
       }
 
-      // The first message names the chat (once; only while it still has the default title). Fail-open.
-      if (!repost && isDefaultTitle(c.title)) await nameUnnamed([{ ...c, lastSeq: Math.max(c.lastSeq, 1) }]);
-
       const queued = await rt.engine.enqueue({ conversationId: c.id, userId: user.id, trigger: 'message' });
       if (queued.status !== 'queued') {
         if (queued.status === 'not_found') return notFound(res);
         return fail(res, queued.status === 'queue_full' ? 503 : 409, queued.status, queued.message);
       }
       res.status(202).json({ status: 'queued', duplicate: Boolean(repost), turn_id: queued.turnId, message });
+      // The first message names the chat (once; only while it still has the default title). After the
+      // answer, beside the turn: nothing waits for it, and a failure only leaves the title for next time.
+      if (!repost && isDefaultTitle(c.title)) void nameUnnamed([{ ...c, lastSeq: Math.max(c.lastSeq, 1) }], true).catch(() => undefined);
       // S6: what the model sees as progress, from the database (counts and states only).
       const modelProgress = progressForModel(await progressFor(rt, c).catch(() => computeProgress(c.roleId, undefined)));
 

@@ -52,6 +52,10 @@ export const HIKU_TEXT = Object.freeze({
   tooManyConversations: 'You have a lot of open chats. Delete one or reuse one before starting another.',
   // NEW: deleting a chat while a confirmation card in it is still waiting for a decision.
   cardWaitingConversation: 'A confirmation card in this chat is still waiting for your answer. Confirm it or choose Not yet, then delete the chat.',
+  // NEW: deleting a chat while something confirmed in it has not reported its outcome.
+  actionRunningConversation: 'Something you confirmed in this chat has not reported back yet. Send a message so Hiku can check it, then delete the chat.',
+  // NEW: renaming a chat to the name every new chat starts with.
+  renameToDefault: 'That is the name every new chat starts with. Pick a different name.',
   // NEW (R49, coordinator's wording, for owner approval): the model platform refused the step.
   modelRefused: "I can't help with that one. Ask me about your agents, screenings or interviews.",
   // NEW: a turn stopped by the cancel button.

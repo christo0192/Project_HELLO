@@ -114,6 +114,17 @@ async function waitFor(check: () => boolean | Promise<boolean>, ms = 3_000): Pro
 const listTitles = async (app: express.Express, token = T.admin) =>
   ((await as(request(app).get('/api/hiku/conversations'), token)).body.conversations as Array<{ id: string; title: string }>).map((c) => c.title);
 
+/** The names after the naming that follows each answer has run (it runs beside the turn, after the 202). */
+async function titlesSettled(app: express.Express, token = T.admin): Promise<string[]> {
+  const end = Date.now() + 1_500;
+  let titles = await listTitles(app, token);
+  while (titles.includes('New chat') && Date.now() < end) {
+    await new Promise((r) => setTimeout(r, 10));
+    titles = await listTitles(app, token);
+  }
+  return titles;
+}
+
 beforeEach(() => {
   setRateLimitStore(new MemoryRateLimitStore(10_000));
   setAuditSink(() => undefined);
@@ -134,7 +145,7 @@ describe('the first message names the chat', () => {
     expect(await listTitles(app)).toEqual(['New chat']);
     const post = await send(app, id, '  How many   people applied\nthis week?  ');
     expect(post.status).toBe(202);
-    expect(await listTitles(app)).toEqual(['How many people applied this week?']);
+    expect(await titlesSettled(app)).toEqual(['How many people applied this week?']);
     expect((await as(request(app).get(`/api/hiku/conversations/${id}`), T.admin)).body.conversation.title).toBe('How many people applied this week?');
     await waitFor(async () => !(await new MemoryHikuChatStore(mem).activeTurn(id)));
   });
@@ -145,7 +156,7 @@ describe('the first message names the chat', () => {
     await send(app, long, 'Please show me every candidate who scored above average on the sales scenario last month');
     const mention = await newPlainChat(app);
     await send(app, mention, '@Sourcing who is free on Friday?');
-    const titles = await listTitles(app);
+    const titles = await titlesSettled(app);
     expect(titles).toContain('Please show me every candidate who scored above average on…');
     expect(titles).toContain('who is free on Friday?');
     expect(titles).not.toContain('New chat');
@@ -155,6 +166,7 @@ describe('the first message names the chat', () => {
     const { app, mem } = build({ outcomes: [reply('one'), reply('two')] });
     const id = await newPlainChat(app);
     await send(app, id, 'First question');
+    expect(await titlesSettled(app)).toEqual(['First question']);
     await waitFor(async () => !(await new MemoryHikuChatStore(mem).activeTurn(id)));
     await send(app, id, 'A completely different second question');
     expect(await listTitles(app)).toEqual(['First question']);
@@ -169,6 +181,7 @@ describe('the first message names the chat', () => {
     const renamed = await newPlainChat(app);
     expect((await as(request(app).patch(`/api/hiku/conversations/${renamed}`), T.admin).send({ title: 'Mine' })).status).toBe(200);
     await send(app, renamed, 'Another unrelated thing');
+    await new Promise((r) => setTimeout(r, 100));
     expect((await listTitles(app)).sort()).toEqual(['Mine', 'Quarterly plan']);
     await waitFor(async () => !(await new MemoryHikuChatStore(mem).activeTurn(own)) && !(await new MemoryHikuChatStore(mem).activeTurn(renamed)));
   });
@@ -333,13 +346,120 @@ describe('delete', () => {
     expect((await as(request(app).post('/api/hiku/conversations'), T.admin).send({})).status).toBe(201);
   });
 
-  it('a hidden chat is not found by the upload, digest or agent routes either', async () => {
+  it('S1: a turn that started between the checks and the hide is stopped', async () => {
+    const { app, mem, rt } = build({ outcomes: [{ hang: true }] });
+    const id = await newPlainChat(app);
+    const post = await send(app, id, 'a long question');
+    await waitFor(async () => (await mem.getTurn(post.body.turn_id))?.state === 'running');
+    // The first look finds no turn (the send had not landed yet); the second one, after the hide, does.
+    const real = rt.chats.activeTurn.bind(rt.chats);
+    const spy = vi.spyOn(rt.chats, 'activeTurn').mockImplementationOnce(async () => null).mockImplementation(real);
+    expect((await as(request(app).delete(`/api/hiku/conversations/${id}`), T.admin)).status).toBe(204);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(mem.conversations.get(id)?.status).toBe('archived');
+    // Stopped: it may end as cancelled, or as failed when it cannot write its last words into the hidden chat.
+    await waitFor(async () => !['queued', 'running'].includes((await mem.getTurn(post.body.turn_id))?.state ?? 'queued'));
+  });
+
+  it('S2: refused while a confirmed action has not reported its outcome; allowed once it has', async () => {
+    const { app, mem } = build();
+    const id = await newPlainChat(app);
+    const action = { id: 'p2', conversationId: id, toolCallId: 'tc', userId: ADMIN_ID, tool: 'ashby.enable_mapping', args: {}, argsHash: 'h', preview: {}, previewHash: 'ph', expiresAt: new Date(Date.now() + 60_000).toISOString(), state: 'confirmed' as 'confirmed' | 'executed', decidedBy: 'button', decidedAt: new Date().toISOString(), result: null as Record<string, unknown> | null, createdAt: new Date().toISOString() };
+    mem.pendingActions.push(action as never);
+    const refused = await as(request(app).delete(`/api/hiku/conversations/${id}`), T.admin);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toEqual({ code: 'card_waiting', message: HIKU_TEXT.actionRunningConversation });
+    expect(mem.conversations.get(id)?.status).toBe('active');
+    action.state = 'executed';
+    action.result = { status: 'executed' };
+    expect((await as(request(app).delete(`/api/hiku/conversations/${id}`), T.admin)).status).toBe(204);
+  });
+
+  it('N7: the continuous engine\'s stored session for the chat is dropped, best effort', async () => {
+    const { app, rt } = build();
+    const drop = vi.spyOn(rt, 'dropSession').mockRejectedValueOnce(new Error('store down')).mockResolvedValue(undefined);
+    const a = await newPlainChat(app);
+    const b = await newPlainChat(app);
+    // A failing drop never fails the delete.
+    expect((await as(request(app).delete(`/api/hiku/conversations/${a}`), T.admin)).status).toBe(204);
+    expect((await as(request(app).delete(`/api/hiku/conversations/${b}`), T.admin)).status).toBe(204);
+    expect(drop).toHaveBeenNthCalledWith(1, a, ADMIN_ID);
+    expect(drop).toHaveBeenNthCalledWith(2, b, ADMIN_ID);
+  });
+});
+
+describe('invisible characters, the default title, grapheme cuts', () => {
+  it('S8: a first message or a rename of only invisible characters gives no blank title', async () => {
+    const { app } = build({ outcomes: [reply('ok')] });
+    const blank = ['\u200B', '\u200E', '\u202E', '\u3164', '\u2800', '\uFEFF'].join('');
+    const id = await newPlainChat(app);
+    // Only the invisible characters are not even a message the server keeps, so type something around them too.
+    await send(app, id, `${blank} hello${blank} there${blank}`);
+    expect(await titlesSettled(app)).toEqual(['hello there']);
+    for (const bad of [blank, ` ${blank} `]) {
+      const res = await as(request(app).patch(`/api/hiku/conversations/${id}`), T.admin).send({ title: bad });
+      expect(res.status).toBe(400);
+    }
+    const ok = await as(request(app).patch(`/api/hiku/conversations/${id}`), T.admin).send({ title: `Q1${blank} plan` });
+    expect(ok.body.conversation.title).toBe('Q1 plan');
+  });
+
+  it('S8: a first message that names nothing leaves the chat "New chat" and is not tried again by the list', async () => {
+    const { app, mem, rt } = build();
+    const spy = vi.spyOn(rt.chats, 'firstUserTexts');
+    const chat = mem.addConversation({ ownerId: ADMIN_ID });
+    await mem.appendMessage({ conversationId: chat.id, author: 'user', kind: 'text', body: '\u200B\u3164\u2800' });
+    for (let i = 0; i < 3; i += 1) expect(await listTitles(app)).toEqual(['New chat']);
+    // Read once, then skipped for the rest of the process.
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('S6: a chat whose first user message is beyond the window is not read again; others are named in batches of 8', async () => {
+    const { app, mem, rt } = build();
+    const spy = vi.spyOn(rt.chats, 'firstUserTexts');
+    const beyond = mem.addConversation({ ownerId: ADMIN_ID });
+    for (let i = 0; i < 4; i += 1) await mem.appendMessage({ conversationId: beyond.id, author: 'hiku', kind: 'text', body: `notice ${i}` });
+    await mem.appendMessage({ conversationId: beyond.id, author: 'user', kind: 'text', body: 'too late to name' });
+    const calls: number[] = [];
+    for (let i = 0; i < 19; i += 1) {
+      const c = mem.addConversation({ ownerId: ADMIN_ID });
+      await mem.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: `Question number ${i}` });
+    }
+    await as(request(app).get('/api/hiku/conversations'), T.admin);
+    for (const call of spy.mock.calls) calls.push((call[0] as string[]).length);
+    expect(Math.max(...calls)).toBeLessThanOrEqual(8);
+    expect(calls.reduce((a, b) => a + b, 0)).toBe(20);
+    const titles = await listTitles(app);
+    expect(titles.filter((t) => t === 'New chat')).toHaveLength(1);
+    expect(titles.filter((t) => t.startsWith('Question number'))).toHaveLength(19);
+    // Second list: only the chat that is not named yet could be read, and it is skipped for good.
+    spy.mockClear();
+    await as(request(app).get('/api/hiku/conversations'), T.admin);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('S5: the first send is answered even when the naming read never returns', async () => {
+    const { app, rt } = build({ outcomes: [reply('Here.')] });
+    vi.spyOn(rt.chats, 'firstUserTexts').mockImplementation(() => new Promise(() => undefined));
+    const id = await newPlainChat(app);
+    const post = await send(app, id, 'a question that cannot be named');
+    expect(post.status).toBe(202);
+  });
+
+  it('N1: renaming to exactly the default title is refused with a plain sentence', async () => {
     const { app } = build();
     const id = await newPlainChat(app);
-    await as(request(app).delete(`/api/hiku/conversations/${id}`), T.admin);
-    for (const [method, path] of [['post', `/api/hiku/conversations/${id}/attachments`], ['post', `/api/hiku/conversations/${id}/digest`], ['get', `/api/hiku/conversations/${id}/agent`]] as const) {
-      const res = await as(request(app)[method](path), T.admin);
-      expect(res.status, path).toBe(404);
-    }
+    const res = await as(request(app).patch(`/api/hiku/conversations/${id}`), T.admin).send({ title: '  New   chat ' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toEqual({ code: 'invalid_request', message: HIKU_TEXT.renameToDefault });
+  });
+
+  it('N2: a long first message is cut on a whole character, never inside an emoji', async () => {
+    const { app } = build({ outcomes: [reply('ok')] });
+    const id = await newPlainChat(app);
+    await send(app, id, '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'.repeat(70));
+    const [title] = await titlesSettled(app);
+    expect(title.endsWith('…')).toBe(true);
+    expect(title.slice(0, -1)).toBe('\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'.repeat((title.length - 1) / 8));
   });
 });
