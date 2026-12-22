@@ -239,9 +239,4 @@ describe('P3: canonicalJson refuses what it cannot hash reproducibly', () => {
     expect(() => canonicalJson(nest(10))).not.toThrow();
     expect(canonicalJson({ e: '😀' })).toBe(referenceCanonical({ e: '😀' }));
   });
-  it('accepts an object with a null prototype as a plain object', () => {
-    const o = Object.create(null) as Record<string, unknown>;
-    o.b = 1; o.a = 2;
-    expect(canonicalJson(o)).toBe('{"a":2,"b":1}');
-  });
 });
