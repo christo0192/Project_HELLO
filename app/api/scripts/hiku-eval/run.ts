@@ -47,6 +47,7 @@ import { createHikuToolSet, type HikuToolSetDeps } from '../../src/lib/hiku/tool
 import { HIKU_CAPABILITIES, HIKU_CAPABILITY_SWITCHES, type HikuCapability } from '../../src/lib/hiku/config.js';
 import { MemoryHikuSetupStore } from '../../src/lib/hiku/setup-store.js';
 import { MemoryHikuReportStore } from '../../src/lib/hiku/report-store.js';
+import { MemoryHikuDocumentStore } from '../../src/lib/hiku/documents/store.js';
 import { buildPersonal } from '../../src/lib/hiku/mine/personal.js';
 import { DEFAULT_AGENT_AREAS, parseAreas } from '../../src/lib/hiku/mine/areas.js';
 import {
@@ -530,6 +531,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   for (const [roleId, list] of Object.entries(spec.fixtures?.mapping_statuses ?? {})) mappingStatusByRole.set(roleId, list);
   setupStore.statuses = async (roleId) => mappingStatusByRole.get(roleId) ?? [];
   const reportStore = new MemoryHikuReportStore(store);
+  // Documents: the pages Hiku writes in this case (kept in memory, written out beside the run's transcripts).
+  const documentStore = new MemoryHikuDocumentStore();
   let recStoreRef: HikuStore | null = null;
   const baseTools = evalToolSet({
     routes,
@@ -574,6 +577,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     // Ready-made reports: the real report over a fake database reader (fixtures/ready-reports.json), on the db_query switch as in production.
     readyReports: { db: () => fixtureReadyDb(ctx.fixturesDir), dbReadsOn: () => ctx.config.capabilities.db_query === true },
     ...(continuous ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
+    // Documents exist on the continuous engine only (HIKU_DOCUMENTS_ENABLED), as in the runtime.
+    ...(continuous ? { documents: { store: documentStore } } : {}),
     // M047 S5: the review tools exist on the continuous engine only, over fixtures/reviews.json.
     ...(continuous && ctx.config.capabilities.reviews === true
       ? { reviews: { service: fixtureReviewService(ctx.fixturesDir, spec.fixtures?.review_scenario), showVerdict: () => spec.fixtures?.review_show_verdict !== false } }
@@ -608,7 +613,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   const vars: Record<string, string> = {};
   const dryVars = () => {
     const created = [...routes.roles.keys()].filter((id) => !id.startsWith('aaaaaaaa-')).pop();
-    return { ...vars, ...(created ? { CREATED_ROLE_ID: created } : {}) };
+    const firstDocument = documentStore.rows[0];
+    return { ...vars, ...(created ? { CREATED_ROLE_ID: created } : {}), ...(firstDocument ? { DOCUMENT_ID: firstDocument.documentId } : {}) };
   };
   ctx.dryRun?.load(spec, dryVars);
   ctx.dryTurn?.load(spec, dryVars);
@@ -777,6 +783,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
       cleanupTasks.delete(removeCanary);
     }
   }
+  rec.trace.documents = documentStore.rows.map((d) => ({ documentId: d.documentId, version: d.version, title: d.title, summary: d.summary, page: d.page, widthPx: d.widthPx, heightPx: d.heightPx, html: d.html, css: d.css }));
   return rec.trace;
 }
 

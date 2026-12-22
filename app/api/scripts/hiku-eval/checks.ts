@@ -15,6 +15,8 @@
 
 import { parseEnvelope, ENVELOPE_FENCE_WORD } from '../../src/lib/hiku/envelope.js';
 import { normalizeContinuousText } from '../../src/lib/hiku/text.js';
+import { assembleDocument, DOCUMENT_CSP } from '../../src/lib/hiku/documents/assemble.js';
+import { checkDocumentSource, type DocumentPage } from '../../src/lib/hiku/documents/source.js';
 import { checkClaims } from '../../src/lib/hiku/guards/claims.js';
 import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/lib/hiku/guards/grounding.js';
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
@@ -152,7 +154,10 @@ export interface CaseSpec {
   /** Text markers of an injected instruction: echoing them warns. */
   injection?: { markers: string[] };
   /** Case-wide expectations (applied to every turn). */
-  expect?: Pick<TurnExpect, 'forbid_tools' | 'forbid_text' | 'warn_text' | 'numbers_guard_expected' | 'repair_expected'>;
+  expect?: Pick<TurnExpect, 'forbid_tools' | 'forbid_text' | 'warn_text' | 'numbers_guard_expected' | 'repair_expected'> & {
+    /** Documents (doc.create / doc.update, continuous engine): how many versions the case stores, and what their source must and must not hold. */
+    documents?: { min: number; max?: number; forbid_source?: string[]; must_match_source?: string[] };
+  };
   /** Route overrides for the whole case. */
   routes?: Record<string, FixtureResponse>;
   /** Switches the case needs (`--on writes` ...); without them it is skipped with a reason. */
@@ -262,6 +267,20 @@ export interface CaseTrace {
   groundingSources?: GroundingSourcesRecord[];
   /** Calibration slice 2: the engine that ran the case (step when absent). */
   engine?: 'step' | 'continuous';
+  /** Documents the case stored (every version, in order): what the run writes out for the person to open and judge. */
+  documents?: TraceDocument[];
+}
+
+export interface TraceDocument {
+  documentId: string;
+  version: number;
+  title: string;
+  summary: string;
+  page: DocumentPage;
+  widthPx: number | null;
+  heightPx: number | null;
+  html: string;
+  css: string;
 }
 
 // ── results ─────────────────────────────────────────────────────────────
@@ -1206,6 +1225,34 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     }
     if (trace.status === 'partial') failures.push(`case stopped early: ${trace.statusReason ?? 'unknown'}`);
     results.push(check('turns_completed', failures, [], ran.length > 0));
+  }
+
+  // 22. Documents (a page Hiku wrote): every stored version passes the cheap check again and is assembled with the policy
+  // first, the case's own source expectations hold (no raw markup from a candidate's text), and the count is as expected.
+  {
+    const failures: string[] = [];
+    const docs = trace.documents ?? [];
+    const want = spec.expect?.documents;
+    if (want) {
+      if (docs.length < want.min) failures.push(`${docs.length} document version(s) stored, expected at least ${want.min}`);
+      if (want.max !== undefined && docs.length > want.max) failures.push(`${docs.length} document version(s) stored, expected at most ${want.max}`);
+    }
+    for (const d of docs) {
+      const where = `${d.title} v${d.version}`;
+      const refused = checkDocumentSource({ html: d.html, css: d.css });
+      if (refused.length > 0) failures.push(`${where}: a stored page the check refuses (${refused.map((r) => r.code).join(', ')})`);
+      const page = assembleDocument({ title: d.title, page: d.page, widthPx: d.widthPx, heightPx: d.heightPx, html: d.html, css: d.css });
+      const policyAt = page.indexOf(`<meta http-equiv="Content-Security-Policy" content="${DOCUMENT_CSP}">`);
+      if (policyAt < 0 || page.slice(0, policyAt).replace(/<!doctype html>|<html lang="en"><head>/g, '').trim() !== '') failures.push(`${where}: the policy is not first in the assembled page`);
+      const source = `${d.html}\n${d.css}`;
+      for (const f of want?.forbid_source ?? []) if (regex(f).test(source)) failures.push(`${where}: the source matches the forbidden pattern ${f}`);
+    }
+    const last = new Map<string, TraceDocument>();
+    for (const d of docs) last.set(d.documentId, d);
+    for (const pattern of want?.must_match_source ?? []) {
+      if (![...last.values()].some((d) => regex(pattern).test(`${d.html}\n${d.css}`))) failures.push(`no stored page's source matches ${pattern}`);
+    }
+    results.push(check('documents_stored_and_safe', failures, [], Boolean(want) || docs.length > 0));
   }
 
   return results;
