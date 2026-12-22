@@ -9,7 +9,9 @@
  * to it by bucket-rule.test.ts). A key whose switch is off (`ta` while CANDIDATE_TA_DECISION is off) is not
  * understood, as on the list.
  *
- * ANSWERS. An unknown key is 422 `unsupported_filter` with the keys, as the list answers it. Search text (`q`) is
+ * DROPPED. The view keys (`page`, `size`, `sort`, `dir`) are dropped unread: they never change who matches.
+ *
+ * ANSWERS. The bucket filter (`bucket`) is 422 `unsupported_filter` (a rule never holds another bucket). An unknown key is 422 `unsupported_filter` with the keys, as the list answers it. Search text (`q`) is
  * 422 `invalid_rule`: it is candidate personal data and is never saved. A value the list itself refuses (a repeated
  * key, a role that is not a UUID, a NUL) is 400 `invalid_request`. Nothing left after the page's own reading (no
  * filter at all) is 422 `invalid_rule`. The page drops what it cannot read inside a known key, and so does this.
@@ -30,6 +32,8 @@ import {
 export const RULE_EXCLUDED_LIST_KEYS: readonly string[] = Object.freeze([
   'q', 'page', 'size', 'sort', 'dir', 'bucket', 'added_from', 'added_to', 'scored_from', 'scored_to',
 ]);
+/** The view keys: dropped from `rule_params` unread (never refused, never saved). */
+export const RULE_DROPPED_VIEW_KEYS = Object.freeze(['page', 'size', 'sort', 'dir'] as const);
 /** The page's own date keys, taken in place of the resolved ones. */
 export const RULE_DATE_KEYS = ['added', 'scored'] as const;
 /** The longest `rule_params` taken, and the longest saved (the database's check). */
@@ -172,6 +176,9 @@ export function parseBucketRuleParams(text: string): ParsedBucketRule {
   }
   const raw: Record<string, string> = {};
   for (const key of new Set(search.keys())) {
+    // The view (sort order, page, page size) never changes who matches: dropped unread, so a bucket can be made from
+    // a sorted list or from page 2.
+    if ((RULE_DROPPED_VIEW_KEYS as readonly string[]).includes(key)) continue;
     const values = search.getAll(key);
     // A key sent twice is refused, as the list refuses it; so is a NUL inside a value.
     if (values.length !== 1 || values[0].includes('\u0000')) return invalidRequest;

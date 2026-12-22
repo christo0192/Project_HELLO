@@ -15,6 +15,7 @@ import {
   parseBucketRuleParams,
   parseRuleDate,
   ruleParamsOf,
+  type BucketRule,
 } from '../lib/bucket-rule.js';
 import { LIST_FILTER_KEYS } from '../lib/candidate-list-query.js';
 import { formatDateFilter, parseDateFilter } from '../../../web/src/components/talent/candidateDates';
@@ -74,10 +75,26 @@ describe('reading rule_params', () => {
     for (const p of ['q=priya', 'q=', 'status=new&q=x']) expect(parseBucketRuleParams(p), p).toEqual({ ok: false, status: 422, body: { error: 'invalid_rule' } });
   });
 
-  it('an unknown key, the view keys, bucket and the resolved dates are 422 unsupported_filter with the keys', () => {
+  it('an unknown key, bucket and the resolved dates are 422 unsupported_filter with the keys (the view keys are not among them)', () => {
     expect(parseBucketRuleParams('status=new&bucket=x&sort=score&page=2&zzz=1&added_from=2026-12-01')).toEqual({
-      ok: false, status: 422, body: { error: 'unsupported_filter', keys: ['added_from', 'bucket', 'page', 'sort', 'zzz'] },
+      ok: false, status: 422, body: { error: 'unsupported_filter', keys: ['added_from', 'bucket', 'zzz'] },
     });
+  });
+
+  it('the view keys (page, size, sort, dir) are dropped unread: a sorted list or page 2 makes the same bucket', () => {
+    const plain = parseBucketRuleParams('status=new&lead=cold');
+    expect(plain).toMatchObject({ ok: true, params: 'status=new&lead=cold' });
+    for (const p of [
+      'status=new&lead=cold&sort=score&dir=desc',
+      '?page=2&size=50&status=new&lead=cold',
+      'sort=nonsense&dir=sideways&page=-1&size=99999&status=new&lead=cold',
+      'page=2&page=3&status=new&lead=cold',
+    ]) expect(parseBucketRuleParams(p), p).toEqual(plain);
+    // Only view keys is no filter at all.
+    expect(parseBucketRuleParams('sort=score&dir=desc&page=2&size=50')).toEqual({ ok: false, status: 422, body: { error: 'invalid_rule' } });
+    // Search text and the bucket filter stay refused beside them.
+    expect(parseBucketRuleParams('sort=score&q=x&status=new')).toEqual({ ok: false, status: 422, body: { error: 'invalid_rule' } });
+    expect(parseBucketRuleParams('sort=score&bucket=x&status=new')).toEqual({ ok: false, status: 422, body: { error: 'unsupported_filter', keys: ['bucket'] } });
   });
 
   it('a key sent twice, a role that is not an id, a NUL or an over-long text is 400 invalid_request', () => {
@@ -92,6 +109,20 @@ describe('reading rule_params', () => {
     }
     // Rubric ticks with no job change nothing on the page; the rule keeps the rest without them.
     expect(parseBucketRuleParams('rubric=python:4&status=new')).toMatchObject({ ok: true, rule: { statuses: ['new'] }, params: 'status=new' });
+  });
+
+  it('ruleParamsOf writes the same strings the database writes (0228 candidate_bucket_rule_params; same literals in candidate_buckets_auto_assert.sql)', () => {
+    expect(ruleParamsOf({ statuses: ['auto_new', 'hold'], lead: 'cold' })).toBe('status=auto_new%2Chold&lead=cold');
+    expect(ruleParamsOf({
+      statuses: ['new', 'hold'], recommendations: ['select'], resume: ['pending'], intake: ['ashby'], arriving: true, assessed: true,
+      role_id: '11111111-1111-4111-8111-111111111111', job_id: '22222222-2222-4222-8222-222222222222', job_state: 'enabled',
+      review: 'not_reviewed', rubric: [{ key: 'communication', levels: [3, 4] }, { key: 'stability', levels: [1] }],
+      ta: ['accepted'], groups: ['select', 'borderline'], lead: 'warm', added: { preset: '7d' }, scored: { from: '2026-12-01', to: '2026-12-10' },
+    } as BucketRule)).toBe(
+      'status=new%2Chold&recommendation=select&resume=pending&intake=ashby&arriving=1&assessed=1'
+      + '&role=11111111-1111-4111-8111-111111111111&ashby=active&job=22222222-2222-4222-8222-222222222222&review=not_reviewed'
+      + '&rubric=communication%3A3.4%3Bstability%3A1&ta=accepted&group=select%2Cborderline&added=7d&scored=2026-12-01..2026-12-10&lead=warm',
+    );
   });
 
   it('ruleParamsOf writes only what is set', () => {

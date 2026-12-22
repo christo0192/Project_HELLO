@@ -94,6 +94,11 @@ describe('creating a bucket that fills itself', () => {
       p_rule: { job_id: JOB, lead: 'warm', added: { preset: '7d' } }, p_rule_params: `job=${JOB}&added=7d&lead=warm`,
     } });
     db.calls.length = 0;
+    // From a sorted list on page 2: the view keys are dropped, the same rule is sent.
+    const sorted = await sendAs('interviewer', 'POST', '/api/buckets', { name: 'Warm this week', rule_params: `?sort=score&dir=desc&page=2&size=50&added=7d&lead=warm&job=${JOB}` });
+    expect(sorted.status).toBe(201);
+    expect(db.calls[0]!.args).toMatchObject({ p_rule: { job_id: JOB, lead: 'warm', added: { preset: '7d' } }, p_rule_params: `job=${JOB}&added=7d&lead=warm` });
+    db.calls.length = 0;
     await sendAs('admin', 'POST', '/api/buckets', { name: 'Picked', candidate_ids: [C] });
     expect(Object.keys(db.calls[0]!.args).sort()).toEqual(['p_colour', 'p_ids', 'p_name', 'p_scope_owner', 'p_user']);
   });
