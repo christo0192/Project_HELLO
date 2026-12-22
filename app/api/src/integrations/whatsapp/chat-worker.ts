@@ -197,9 +197,12 @@ export async function runChatTick(deps: {
     const history = historyForModel(item);
     // M053: can a call be offered on this thread now? Asked only while the switch is on; never throws.
     let tap = false;
+    // Simulation 2026-12-22 (problem 6): the switch is on, the read answered, and this thread is not offerable.
+    let tapSwitch = false;
     if (deps.tapEnabled === true && typeof deps.store.tapOfferable === 'function') {
       try {
         tap = (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
+        tapSwitch = !tap && typeof deps.store.chatSettleTap === 'function';
       } catch {
         tap = false;
       }
@@ -214,6 +217,7 @@ export async function runChatTick(deps: {
         chat: history,
         ...(approvedAnswers === undefined ? {} : { approvedAnswers }),
         ...(tap ? { tap: true } : {}),
+        ...(tapSwitch ? { tapSwitch: true } : {}),
       },
       deps.chatDeps ?? {},
     );
@@ -224,6 +228,9 @@ export async function runChatTick(deps: {
     const own = history.filter((m) => m.from === 'christy');
     const last = own.length > 0 ? own[own.length - 1].text : null;
     const latestCandidate = [...history].reverse().find((m) => m.from === 'candidate')?.text ?? null;
+    // Every message the candidate sent since her last one (two quick messages are answered in one turn).
+    const trailingCandidate: string[] = [];
+    for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) trailingCandidate.push(history[i]!.text);
     const language = chatLanguageOf(latestCandidate);
     const same = (t: string) => last !== null && t.trim() === last.trim();
     // A no-detail answer in her language that never repeats the previous message; null = the approved
@@ -294,7 +301,7 @@ export async function runChatTick(deps: {
         // goes (R-1); instead of "you can type 'call me now'" (which they just did) she says what does act: the
         // words on their own. No button is named (FX-2).
         const justWords = tapJustWordsText(language);
-        if (settled.reason === 'gap' && latestCandidate !== null && mentionsCallNow(latestCandidate) && !same(justWords)) {
+        if (settled.reason === 'gap' && trailingCandidate.some((t) => mentionsCallNow(t)) && !same(justWords)) {
           text = justWords;
         } else if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
           text = words;

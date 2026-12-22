@@ -95,6 +95,13 @@ export interface ChatInput {
    * propose `now`; code then sends the fixed offer with the button (`offer_now`), never a state change.
    */
   tap?: boolean;
+  /**
+   * Simulation 2026-12-22 (problem 6): Call me now is switched on but this thread cannot be offered a call now
+   * (the call is on its way, a call is booked, the thread closed). Absent or false: as before. True: a `yes`
+   * where a call is planned goes to the tap settle as an offer (`offer_now`), which answers `calling` (send
+   * nothing, FX-11) or `no_offer`; never the "I can't call you this minute" line, which would be untrue.
+   */
+  tapSwitch?: boolean;
 }
 
 export interface ApprovedAnswer {
@@ -380,6 +387,8 @@ interface PreparedInput {
   answers: ApprovedAnswer[] | null;
   /** M053: a call can be offered now (input.tap === true). */
   tap: boolean;
+  /** Problem 6: Call me now is on but this thread is not offerable now. */
+  tapSwitch: boolean;
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -434,6 +443,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     title, description, lane, state, allowed, hours: { open, close }, chat: recent, latest: last.text,
     answers: prepareAnswers(input.approvedAnswers),
     tap: input.tap === true,
+    tapSwitch: input.tapSwitch === true && input.tap !== true,
   };
 }
 
@@ -704,7 +714,8 @@ const PROMISE_TO_CALL: readonly RegExp[] = [
  */
 const CALL_NOW_PROMISE: readonly RegExp[] = [
   /\b(?:i'll|i will|i'm going to|i am going to|let me|i can)\s+(?:just\s+|now\s+|also\s+)?(?:call|ring|phone)\s+(?:you\s+)?(?:right\s+)?(?:now|away|immediately)\b|\b(?:i'm|i am)\s+(?:calling|ringing)\s+(?:you\s+)?(?:right\s+)?(?:now|away)\b/i,
-  /\b(?:abhi|abi|turant|fauran)\s+(?:hi\s+)?(?:aapko\s+|apko\s+)?(?:call|phone|fone)\s+(?:karti|karungi|karunga|karta|kar\s*rahi|kar\s*raha|kar\s*dungi|kar\s*deti|kar\s*lungi|kar\s*leti)\b/i,
+  // Hinglish, and the "now" words of Telugu, Tamil and Bengali mixed in ("main ippude aapko call kar rahi hoon").
+  /\b(?:abhi|abi|turant|fauran|ippude|ippudu|ipude|ippove|ippo|ekhuni|ekhon)\s+(?:hi\s+)?(?:aapko\s+|apko\s+|aap\s+ko\s+)?(?:call|phone|fone)\s+(?:karti|karungi|karunga|karta|kar\s*rahi|kar\s*raha|kar\s*dungi|kar\s*deti|kar\s*lungi|kar\s*leti)\b/i,
   /\b(?:ippude|ippudu|ipude|ippove|ippo|ekhuni|ekhon)\s+(?:call|phone)\s+(?:chest|chesth|panr|pann|korb|korch)\w*/i,
   /(?:\u0905\u092d\u0940|\u0924\u0941\u0930\u0902\u0924)\s*(?:\u0939\u0940\s*)?(?:\u0906\u092a\u0915\u094b\s*)?(?:\u0915\u0949\u0932|\u092b\u093c\u094b\u0928|\u092b\u094b\u0928)\s*(?:\u0915\u0930\u0924\u0940|\u0915\u0930\u0942\u0901\u0917\u0940|\u0915\u0930\u0942\u0902\u0917\u0940|\u0915\u0930\s*\u0930\u0939\u0940|\u0915\u0930\s*\u0926\u0942\u0901\u0917\u0940|\u0915\u0930\s*\u0926\u0942\u0902\u0917\u0940|\u0915\u0930\s*\u0932\u0942\u0901\u0917\u0940)/,
 ];
@@ -1191,7 +1202,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
         // language ("I can't call you this minute, but I'll call you as soon as I can, between 9 AM and 9 PM"),
         // never the no-detail line.
         if (action === 'yes' && mayPromiseCall(p.lane, p.state) && p.state !== 'deferred') {
-          if (p.tap) return honest({ kind: 'offer_now' }, aiQuestion);
+          if (p.tap || p.tapSwitch) return honest({ kind: 'offer_now' }, aiQuestion);
           return honest({ kind: 'reply', text: callSoonText(chatLanguageOf(p.latest)) }, aiQuestion);
         }
         return honest({ kind: 'handoff', code: 'action_not_allowed' }, aiQuestion);
