@@ -290,6 +290,13 @@ export function AskHikuPage() {
   }, [messageCount, conversationId]);
 
   const focusComposer = () => requestAnimationFrame(() => textareaRef.current?.focus());
+  // After a send: back to the box on the next frame, unless a confirmation card arrived before that frame
+  // and took focus (its heading, or the person already inside it). The card keeps it.
+  const focusComposerAfterSend = () =>
+    requestAnimationFrame(() => {
+      if (document.activeElement?.closest('[data-hiku-card="confirm"]')) return;
+      textareaRef.current?.focus();
+    });
 
   const noteRefusal = (error: unknown) => {
     if (error instanceof ApiError && error.code && STICKY_REFUSALS.has(error.code)) {
@@ -307,7 +314,7 @@ export function AskHikuPage() {
       noteRefusal(error);
     } finally {
       setSending(false);
-      focusComposer();
+      focusComposerAfterSend();
     }
   };
 
