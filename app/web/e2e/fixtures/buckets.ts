@@ -6,6 +6,11 @@
  *
  * `enabled: false` (the default) is an API that predates buckets: both reads answer 404, so the older
  * specs run exactly as before and the page draws no strip, checkbox, button or bell.
+ *
+ * `auto: true` is an API with 0228 (buckets that fill themselves): the list says `auto`, POST takes
+ * `rule_params`, and a bucket with `rule` lists whoever matches it (here: `recommendation` and `status`
+ * only, enough for the specs), never takes hand edits (422 `auto_bucket`), and answers a chat of someone
+ * who no longer matches with `matches: false` (404 when there are no messages; a post 409 `not_matching`).
  */
 import type {
   Bucket,
@@ -29,6 +34,13 @@ interface StoredBucket {
   /** candidate id -> added_at */
   members: Array<{ id: string; at: string }>;
   shares: BucketShare[];
+  /** A bucket that fills itself: the saved filters, as the API stores them. */
+  rule?: string;
+  /** The owner lost access, or a saved filter stopped working: nobody is listed. */
+  paused?: boolean;
+  stale?: 'job' | 'metric' | 'filter' | null;
+  /** How many match, when a spec wants more than the invented people (the first-500 line). */
+  totalOverride?: { total: number; capped: boolean };
 }
 
 interface StoredMessage {
@@ -43,6 +55,8 @@ interface StoredMessage {
 
 export interface BucketsFixtureState {
   enabled: boolean;
+  /** 0228: buckets that fill themselves. */
+  auto?: boolean;
   viewer: Who;
   /** A shared viewer sees only the buckets shared to their email, never one of their own. */
   sharedOnly?: boolean;
@@ -50,6 +64,8 @@ export interface BucketsFixtureState {
   bareIds?: string[];
   buckets: StoredBucket[];
   messages: StoredMessage[];
+  /** The last `rule_params` a POST carried, as sent. */
+  lastRule?: string;
   /** Message ids each person has seen. */
   seen: Record<Who, string[]>;
   /** Shared-bucket ids each person has opened. */
@@ -102,6 +118,44 @@ export function enableBuckets(db: Dataset, seed = false): void {
   );
 }
 
+/** Add a bucket that fills itself from `rule` (0228), owned by `owner`, shared with the other person when `shared`. */
+export function addAutoBucket(
+  db: Dataset,
+  over: { name: string; rule: string; owner?: Who; shared?: boolean; colour?: BucketColour } & Partial<Pick<StoredBucket, 'paused' | 'stale' | 'totalOverride'>>,
+): string {
+  const s = db.buckets;
+  s.auto = true;
+  const owner = over.owner ?? 'a';
+  const other: Who = owner === 'a' ? 'b' : 'a';
+  const id = bucketId(200 + s.buckets.length);
+  s.buckets.push({
+    id,
+    name: over.name,
+    colour: over.colour ?? 'green',
+    owner,
+    members: [],
+    shares: over.shared ? [{ id: bucketId(950 + s.buckets.length), email: BUCKET_PEOPLE[other].email, shared_at: new Date(FROZEN_NOW_MS - 3_600_000).toISOString(), opened: false }] : [],
+    rule: over.rule,
+    paused: over.paused,
+    stale: over.stale ?? null,
+    totalOverride: over.totalOverride,
+  });
+  return id;
+}
+
+/** Whoever matches an automatic bucket's saved filters (only `recommendation` and `status` are read here). */
+function matchesOf(db: Dataset, b: StoredBucket): string[] {
+  if (b.rule === undefined || b.paused || b.stale) return [];
+  const rule = new URLSearchParams(b.rule);
+  const list = (key: string) => rule.get(key)?.split(',').filter(Boolean) ?? null;
+  const recs = list('recommendation');
+  const statuses = list('status');
+  return db.candidates
+    .filter((c) => (recs === null || recs.includes(c.latest_recommendation ?? '')) && (statuses === null || statuses.includes(c.status)))
+    .map((c) => c.id);
+}
+const isAuto = (b: StoredBucket) => b.rule !== undefined;
+
 function bucketId(n: number): string {
   return `b0c4e700-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
@@ -127,10 +181,10 @@ function shapeBucket(state: BucketsFixtureState, b: StoredBucket): Bucket {
     id: b.id,
     name: b.name,
     colour: b.colour,
-    kind: 'picked',
+    kind: isAuto(b) ? 'auto' : 'picked',
     owner_name: BUCKET_PEOPLE[b.owner].name,
     mine,
-    size: b.members.length,
+    size: isAuto(b) ? null : b.members.length,
     marked,
     messages: msgs.length,
     last_message_at: last,
@@ -172,7 +226,7 @@ function rowOf(db: Dataset, state: BucketsFixtureState, b: StoredBucket, member:
     group: bare ? null : group,
     group_sub: null,
     lead_lane: null,
-    added_at: member.at,
+    added_at: isAuto(b) ? null : member.at,
     created_at: c.created_at,
     pending: false,
     can_open: !bare,
@@ -236,16 +290,19 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
     ['GET', '/api/buckets', (_r, db) => {
       const s = db.buckets;
       if (!s.enabled) return off;
-      return ok({ buckets: s.buckets.filter((b) => visibleTo(s, b)).map((b) => shapeBucket(s, b)) });
+      const buckets = s.buckets.filter((b) => visibleTo(s, b)).map((b) => shapeBucket(s, b));
+      return ok(s.auto ? { buckets, auto: true } : { buckets });
     }],
     ['GET', '/api/buckets/for-candidate/:candidateId', ({ params }, db) => {
       const s = db.buckets;
       if (!s.enabled) return off;
       const has = (b: StoredBucket) => b.members.some((m) => m.id === params.candidateId);
+      const talkedOf = (b: StoredBucket) => s.messages.some((m) => m.bucketId === b.id && m.candidateId === params.candidateId);
       const answer: BucketForCandidate = {
-        mine: s.buckets.filter((b) => b.owner === s.viewer).map((b) => ({ id: b.id, name: b.name, colour: b.colour, in: has(b) })),
+        // `mine` is picked buckets only; an automatic one is listed under `visible` only with messages for them.
+        mine: s.buckets.filter((b) => b.owner === s.viewer && !isAuto(b)).map((b) => ({ id: b.id, name: b.name, colour: b.colour, in: has(b) })),
         visible: s.buckets
-          .filter((b) => visibleTo(s, b) && has(b))
+          .filter((b) => visibleTo(s, b) && (isAuto(b) ? talkedOf(b) : has(b)))
           .map((b) => ({ id: b.id, name: b.name, colour: b.colour, owner_name: BUCKET_PEOPLE[b.owner].name, mine: b.owner === s.viewer, messages: s.messages.filter((m) => m.bucketId === b.id && m.candidateId === params.candidateId).length })),
       };
       return ok(answer);
@@ -256,6 +313,21 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
       const name = String(body?.name ?? '').trim();
       if (name.length < 1 || name.length > 60) return fail(422, 'invalid_name');
       if (s.buckets.some((b) => b.owner === s.viewer && b.name.toLowerCase() === name.toLowerCase())) return fail(409, 'name_taken');
+      if (typeof body?.rule_params === 'string') {
+        if (!s.auto) return fail(400, 'invalid_request');
+        if (body.candidate_ids !== undefined) return fail(400, 'invalid_request');
+        const rule = new URLSearchParams(body.rule_params);
+        if (rule.has('q')) return fail(422, 'invalid_rule');
+        const refused = [...new Set([...rule.keys()].filter((k) => ['bucket', 'added_from', 'added_to', 'scored_from', 'scored_to'].includes(k)))];
+        if (refused.length > 0) return { status: 422, json: { error: 'unsupported_filter', keys: refused } };
+        for (const k of ['page', 'size', 'sort', 'dir']) rule.delete(k);
+        if ([...rule.keys()].length === 0) return fail(422, 'invalid_rule');
+        const colour = COLOURS.includes(body?.colour as BucketColour) ? (body!.colour as BucketColour) : 'terracotta';
+        const bucket: StoredBucket = { id: nextId(s), name, colour, owner: s.viewer, members: [], shares: [], rule: rule.toString(), stale: null };
+        s.buckets.unshift(bucket);
+        s.lastRule = body.rule_params;
+        return created({ bucket: shapeBucket(s, bucket), added: 0, skipped: 0 });
+      }
       const ids = Array.isArray(body?.candidate_ids) ? (body!.candidate_ids as string[]) : [];
       const known = ids.filter((id) => db.candidates.some((c) => c.id === id));
       const colour = COLOURS.includes(body?.colour as BucketColour) ? (body!.colour as BucketColour) : 'terracotta';
@@ -287,6 +359,7 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
       const s = db.buckets;
       const b = s.buckets.find((x) => x.id === params.id && x.owner === s.viewer);
       if (!s.enabled || !b) return fail(404, 'not_found');
+      if (isAuto(b)) return fail(422, 'auto_bucket');
       const rawAdd = (body?.add as string[] | undefined) ?? [];
       const add = rawAdd.filter((id) => db.candidates.some((c) => c.id === id));
       let added = 0;
@@ -302,6 +375,7 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
       const to = s.buckets.find((x) => x.id === body?.to && x.owner === s.viewer);
       if (!s.enabled || !from || !to) return fail(404, 'not_found');
       if (from.id === to.id) return fail(422, 'same_bucket');
+      if (isAuto(from) || isAuto(to)) return fail(422, 'auto_bucket');
       const ids = new Set((body?.candidate_ids as string[] | undefined) ?? []);
       const moving = from.members.filter((m) => ids.has(m.id));
       from.members = from.members.filter((m) => !ids.has(m.id));
@@ -313,14 +387,17 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
       const b = s.buckets.find((x) => x.id === params.id);
       if (!s.enabled || !b || !visibleTo(s, b)) return fail(404, 'not_found');
       const msgs = s.messages.filter((m) => m.bucketId === b.id && m.candidateId === params.candidateId);
+      const matches = isAuto(b) ? matchesOf(db, b).includes(params.candidateId) : true;
+      if (!matches && msgs.length === 0) return fail(404, 'not_found');
       for (const m of msgs) if (m.author !== s.viewer && !s.seen[s.viewer].includes(m.id)) s.seen[s.viewer].push(m.id);
       const out: BucketMessage[] = msgs.map((m) => ({ id: m.id, author_name: BUCKET_PEOPLE[m.author].name, mine: m.author === s.viewer, mark: m.mark, body: m.body, created_at: m.at }));
-      return ok({ messages: out, can_post: true });
+      return ok(isAuto(b) ? { messages: out, can_post: matches, matches } : { messages: out, can_post: true });
     }],
     ['POST', '/api/buckets/:id/candidates/:candidateId/messages', ({ params, body }, db) => {
       const s = db.buckets;
       const b = s.buckets.find((x) => x.id === params.id);
       if (!s.enabled || !b || !visibleTo(s, b)) return fail(404, 'not_found');
+      if (isAuto(b) && !matchesOf(db, b).includes(params.candidateId)) return fail(409, 'not_matching');
       const text = typeof body?.body === 'string' ? body.body.trim() : null;
       const mark = (['yes', 'no', 'maybe'] as const).find((m) => m === body?.mark) ?? null;
       if (!text && !mark) return fail(422, 'empty_message');
@@ -355,6 +432,22 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
         if (!s.opened[s.viewer].includes(b.id)) s.opened[s.viewer].push(b.id);
         const share = b.shares.find((x) => x.email === BUCKET_PEOPLE[s.viewer].email);
         if (share) share.opened = true;
+      }
+      if (isAuto(b)) {
+        const ids = matchesOf(db, b);
+        const rows = ids.slice(0, 500).map((id) => rowOf(db, s, b, { id, at: nowIso() })).filter((r): r is BucketRow => r !== null);
+        const total = b.totalOverride && ids.length > 0 ? b.totalOverride : { total: ids.length, capped: false };
+        return ok({
+          bucket: shapeBucket(s, b),
+          rows,
+          shares: b.owner === s.viewer ? b.shares : null,
+          total: total.total,
+          total_capped: total.capped,
+          paused: b.paused === true,
+          stale: b.stale ?? null,
+          facts_as_of: b.paused || b.stale ? null : nowIso(),
+          rule_params: b.owner === s.viewer ? b.rule : null,
+        });
       }
       const rows = [...b.members].reverse().map((m) => rowOf(db, s, b, m)).filter((r): r is BucketRow => r !== null);
       return ok({ bucket: shapeBucket(s, b), rows, shares: b.owner === s.viewer ? b.shares : null });
