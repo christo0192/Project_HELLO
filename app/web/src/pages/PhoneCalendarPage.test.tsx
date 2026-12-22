@@ -87,30 +87,23 @@ describe('roles', () => {
     ).toBeInTheDocument();
   });
 
-  it('lets an interviewer read but shows NO write controls at all', async () => {
+  it('gives an interviewer exactly the admin controls', async () => {
     signedIn.me = INTERVIEWER_ME;
     renderPage();
 
     expect(await screen.findByRole('table')).toBeInTheDocument();
-    // The calendar was read — an interviewer is a legitimate reader.
     expect(apiFns.getPhoneCalendar).toHaveBeenCalledTimes(1);
 
-    // Not rendered disabled — not rendered. A disabled control promises the
-    // action exists for you, which for a read-only role is untrue.
-    expect(
-      screen.queryByRole('heading', { name: 'Book a phone screening' }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Book a screening' }),
-    ).not.toBeInTheDocument();
+    const book = screen.getByRole('button', { name: 'Book a screening' });
+    expect(book).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(book);
+    expect(screen.getByRole('heading', { name: 'Book a phone screening' })).toBeInTheDocument();
 
-    // Selecting a call shows detail, still with no write controls.
+    // Selecting a call shows its detail with the controls that change it.
     await userEvent.click(screen.getByRole('button', { name: /ATS-4417/ }));
     expect(await screen.findByRole('region', { name: 'Selected appointment' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Reschedule/ })).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Cancel appointment' }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Reschedule/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel appointment' })).toBeInTheDocument();
   });
 
   it('gates a viewer and asks the phone API for NOTHING', async () => {
@@ -954,7 +947,7 @@ describe('agent filter', () => {
     expect(shownRefs()).toHaveLength(5);
   });
 
-  it('gives an interviewer the picker too — reading is not writing', async () => {
+  it('gives an interviewer the picker too', async () => {
     signedIn.me = INTERVIEWER_ME;
     renderWithUrl(WEEK_QS);
     await agentPicker();

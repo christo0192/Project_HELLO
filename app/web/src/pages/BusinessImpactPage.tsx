@@ -7,11 +7,10 @@
  * /api/impact/candidates`, exactly as `.gsd/milestones/M031/API-CONTRACT.md`
  * fixes them.
  *
- * ROLE. Interviewers and admins see it (owner decision D-M031-3, with the
- * candidate list). `ProtectedRoute` matches one exact role, so the route is
- * authenticated only and the page tells the roles apart itself, as the phone
- * calendar does: a viewer gets a truthful panel and no impact read is made at
- * all. The API checks the role on every call regardless.
+ * ROLE. Admins only (owner, 2026-12-22; it was interviewers and admins,
+ * D-M031-3). The route is authenticated only and the page tells the roles apart
+ * itself, as the phone calendar does: anyone else gets a truthful panel and no
+ * impact read is made at all. The API checks the role on every call regardless.
  *
  * FILTERS live in the address (`?job=`, `?weeks=`), so a trip to a candidate
  * and back keeps them. Weeks are IST weeks starting Monday, the current week
@@ -93,7 +92,7 @@ function scopeText(
 export function BusinessImpactPage() {
   // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8).
   const role = useAuthRole();
-  const canRead = role === 'admin' || role === 'interviewer';
+  const canRead = role === 'admin';
 
   const [searchParams, setSearchParams] = useSearchParams();
   const weeks = weeksFrom(searchParams.get('weeks'));
@@ -103,7 +102,7 @@ export function BusinessImpactPage() {
   /**
    * M045 S14: the summary goes through the tab's data cache (lib/query/impact.ts). The read writes an
    * audit row, so it is read once on every visit and for every window and job asked for, as before; a
-   * revisit paints the held answer for the same weeks and job while that read runs. A viewer never asks
+   * revisit paints the held answer for the same weeks and job while that read runs. Only an admin asks
    * the impact API anything (`enabled`).
    */
   const { app, prefix, reset } = usePageReads();
@@ -202,7 +201,12 @@ export function BusinessImpactPage() {
         <GlassPanel level="ruled" padding="sm" className="mt-6">
           <EmptyPanel
             title="Not available to your role"
-            hint="Business impact is available to interviewers and admins. Nothing about it has been loaded for this account."
+            // A viewer's sentence is as it always was: nothing changes for a viewer (owner, 2026-12-22).
+            hint={
+              role === 'viewer'
+                ? 'Business impact is available to interviewers and admins. Nothing about it has been loaded for this account.'
+                : 'Business impact is available to admins. Nothing about it has been loaded for this account.'
+            }
           />
         </GlassPanel>
       </div>

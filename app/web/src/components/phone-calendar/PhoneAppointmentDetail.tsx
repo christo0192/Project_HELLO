@@ -1,13 +1,13 @@
 /**
- * The selected appointment: what it is, and — for an admin — what may be
- * done to it.
+ * The selected appointment: what it is, and what may be done to it.
  *
- * ── ONE PANEL, TWO ROLES, NO HIDDEN CONTROLS ──────────────────────────
- * An interviewer sees this panel in full and sees NO write controls: they are
- * not rendered disabled, they are not rendered at all. A disabled button is a
+ * ── WITHOUT `canWrite`, NO CONTROLS AT ALL ────────────────────────────
+ * Admins and interviewers, the only roles the page reads anything for, both
+ * have the write controls. For a reader without `canWrite` they are not
+ * rendered disabled, they are not rendered at all. A disabled button is a
  * promise that the action exists for you and is momentarily unavailable,
  * which for a read-only role is untrue. The API is authoritative regardless —
- * every mutation is admin-gated server-side — so this is honesty about the
+ * every mutation is role-gated server-side — so this is honesty about the
  * interface, not a security boundary.
  *
  * ── NOTHING IS APPLIED OPTIMISTICALLY ─────────────────────────────────
@@ -74,7 +74,7 @@ import {
 
 export interface PhoneAppointmentDetailProps {
   appointment: PhoneCalendarAppointment;
-  /** True only for an admin. Interviewers get no write controls at all. */
+  /** True for an admin and an interviewer. False: no write controls at all. */
   canWrite: boolean;
   /**
    * Both resolve with WHETHER THE WRITE SUCCEEDED and never reject — the page
@@ -114,7 +114,7 @@ export function PhoneAppointmentDetail({
   const [slot, setSlot] = useState<PhoneSlot | null>(null);
   /**
    * The slot picker fetches a day's grid on mount, so it stays closed until
-   * an admin actually intends to move this call. Selecting an appointment to
+   * someone actually intends to move this call. Selecting an appointment to
    * READ it must not cost a second request.
    */
   const [rescheduling, setRescheduling] = useState(false);

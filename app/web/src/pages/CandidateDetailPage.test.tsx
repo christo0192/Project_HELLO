@@ -1029,16 +1029,19 @@ describe('CandidateDetailPage', () => {
       expect(screen.queryByRole('button', { name: 'Save number' })).toBeNull();
     });
 
-    it('tells an interviewer that an administrator must add it', async () => {
+    it('lets an interviewer add it, and never sends them to an administrator', async () => {
       signedIn.me = { userId: 'u-int', email: null, role: 'interviewer', active: true };
       mockApi.getCandidatePhoneScreenings.mockResolvedValue(waiting);
+      mockApi.verifyCandidatePhone.mockResolvedValueOnce({ ok: true, rechecking: true });
       renderDetailPage('candidate-1', '?tab=overview');
-      expect(await screen.findByText(/An administrator must add one/)).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Save number' })).toBeNull();
+      await userEvent.type(await screen.findByLabelText('Candidate’s Indian mobile'), '98123 45670');
+      expect(screen.queryByText(/administrator must/i)).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Save number' }));
+      await waitFor(() => expect(mockApi.verifyCandidatePhone).toHaveBeenCalledWith('candidate-1', { phone_e164: '+919812345670' }));
     });
   });
 
-  it('M017: an interviewer sees why an identity_unconfirmed cycle needs an administrator', async () => {
+  it('M017: an interviewer verifies the number of an identity_unconfirmed cycle themselves', async () => {
     signedIn.me = { userId: 'u-int', email: null, role: 'interviewer', active: true };
     mockApi.getCandidatePhoneScreenings.mockResolvedValue({
       ok: true, enabled: true, current_cycle: 1,
@@ -1051,8 +1054,11 @@ describe('CandidateDetailPage', () => {
       }],
     });
     renderDetailPage("candidate-1", "?tab=overview");
-    expect(await screen.findByText(/An administrator must verify the candidate.s number/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Verify number' })).not.toBeInTheDocument();
+    await userEvent.type(await screen.findByLabelText('Verify the candidate’s Indian mobile'), '+919812345670');
+    expect(screen.queryByText(/administrator must/i)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Request re-screen' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Verify number' }));
+    await waitFor(() => expect(mockApi.verifyCandidatePhone).toHaveBeenCalledWith('candidate-1', { phone_e164: '+919812345670' }));
   });
 
   it('C3: recommends a technical_issue re-screen when the newest scorecard is held for evidence', async () => {

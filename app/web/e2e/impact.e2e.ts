@@ -240,9 +240,9 @@ test.describe('Business impact', () => {
     app.expectHealthy();
   });
 
-  // D-M031-5: the list follows the candidate page's own rule. An interviewer sees the candidates
-  // they own; the rest are counted in `hidden`, and the panel says so in one plain line.
-  test('an interviewer’s list names only their own candidates, and says how many more there are', async ({ app, page }, testInfo) => {
+  // The API counts the applications it does not list in `hidden`, and the panel says so in one plain
+  // line. (Business impact is for admins, who are listed everything, so `hidden` is normally 0.)
+  test('a list that holds some applications back names the rest, and says how many more there are', async ({ app, page }, testInfo) => {
     app.db.impact.listScope = 'own';
     await openImpact(app);
     const verdicts = section(page, 'Christy’s verdict against what happened next');
@@ -260,7 +260,7 @@ test.describe('Business impact', () => {
     await page.screenshot({ path: shot(testInfo.project.name, 'impact-list-hidden'), animations: 'disabled', caret: 'hide' });
     await dialog.getByRole('button', { name: 'Close' }).click();
 
-    // Paging counts the listed applications only: 102 of the 308 that came in are this viewer's.
+    // Paging counts the listed applications only: 102 of the 308 that came in are listed.
     await section(page, 'The pipeline').getByRole('button', { name: '308, reached Came in. Show these applications' }).click();
     const cameIn = page.getByRole('dialog', { name: 'Reached: Came in' });
     await expect(cameIn.getByRole('status')).toHaveText('Showing 1–50 of 102 applications');
@@ -273,7 +273,7 @@ test.describe('Business impact', () => {
     app.expectHealthy();
   });
 
-  test('when every application behind a figure is someone else’s, the list says only that', async ({ app, page }, testInfo) => {
+  test('when every application behind a figure is held back, the list says only that', async ({ app, page }, testInfo) => {
     app.db.impact.listScope = 'none';
     await openImpact(app);
     await section(page, 'The pipeline').getByRole('button', { name: '4, reached Hired. Show these applications' }).click();

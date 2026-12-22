@@ -25,7 +25,7 @@ import type { ReviewMark } from '../../types';
 export interface ReviewMarkControlProps {
   /** The mark, null when unmarked. Undefined: the API did not answer marks, so nothing is shown. */
   mark: ReviewMark | null | undefined;
-  /** Admin, or an interviewer who owns the candidate: the rule of a note. */
+  /** Admin or interviewer: the rule of a note. */
   canMark: boolean;
   /** The person reading, to say "you". */
   reviewerId: string | null;

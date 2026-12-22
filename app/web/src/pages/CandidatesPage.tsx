@@ -942,10 +942,8 @@ export function CandidatesPage() {
   const jobOptions = useMemo(() => jobFilterOptions(jobs, roles), [jobs, roles]);
   /**
    * The job dropdown can answer: jobs read, at least one job to offer, rows
-   * carry the id. An EMPTY job list is role mode too: an interviewer is shown
-   * only the mappings they own, and mappings are made by admins, so theirs can
-   * be empty while their roles are mapped. They keep the role dropdown they
-   * had rather than losing the control altogether.
+   * carry the id. An EMPTY job list is role mode too: with no job to offer, the
+   * role dropdown stays rather than the control going altogether.
    */
   const jobMode = jobsLoaded && jobOptions.length > 0 && !rowsLackJobId;
   /** Show today's role dropdown instead. Neither shows until the jobs read settles. */

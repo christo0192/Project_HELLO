@@ -46,10 +46,9 @@ export interface ImpactFixtureState {
   /** No application at all. */
   empty: boolean;
   /**
-   * Whose candidates the viewer can open, by the candidate page's own rule (D-M031-5). `all`: a
-   * role that opens every candidate (the default). `own`: an interviewer who owns some of them.
-   * `none`: an interviewer who owns none. The list leaves out what the viewer cannot open, an
-   * application with no candidate record included for an interviewer, and counts it in `hidden`.
+   * How much of a list the API holds back and counts in `hidden`. `all`: nothing is held back (what
+   * an admin gets; the default). `own`: only the applications marked `ownedByViewer` are listed.
+   * `none`: none is. An application with no candidate record is listed only by `all`.
    * The summary is the same for everyone.
    */
   listScope: 'all' | 'own' | 'none';
@@ -109,7 +108,7 @@ interface Application {
   /** Null for a stuck import: HIKU imported the application but it never became a candidate. */
   candidateId: string | null;
   name: string | null;
-  /** The candidate's owner is the viewer, so an interviewer viewer can open it (`listScope: 'own'`). */
+  /** The candidate's owner is the viewer, so `listScope: 'own'` lists it. */
   ownedByViewer: boolean;
   jobId: string;
   roleTitle: string;
@@ -270,7 +269,7 @@ function build(): Application[] {
     ...apps[0]!,
     candidateId: STAR_CANDIDATE_ID,
     name: 'Meera Iyer',
-    // Hers, so an interviewer's list still has a row that opens a candidate page that exists.
+    // Hers, so an `own` list still has a row that opens a candidate page that exists.
     ownedByViewer: true,
     jobId: IMPACT_JOBS[0].id,
     roleTitle: IMPACT_JOBS[0].label,
@@ -583,8 +582,8 @@ function rowOf(a: Application): ImpactCandidateRow {
 }
 
 /**
- * Whether the viewer can open the application's candidate. A role that opens every candidate sees
- * an application with no candidate record too; an interviewer sees only the candidates they own.
+ * Whether the viewer can open the application's candidate. `all` includes an application with
+ * no candidate record; `own` lists only the candidates marked `ownedByViewer`.
  */
 function canOpen(a: Application, scope: ImpactFixtureState['listScope']): boolean {
   if (scope === 'all') return true;

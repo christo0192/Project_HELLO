@@ -25,7 +25,7 @@ import {
   Routes,
 } from 'react-router-dom';
 import { Layout } from './components/Layout';
-import { LoadingPanel } from './components/design';
+import { EmptyPanel, GlassPanel, LoadingPanel, PageHeader } from './components/design';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './lib/auth';
 import { consumeReturnTo } from './lib/return-to';
@@ -39,7 +39,12 @@ import { StatusPage } from './pages/StatusPage';
 import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { hikuEnabledFor } from './lib/hiku/flag';
-import { calibrationEnabledFor } from './lib/calibration';
+import {
+  CALIBRATION_DESCRIPTION,
+  CALIBRATION_TITLE,
+  calibrationEnabledFor,
+  calibrationPageFor,
+} from './lib/calibration';
 import { lexyBotsEnabledFor } from './lib/lexy-bots';
 import { useBotKnowledgeAccess } from './lib/bot-knowledge';
 
@@ -166,6 +171,7 @@ export function HikuGate() {
  * Calibration (0206, dark behind CALIBRATION_PAGE): the route exists only for a person GET /api/me says
  * `calibration: true` for (a staff interviewer or admin). For everyone else `/calibration` is any unknown
  * path, exactly as before the page existed. Waits while the session or /api/me is still being read.
+ * The page itself is an admin's (`CalibrationRoute`).
  */
 export function CalibrationGate() {
   const { me, isLoading, isRoleLoading } = useAuth();
@@ -203,6 +209,26 @@ export function BotKnowledgeGate() {
   if (access === null) return null;
   if (!access) return <CatchAll />;
   return <Outlet />;
+}
+
+/**
+ * Inside the gate and the shell: an admin gets the page. An interviewer who types the address is told it is
+ * not theirs (owner, 2026-12-22), with neither the page's chunk nor any of its reads requested.
+ */
+export function CalibrationRoute() {
+  const { me } = useAuth();
+  if (calibrationPageFor(me)) return <CalibrationPage />;
+  return (
+    <div>
+      <PageHeader title={CALIBRATION_TITLE} description={CALIBRATION_DESCRIPTION} />
+      <GlassPanel level="ruled" padding="sm" className="mt-6">
+        <EmptyPanel
+          title="Not available to your role"
+          hint="Calibration is available to admins. Nothing about it has been loaded for this account."
+        />
+      </GlassPanel>
+    </div>
+  );
 }
 
 export default function App() {
@@ -293,29 +319,28 @@ export default function App() {
             <Route path="/screening/:sessionId" element={<ScreeningPage />} />
             {/*
               Phone calendar — authenticated, but deliberately NOT behind
-              `requireRole`. The API's rule is "interviewer or above may read,
-              admin may write", and ProtectedRoute's gate is exact equality
+              `requireRole`. The API's rule is "interviewer or above may read
+              and write", and ProtectedRoute's gate is exact equality
               (`role !== requireRole`), so `requireRole="admin"` would lock out
               the interviewers the API is happy to serve and there is no
-              "or above" gate to use instead. The page tells the three roles
-              apart itself: admins get write controls, interviewers get a
-              read-only view, and a viewer gets a truthful panel with no phone
-              API call made at all. The API re-checks the role on every
+              "or above" gate to use instead. The page tells the roles apart
+              itself: admins and interviewers get the same page, and a viewer
+              gets a truthful panel with no phone API call made at all. The API re-checks the role on every
               request regardless.
             */}
             <Route path="/phone-calendar" element={<PhoneCalendarPage />} />
             {/*
               WhatsApp (M052): Christy's and Lexy's WhatsApp. NOT behind `requireRole`, for the phone
-              calendar's reason: every staff role may read, interviewers may invite, admins may change.
-              The page tells the roles apart; the API checks every call.
+              calendar's reason: an admin and a viewer may open it (a viewer only by its address), and an
+              interviewer may not (owner, 2026-12-22). The page tells the roles apart; the API checks every call.
             */}
             <Route path="/whatsapp" element={<WhatsAppPage />} />
             {/*
               Business impact (M031) — authenticated, and NOT behind
-              `requireRole`, for the phone calendar's reason: interviewers and
-              admins may read it (owner decision D-M031-3), and ProtectedRoute
-              matches one exact role. The page tells the roles apart itself and
-              makes no impact call for a viewer; the API checks every call.
+              `requireRole`, so that a viewer and an interviewer get the page's
+              own "Not available to your role" and not a redirect. Admins only
+              (owner, 2026-12-22): the page makes no impact call for anyone
+              else, and the API checks every call.
             */}
             <Route path="/impact" element={<BusinessImpactPage />} />
             {/* Candidate buckets: every staff role (any user makes buckets); the API checks every call. */}
@@ -366,7 +391,7 @@ export default function App() {
         <Route element={<CalibrationGate />}>
           <Route element={<ProtectedRoute />}>
             <Route element={<Layout />}>
-              <Route path="/calibration" element={<CalibrationPage />} />
+              <Route path="/calibration" element={<CalibrationRoute />} />
             </Route>
           </Route>
         </Route>

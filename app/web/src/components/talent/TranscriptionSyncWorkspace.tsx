@@ -47,8 +47,8 @@
  * `GET /api/screening/:id` load, so they always correspond to the selected
  * session.
  *
- * Access: `GET /api/screening/:id` is admin-only. For non-admin reviewers the
- * transcript/recording load returns 403; we degrade gracefully — showing a
+ * Access: `GET /api/screening/:id` answers an admin, an interviewer and a shared
+ * viewer. For a staff viewer the transcript/recording load returns 403; we degrade gracefully — showing a
  * truthful note plus the candidate's latest screening scorecard, never an R1
  * one (from the viewer-visible candidate detail) instead of an error.
  *
@@ -297,7 +297,7 @@ export interface TranscriptionSyncWorkspaceProps {
 export interface PhoneNotesOptions {
   /** The person reading, to say You. */
   reviewerId: string | null;
-  /** The rule of a note: admin, or an interviewer who owns the candidate. A viewer reads. */
+  /** The rule of a note: an admin or an interviewer. A viewer reads. */
   mayAdd: boolean;
 }
 
@@ -492,7 +492,7 @@ export function TranscriptionSyncWorkspace({
       })
       .catch((e: ApiError) => {
         if (cancelled) return;
-        // Non-admin reviewers cannot read the per-session transcript; degrade
+        // A staff viewer cannot read the per-session transcript; degrade
         // gracefully rather than surfacing a raw error.
         if (e.status === 403) {
           setPermissionDenied(true);

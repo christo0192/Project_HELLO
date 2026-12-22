@@ -1,12 +1,12 @@
 /**
- * The WhatsApp page (M052 design 6.2). Pins: roles (admin flips switches, interviewer invites and
- * reads, viewer reads), every switch asks first and says in one line what it does, version
+ * The WhatsApp page (M052 design 6.2). Pins: roles (admin flips switches, viewer reads,
+ * interviewer is refused with nothing requested), every switch asks first and says in one line what it does, version
  * conflicts reload, loading / empty / error / not-there-yet / no-permission states, chats open in a
  * side panel, questions become answers, answers refuse links and contact details before the API
  * does, the Invite tab offers screening jobs only (ruling R4) and sends after a confirmation, long
  * names wrap, keyboard tabs, axe. Every person, job and message here is invented.
  */
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,7 +78,6 @@ function overview(over: Partial<WhatsappOverview> = {}): WhatsappOverview {
   };
 }
 
-const INTERVIEWER_CALLER = { role: 'interviewer' as const, can_switch: false, can_invite: true, can_edit_answers: false };
 const VIEWER_CALLER = { role: 'viewer' as const, can_switch: false, can_invite: false, can_edit_answers: false };
 
 function chatItem(over: Partial<WhatsappConversationListItem> = {}): WhatsappConversationListItem {
@@ -242,6 +241,19 @@ describe('WhatsAppPage: access and loading', () => {
     expect(screen.queryByRole('tab')).toBeNull();
   });
 
+  // Owner, 2026-12-22: the WhatsApp page is hidden from interviewers. Typing any of its addresses says so, and
+  // the page asks the API nothing at all, whatever the API would answer.
+  it.each(['', '?tab=chats', '?tab=questions', '?tab=answers', '?tab=invite'])('an interviewer at /whatsapp%s: not available to their role, and nothing is requested', async (search) => {
+    signedIn.me = INTERVIEWER;
+    renderPage(search);
+    expect(screen.getByText('Not available to your role')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'WhatsApp' })).toBeInTheDocument();
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryAllByRole('switch')).toHaveLength(0);
+    for (const [name, fn] of Object.entries(fns)) expect(fn, name).not.toHaveBeenCalled();
+  });
+
   it('an API without WhatsApp yet (404) says so plainly', async () => {
     fns.getWhatsappOverview.mockRejectedValue(new ApiError('not found', 404));
     renderPage();
@@ -324,16 +336,13 @@ describe('WhatsAppPage: switches', () => {
     expect(document.body.textContent).not.toContain('sender_not_running');
   });
 
-  it('interviewer and viewer: states as words, no switch to flip', async () => {
-    for (const [me, caller] of [[INTERVIEWER, INTERVIEWER_CALLER], [VIEWER, VIEWER_CALLER]] as const) {
-      signedIn.me = me;
-      fns.getWhatsappOverview.mockResolvedValue(overview({ caller }));
-      const { unmount } = renderPage();
-      await screen.findByRole('heading', { name: 'Lexy' });
-      expect(screen.queryAllByRole('switch')).toHaveLength(0);
-      expect(screen.getAllByText('Off').length).toBeGreaterThan(3);
-      unmount();
-    }
+  it('viewer: states as words, no switch to flip', async () => {
+    signedIn.me = VIEWER;
+    fns.getWhatsappOverview.mockResolvedValue(overview({ caller: VIEWER_CALLER }));
+    renderPage();
+    await screen.findByRole('heading', { name: 'Lexy' });
+    expect(screen.queryAllByRole('switch')).toHaveLength(0);
+    expect(screen.getAllByText('Off').length).toBeGreaterThan(3);
   });
 
   it('the burst hold, missing setup and jobs without R1 are said plainly', async () => {
@@ -615,9 +624,9 @@ describe('WhatsAppPage: questions and approved answers', () => {
     expect(fns.archiveWhatsappAnswer).toHaveBeenCalledWith('a-1');
   });
 
-  it('interviewer: reads answers, cannot add or edit', async () => {
-    signedIn.me = INTERVIEWER;
-    fns.getWhatsappOverview.mockResolvedValue(overview({ caller: INTERVIEWER_CALLER }));
+  it('viewer: reads answers, cannot add or edit', async () => {
+    signedIn.me = VIEWER;
+    fns.getWhatsappOverview.mockResolvedValue(overview({ caller: VIEWER_CALLER }));
     renderPage('?tab=answers');
     await screen.findByText('No, there is no bond and no deposit.');
     expect(screen.queryByRole('button', { name: 'Add an answer' })).toBeNull();

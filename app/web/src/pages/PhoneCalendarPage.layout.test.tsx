@@ -143,11 +143,12 @@ describe('booking opens from the page header, above the grid', () => {
     expect(book).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('offers an interviewer no booking entry point at all', async () => {
+  it('offers an interviewer the same booking entry point', async () => {
     signedIn.me = INTERVIEWER_ME;
     renderPage();
     await screen.findByRole('table');
-    expect(screen.queryByRole('button', { name: 'Book a screening' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Book a screening' }));
+    expect(screen.getByRole('region', { name: 'Book a phone screening' })).toBeInTheDocument();
   });
 });
 

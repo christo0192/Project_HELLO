@@ -4,10 +4,10 @@
  * with them about it. Tabs: Overview (switches, today, setup), Chats, Questions to answer,
  * Approved answers, Invite.
  *
- * Roles (the API checks every call again): everyone signed in may read; interviewers and admins may
- * invite; only admins flip switches, edit answers, dismiss questions, mark chats done and manage
- * test numbers. The route is NOT behind `requireRole` for the phone calendar's reason (App.tsx):
- * that gate matches one exact role. A shared view-only visitor never reaches here (ProtectedRoute).
+ * Roles (the API checks every call again): an admin does everything here; a viewer who types the address
+ * may read. An interviewer may not open it (owner, 2026-12-22): they get "Not available to your role" and
+ * nothing is requested. What they need is on the candidate's own page (WhatsAppPanel). The route is NOT
+ * behind `requireRole` (App.tsx): that gate matches one exact role. A shared view-only visitor never reaches here (ProtectedRoute).
  *
  * Everything ships switched off. Nothing on this page sends a message by itself.
  */
@@ -48,8 +48,11 @@ export function WhatsAppPage() {
   const [jobs, setJobs] = useState<CandidateAshbyJob[]>([]);
   const [chatsNeedTeam, setChatsNeedTeam] = useState(false);
 
+  // An allow list: who may open the page. Anyone else asks the API nothing.
+  const mayOpen = role === 'admin' || role === 'viewer';
+
   useEffect(() => {
-    if (role === null) return undefined;
+    if (!mayOpen) return undefined;
     const ctrl = new AbortController();
     if (reload === 0) setState({ status: 'loading' });
     api
@@ -64,11 +67,11 @@ export function WhatsAppPage() {
         else setState({ status: 'failed', message: whatsappErrorLine(e, 'load') });
       });
     return () => ctrl.abort();
-  }, [role, reload]);
+  }, [mayOpen, role, reload]);
 
   // Job names for answers (per job) and the Invite tab's picker. A failure leaves the list empty.
   useEffect(() => {
-    if (role === null) return;
+    if (!mayOpen) return;
     let live = true;
     api
       .listCandidateAshbyJobs()
@@ -79,7 +82,7 @@ export function WhatsAppPage() {
     return () => {
       live = false;
     };
-  }, [role]);
+  }, [mayOpen, role]);
 
   const refresh = useCallback(() => setReload((n) => n + 1), []);
 
@@ -96,7 +99,7 @@ export function WhatsAppPage() {
   const overview = state.status === 'ready' ? state.overview : null;
   const isAdmin = overview ? overview.caller.can_switch : role === 'admin';
   const canEditAnswers = overview ? overview.caller.can_edit_answers : role === 'admin';
-  const canInvite = overview ? overview.caller.can_invite : role === 'admin' || role === 'interviewer';
+  const canInvite = overview ? overview.caller.can_invite : role === 'admin';
 
   const items: TabItem[] = useMemo(() => {
     if (!overview) return [];
@@ -154,7 +157,7 @@ export function WhatsAppPage() {
   // Only outside a `ProtectedRoute`, which renders nothing until the role is known.
   if (role === null) return <LoadingPanel label="Checking access…" />;
 
-  if (state.status === 'denied') {
+  if ((role !== null && !mayOpen) || state.status === 'denied') {
     return (
       <div>
         {header}

@@ -347,7 +347,8 @@ export function RolesPage() {
   // why `document.activeElement` is not good enough.
   const scorebarTrigger = useRef<HTMLButtonElement | null>(null);
   // ADMIN ONLY, and this is a real gate rather than decoration: every
-  // `/api/scorecards/metrics` route is `requireRole('admin')` server-side, so
+  // `/api/scorecards/metrics` write is `requireRole('admin')` server-side (an
+  // interviewer may only read the list, for an agent's own scorecard), so
   // for anyone else the drawer would open onto a 403 and a save that cannot
   // land. Hiding the trigger is the honest version of that fact, not a
   // permission check we are inventing on the client.
@@ -451,7 +452,7 @@ export function RolesPage() {
    * Put an archived agent back into service (Un-archive). Delete archives an
    * agent that candidates or sessions still reference rather than removing it,
    * and nothing else on the page could undo that. The server already accepts
-   * `is_active` on `PUT /api/roles/:id` (an interviewer only on their own
+   * `is_active` on `PUT /api/roles/:id` (an admin or an interviewer, on any
    * agent, as for Edit), and a body of just that flag changes nothing else.
    * Not confirmed: it is not destructive, and Delete archives it again.
    */

@@ -4,10 +4,11 @@
  * never does. With this false nothing of the chat is rendered: no nav item, and `/ask-hiku` is the
  * not-found page.
  */
+import { hasFullAccess } from '../roles';
 import type { MeResponse } from '../../types';
 
 export function hikuEnabledFor(me: MeResponse | null | undefined): boolean {
   if (!me || me.hiku !== true) return false;
   if (me.principal === 'shared_viewer') return false;
-  return me.role === 'admin' || me.role === 'interviewer';
+  return hasFullAccess(me.role);
 }

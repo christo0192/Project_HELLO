@@ -38,6 +38,7 @@ import { MeetBookingsTable, type MeetStaffTrialChange } from '../components/r1/M
 import { CandidateShell } from '../components/talent/CandidateShell';
 import { apiErrorCopy } from '../lib/api-error-copy';
 import { useAuthRole } from '../lib/auth';
+import { hasFullAccess } from '../lib/roles';
 import { FRESH } from '../lib/query/keys';
 import { forgetAnswer, heldAnswer, r1Keys, r1MeetStaffTrialChanged, readOnVisit } from '../lib/query/r1';
 import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
@@ -212,8 +213,8 @@ export function R1MeetBookingsPage() {
     setReadKey((key) => key + 1);
   }, [cache, cacheKey]);
 
-  // M044 S01: admins only (the API refuses anyone else). The answer replaces the row where it is.
-  const isAdmin = useAuthRole() === 'admin';
+  // M044 S01: admins and interviewers (the API refuses anyone else). The answer replaces the row where it is.
+  const canChangeStaffTrial = hasFullAccess(useAuthRole());
   const changeStaffTrial = useCallback<MeetStaffTrialChange>(async (booking, next) => {
     const { booking: updated, bot_replaced: replaced } = await api.setR1MeetStaffTrial(booking.id, next);
     r1MeetStaffTrialChanged(cache, prefix, cacheKey, updated);
@@ -321,7 +322,7 @@ export function R1MeetBookingsPage() {
             hint="It is a server setting; R1 settings cannot change it."
           />
         ) : rows !== null ? (
-          <MeetBookingsTable bookings={rows} onStaffTrialChange={isAdmin ? changeStaffTrial : undefined} />
+          <MeetBookingsTable bookings={rows} onStaffTrialChange={canChangeStaffTrial ? changeStaffTrial : undefined} />
         ) : isDefault ? (
           <EmptyPanel
             title="No Meet booking from today on."

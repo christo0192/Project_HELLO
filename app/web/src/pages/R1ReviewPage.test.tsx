@@ -918,7 +918,7 @@ describe('a pending rejection', () => {
     expect(mockApi.getR1Review).toHaveBeenCalledTimes(2);
   });
 
-  it('offers Cancel to the interviewer who sent the round, and to nobody else', async () => {
+  it('offers Cancel to an interviewer, whoever sent the round, and never to a viewer', async () => {
     signedIn.me = asMe({ userId: 'interviewer-1', role: 'interviewer' });
     const { unmount } = await opened(pending());
     expect(await screen.findByRole('button', { name: 'Cancel rejection' })).toBeInTheDocument();
@@ -926,7 +926,7 @@ describe('a pending rejection', () => {
 
     signedIn.me = asMe({ userId: 'someone-else', role: 'interviewer' });
     const other = await opened(pending());
-    expect(screen.queryByRole('button', { name: 'Cancel rejection' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Cancel rejection' })).toBeInTheDocument();
     other.unmount();
 
     signedIn.me = asMe({ userId: 'viewer-1', role: 'viewer' });
@@ -2044,7 +2044,7 @@ describe('Recording: notes', () => {
     expect(within(notesRegion()).queryByRole('button', { name: /^Add note/ })).not.toBeInTheDocument();
   });
 
-  it('offers an interviewer the box: reaching this page means they own the candidate', async () => {
+  it('offers an interviewer the box, on any candidate', async () => {
     signedIn.me = asMe({ userId: 'interviewer-1', role: 'interviewer' });
     await opened(review(), '?tab=recording');
     await openNotes();

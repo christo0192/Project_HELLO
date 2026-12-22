@@ -3,9 +3,9 @@
  * reasons, so the scoring bot can be calibrated ("if the bot says Select and the TA says Reject, we use
  * the feedback on why").
  *
- * WHO. Only when GET /api/me says `calibration: true` (CALIBRATION_PAGE=on, a staff interviewer or
- * admin); App.tsx answers the not-found page otherwise and the nav shows no item. Interviewers see their
- * own candidates (the API scopes every read).
+ * WHO. Admins, and only when GET /api/me says `calibration: true` (CALIBRATION_PAGE=on). App.tsx answers an
+ * interviewer with "Not available to your role" (owner, 2026-12-22) and anyone without the flag as any
+ * unknown path; neither has the nav item, and neither loads this page.
  *
  * FILTERS live in the address (`?job=`, `?agreement=`, `?bot=`, `?ta=`, `?page=`), so a trip to a
  * candidate and back keeps them.
@@ -45,7 +45,9 @@ import {
   AGREEMENTS,
   AGREEMENT_LABELS,
   BOT_VERDICTS,
+  CALIBRATION_DESCRIPTION,
   CALIBRATION_PAGE_SIZE,
+  CALIBRATION_TITLE,
   TA_DECISIONS,
   TA_LABELS,
   agreementCounts,
@@ -64,8 +66,8 @@ import {
   type TaDecision,
 } from '../lib/calibration';
 
-const TITLE = 'Calibration';
-const DESCRIPTION = 'Our bot’s verdict next to the TA’s decision, with the TA’s reasons from Ashby.';
+const TITLE = CALIBRATION_TITLE;
+const DESCRIPTION = CALIBRATION_DESCRIPTION;
 
 type Read<T> = { status: 'loading' } | { status: 'ready'; data: T } | { status: 'failed'; error: unknown };
 

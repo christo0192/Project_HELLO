@@ -25,6 +25,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Layout, pageTitleFor } from './Layout';
 import { resetPhoneHaltReadForTests } from '../lib/phone-halt-read';
 import { resetBotKnowledgeArmedCache } from '../lib/bot-knowledge';
+import type { MeResponse } from '../types';
 
 const mockListR1Queue = vi.hoisted(() => vi.fn());
 // M057: the Bot knowledge sidebar read (admins only). `{armed: false}` unless a test arms it.
@@ -71,6 +72,8 @@ type MockAuth = {
   signOut: ReturnType<typeof vi.fn>;
   isAuthenticated: boolean;
   role: 'admin' | 'interviewer' | 'viewer' | null;
+  /** GET /api/me: only what the gated items (Ask Hiku, Calibration) read. */
+  me?: MeResponse | null;
 };
 
 let mockAuth: MockAuth;
@@ -211,11 +214,10 @@ describe('Layout shell', () => {
   });
 
   /*
-    Business impact (M031): interviewers and admins, the roles its page and
-    API serve (owner decision D-M031-3). Right after Dashboard, in Workspace.
+    Business impact (M031): admins only, as its page and API are (owner,
+    2026-12-22). Right after Dashboard, in Workspace.
   */
-  it.each(['admin', 'interviewer'] as const)('offers Business impact to an %s, right after Dashboard', (role) => {
-    setAuth({ role });
+  it('offers Business impact to an admin, right after Dashboard', () => {
     renderLayout();
     const workspace = screen.getByRole('group', { name: 'Workspace' });
     const link = within(workspace).getByRole('link', { name: /^Business impact$/ });
@@ -223,6 +225,71 @@ describe('Layout shell', () => {
     expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     const names = within(workspace).getAllByRole('link').map((item) => item.textContent);
     expect(names.slice(0, 2)).toEqual(['Dashboard', 'Business impact']);
+  });
+
+  it('does not offer Business impact to an interviewer: Candidates follows Dashboard', () => {
+    setAuth({ role: 'interviewer' });
+    renderLayout();
+    expect(screen.queryByRole('link', { name: /Business impact/ })).not.toBeInTheDocument();
+    const names = within(screen.getByRole('group', { name: 'Workspace' })).getAllByRole('link').map((item) => item.textContent);
+    expect(names.slice(0, 2)).toEqual(['Dashboard', 'Candidates']);
+  });
+
+  /*
+    The owner's list (2026-12-22): an interviewer's sidebar is exactly these six. Ask Hiku and R1
+    interviews keep their own gates. An admin's and a viewer's whole lists are pinned beside it.
+  */
+  describe('the whole sidebar, by role', () => {
+    const everything = (role: 'admin' | 'interviewer' | 'viewer'): MeResponse => ({
+      userId: 'u1', email: 'recruiter@example.com', role, active: true, hiku: true, calibration: true,
+    });
+    const navItems = () =>
+      within(screen.getByRole('navigation', { name: 'Main navigation' })).getAllByRole('link').map((item) => [item.textContent, item.getAttribute('href')]);
+    // Bot knowledge is on (M057): it is an admin's entry only.
+    beforeEach(() => getBotKnowledgeOverview.mockResolvedValue({ armed: true, deployed: true, role: 'admin' }));
+
+    it('an interviewer: exactly Ask Hiku, Dashboard, Candidates, R1 interviews, Agents, Phone calendar', async () => {
+      setAuth({ role: 'interviewer', me: everything('interviewer') });
+      mockListR1Queue.mockResolvedValue({ r1_deployed: true, total: 0, rounds: [] });
+      renderLayout();
+      await screen.findByRole('link', { name: 'R1 interviews' });
+      expect(navItems()).toEqual([
+        ['Ask Hiku', '/ask-hiku'],
+        ['Dashboard', '/dashboard'],
+        ['Candidates', '/candidates'],
+        ['R1 interviews', '/interviews'],
+        ['Agents', '/roles'],
+        ['Phone calendar', '/phone-calendar'],
+      ]);
+      expect(getBotKnowledgeOverview).not.toHaveBeenCalled();
+    });
+
+    it('an interviewer without Ask Hiku, on a server without R1: the other four', async () => {
+      setAuth({ role: 'interviewer', me: { ...everything('interviewer'), hiku: false } });
+      renderLayout();
+      await act(async () => { await Promise.resolve(); });
+      expect(navItems().map(([name]) => name)).toEqual(['Dashboard', 'Candidates', 'Agents', 'Phone calendar']);
+    });
+
+    it('an admin: every item, with Bot knowledge after Agents', async () => {
+      setAuth({ role: 'admin', me: everything('admin') });
+      mockListR1Queue.mockResolvedValue({ r1_deployed: true, total: 0, rounds: [] });
+      renderLayout();
+      await screen.findByRole('link', { name: 'R1 interviews' });
+      await screen.findByRole('link', { name: 'Bot knowledge' });
+      expect(navItems().map(([name]) => name)).toEqual([
+        'Ask Hiku', 'Dashboard', 'Business impact', 'Calibration', 'Candidates', 'R1 interviews', 'Agents', 'Bot knowledge',
+        'Ashby Live Jobs', 'Mission Control', 'Phone calendar', 'WhatsApp',
+      ]);
+    });
+
+    it('a viewer: the four pages, as before', async () => {
+      setAuth({ role: 'viewer', me: everything('viewer') });
+      mockListR1Queue.mockResolvedValue({ r1_deployed: true, total: 0, rounds: [] });
+      renderLayout();
+      await screen.findByRole('link', { name: 'R1 interviews' });
+      expect(navItems().map(([name]) => name)).toEqual(['Dashboard', 'Candidates', 'R1 interviews', 'Agents']);
+    });
   });
 
   it('does not offer Business impact to a viewer, whose page would only say no', () => {
@@ -275,7 +342,7 @@ describe('Layout shell', () => {
     expect(names).toEqual(['Ashby Live Jobs', 'Mission Control', 'Phone calendar', 'WhatsApp']);
   });
 
-  it('M052: WhatsApp sits next to the phone calendar for admins and interviewers, never for a viewer', () => {
+  it('M052: WhatsApp sits next to the phone calendar for an admin', () => {
     renderLayout();
     expect(screen.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', '/whatsapp');
     expect(pageTitleFor('/whatsapp')).toBe('WhatsApp');
@@ -303,14 +370,14 @@ describe('Layout shell', () => {
 
   /*
     The Operations GROUP is no longer admin-only, because the phone calendar
-    inside it is readable by interviewers — that is the API's rule
-    ("interviewer or above may read, admin may write"), and the nav mirrors
-    it. Mission Control's and Ashby Live Jobs' own visibility is
-    admin-only: both routes are `requireRole="admin"`, so offering an
+    inside it is an interviewer's page too — that is the API's rule
+    ("interviewer or above"), and the nav mirrors it. WhatsApp is an admin's
+    (owner, 2026-12-22). Mission Control's and Ashby Live Jobs' own
+    visibility is admin-only: both routes are `requireRole="admin"`, so offering an
     interviewer a link that redirects to /unauthorized would be worse than
     not showing it.
   */
-  it('renders Operations with the phone calendar for an interviewer, and neither Mission Control', () => {
+  it('renders Operations with only the phone calendar for an interviewer', () => {
     setAuth({ role: 'interviewer' });
     renderLayout();
     expect(screen.getByText('Operations')).toBeInTheDocument();
@@ -318,7 +385,8 @@ describe('Layout shell', () => {
       'href',
       '/phone-calendar',
     );
-    expect(screen.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', '/whatsapp');
+    expect(within(screen.getByRole('group', { name: 'Operations' })).getAllByRole('link')).toHaveLength(1);
+    expect(screen.queryByRole('link', { name: 'WhatsApp' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', MISSION_CONTROL)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', ASHBY_MISSION_CONTROL)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Mission Control/i })).not.toBeInTheDocument();

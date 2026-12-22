@@ -144,13 +144,13 @@ function attemptFigures(attempt: CandidatePhoneAttempt): string[] {
  */
 export function PhoneAttemptHistory({
   candidateId,
-  role,
   source,
   title = 'Call attempts',
   description = 'Every phone leg and its recording, including calls that ended at the consent step.',
   className = 'p-4 sm:p-5',
 }: {
   candidateId: string;
+  /** Who is looking. Every staff role gets the same card: the API decides what each call offers. */
   role: MembershipRole;
   /** A shared list from `usePhoneAttemptHistory`; omit to load one here. */
   source?: PhoneAttemptHistorySource;
@@ -427,11 +427,6 @@ export function PhoneAttemptHistory({
                     This session transcript may include multiple call legs; it is not an attempt-only transcript.
                   </p>
                 )}
-                {role === 'interviewer' && attempt.recording.reason === 'access_unavailable' && (
-                  <p className="mt-1 text-meta text-ink-tertiary">
-                    Audio access is available only when the associated session has an owner you own.
-                  </p>
-                )}
               </li>
             );
           })}
@@ -669,7 +664,7 @@ export function SessionsSummary({
                   </StatusBadge>
                   {linkToSession && (
                     // An R1 session goes straight to its review, which every staff role can
-                    // read: the session page is admin-only and would only send it on.
+                    // read: the session page would only send it on, and refuses a viewer.
                     <Link
                       to={s.interview_round_id != null ? r1SessionHref(s, sessions) : `/sessions/${s.id}`}
                       className={ROW_ACTION}

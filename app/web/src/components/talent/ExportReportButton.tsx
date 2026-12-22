@@ -20,6 +20,7 @@ import { CandidateButton } from '../design/candidate';
 import { plannedRecordingCount } from '../../lib/candidate-report/collectReportData';
 import { downloadHtmlFile, generateCandidateReport } from '../../lib/candidate-report/generateCandidateReport';
 import type { CandidateDetail, MembershipRole } from '../../types';
+import { hasFullAccess } from '../../lib/roles';
 import { progressWords } from '../../lib/candidate-report/progress';
 import type { ReportProgress } from '../../lib/candidate-report/types';
 
@@ -40,7 +41,7 @@ export function ExportReportButton({ detail, roleTitle, role }: ExportReportButt
   const abortRef = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   // Viewers cannot export (the audit route is interviewer and above, like the old CSV).
-  const canExport = role !== 'viewer';
+  const canExport = hasFullAccess(role);
 
   useEffect(() => {
     mounted.current = true;

@@ -16,8 +16,8 @@
  * A status reads as it does on the queue and the review: a lapsed link is
  * Expired whatever is stored, so nobody here waits on a dead link.
  *
- * Row actions (an admin, or the interviewer who created the round: the API's own
- * rule, so nobody is offered a button that can only answer 403):
+ * Row actions (an admin or an interviewer, on every round: the API's own rule, so
+ * nobody is offered a button that can only answer 403):
  *   - Reissue link: replaces the link of a round nobody has started.
  *   - Cancel round: ends a live round and releases its reserved minutes.
  *   - Grant retake: the one retake, after a counted first attempt.
@@ -150,9 +150,9 @@ function runningCallNote(round: R1Round): string {
 
 export interface R1RoundsPanelProps {
   rounds: readonly R1Round[];
-  /** A viewer's rows are read-only; an interviewer acts only on rounds they created. */
+  /** A viewer's rows are read-only; an admin and an interviewer act on every round. */
   role: MeResponse['role'];
-  /** The signed-in user (null until known): who "created the round" is compared to. */
+  /** The signed-in user (null until known). It decides nothing here: the role does. */
   userId: string | null;
   onIssued: (link: IssuedLinkValue) => void;
   /** Server state changed: re-read the rounds. */

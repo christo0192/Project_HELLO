@@ -88,7 +88,7 @@ export function r1MeetBookingsPath(query: R1MeetBookingsQuery = {}): string {
   return search ? `${R1_MEET_BOOKINGS_PATH}?${search}` : R1_MEET_BOOKINGS_PATH;
 }
 
-/** The staff-trial marker's path (M044 S01, admin only): PUT `{ staff_trial }` there. */
+/** The staff-trial marker's path (M044 S01, interviewer and up): PUT `{ staff_trial }` there. */
 export function r1MeetStaffTrialPath(bookingId: string): string {
   return `${R1_MEET_BOOKINGS_PATH}/${encodeURIComponent(bookingId)}/staff-trial`;
 }
@@ -291,7 +291,7 @@ export function meetBookingSourceText(source: R1MeetBookingSource): string {
   return Object.hasOwn(SOURCE_TEXT, source) ? SOURCE_TEXT[source] : 'Not recognised';
 }
 
-/* ── The staff-trial marker (M044 S01, admins only) ───────────────── */
+/* ── The staff-trial marker (M044 S01, interviewer and up) ───────────────── */
 
 /** The statuses in which a booking has no interview bot yet: the marker is simply stored. */
 export const R1_MEET_STAFF_TRIAL_OPEN_STATUSES: readonly string[] = [

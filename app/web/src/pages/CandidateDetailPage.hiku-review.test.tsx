@@ -1,6 +1,6 @@
 /**
- * CandidateDetailPage (M047): Hiku's review is read only for an admin, and only while the Phone screening tab is
- * open; a shared viewer, an interviewer and a viewer never ask for it. All people and words are invented.
+ * CandidateDetailPage (M047): Hiku's review is read only for an admin or an interviewer, and only while the Phone
+ * screening tab is open; a shared viewer and a viewer never ask for it. All people and words are invented.
  */
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -110,8 +110,15 @@ describe('Hiku review on the candidate page', () => {
     expect(mockApi.getCandidateHikuReview).toHaveBeenCalledWith('candidate-1');
   });
 
+  it('shows it to an interviewer in the same way', async () => {
+    signedIn.me = INTERVIEWER;
+    renderPage();
+    await screen.findByRole('heading', { level: 1, name: NAME });
+    expect(await screen.findByRole('heading', { name: "Hiku’s review" })).toBeInTheDocument();
+    expect(mockApi.getCandidateHikuReview).toHaveBeenCalledWith('candidate-1');
+  });
+
   it.each([
-    ['an interviewer', INTERVIEWER],
     ['a viewer', VIEWER],
     ['a shared viewer', SHARED_VIEWER],
   ])('does not ask for it for %s', async (_who, me) => {

@@ -6,7 +6,7 @@
  *   - Authenticated: the route sits behind the normal `ProtectedRoute`, so an
  *     IK/Supabase session plus a resolved role is required. The link itself is
  *     NOT a capability — it carries no bearer token, and the API re-applies the
- *     same interviewer ownership/RBAC rules as the normal candidate page.
+ *     same role rules as the normal candidate page.
  *   - Dedicated shell: rendered OUTSIDE `<Layout>`, so there is no global nav,
  *     no sidebar, no "back to candidates" link and no cross-candidate
  *     navigation. Nothing here leaves the linked candidate.

@@ -53,6 +53,7 @@ import { Link } from 'react-router-dom';
 import { queryOptions } from '@tanstack/react-query';
 import type { Candidate, CandidatesSummary, NotificationIntent } from '../types';
 import { useAuthRole } from '../lib/auth';
+import { hasFullAccess } from '../lib/roles';
 import {
   fetchDashboardSummary,
   isShownError,
@@ -191,7 +192,7 @@ export function DashboardPage() {
   // Intent data and the phone schedule are role-gated: only what the caller can
   // read is asked for, so the page never makes a doomed 403 call, and a viewer
   // never makes a phone-calendar request, even transiently.
-  const readsWork = role !== null && role !== 'viewer';
+  const readsWork = hasFullAccess(role);
   /**
    * M045 S11, SERVER MODE (design 3f): ONE `/api/dashboard/summary` read gives the pipeline figures,
    * the stage bars, the assessments and the recent candidates, in place of `/api/candidates/summary`
@@ -514,7 +515,7 @@ export function DashboardPage() {
           content jumping up under a cursor that may already be mid-click.
           This page's contract (see the header) is that it never makes a
           doomed call. */}
-      {role !== 'viewer' && <ScreeningKpis />}
+      {readsWork && <ScreeningKpis />}
 
       {/* The same equal-height row as the charts above. */}
       <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
@@ -539,7 +540,7 @@ export function DashboardPage() {
           namesOnIntents={serverMode}
           viewer={role === 'viewer'}
         />
-        {role !== 'viewer' && (
+        {readsWork && (
           <PhoneScheduleCard
             data={phoneSchedule}
             error={phoneScheduleError}

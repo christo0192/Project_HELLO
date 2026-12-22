@@ -7,8 +7,8 @@
  * The R1 interview's own status (0156: Selected, Reject pending, Rejected, Borderline) is a plain chip
  * that always says "R1 status:". It lives on the interview and is never the candidate's screening status.
  *
- * A pending rejection can be cancelled from here, after a confirmation, by an admin or the interviewer
- * who sent the round: the API's own rule, so nobody is offered a button that can only answer 403.
+ * A pending rejection can be cancelled from here, after a confirmation, by an admin or an interviewer,
+ * whoever sent the round: the API's own rule, so nobody is offered a button that can only answer 403.
  * Cancelling is the safe direction, and it is an audited override. Once the API has said yes the
  * chip and the button go, whether or not the re-read that follows can get through.
  *

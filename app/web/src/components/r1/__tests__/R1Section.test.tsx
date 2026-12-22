@@ -1039,7 +1039,7 @@ describe('reissue, cancel and grant retake', () => {
     );
   });
 
-  describe('who is offered the actions (the API only lets the creator or an admin act)', () => {
+  describe('who is offered the actions (an admin and an interviewer, on every round)', () => {
     const THEIRS = 'someone-else';
     const rows = () => ({
       rounds: [
@@ -1049,16 +1049,16 @@ describe('reissue, cancel and grant retake', () => {
     });
     const ACTIONS = ['Reissue link', 'Cancel round', 'Grant retake'];
 
-    it('hides every action from an interviewer on another person’s round', async () => {
+    it('offers every action to an interviewer on another person’s round, as to an admin', async () => {
       api.listR1Rounds.mockResolvedValue(rows());
       renderSection('interviewer', 'user-1');
       await screen.findByRole('list', { name: 'R1 rounds' });
       for (const name of ACTIONS) {
-        expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name })).toBeInTheDocument();
       }
     });
 
-    it('still lists that round, read-only, with its status', async () => {
+    it('lists that round with its status', async () => {
       api.listR1Rounds.mockResolvedValue(rows());
       renderSection('interviewer', 'user-1');
       const list = await screen.findByRole('list', { name: 'R1 rounds' });
@@ -1083,11 +1083,11 @@ describe('reissue, cancel and grant retake', () => {
       expect(screen.getByRole('button', { name: 'Cancel round' })).toBeInTheDocument();
     });
 
-    it('offers nothing to an interviewer whose identity is not known', async () => {
+    it('offers them to an interviewer whose identity is not known: the role alone decides', async () => {
       api.listR1Rounds.mockResolvedValue({ rounds: [round({ created_by: 'user-1' })] });
       renderSection('interviewer', null);
       await screen.findByRole('list', { name: 'R1 rounds' });
-      expect(screen.queryByRole('button', { name: 'Cancel round' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel round' })).toBeInTheDocument();
     });
   });
 

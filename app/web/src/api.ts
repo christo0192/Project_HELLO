@@ -392,9 +392,9 @@ export const api = {
     request<{ jobs: CandidateAshbyJob[] }>('/api/candidates/ashby-jobs'),
 
   // ── R1 (WebRTC sales role-play): HR side ────────────────────────
-  // Sends and lifecycle actions need interviewer or above (owner or admin);
+  // Sends and lifecycle actions need interviewer or above;
   // reads need viewer. Settings and usage are admin-only. The API re-checks
-  // the role and ownership on every request regardless of what is sent here.
+  // the role on every request regardless of what is sent here.
   // `sendR1Round` and `reissueR1Round` return the candidate's join URL
   // exactly once: callers must hold it in memory only, never persist it.
   getR1Availability: () =>
@@ -467,7 +467,7 @@ export const api = {
       `/api/interview-rounds/${encodeURIComponent(roundId)}/integrity/flags/${encodeURIComponent(flagId)}/review`,
       { method: 'POST', body: JSON.stringify(body) },
     ).then(readIntegrityReviewSaved),
-  /** M044 S01, admin only: mark or unmark a Meet booking as a staff trial; answers the booking now. */
+  /** M044 S01, interviewer and up: mark or unmark a Meet booking as a staff trial; answers the booking now. */
   setR1MeetStaffTrial: (bookingId: string, staffTrial: boolean) =>
     request<unknown>(r1MeetStaffTrialPath(bookingId), { method: 'PUT', body: r1MeetStaffTrialBody(staffTrial) })
       .then(readR1MeetStaffTrialAnswer),
@@ -996,7 +996,7 @@ export const api = {
   // Two addresses, ONE projection and one access rule. The normal candidate
   // page knows the candidate id; the scoped review shell only ever knows the
   // opaque application link, and the API resolves the candidate from it
-  // server-side under the identical role + interviewer-ownership check.
+  // server-side under the identical role check.
   getCandidateAshbyWorkflow: (candidateId: string) =>
     request<AshbyCandidateWorkflowResponse>(
       `/api/candidates/${encodeURIComponent(candidateId)}/ashby-workflow`,
@@ -1272,10 +1272,10 @@ export const api = {
     }),
 
   // ── Scorecards (Phase 3) ─────────────────────────────────────────
-  // Metric LIBRARY ("Scorebar") is admin-only server-side; GET returns a bare
-  // array of snake_case rows. Role scorecard reads need interviewer+ (owner of
-  // the role, admin all) and return camelCase domain objects. The API re-checks
-  // the role and role-ownership on every request regardless of what is sent.
+  // Metric LIBRARY ("Scorebar") writes are admin-only server-side; GET (interviewer
+  // and up) returns a bare array of snake_case rows. Role scorecard reads need
+  // interviewer+ and return camelCase domain objects. The API re-checks
+  // the role on every request regardless of what is sent.
 
   listScorecardMetrics: () =>
     request<ScorecardMetricTemplate[]>('/api/scorecards/metrics'),
