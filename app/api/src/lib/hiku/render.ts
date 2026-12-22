@@ -276,10 +276,119 @@ function toolLogPart(turnId: string, calls: readonly HikuToolCallRow[]): Part {
   return { text: `${open}${escapeText(items.join('; '))}</tool_log>`, cut: `${open}${CUT_MARKER}</tool_log>` };
 }
 
-function resultParts(r: HikuRenderedToolResult, boundary: string, untrustedMax: number, compact: boolean): Part[] {
+// ── record lists as tables (continuous engine only) ──
+
+/** A list is packed only when its packed JSON text is at least this much shorter (15 %). */
+const PACK_MIN_SAVING_PERCENT = 15;
+/** Fewer records than this are never packed. */
+const PACK_MIN_RECORDS = 3;
+
+type PlainRecord = Record<string, unknown>;
+
+function isPlainRecord(v: unknown): v is PlainRecord {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v) as unknown;
+  if (proto !== Object.prototype && proto !== null) return false;
+  return typeof (v as { toJSON?: unknown }).toJSON !== 'function';
+}
+
+/** A property set as an own data property, whatever its name (a record key can be `__proto__`). */
+function setOwn(target: PlainRecord, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/**
+ * Lossless table form of the record lists in a tool result (design: cheaper questions). Applied through the
+ * data: an array of at least 3 plain objects becomes `{"cols":[...],"same":{...},"rows":[[...],...]}`, where
+ * `cols` is the union of the records' keys in first-seen order minus `same`, `same` holds every key present in
+ * every record with an equal value (compared by JSON text; omitted when empty; never so many that `cols` would be
+ * empty), and each row is one record's values in `cols` order with `null` where the record has no such key.
+ * An array is packed only when the packed JSON text is at least 15 % shorter; otherwise it is returned exactly as
+ * it was. Anything that is not an array of records is left as it is (its children are still visited). Pure: the
+ * input is never changed. `unpackRecords` is the inverse (absent keys come back as explicit `null`, the one
+ * difference).
+ */
+export function packRecords(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    if (value.length >= PACK_MIN_RECORDS && value.every(isPlainRecord)) {
+      const packed = packTable(value as PlainRecord[]);
+      const packedLength = JSON.stringify(packed).length;
+      const originalLength = JSON.stringify(value).length;
+      return packedLength * 100 <= originalLength * (100 - PACK_MIN_SAVING_PERCENT) ? packed : value;
+    }
+    return value.map((item) => packRecords(item));
+  }
+  if (isPlainRecord(value)) {
+    const out: PlainRecord = {};
+    for (const key of Object.keys(value)) setOwn(out, key, packRecords(value[key]));
+    return out;
+  }
+  return value;
+}
+
+function packTable(records: readonly PlainRecord[]): PlainRecord {
+  // One JSON text per present value: `undefined` (a key JSON would drop) counts as absent.
+  const texts = records.map((r) => {
+    const m = new Map<string, string>();
+    for (const key of Object.keys(r)) {
+      const text = JSON.stringify(r[key]);
+      if (text !== undefined) m.set(key, text);
+    }
+    return m;
+  });
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const m of texts) {
+    for (const key of m.keys()) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+  }
+  let sameKeys = keys.filter((key) => {
+    const first = texts[0].get(key);
+    return first !== undefined && texts.every((m) => m.get(key) === first);
+  });
+  // `cols` never ends up empty: the first key stays a column.
+  if (sameKeys.length === keys.length) sameKeys = sameKeys.slice(1);
+  const sameSet = new Set(sameKeys);
+  const cols = keys.filter((key) => !sameSet.has(key));
+  const rows = records.map((r, i) => cols.map((key) => (texts[i].has(key) ? packRecords(r[key]) : null)));
+  const out: PlainRecord = { cols };
+  if (sameKeys.length > 0) {
+    const same: PlainRecord = {};
+    for (const key of sameKeys) setOwn(same, key, packRecords(records[0][key]));
+    out.same = same;
+  }
+  out.rows = rows;
+  return out;
+}
+
+/** The inverse of `packRecords`, for tests: absent keys come back as explicit `null`; key order is cols then same. */
+export function unpackRecords(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => unpackRecords(item));
+  if (!isPlainRecord(value)) return value;
+  const keys = Object.keys(value);
+  const { cols, rows, same } = value;
+  const tableKeys = keys.length === 2 || (keys.length === 3 && 'same' in value);
+  if (tableKeys && Array.isArray(cols) && cols.every((c) => typeof c === 'string') && Array.isArray(rows) && rows.every((row) => Array.isArray(row) && row.length === cols.length) && (same === undefined || isPlainRecord(same))) {
+    return (rows as unknown[][]).map((row) => {
+      const record: PlainRecord = {};
+      (cols as string[]).forEach((key, i) => setOwn(record, key, unpackRecords(row[i])));
+      if (same !== undefined) for (const key of Object.keys(same as PlainRecord)) setOwn(record, key, unpackRecords((same as PlainRecord)[key]));
+      return record;
+    });
+  }
+  const out: PlainRecord = {};
+  for (const key of keys) setOwn(out, key, unpackRecords(value[key]));
+  return out;
+}
+
+function resultParts(r: HikuRenderedToolResult, boundary: string, untrustedMax: number, compact: boolean, pack = false): Part[] {
   let json: string;
   try {
-    json = JSON.stringify(r.data);
+    json = JSON.stringify(pack ? packRecords(r.data) : r.data);
   } catch {
     json = '{"unserialisable":true}';
   }
@@ -302,7 +411,7 @@ function resultParts(r: HikuRenderedToolResult, boundary: string, untrustedMax: 
  * data as escaped JSON, then each untrusted text in its own fenced block (the same parts as a step's).
  */
 export function renderToolResultText(r: HikuRenderedToolResult, boundary: string, untrustedMaxChars: number): string {
-  const parts = resultParts({ ...r, interim: undefined }, boundary, untrustedMaxChars, false).map((p) => p.text);
+  const parts = resultParts({ ...r, interim: undefined }, boundary, untrustedMaxChars, false, true).map((p) => p.text);
   // Slice 2 review finding 9: over MCP a tool result reads as the tool's own answer, so a planted order in someone's
   // text was ignored but not reported. One line, right where the blocks start, says what they are and what to do.
   if ((r.untrusted ?? []).length > 0) parts.splice(1, 0, `<hiku_note>${UNTRUSTED_RESULT_NOTE}</hiku_note>`);

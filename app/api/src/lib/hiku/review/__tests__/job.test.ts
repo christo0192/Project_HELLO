@@ -17,7 +17,7 @@ function build(over: { env?: Record<string, string>; runtime?: Partial<HikuRunti
   const runtime = { ...DEFAULT_RUNTIME_STATE, ...over.runtime };
   const observe = vi.fn(async () => undefined);
   const service = new ReviewService({
-    config, clock: () => NOW, loader, db, driver, prompt: PROMPT, model: 'claude-opus-5-5', effort: 'medium',
+    config, clock: () => NOW, loader, db, driver, prompt: PROMPT, model: 'claude-opus-5-6', effort: 'medium',
     enqueue: async (payload, o) => { queued.push({ payload, dedupKey: o.dedupKey, maxAttempts: o.maxAttempts }); },
     runtimeState: async () => runtime, observe, sleep: async () => undefined, log: vi.fn(),
   });
@@ -123,7 +123,7 @@ describe('the reviewer job', () => {
     expect(t.driver.calls[0]!.transcript).toContain('== TRANSCRIPT');
     expect(t.driver.calls[0]!.requestId).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
     expect(t.db.history).toHaveLength(1);
-    expect(t.db.history[0]).toMatchObject({ candidateId: uuid(11), runId: payload.runId, requestedBy: uuid(900), conversationId: uuid(901), costUsd: 0.1, model: 'claude-opus-5-5', effort: 'medium', packetVersion: PACKET_VERSION, reviewerPromptSha256: PROMPT.sha, blind: true, verdict: 'borderline', agreement: 'agrees' });
+    expect(t.db.history[0]).toMatchObject({ candidateId: uuid(11), runId: payload.runId, requestedBy: uuid(900), conversationId: uuid(901), costUsd: 0.1, model: 'claude-opus-5-6', effort: 'medium', packetVersion: PACKET_VERSION, reviewerPromptSha256: PROMPT.sha, blind: true, verdict: 'borderline', agreement: 'agrees' });
     expect(t.db.runs.get(payload.runId)).toMatchObject({ status: 'done', costUsd: 0.1 });
     expect(t.db.current_.get(uuid(11))!.criteria.map((c) => c.key)).toEqual(['notice_ready_to_join', 'night_shift_ok']);
   });

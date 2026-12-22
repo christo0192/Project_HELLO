@@ -78,7 +78,7 @@ function ndjson(lines: Line[], { hold = false } = {}): ReadableStream<Uint8Array
 }
 
 const STARTED = { type: 'started', run_id: 'run0123456', machine_id: 'mach1', run_token: 'tok-1' };
-const DONE = { type: 'done', text: 'Two agents.', model_reported: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 7 }, cost_cumulative: 0.4, duration_ms: 1200, rate_limit: { utilization: 0.4 }, session: { id: SESSION_ID, data: 'H4sI', cli_version: '2.1.347', bytes: 900 } };
+const DONE = { type: 'done', text: 'Two agents.', model_reported: 'claude-opus-5-6', usage: { input_tokens: 5, output_tokens: 7 }, cost_cumulative: 0.4, duration_ms: 1200, rate_limit: { utilization: 0.4 }, session: { id: SESSION_ID, data: 'H4sI', cli_version: '2.1.347', bytes: 900 } };
 
 function input(over: Partial<HikuTurnInput> = {}): HikuTurnInput {
   return { requestId: 'req-0001-abcd', system: 'sys', prompt: 'how many agents?', tools: [], session: null, maxUsd: 2, timeoutMs: 600_000, signal: new AbortController().signal, ...over };

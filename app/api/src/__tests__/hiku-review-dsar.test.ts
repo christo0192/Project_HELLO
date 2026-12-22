@@ -34,7 +34,7 @@ const review = (n: number, candidate: string, extra: Row = {}): Row => ({
   blind: true,
   packet_sha256: 'a'.repeat(64),
   reviewer_prompt_sha256: 'b'.repeat(64),
-  model: 'claude-opus-5-5',
+  model: 'claude-opus-5-6',
   effort: 'medium',
   verdict: 'select',
   scorer_recommendation: 'advance',
@@ -127,7 +127,7 @@ describe('the DSAR export of Hiku reviews', () => {
     const db = createRecordingFakeDb(tables({ hiku_candidate_reviews: [review(1, CANDIDATE)], hiku_review_criteria: [] }), { now: () => FIXTURE_NOW_MS });
     const result = await exportDSAR(DSAR_ID, db.client as never);
     const text = JSON.stringify((result as unknown as { hiku_reviews: unknown }).hiku_reviews);
-    for (const hidden of ['requested_by', 'staff-1', 'conversation_id', 'run_id', 'cost_usd', 'packet_sha256', 'reviewer_prompt_sha256', 'a'.repeat(64), 'claude-opus-5-5', 'effort']) {
+    for (const hidden of ['requested_by', 'staff-1', 'conversation_id', 'run_id', 'cost_usd', 'packet_sha256', 'reviewer_prompt_sha256', 'a'.repeat(64), 'claude-opus-5-6', 'effort']) {
       expect(text, hidden).not.toContain(hidden);
     }
   });

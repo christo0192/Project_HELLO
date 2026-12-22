@@ -44,7 +44,7 @@ export class ScriptedTurnDriver implements HikuTurnDriver {
   constructor(script: readonly ScriptedTurn[], options: { nodeEnv?: string | undefined; model?: string } = {}) {
     if ((options.nodeEnv ?? process.env.NODE_ENV) === 'production') throw new Error('scripted_turn_driver_in_production');
     this.queue = [...script];
-    this.model = options.model ?? 'claude-opus-5-5';
+    this.model = options.model ?? 'claude-opus-5-6';
   }
 
   private readonly model: string;

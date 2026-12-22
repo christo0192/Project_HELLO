@@ -10,7 +10,7 @@ describe('readHikuConfig', () => {
     expect(problems).toEqual([]);
     expect(config.enabled).toBe(false);
     expect(config.pilot.mode).toBe('none');
-    expect(config.model).toBe('claude-opus-5-5');
+    expect(config.model).toBe('claude-opus-5-6');
     expect(config.effort).toBe('medium');
     expect(config.brain.ready).toBe(false);
     // Slice 1 review (owner, 2026-12-17): 12 steps, 25 tool calls, 100 loopback requests, 300 s.

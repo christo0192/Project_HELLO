@@ -45,7 +45,7 @@ export function scriptedSuccess(text: string, overrides: Partial<HikuStepSuccess
   return {
     ok: true,
     text,
-    model_reported: 'claude-opus-5-5',
+    model_reported: 'claude-opus-5-6',
     usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, thinking_tokens: 0 },
     cost_usd: 0.02,
     duration_ms: 1000,
@@ -95,7 +95,7 @@ export class ScriptedDriver implements HikuModelDriver {
     const nodeEnv = 'nodeEnv' in options ? options.nodeEnv : process.env.NODE_ENV;
     if (nodeEnv === 'production') throw new Error('scripted_driver_refused_in_production');
     this.queue = [...outcomes];
-    this.model = options.model ?? 'claude-opus-5-5';
+    this.model = options.model ?? 'claude-opus-5-6';
     this.costUsd = options.costUsd ?? 0.02;
   }
 

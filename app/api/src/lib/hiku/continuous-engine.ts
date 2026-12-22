@@ -446,12 +446,45 @@ export class HikuContinuousEngine extends HikuEngine {
         await this.continuous.sessions.drop(run.turn.conversationId, run.user.id).catch(() => undefined);
         return null;
       }
+      if (await this.sessionWrittenUnderOtherModel(run)) {
+        // The CLI's usage and cost are cumulative across a resume, so a session written under another model would
+        // report both models and every later question would fail as model_mismatch: it goes, the chat is rebuilt.
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: 'model_changed' });
+        await this.continuous.sessions.drop(run.turn.conversationId, run.user.id).catch(() => undefined);
+        return null;
+      }
+      if (this.sessionIsCold(run, s)) {
+        // Resuming would rewrite the whole session to the model's prompt cache, which has expired. The stored
+        // session stays (it is replaced when this run finishes); this run is built from the chat's messages.
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: 'cold' });
+        return null;
+      }
       return s;
     } catch {
       // A store that cannot be read rebuilds from the messages: the chat never fails for this.
       this.log('session_rebuilt', { turn_id: run.turn.id, code: 'read_failed' });
       return null;
     }
+  }
+
+  /** True when the chat's latest earlier finished turn ran on a model other than the configured one. Unknown: false. */
+  private async sessionWrittenUnderOtherModel(run: TurnRun): Promise<boolean> {
+    try {
+      const previous = await this.store.lastSessionModel(run.turn.conversationId, run.turn.id);
+      return previous !== null && previous !== '' && previous !== this.config.model;
+    } catch {
+      this.log('engine_error', { turn_id: run.turn.id, code: 'session_model_lookup_failed' });
+      return false;
+    }
+  }
+
+  /** A typed question on a large session last used past the prompt cache's life (never a confirmation or the digest). */
+  private sessionIsCold(run: TurnRun, s: HikuStoredSession): boolean {
+    const { sessionColdMin, sessionColdMinBytes } = this.config.continuous;
+    if (run.turn.trigger !== 'message' || sessionColdMin <= 0 || s.bytes < sessionColdMinBytes) return false;
+    const last = Date.parse(s.lastUsedAt);
+    if (!Number.isFinite(last)) return false;
+    return this.clock() - last > sessionColdMin * 60_000;
   }
 
   private async saveSession(run: TurnRun, result: Extract<HikuTurnResult, { ok: true }>, state: RunState): Promise<void> {

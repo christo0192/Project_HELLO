@@ -89,7 +89,7 @@ export class LocalCliTurnDriver implements HikuTurnDriver {
     const runnerModule = this.options.runnerModule ?? (await loadBrainRunner());
     this.turnModule ??= (await import(/* @vite-ignore */ BRAIN_TURN_URL.href)) as BrainTurnModule;
     const config = {
-      model: this.options.model ?? 'claude-opus-5-5',
+      model: this.options.model ?? 'claude-opus-5-6',
       effort: this.options.effort ?? 'medium',
       stepMaxUsd: '0.50',
       concurrency: 1,

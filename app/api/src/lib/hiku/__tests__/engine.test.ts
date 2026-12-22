@@ -33,9 +33,9 @@ describe('engine: ordinary turns', () => {
     expect(t.hikuMessages()).toHaveLength(1);
     expect(t.lastMessage()).toMatchObject({ author: 'hiku', kind: 'text', body: 'Hiku here. What are we building?' });
     expect(t.store.steps).toHaveLength(1);
-    expect(t.store.steps[0]).toMatchObject({ step: 1, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-5', costEstimateUsd: 0.02 });
+    expect(t.store.steps[0]).toMatchObject({ step: 1, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-6', costEstimateUsd: 0.02 });
     const turn = t.store.turnRecord(outcome.turnId);
-    expect(turn).toMatchObject({ state: 'done', effortRequested: 'medium', promptSha: t.systemPrompt.sha, modelRequested: 'claude-opus-5-5' });
+    expect(turn).toMatchObject({ state: 'done', effortRequested: 'medium', promptSha: t.systemPrompt.sha, modelRequested: 'claude-opus-5-6' });
     expect(turn?.finishedAt).not.toBe(null);
     expect(events.map((e) => e.type)).toEqual(['status', 'message', 'turn_end']);
     expect(t.driver.calls[0].system).toBe(t.systemPrompt.text);
@@ -350,7 +350,7 @@ describe('engine: driver failures (design 3.3)', () => {
 describe('engine: budgets, allowance, switches', () => {
   async function seedSteps(t: ReturnType<typeof setup>, userId: string, count: number, cost = 0.01) {
     for (let i = 0; i < count; i += 1) {
-      await t.store.insertStep({ turnId: `seed-${userId}-${i}`, step: 1, userId, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-5', costEstimateUsd: cost, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 1, safetyStops: 0, allowanceUtilization: null, allowanceType: null, allowanceResetsAt: null, usingOverage: null, overageStatus: null });
+      await t.store.insertStep({ turnId: `seed-${userId}-${i}`, step: 1, userId, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-6', costEstimateUsd: cost, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 1, safetyStops: 0, allowanceUtilization: null, allowanceType: null, allowanceResetsAt: null, usingOverage: null, overageStatus: null });
     }
   }
 
@@ -531,7 +531,7 @@ describe('engine: cancellation, leases, queue', () => {
   it('a queued turn waits for a slot, posting its place in line, then runs (R28)', async () => {
     const t = setup({ env: { HIKU_GLOBAL_RUNNING_TURNS: '1' }, outcomes: [reply('Your turn now.')], timing: { claimRetryMs: 10 } });
     const otherConv = t.store.addConversation({ ownerId: OTHER_USER_ID });
-    await t.store.enqueueTurn({ turnId: 'other-turn', conversationId: otherConv.id, userId: OTHER_USER_ID, trigger: 'message', modelRequested: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'a'.repeat(64), machineId: 'other-machine', leaseSeconds: 90, queueMax: 10, userQueuedMax: 1 });
+    await t.store.enqueueTurn({ turnId: 'other-turn', conversationId: otherConv.id, userId: OTHER_USER_ID, trigger: 'message', modelRequested: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'a'.repeat(64), machineId: 'other-machine', leaseSeconds: 90, queueMax: 10, userQueuedMax: 1 });
     expect(await t.store.claimTurnSlot({ turnId: 'other-turn', machineId: 'other-machine', leaseSeconds: 90, globalMax: 1, userMax: 1 })).toBe('claimed');
     const statuses: string[] = [];
     t.events.subscribe(t.conversation.id, (e) => { if (e.type === 'status' && e.status.kind === 'queued') statuses.push(e.status.text); });

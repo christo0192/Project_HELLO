@@ -264,7 +264,7 @@ describe('F1: failed steps are costed (R32) and the daily USD budget cannot be o
 
   it('failing steps never push a user past the daily USD budget', async () => {
     const t = setup({ outcomes: Array.from({ length: 10 }, () => scriptedFailure('timeout')) });
-    await t.store.insertStep({ turnId: 'seed', step: 1, userId: USER_ID, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-5', costEstimateUsd: 3.2, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 1, safetyStops: 0, allowanceUtilization: null, allowanceType: null, allowanceResetsAt: null, usingOverage: null, overageStatus: null });
+    await t.store.insertStep({ turnId: 'seed', step: 1, userId: USER_ID, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-6', costEstimateUsd: 3.2, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 1, safetyStops: 0, allowanceUtilization: null, allowanceType: null, allowanceResetsAt: null, usingOverage: null, overageStatus: null });
     let refused = false;
     for (let i = 0; i < 10 && !refused; i += 1) {
       const outcome = await t.send(`try ${i}`);
@@ -281,7 +281,7 @@ describe('F1: failed steps are costed (R32) and the daily USD budget cannot be o
     const outcome = await t.send('hi');
     expect(t.store.steps[0]).toMatchObject({ errorCode: 'model_mismatch', costEstimateUsd: 0.031, modelReported: 'claude-sonnet-x', inputTokens: 100 });
     const turn = t.store.turnRecord(outcome.turnId);
-    expect(turn?.modelRequested).toBe('claude-opus-5-5');
+    expect(turn?.modelRequested).toBe('claude-opus-5-6');
     expect(turn?.totals?.modelReported).toBe('claude-sonnet-x');
   });
 

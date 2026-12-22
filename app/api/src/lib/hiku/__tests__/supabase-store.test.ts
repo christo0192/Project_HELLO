@@ -54,7 +54,7 @@ const NOW = '2026-12-14T08:00:00.000Z';
 const ROWS: Record<string, Record<string, unknown>> = {
   hiku_conversations: { id: 'c', owner_id: 'u', title: 'New chat', kind: 'other', status: 'active', last_seq: 3 },
   hiku_messages: { id: 'm', conversation_id: 'c', seq: 1, author: 'user', kind: 'text', body: 'x', card: null, turn_id: null, created_at: NOW },
-  hiku_turns: { id: 't', conversation_id: 'c', user_id: 'u', trigger: 'message', state: 'queued', steps: 0, machine_id: 'm1', lease_until: NOW, cancel_requested_at: null, error_code: null, created_at: NOW, started_at: null, finished_at: null },
+  hiku_turns: { id: 't', conversation_id: 'c', user_id: 'u', trigger: 'message', state: 'queued', steps: 0, machine_id: 'm1', lease_until: NOW, cancel_requested_at: null, error_code: null, created_at: NOW, started_at: null, finished_at: null, model_reported: null, model_requested: 'claude-opus-5-6' },
   hiku_tool_calls: { id: 'tc', turn_id: 't', conversation_id: 'c', user_id: 'u', step: 1, idx: 0, tool: 'x.y', class: 'read', args: {}, args_hash: 'a'.repeat(64), state: 'ok', refusal_code: null, http_status: 200, result_summary: {}, label: 'x', started_at: NOW, finished_at: NOW },
   hiku_pending_actions: { id: 'pa', conversation_id: 'c', tool_call_id: 'tc', user_id: 'u', tool: 'x.y', args: {}, args_hash: 'a'.repeat(64), preview: {}, preview_hash: 'b'.repeat(64), state: 'confirmed', decided_by: 'button', expires_at: NOW, decided_at: NOW, result: null, created_at: NOW },
   hiku_reports: { data: { calls: 142 } },
@@ -118,7 +118,7 @@ function fakeClient(options: { insertError?: Record<string, { code: string; mess
         }
       },
     };
-    for (const name of ['eq', 'in', 'is', 'gt', 'gte', 'lt', 'lte']) {
+    for (const name of ['eq', 'neq', 'in', 'is', 'gt', 'gte', 'lt', 'lte']) {
       api[name] = (column: string, value: unknown) => {
         (op as Op).filters.push({ op: name, column, value });
         return api;
@@ -143,15 +143,16 @@ async function exerciseEveryMethod(store: HikuStore): Promise<void> {
   await store.appendMessage({ conversationId: 'c', author: 'hiku', kind: 'text', body: 'x', card: { type: 'asks' }, turnId: 't', clientMessageId: null });
   await store.listRecentMessages('c', 30);
   await store.listRecentToolCalls('c', 60);
-  await store.enqueueTurn({ turnId: 't', conversationId: 'c', userId: 'u', trigger: 'message', modelRequested: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'a'.repeat(64), machineId: 'm1', leaseSeconds: 90, queueMax: 10, userQueuedMax: 1 });
+  await store.enqueueTurn({ turnId: 't', conversationId: 'c', userId: 'u', trigger: 'message', modelRequested: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'a'.repeat(64), machineId: 'm1', leaseSeconds: 90, queueMax: 10, userQueuedMax: 1 });
   await store.claimTurnSlot({ turnId: 't', machineId: 'm1', leaseSeconds: 90, globalMax: 2, userMax: 1 });
   await store.renewTurnLease({ turnId: 't', machineId: 'm1', leaseSeconds: 90 });
   await store.getTurn('t');
+  await store.lastSessionModel('c', 't');
   await store.queuePosition('t');
-  await store.updateTurnTotals('t', 'm1', { steps: 1, costEstimateUsd: 0.02, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, safetyStops: 0, modelReported: 'claude-opus-5-5' });
+  await store.updateTurnTotals('t', 'm1', { steps: 1, costEstimateUsd: 0.02, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, safetyStops: 0, modelReported: 'claude-opus-5-6' });
   await store.finishTurn({ turnId: 't', machineId: 'm1', state: 'done', errorCode: null });
   await store.requestTurnCancel('t');
-  await store.insertStep({ turnId: 't', step: 1, userId: 'u', kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-5', costEstimateUsd: 0.02, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 5, safetyStops: 0, allowanceUtilization: 0.4, allowanceType: 'five_hour', allowanceResetsAt: NOW, usingOverage: false, overageStatus: null });
+  await store.insertStep({ turnId: 't', step: 1, userId: 'u', kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-6', costEstimateUsd: 0.02, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 5, safetyStops: 0, allowanceUtilization: 0.4, allowanceType: 'five_hour', allowanceResetsAt: NOW, usingOverage: false, overageStatus: null });
   await store.insertToolCall({ id: 'tc', turnId: 't', conversationId: 'c', userId: 'u', step: 1, idx: 0, tool: 'x.y', class: 'read', args: {}, argsHash: 'a'.repeat(64), state: 'executing', refusalCode: null, label: 'x' });
   await store.finishToolCall({ id: 'tc', state: 'ok', httpStatus: 200, resultSummary: {} });
   await store.expireStalePendingActions('c');
@@ -195,6 +196,20 @@ describe('the migration parse is sane', () => {
 });
 
 describe('createSupabaseHikuStore against 0196', () => {
+  it('lastSessionModel: the chat\'s latest finished turn other than this one, its reported model else the requested one', async () => {
+    const { client, ops } = fakeClient();
+    const store = createSupabaseHikuStore(client, () => new Date(NOW));
+    await expect(store.lastSessionModel('c', 'now')).resolves.toBe('claude-opus-5-6');
+    const op = ops.find((o) => o.table === 'hiku_turns' && o.kind === 'select');
+    expect(op?.columns).toEqual(['model_reported', 'model_requested']);
+    expect(op?.filters).toEqual(expect.arrayContaining([
+      { op: 'eq', column: 'conversation_id', value: 'c' },
+      { op: 'in', column: 'state', value: ['done', 'awaiting_confirmation'] },
+      { op: 'neq', column: 'id', value: 'now' },
+    ]));
+  });
+
+
   it('every RPC and every argument name exists in the migration, with every required argument sent', async () => {
     const { client, rpcs } = fakeClient();
     await exerciseEveryMethod(createSupabaseHikuStore(client, () => new Date(NOW)));
