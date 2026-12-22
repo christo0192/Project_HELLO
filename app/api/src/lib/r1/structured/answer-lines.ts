@@ -10,12 +10,14 @@
  *   characters is split at the last comma or space before 300 (a hard cut at 300 when there is
  *   none). A line is dropped when it contains a digit, a currency sign, a pay or date word, or a
  *   full month or weekday name (`JD_DROP_RE`, amendment A3), fails `textUnsafe`, or fails the
- *   structured speech guard in `statement` mode (ruling G2).
+ *   structured speech guard in `statement` mode (ruling G2). Sentences are split with the
+ *   guard's own rule (G8.3). When a sentence is dropped for pay or a promise, the remaining
+ *   sentences of its source line are dropped too (G8.2, reason `after_dropped`).
  * - Facts lines use the facts phone rule of `textUnsafe` (amendment A2), so a pay range such as
  *   "10000-15000" is kept.
  * - At most 60 lines in all, facts first; ids 1, 2, 3 ... in that order.
  */
-import { MAY_MONTH_AFTER, MONTH_NAMES, WEEKDAY_NAMES, passesSpeechGuard, textUnsafe } from './speech-guard.js';
+import { MAY_MONTH_AFTER, MONTH_NAMES, WEEKDAY_NAMES, guardSentences, speechGuard, textUnsafe } from './speech-guard.js';
 
 export const ANSWER_LINE_MAX_CHARS = 300;
 export const ANSWER_LINES_MAX = 60;
@@ -28,7 +30,8 @@ export interface AnswerLine {
   text: string;
 }
 
-export type JdDropReason = 'figure_or_pay' | 'text_unsafe' | 'speech_guard';
+/** `after_dropped` (G8.2): an earlier sentence of the same source line was dropped for pay or a promise. */
+export type JdDropReason = 'figure_or_pay' | 'text_unsafe' | 'speech_guard' | 'after_dropped';
 
 export interface DroppedJdLine {
   text: string;
@@ -94,25 +97,45 @@ export function splitLongLine(text: string, max: number = ANSWER_LINE_MAX_CHARS)
   return pieces;
 }
 
-/** The job description as trimmed sentences of at most 300 characters (before any filter). */
-export function jobDescriptionSentences(jobDescription: string): string[] {
-  const out: string[] = [];
+/**
+ * The job description by source line, each as trimmed sentences of at most 300 characters (before
+ * any filter). Sentences are split with the guard's rule (`guardSentences`, G8.3).
+ */
+export function jobDescriptionLineSentences(jobDescription: string): string[][] {
+  const out: string[][] = [];
   for (const line of jobDescription.split(/\r\n|\r|\n/)) {
-    for (const sentence of line.split(/(?<=[.!?])\s+/)) {
+    const sentences: string[] = [];
+    for (const sentence of guardSentences(line)) {
       const trimmed = sentence.trim();
-      if (trimmed === '') continue;
-      out.push(...splitLongLine(trimmed));
+      if (trimmed !== '') sentences.push(...splitLongLine(trimmed));
     }
+    if (sentences.length > 0) out.push(sentences);
   }
   return out;
 }
 
+/** The job description as trimmed sentences of at most 300 characters (before any filter). */
+export function jobDescriptionSentences(jobDescription: string): string[] {
+  return jobDescriptionLineSentences(jobDescription).flat();
+}
+
+/**
+ * Why a job-description line may not be read out, and whether the reason is pay or a promise
+ * (G8.2: then the rest of its source line is dropped too).
+ */
+function jdDropDetail(line: string): { reason: JdDropReason; payOrPromise: boolean } | null {
+  if (JD_DROP_RE.test(line)) return { reason: 'figure_or_pay', payOrPromise: true };
+  if (textUnsafe(line) !== null) return { reason: 'text_unsafe', payOrPromise: false };
+  const guard = speechGuard(line, { mode: 'statement' });
+  if (!guard.ok) {
+    return { reason: 'speech_guard', payOrPromise: guard.reasons.includes('pay') || guard.reasons.includes('promise') };
+  }
+  return null;
+}
+
 /** Why a job-description line may not be read out, or null when it may. */
 export function jdLineDropReason(line: string): JdDropReason | null {
-  if (JD_DROP_RE.test(line)) return 'figure_or_pay';
-  if (textUnsafe(line) !== null) return 'text_unsafe';
-  if (!passesSpeechGuard(line, 'statement')) return 'speech_guard';
-  return null;
+  return jdDropDetail(line)?.reason ?? null;
 }
 
 /** The facts box as trimmed, non-empty lines Lexy may read as written. */
@@ -128,10 +151,23 @@ export function buildAnswerLines(input: { candidate_facts: string; job_descripti
   const candidates: Array<{ source: AnswerLineSource; text: string }> = factsLines(input.candidate_facts)
     .map((text) => ({ source: 'facts' as const, text }));
   const dropped: DroppedJdLine[] = [];
-  for (const text of jobDescriptionSentences(input.job_description)) {
-    const reason = jdLineDropReason(text);
-    if (reason === null) candidates.push({ source: 'jd', text });
-    else dropped.push({ text, reason });
+  for (const sentences of jobDescriptionLineSentences(input.job_description)) {
+    // G8.2: once a sentence is dropped for pay or a promise, the rest of its source line goes too
+    // (the label may have been the dropped part: "The package. Negotiable for the right fit.").
+    let cascade = false;
+    for (const text of sentences) {
+      if (cascade) {
+        dropped.push({ text, reason: 'after_dropped' });
+        continue;
+      }
+      const detail = jdDropDetail(text);
+      if (detail === null) {
+        candidates.push({ source: 'jd', text });
+      } else {
+        dropped.push({ text, reason: detail.reason });
+        if (detail.payOrPromise) cascade = true;
+      }
+    }
   }
   const kept = candidates.slice(0, ANSWER_LINES_MAX);
   return {

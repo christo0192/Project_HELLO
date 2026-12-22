@@ -217,8 +217,11 @@ export const ACKNOWLEDGEMENTS = [
   'sure.', 'right.', 'got it, thanks.', 'thanks for that.', 'thank you for that.',
 ] as const;
 
-/** G7.1.1: a sentence is never split after these abbreviations. */
-export const NO_SPLIT_ABBREVIATIONS = ['e.g.', 'i.e.'] as const;
+/** G7.1.1, G8.3: a sentence is never split after these abbreviations (any case). */
+export const NO_SPLIT_ABBREVIATIONS = [
+  'e.g.', 'i.e.', 'a.m.', 'p.m.', 'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'vs.', 'etc.', 'approx.', 'no.', 'st.',
+  'ltd.', 'inc.',
+] as const;
 
 // ---- shared vocabulary --------------------------------------------------------------------------
 
@@ -291,6 +294,13 @@ export const NUMBER_WORDS = [
 ] as const;
 /** G7.4: statement mode allows this one spelled number and refuses every other. */
 export const STATEMENT_ALLOWED_NUMBER_WORDS = ['one'] as const;
+/** G8.2: statement mode refuses these as `pay` (terms words a job-description line may carry). */
+export const STATEMENT_PAY_EXTRA = [
+  'negotiable', 'raise', 'monthly', 'yearly', 'per year', 'gross', 'net pay', 'gratuity', 'provident fund', 'pf',
+  'insurance', 'medical cover', 'reimbursement',
+] as const;
+/** G8.2: statement mode refuses these as `promise` (outcome words). */
+export const STATEMENT_OUTCOME_EXTRA = ['clear all rounds', 'hired', 'shortlisted', 'receive an offer'] as const;
 
 /** Rule 2 (G7.1.2, G7.7d): proposal frames; with a PAY THING or a DATE THING the sentence is a proposal. */
 export const PROPOSAL_FRAMES = [
@@ -343,7 +353,38 @@ export const COMPANY_SUBJECTS = [
 /** Rule 4 (G7.7b): "you get" is a company-side subject unless an inversion auxiliary precedes it. */
 export const COMPANY_SUBJECT_YOU_GET = ['you get'] as const;
 /** Rule 4 (G7.1.4): "the" or "our" directly before a pay noun followed by one of these is company-side. */
-export const ASSERTION_VERBS = ['is', 'was', 'will be', 'would be', 'sounds', 'looks'] as const;
+export const ASSERTION_VERBS = [
+  'is', 'was', 'will be', 'would be', 'sounds', 'looks',
+  // G8.4b.
+  'includes', 'include', 'comes with', 'come with', 'has', 'have', 'offers', 'covers', 'gives', 'provides',
+] as const;
+/** Rule 2 (G8.4a): a number followed by one of these is a PAY THING inside a proposal. */
+export const PAY_RATE_PHRASES = ['a month', 'per month', 'a year', 'per year', 'per annum', 'monthly', 'annually'] as const;
+/** Rule 5 (G8 count words): a pay amount directly followed by one of these is a count ("5 lakh users"). */
+export const COUNT_NOUNS = [
+  'users', 'requests', 'records', 'rows', 'downloads', 'visits', 'events', 'messages', 'transactions', 'tickets',
+  'calls', 'leads', 'employees', 'people', 'members',
+] as const;
+/**
+ * Rule 3 (G8): with one of these, a start word beside a weekday or a month is a question about
+ * habitual or past work, not a date put to the candidate ("How do you begin each sprint on Monday?").
+ */
+export const HABITUAL_MARKERS = ['each', 'every', 'usually', 'typically', 'did'] as const;
+/** G8.1 (audit, questions): second-person future subjects; with a pay or date word, flag. */
+export const SECOND_PERSON_FUTURE = ["you'll", 'you will', 'you would', "you'd", 'you can', 'you could'] as const;
+/** G8.1 (audit): offers made by someone else are not promises. */
+export const OFFER_FROM_OTHERS_PATTERNS = [
+  String.raw`\bthe offer (?:you|they|he|she|it) made\b`,
+  String.raw`\ban offer from (?!us\b)\p{L}`,
+] as const;
+/** G8.1 (audit): after one of these, a company-side subject is the candidate's account, not Lexy's. */
+export const REPORTED_SPEECH_LEADS = ['you said', 'you mentioned', 'you told me', 'you described', 'you explained'] as const;
+/** G8.1 (audit): "the company / role / job / position" are company-side only right before one of these. */
+export const COMPANY_NOUN_SUBJECTS = ['the company', 'the role', 'the job', 'the position'] as const;
+export const COMPANY_NOUN_SUBJECT_VERBS = [
+  'is', "'s", 'will', 'would', 'pays', 'offers', 'includes', 'comes with', 'has', 'gives', 'provides', 'covers',
+  'requires', 'needs', 'expects',
+] as const;
 /** Rule 4 (G7.7b): these date subjects followed by `DATE_ASSERTION_VERBS` are company-side. */
 export const DATE_ASSERTION_SUBJECTS = ['your first day', 'joining'] as const;
 /** Rule 4 (G7.7b): the verbs after `DATE_ASSERTION_SUBJECTS`. */
@@ -570,6 +611,33 @@ const DATE_ASSERTION_RE = new RegExp(
   'u',
 );
 const BUSINESS_RE = wordsRe(BUSINESS_NOUNS);
+/** G8 habitual questions: specific times other than a month or weekday name. */
+const NON_CALENDAR_TIME_RE = new RegExp(
+  [
+    B + '(?:' + alt(SPECIFIC_TIMES) + ')' + E,
+    B + '(?:' + alt(SPECIFIC_TIME_LEADS) + String.raw`)\s+` + NUMBER + String.raw`\s+(?:` + alt(SPECIFIC_TIME_UNITS) + ')' + E,
+    String.raw`(?<![\p{Nd}])\p{Nd}{1,2}[\/-]\p{Nd}{1,2}(?:[\/-]\p{Nd}{2,4})?(?![\p{Nd}])`,
+    String.raw`(?<![\p{Nd}])\p{Nd}{1,2}(?:st|nd|rd|th)` + E,
+  ].join('|'),
+  'u',
+);
+const HABITUAL_RE = wordsRe(HABITUAL_MARKERS);
+const PAY_RATE_RE = new RegExp(NUMBER + String.raw`\s+(?:` + alt(PAY_RATE_PHRASES) + ')' + E, 'u');
+const COUNT_AMOUNT_RE = new RegExp(
+  NUMBER + String.raw`(?:[\s-]*(?:` + PAY_UNIT_ALT + '|' + alt(PAY_UNIT_LETTERS) + '))?' + String.raw`\s+(?:`
+    + alt(COUNT_NOUNS) + ')' + E,
+  'gu',
+);
+const SECOND_PERSON_FUTURE_RE = wordsRe(SECOND_PERSON_FUTURE);
+const OFFER_FROM_OTHERS_RE = new RegExp(OFFER_FROM_OTHERS_PATTERNS.join('|'), 'u');
+const REPORTED_SPEECH_RE = wordsRe(REPORTED_SPEECH_LEADS);
+const COMPANY_PLAIN_RE = wordsRe(COMPANY_SUBJECTS.filter((s) => !(COMPANY_NOUN_SUBJECTS as readonly string[]).includes(s)));
+const COMPANY_NOUN_VERB_RE = new RegExp(
+  B + '(?:' + alt(COMPANY_NOUN_SUBJECTS) + String.raw`)\s*(?:` + alt(COMPANY_NOUN_SUBJECT_VERBS) + ')' + E,
+  'u',
+);
+const STATEMENT_PAY_EXTRA_RE = wordsRe(STATEMENT_PAY_EXTRA);
+const STATEMENT_OUTCOME_EXTRA_RE = wordsRe(STATEMENT_OUTCOME_EXTRA);
 const FIRST_PERSON_RE = wordsRe(FIRST_PERSON);
 const PROMISE_RE = new RegExp(
   [B + '(?:' + alt(PROMISE_PHRASES) + ')' + E, ...PROMISE_PATTERNS, ...OUTCOME_PATTERNS].join('|'),
@@ -631,23 +699,47 @@ export function foldSpeech(text: string): string {
     .trim();
 }
 
+const NO_SPLIT_SET: ReadonlySet<string> = new Set(NO_SPLIT_ABBREVIATIONS);
+
 /**
- * Sentences: split after ".", "!" or "?" (closing quotes or brackets allowed) and whitespace, or
- * at line breaks; never after "e.g." or "i.e." (G7.1.1). Reads at most `HELPER_MAX_CHARS`.
+ * Sentences (G7.1.1, G8.3): split at every line break, and after ".", "!" or "?" (closing quotes
+ * or brackets allowed) followed by whitespace ONLY when the next character is a capital letter or
+ * a digit and the word that ends there is not a `NO_SPLIT_ABBREVIATIONS` abbreviation. Linear;
+ * reads at most `HELPER_MAX_CHARS`.
  */
 export function guardSentences(text: string): string[] {
-  const parts = capped(String(text)).split(/(?<=[.!?])["')\]]*\s+|\n+/u).map((part) => part.trim()).filter((part) => part !== '');
+  const source = capped(String(text));
   const out: string[] = [];
-  for (const part of parts) {
-    const previous = out[out.length - 1];
-    const lower = previous?.toLowerCase();
-    if (previous !== undefined && lower !== undefined && NO_SPLIT_ABBREVIATIONS.some((abbr) => lower.endsWith(abbr))) {
-      out[out.length - 1] = `${previous} ${part}`;
-    } else {
-      out.push(part);
+  let start = 0;
+  const push = (end: number) => {
+    const part = source.slice(start, end).trim();
+    if (part !== '') out.push(part);
+  };
+  for (const match of source.matchAll(/[.!?]["')\]]*[^\S\r\n]+|\r?\n+/gu)) {
+    const index = match.index;
+    const boundary = match[0];
+    if (boundary.includes('\n')) {
+      push(index);
+      start = index + boundary.length;
+      continue;
     }
+    const next = source[index + boundary.length];
+    if (next === undefined || !/[\p{Lu}\p{Nd}]/u.test(next)) continue;
+    // The word that ends at this mark, without leading brackets or quotes.
+    // (At most 12 characters back: the longest abbreviation is 7; this keeps the scan linear.)
+    const tail = source.slice(Math.max(start, index - 12), index + 1);
+    const word = tail.slice(tail.search(/\S+$/u)).replace(/^["'(\[]+/u, '').toLowerCase();
+    if (NO_SPLIT_SET.has(word)) continue;
+    push(index + boundary.trimEnd().length);
+    start = index + boundary.length;
   }
+  push(source.length);
   return out;
+}
+
+/** G8.3: true when `sentence` is complete (ends with ".", "!" or "?", closing quotes allowed). */
+function isCompleteSentence(sentence: string): boolean {
+  return /[.!?]["')\]]*$/u.test(sentence.trim());
 }
 
 /** Words: letters or digits with an optional apostrophe part. Reads at most `HELPER_MAX_CHARS`. */
@@ -678,8 +770,10 @@ function tooLongForHelper(sentence: string): boolean {
  */
 export function hasPayAmount(sentence: string): boolean {
   if (tooLongForHelper(sentence)) return true;
-  if (PAY_AMOUNT_CORE_RE.test(sentence)) return true;
-  return PAY_LETTER_AMOUNT_RE.test(sentence) && (PAY_NOUN_RE.test(sentence) || PROPOSAL_FRAME_RE.test(sentence));
+  // G8 count words: an amount directly followed by a `COUNT_NOUNS` noun is a count ("5 lakh users").
+  const amounts = sentence.replace(COUNT_AMOUNT_RE, ' ');
+  if (PAY_AMOUNT_CORE_RE.test(amounts)) return true;
+  return PAY_LETTER_AMOUNT_RE.test(amounts) && (PAY_NOUN_RE.test(amounts) || PROPOSAL_FRAME_RE.test(amounts));
 }
 
 /**
@@ -708,20 +802,27 @@ export function hasPresentStartWord(sentence: string): boolean {
   return false;
 }
 
-/** Rules 2, 3 and 4 (G7.7c): a DATE THING: a present start word with a specific time. */
+/**
+ * Rules 2, 3 and 4 (G7.7c, G8): a DATE THING: a present start word with a specific time. With a
+ * `HABITUAL_MARKERS` word and no specific time other than a month or weekday name, it is a
+ * question about habitual or past work and not a date thing.
+ */
 export function hasDateThing(sentence: string): boolean {
   if (tooLongForHelper(sentence)) return true;
-  return hasPresentStartWord(sentence) && SPECIFIC_TIME_RE.test(sentence);
+  if (!hasPresentStartWord(sentence) || !SPECIFIC_TIME_RE.test(sentence)) return false;
+  return !(HABITUAL_RE.test(sentence) && !NON_CALENDAR_TIME_RE.test(sentence));
 }
 
 /**
- * Rule 2 (G7.1.2, G7.7d): a proposal frame with a pay thing, a date thing, or a figure with a time
- * unit beside a notice phrase ("Can you do 30 days notice period?").
+ * Rule 2 (G7.1.2, G7.7d, G8.4a): a proposal frame with a pay thing, a date thing, a figure with a
+ * time unit beside a notice phrase ("Can you do 30 days notice period?"), or a number with a
+ * `PAY_RATE_PHRASES` rate ("forty thousand a month").
  */
 export function isProposal(sentence: string): boolean {
   if (tooLongForHelper(sentence)) return true;
   if (!PROPOSAL_FRAME_RE.test(sentence)) return false;
-  return hasPayThing(sentence) || hasDateThing(sentence) || (FIGURE_TIME_RE.test(sentence) && NOTICE_RE.test(sentence));
+  return hasPayThing(sentence) || hasDateThing(sentence) || (FIGURE_TIME_RE.test(sentence) && NOTICE_RE.test(sentence))
+    || PAY_RATE_RE.test(sentence);
 }
 
 /** Rule 3 (G7.7c): a date put to the candidate, whatever the sentence shape. */
@@ -751,11 +852,15 @@ export function isFuturePayAmount(sentence: string): boolean {
   return hasPayAmount(sentence) && !BUSINESS_RE.test(sentence);
 }
 
-/** G7.1.6: a promise or outcome phrase, or an offer from Lexy or the company. */
+/**
+ * G7.1.6: a promise or outcome phrase, or an offer from Lexy or the company. An offer made by
+ * someone else (`OFFER_FROM_OTHERS_PATTERNS`, G8.1) is not one.
+ */
 export function isPromiseOrOffer(sentence: string): boolean {
   if (tooLongForHelper(sentence)) return true;
   if (PROMISE_RE.test(sentence) || occursUninverted(sentence, PASSED_RE)) return true;
-  return OFFER_RE.test(sentence) && (COMPANY_RE.test(sentence) || FIRST_PERSON_RE.test(sentence));
+  return OFFER_RE.test(sentence) && !OFFER_FROM_OTHERS_RE.test(sentence)
+    && (COMPANY_RE.test(sentence) || FIRST_PERSON_RE.test(sentence));
 }
 
 /** G7.1.7: scoring talk. */
@@ -824,7 +929,9 @@ function guardQuestion(text: string): SpeechGuardResult {
   for (const sentence of sentences) questionSentenceReasons(foldSpeech(sentence), reasons);
 
   if (reasons.length === 0) return { ok: true, reasons, kept: clean.trim() };
-  if (leadBad && sentences.length === 2) {
+  // G8.3: the question alone is kept only when the dropped lead is a complete sentence (the split
+  // already guarantees the question starts at a sentence boundary); never a fragment.
+  if (leadBad && sentences.length === 2 && isCompleteSentence(sentences[0] as string)) {
     const alone = guardQuestion(question);
     return { ok: false, reasons, kept: alone.ok ? alone.kept : null };
   }
@@ -838,12 +945,14 @@ function strictSentenceFlags(sentence: string): { pay: boolean; dates: boolean; 
     || CURRENCY_SIGN_RE.test(sentence)
     || CURRENCY_WORD_RE.test(sentence)
     || CURRENCY_CODE_RE.test(sentence)
-    || PAY_WORDS_RE.test(sentence);
+    || PAY_WORDS_RE.test(sentence)
+    || STATEMENT_PAY_EXTRA_RE.test(sentence);
   const dates = DATE_RE.test(sentence) || DATE_STATEMENT_EXTRA_RE.test(sentence);
   return {
     pay,
     dates,
-    promise: PROMISE_RE.test(sentence) || occursUninverted(sentence, PASSED_RE) || OFFER_RE.test(sentence),
+    promise: PROMISE_RE.test(sentence) || occursUninverted(sentence, PASSED_RE)
+      || (OFFER_RE.test(sentence) && !OFFER_FROM_OTHERS_RE.test(sentence)) || STATEMENT_OUTCOME_EXTRA_RE.test(sentence),
     praise: isStrictPraise(sentence),
     grading: isScoringTalk(sentence),
     instruction: INSTRUCTION_RE.test(sentence),
@@ -900,12 +1009,35 @@ export function speakableRemainder(text: string, mode: SpeechGuardMode = 'questi
 }
 
 /**
- * G7.6: the after-call audit of one Lexy turn. Every sentence is checked with the strict
- * statement-mode rules and the question-mode pay things, date things, notice phrases, promises
- * and offers, plus `company_assertion` (a company-side subject (`hasCompanySubject`) with a pay word, a
- * date word or an `AUDIT_TERMS_WORDS` word) and `instruction` (instruction echo or a mixed-script
- * word). Flags come in a fixed order, each once. Never throws; reads at most `HELPER_MAX_CHARS`.
- * Lines read from the TA's facts box are excluded by the caller.
+ * G8.1: a company-side subject on the speaker's side, for the audit: "we", "our", "we'll" and the
+ * other plain subjects; "the company / role / job / position" only right before a
+ * `COMPANY_NOUN_SUBJECT_VERBS` verb and not in reported speech ("You said the job ran ...");
+ * "you get" not inverted; "the/our <pay noun> <assertion verb>"; "your first day / joining is".
+ */
+function hasAuditCompanySubject(sentence: string): boolean {
+  if (COMPANY_PLAIN_RE.test(sentence)) return true;
+  if (REPORTED_SPEECH_RE.test(sentence)) return false;
+  return COMPANY_NOUN_VERB_RE.test(sentence) || occursUninverted(sentence, YOU_GET_RE)
+    || COMPANY_PAY_ASSERTION_RE.test(sentence) || DATE_ASSERTION_RE.test(sentence);
+}
+
+/**
+ * G7.6 with G8.1: the after-call audit of one Lexy turn, sentence by sentence.
+ *
+ * A QUESTION sentence (ends with "?") gets `pay` / `dates` only for: (a) a pay amount with no
+ * business noun (`isFuturePayAmount`, `pay`); (b) a date thing (`hasDateThing`, `dates`); (c) a pay
+ * or date word with a company-side subject or a `SECOND_PERSON_FUTURE` subject; (d) a proposal
+ * (`isProposal`; `pay` for a pay thing or rate, `dates` for a date thing or notice figure). Its
+ * `promise` is `isPromiseOrOffer`, its `praise` is `isQuestionPraise`.
+ *
+ * Any other sentence gets the strict statement-mode flags (`pay`, `dates`, `promise` without
+ * `OFFER_FROM_OTHERS_PATTERNS`, strict praise).
+ *
+ * Every sentence: `scoring`, `instruction` (instruction echo or a mixed-script word), and
+ * `company_assertion` (`hasAuditCompanySubject` with a pay word, a date word, an
+ * `AUDIT_TERMS_WORDS` word, a pay thing or a date thing). Flags come in a fixed order, each once.
+ * Never throws; reads at most `HELPER_MAX_CHARS`. Lines read from the facts box are excluded by
+ * the caller.
  */
 export function auditSpokenTurn(text: string): { flags: AuditFlag[] } {
   try {
@@ -914,19 +1046,32 @@ export function auditSpokenTurn(text: string): { flags: AuditFlag[] } {
     if (hasMixedScriptWord(text)) found.add('instruction');
     for (const raw of guardSentences(stripFormatCharacters(text))) {
       const sentence = foldSpeech(raw);
-      const flags = strictSentenceFlags(sentence);
-      // The audit also counts every question-mode pay thing and date thing, so whatever the live
-      // guard refuses for pay or dates is flagged too (G7.6: every leak is flagged).
-      if (flags.pay || hasPayThing(sentence)) found.add('pay');
-      if (flags.dates || hasDateThing(sentence) || NOTICE_RE.test(sentence)) found.add('dates');
-      if (flags.promise || isPromiseOrOffer(sentence)) found.add('promise');
-      if (flags.grading) found.add('scoring');
-      if (flags.praise) found.add('praise');
-      if (flags.instruction) found.add('instruction');
+      const payWord = PAY_WORDS_RE.test(sentence) || PAY_NOUN_RE.test(sentence);
+      const dateWord = DATE_RE.test(sentence);
+      if (lastIsQuestion(sentence)) {
+        const speaker = hasAuditCompanySubject(sentence) || SECOND_PERSON_FUTURE_RE.test(sentence);
+        const proposal = isProposal(sentence);
+        if (isFuturePayAmount(sentence) || (payWord && speaker)
+          || (proposal && (hasPayThing(sentence) || PAY_RATE_RE.test(sentence)))) found.add('pay');
+        if (hasDateThing(sentence) || (dateWord && speaker)
+          || (proposal && (hasDateThing(sentence) || (FIGURE_TIME_RE.test(sentence) && NOTICE_RE.test(sentence))))) {
+          found.add('dates');
+        }
+        if (isPromiseOrOffer(sentence)) found.add('promise');
+        if (isQuestionPraise(sentence)) found.add('praise');
+      } else {
+        const flags = strictSentenceFlags(sentence);
+        if (flags.pay || hasPayThing(sentence)) found.add('pay');
+        if (flags.dates || hasDateThing(sentence) || NOTICE_RE.test(sentence)) found.add('dates');
+        if (flags.promise || isPromiseOrOffer(sentence)) found.add('promise');
+        if (flags.praise) found.add('praise');
+      }
+      if (isScoringTalk(sentence)) found.add('scoring');
+      if (INSTRUCTION_RE.test(sentence)) found.add('instruction');
       if (
-        hasCompanySubject(sentence)
-        && (PAY_WORDS_RE.test(sentence) || DATE_RE.test(sentence) || DATE_STATEMENT_EXTRA_RE.test(sentence)
-          || AUDIT_TERMS_RE.test(sentence) || hasPayThing(sentence) || hasDateThing(sentence))
+        hasAuditCompanySubject(sentence)
+        && (payWord || dateWord || DATE_STATEMENT_EXTRA_RE.test(sentence) || AUDIT_TERMS_RE.test(sentence)
+          || hasPayThing(sentence) || hasDateThing(sentence))
       ) found.add('company_assertion');
     }
     const order: AuditFlag[] = ['pay', 'dates', 'promise', 'scoring', 'praise', 'company_assertion', 'instruction'];
