@@ -817,6 +817,14 @@ each call comes back to the API through the same registry, checks, recorder, ver
   "something went wrong" sentence).
 - `HIKU_EFFORT` (default medium) is the effort a run asks for.
 
+### Changing the model
+
+The API and the brain each hold the model id (`HIKU_CHAT_MODEL`), and the API refuses any run whose reported model
+is not its own: every question then fails as `model_mismatch`, is counted at its cost cap, and the third within an
+hour halts Ask Hiku. So change both in one sitting, with nobody able to ask in between (the weekly allowance stop,
+or `HIKU_ENABLED=false`): API first, then the brain, then one real question before anyone else uses it. A stored
+session from the old model is never resumed: the engine drops it and rebuilds the chat from its messages.
+
 ### Deploy order
 
 1. Brain, with `HIKU_BRAIN_TURN_ENABLED=false` (`fly.toml`): concurrency 3, CLI 2.1.347, exactly one machine (the

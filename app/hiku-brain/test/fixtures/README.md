@@ -7,6 +7,9 @@ Derived from real runs of the M047 S0 spike, with every session id, uuid, hook i
 message id, signature, path, timestamp, credential expiry and allowance reading replaced by a
 placeholder, and the model's words replaced by a short made-up reply:
 
+The model id in every fixture was later renamed by hand to the brain's current default (`claude-opus-5-6`);
+the real runs behind them were made with the default of their time.
+
 | File | Real run | Shows |
 |---|---|---|
 | `success.jsonl` | a realistic step | init, thinking progress, assistant thinking and text, `rate_limit_event`, result |
