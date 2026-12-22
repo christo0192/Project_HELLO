@@ -37,6 +37,8 @@ const api = vi.hoisted(() => ({
   hikuHealth: vi.fn(),
   hikuConfirmAction: vi.fn(),
   hikuArchiveConversation: vi.fn(),
+  hikuRenameConversation: vi.fn(),
+  hikuDeleteConversation: vi.fn(),
   hikuUploadAttachment: vi.fn(),
   hikuDeclineAction: vi.fn(),
   hikuReportCsv: vi.fn(),
@@ -166,11 +168,11 @@ describe('AskHikuPage: home (F1)', () => {
 describe('AskHikuPage: making a chat fails', () => {
   it('too many chats: the server words; anything else: the plain sentence', async () => {
     api.hikuCreateConversation
-      .mockRejectedValueOnce(new ApiError('You have a lot of open chats. Archive or reuse one before starting another.', 409, 'too_many_conversations'))
+      .mockRejectedValueOnce(new ApiError('You have a lot of open chats. Delete one or reuse one before starting another.', 409, 'too_many_conversations'))
       .mockRejectedValueOnce(new ApiError('500 Internal Server Error', 500));
     renderPage('/ask-hiku');
     await userEvent.type(screen.getByRole('textbox'), 'One more{Enter}');
-    expect(await screen.findByText('You have a lot of open chats. Archive or reuse one before starting another.')).toBeInTheDocument();
+    expect(await screen.findByText('You have a lot of open chats. Delete one or reuse one before starting another.')).toBeInTheDocument();
     await userEvent.type(screen.getByRole('textbox'), '{Enter}');
     expect(await screen.findByText(HIKU_COPY.createFailed)).toBeInTheDocument();
   });
@@ -524,27 +526,32 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
     await waitFor(() => expect(api.hikuGetConversation).toHaveBeenCalledTimes(2));
   });
 
-  it('archive: the header menu, the plain confirm step, and the chat leaves the list', async () => {
-    api.hikuArchiveConversation.mockResolvedValue({ conversation: summary({ status: 'archived' }) });
+  it('delete: the header menu, the plain confirm step, and the chat leaves the list', async () => {
+    api.hikuDeleteConversation.mockResolvedValue(undefined);
     renderPage(`/ask-hiku/${CID}`);
     await userEvent.click(await screen.findByRole('button', { name: /^More actions for Senior Backend Engineer screening/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Archive chat' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Archive this chat?' });
-    expect(within(dialog).getByText(HIKU_COPY.archiveBody)).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Archive chat' }));
-    expect(api.hikuArchiveConversation).toHaveBeenCalledWith(CID);
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this chat?' });
+    expect(within(dialog).getByText(HIKU_COPY.deleteBody)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete chat' }));
+    expect(api.hikuDeleteConversation).toHaveBeenCalledWith(CID);
     expect(await screen.findByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Senior Backend Engineer screening/ })).toBeNull();
+    expect(document.querySelector('[data-hiku-action-status]')).toHaveTextContent(HIKU_COPY.chatDeleted);
   });
 
-  it('archive refused while a turn runs: the server words in the dialog', async () => {
-    api.hikuArchiveConversation.mockRejectedValue(new ApiError("I'm still working on your last message in this chat. Give me a moment.", 409, 'busy_conversation'));
+  it('delete refused while a reply runs or a card waits: the server words in the dialog', async () => {
+    api.hikuDeleteConversation.mockRejectedValue(new ApiError("I'm still working on your last message in this chat. Give me a moment.", 409, 'busy_conversation'));
     renderPage(`/ask-hiku/${CID}`);
     await userEvent.click(await screen.findByRole('button', { name: /^More actions for/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Archive chat' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Archive this chat?' });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Archive chat' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this chat?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete chat' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent("I'm still working on your last message in this chat.");
+    // The chat is still there, and Cancel closes the dialog.
+    expect(screen.getByRole('link', { name: /Senior Backend Engineer screening/ })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('an error reply shows the server sentence with Retry, which sends the last message again', async () => {
@@ -961,7 +968,7 @@ describe('AskHikuPage: the morning digest (reports slice)', () => {
     api.hikuHealth.mockResolvedValue(healthy);
     renderPage(`/ask-hiku/${CID}`);
     await openMenu();
-    expect(await screen.findByRole('menuitem', { name: 'Archive chat' })).toBeInTheDocument();
+    expect(await screen.findByRole('menuitem', { name: 'Delete chat' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
   });
 
@@ -1059,7 +1066,7 @@ describe('AskHikuPage: the morning digest (reports slice)', () => {
     api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ status: 'archived', digest_opt_in: true }) }));
     renderPage(`/ask-hiku/${CID}`);
     await openMenu();
-    expect(await screen.findByRole('menuitem', { name: 'Archive chat' })).toBeInTheDocument();
+    expect(await screen.findByRole('menuitem', { name: 'Delete chat' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
     expect(api.hikuDigest).not.toHaveBeenCalled();
   });
@@ -1282,5 +1289,271 @@ describe('AskHikuPage: the working row (R70)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Agents this week' })).toBeInTheDocument();
     expect(workingRow()).not.toBeNull();
     expect(screen.getAllByText('How are my agents doing this week?')).toHaveLength(1);
+  });
+});
+
+/* ── The right panel is for agent set-up only ───────────────────────────── */
+
+/** A wide window (the progress panel sits beside the chat) or a phone, for `useMedia`. */
+function mockScreen(kind: 'wide' | 'phone') {
+  const matches = (query: string) => (kind === 'wide' ? query.includes('min-width: 1280px') : query.includes('max-width: 767px'));
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: matches(query),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+}
+const progressNav = () => screen.queryByRole('navigation', { name: 'Setup progress' });
+const progressButton = () => screen.queryByRole('button', { name: 'Setup progress' });
+const QUESTION = { kind: 'question' as const, title: 'Weekly numbers' };
+
+describe('AskHikuPage: the progress panel only for agent set-up', () => {
+  afterEach(() => {
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  it('a normal chat has no panel: no Setup progress column, no button, the log of lookups is not drawn', async () => {
+    mockScreen('wide');
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(QUESTION)] });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary(QUESTION) }));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Weekly numbers' })).toBeInTheDocument();
+    await screen.findByRole('article', { name: 'Hiku said' });
+    expect(progressNav()).toBeNull();
+    expect(screen.queryByText(HIKU_COPY.actionLogHeading)).toBeNull();
+    expect(progressButton()).toBeNull();
+  });
+
+  it('a normal chat on a narrower screen has no Setup progress button either', async () => {
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(QUESTION)] });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary(QUESTION) }));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Weekly numbers' });
+    expect(progressButton()).toBeNull();
+    expect(screen.getByRole('button', { name: /^More actions for Weekly numbers/ })).toBeInTheDocument();
+  });
+
+  it('a set-up chat shows it: beside the chat on a wide screen, behind the button on a narrower one', async () => {
+    mockScreen('wide');
+    const wide = renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByRole('navigation', { name: 'Setup progress' })).toBeInTheDocument();
+    expect(screen.getByText(HIKU_COPY.actionLogHeading)).toBeInTheDocument();
+    expect(progressButton()).toBeNull();
+    wide.unmount();
+    delete (window as { matchMedia?: unknown }).matchMedia;
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Setup progress' }));
+    expect(await screen.findByRole('navigation', { name: 'Setup progress' })).toBeInTheDocument();
+  });
+
+  it('a chat of another kind shows it once an agent is linked to it (the chat read says so)', async () => {
+    mockScreen('wide');
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary({ ...QUESTION, role_id: 'role-1' })] });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ ...QUESTION, role_id: 'role-1' }) }));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByRole('navigation', { name: 'Setup progress' })).toBeInTheDocument();
+  });
+
+  it('does not flicker on while a normal chat loads, and stays off after it has loaded', async () => {
+    mockScreen('wide');
+    let release: (v: HikuConversationDetailResponse) => void = () => undefined;
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(QUESTION)] });
+    api.hikuGetConversation.mockImplementation(() => new Promise((resolve) => (release = resolve)));
+    api.hikuProgress.mockImplementation(() => new Promise(() => undefined));
+    const seen: boolean[] = [];
+    const watcher = new MutationObserver(() => seen.push(progressNav() !== null || document.body.textContent?.includes(HIKU_COPY.actionLogHeading) === true));
+    renderPage(`/ask-hiku/${CID}`);
+    watcher.observe(document.body, { childList: true, subtree: true, characterData: true });
+    await screen.findByRole('link', { name: /Weekly numbers/ });
+    await act(async () => release(detail({ conversation: summary(QUESTION) })));
+    await screen.findByRole('article', { name: 'Hiku said' });
+    watcher.disconnect();
+    expect(seen.some(Boolean)).toBe(false);
+    expect(progressNav()).toBeNull();
+  });
+
+  it('appears without a reload when a normal chat turns into an agent set-up (the reply ends and an agent is linked)', async () => {
+    mockScreen('wide');
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(QUESTION)] });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary(QUESTION), turn: { id: 't9', state: 'running', status: { kind: 'thinking' } } }));
+    api.hikuProgress.mockResolvedValueOnce({ ...progress, role_id: null }).mockResolvedValue({ ...progress, role_id: 'role-new' });
+    let finish: (r: HikuEventsResponse) => void = () => undefined;
+    api.hikuEvents
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValue({ events: [], idle: true });
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Weekly numbers' });
+    await waitFor(() => expect(api.hikuProgress).toHaveBeenCalledTimes(1));
+    expect(progressNav()).toBeNull();
+    // The reply ends: the page reads the chat's progress again and the panel comes up, with no reload.
+    await act(async () => finish({ events: [{ type: 'message', message: message(3, { body: 'I saved a draft agent.', turn_id: 't9' }) }, { type: 'turn_end', turn_id: 't9', state: 'done' }] }));
+    expect(await screen.findByText('I saved a draft agent.')).toBeInTheDocument();
+    expect(await screen.findByRole('navigation', { name: 'Setup progress' }, { timeout: 4_000 })).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Open in Agents' })).toHaveLength(1);
+  });
+
+  it('the working row and the Stop button still work in a normal chat with no panel', async () => {
+    mockScreen('wide');
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(QUESTION)] });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary(QUESTION), turn: { id: 't9', state: 'running', status: { kind: 'tool', label: 'Reading the agents' } } }));
+    api.hikuEvents.mockImplementation(() => new Promise(() => undefined));
+    renderPage(`/ask-hiku/${CID}`);
+    await waitFor(() => expect(workingText()).toBe('Reading the agents'));
+    expect(workingStatus()).toHaveTextContent(/Reading the agents|working/i);
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+    expect(progressNav()).toBeNull();
+  });
+});
+
+/* ── Names, rename and delete ───────────────────────────────────────────── */
+
+const OTHER = '99999999-2222-4333-8444-555555555555';
+
+describe('AskHikuPage: chat names, rename and delete', () => {
+  it('the list and the title show the name the server made from the first message', async () => {
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary({ title: 'How many people applied this week?', kind: 'other' })] });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ title: 'How many people applied this week?', kind: 'other' }) }));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByRole('heading', { level: 1, name: 'How many people applied this week?' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /How many people applied this week\?/ })).toBeInTheDocument();
+  });
+
+  it('a first message started from home opens the chat and reads the list again, so the name shows at once', async () => {
+    api.hikuListConversations
+      .mockResolvedValueOnce({ conversations: [] })
+      .mockResolvedValue({ conversations: [summary({ title: 'Backend role', kind: 'other' })] });
+    api.hikuCreateConversation.mockResolvedValue({ conversation: summary({ title: 'New chat', kind: 'other' }) });
+    api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't9', message: { id: 'm1', seq: 1 } });
+    api.hikuGetConversation.mockResolvedValue(detail({ conversation: summary({ title: 'Backend role', kind: 'other' }) }));
+    renderPage('/ask-hiku');
+    await userEvent.type(screen.getByRole('textbox'), 'Backend role{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Backend role' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /Backend role/ })).toBeInTheDocument();
+  });
+
+  it('rename from the title: Enter saves, the name shows in the header and the list, focus goes back to the control', async () => {
+    api.hikuRenameConversation.mockResolvedValue({ conversation: summary({ title: 'Q1 hiring plan' }) });
+    renderPage(`/ask-hiku/${CID}`);
+    const opener = await screen.findByRole('button', { name: 'Rename chat' });
+    await userEvent.click(opener);
+    const dialog = await screen.findByRole('dialog', { name: 'Rename this chat' });
+    const box = within(dialog).getByRole('textbox', { name: 'Chat name' });
+    expect(box).toHaveValue('Senior Backend Engineer screening');
+    await waitFor(() => expect(box).toHaveFocus());
+    await userEvent.clear(box);
+    await userEvent.type(box, '  Q1 hiring plan {Enter}');
+    expect(api.hikuRenameConversation).toHaveBeenCalledWith(CID, 'Q1 hiring plan');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Q1 hiring plan' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Q1 hiring plan/ })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.querySelector('[data-hiku-action-status]')).toHaveTextContent(HIKU_COPY.chatRenamed);
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('rename from the header menu; Escape cancels without saving and returns focus to the menu button', async () => {
+    renderPage(`/ask-hiku/${CID}`);
+    const menu = await screen.findByRole('button', { name: /^More actions for Senior Backend Engineer screening/ });
+    await userEvent.click(menu);
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Rename chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Rename this chat' });
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'Chat name' }), ' changed');
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.hikuRenameConversation).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeInTheDocument();
+    await waitFor(() => expect(menu).toHaveFocus());
+  });
+
+  it('rename from a row in the chat list, for a chat that is not open', async () => {
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(), summary({ id: OTHER, title: 'Weekly numbers', kind: 'question' })] });
+    api.hikuRenameConversation.mockResolvedValue({ conversation: summary({ id: OTHER, title: 'Monday numbers', kind: 'question' }) });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Actions for Weekly numbers' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Rename chat' }));
+    const box = within(await screen.findByRole('dialog', { name: 'Rename this chat' })).getByRole('textbox', { name: 'Chat name' });
+    expect(box).toHaveValue('Weekly numbers');
+    await userEvent.clear(box);
+    await userEvent.type(box, 'Monday numbers{Enter}');
+    expect(api.hikuRenameConversation).toHaveBeenCalledWith(OTHER, 'Monday numbers');
+    expect(await screen.findByRole('link', { name: /Monday numbers/ })).toBeInTheDocument();
+    // The open chat's title is untouched.
+    expect(screen.getByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeInTheDocument();
+  });
+
+  it('an empty or over-long name is explained and not sent; a failed save says so and keeps the dialog', async () => {
+    api.hikuRenameConversation.mockRejectedValue(new ApiError('500 Internal Server Error', 500));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Rename chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Rename this chat' });
+    const box = within(dialog).getByRole('textbox', { name: 'Chat name' });
+    await userEvent.clear(box);
+    await userEvent.type(box, '   {Enter}');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(HIKU_COPY.renameEmpty);
+    expect(api.hikuRenameConversation).not.toHaveBeenCalled();
+    await userEvent.clear(box);
+    await userEvent.click(box);
+    await userEvent.paste('x'.repeat(81));
+    await userEvent.keyboard('{Enter}');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(HIKU_COPY.renameTooLong);
+    expect(api.hikuRenameConversation).not.toHaveBeenCalled();
+    await userEvent.clear(box);
+    await userEvent.type(box, 'Fine name{Enter}');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(HIKU_COPY.renameFailed);
+    expect(screen.getByRole('dialog', { name: 'Rename this chat' })).toBeInTheDocument();
+  });
+
+  it('delete from a row in the list: confirm, the row goes, the open chat stays, focus lands in the list', async () => {
+    api.hikuListConversations.mockResolvedValue({ conversations: [summary(), summary({ id: OTHER, title: 'Weekly numbers', kind: 'question' })] });
+    api.hikuDeleteConversation.mockResolvedValue(undefined);
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Actions for Weekly numbers' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this chat?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete chat' }));
+    expect(api.hikuDeleteConversation).toHaveBeenCalledWith(OTHER);
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Weekly numbers/ })).toBeNull());
+    expect(screen.getByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search chats' })).toHaveFocus());
+  });
+
+  it('delete is keyboard only: the menu, the dialog, Escape returns focus', async () => {
+    renderPage(`/ask-hiku/${CID}`);
+    const menu = await screen.findByRole('button', { name: /^More actions for Senior Backend Engineer screening/ });
+    menu.focus();
+    await userEvent.keyboard('{Enter}');
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map((i) => i.textContent)).toEqual(expect.arrayContaining(['Rename chat', 'Delete chat']));
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+    expect(await screen.findByRole('dialog', { name: 'Delete this chat?' })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.hikuDeleteConversation).not.toHaveBeenCalled();
+    await waitFor(() => expect(menu).toHaveFocus());
+  });
+
+  it('a deleted chat opened by its address shows the not-found state with a way to a new chat, and no composer', async () => {
+    api.hikuGetConversation.mockRejectedValue(new ApiError('Not found', 404, 'not_found'));
+    renderPage(`/ask-hiku/${CID}`);
+    expect(await screen.findByRole('heading', { level: 1, name: HIKU_COPY.chatGoneTitle })).toBeInTheDocument();
+    expect(screen.getByText(HIKU_COPY.chatGoneBody)).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Reply to Hiku' })).toBeNull();
+    expect(progressNav()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: HIKU_COPY.startNewChat }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
+  });
+
+  it('delete or rename of a chat that is already gone (404) just leaves it out', async () => {
+    api.hikuDeleteConversation.mockRejectedValue(new ApiError('Not found', 404, 'not_found'));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: /^More actions for/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete chat' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'What do you need?' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Senior Backend Engineer screening/ })).toBeNull();
   });
 });

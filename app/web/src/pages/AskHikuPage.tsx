@@ -4,9 +4,15 @@
  * Reached only through `HikuGate` (App.tsx): GET /api/me must say `hiku: true` for an interviewer or
  * admin, else the route is the not-found page and nothing here is loaded or requested.
  *
- * Layout (F1-F3): the chat list | the conversation | the progress panel (1280 px and wider). Under 768 px
- * one column: in a chat the list and the progress panel are slide-overs; on the home view the list sits
- * under the starters (the phone's way into an older chat). Between, the progress panel is a slide-over.
+ * Layout (F1-F3): the chat list | the conversation | the progress panel (1280 px and wider). The progress
+ * panel belongs to agent set-up only: it is drawn (and, on a narrower screen, its "Setup progress" button
+ * and slide-over exist) only in a chat that is setting up an agent, so every other chat gives its width to
+ * the conversation. Under 768 px one column: in a chat the list (and, for a set-up chat, the progress
+ * panel) are slide-overs; on the home view the list sits under the starters (the phone's way into an
+ * older chat). Between, the progress panel is a slide-over.
+ *
+ * Chats are named from their first message by the server; the chat's menu and each list row's menu rename
+ * or delete it (delete hides the chat: its messages stay as the record of what Hiku did).
  *
  * Network (design 3.5, 8.3): opening a chat reads the chat, its progress and the chat list, plus the
  * health read (switch, sign-in and limit state, kept a minute). An idle chat asks nothing; the long-poll
@@ -18,9 +24,10 @@ import { flushSync } from 'react-dom';
 export { AskHikuReportPrintPage } from './AskHikuReportPrintPage';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
-import { Button, Dialog, ErrorPanel, InlineNotice, OverflowMenu, Skeleton, SlideOver, buttonClass } from '../components/design';
+import { Button, ErrorPanel, InlineNotice, OverflowMenu, Skeleton, SlideOver, buttonClass } from '../components/design';
 import type { NoticeTone } from '../components/design';
 import { ChatList } from '../components/hiku/ChatList';
+import { DeleteChatDialog, RenameChatDialog } from '../components/hiku/ChatDialogs';
 import { Composer, type ComposerKind } from '../components/hiku/Composer';
 import { HIKU_CHARACTER_TRANSITION, HikuHome } from '../components/hiku/HikuHome';
 // M047 slice M mount points: attention list, memory, "My Hiku agents" (components/hiku/mine).
@@ -180,12 +187,14 @@ export function AskHikuPage() {
   const openChat = useRef<string | null>(conversationId);
   openChat.current = conversationId;
   const [progressOpen, setProgressOpen] = useState(false);
-  const [archiveOpen, setArchiveOpen] = useState(false);
-  const [archiving, setArchiving] = useState(false);
+  // Rename or delete, aimed at one chat (the open one from its header, or any from its row in the list).
+  const [chatAction, setChatAction] = useState<{ kind: 'rename' | 'delete'; id: string; title: string } | null>(null);
+  const [actionSaid, setActionSaid] = useState('');
+  const actionReturnRef = useRef<HTMLElement | null>(null);
+  const listSearchRef = useRef<HTMLInputElement | null>(null);
   // The JD upload (setup slice): THIS chat's upload state (lib/hiku/uploads.ts keeps it per chat, so it
   // neither follows the person into another chat nor is lost when they come back).
   const upload = useHikuUpload(conversationId);
-  const [archiveError, setArchiveError] = useState<string | null>(null);
   // The per-chat morning digest (S7, lib/hiku/digest.ts): the switch in the chat's menu (shown only when
   // the health read says the digest exists here; its state is the chat read's), and one request for
   // today's digest when a chat whose switch is on is opened.
@@ -459,25 +468,81 @@ export function AskHikuPage() {
   const onConfirm = (card: ConfirmCardData) => decide('confirm', () => actions.confirm(card, card.preview_hash));
   const onDecline = (card: ConfirmCardData) => decide('decline', () => actions.decline(card));
 
-  /** Archive this chat (409 while a turn runs: the server's words are shown). */
-  const archive = async () => {
-    if (!conversationId) return;
-    setArchiving(true);
-    setArchiveError(null);
+  /** A chat is gone for this person (deleted here or elsewhere): out of the list and the held reads. */
+  const forgetChat = (id: string) => {
+    cache.client.setQueryData<HikuConversationListResponse>(queryKeys.hikuConversations(prefix), (held) =>
+      held ? { ...held, conversations: held.conversations.filter((c) => c.id !== id) } : held,
+    );
+    cache.client.removeQueries({ queryKey: queryKeys.hikuConversation(prefix, id), exact: true });
+    cache.client.removeQueries({ queryKey: queryKeys.hikuProgress(prefix, id), exact: true });
+  };
+
+  /**
+   * Delete a chat (the server hides it). 409 while Hiku is answering in it or a card waits: the server's words
+   * are shown in the dialog. A 404 means it is already gone, which is what was asked for. Resolves to the
+   * words to show when it did not work, or null.
+   */
+  const deleteChat = async (): Promise<string | null> => {
+    const target = chatAction;
+    if (!target || target.kind !== 'delete') return null;
     try {
-      await api.hikuArchiveConversation(conversationId);
-      cache.client.setQueryData<HikuConversationListResponse>(queryKeys.hikuConversations(prefix), (held) =>
-        held ? { ...held, conversations: held.conversations.filter((c) => c.id !== conversationId) } : held,
-      );
-      cache.client.removeQueries({ queryKey: detailKey, exact: true });
-      setArchiveOpen(false);
-      navigate('/ask-hiku');
+      await api.hikuDeleteConversation(target.id);
     } catch (error) {
-      const words = error instanceof ApiError && error.code && !/^\d{3}\b/.test(error.message) ? error.message.trim() : null;
-      setArchiveError(words || HIKU_COPY.archiveFailed);
-    } finally {
-      setArchiving(false);
+      if (!(error instanceof ApiError && error.status === 404)) {
+        const words = error instanceof ApiError && error.code && !/^\d{3}\b/.test(error.message) ? error.message.trim() : null;
+        return words || HIKU_COPY.deleteFailed;
+      }
     }
+    forgetChat(target.id);
+    setChatAction(null);
+    setActionSaid(HIKU_COPY.chatDeleted);
+    if (target.id === openChat.current) {
+      navigate('/ask-hiku');
+      focusComposer();
+    } else {
+      // The row that had focus is gone: the list's search box is the nearest place.
+      requestAnimationFrame(() => listSearchRef.current?.focus());
+    }
+    return null;
+  };
+
+  /** Rename a chat. Resolves to the words to show when it did not work, or null. */
+  const renameChat = async (title: string): Promise<string | null> => {
+    const target = chatAction;
+    if (!target || target.kind !== 'rename') return null;
+    try {
+      const { conversation } = await api.hikuRenameConversation(target.id, title);
+      const next = conversation.title;
+      cache.client.setQueryData<HikuConversationListResponse>(queryKeys.hikuConversations(prefix), (held) =>
+        held ? { ...held, conversations: held.conversations.map((c) => (c.id === target.id ? { ...c, title: next } : c)) } : held,
+      );
+      cache.client.setQueryData<HikuCachedDetail>(queryKeys.hikuConversation(prefix, target.id), (held) =>
+        held ? { ...held, conversation: { ...held.conversation, title: next } } : held,
+      );
+      setChatAction(null);
+      setActionSaid(HIKU_COPY.chatRenamed);
+      return null;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        // Deleted elsewhere meanwhile: it is gone, so leave it.
+        forgetChat(target.id);
+        setChatAction(null);
+        if (target.id === openChat.current) navigate('/ask-hiku');
+        return null;
+      }
+      return HIKU_COPY.renameFailed;
+    }
+  };
+
+  const askRename = (id: string, current: string, trigger: HTMLElement) => {
+    actionReturnRef.current = trigger;
+    setActionSaid('');
+    setChatAction({ kind: 'rename', id, title: current });
+  };
+  const askDelete = (id: string, current: string, trigger: HTMLElement) => {
+    actionReturnRef.current = trigger;
+    setActionSaid('');
+    setChatAction({ kind: 'delete', id, title: current });
   };
 
   const newChat = () => {
@@ -492,6 +557,18 @@ export function AskHikuPage() {
   const conversations = list.data?.conversations ?? null;
   const summary = conversations?.find((c) => c.id === conversationId) ?? null;
   const title = cleanLine(detail?.conversation.title ?? summary?.title ?? '');
+  // The right panel is for agent set-up only. A chat is setting one up from its first moment when it was
+  // started as a Christy or Lexy set-up (its kind), and in any chat from the moment the server links an agent
+  // to it (`role_id`, on the chat, the list or the progress read, all read again when a reply ends). Both stay
+  // true for the life of the chat; nothing is guessed from the words typed, and while nothing is known yet the
+  // panel is simply not there (it never flickers on for a chat that turns out not to be a set-up).
+  const chatKind = detail?.conversation.kind ?? summary?.kind ?? null;
+  const settingUpAgent =
+    Boolean(conversationId) &&
+    (chatKind === 'setup_christy' ||
+      chatKind === 'setup_lexy' ||
+      Boolean(detail?.conversation.role_id || summary?.role_id || progressQuery.data?.role_id));
+  const chatGone = Boolean(conversationId) && detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
   const subtitle = detail?.conversation.subtitle?.trim() || KIND_SUBTITLE[detail?.conversation.kind ?? summary?.kind ?? 'other'] || null;
   // The chat's agent (the conversation view, else the progress read); no link when the server says the
   // agent is gone. One "Open in Agents" for the page: the header's.
@@ -545,6 +622,9 @@ export function AskHikuPage() {
       activeId={conversationId}
       onNewChat={newChat}
       onNavigate={() => setChatsOpen(false)}
+      onRename={(c, trigger) => askRename(c.id, cleanLine(c.title), trigger)}
+      onDelete={(c, trigger) => askDelete(c.id, cleanLine(c.title), trigger)}
+      searchRef={listSearchRef}
     />
   );
   const progressPanel = <ProgressPanel progress={progressQuery.data ?? null} loading={progressQuery.isLoading} />;
@@ -599,12 +679,31 @@ export function AskHikuPage() {
       {!narrow && <div className="flex w-[300px] shrink-0 flex-col border-r border-line-strong bg-surface-secondary">{chatList}</div>}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {conversationId ? (
+        {conversationId && chatGone ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center" data-hiku-chat-gone="">
+            <h1 className="text-section text-ink">{HIKU_COPY.chatGoneTitle}</h1>
+            <p className="max-w-sm text-sm text-ink-secondary">{HIKU_COPY.chatGoneBody}</p>
+            <Button variant="primary" onClick={newChat}>
+              {HIKU_COPY.startNewChat}
+            </Button>
+          </div>
+        ) : conversationId ? (
           <>
             {/* Under 768 px the title has a row of its own, so it is read, not cut to "Senio…" by the buttons. */}
             <header className="flex flex-wrap items-start gap-3 border-b border-line-strong px-4 py-3 sm:px-8">
               <div className="min-w-0 basis-full md:flex-1 md:basis-0" data-hiku-chat-title="">
-                <h1 className="truncate text-section text-ink">{title || ' '}</h1>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <h1 className="min-w-0 truncate text-section text-ink">{title || ' '}</h1>
+                  {detail && (
+                    <button
+                      type="button"
+                      onClick={(e) => askRename(detail.conversation.id, title, e.currentTarget)}
+                      className="shrink-0 rounded-control px-1.5 py-0.5 text-label font-medium text-ink-secondary underline underline-offset-2 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                    >
+                      {HIKU_COPY.renameChat}
+                    </button>
+                  )}
+                </div>
                 {subtitle && <p className="truncate text-label text-ink-secondary">{subtitle}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -614,7 +713,7 @@ export function AskHikuPage() {
                     {HIKU_COPY.chatsButton}
                   </Button>
                 )}
-                {!panelInline && (
+                {settingUpAgent && !panelInline && (
                   <Button ref={progressButtonRef} size="sm" className={TOUCH} onClick={() => setProgressOpen(true)}>
                     {HIKU_COPY.progressHeading}
                   </Button>
@@ -643,13 +742,17 @@ export function AskHikuPage() {
                       // M047 slice M mount point: on a phone, Memory and My Hiku agents live in this menu.
                       ...(narrow ? mine.menuItems : []),
                       {
-                        key: 'archive',
-                        label: HIKU_COPY.archiveChat,
+                        key: 'rename',
+                        label: HIKU_COPY.renameChat,
                         haspopup: 'dialog',
-                        onSelect: () => {
-                          setArchiveError(null);
-                          setArchiveOpen(true);
-                        },
+                        onSelect: (trigger) => askRename(detail.conversation.id, title, trigger),
+                      },
+                      {
+                        key: 'delete',
+                        label: HIKU_COPY.deleteChat,
+                        haspopup: 'dialog',
+                        tone: 'danger',
+                        onSelect: (trigger) => askDelete(detail.conversation.id, title, trigger),
                       },
                     ]}
                   />
@@ -856,35 +959,22 @@ export function AskHikuPage() {
         )}
       </div>
 
-      {conversationId && panelInline && (
+      {settingUpAgent && panelInline && (
         <div className="w-[340px] shrink-0 overflow-y-auto border-l border-line-strong px-6 py-5">{progressPanel}</div>
       )}
 
-      {conversationId && (
-        <Dialog
-          open={archiveOpen}
-          onClose={() => setArchiveOpen(false)}
-          title={HIKU_COPY.archiveTitle}
-          description={HIKU_COPY.archiveBody}
-          idPrefix="hiku-archive"
-          returnFocusRef={menuRef}
-          busy={archiving}
-        >
-          {archiveError && (
-            <InlineNotice tone="danger" role="alert" className="mb-3">
-              {archiveError}
-            </InlineNotice>
-          )}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="secondary" onClick={() => setArchiveOpen(false)} disabled={archiving}>
-              {HIKU_COPY.cancel}
-            </Button>
-            <Button variant="primary" loading={archiving} onClick={() => void archive()}>
-              {HIKU_COPY.archiveChat}
-            </Button>
-          </div>
-        </Dialog>
-      )}
+      {/* Says the outcome of a rename or a delete once its dialog has closed. */}
+      <p role="status" className="sr-only" data-hiku-action-status="">
+        {actionSaid}
+      </p>
+      <RenameChatDialog
+        open={chatAction?.kind === 'rename'}
+        currentTitle={chatAction?.title ?? ''}
+        onClose={() => setChatAction(null)}
+        onSave={renameChat}
+        returnFocusRef={actionReturnRef}
+      />
+      <DeleteChatDialog open={chatAction?.kind === 'delete'} onClose={() => setChatAction(null)} onDelete={deleteChat} returnFocusRef={actionReturnRef} />
 
       {mine.panels}
       {narrow && conversationId && (
@@ -892,7 +982,7 @@ export function AskHikuPage() {
           {chatList}
         </SlideOver>
       )}
-      {conversationId && !panelInline && (
+      {settingUpAgent && !panelInline && (
         <SlideOver
           open={progressOpen}
           onClose={() => setProgressOpen(false)}

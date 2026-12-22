@@ -160,6 +160,11 @@ export interface HikuArchiveResponse {
   conversation: HikuConversationSummary;
 }
 
+/** `PATCH /api/hiku/conversations/:id` `{title}` → 200 (400 `invalid_request`; 404 for a chat that is not yours or is gone). */
+export interface HikuRenameResponse {
+  conversation: HikuConversationSummary;
+}
+
 /** `POST /api/hiku/turns/:id/cancel` → 202 (409 `turn_not_active`). */
 export interface HikuCancelResponse {
   cancel_requested: boolean;
