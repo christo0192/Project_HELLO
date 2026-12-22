@@ -25,7 +25,7 @@ const BLOCK_LINES: Record<WhatsappStaffReplyBlock, string> = {
   off: 'Replying from HIKU is switched off. An admin can switch it on in Overview.',
   not_connected: "WhatsApp is not connected yet, so replies can't be sent.",
   paused: 'WhatsApp messages are paused. Nothing can be sent until an admin resumes them.',
-  dsar_hold: "This candidate's data is on hold, so we can't message them.",
+  dsar_hold: "This candidate's data is held for a data request, so we can't message them.",
   opted_out: 'This candidate asked us not to message them (STOP). Replies are blocked.',
   number_changed: "The candidate's number has changed since this chat, so replies are blocked.",
   window_closed: "You can reply only within 24 hours of the candidate's last message. Their last message was on 21 Dec 2026, 10:00 IST, so WhatsApp won't deliver a typed reply now.",

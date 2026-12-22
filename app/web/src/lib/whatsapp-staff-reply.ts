@@ -43,7 +43,7 @@ export function replyBlockLine(code: WhatsappStaffReplyBlock | null, bot: ReplyB
     case 'paused':
       return 'WhatsApp messages are paused. Nothing can be sent until an admin resumes them.';
     case 'dsar_hold':
-      return "This candidate's data is on hold, so we can't message them.";
+      return "This candidate's data is held for a data request, so we can't message them.";
     case 'opted_out':
       return 'This candidate asked us not to message them (STOP). Replies are blocked.';
     case 'number_changed':
