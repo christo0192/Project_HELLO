@@ -49,6 +49,8 @@ export const ADMIN_READS = {
   r1Settings: 'r1-settings',
   /** GET /api/admin/r1/usage (writes nothing). */
   r1Usage: 'r1-usage',
+  /** GET /api/admin/livekit-usage (writes nothing). */
+  livekitUsage: 'livekit-usage',
   /** GET /api/integrations/ashby/mission-control/stage-catalog (AUDITED: recordAudit resource.list). */
   stageCatalog: 'stage-catalog',
   /** GET /api/integrations/ashby/mission-control/mappings (AUDITED: recordAudit resource.list). */

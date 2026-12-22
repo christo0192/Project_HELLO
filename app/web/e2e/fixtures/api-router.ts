@@ -39,6 +39,7 @@ import type {
   ScorecardMetricTemplate,
 } from '../../src/types';
 import type { R1RecordingPlayback, R1SettingsResponse, R1UsageResponse } from '../../src/lib/r1-types';
+import type { LiveKitUsageResponse } from '../../src/lib/livekitUsage';
 import type { AshbyStageMilestone } from '../../src/lib/ashby-stages';
 import { R1_MEET_BOOKING_STATUSES } from '../../src/lib/r1-meet-bookings-types';
 import type { R1MeetBooking, R1MeetBookingsBody } from '../../src/lib/r1-meet-bookings-types';
@@ -357,6 +358,23 @@ const R1_SETTINGS: R1SettingsResponse = {
   updated_at: '2026-09-01T00:00:00.000Z',
   runtime: { enabled: true, status: 'enabled' },
 };
+/** The LiveKit Cloud usage answer (0232) for the frozen clock's month: both meters below the 70% line. */
+const LIVEKIT_USAGE: LiveKitUsageResponse = {
+  state: 'ok',
+  month_start: `${new Date(FROZEN_NOW_MS).toISOString().slice(0, 7)}-01`,
+  computed_at: new Date(FROZEN_NOW_MS).toISOString(),
+  plan_label: 'ship',
+  warn_percent: 70,
+  alert_percent: 90,
+  level: 'ok',
+  worst_meter: 'sip',
+  webrtc: { used_minutes: 5113, phone_minutes: 5113, browser_minutes: 0, allowance_minutes: 150000, percent: 3.4, projected_percent: 6.7 },
+  sip: { used_minutes: 2942, allowance_minutes: 5000, percent: 58.8, projected_percent: 115.5 },
+  cloud_calls: 4583,
+  live_calls: 0,
+  startup_seconds: 19,
+};
+
 const R1_USAGE: R1UsageResponse = {
   month_start: '2026-09-01',
   monthly_cap_minutes: 4000,
@@ -810,6 +828,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/admin/r1/settings', () => ok(R1_SETTINGS)],
   ['PUT', '/api/admin/r1/settings', ({ body }) => ok({ ...R1_SETTINGS, ...body, runtime: undefined })],
   ['GET', '/api/admin/r1/usage', () => ok(R1_USAGE)],
+  // 0232: LiveKit Cloud usage, below the 70% line on both meters, so the shell says nothing and the
+  // Mission Control card shows its figures.
+  ['GET', '/api/admin/livekit-usage', () => ok(LIVEKIT_USAGE)],
 
   // ── Ashby Mission Control ──────────────────────────────────────────
   // M045 S1w: the health Mission Control's Ashby sync line reads. The fixture's sync is OK and

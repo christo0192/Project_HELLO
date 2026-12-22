@@ -783,6 +783,102 @@ paths:
                       enabled: { type: boolean }
                       status: { type: string, enum: [enabled, disabled, invalid] }
                       reason: { type: string }
+  /api/admin/livekit-usage:
+    get:
+      tags: [admin]
+      operationId: getLiveKitUsage
+      summary: Month-to-date LiveKit Cloud usage (WebRTC participant minutes and SIP minutes) against the plan allowances, with the 70 % / 90 % warning level (admin)
+      description: "Read only (0232): nothing is stopped, paused or slowed at any percentage. Phone minutes come from screening_v2.livekit_cloud_phone_usage (attempts not stamped selfhost, UTC calendar month by attempt start); browser minutes are added only while the browser lane is on LiveKit Cloud. Any failed or doubtful read answers 200 with state unavailable and a fixed reason code, never the error text. A good answer is memoised in-process for 60 s per month. Cache-Control: no-store."
+      responses:
+        '200':
+          description: "state ok with the figures, or state unavailable with a reason (settings_error, settings_missing, meter_error, meter_status, browser_error, bad_number)."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [state, month_start, computed_at]
+                properties:
+                  state:
+                    type: string
+                    enum: [ok, unavailable]
+                  month_start:
+                    type: string
+                    description: "YYYY-MM-01, the UTC month"
+                  computed_at:
+                    type: string
+                    description: "ISO-8601 time the figures were read"
+                  reason:
+                    type: string
+                    enum: [settings_error, settings_missing, meter_error, meter_status, browser_error, bad_number]
+                    description: "Only when state is unavailable"
+                  plan_label:
+                    type: string
+                    enum: [build, ship, custom]
+                  warn_percent:
+                    type: number
+                  alert_percent:
+                    type: number
+                  level:
+                    type: string
+                    enum: [ok, warn, alert, over]
+                    description: "The higher of the two meters' levels, on unrounded percents"
+                  worst_meter:
+                    type: string
+                    enum: [webrtc, sip]
+                    description: "The meter with the higher unrounded percent; sip on a tie"
+                  webrtc:
+                    type: object
+                    additionalProperties: false
+                    required: [used_minutes, phone_minutes, browser_minutes, allowance_minutes, percent, projected_percent]
+                    properties:
+                      used_minutes:
+                        type: number
+                        description: "phone_minutes + browser_minutes"
+                      phone_minutes:
+                        type: number
+                      browser_minutes:
+                        type: number
+                        description: "0 unless the browser lane is on LiveKit Cloud"
+                      allowance_minutes:
+                        type: number
+                      percent:
+                        type: number
+                        description: "Share of the allowance, rounded DOWN to one decimal (the level uses the unrounded value)"
+                      projected_percent:
+                        type: number
+                        nullable: true
+                        description: "null in the first 24 hours of the month"
+                  sip:
+                    type: object
+                    additionalProperties: false
+                    required: [used_minutes, allowance_minutes, percent, projected_percent]
+                    properties:
+                      used_minutes:
+                        type: number
+                      allowance_minutes:
+                        type: number
+                      percent:
+                        type: number
+                        description: "Share of the allowance, rounded DOWN to one decimal (the level uses the unrounded value)"
+                      projected_percent:
+                        type: number
+                        nullable: true
+                        description: "null in the first 24 hours of the month"
+                  cloud_calls:
+                    type: integer
+                    minimum: 0
+                    description: "Attempts this month on LiveKit Cloud whose life is longer than startup_seconds"
+                  live_calls:
+                    type: integer
+                    minimum: 0
+                    description: "Calls live at computed_at (for operators; not shown)"
+                  startup_seconds:
+                    type: number
+        '401':
+          description: No session.
+        '403':
+          description: The caller is not an admin.
   /api/internal/r1/context:
     post:
       tags: [r1]
