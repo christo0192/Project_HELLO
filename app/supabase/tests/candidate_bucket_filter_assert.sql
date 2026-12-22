@@ -492,6 +492,8 @@ declare
   f jsonb;
   w jsonb;
   one jsonb;
+  one_f jsonb;
+  one_w jsonb;
   k text;
   who uuid;
   bkt uuid;
@@ -521,9 +523,16 @@ begin
     perform _bf.ok('F6 ' || k || ': empty under other filters too', (v->>'total')::integer = 0 and jsonb_array_length(v->'rows') = 0, v::text);
     if one is null then
       one := _bf.same(screening_v2.candidate_list_page(_bf.qb(bkt, who), 50));
+      one_f := _bf.same(f);
+      one_w := _bf.same(w);
     end if;
     perform _bf.ok('F6 ' || k || ': the very same answer as every other kind of no access',
       k = 'empty_bucket' or one = _bf.same(screening_v2.candidate_list_page(_bf.qb(bkt, who), 50)));
+    -- The whole facets and walk answers too, so a field this file does not name cannot leak.
+    perform _bf.ok('F6 ' || k || ': the very same facets as every other kind of no access',
+      k = 'empty_bucket' or one_f = _bf.same(f), f::text);
+    perform _bf.ok('F6 ' || k || ': the very same walk as every other kind of no access',
+      k = 'empty_bucket' or one_w = _bf.same(w), w::text);
   end loop;
 
   -- A person the bucket is shared with sees it; once the share is removed they see nothing of it.
