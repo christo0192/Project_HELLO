@@ -191,6 +191,12 @@ const MUST_REFUSE: ReadonlyArray<readonly [KnowledgeHeading, string, KnowledgeBl
   ['other', 'See example.com/jobs for openings.', 'link'],
   ['other', 'See \uff57\uff57\uff57.example-hiring.test for openings.', 'link'],
   ['other', 'See w\u200bww.example-hiring.test for openings.', 'link'],
+  // Merge with #680: the reply filter's wider forms in her own mouth stay refused.
+  ['after', "I'll let the team know.", 'promise'],
+  ['after', 'We will let the hiring team know about you.', 'promise'],
+  ['after', '\u092e\u0948\u0902 \u0927\u094d\u092f\u093e\u0928 \u092e\u0947\u0902 \u0930\u0916\u0942\u0901\u0917\u0940\u0964', 'promise'],
+  ['after', '\u0939\u092e \u0927\u094d\u092f\u093e\u0928 \u092e\u0947\u0902 \u0930\u0916\u0947\u0902\u0917\u0947\u0964', 'promise'],
+  ['after', 'You will be updated soon.', 'promise'],
 ];
 
 /** Every honest fact the review proved was refused (M1), and the task's extra lines: all must pass. */
@@ -232,6 +238,10 @@ const MUST_ACCEPT: ReadonlyArray<readonly [KnowledgeHeading, string]> = [
   ['pay', 'Fixed pay is 4.2 to 5 LPA plus monthly incentives.'],
   ['pay', 'CTC is 3.6 to 4.5 LPA, with incentives up to 20% on top.'],
   ['location', '\u0911\u092b\u093f\u0938 \u0915\u094b\u0930\u092e\u0902\u0917\u0932\u093e \u092e\u0947\u0902 \u0939\u0948\u0964'],
+  // Merge with #680: an instruction to the candidate is not her promise.
+  ['timings', 'If you need leave, let the team know a day before.'],
+  ['timings', 'Please let the team know if you need leave.'],
+  ['timings', '\u0915\u0943\u092a\u092f\u093e \u0927\u094d\u092f\u093e\u0928 \u092e\u0947\u0902 \u0930\u0916\u0947\u0902 \u0915\u093f \u0936\u093f\u092b\u094d\u091f \u0938\u0941\u092c\u0939 9 \u092c\u091c\u0947 \u0936\u0941\u0930\u0942 \u0939\u094b\u0924\u0940 \u0939\u0948\u0964'],
 ];
 
 describe('fix round: the review tables', () => {

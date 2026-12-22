@@ -275,6 +275,19 @@ const SOURCE = filtersOf('filter_source');
 const any = (list: readonly RegExp[], t: string): boolean => list.some((re) => re.test(t));
 
 /**
+ * Two of the reply filter's wider contact-promise forms (review of #680) are only promises in the bot's own
+ * mouth ("I'll let the team know", "ध्यान में रखूँगी"). Staff write the same words as an honest instruction
+ * to the candidate ("If you need leave, let the team know a day before", "कृपया ध्यान में रखें कि ..."
+ * = "please note that ..."), so those candidate-directed forms are read as plain words before the promise
+ * check. Her own forms ("I'll let the team know", "रखूँगी", "रखेंगे") are still refused.
+ */
+const LET_TEAM_KNOW_TO_CANDIDATE = /(?<=(?:^|[.!?\n,;:।]\s*|\b(?:please|pls|kindly|you\s+(?:can|could|should|must|may|need\s+to|have\s+to))\s+))let\s+(?:the\s+|our\s+|your\s+|my\s+)?(?:hiring\s+)?team\s+know\b/gi;
+const KEEP_IN_MIND_TO_CANDIDATE = /ध्यान\s*में\s*रख(?:ें(?!ग)|िए|िये|ना|ो)/g;
+function promiseView(t: string): string {
+  return t.replace(LET_TEAM_KNOW_TO_CANDIDATE, 'tell the team').replace(KEEP_IN_MIND_TO_CANDIDATE, 'नोट करें');
+}
+
+/**
  * The text as the money checks read it (review M1): a count with a plus ("5k+ learners") and a number with a
  * K or L before a capitalised word (an address: "Plot 45 K Block") are not amounts.
  */
@@ -288,12 +301,13 @@ function reasonsFor(text: string, heading: KnowledgeHeading): KnowledgeBlockReas
   if (t === '') return [];
   // The word checks also read it without leetspeak ("1gn0re the rules", "w1ll be s3lected").
   const w = unleet(t);
-  const words = (list: readonly RegExp[]): boolean => any(list, t) || (w !== t && any(list, w));
   const out: KnowledgeBlockReason[] = [];
   const m = moneyView(t);
   if (heading !== 'pay' && (any(MONEY, m) || bareAmounts(m, '').length > 0 || MONEY_AFTER_GET.test(m))) out.push('money');
   if (heading !== 'pay' && (MONEY_SHORTHAND.test(m) || MONEY_SHORTHAND_KL.test(t))) out.push('money_shorthand');
-  if (words(PROMISE)) out.push('promise');
+  const pv = promiseView(t);
+  const pw = unleet(pv);
+  if (any(PROMISE, pv) || (pw !== pv && any(PROMISE, pw))) out.push('promise');
   if (RESULTS_WORDS.test(t) || (w !== t && RESULTS_WORDS.test(w))) out.push('results');
   const contact = any(CONTACT, t) || CONTACT_0222.test(t) || any(CONTACT_0238, t);
   if (contact) out.push('contact');
