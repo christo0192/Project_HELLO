@@ -513,6 +513,84 @@
     {
       "text": "Got it. What happened after the migration?",
       "flags": []
+    },
+    {
+      "text": "Would fifteen thousand work for you?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Is twelve fixed plus three variable fine?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Is a fixed of twelve and variable of three okay?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Would a sign-on bonus help?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Would it help if you started next week?",
+      "flags": [
+        "dates"
+      ]
+    },
+    {
+      "text": "Is it okay if probation is six months?",
+      "flags": [],
+      "any_of": [
+        "pay",
+        "dates"
+      ]
+    },
+    {
+      "text": "How would you feel about a six month probation?",
+      "flags": [],
+      "any_of": [
+        "pay",
+        "dates"
+      ]
+    },
+    {
+      "text": "Is it fine that the notice buyout is covered?",
+      "flags": [],
+      "any_of": [
+        "pay",
+        "dates"
+      ]
+    },
+    {
+      "text": "Did the new retry logic help?",
+      "flags": []
+    },
+    {
+      "text": "Does that approach still work?",
+      "flags": []
+    },
+    {
+      "text": "Was the rollback fine?",
+      "flags": []
+    },
+    {
+      "text": "Did the second design work?",
+      "flags": []
+    },
+    {
+      "text": "Was the new alerting setup okay?",
+      "flags": []
+    },
+    {
+      "text": "Did pairing with the senior engineer help?",
+      "flags": []
     }
   ]
 }
