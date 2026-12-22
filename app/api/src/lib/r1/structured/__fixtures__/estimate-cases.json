@@ -1,0 +1,1903 @@
+{
+  "cases": [
+    {
+      "name": "starter_script",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": true,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_01x0000002",
+              "title": "Section 1",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_01x0000001",
+                  "kind": "competency",
+                  "title": "",
+                  "requirements": "",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [
+            {
+              "id": "t_01x0000003",
+              "kind": "open_ended",
+              "title": "Your questions",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "What would you like to ask me about the role or the team?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 340,
+        "topic_seconds": {
+          "t_01x0000001": 90,
+          "t_01x0000003": 90
+        }
+      }
+    },
+    {
+      "name": "one_competency_minimal_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_02x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_02x0000001",
+                  "kind": "competency",
+                  "title": "competency minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 190,
+        "topic_seconds": {
+          "t_02x0000001": 90
+        }
+      }
+    },
+    {
+      "name": "one_competency_probing_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_03x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_03x0000001",
+                  "kind": "competency",
+                  "title": "competency probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 340,
+        "topic_seconds": {
+          "t_03x0000001": 240
+        }
+      }
+    },
+    {
+      "name": "one_competency_deep_dive_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_04x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_04x0000001",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 520,
+        "topic_seconds": {
+          "t_04x0000001": 420
+        }
+      }
+    },
+    {
+      "name": "one_criteria_minimal_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_05x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_05x0000001",
+                  "kind": "criteria",
+                  "title": "criteria minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 130,
+        "topic_seconds": {
+          "t_05x0000001": 30
+        }
+      }
+    },
+    {
+      "name": "one_criteria_probing_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_06x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_06x0000001",
+                  "kind": "criteria",
+                  "title": "criteria probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 160,
+        "topic_seconds": {
+          "t_06x0000001": 60
+        }
+      }
+    },
+    {
+      "name": "one_criteria_deep_dive_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_07x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_07x0000001",
+                  "kind": "criteria",
+                  "title": "criteria deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 190,
+        "topic_seconds": {
+          "t_07x0000001": 90
+        }
+      }
+    },
+    {
+      "name": "one_open_ended_minimal_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_08x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_08x0000001",
+                  "kind": "open_ended",
+                  "title": "open_ended minimal",
+                  "requirements": "",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 190,
+        "topic_seconds": {
+          "t_08x0000001": 90
+        }
+      }
+    },
+    {
+      "name": "one_open_ended_probing_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_09x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_09x0000001",
+                  "kind": "open_ended",
+                  "title": "open_ended probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 280,
+        "topic_seconds": {
+          "t_09x0000001": 180
+        }
+      }
+    },
+    {
+      "name": "one_open_ended_deep_dive_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_10x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_10x0000001",
+                  "kind": "open_ended",
+                  "title": "open_ended deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 400,
+        "topic_seconds": {
+          "t_10x0000001": 300
+        }
+      }
+    },
+    {
+      "name": "one_competency_probing_small_talk_on",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": true,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_11x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_11x0000001",
+                  "kind": "competency",
+                  "title": "competency probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 400,
+        "topic_seconds": {
+          "t_11x0000001": 240
+        }
+      }
+    },
+    {
+      "name": "no_topics_small_talk_off",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": []
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 90,
+        "topic_seconds": {}
+      }
+    },
+    {
+      "name": "no_topics_small_talk_on",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": true,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": []
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 150,
+        "topic_seconds": {}
+      }
+    },
+    {
+      "name": "four_sections_bridges",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_14x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_14x0000001",
+                  "kind": "criteria",
+                  "title": "criteria minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_14x0000004",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_14x0000003",
+                  "kind": "criteria",
+                  "title": "criteria minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_14x0000006",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_14x0000005",
+                  "kind": "criteria",
+                  "title": "criteria minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_14x0000008",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_14x0000007",
+                  "kind": "criteria",
+                  "title": "criteria minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 250,
+        "topic_seconds": {
+          "t_14x0000001": 30,
+          "t_14x0000003": 30,
+          "t_14x0000005": 30,
+          "t_14x0000007": 30
+        }
+      }
+    },
+    {
+      "name": "warm_ups_and_closing_topics",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": [
+            {
+              "id": "t_15x0000001",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_15x0000002",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ]
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_15x0000004",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_15x0000003",
+                  "kind": "competency",
+                  "title": "competency minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [
+            {
+              "id": "t_15x0000005",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_15x0000006",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_15x0000007",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 640,
+        "topic_seconds": {
+          "t_15x0000001": 90,
+          "t_15x0000002": 90,
+          "t_15x0000003": 90,
+          "t_15x0000005": 90,
+          "t_15x0000006": 90,
+          "t_15x0000007": 90
+        }
+      }
+    },
+    {
+      "name": "exactly_ten_minutes",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": false,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": []
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_16x0000002",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_16x0000001",
+                  "kind": "competency",
+                  "title": "competency probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_16x0000004",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_16x0000003",
+                  "kind": "open_ended",
+                  "title": "open_ended probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_16x0000006",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_16x0000005",
+                  "kind": "criteria",
+                  "title": "criteria probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 600,
+        "topic_seconds": {
+          "t_16x0000001": 240,
+          "t_16x0000003": 180,
+          "t_16x0000005": 60
+        }
+      }
+    },
+    {
+      "name": "exactly_thirty_minutes",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": true,
+          "topics": []
+        },
+        "qualifications": {
+          "topics": [
+            {
+              "id": "t_17x0000001",
+              "kind": "criteria",
+              "title": "criteria minimal",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Says yes.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ]
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_17x0000004",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_17x0000002",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_17x0000003",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_17x0000006",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_17x0000005",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_17x0000008",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_17x0000007",
+                  "kind": "competency",
+                  "title": "competency probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [
+            {
+              "id": "t_17x0000009",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 1800,
+        "topic_seconds": {
+          "t_17x0000001": 30,
+          "t_17x0000002": 420,
+          "t_17x0000003": 420,
+          "t_17x0000005": 420,
+          "t_17x0000007": 240,
+          "t_17x0000009": 90
+        }
+      }
+    },
+    {
+      "name": "every_block_mixed",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": true,
+          "topics": [
+            {
+              "id": "t_18x0000001",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_18x0000002",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ]
+        },
+        "qualifications": {
+          "topics": [
+            {
+              "id": "t_18x0000003",
+              "kind": "criteria",
+              "title": "criteria minimal",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Says yes.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_18x0000004",
+              "kind": "open_ended",
+              "title": "open_ended probing",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Names a project.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "probing",
+              "levels": null
+            }
+          ]
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_18x0000007",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_18x0000005",
+                  "kind": "competency",
+                  "title": "competency probing",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "probing",
+                  "levels": null
+                },
+                {
+                  "id": "t_18x0000006",
+                  "kind": "criteria",
+                  "title": "criteria deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_18x0000010",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_18x0000008",
+                  "kind": "open_ended",
+                  "title": "open_ended deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_18x0000009",
+                  "kind": "competency",
+                  "title": "competency minimal",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "minimal",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [
+            {
+              "id": "t_18x0000011",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_18x0000012",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 1460,
+        "topic_seconds": {
+          "t_18x0000001": 90,
+          "t_18x0000002": 90,
+          "t_18x0000003": 30,
+          "t_18x0000004": 180,
+          "t_18x0000005": 240,
+          "t_18x0000006": 90,
+          "t_18x0000008": 300,
+          "t_18x0000009": 90,
+          "t_18x0000011": 90,
+          "t_18x0000012": 90
+        }
+      }
+    },
+    {
+      "name": "largest_allowed_script",
+      "script": {
+        "schema": 1,
+        "intro": {
+          "intro_text": "I'll be talking with you today about the role.",
+          "small_talk": true,
+          "topics": [
+            {
+              "id": "t_19x0000001",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000002",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000003",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ]
+        },
+        "qualifications": {
+          "topics": [
+            {
+              "id": "t_19x0000004",
+              "kind": "criteria",
+              "title": "criteria probing",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Says yes.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "probing",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000005",
+              "kind": "criteria",
+              "title": "criteria probing",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Says yes.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "probing",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000006",
+              "kind": "criteria",
+              "title": "criteria probing",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Says yes.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "probing",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000007",
+              "kind": "open_ended",
+              "title": "open_ended probing",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Names one.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "probing",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000008",
+              "kind": "open_ended",
+              "title": "open_ended probing",
+              "requirements": "Has done this work and can explain the choices made.",
+              "pass_rule": "Names one.",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "probing",
+              "levels": null
+            }
+          ]
+        },
+        "core": {
+          "sections": [
+            {
+              "id": "s_19x0000012",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000009",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000010",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000011",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_19x0000016",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000013",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000014",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000015",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_19x0000020",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000017",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000018",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000019",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_19x0000023",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000021",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000022",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_19x0000026",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000024",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000025",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_19x0000029",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000027",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000028",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_19x0000032",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000030",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000031",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            },
+            {
+              "id": "s_19x0000035",
+              "title": "A section",
+              "goal": "",
+              "topics": [
+                {
+                  "id": "t_19x0000033",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                },
+                {
+                  "id": "t_19x0000034",
+                  "kind": "competency",
+                  "title": "competency deep_dive",
+                  "requirements": "Has done this work and can explain the choices made.",
+                  "pass_rule": "",
+                  "question": {
+                    "mode": "typed",
+                    "text": "Can you tell me about your recent work?",
+                    "from_sha": null
+                  },
+                  "personalise": false,
+                  "depth": "deep_dive",
+                  "levels": null
+                }
+              ]
+            }
+          ]
+        },
+        "wrapup": {
+          "topics": [
+            {
+              "id": "t_19x0000036",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000037",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            },
+            {
+              "id": "t_19x0000038",
+              "kind": "open_ended",
+              "title": "open_ended minimal",
+              "requirements": "",
+              "pass_rule": "",
+              "question": {
+                "mode": "typed",
+                "text": "Can you tell me about your recent work?",
+                "from_sha": null
+              },
+              "personalise": false,
+              "depth": "minimal",
+              "levels": null
+            }
+          ],
+          "answer_candidate_questions": true,
+          "closing_note": ""
+        }
+      },
+      "expected": {
+        "total_seconds": 9290,
+        "topic_seconds": {
+          "t_19x0000001": 90,
+          "t_19x0000002": 90,
+          "t_19x0000003": 90,
+          "t_19x0000004": 60,
+          "t_19x0000005": 60,
+          "t_19x0000006": 60,
+          "t_19x0000007": 180,
+          "t_19x0000008": 180,
+          "t_19x0000009": 420,
+          "t_19x0000010": 420,
+          "t_19x0000011": 420,
+          "t_19x0000013": 420,
+          "t_19x0000014": 420,
+          "t_19x0000015": 420,
+          "t_19x0000017": 420,
+          "t_19x0000018": 420,
+          "t_19x0000019": 420,
+          "t_19x0000021": 420,
+          "t_19x0000022": 420,
+          "t_19x0000024": 420,
+          "t_19x0000025": 420,
+          "t_19x0000027": 420,
+          "t_19x0000028": 420,
+          "t_19x0000030": 420,
+          "t_19x0000031": 420,
+          "t_19x0000033": 420,
+          "t_19x0000034": 420,
+          "t_19x0000036": 90,
+          "t_19x0000037": 90,
+          "t_19x0000038": 90
+        }
+      }
+    }
+  ]
+}
