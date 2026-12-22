@@ -290,11 +290,12 @@ export function AskHikuPage() {
   }, [messageCount, conversationId]);
 
   const focusComposer = () => requestAnimationFrame(() => textareaRef.current?.focus());
-  // After a send: back to the box on the next frame, unless a confirmation card arrived before that frame
-  // and took focus (its heading, or the person already inside it). The card keeps it.
+  // After a send: back to the box on the next frame, unless a card that still asks for a decision has focus
+  // (the reply's card arrived before that frame). A card the send put aside does not keep it: the person
+  // goes on typing.
   const focusComposerAfterSend = () =>
     requestAnimationFrame(() => {
-      if (document.activeElement?.closest('[data-hiku-card="confirm"]')) return;
+      if (document.activeElement?.closest('[data-hiku-card="confirm"][data-hiku-card-state="pending"]')) return;
       textareaRef.current?.focus();
     });
 

@@ -328,8 +328,10 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
       renderPage(`/ask-hiku/${CID}`);
       await screen.findByRole('heading', { level: 1, name: 'Senior Backend Engineer screening' });
       const box = screen.getByRole('textbox');
-      await userEvent.type(box, 'Go live.{Enter}');
+      await userEvent.type(box, 'Go live.');
+      await userEvent.click(screen.getByRole('button', { name: HIKU_COPY.send }));
       await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(1));
+      expect(box).not.toHaveFocus();
       await runFrames();
       expect(box).toHaveFocus();
       await act(async () => releaseEvents(cardEvents));
@@ -348,6 +350,23 @@ describe('AskHikuPage: a chat (F2, F3)', () => {
       await userEvent.click(screen.getByRole('button', { name: HIKU_COPY.send }));
       await waitFor(() => expect(api.hikuEvents).toHaveBeenCalledTimes(1));
       expect(box).not.toHaveFocus();
+      await runFrames();
+      expect(box).toHaveFocus();
+      await act(async () => releaseEvents({ events: [{ type: 'turn_end', turn_id: 't2', state: 'done' }] }));
+    });
+
+    it('an older card put aside by the send takes focus for its new state, then the composer has it back', async () => {
+      let releaseEvents: (r: HikuEventsResponse) => void = () => {};
+      api.hikuGetConversation.mockResolvedValue(withCard());
+      api.hikuSendMessage.mockResolvedValueOnce({ status: 'queued', duplicate: false, turn_id: 't2', message: { id: 'm2', seq: 2 } });
+      api.hikuEvents.mockImplementationOnce(() => new Promise((resolve) => (releaseEvents = resolve)));
+      renderPage(`/ask-hiku/${CID}`);
+      const heading = await screen.findByRole('heading', { level: 3, name: 'Ready to go live' });
+      const box = screen.getByRole('textbox');
+      await userEvent.type(box, 'Not this job.{Enter}');
+      // Put aside: the card says so and its heading takes focus (ConfirmCard, leaving pending).
+      await waitFor(() => expect(heading).toHaveFocus());
+      expect(heading.closest('[data-hiku-card="confirm"]')).not.toHaveAttribute('data-hiku-card-state', 'pending');
       await runFrames();
       expect(box).toHaveFocus();
       await act(async () => releaseEvents({ events: [{ type: 'turn_end', turn_id: 't2', state: 'done' }] }));
