@@ -129,9 +129,13 @@ describe('M057 Try it', () => {
     expect(out.prompt_version).toBe('wa-chat-8-k1');
     // The money sentence was dropped, so the no-detail line follows her kept words and the question would be listed.
     expect(out.outcome).toBe('no_detail');
-    expect(out.messages[0]).toEqual({ by: 'bot', text: 'The office is in HSR Layout, Bengaluru.' });
-    expect(out.messages[1].by).toBe('code');
+    // Fix round: the worker's final message, as WhatsApp gets it: her kept words with the no-detail line after
+    // them in one message (the worker's own swap), never a code or a "(...)" placeholder.
+    expect(out.messages).toEqual([{ by: 'bot', kind: 'no_detail', text: "The office is in HSR Layout, Bengaluru. I don't have that detail right now, but I can help with questions about the role or the next step" }]);
     expect(out.would_list_question).toBe(true);
+    expect(out.pay_reason).toBe('Pay is switched off in Settings, so the bots never send Pay text.');
+    expect(out.website_reason).toBe('No official website is set in Settings.');
+    expect(out.fallback_reason).toBeNull();
     // The model got the bot's first message first, then the request's lines.
     const chat = JSON.parse(prompts[0]).chat as Array<{ from: string; text: string }>;
     expect(chat.map((m) => m.from)).toEqual(['christy', 'candidate']);
@@ -149,10 +153,11 @@ describe('M057 Try it', () => {
     expect(calls).toEqual([['christy', JOB, true]]);
     expect(out.enabled).toBe(false);
     expect(out.items_given.map((i) => i.id)).toEqual([id(1), id(2)]);
-    // The pay line is code's own message, split from the model's words.
+    // The pay line goes in the same WhatsApp message as her words, as the worker sends it; `added` says so.
     expect(out.pay_item_id).toBe(id(3));
-    expect(out.messages).toEqual([{ by: 'bot', text: 'Happy to share.' }, { by: 'code', text: 'Fixed pay is 4.5 LPA.' }]);
-    // Lexy with the website: the website line is code's own message too.
+    expect(out.messages).toEqual([{ by: 'bot', kind: 'chat', text: 'Happy to share. Fixed pay is 4.5 LPA.', added: ['pay'] }]);
+    expect(out.pay_reason).toBe('Sent: the candidate asked about pay, so the system added the Pay text word for word.');
+    // Lexy with the website: the website line goes on its own line of the same message.
     const lexy = await runKnowledgeTry({ bot: 'lexy', job_mapping_id: null, use: 'draft', lexy_status: 'booked', chat: [{ from: 'candidate', text: 'Is the company genuine?' }] }, {
       store: onlyTryItems({ ...ANSWER, enabled: false, website: 'https://www.example-hiring.test' }).store,
       runner: runnerAnswering({ action: 'website', reply: 'Yes, it is.' }).runner,
@@ -160,7 +165,8 @@ describe('M057 Try it', () => {
     });
     if ('error' in lexy) throw new Error('unexpected');
     expect(lexy.website_sent).toBe(true);
-    expect(lexy.messages).toEqual([{ by: 'bot', text: 'Yes, it is.' }, { by: 'code', text: 'Our official website is https://www.example-hiring.test' }]);
+    expect(lexy.messages).toEqual([{ by: 'bot', kind: 'chat', text: 'Yes, it is.\nOur official website is https://www.example-hiring.test', added: ['website'] }]);
+    expect(lexy.website_reason).toBe('Sent: the candidate asked for the website or whether we are genuine.');
     expect(lexy.prompt_version).toBe('wa-lexy-8-k1');
   });
 
@@ -168,11 +174,73 @@ describe('M057 Try it', () => {
     // Driven through the real app in auth-rbac-rate-audit.test.ts; pinned here: the strict bucket on the POST
     // only, under its own prefix, after the area's default bucket (so its headers describe the tighter one).
     const app = readFileSync(resolve(SRC, 'app.ts'), 'utf8');
-    const area = app.indexOf("app.use('/api/bot-knowledge', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'bot-knowledge:', useUserKey: true }));");
+    const area = app.indexOf("const botKnowledgeArea = createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'bot-knowledge:', useUserKey: true });");
     const strict = app.search(/app\.post\('\/api\/bot-knowledge\/try', createRateLimitMiddleware\(\{\s*config: strictRateLimit, prefix: 'bot-knowledge-try:', useUserKey: true,\s*\}\)\);/);
     const mount = app.indexOf("app.use('/api/bot-knowledge', whatsappKnowledgeRouter);");
     expect(area).toBeGreaterThan(0);
     expect(strict).toBeGreaterThan(area);
     expect(mount).toBeGreaterThan(strict);
+  });
+
+  it('fix round: every message is what the candidate gets, fixed replies in their real words, in order', async () => {
+    const t = (answer: Record<string, unknown>, req: Partial<KnowledgeTryRequest> = {}, read: Json = ANSWER, handoffContact: string | null = null) =>
+      runKnowledgeTry({ ...REQ, ...req } as KnowledgeTryRequest, { store: onlyTryItems(read).store, runner: runnerAnswering(answer).runner, log: () => undefined, handoffContact });
+    // A confirmation: its body and its button labels.
+    const stop = await t({ action: 'stop', reply: '' }, { chat: [{ from: 'candidate', text: 'please stop messaging me' }] });
+    if ('error' in stop) throw new Error('unexpected');
+    expect(stop.outcome).toBe('buttons');
+    expect(stop.messages.length).toBe(1);
+    expect(stop.messages[0]!.by).toBe('code');
+    expect(stop.messages[0]!.kind).toBe('confirm');
+    expect(stop.messages[0]!.buttons!.length).toBeGreaterThan(0);
+    // A model failure: the fixed fallback line itself, and why in plain words.
+    const fail = await runKnowledgeTry(REQ, { store: onlyTryItems().store, runner: { runDeepseek: async () => 'not json' }, log: () => undefined });
+    if ('error' in fail) throw new Error('unexpected');
+    expect(fail.outcome).toBe('fallback');
+    expect(fail.messages.map((m) => [m.by, m.kind])).toEqual([['code', 'fallback']]);
+    expect(fail.fallback_reason).toMatch(/could not be used/);
+    // The handoff contact the sender adds to the fixed lines shows the same.
+    const unknown = await t({ action: 'unknown', reply: '' }, {}, ANSWER, 'the hiring desk');
+    if ('error' in unknown) throw new Error('unexpected');
+    expect(unknown.messages).toEqual([{ by: 'code', kind: 'no_detail', text: expect.stringContaining('the hiring desk') }]);
+    // Lexy's link: the model's words, then the link message with a sample address, marked as a sample.
+    const link = await t({ action: 'send_link', reply: 'Here is the booking page.' }, { bot: 'lexy', lexy_status: 'not_booked', christy_situation: undefined, chat: [{ from: 'candidate', text: 'Where do I book?' }] });
+    if ('error' in link) throw new Error('unexpected');
+    expect(link.outcome).toBe('booking_link');
+    expect(link.messages.map((m) => [m.by, m.kind])).toEqual([['bot', 'chat'], ['code', 'booking_link']]);
+    expect(link.messages[1]).toMatchObject({ sample: true, text: expect.stringContaining('https://booking-link.example/book') });
+    expect(link.messages[1]!.note).toMatch(/Sample address/);
+    // Call me now: the offer and its one button.
+    const offer = await t({ action: 'now', reply: '' }, { tap: true, chat: [{ from: 'candidate', text: 'Please call me now, I am free.' }] });
+    if ('error' in offer) throw new Error('unexpected');
+    expect(offer.outcome).toBe('call_now_offer');
+    expect(offer.messages).toEqual([expect.objectContaining({ by: 'code', kind: 'call_now_offer', buttons: ['Call me now'] })]);
+    // No message ever carries a "(...)" placeholder or a code.
+    for (const r of [stop, fail, unknown, link, offer]) {
+      for (const m of r.messages) expect(m.text).not.toMatch(/^\(|filter_|model_|handoff/);
+    }
+  });
+
+  it('fix round: the same text as the previous message is swapped by the worker, and pay is not sent twice', async () => {
+    const read: Json = { ...ANSWER, pay_allowed: true, items: [...(ANSWER.items as unknown[]), { id: id(3), heading: 'pay', kind: 'note', question: null, text: 'Fixed pay is 4.5 LPA.', is_pay: true }] };
+    const again = await runKnowledgeTry({ ...REQ, chat: [{ from: 'bot', text: 'The office is in HSR Layout, Bengaluru.' }, { from: 'candidate', text: 'Where again?' }] }, {
+      store: onlyTryItems().store, runner: runnerAnswering({ action: 'reply', reply: 'The office is in HSR Layout, Bengaluru.' }).runner, log: () => undefined,
+    });
+    if ('error' in again) throw new Error('unexpected');
+    expect(again.outcome).toBe('no_detail');
+    expect(again.messages[0]!.text).not.toBe('The office is in HSR Layout, Bengaluru.');
+    const twice = await runKnowledgeTry({ ...REQ, chat: [{ from: 'bot', text: 'Sure. Fixed pay is 4.5 LPA.' }, { from: 'candidate', text: 'What is the salary?' }] }, {
+      store: onlyTryItems(read).store, runner: runnerAnswering({ action: 'unknown', reply: '' }).runner, log: () => undefined,
+    });
+    if ('error' in twice) throw new Error('unexpected');
+    expect(twice.pay_item_id).toBeNull();
+    expect(twice.messages).toEqual([{ by: 'code', kind: 'chat', text: 'The pay details are in my message just above.' }]);
+    expect(twice.pay_reason).toBe('Not sent again: the previous message already had the Pay text.');
+    const notPay = await runKnowledgeTry({ ...REQ, chat: [{ from: 'candidate', text: 'Is the shift timing fixed?' }] }, {
+      store: onlyTryItems(read).store, runner: runnerAnswering({ action: 'reply', reply: 'Yes, shifts are 10 AM to 7 PM.' }).runner, log: () => undefined,
+    });
+    if ('error' in notPay) throw new Error('unexpected');
+    expect(notPay.messages).toEqual([{ by: 'bot', kind: 'chat', text: 'Yes, shifts are 10 AM to 7 PM.' }]);
+    expect(notPay.pay_reason).toBe("Not sent: the candidate's message is not a question about pay.");
   });
 });

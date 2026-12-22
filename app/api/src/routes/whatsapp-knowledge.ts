@@ -33,7 +33,14 @@ import {
   knowledgeWebsite,
   type KnowledgeHeading,
 } from '../integrations/whatsapp/knowledge.js';
-import { checkKnowledgeText, KNOWLEDGE_BLOCK_MESSAGES, KNOWLEDGE_WRONG_HEADING_INTERVIEW, type KnowledgeBlockReason } from '../integrations/whatsapp/knowledge-check.js';
+import {
+  checkKnowledgeText,
+  cleanKnowledgeText,
+  KNOWLEDGE_BLOCK_MESSAGES,
+  KNOWLEDGE_CANDIDATE_NAME_MESSAGE,
+  KNOWLEDGE_WRONG_HEADING_INTERVIEW,
+  type KnowledgeBlockReason,
+} from '../integrations/whatsapp/knowledge-check.js';
 import { createSupabaseKnowledgeStore, type KnowledgeRole, type KnowledgeStore } from '../integrations/whatsapp/knowledge-store.js';
 import { runKnowledgeTry } from '../integrations/whatsapp/knowledge-try.js';
 import type { DeepseekRunner } from '../lib/deepseek.js';
@@ -68,14 +75,19 @@ export const KNOWLEDGE_QUESTIONS_WINDOW_DAYS = 30;
 const UUID = z.string().uuid();
 const VERSION = z.number().int().min(0).max(2_147_483_647);
 const CURSOR = z.string().regex(/^[A-Za-z0-9_\-:.=+/]{1,200}$/);
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
-const TEXT = (max: number) => z.string().trim().min(1).max(max).refine((t) => !CONTROL.test(t));
+/**
+ * Fix round (review M5 and the database fix round, item 3): a text is CLEANED before it is checked and saved
+ * (`cleanKnowledgeText`: control, zero-width, direction and bidi characters removed, as 0238's
+ * whatsapp_knowledge_text_has_hidden refuses them; U+200C / U+200D kept for Indian scripts), so what is saved
+ * is the clean text and SQL never sees one. Lengths count the clean text.
+ */
+const TEXT = (max: number) => z.string().max(max * 2).transform(cleanKnowledgeText).pipe(z.string().min(1).max(max));
 const HEADING = z.enum(KNOWLEDGE_HEADINGS as unknown as [KnowledgeHeading, ...KnowledgeHeading[]]);
 const BOT = z.enum(['christy', 'lexy', 'both']);
 /** A question: null or text up to 300; an empty one is a note (null). */
 const QUESTION = z.union([z.null(), z.string().max(KNOWLEDGE_QUESTION_MAX * 2)])
-  .transform((q) => (q === null ? null : q.trim() === '' ? null : q.trim()))
-  .refine((q) => q === null || (Array.from(q).length <= KNOWLEDGE_QUESTION_MAX && !CONTROL.test(q)));
+  .transform((q) => (q === null ? null : cleanKnowledgeText(q) === '' ? null : cleanKnowledgeText(q)))
+  .refine((q) => q === null || Array.from(q).length <= KNOWLEDGE_QUESTION_MAX);
 
 const itemFields = {
   bot: BOT,
@@ -146,9 +158,13 @@ function fail(res: Response, http: number, error: KnowledgeError['error'], extra
   return res.status(http).json({ error, ...extra } satisfies KnowledgeError);
 }
 
-function blockOf(reason: string, field: unknown, heading?: string): KnowledgeBlock | null {
+function blockOf(reason: string, field: unknown, heading?: string, fromSql = false): KnowledgeBlock | null {
   if (!(reason in KNOWLEDGE_BLOCK_MESSAGES)) return null;
   const r = reason as KnowledgeBlockReason;
+  // Database fix round, item 2: SQL's own person_name is always the source candidate's name.
+  if (fromSql && r === 'person_name') {
+    return { reason: r, field: field === 'question' ? 'question' : 'body', message: KNOWLEDGE_CANDIDATE_NAME_MESSAGE, about: 'candidate_name' };
+  }
   return {
     reason: r,
     field: field === 'question' ? 'question' : 'body',
@@ -175,7 +191,7 @@ function sqlFailure(res: Response, j: Json, what: KnowledgeError['what'] = 'item
       return fail(res, 409, 'invalid_state');
     case 'blocked_text': {
       const reasons = arr(j.reasons)
-        .map((r) => (typeof r === 'string' ? blockOf(r, 'body', heading) : blockOf(String(obj(r).reason), obj(r).field, heading)))
+        .map((r) => (typeof r === 'string' ? blockOf(r, 'body', heading, true) : blockOf(String(obj(r).reason), obj(r).field, heading)))
         .filter((b): b is KnowledgeBlock => b !== null);
       return fail(res, 422, 'blocked_text', { reasons });
     }
@@ -301,7 +317,11 @@ export function normalizeWebsite(raw: string | null): { ok: true; value: string 
   const m = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(.*)$/.exec(t);
   if (m === null) return { ok: false };
   const value = `${m[1].toLowerCase()}://${m[2].toLowerCase()}${m[3]}`;
-  return knowledgeWebsite(value) === value ? { ok: true, value } : { ok: false };
+  if (knowledgeWebsite(value) !== value) return { ok: false };
+  // Database fix round, item 5 (as 0238 refuses them): a punycode label (a look-alike name), a host whose last
+  // part is all digits (an IP address), and "//" after the host.
+  if (/^https:\/\/(?:[^/]*\.)?xn--/.test(value) || /^https:\/\/[^/]*\.[0-9]+(?:\/|$)/.test(value) || /^https:\/\/.+\/\//.test(value)) return { ok: false };
+  return { ok: true, value };
 }
 
 let lazyTryRunner: Pick<DeepseekRunner, 'runDeepseek'> | null = null;
@@ -446,6 +466,8 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
     const found = await s.item(id);
     if (sqlFailure(res, found, 'item')) return;
     const working = itemOf(found.item);
+    // Fix round (review M3): the text checked must be the text the caller saw; an edit since then is a conflict.
+    if (working.version !== b.expected_version) return fail(res, 409, 'version_conflict', { version: working.version });
     const blocked = checkKnowledgeText({ heading: working.heading, bot: working.bot, question: working.question, body: working.body });
     if (blocked.length > 0) return fail(res, 422, 'blocked_text', { reasons: blocked });
     const j = await s.makeLive(id, b.expected_version, actorOf(req), roleOf(req), nowIso());
@@ -544,7 +566,12 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
     if (b === null) return fail(res, 400, 'invalid_request');
     const s = store();
     // Try it gets ONE read and nothing else: it cannot write.
-    const out = await runKnowledgeTry(b, { store: { tryItems: (bot, job, drafts) => s.tryItems(bot, job, drafts) }, runner: tryRunner() });
+    const out = await runKnowledgeTry(b, {
+      store: { tryItems: (bot, job, drafts) => s.tryItems(bot, job, drafts) },
+      runner: tryRunner(),
+      // The sender adds the handoff contact to the fixed no-detail and fallback lines; Try it shows them the same.
+      handoffContact: config().handoffContact,
+    });
     if ('error' in out) return out.error === 'not_found' ? fail(res, 404, 'not_found', { what: 'job' }) : fail(res, 503, 'knowledge_unavailable');
     return res.json(out);
   }));

@@ -21,7 +21,7 @@ import { renderReply, templateKeyOf } from './render.js';
 import type { ClaimedLexyChat, LexyStore } from './store.js';
 import { candidateAsked } from './chat.js';
 import { chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
-import { knowledgeUnreadCode, type TurnKnowledge } from './knowledge.js';
+import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
 const MEDIA_WORDS = '(sent a voice note, picture or file)';
@@ -184,7 +184,9 @@ export async function runLexyChatTick(deps: {
         knowledge = await deps.knowledgeFor(item.invite_id);
       } catch (err) {
         knowledge = undefined;
-        deps.log?.('whatsapp_lexy_chat_knowledge_unread', { code: knowledgeUnreadCode(err) });
+        // Fix round (review minor 9): `not_deployed` (before 0238 is applied) at most once a minute.
+        const code = knowledgeUnreadCode(err);
+        if (knowledgeUnreadLogDue('whatsapp_lexy_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_lexy_chat_knowledge_unread', { code });
       }
     }
     const input = lexyChatInput(item, knowledge);

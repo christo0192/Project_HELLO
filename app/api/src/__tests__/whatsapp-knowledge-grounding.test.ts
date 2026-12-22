@@ -9,9 +9,9 @@
  * Every person, job and text is invented.
  */
 import { describe, expect, it } from 'vitest';
-import { PAY_NOTE, filterReply, proposeChatReply, type ChatInput } from '../integrations/whatsapp/chat.js';
+import { PAY_NOTE, asksForPay, filterReply, proposeChatReply, type ChatInput } from '../integrations/whatsapp/chat.js';
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
-import { turnKnowledgeFrom, type TurnKnowledge } from '../integrations/whatsapp/knowledge.js';
+import { KNOWLEDGE_PAY_SENT_NOTE, turnKnowledgeFrom, type TurnKnowledge } from '../integrations/whatsapp/knowledge.js';
 import { filterLexyReply, proposeLexyReply, type LexyChatInput } from '../integrations/whatsapp/lexy-chat.js';
 import { settleArgs } from '../integrations/whatsapp/lexy-chat-worker.js';
 import { websiteLine } from '../integrations/whatsapp/texts.js';
@@ -64,6 +64,21 @@ describe('M057 grounding: knowledge is a fact source, never a money source', () 
     expect(filterReply("I'll call you after 11 AM.", HOURS, JD, CALL, undefined, kText)).toBe('filter_time');
   });
 
+  it('fix round (review B1): money written in ANY knowledge item is never a money source, for either bot', () => {
+    // The review's two knowledge sentences (saved under a non-Pay heading before the save check was widened).
+    for (const [kText, replies] of [
+      ['Freshers get 30,000 to 35,000.', ['Freshers ko 30,000 se 35,000 milega.', 'You will get 30,000 to 35,000 every month.']],
+      ['New joiners start with 28000 to 32000.', ['Aapko har mahine 28000 se 32000 milenge.']],
+    ] as const) {
+      for (const reply of replies) {
+        expect([reply, filterReply(reply, HOURS, JD, CALL, undefined, kText)]).toEqual([reply, 'filter_money']);
+        expect([reply, filterLexyReply(reply, { jobDescription: JD, knowledge: [kText] })]).toEqual([reply, 'filter_money']);
+      }
+    }
+    // A non-money number from knowledge is still fine in a sentence that is not about money.
+    expect(filterReply('We have 1500 learners on the programme.', HOURS, JD, CALL, undefined, 'We have 1500 learners on the programme.')).toBeNull();
+  });
+
   it('money written in knowledge is never a money source', () => {
     const kText = 'Incentives are paid every month, up to 20000.';
     expect(filterReply('Incentives go up to 20000 every month.', HOURS, JD, CALL, undefined, kText)).toBe('filter_money');
@@ -87,6 +102,53 @@ describe('M057 grounding: knowledge is a fact source, never a money source', () 
 
 describe('M057 pay: code sends the Pay item word for word', () => {
   const payK = k({ payText: PAY, payItemId: id(9) });
+
+  it('fix round (review B2): the pay line goes only on a real pay question or request', () => {
+    const pay = [
+      'What is the salary?', 'How much will I get?', "What's the CTC for this role?", 'Salary?', 'Can you tell me the in-hand salary?',
+      'How much are the incentives?', 'What is the package?', 'Is there any stipend during training?',
+      'Salary kitni hai?', 'Kitna milega?', 'Package kya hai?', 'In hand kitna aayega?',
+      '\u0938\u0948\u0932\u0930\u0940 \u0915\u093f\u0924\u0928\u0940 \u0939\u0948?', '\u0935\u0947\u0924\u0928 \u0915\u093f\u0924\u0928\u093e \u092e\u093f\u0932\u0947\u0917\u093e?', '\u0915\u093f\u0924\u0928\u093e \u092a\u0948\u0938\u093e \u092e\u093f\u0932\u0947\u0917\u093e?',
+    ];
+    const notPay = [
+      'Is the shift timing fixed?', 'Are the week offs variable?', 'Ok thanks for the salary info', 'Is the training package online?',
+      'Do I need to pay any fee for the training?', 'Is there a fixed target for calls?', 'Thank you, the salary is fine for me.',
+      'How long is the interview?', 'Shift fixed hai kya?', 'Week off variable hai?', 'Office kitna door hai metro se?',
+      'Kitna time milega interview ke liye?', '\u0936\u093f\u092b\u094d\u091f \u0915\u093e \u0938\u092e\u092f \u0915\u094d\u092f\u093e \u0939\u0948?',
+      '\u0911\u092b\u093f\u0938 \u0915\u0939\u093e\u0901 \u0939\u0948?', '\u0927\u0928\u094d\u092f\u0935\u093e\u0926, \u0938\u0948\u0932\u0930\u0940 \u0915\u0940 \u091c\u093e\u0928\u0915\u093e\u0930\u0940 \u092e\u093f\u0932 \u0917\u0908\u0964',
+    ];
+    expect(pay.length).toBe(15);
+    expect(notPay.length).toBe(15);
+    for (const t of pay) expect([t, asksForPay(t)]).toEqual([t, true]);
+    for (const t of notPay) expect([t, asksForPay(t)]).toEqual([t, false]);
+  });
+
+  it('fix round (review B2): the review\'s three cases', async () => {
+    const shiftK = k({ payText: PAY, payItemId: id(9), items: [item(5, 'Shifts are 10 AM to 7 PM, Monday to Saturday.', 'timings')] });
+    // 1. "Is the shift timing fixed?": the model's correct answer is sent, without the pay line.
+    const shift = await proposeChatReply(christy('Is the shift timing fixed?', shiftK), { runner: answering({ action: 'reply', reply: 'Yes, the shift is fixed: 10 AM to 7 PM, Monday to Saturday.' }) });
+    expect(shift).toEqual({ kind: 'reply', text: 'Yes, the shift is fixed: 10 AM to 7 PM, Monday to Saturday.' });
+    // 2. "Are the week offs variable?": no pay line.
+    const off = await proposeLexyReply(lexy('Are the week offs variable?', payK), { runner: answering({ action: 'reply', reply: 'Week offs are on Sunday.' }) });
+    expect(off).toEqual({ kind: 'reply', text: 'Week offs are on Sunday.' });
+    // 3. A thank-you after the pay line went: the line does not go again.
+    const thanks: ChatInput = { ...christy('Ok thanks for the salary info', payK), chat: [
+      { from: 'christy', text: 'Hi {name}, this is Christy from Interview Kickstart.' }, { from: 'candidate', text: 'What is the salary?' },
+      { from: 'christy', text: PAY }, { from: 'candidate', text: 'Ok thanks for the salary info' },
+    ] };
+    const seen: string[] = [];
+    const r = await proposeChatReply(thanks, { runner: { runDeepseek: async (prompt: string) => { seen.push(prompt); return JSON.stringify({ action: 'reply', reply: 'You are welcome!' }); } } });
+    expect(r).toEqual({ kind: 'reply', text: 'You are welcome!' });
+    expect(JSON.parse(seen[0]).notes).toEqual([KNOWLEDGE_PAY_SENT_NOTE]);
+    // The same pay question again right after the line: a short pointer, not the line twice.
+    const again: ChatInput = { ...thanks, chat: [...thanks.chat.slice(0, 3), { from: 'candidate', text: 'What is the salary?' }] };
+    expect(await proposeChatReply(again, { runner: answering({ action: 'unknown', reply: '' }) })).toEqual({ kind: 'reply', text: 'The pay details are in my message just above.' });
+    const lexyAgain: LexyChatInput = { ...lexy('What is the salary?', payK), chat: [{ from: 'lexy', text: `Sure. ${PAY}` }, { from: 'candidate', text: 'Kitna milega?' }] };
+    expect(await proposeLexyReply(lexyAgain, { runner: answering({ action: 'unknown', topic: 'salary', reply: '' }) })).toEqual({ kind: 'reply', text: 'Pay ki details mere upar wale message mein hain.' });
+    // Only money sentences are dropped from her words: an answer about timings stays.
+    expect(await proposeChatReply(christy('What is the salary and the shift timing?', shiftK), { runner: answering({ action: 'reply', reply: 'The shift is 10 AM to 7 PM. The pay is good.' }) }))
+      .toEqual({ kind: 'reply', text: `The shift is 10 AM to 7 PM. ${PAY}`, pay: true });
+  });
 
   it('pay turn: the pay item is sent word for word after the model\'s checked words', async () => {
     expect(await proposeChatReply(christy('What is the salary? And is there a cafeteria?', payK), { runner: answering({ action: 'reply', reply: 'There is a cafeteria in the office.' }) }))
@@ -171,6 +233,33 @@ describe('M057 website: code writes the line', () => {
       runner: answering({ action: 'website', reply: 'Yes, we are real.' }),
     });
     expect(both).toEqual({ kind: 'reply', text: `Yes, we are real. ${PAY}\n${websiteLine('en', SITE)}`, pay: true, website: true });
+  });
+
+  it('fix round (review M4): the website line only when asked for, never on another answer, never twice in a row', async () => {
+    const siteK = k({ website: SITE, items: [item(5, 'Shifts are 10 AM to 7 PM, Monday to Saturday.', 'timings')] });
+    // The model picks `website` on a timings question: her words go alone.
+    expect(await proposeChatReply(christy('What are the timings?', siteK), { runner: answering({ action: 'website', reply: 'The shift is 10 AM to 7 PM.' }) }))
+      .toEqual({ kind: 'reply', text: 'The shift is 10 AM to 7 PM.' });
+    expect(await proposeLexyReply(lexy('What are the timings?', siteK), { runner: answering({ action: 'website', reply: 'Shifts are in the day.' }) }))
+      .toEqual({ kind: 'reply', text: 'Shifts are in the day.' });
+    // Asked for the website: code adds the line even when the model just replied.
+    expect(await proposeChatReply(christy('What is your website?', siteK), { runner: answering({ action: 'reply', reply: 'Sure.' }) }))
+      .toEqual({ kind: 'reply', text: `Sure.\n${websiteLine('en', SITE)}`, website: true });
+    // Right after the line went: not again.
+    const again: ChatInput = { ...christy('Is this genuine?', siteK), chat: [{ from: 'christy', text: `Sure.\n${websiteLine('en', SITE)}` }, { from: 'candidate', text: 'Is this genuine?' }] };
+    expect(await proposeChatReply(again, { runner: answering({ action: 'website', reply: 'Yes, this is Interview Kickstart.' }) }))
+      .toEqual({ kind: 'reply', text: 'Yes, this is Interview Kickstart.' });
+    // Lexy (review minor 6): a "no detail" answer with the website keeps its no-detail line and the listing.
+    const lx = await proposeLexyReply(lexy('What is the website and how long is the interview?', siteK), { runner: answering({ action: 'unknown', topic: 'interview', reply: '' }) });
+    expect(lx).toEqual({ kind: 'unknown', topic: 'interview', text: websiteLine('en', SITE) });
+  });
+
+  it('fix round (review minor 3): a call fact never grounds an interview claim, nor the reverse', () => {
+    expect(filterLexyReply('The interview takes about 10 minutes.', { jobDescription: JD, knowledge: ['The call takes about 10 minutes.'] })).toBe('filter_unapproved_fact');
+    expect(filterLexyReply('The interview takes about 20 minutes.', { jobDescription: JD, knowledge: ['The interview takes about 20 minutes.'] })).toBeNull();
+    expect(filterReply('The call is in English.', HOURS, JD, CALL, undefined, 'The interview is in English.')).toBe('filter_call_fact');
+    expect(filterReply('The call takes about 20 minutes.', HOURS, JD, CALL, undefined, 'The interview takes about 20 minutes.')).toBe('filter_call_fact');
+    expect(filterReply('The call takes about 10 minutes.', HOURS, JD, CALL, undefined, 'The call takes about 10 minutes.')).toBeNull();
   });
 
   it('a pay or website reply equal to the previous message is not swapped for the no-detail line (both workers)', async () => {

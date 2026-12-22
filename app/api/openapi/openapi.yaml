@@ -18003,6 +18003,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18102,6 +18103,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18145,6 +18147,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18242,6 +18245,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18285,6 +18289,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18316,6 +18321,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18347,6 +18353,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18450,6 +18457,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18493,6 +18501,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18524,6 +18533,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18555,6 +18565,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18586,6 +18597,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18685,6 +18697,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18728,6 +18741,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18759,6 +18773,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18790,6 +18805,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18821,6 +18837,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18919,6 +18936,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18962,6 +18980,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -18993,6 +19012,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19024,6 +19044,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19123,6 +19144,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19166,6 +19188,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19197,6 +19220,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19228,6 +19252,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19319,6 +19344,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19362,6 +19388,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19449,6 +19476,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19492,6 +19520,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19539,6 +19568,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
         '400':
           description: invalid_request (a bad body, query or path); never echoes the input.
           content:
@@ -19563,6 +19593,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19606,6 +19637,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19691,6 +19723,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19734,6 +19767,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19794,6 +19828,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19837,6 +19872,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19868,6 +19904,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19930,6 +19967,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -19973,6 +20011,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -20004,6 +20043,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -20078,6 +20118,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -20121,6 +20162,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -20152,6 +20194,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -20200,7 +20243,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [outcome, messages, items_given, pay_item_id, website_sent, dropped, would_list_question, ms, prompt_version, enabled]
+                required: [outcome, messages, items_given, pay_item_id, website_sent, dropped, would_list_question, ms, prompt_version, enabled, pay_reason, website_reason, fallback_reason]
                 properties:
                   outcome: { type: string, enum: [reply, no_detail, buttons, call_now_offer, booking_link, fallback] }
                   messages:
@@ -20208,10 +20251,15 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [by, text]
+                      required: [by, text, kind]
                       properties:
                         by: { type: string, enum: [bot, code] }
                         text: { type: string }
+                        kind: { type: string, enum: [chat, no_detail, fallback, confirm, call_now_offer, booking_link] }
+                        buttons: { type: array, items: { type: string } }
+                        sample: { type: boolean, enum: [true] }
+                        note: { type: string }
+                        added: { type: array, items: { type: string, enum: [pay, website] } }
                   items_given:
                     type: array
                     items:
@@ -20238,6 +20286,9 @@ paths:
                   ms: { type: integer }
                   prompt_version: { type: string }
                   enabled: { type: boolean }
+                  pay_reason: { type: string }
+                  website_reason: { type: string }
+                  fallback_reason: { type: string, nullable: true }
         '400':
           description: invalid_request (a bad body, query or path); never echoes the input.
           content:
@@ -20262,6 +20313,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -20305,6 +20357,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }
@@ -20342,6 +20395,7 @@ paths:
                         reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
                         field: { type: string, enum: [question, body] }
                         message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
                   reason: { type: string, enum: [pool, too_many_items] }
                   bot: { type: string, enum: [christy, lexy] }
                   job_mapping_id: { type: string, format: uuid, nullable: true }

@@ -72,6 +72,11 @@ export interface KnowledgeTrace {
 export const KNOWLEDGE_RULE_CHRISTY = 'Facts from the hiring team are in "knowledge". When the candidate asks about one, answer from it as written (you may translate it, never add to it). For what it says it wins over rules 4, 5 and 9, but the call facts and "call_status" win over it on how and when you call. Never promise anything from it.';
 export const KNOWLEDGE_RULE_LEXY = 'Facts from the hiring team are in "knowledge". Use them like "approved_answers": as written (you may translate them), never add to them. Your "facts" win over them on booking, joining, moving or cancelling the interview. Never promise anything from them.';
 export const KNOWLEDGE_PAY_NOTE = 'Pay question: the system sends the approved pay line right after your words. Do not mention pay, money or any amount yourself; answer only the other parts of the message, or leave "reply" empty.';
+/**
+ * Fix round (review B2): the candidate speaks of pay again right after the pay line went (a thank-you, or the
+ * same question): the line is not sent twice; she points to it in a few words, or just answers the rest.
+ */
+export const KNOWLEDGE_PAY_SENT_NOTE = 'Pay: your previous message already gave the approved pay line. Do not repeat it or state any amount; if they ask about pay again, point to that message in a few words, otherwise just answer the rest.';
 export const WEBSITE_RULE = 'For our official website, or when the candidate asks whether we are real, you may use action "website": the system sends the official address after your words. Never write a web address yourself.';
 export const LEXY_BOOKING_GENUINE_FACT = 'The booking link in your messages is the official Interview Kickstart booking page.';
 
@@ -84,11 +89,16 @@ export function knowledgeWebsite(value: unknown): string | null {
   return typeof value === 'string' && value.length <= 200 && WEBSITE.test(value) ? value : null;
 }
 
-/** A text as the model and the filters read it: NFC, no control character but the line break, trimmed. */
+/**
+ * A text as the model and the filters read it: NFC, no control character but the line break, trimmed. Fix
+ * round (review M5): zero-width, direction and bidi characters are removed too (the save already removes
+ * them; this is defence in depth for the Pay line, which goes to the candidate word for word).
+ */
 function clean(value: string): string {
   return value
     .normalize('NFC')
     .replace(/\r\n?/g, '\n')
+    .replace(/[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, '')
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
     .replace(/[ \t]+/g, ' ')
     .replace(/ *\n */g, '\n')
@@ -228,6 +238,43 @@ export function knowledgeReader(
       if (timer !== undefined) clearTimeout(timer);
     }
   };
+}
+
+const CALL_TALK = /\b(?:call|calls|calling|phone|screening)\b|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928/i;
+const INTERVIEW_TALK = /\b(?:interviews?|google meet|meet link|lexy)\b|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942/i;
+
+/**
+ * Fix round (review minor 3): the knowledge sentences that may ground ONE bot's claims. A sentence only about
+ * the interview (Lexy's) never grounds Christy's call facts, and one only about the phone call (Christy's)
+ * never grounds Lexy's interview facts, even in an item written for both bots. A sentence about both stays.
+ */
+export function knowledgeFactsFor(text: string, bot: 'christy' | 'lexy'): string {
+  if (typeof text !== 'string' || text === '') return '';
+  return text
+    .split(/\n+|(?<=[.!?\u0964])\s+/)
+    .filter((s) => {
+      const call = CALL_TALK.test(s);
+      const interview = INTERVIEW_TALK.test(s);
+      return bot === 'christy' ? !(interview && !call) : !(call && !interview);
+    })
+    .join('\n');
+}
+
+const unreadLogAt = new Map<string, number>();
+/**
+ * Fix round (review minor 9): between the API deploy and 0238 being applied every turn's read answers
+ * `not_deployed`; that log goes at most once a minute per worker. Every other code is logged each time.
+ */
+export function knowledgeUnreadLogDue(event: string, code: string, nowMs: number): boolean {
+  if (code !== 'not_deployed') return true;
+  const last = unreadLogAt.get(event);
+  if (last !== undefined && nowMs >= last && nowMs - last < 60_000) return false;
+  unreadLogAt.set(event, nowMs);
+  return true;
+}
+/** Tests only: forget when the last `not_deployed` log went. */
+export function resetKnowledgeUnreadLog(): void {
+  unreadLogAt.clear();
 }
 
 /** The log code of a failed read. */

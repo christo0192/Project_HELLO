@@ -16,7 +16,10 @@ import { createWhatsappKnowledgeRouter } from '../routes/whatsapp-knowledge.js';
 import { sharedViewerGate } from '../lib/shared-viewer-routes.js';
 import { viewerReadOnly } from '../lib/rbac.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
-import type { KnowledgeStore } from '../integrations/whatsapp/knowledge-store.js';
+import { createSupabaseKnowledgeStore, type KnowledgeStore } from '../integrations/whatsapp/knowledge-store.js';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Json } from '../integrations/whatsapp/store.js';
 
 const ADMIN = '0f000000-0000-4000-8000-0000000000a1';
@@ -343,5 +346,101 @@ describe('M057 routes: checks and status mapping', () => {
     // A store that throws is a closed 503 as well.
     const t = fakeStore({ list: () => { throw new Error('boom'); } });
     expect((await request(appAs(AS.admin, t.store)).get(`${P}/items`)).body).toEqual({ error: 'knowledge_unavailable' });
+  });
+});
+
+describe('M057 routes: API fix round', () => {
+  it('hidden characters are removed before the check and the clean text is saved (review M5)', async () => {
+    const s = fakeStore();
+    const r = await request(appAs(AS.admin, s.store)).post(`${P}/items`).send({
+      bot: 'christy', job_mapping_id: JOB, heading: 'location', question: 'Wh\u200bere is it?\u202e', body: 'The office\u200b is in\t HSR\ufeff Layout.\u0007',
+    });
+    expect(r.status).toBe(201);
+    expect(s.calls[0]![1][0]).toMatchObject({ question: 'Where is it?', body: 'The office is in  HSR Layout.' });
+    // Zero-width inside a word cannot hide it from the check.
+    const hidden = await request(appAs(AS.admin, s.store)).post(`${P}/check`).send({ heading: 'after', bot: 'both', question: null, body: 'Res\u200bults come in 2 days.' });
+    expect(hidden.body.blocked.map((b: { reason: string }) => b.reason)).toContain('results');
+  });
+
+  it('SQL\'s own person_name (the source candidate\'s name) has its own message (database fix round 2)', async () => {
+    const s = fakeStore({ save: () => ({ status: 'blocked_text', reasons: ['person_name'] }) });
+    const r = await request(appAs(AS.admin, s.store)).post(`${P}/items`).send({ bot: 'christy', job_mapping_id: JOB, heading: 'location', question: null, body: 'Near the metro.', source_question_id: QUESTION });
+    expect([r.status, r.body]).toEqual([422, { error: 'blocked_text', reasons: [
+      { reason: 'person_name', field: 'body', message: "This contains the candidate's name. Knowledge must not name a candidate.", about: 'candidate_name' },
+    ] }]);
+    // A resolved or old question (database fix round 1 and 6) is a 404 question.
+    const q = fakeStore({ save: () => ({ status: 'not_found', what: 'question' }), questionWords: () => ({ status: 'not_found', what: 'question' }) });
+    expect((await request(appAs(AS.admin, q.store)).post(`${P}/items`).send({ bot: 'christy', job_mapping_id: JOB, heading: 'location', question: null, body: 'Near the metro.', source_question_id: QUESTION })).body)
+      .toEqual({ error: 'not_found', what: 'question' });
+    expect((await request(appAs(AS.admin, q.store)).get(`${P}/questions/${QUESTION}/words`)).body).toEqual({ error: 'not_found', what: 'question' });
+  });
+
+  it('make live: a working copy edited since the caller read it is a 409 (review M3)', async () => {
+    const s = fakeStore({ item: () => ({ status: 'ok', item: itemJson({ version: 3 }) }) });
+    const r = await request(appAs(AS.admin, s.store)).post(`${P}/items/${ITEM}/live`).send({ expected_version: 2 });
+    expect([r.status, r.body]).toEqual([409, { error: 'version_conflict', version: 3 }]);
+    expect(s.names()).toEqual(['item']);
+  });
+
+  it('settings: punycode, an all-number host and // after the host are refused (database fix round 5)', async () => {
+    for (const website of ['https://xn--80ak6aa92e.com', 'https://www.xn--e1afmkfd.test/jobs', 'https://1.2.3.4', 'https://good.example//evil.example']) {
+      const s = fakeStore();
+      const r = await request(appAs(AS.admin, s.store)).put(`${P}/settings`).send({ enabled: true, pay_allowed: false, website, ta_access: false, expected_version: 1 });
+      expect([website, r.status, r.body]).toEqual([website, 400, { error: 'invalid_request', field: 'website' }]);
+      expect(s.names()).toEqual([]);
+    }
+  });
+});
+
+describe('M057 store: RPC names and argument names match 0238 (review minor 11)', () => {
+  const sql = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../supabase/migrations/0238_whatsapp_bot_knowledge.sql'), 'utf8');
+  const sqlParams = (fn: string): string[] => {
+    const m = new RegExp(`create or replace function screening_v2\\.${fn}\\(([^)]*)\\)`, 'i').exec(sql);
+    if (m === null) throw new Error(`${fn} not in 0238`);
+    return m[1]!.split(',').map((x) => x.trim()).filter(Boolean).map((x) => x.split(/\s+/)[0]!);
+  };
+  const oq = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../supabase/migrations/0222_whatsapp_lexy.sql'), 'utf8');
+
+  it('every store method calls the right function with exactly its parameter names, in order', async () => {
+    const rpc: Array<[string, Record<string, unknown>]> = [];
+    const client = { rpc: async (fn: string, args: Record<string, unknown>) => { rpc.push([fn, args]); return { data: { status: 'ok', items: [] }, error: null }; } };
+    const st = createSupabaseKnowledgeStore(client as never);
+    const now = '2026-12-23T05:00:00.000Z';
+    await st.overview(now);
+    await st.list('christy', JOB, false);
+    await st.save({ id: null, bot: 'christy', jobMappingId: JOB, heading: 'location', question: null, body: 'x', sourceQuestionId: null, expectedVersion: null }, ADMIN, now);
+    await st.makeLive(ITEM, 1, ADMIN, 'admin', now);
+    await st.archive(ITEM, 1, ADMIN, 'admin', now);
+    await st.restore(ITEM, REV, 1, ADMIN, now);
+    await st.history(ITEM, null, 10);
+    await st.settingsRead();
+    await st.settingsWrite(true, false, null, false, 1, ADMIN, 'admin', now);
+    await st.questions('lexy', JOB, now);
+    await st.questionWords(QUESTION, ADMIN, now);
+    await st.tryItems('christy', JOB, true);
+    await st.forThread(ITEM);
+    await st.forInvite(ITEM);
+    for (const [fn, args] of rpc) expect([fn, Object.keys(args)]).toEqual([fn, sqlParams(fn)]);
+    expect(rpc.length).toBe(14);
+    // Dismiss reuses 0222's resolver unchanged.
+    rpc.length = 0;
+    await st.questionDismiss(QUESTION, ADMIN, now);
+    const m = /create or replace function screening_v2\.whatsapp_open_question_resolve\(([^)]*)\)/i.exec(oq);
+    expect(Object.keys(rpc[0]![1])).toEqual(m![1]!.split(',').map((x) => x.trim().split(/\s+/)[0]));
+    expect(rpc[0]![1].p_op).toBe('dismiss');
+  });
+
+  it('item() reads the non-archived list (complete, at most 500), and the archived one only when asked (review M3)', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const rows = (archived: boolean) => Array.from({ length: archived ? 500 : 3 }, (_, i) => ({ id: archived ? `a-${i}` : `o-${i}` }));
+    const client = { rpc: async (_fn: string, args: Record<string, unknown>) => {
+      calls.push(args);
+      return { data: { status: 'ok', items: rows(args.p_include_archived === true), total: 600 }, error: null };
+    } };
+    const st = createSupabaseKnowledgeStore(client as never);
+    expect(await st.item('o-2')).toEqual({ status: 'ok', item: { id: 'o-2' } });
+    expect(calls).toEqual([{ p_bot: null, p_job_mapping_id: null, p_include_archived: false }]);
+    expect(await st.item('a-7')).toEqual({ status: 'not_found', what: 'item' });
+    expect(await st.item('a-7', true)).toEqual({ status: 'ok', item: { id: 'a-7' } });
   });
 });

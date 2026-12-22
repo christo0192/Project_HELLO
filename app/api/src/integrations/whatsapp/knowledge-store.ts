@@ -25,8 +25,13 @@ export interface KnowledgeSaveInput {
 export interface KnowledgeStore {
   overview(now: string): Promise<Json>;
   list(bot: 'christy' | 'lexy' | null, jobMappingId: string | null, includeArchived: boolean): Promise<Json>;
-  /** whatsapp_knowledge_list(null, null, true) filtered by id here; `{status:'not_found'}` when absent. */
-  item(id: string): Promise<Json>;
+  /**
+   * One item by id; `{status:'not_found'}` when absent. Fix round (review M3): read from the NON-archived list
+   * (at most 500 rows, the table's own cap, so it is always complete), never the archived-inclusive one, which
+   * is cut at 500 and could miss an item that exists. `includeArchived` looks in the archived-inclusive list
+   * only when the item is not among the non-archived ones (for an action that may take an archived item).
+   */
+  item(id: string, includeArchived?: boolean): Promise<Json>;
   save(w: KnowledgeSaveInput, actorId: string, now: string): Promise<Json>;
   makeLive(id: string, expectedVersion: number, actorId: string, role: KnowledgeRole, now: string): Promise<Json>;
   archive(id: string, expectedVersion: number, actorId: string, role: KnowledgeRole, now: string): Promise<Json>;
@@ -65,12 +70,18 @@ export function createSupabaseKnowledgeStore(client: SupabaseClient): KnowledgeS
   return {
     overview: (now) => call('whatsapp_knowledge_overview', { p_now: now }),
     list,
-    async item(id) {
-      const all = await list(null, null, true);
-      if (all.status !== 'ok') return all;
-      const found = (Array.isArray(all.items) ? all.items : []).find(
+    async item(id, includeArchived = false) {
+      const find = (j: Json): unknown => (Array.isArray(j.items) ? j.items : []).find(
         (i) => i !== null && typeof i === 'object' && (i as Json).id === id,
       );
+      const open = await list(null, null, false);
+      if (open.status !== 'ok') return open;
+      let found = find(open);
+      if (found === undefined && includeArchived) {
+        const all = await list(null, null, true);
+        if (all.status !== 'ok') return all;
+        found = find(all);
+      }
       return found === undefined ? { status: 'not_found', what: 'item' } : { status: 'ok', item: found };
     },
     save: (w, actorId, now) => call('whatsapp_knowledge_save', {

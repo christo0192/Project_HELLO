@@ -36,7 +36,7 @@ import {
   SCREENING_QUESTION,
   WHATSAPP_CHAT_MAX_TOKENS,
   asciiDigits,
-  asksAboutPay,
+  asksForPay,
   bareAmounts,
   chatErrorCode,
   clampChatTimeout,
@@ -45,6 +45,8 @@ import {
   isAiQuestion,
   joinKnowledgeLines,
   keepPassing,
+  knowledgeTurnOf,
+  type KnowledgePayMode,
   keepPassingSentences,
   notesFor,
   parseModelAnswer,
@@ -62,12 +64,14 @@ import {
   NAME_PLACEHOLDER,
   LEXY_LINK_LINE_1,
   chatLanguageOf,
+  payPointerText,
   websiteLine,
 } from './texts.js';
 import {
   KNOWLEDGE_RULE_LEXY,
   LEXY_BOOKING_GENUINE_FACT,
   WEBSITE_RULE,
+  knowledgeFactsFor,
   knowledgeForModel,
   sanitizeTurnKnowledge,
   type KnowledgeTrace,
@@ -238,6 +242,10 @@ interface Prepared {
   knowledge: TurnKnowledge | undefined;
   /** M057: a pay question with a Pay item to send (code sends it). */
   payTurn: boolean;
+  /** M057 fix round (review B2): which pay note goes with a live Pay item; null: today's notes. */
+  payMode: KnowledgePayMode;
+  /** M057 fix round (review M4): the candidate asked for the website or whether we are genuine. */
+  websiteTurn: boolean;
 }
 
 function prepare(input: LexyChatInput): Prepared | { code: string } {
@@ -277,10 +285,11 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
   const last = recent[recent.length - 1];
   if (!last || last.from !== 'candidate') return { code: 'no_candidate_text' };
   const knowledge = sanitizeTurnKnowledge(input.knowledge);
+  const own = recent.filter((m) => m.from === 'lexy');
   return {
     title, description, status, answers, chat: recent, latest: last.text,
     knowledge,
-    payTurn: knowledge !== undefined && knowledge.payText !== null && asksAboutPay(last.text) && !isAiQuestion(last.text),
+    ...knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text),
   };
 }
 
@@ -300,7 +309,7 @@ function lexyWebsiteOf(p: Prepared): string | null {
 
 /** M057: knowledge reached the model this turn (`-k1`). */
 function lexyKnowledgeSent(p: Prepared): boolean {
-  return lexyItemsOf(p).length > 0 || lexyWebsiteOf(p) !== null || p.payTurn;
+  return lexyItemsOf(p).length > 0 || lexyWebsiteOf(p) !== null || p.payMode !== null;
 }
 
 /** Polish round P3: a booking link is among her last messages (the code-written one). */
@@ -317,7 +326,7 @@ const MANY_PARTS = /\b(?:keep ready|be ready|prepare|preparation|bring|need to h
 function lexyNotes(p: Prepared): string[] | undefined {
   const questions = (p.latest.match(/\?/g) ?? []).length;
   const notes = [
-    ...(notesFor(p.latest, p.answers, p.payTurn) ?? []),
+    ...(notesFor(p.latest, p.answers, p.payMode ?? false) ?? []),
     ...(linkRecent(p.chat) ? [LINK_SENT_NOTE] : []),
     ...(questions >= 2 || MANY_PARTS.test(p.latest) ? [MANY_PARTS_NOTE] : []),
   ];
@@ -451,7 +460,7 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
   const source = lower(`${description}\n${answersText}`);
   // M057: knowledge as a fact source (never money, next round, promises or booking claims).
   const kText = Array.isArray(ctx.knowledge) && ctx.knowledge.length > 0
-    ? asciiDigits(ctx.knowledge.filter((x) => typeof x === 'string').join('\n').slice(0, MAX_ANSWERS_CHARS * 2))
+    ? asciiDigits(knowledgeFactsFor(ctx.knowledge.filter((x) => typeof x === 'string').join('\n').slice(0, MAX_ANSWERS_CHARS * 2), 'lexy'))
     : null;
   const factSource = kText === null ? source : lower(`${description}\n${answersText}\n${kText}`);
   const factText = kText === null ? `${description}\n${answersText}` : `${description}\n${answersText}\n${kText}`;
@@ -627,7 +636,7 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
   const polished = withoutBelowResult(await proposeLexyReplyUnpolished(input, deps, turn), input);
   let result: LexyChatResult = polished;
   try {
-    if (turn.p !== undefined && turn.p.knowledge !== undefined) result = finishLexyKnowledgeTurn(polished, turn.p, turn.website);
+    if (turn.p !== undefined && turn.p.knowledge !== undefined) result = finishLexyKnowledgeTurn(polished, turn.p);
   } catch {
     result = polished;
   }
@@ -661,14 +670,27 @@ function withoutBelowResult(result: LexyChatResult, input: LexyChatInput): LexyC
 }
 
 /** M057: Lexy's result with the code-written pay and website lines (a send_link stays one: the link follows). */
-function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared, websiteChosen: boolean): LexyChatResult {
+function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared): LexyChatResult {
   const k = p.knowledge;
   if (k === undefined) return core;
   const pay = p.payTurn && k.payText !== null;
-  const site = websiteChosen && k.website !== null;
-  if (!pay && !site) return core;
+  // Fix round (review M4): the line goes only when the candidate asked for it (code decides from their words).
+  const site = p.websiteTurn && k.website !== null;
   // A confirmation (not interested, stop) is the candidate's decision: never replaced.
   if (core.kind === 'confirm') return core;
+  if (!pay && !site) {
+    // Fix round (review B2): pay asked again right after the line went: her words, or a short pointer.
+    if (p.payMode !== 'sent' || !asksForPay(p.latest) || core.kind !== 'unknown') return core;
+    const own = joinKnowledgeLines(core.text ?? null, '', null, true).trim();
+    return { kind: 'reply', text: own !== '' ? own : payPointerText(chatLanguageOf(p.latest)) };
+  }
+  // Fix round (review minor 6): the website line with a "no detail" answer keeps it one: the no-detail line
+  // still follows and the question is still listed for staff.
+  if (core.kind === 'unknown' && !pay) {
+    const line = websiteLine(chatLanguageOf(p.latest), k.website as string);
+    const own = core.text ? joinKnowledgeLines(core.text, null, null, false) : '';
+    return { ...core, text: own !== '' ? `${own}\n${line}` : line };
+  }
   const words = core.kind === 'reply' ? core.text : core.kind === 'send_link' || core.kind === 'unknown' ? (core.text ?? null) : null;
   const text = joinKnowledgeLines(
     words,

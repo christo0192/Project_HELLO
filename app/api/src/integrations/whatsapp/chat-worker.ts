@@ -42,7 +42,7 @@ import {
   templateBodyForModelFor,
 } from './texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from './store.js';
-import { knowledgeUnreadCode, type TurnKnowledge } from './knowledge.js';
+import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
 export const CHAT_CLAIM_LIMIT = 5;
@@ -217,7 +217,9 @@ export async function runChatTick(deps: {
         knowledge = await deps.knowledgeFor(item.thread_id);
       } catch (err) {
         knowledge = undefined;
-        deps.log?.('whatsapp_chat_knowledge_unread', { code: knowledgeUnreadCode(err) });
+        // Fix round (review minor 9): `not_deployed` (before 0238 is applied) at most once a minute.
+        const code = knowledgeUnreadCode(err);
+        if (knowledgeUnreadLogDue('whatsapp_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_chat_knowledge_unread', { code });
       }
     }
     const proposal = await propose(

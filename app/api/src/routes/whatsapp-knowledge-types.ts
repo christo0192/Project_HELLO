@@ -43,7 +43,8 @@ export interface KnowledgeRevision {
 export interface KnowledgeHistory { items: KnowledgeRevision[]; next_cursor: string | null }
 
 export interface KnowledgeCheckBody { heading: KnowledgeHeading; bot: KnowledgeBot; question: string | null; body: string }
-export interface KnowledgeBlock { reason: KnowledgeBlockReason; field: 'question' | 'body'; message: string }
+/** `about`: only on the database's own `person_name` (API fix round): the name is the source candidate's, not a team member's. */
+export interface KnowledgeBlock { reason: KnowledgeBlockReason; field: 'question' | 'body'; message: string; about?: 'candidate_name' }
 export interface KnowledgeCheckResult { blocked: KnowledgeBlock[] }
 
 export interface KnowledgeQuestionRef { id: string; bot: 'christy' | 'lexy'; job_mapping_id: string | null; job_title: string | null; created_at: string }
@@ -57,13 +58,31 @@ export interface KnowledgeTryRequest {
   lexy_status?: 'not_booked' | 'booked' | 'interviewed';
   chat: Array<{ from: 'candidate' | 'bot'; text: string }>;
 }
+/**
+ * One WhatsApp message exactly as the candidate gets it (API fix round). `by`: 'bot' = it holds the model's
+ * checked words (code may have added a no-detail, pay or website line to it), 'code' = the system wrote all
+ * of it (a fixed line). `kind`: what it is. `buttons`: labels under it. `sample`: it holds a sample value (the
+ * booking page address) and `note` says so. `note`: a plain line for the tester. `added`: lines the system
+ * added at its end.
+ */
+export interface KnowledgeTryMessage {
+  by: 'bot' | 'code'; text: string;
+  kind: 'chat' | 'no_detail' | 'fallback' | 'confirm' | 'call_now_offer' | 'booking_link';
+  buttons?: string[]; sample?: true; note?: string; added?: Array<'pay' | 'website'>;
+}
 export interface KnowledgeTryResponse {
   outcome: 'reply' | 'no_detail' | 'buttons' | 'call_now_offer' | 'booking_link' | 'fallback';
-  messages: Array<{ by: 'bot' | 'code'; text: string }>;
+  messages: KnowledgeTryMessage[];
   items_given: Array<{ id: string; heading: KnowledgeHeading; label: string }>;
   pay_item_id: string | null; website_sent: boolean;
   dropped: Array<{ text: string; reason: string; message: string }>;
   would_list_question: boolean; ms: number; prompt_version: string; enabled: boolean;
+  /** Plain words: why the Pay text went or did not go (pay off in Settings, no Pay text for this job, not a pay question, already sent). */
+  pay_reason: string;
+  /** Plain words: why the website line went or did not go. */
+  website_reason: string;
+  /** Plain words: why the bot sent its standard fallback line; null when it did not. */
+  fallback_reason: string | null;
 }
 
 export interface KnowledgeError {

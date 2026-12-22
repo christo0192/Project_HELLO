@@ -13,6 +13,8 @@ import type { LexyChatInput, LexyChatResult } from '../integrations/whatsapp/lex
 import {
   KnowledgeUnreadError,
   knowledgeReader,
+  knowledgeUnreadLogDue,
+  resetKnowledgeUnreadLog,
   type TurnKnowledge,
 } from '../integrations/whatsapp/knowledge.js';
 import type { ClaimedChat, ClaimedLexyChat, Json, LexyStore, WhatsappStore } from '../integrations/whatsapp/store.js';
@@ -80,6 +82,7 @@ describe('M057 workers: one read per turn, parity on any failure', () => {
   });
 
   it('a failed or not deployed read gives today\'s input', async () => {
+    resetKnowledgeUnreadLog();
     const today = await christyRun();
     expect(today.inputs[0]).not.toHaveProperty('knowledge');
     for (const answer of [{ status: 'db_error' }, { status: 'not_deployed' }, { status: 'not_found' }, null]) {
@@ -107,7 +110,8 @@ describe('M057 workers: one read per turn, parity on any failure', () => {
     expect(undef.inputs).toEqual(without.inputs);
     expect(undef.settles).toEqual(without.settles);
 
-    // The runtime: "false" gives the workers no reader; unset (the default) and "true" give one each.
+    // The runtime: "false" gives the workers no reader; unset (the default) and "true" give one each. Fix round
+    // (review minor 4): FALSE, 0, off and no (trimmed, any case) switch it off too; anything else is on.
     const forThread = vi.fn(async (): Promise<Json> => ({ status: 'ok', enabled: true, pay_allowed: false, website: null, items: [] }));
     const forInvite = vi.fn(async (): Promise<Json> => ({ status: 'ok', enabled: true, pay_allowed: false, website: null, items: [] }));
     const env = {
@@ -123,7 +127,10 @@ describe('M057 workers: one read per turn, parity on any failure', () => {
       client: { sendTemplate: vi.fn(), sendReply: vi.fn() } as never,
       knowledgeStore: { forThread, forInvite },
     })!;
-    for (const [value, armed] of [['false', false], [undefined, true], ['true', true], ['FALSE', true]] as const) {
+    for (const [value, armed] of [
+      ['false', false], [undefined, true], ['true', true], ['FALSE', false], ['0', false], ['off', false], ['No', false],
+      [' false ', false], ['', true], ['1', true], ['yes', true],
+    ] as const) {
       ticks.christy.length = 0;
       ticks.lexy.length = 0;
       const rt = runtime(value === undefined ? {} : { WHATSAPP_KNOWLEDGE_ENABLED: value });
@@ -140,6 +147,30 @@ describe('M057 workers: one read per turn, parity on any failure', () => {
     expect(await lexyReader(id(21))).toBeUndefined();
     expect(forThread.mock.calls).toEqual([[id(20)]]);
     expect(forInvite.mock.calls).toEqual([[id(21)]]);
+  });
+
+  it('fix round (review minor 9): not_deployed is logged at most once a minute per worker; other codes every time', async () => {
+    resetKnowledgeUnreadLog();
+    let t = Date.parse('2026-12-23T05:00:00.000Z');
+    const logs: [string, Record<string, unknown>][] = [];
+    const { store } = christyStore([claimed(id(14)), claimed(id(15))]);
+    const tick = (answer: Json) => runChatTick({
+      store, dailyTurns: 300, clock: () => new Date(t), log: (e, f) => logs.push([e, f]),
+      knowledgeFor: knowledgeReader(async () => answer),
+      propose: async (): Promise<ChatResult> => ({ kind: 'reply', text: 'Near the metro.' }),
+    });
+    await tick({ status: 'not_deployed' });
+    t += 30_000;
+    await tick({ status: 'not_deployed' });
+    expect(logs).toEqual([['whatsapp_chat_knowledge_unread', { code: 'not_deployed' }]]);
+    t += 31_000;
+    await tick({ status: 'not_deployed' });
+    expect(logs.length).toBe(2);
+    await tick({ status: 'db_error' });
+    expect(logs.slice(2)).toEqual([['whatsapp_chat_knowledge_unread', { code: 'db_error' }], ['whatsapp_chat_knowledge_unread', { code: 'db_error' }]]);
+    expect(knowledgeUnreadLogDue('whatsapp_lexy_chat_knowledge_unread', 'not_deployed', t)).toBe(true);
+    expect(knowledgeUnreadLogDue('whatsapp_lexy_chat_knowledge_unread', 'not_deployed', t + 1)).toBe(false);
+    resetKnowledgeUnreadLog();
   });
 
   it('default on with no live item: one read per turn and identical propose input (parity)', async () => {

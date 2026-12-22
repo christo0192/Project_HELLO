@@ -556,8 +556,21 @@ export function createApp(opts: CreateAppOptions = {}) {
     config: strictRateLimit, prefix: 'role-jd-shorten:', useUserKey: true,
   }));
   // M057 Bot knowledge: the default bucket for the area; Try it calls the model, so the strict bucket on its
-  // POST only (20 per window per user), under its own prefix.
-  app.use('/api/bot-knowledge', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'bot-knowledge:', useUserKey: true }));
+  // POST only (20 per window per user), under its own prefix. The editor's live check (POST /check, a regex
+  // run, no database) fires on pauses while typing: its own roomier bucket, and it does not spend the area's,
+  // so typing never blocks saving (review web minor 15).
+  const botKnowledgeArea = createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'bot-knowledge:', useUserKey: true });
+  app.use('/api/bot-knowledge', (req, res, next) => {
+    if (req.method === 'POST' && req.path === '/check') {
+      next();
+      return;
+    }
+    botKnowledgeArea(req, res, next);
+  });
+  app.post('/api/bot-knowledge/check', createRateLimitMiddleware({
+    config: { ...defaultRateLimit, limit: Math.max(defaultRateLimit.limit, 300) },
+    prefix: 'bot-knowledge-check:', useUserKey: true,
+  }));
   app.post('/api/bot-knowledge/try', createRateLimitMiddleware({
     config: strictRateLimit, prefix: 'bot-knowledge-try:', useUserKey: true,
   }));

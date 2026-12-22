@@ -934,3 +934,13 @@ export function websiteLine(language: ChatLanguage, url: string): string {
   if (language === 'hi') return `हमारी आधिकारिक वेबसाइट: ${url}`;
   return `Our official website is ${url}`;
 }
+
+/**
+ * not yet confirmed (M057 fix round, review B2): pay asked again right after the pay line went and the model
+ * gave no words of its own: a short pointer instead of the line a second time.
+ */
+export function payPointerText(language: ChatLanguage): string {
+  if (language === 'hinglish') return 'Pay ki details mere upar wale message mein hain.';
+  if (language === 'hi') return 'वेतन की जानकारी मेरे ऊपर वाले संदेश में है।';
+  return 'The pay details are in my message just above.';
+}

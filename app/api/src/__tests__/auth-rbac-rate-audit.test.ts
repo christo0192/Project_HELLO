@@ -1293,6 +1293,25 @@ describe('POST /api/roles/draft is rate limited apart from the rest of /api/role
     expect(viewer.status).toBe(403);
   });
 
+  it('M057 Bot knowledge: the editor\'s live check has its own roomier bucket and does not spend the area\'s', async () => {
+    // The live check runs on every pause while typing (a regex, no database): typing must never use up the
+    // bucket that saving needs (review web minor 15).
+    const app = createAuthedApp(makeAdmin());
+    const check = await request(app)
+      .post('/api/bot-knowledge/check')
+      .set('Authorization', VALID_TOKEN)
+      .send({ heading: 'location', bot: 'both', question: null, body: 'The office is near the metro.' });
+    expect(check.status).toBe(200);
+    expect(check.headers['x-ratelimit-limit']).toBe('300');
+    const before = await request(app).get('/api/bot-knowledge/items?bot=nobody').set('Authorization', VALID_TOKEN);
+    for (let i = 0; i < 3; i += 1) {
+      await request(app).post('/api/bot-knowledge/check').set('Authorization', VALID_TOKEN).send({ heading: 'location', bot: 'both', question: null, body: 'Near the metro.' });
+    }
+    const after = await request(app).get('/api/bot-knowledge/items?bot=nobody').set('Authorization', VALID_TOKEN);
+    expect(after.headers['x-ratelimit-limit']).toBe('100');
+    expect(Number(before.headers['x-ratelimit-remaining']) - Number(after.headers['x-ratelimit-remaining'])).toBe(1);
+  });
+
   it('SCOREBAR ASK HIKU HAS THE STRICT BUCKET too, and only on its POST', async () => {
     // The same hole as Rephrase: without its own `app.post(...)` registration
     // the model-invoking metric draft silently falls back to the loose
