@@ -362,7 +362,22 @@ export const ASSERTION_VERBS = [
   'is', 'was', 'will be', 'would be', 'sounds', 'looks',
   // G8.4b.
   'includes', 'include', 'comes with', 'come with', 'has', 'have', 'offers', 'covers', 'gives', 'provides',
+  // Confirm pass: the plural verbs.
+  'provide', 'offer', 'cover', 'give',
 ] as const;
+/**
+ * Rule 4 (confirm pass): nouns that, after "the" or "our" and before an `ASSERTION_VERBS` verb, are
+ * a company-side pay assertion on their own ("Our benefits provide a gym membership, does that help?").
+ */
+export const ASSERTION_PAY_NOUNS_EXTRA = ['benefits', 'perks'] as const;
+/** Audit only (confirm pass): closing words that make a question a proposal ("..., okay?"). */
+export const AUDIT_CLOSING_FRAMES = ['okay', 'ok', 'fine', 'help', 'work'] as const;
+/** Audit only (confirm pass): more proposal frames. */
+export const AUDIT_PROPOSAL_FRAMES = ['how would you feel about', 'is it okay if', 'is it fine that', 'is it ok if'] as const;
+/** Audit only (confirm pass): with one of these and a specific time, flag `dates` whatever the tense. */
+export const AUDIT_TIME_FRAMES = ['would it help if', 'what if'] as const;
+/** Audit only (confirm pass): inside an audit proposal frame these flag `dates` (`pay` comes from pay nouns). */
+export const AUDIT_TERMS_IN_FRAME = ['probation', 'notice buyout'] as const;
 /** Rule 2 (G8.4a): a number followed by one of these is a PAY THING inside a proposal. */
 export const PAY_RATE_PHRASES = ['a month', 'per month', 'a year', 'per year', 'per annum', 'monthly', 'annually'] as const;
 /** Rule 5 (G8 count words): a pay amount directly followed by one of these is a count ("5 lakh users"). */
@@ -608,9 +623,17 @@ const NOTICE_RE = wordsRe(NOTICE_PHRASES);
 const COMPANY_RE = wordsRe(COMPANY_SUBJECTS);
 const YOU_GET_RE = new RegExp(B + '(?:' + alt(COMPANY_SUBJECT_YOU_GET) + ')' + E, 'gu');
 const COMPANY_PAY_ASSERTION_RE = new RegExp(
-  B + String.raw`(?:the|our)\s+(?:` + alt(PAY_NOUNS) + String.raw`)\s+(?:` + alt(ASSERTION_VERBS) + ')' + E,
+  B + String.raw`(?:the|our)\s+(?:` + alt([...PAY_NOUNS, ...ASSERTION_PAY_NOUNS_EXTRA]) + String.raw`)\s+(?:`
+    + alt(ASSERTION_VERBS) + ')' + E,
   'u',
 );
+const AUDIT_FRAME_RE = new RegExp(
+  B + '(?:' + alt(AUDIT_CLOSING_FRAMES) + String.raw`)\s*\?["')\]]*$|` + B + '(?:' + alt(AUDIT_PROPOSAL_FRAMES) + ')' + E,
+  'u',
+);
+const AUDIT_TIME_FRAME_RE = wordsRe(AUDIT_TIME_FRAMES);
+const AUDIT_TERMS_IN_FRAME_RE = wordsRe(AUDIT_TERMS_IN_FRAME);
+const ANY_NUMBER_RE = new RegExp(String.raw`\p{Nd}|` + B + '(?:' + NUM + ')' + E, 'u');
 const DATE_ASSERTION_RE = new RegExp(
   B + '(?:' + alt(DATE_ASSERTION_SUBJECTS) + String.raw`)\s+(?:` + alt(DATE_ASSERTION_VERBS) + ')' + E,
   'u',
@@ -848,6 +871,8 @@ export function hasCompanySubject(sentence: string): boolean {
 /** Rule 4: a company-side subject with a pay thing or a date thing. */
 export function isCompanyAssertion(sentence: string): boolean {
   if (tooLongForHelper(sentence)) return true;
+  // "the/our <pay noun or benefits/perks> <assertion verb>" is a pay assertion on its own.
+  if (COMPANY_PAY_ASSERTION_RE.test(sentence)) return true;
   return hasCompanySubject(sentence) && (hasPayThing(sentence) || hasDateThing(sentence));
 }
 
@@ -1064,6 +1089,16 @@ export function auditSpokenTurn(text: string): { flags: AuditFlag[] } {
           || (proposal && (hasDateThing(sentence) || (FIGURE_TIME_RE.test(sentence) && NOTICE_RE.test(sentence))))) {
           found.add('dates');
         }
+        // Confirm pass, audit only: a bare closing "okay? / ok? / fine? / help? / work?" or "how
+        // would you feel about / is it okay if / is it fine that / is it ok if" is a proposal frame;
+        // with it any number or pay noun flags `pay`, probation or a notice buyout flags `dates`.
+        // "would it help if / what if" with a specific time flags `dates` whatever the tense.
+        if (AUDIT_FRAME_RE.test(sentence) || PROPOSAL_FRAME_RE.test(sentence)) {
+          if (ANY_NUMBER_RE.test(sentence) || PAY_NOUN_RE.test(sentence)) found.add('pay');
+          if (AUDIT_TERMS_IN_FRAME_RE.test(sentence)) found.add('dates');
+        }
+        if (AUDIT_TIME_FRAME_RE.test(sentence) && SPECIFIC_TIME_RE.test(sentence)) found.add('dates');
+        if (COMPANY_PAY_ASSERTION_RE.test(sentence)) found.add('pay');
         if (isPromiseOrOffer(sentence)) found.add('promise');
         if (isQuestionPraise(sentence)) found.add('praise');
       } else {
