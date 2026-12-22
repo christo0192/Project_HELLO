@@ -72,11 +72,28 @@ export const AUTO_WORDS = {
   fillsItself: 'Fills itself',
   handEdit: ERROR_WORDS.auto_bucket,
   paused: 'The owner no longer has access, so nobody is listed.',
+  /** The same, said to the owner: it is their own access that went. */
+  pausedOwner: 'You no longer have access to candidates, so nobody is listed.',
   ownerChange: 'To change the filters, delete this bucket and save a new one.',
   nobody: 'Nobody matches these filters right now.',
   notInBucket: 'This person is not in this bucket.',
+  /** The bucket itself no longer opens for this person (deleted, or no longer shared). */
+  bucketGone: 'This bucket could not be found. It may have been deleted, or it is no longer shared with you.',
   saved: 'Saved. It lists whoever matches these filters.',
+  /** Under the "no longer matches" sentence, when a message could not be sent: what was typed stays readable. */
+  keptText: 'Your message was not sent. What you typed is below, so you can copy it.',
 } as const;
+
+/**
+ * "+ Bucket from these filters" refused on the page itself at the moment Save is pressed (a search or a bucket
+ * filter appeared while the dialog was open): nothing is posted, and the dialog says the reason.
+ */
+export class BucketSaveRefused extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'BucketSaveRefused';
+  }
+}
 
 const STALE_WORDS: Readonly<Record<BucketStale, string>> = {
   job: 'The job in this bucket\u2019s filters is closed, so nobody is listed.',
@@ -138,6 +155,7 @@ const FILTER_KEY_WORDS: Readonly<Record<string, string>> = {
 
 /** A refusal of "+ Bucket from these filters" in plain words; the filters it names by their labels. */
 export function ruleSaveErrorWords(error: unknown): string {
+  if (error instanceof BucketSaveRefused) return error.message;
   const { status, code, message, keys } = (error ?? {}) as { status?: unknown; code?: unknown; message?: unknown; keys?: unknown };
   if (code === 'unsupported_filter' || message === 'unsupported_filter') {
     const named = Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string') : [];
@@ -189,10 +207,12 @@ export interface BucketsSnapshot {
   buckets: Bucket[];
   /** 0228: the database has buckets that fill themselves. False on an older API: no new control is drawn. */
   auto: boolean;
+  /** The last read failed (not "no buckets on this API"): what is shown is an older answer, or nothing. */
+  failed: boolean;
   at: number;
 }
 
-let snapshot: BucketsSnapshot = { owner: null, state: 'loading', buckets: [], auto: false, at: 0 };
+let snapshot: BucketsSnapshot = { owner: null, state: 'loading', buckets: [], auto: false, failed: false, at: 0 };
 const listeners = new Set<() => void>();
 let inflight: { owner: string | null; run: Promise<void> } | null = null;
 
@@ -208,7 +228,7 @@ function subscribe(listener: () => void): () => void {
 
 /** Read the list again. A person's answer never lands under another person's id. */
 export function refreshBuckets(owner: string | null): Promise<void> {
-  if (snapshot.owner !== owner) publish({ owner, state: 'loading', buckets: [], auto: false, at: 0 });
+  if (snapshot.owner !== owner) publish({ owner, state: 'loading', buckets: [], auto: false, failed: false, at: 0 });
   if (inflight && inflight.owner === owner) return inflight.run;
   const run = Promise.resolve()
     .then(() => api.listBuckets())
@@ -218,18 +238,20 @@ export function refreshBuckets(owner: string | null): Promise<void> {
         if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         const buckets = Array.isArray(answer?.buckets) ? answer.buckets : [];
-        publish({ owner, state: 'ready', buckets, auto: answer?.auto === true, at: Date.now() });
+        publish({ owner, state: 'ready', buckets, auto: answer?.auto === true, failed: false, at: Date.now() });
       },
       (error: unknown) => {
         if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         // A blip keeps what was held; "not on this API" draws nothing.
         const keep = snapshot.state === 'ready';
+        const off = unavailable(error);
         publish({
           owner,
-          state: unavailable(error) ? 'off' : keep ? 'ready' : 'off',
+          state: off ? 'off' : keep ? 'ready' : 'off',
           buckets: keep ? snapshot.buckets : [],
           auto: keep ? snapshot.auto : false,
+          failed: !off,
           at: Date.now(),
         });
       },
@@ -252,7 +274,7 @@ export const drafts = new Map<string, BucketDraft>();
 export function resetBucketsForTests(): void {
   drafts.clear();
   inflight = null;
-  publish({ owner: null, state: 'loading', buckets: [], auto: false, at: 0 });
+  publish({ owner: null, state: 'loading', buckets: [], auto: false, failed: false, at: 0 });
 }
 
 const STALE_MS = 15_000;
@@ -267,7 +289,7 @@ export function useBuckets(): BucketsSnapshot & { refresh: () => Promise<void> }
   }, [owner]);
   const refresh = useCallback(() => refreshBuckets(owner), [owner]);
   // Never another person's list, even for the render before the effect runs.
-  const mine = held.owner === owner ? held : { ...held, owner, state: 'loading' as const, buckets: [], auto: false };
+  const mine = held.owner === owner ? held : { ...held, owner, state: 'loading' as const, buckets: [], auto: false, failed: false };
   return { ...mine, refresh };
 }
 
@@ -323,6 +345,67 @@ export function useBucketEntry(id: string | null | undefined): Bucket | null {
     () => (key && snapshot.owner === owner ? snapshot.buckets.find((b) => b.id.toLowerCase() === key) ?? null : null),
     () => null,
   );
+}
+
+/** The longest a link's bucket holds the Candidates list while its kind is not known (a read that never answers). */
+export const BUCKET_KIND_WAIT_MS = 2_000;
+
+/**
+ * What a link's bucket is, for the Candidates list (0228: a bucket that fills itself is never the list's bucket).
+ * - 'auto' / 'picked': from the person's list ('picked' also for a kind this page does not know: the server decides).
+ * - 'pending': not known yet. The list waits: the person's list is read again (a bucket shared a moment ago is
+ *   missing from an older copy), once more after a failed read.
+ * - 'unknown': let go, and the server decides as for any picked bucket: a fresh list without it, two failed reads,
+ *   an API without buckets, or BUCKET_KIND_WAIT_MS gone by.
+ */
+export type BucketKindForList = 'auto' | 'picked' | 'pending' | 'unknown';
+
+export function useBucketKind(id: string | null | undefined): BucketKindForList {
+  const owner = useAuthUserId();
+  const held = useSyncExternalStore(subscribe, () => snapshot, () => snapshot);
+  const key = id ? id.toLowerCase() : null;
+  const [watch, setWatch] = useState(() => ({ key, owner, since: Date.now(), failures: 0, timedOut: false }));
+  let current = watch;
+  if (watch.key !== key || watch.owner !== owner) {
+    current = { key, owner, since: Date.now(), failures: 0, timedOut: false };
+    setWatch(current);
+  }
+  const mine = held.owner === owner;
+  const entry = key !== null && mine ? held.buckets.find((b) => b.id.toLowerCase() === key) : undefined;
+  let kind: BucketKindForList;
+  if (key === null) kind = 'unknown';
+  else if (entry) kind = fillsItself(entry) ? 'auto' : 'picked';
+  else if (current.timedOut || current.failures >= 2) kind = 'unknown';
+  else if (mine && held.state === 'off' && !held.failed) kind = 'unknown';
+  else if (mine && held.state === 'ready' && !held.failed && held.at >= current.since) kind = 'unknown';
+  else kind = 'pending';
+  const pending = kind === 'pending';
+  const { since, failures } = current;
+
+  // A fresh read of the person's list (a failed one is tried once more).
+  useEffect(() => {
+    if (!pending) return undefined;
+    let live = true;
+    void refreshBuckets(owner).then(() => {
+      if (!live || snapshot.owner !== owner || !snapshot.failed || snapshot.at < since) return;
+      setWatch((w) => (w.key === key && w.owner === owner && w.since === since ? { ...w, failures: w.failures + 1 } : w));
+    });
+    return () => {
+      live = false;
+    };
+  }, [pending, key, owner, since, failures]);
+
+  // Never held for good: a read that never answers lets go.
+  useEffect(() => {
+    if (!pending) return undefined;
+    const timer = window.setTimeout(
+      () => setWatch((w) => (w.key === key && w.owner === owner && w.since === since ? { ...w, timedOut: true } : w)),
+      Math.max(0, since + BUCKET_KIND_WAIT_MS - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [pending, key, owner, since]);
+
+  return kind;
 }
 
 /* ── The bell ──────────────────────────────────────────────────────── */

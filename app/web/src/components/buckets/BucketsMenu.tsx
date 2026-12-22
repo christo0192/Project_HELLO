@@ -23,7 +23,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../../api';
 import { cx } from '../design/cx';
 import { BucketFormDialog } from './BucketFormDialog';
-import { AUTO_WORDS, bucketColourCss, bucketFiltersAddress, fillsItself, refreshBuckets, ruleSaveErrorWords, useBuckets } from '../../lib/buckets';
+import { AUTO_WORDS, BucketSaveRefused, bucketColourCss, bucketFiltersAddress, fillsItself, refreshBuckets, ruleSaveErrorWords, useBuckets } from '../../lib/buckets';
 import { useAuthUserId } from '../../lib/auth';
 import type { Bucket, BucketColour } from '../../lib/buckets-types';
 
@@ -166,7 +166,9 @@ export function BucketsMenu({ className, activeId = null, onFilter, activeMissin
 
   async function createFromFilters(bucketName: string, colour: BucketColour) {
     if (!fromFilters) return;
-    // The page's address as it stands: the server drops the page, size and sort itself.
+    // Checked again at Save: a search or a bucket filter that appeared while the dialog was open stops it here.
+    if (fromFilters.reason) throw new BucketSaveRefused(fromFilters.reason);
+    // The filters the page applies, written afresh by the page (one value per key).
     const made = await api.createBucket({ name: bucketName, colour, rule_params: fromFilters.ruleParams });
     await refreshBuckets(owner);
     setAutoDialog(false);

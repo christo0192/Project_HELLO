@@ -129,7 +129,7 @@ import {
 import { BucketsMenu } from "../components/buckets/BucketsMenu";
 import { BucketCheckbox, SelectionBar } from "../components/buckets/SelectionBar";
 import { useBucketSelection } from "../lib/bucket-selection";
-import { bucketFiltersAddress, fillsItself, refreshBuckets, useBucketEntry, useBucketName, useBucketsReady, useBucketsState } from "../lib/buckets";
+import { bucketFiltersAddress, refreshBuckets, useBucketEntry, useBucketKind, useBucketName, useBucketsReady, useBucketsState } from "../lib/buckets";
 import { candidateFilterWords, filterWordsLine, type FilterWordId } from "../components/talent/candidateFilterWords";
 import {
   IntakeBadge,
@@ -978,15 +978,16 @@ export function CandidatesPage() {
   const bucketFilterRefused = useBucketFilterRefused();
   const bucketFilterOn = serverMode && !bucketFilterRefused;
   // 0228: a bucket that fills itself has no members, so as the list's bucket it is an empty list under its
-  // name: it is never sent (a link to one is turned into its filters or its page, below). Until the person's
-  // buckets are read, a link's bucket is not known to be one, so the list waits for that read.
+  // name: it is never sent (a link to one is turned into its filters or its page, below). Until a fresh read of
+  // the person's buckets says what a link's bucket is, the list waits (bounded: `useBucketKind`).
   const bucketsState = useBucketsState();
   const bucketEntry = useBucketEntry(filters.bucket ?? null);
-  const bucketFillsItself = bucketEntry !== null && fillsItself(bucketEntry);
-  const bucketKindPending = bucketFilterOn && (filters.bucket ?? null) !== null && (bucketsState === "loading" || bucketFillsItself);
+  const bucketKind = useBucketKind(filters.bucket ?? null);
+  const bucketFillsItself = bucketKind === "auto";
+  const bucketKindPending = bucketFilterOn && (filters.bucket ?? null) !== null && (bucketKind === "pending" || bucketFillsItself);
   const serverFilters: CandidateFilters = {
     ...filters,
-    bucket: bucketFilterOn && !bucketFillsItself ? filters.bucket ?? null : null,
+    bucket: bucketFilterOn && !bucketKindPending ? filters.bucket ?? null : null,
     jobId,
     rubric: rubricGroupKey !== null ? pruneRubricSelection(filters.rubric ?? [], appliedRubricMetrics) : [],
   };
@@ -1177,19 +1178,20 @@ export function CandidatesPage() {
   const navigate = useNavigate();
   const bucket = filters.bucket ?? null;
   const bucketName = useBucketName(bucket);
-  const bucketShown = bucketFilterOn && !bucketFillsItself ? bucket : null;
+  // Not shown (no chip, no "Bucket" in the dropdown) until it is known not to fill itself.
+  const bucketShown = bucketFilterOn && !bucketKindPending ? bucket : null;
   const bucketNeverHere = bucketFilterRefused || !serverSession || serverGroups === "no";
   useEffect(() => {
     if (!bucket || bucketFilterOn) return;
     // A bucket that fills itself is turned into its filters or its page (below); one not known yet waits.
-    if (bucketFillsItself || bucketsState === "loading") return;
+    if (bucketFillsItself || bucketKind === "pending") return;
     const chosen = bucketChosenRef.current === bucket;
     if (!chosen && !bucketNeverHere) return;
     bucketChosenRef.current = null;
     writeSearch((base) => withFilters(base, { bucket: null }), { replace: true });
     if (chosen) navigate(`/buckets/${bucket}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bucket, bucketFilterOn, bucketNeverHere, bucketFillsItself, bucketsState]);
+  }, [bucket, bucketFilterOn, bucketNeverHere, bucketFillsItself, bucketKind]);
   /**
    * 0228, A LINK TO A BUCKET THAT FILLS ITSELF (`?bucket=<its id>`): never an empty list under its name. Its
    * owner gets its saved filters in place of the address; a colleague (who does not see the filters) gets its
@@ -1764,28 +1766,64 @@ export function CandidatesPage() {
     }
   };
   /**
-   * 0228, "+ Bucket from these filters" (inside the Buckets dropdown, no new row): the page's own address is
-   * saved as it stands. Only with at least one filter applied, no search text (never saved) and no bucket
-   * filter; and only while every filter in the address applies, so the words, the count and what is saved
-   * agree. Otherwise the reason, in words.
+   * 0228, "+ Bucket from these filters" (inside the Buckets dropdown, no new row). What is saved is the filters the
+   * page applies, written afresh (one value per key, only keys the page applies: a repeated or unused key in the
+   * address is never posted), and the dialog's words are built from that same set, so they always agree. Only
+   * with at least one filter applied, no search text (committed or still being typed: never saved) and no bucket
+   * filter; and only while every filter in the address applies. Otherwise the reason, in words.
    */
-  const ruleWords = chipWords.filter((w) => w.id.kind !== "query" && w.id.kind !== "bucket");
+  const ruleFilters: CandidateFilters = {
+    ...appliedFilters,
+    groups: [...selectedGroups],
+    jobId,
+    jobState: null,
+    review,
+    query: "",
+    bucket: null,
+  };
+  const ruleWords = candidateFilterWords({
+    groups: ruleFilters.groups,
+    added: ruleFilters.added,
+    scored: ruleFilters.scored,
+    review: ruleFilters.review ?? null,
+    job: ruleFilters.jobId ? { label: selectedJob?.label ?? null } : null,
+    lead: ruleFilters.lead,
+    role: ruleFilters.roleId ? { title: roleTitle ?? null } : null,
+    statuses: ruleFilters.statuses,
+    recommendations: ruleFilters.recommendations,
+    taDecisions: ruleFilters.taDecisions ?? [],
+    rubric: (ruleFilters.rubric ?? []).map((choice) => ({
+      key: choice.key,
+      name: rubricMetrics.find((m) => m.key === choice.key)?.name ?? choice.key,
+      levels: choice.levels,
+    })),
+    intakeType: ruleFilters.intakeType,
+    resumeReview: ruleFilters.resumeReview,
+    arriving: ruleFilters.arriving,
+    assessed: ruleFilters.assessed,
+  });
   const filtersNotApplied = rubricTicksWaiting || taTicksWaiting || scoredWaiting || awaitingJobs;
-  const fromFiltersReason = filters.query
-    ? "Clear the search first: search text is not saved."
-    : bucket
-      ? "Remove the bucket filter first."
-      : ruleWords.length === 0
-        ? "Choose at least one filter first."
-        : filtersNotApplied
-          ? "Some of these filters are not applied right now. Try again in a moment."
-          : null;
-  const matchesNow: number | null = serverMode ? (sf?.visible ?? sp?.total ?? null) : candidates !== null ? visible.length : null;
+  const fromFiltersReason =
+    filters.query || normalizeCandidateQuery(draft) !== ""
+      ? "Clear the search first: search text is not saved."
+      : bucket
+        ? "Remove the bucket filter first."
+        : ruleWords.length === 0
+          ? "Choose at least one filter first."
+          : filtersNotApplied
+            ? "Some of these filters are not applied right now. Try again in a moment."
+            : null;
+  // Only a count read for this very address: while a new count is out, or after it failed, "not known yet".
+  const facetsNow = serverMode && server.facets.answerKey === server.facetsKey ? server.facets.answer : null;
+  const pageNow = serverMode && server.page.answerKey === server.pageKey ? server.page.answer : null;
+  const matchesNow: number | null = serverMode
+    ? (facetsNow?.visible ?? pageNow?.total ?? null)
+    : candidates !== null ? visible.length : null;
   const fromFilters = {
     reason: fromFiltersReason,
     words: filterWordsLine(ruleWords),
     total: matchesNow,
-    ruleParams: searchParams.toString(),
+    ruleParams: buildCandidateSearch(ruleFilters).toString(),
   };
 
   return (

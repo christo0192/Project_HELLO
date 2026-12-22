@@ -12,9 +12,9 @@
  *
  * Every name, email and id here is made up.
  */
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockCandidate, mockRole } from '../test/helpers';
 
@@ -65,7 +65,7 @@ vi.mock('../lib/auth', async () => {
 import { CandidatesPage } from './CandidatesPage';
 import { ApiError } from '../lib/api-client';
 import { resetServerListForTests } from '../lib/candidate-list-server';
-import { resetBucketsForTests } from '../lib/buckets';
+import { BUCKET_KIND_WAIT_MS, refreshBuckets, resetBucketsForTests } from '../lib/buckets';
 
 const STRONG = 'b0c4e700-0000-4000-8000-000000000100';
 const PANEL = 'b0c4e700-0000-4000-8000-000000000101';
@@ -272,9 +272,9 @@ describe('"+ Bucket from these filters"', () => {
   });
 
   it.each([
-    ['sorted', '/candidates?status=screened&sort=score&dir=asc', 'status=screened&sort=score&dir=asc'],
-    ['on page 2', '/candidates?recommendation=advance&page=2', 'recommendation=advance&page=2'],
-  ])('saves the page address as it stands when %s, never candidate ids; then says so with a way to open it', async (_what, entry, sent) => {
+    ['sorted', '/candidates?status=screened&sort=score&dir=asc', 'status=screened'],
+    ['on page 2', '/candidates?recommendation=advance&page=2', 'recommendation=advance'],
+  ])('saves the filters the page applies when %s (never the sort or page, never candidate ids); then says so with a way to open it', async (_what, entry, sent) => {
     const user = userEvent.setup();
     mockApi.createBucket.mockResolvedValue({ bucket: autoBucket(AUTO, 'Fresh advance'), added: 0, skipped: 0 });
     renderPage(entry);
@@ -417,5 +417,244 @@ describe('"Add to bucket" in the selection bar', () => {
     await user.click(await screen.findByRole('menuitem', { name: 'Strong on APIs' }));
     expect(await screen.findByText('This bucket fills itself from filters, so people cannot be added or removed by hand.')).toBeInTheDocument();
     await waitFor(() => expect(mockApi.listBuckets.mock.calls.length).toBeGreaterThan(reads));
+  });
+});
+
+/* ── Review of PR #674: the fixes ───────────────────────────────────── */
+
+/** Saves the dialog with a name; returns its words and what was posted. */
+async function saveFromFilters(user: ReturnType<typeof userEvent.setup>) {
+  await openMenu(user);
+  await user.click(fromFilters()!);
+  const dialog = await screen.findByRole('dialog', { name: 'Bucket from these filters' });
+  const facts = (dialog.querySelector('[data-bucket-facts]') as HTMLElement).textContent ?? '';
+  await user.type(within(dialog).getByRole('textbox', { name: /Bucket name/ }), 'Proof');
+  await user.click(within(dialog).getByRole('button', { name: 'Save bucket' }));
+  await waitFor(() => expect(mockApi.createBucket).toHaveBeenCalled());
+  return { facts, sent: (mockApi.createBucket.mock.calls[0][0] as { rule_params: string }).rule_params };
+}
+
+describe('a link\'s bucket waits for a fresh read of the person\'s buckets (review 674 S1)', () => {
+  it('a blip on the first read: read once more, and the list is never asked for a bucket that fills itself', async () => {
+    mockApi.listBuckets.mockRejectedValueOnce(new ApiError('bad gateway', 502, 'bad_gateway')).mockResolvedValue(AUTO_LIST);
+    renderPage(`/candidates?bucket=${AUTO}`);
+    await waitFor(() => expect(seen.search).toBe(`?${SAVED}`));
+    expect(mockApi.listBuckets).toHaveBeenCalledTimes(2);
+    await screen.findAllByRole('link', { name: /Made Up/ });
+    expect(calls('/api/candidates/').every((path) => !path.includes('bucket='))).toBe(true);
+  });
+
+  it('two failed reads: let go after the second, and the server decides (release 2)', async () => {
+    mockApi.listBuckets.mockRejectedValue(new ApiError('bad gateway', 502, 'bad_gateway'));
+    renderPage(`/candidates?bucket=${STRONG}`);
+    await waitFor(() => expect(calls('/api/candidates/page')[0]).toBe(`/api/candidates/page?bucket=${STRONG}`));
+    expect(mockApi.listBuckets).toHaveBeenCalledTimes(2);
+  });
+
+  it('a held list without the bucket (shared a moment ago): read again first; no list and no "Bucket" chip under its name', async () => {
+    mockApi.listBuckets.mockResolvedValue({ auto: true, buckets: [bucket(STRONG, 'Strong on APIs')] });
+    await refreshBuckets('user-0001');
+    mockApi.listBuckets.mockResolvedValue(AUTO_LIST);
+    let chip = false;
+    const watch = new MutationObserver(() => {
+      if (document.querySelector('[data-active-filters]')?.textContent?.includes('Bucket')) chip = true;
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    renderPage(`/candidates?bucket=${THEIRS}`);
+    await waitFor(() => expect(seen.path).toBe(`/buckets/${THEIRS}`));
+    watch.disconnect();
+    expect(calls('/api/candidates/page')).toEqual([]);
+    expect(chip).toBe(false);
+  });
+
+  it('a read that never answers holds the list for a bounded time only, then lets go', async () => {
+    mockApi.listBuckets.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/candidates?bucket=${STRONG}`);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(calls('/api/candidates/page')).toEqual([]);
+    await waitFor(() => expect(calls('/api/candidates/page')[0]).toBe(`/api/candidates/page?bucket=${STRONG}`), { timeout: BUCKET_KIND_WAIT_MS + 1500 });
+  });
+
+  it('a picked bucket already in the held list loads at once: no wait for a new read (release 2 speed)', async () => {
+    await refreshBuckets('user-0001');
+    mockApi.listBuckets.mockImplementation(() => new Promise(() => {}));
+    renderPage(`/candidates?bucket=${STRONG}`);
+    await screen.findByRole('link', { name: 'Made Up 21' }, { timeout: 800 });
+    expect(calls('/api/candidates/page')[0]).toBe(`/api/candidates/page?bucket=${STRONG}`);
+  });
+});
+
+describe('"Matches now" is the count for this address only (review 674 S2)', () => {
+  const SCREENED = { ...FACETS, visible: 20 };
+  function renderWithLink() {
+    return render(
+      <MemoryRouter initialEntries={['/candidates?status=screened']}>
+        <Routes>
+          <Route path="/candidates" element={<><Link to="/candidates?status=new">go new</Link><CandidatesPage /><Probe /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+  async function matchesNowAfterMove(user: ReturnType<typeof userEvent.setup>) {
+    renderWithLink();
+    await screen.findByRole('link', { name: 'Made Up 1' });
+    await user.click(screen.getByRole('link', { name: 'go new' }));
+    await waitFor(() => expect(calls('/api/candidates/facets').some((p) => p.includes('status=new'))).toBe(true));
+    await new Promise((r) => setTimeout(r, 100));
+    await openMenu(user);
+    await user.click(fromFilters()!);
+    const dialog = await screen.findByRole('dialog', { name: 'Bucket from these filters' });
+    return (dialog.querySelector('[data-bucket-facts]') as HTMLElement).textContent ?? '';
+  }
+
+  it('while the new count is out: "not known yet", never the last filters\' count nor everybody', async () => {
+    const user = userEvent.setup();
+    routes['/api/candidates/facets'] = (path: string) => (path.includes('status=new') ? new Promise(() => {}) : SCREENED);
+    routes['/api/candidates/page'] = (path: string) => (path.includes('status=new') ? new Promise(() => {}) : ALL_ROWS);
+    const facts = await matchesNowAfterMove(user);
+    expect(facts).toContain('Fills itself: Status: New');
+    expect(facts).toContain('Matches now: not known yet');
+    expect(facts).not.toContain('20');
+    expect(facts).not.toContain('27');
+  });
+
+  it('after the new count failed: "not known yet"', async () => {
+    const user = userEvent.setup();
+    routes['/api/candidates/facets'] = (path: string) => (path.includes('status=new') ? new ApiError('upstream', 503, 'service_unavailable') : SCREENED);
+    routes['/api/candidates/page'] = (path: string) => (path.includes('status=new') ? new Promise(() => {}) : ALL_ROWS);
+    const facts = await matchesNowAfterMove(user);
+    expect(facts).toContain('Matches now: not known yet');
+    expect(facts).not.toContain('20');
+  });
+
+  it('once read: the filtered count, not everybody in scope', async () => {
+    const user = userEvent.setup();
+    routes['/api/candidates/facets'] = (path: string) => (path.includes('status=new') ? { ...FACETS, visible: 7 } : SCREENED);
+    const facts = await matchesNowAfterMove(user);
+    expect(facts).toContain('Matches now: 7');
+  });
+});
+
+describe('search text still being typed counts as search text (review 674 S4)', () => {
+  it('the footer button is disabled with the search reason before the text reaches the address', async () => {
+    const user = userEvent.setup();
+    renderPage('/candidates?status=screened');
+    await screen.findByRole('link', { name: 'Made Up 1' });
+    await user.type(screen.getByRole('searchbox'), 'meera');
+    // Before the search is written to the address.
+    expect(seen.search).not.toContain('q=');
+    await openMenu(user);
+    const button = fromFilters()!;
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAccessibleDescription('Clear the search first: search text is not saved.');
+  });
+
+  it('a search typed while the dialog is open: Save posts nothing and the dialog says why', async () => {
+    const user = userEvent.setup();
+    renderPage('/candidates?status=screened');
+    await screen.findByRole('link', { name: 'Made Up 1' });
+    await openMenu(user);
+    await user.click(fromFilters()!);
+    const dialog = await screen.findByRole('dialog', { name: 'Bucket from these filters' });
+    await user.type(within(dialog).getByRole('textbox', { name: /Bucket name/ }), 'Proof');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'meera' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Save bucket' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Clear the search first: search text is not saved.');
+    expect(mockApi.createBucket).not.toHaveBeenCalled();
+  });
+});
+
+describe('what is saved is the filters the page applies, and the words say exactly that (review 674 N1)', () => {
+  it.each([
+    ['status', '/candidates?status=screened', 'status=screened', 'Status: Screened'],
+    ['recommendation', '/candidates?recommendation=advance', 'recommendation=advance', 'Rec: Select'],
+    ['resume', '/candidates?resume=needs_review', 'resume=needs_review', 'Resume'],
+    ['intake', '/candidates?intake=phone_parsing', 'intake=phone_parsing', 'Phone'],
+    ['arriving', '/candidates?arriving=1', 'arriving=1', 'Arriving'],
+    ['assessed', '/candidates?assessed=1', 'assessed=1', 'Assessed'],
+    ['role', '/candidates?role=role-1', 'role=role-1', 'Role: Advisor Example'],
+    ['group', '/candidates?group=select', 'group=select', 'Select'],
+    ['date added', '/candidates?added=7d', 'added=7d', 'Added'],
+    ['scorecard date', '/candidates?scored=7d', 'scored=7d', 'Scorecard'],
+    ['lead', '/candidates?lead=warm', 'lead=warm', 'Lead type: Warm'],
+    ['review', '/candidates?review=reviewed&status=screened', 'status=screened&review=reviewed', 'Reviewed'],
+  ])('%s: posted once, and named in the words', async (_kind, entry, sent, word) => {
+    const user = userEvent.setup();
+    renderPage(entry);
+    await screen.findAllByRole('link', { name: /Made Up/ });
+    const { facts, sent: posted } = await saveFromFilters(user);
+    expect(posted).toBe(sent);
+    expect(facts).toContain(word);
+    // One phrase in the words per key posted: nothing more, nothing less.
+    const phrases = facts.replace(/^Fills itself: /, '').replace(/Matches now:.*$/, '').split('; ').filter(Boolean);
+    expect(phrases).toHaveLength(new URLSearchParams(posted).size);
+  });
+
+  it('a repeated key: the page applies the first, and posts it once (never a 400)', async () => {
+    const user = userEvent.setup();
+    renderPage('/candidates?status=screened&status=new');
+    await screen.findByRole('link', { name: 'Made Up 1' });
+    const { facts, sent } = await saveFromFilters(user);
+    expect(sent).toBe('status=screened');
+    expect(facts).toContain('Status: Screened');
+    expect(facts).not.toContain('New');
+  });
+
+  it('keys the page does not apply (an old link, an unknown key, the view) are never posted', async () => {
+    const user = userEvent.setup();
+    renderPage('/candidates?ashby=active&zz=1&status=screened&sort=score&dir=asc&page=2');
+    await screen.findAllByRole('link', { name: /Made Up/ });
+    const { sent } = await saveFromFilters(user);
+    expect(sent).toBe('status=screened');
+  });
+
+  it('filters not applied right now (TA screening without the server\'s TA counts): disabled with the reason', async () => {
+    const user = userEvent.setup();
+    renderPage('/candidates?status=screened&ta=rejected');
+    await screen.findAllByRole('link', { name: /Made Up/ });
+    await openMenu(user);
+    const button = fromFilters()!;
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAccessibleDescription('Some of these filters are not applied right now. Try again in a moment.');
+  });
+});
+
+describe('the owner\'s link to a bucket that fills itself (review 674 N11)', () => {
+  it('a leading "?" in the saved filters is not doubled in the address', async () => {
+    mockApi.getBucket.mockResolvedValue({
+      bucket: autoBucket(AUTO, 'Fresh advance'), rows: [], shares: [], total: 0, total_capped: false, paused: false, stale: null,
+      facts_as_of: null, rule_params: `?${SAVED}`,
+    });
+    renderPage(`/candidates?bucket=${AUTO}`);
+    await waitFor(() => expect(seen.search).toBe(`?${SAVED}`));
+  });
+
+  it('a later address wins over filters read too late', async () => {
+    let answer: (value: unknown) => void = () => {};
+    mockApi.getBucket.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    render(
+      <MemoryRouter initialEntries={[`/candidates?bucket=${AUTO}`]}>
+        <Routes>
+          <Route path="/candidates" element={<><Link to="/candidates?status=new">go new</Link><CandidatesPage /><Probe /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(mockApi.getBucket).toHaveBeenCalledWith(AUTO));
+    await userEvent.click(screen.getByRole('link', { name: 'go new' }));
+    await waitFor(() => expect(seen.search).toBe('?status=new'));
+    answer({ bucket: autoBucket(AUTO, 'Fresh advance'), rows: [], shares: [], rule_params: SAVED });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(seen.search).toBe('?status=new');
+  });
+
+  it('the older list (not the server list) also waits for the kind, then gives the owner its filters', async () => {
+    me = { ...ME, serverCandidateList: false };
+    let answer: (value: unknown) => void = () => {};
+    mockApi.listBuckets.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    renderPage(`/candidates?bucket=${AUTO}`);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(seen.search).toBe(`?bucket=${AUTO}`);
+    answer(AUTO_LIST);
+    await waitFor(() => expect(seen.search).toBe(`?${SAVED}`));
   });
 });
