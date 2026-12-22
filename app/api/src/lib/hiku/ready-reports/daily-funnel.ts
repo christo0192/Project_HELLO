@@ -2,38 +2,45 @@
  * Ask Hiku: the ready-made report `report.daily_funnel`, the end-of-day funnel of ONE IST day.
  *
  *   Imported -> Dialled -> Connected -> Scored, the AI recommendation of those scored, the talent team's
- *   decision on them, and the open TA backlog; for all jobs (admin), one Ashby job or one agent.
+ *   decisions made that day (TA select by named stage, TA rejected), and the open TA backlog; for all jobs,
+ *   one Ashby job or one agent.
  *
  * Every term is defined ONCE, here, and stated in the card's footnotes. Unique candidates, never events.
  *
- *   Imported   Ashby applications imported on the IST day (applications.imported_on_ist), distinct
- *              candidates; public-booking sign-ups (intake_type r1_public_booking) are not screening intake.
+ *   Imported   candidates added to HIKU that day (candidates.created_on_ist). Public-booking sign-ups create
+ *              a shell candidate too and cannot be told apart from the candidate side: they are included.
+ *              Job scope: candidates with an application of that job; agent scope: candidates.role_id.
  *   Dialled    candidates with at least one phone attempt that IST day (phone_attempts.dialled_on_ist).
  *   Connected  candidates where a PERSON answered at least one call that day: the attempt has answered_at
  *              and an outcome that came from a person (completed, disconnected, declined, wrong_number,
  *              opt_out, abandoned_pre_disclosure, consent_failed, callback_deferred). Voicemail, no answer,
- *              busy, provider_error, cancelled and window_closed never count; voicemail on one call and a
- *              person on another counts (distinct candidates over the day's attempts).
+ *              busy, provider_error, cancelled and window_closed never count (nor does an attempt with no
+ *              outcome yet); voicemail on one call and a person on another counts.
  *   Scored     the Candidates list's own rule, GET /api/candidates/scored: a candidate is scored on day D
  *              when their LATEST phone scorecard was made on IST day D (a re-scored candidate counts once,
  *              on the newest score). Its counts also give the AI recommendation: Select (advance),
  *              Borderline (hold), Reject, and "No verdict" (a scorecard with none, or withheld under an
  *              open appeal). A verdict is never invented.
- *   TA select / TA rejected / TA pending   the product's own TA rule (migration 0198, candidate_ta_decisions,
- *              read through the Candidates list's `ta` filter): rejected = the application is archived in
- *              Ashby at any stage; accepted = hired, or active past the job's Hello Christy stage; pending =
- *              anything else tracked. The data records the CURRENT Ashby state but not the day a decision
- *              was made, so TA select and TA rejected are the decision NOW for the candidates scored on the
- *              day (not "decisions made that day"); TA pending is every scored candidate with no decision
- *              yet, all days, as of the read (the open backlog). Written into the card's footnote.
- *   TA select by stage   the two stage groups of the Candidates page (Advanced: past Hello Christy and
- *              before Reference check; Hired: Reference check or later, or hired), plus "other stages" so
- *              the lines add up to TA select. Per-stage names need Ashby's stage catalogue, which no hiku_read
- *              view carries: not available.
+ *   TA select / TA rejected   hiku_read.ta_decisions (migration 0236), the product's 0198 rule per
+ *              application: rejected = archived in Ashby at any stage; accepted = hired, or active past the
+ *              job's Hello Christy stage. Made ON the day: TA select = accepted AND the current stage was
+ *              entered on the IST day; TA rejected = archived on the IST day. Only candidates with an AI
+ *              scorecard (has_ai_scorecard: the application the candidate's latest phone AI recommendation
+ *              belongs to) are counted; the wider figure over every imported application is stated apart
+ *              ("N more moved forward and M more were archived without an AI scorecard"). A person who moved
+ *              again later is counted on the day of their latest move: the progress worker keeps only the
+ *              current stage.
+ *   TA select by stage   the same people grouped by the NAME of their current Ashby stage
+ *              (hiku_read.ashby_stages), in pipeline order (position in the job's plan; all jobs: the earliest
+ *              position the name holds). The lines add up to TA select ("stage not in the catalogue" holds any
+ *              remainder).
+ *   TA pending   every candidate with an AI scorecard and no TA decision at the read, all days (the open
+ *              backlog): the Candidates list's own `ta=pending` total.
  *
- * The three database counts are fixed STRUCTURED specs (the same compiler, SQL check, database role and
- * views as db.query); the rest are the Candidates list's own routes, with the user's own token. A figure
- * that cannot be read is null and shown as not available, never estimated.
+ * The database counts are fixed STRUCTURED specs (the same compiler, SQL check, database role and views as
+ * db.query); the rest are the Candidates list's own routes, with the user's own token. A figure that cannot be
+ * read (a query refused or timed out, the 0236 views not yet applied) is null and shown as not available, never
+ * estimated.
  */
 
 import { z } from 'zod';
@@ -69,19 +76,17 @@ export const PERSON_OUTCOMES = ['completed', 'disconnected', 'declined', 'wrong_
 type Scope = { kind: 'all' } | { kind: 'job'; id: string } | { kind: 'agent'; id: string };
 const SCOPE_WORDS = { all: 'all jobs', job: 'one job', agent: 'one agent' } as const;
 
-/** Imported: distinct candidates with an Ashby application imported on the IST day. */
+/** Imported: distinct candidates added to HIKU on the IST day. */
 export function importedSpec(day: string, scope: Scope): HikuQuerySpec {
   return {
-    from: 'applications',
-    ...(scope.kind === 'agent' ? { join: [{ view: 'candidates' }] } : {}),
-    select: [{ agg: 'count_distinct', column: 'applications.candidate_id' }],
+    from: 'candidates',
+    ...(scope.kind === 'job' ? { join: [{ view: 'applications' }] } : {}),
+    select: [{ agg: 'count_distinct', column: 'candidates.id' }],
     where: [
-      { column: 'imported_on_ist', op: 'eq', value: day },
+      { column: 'candidates.created_on_ist', op: 'eq', value: day },
       ...(scope.kind === 'job' ? [{ column: 'applications.job_mapping_id', op: 'eq' as const, value: scope.id }] : []),
       ...(scope.kind === 'agent' ? [{ column: 'candidates.role_id', op: 'eq' as const, value: scope.id }] : []),
     ],
-    // A public-booking sign-up is not screening intake (a null intake type is kept).
-    any_of: [{ column: 'applications.intake_type', op: 'is_null' }, { column: 'applications.intake_type', op: 'ne', value: 'r1_public_booking' }],
   };
 }
 
@@ -102,9 +107,59 @@ export function phoneSpec(day: string, scope: Scope, connected: boolean): HikuQu
   };
 }
 
-/** The three database specs of a day and scope, by figure name (also what the review pastes and runs read-only). */
-export function dailyFunnelSpecs(day: string, scope: Scope): Record<'imported' | 'dialled' | 'connected', HikuQuerySpec> {
-  return { imported: importedSpec(day, scope), dialled: phoneSpec(day, scope, false), connected: phoneSpec(day, scope, true) };
+const scopeWhere = (scope: Scope) => [
+  ...(scope.kind === 'job' ? [{ column: 'ta_decisions.job_mapping_id', op: 'eq' as const, value: scope.id }] : []),
+  ...(scope.kind === 'agent' ? [{ column: 'ta_decisions.role_id', op: 'eq' as const, value: scope.id }] : []),
+];
+
+/**
+ * TA decisions made on the IST day, one row per decision (accepted, rejected): distinct candidates. With
+ * `withCard`, only applications that carry the candidate's AI scorecard.
+ */
+export function decidedSpec(day: string, scope: Scope, withCard: boolean): HikuQuerySpec {
+  return {
+    from: 'ta_decisions',
+    select: [{ column: 'ta_decisions.ta_decision' }, { agg: 'count_distinct', column: 'ta_decisions.candidate_id' }],
+    where: [
+      { column: 'ta_decisions.decided_on_ist', op: 'eq', value: day },
+      { column: 'ta_decisions.ta_decision', op: 'in', value: ['accepted', 'rejected'] },
+      ...(withCard ? [{ column: 'ta_decisions.has_ai_scorecard', op: 'eq' as const, value: true }] : []),
+      ...scopeWhere(scope),
+    ],
+  };
+}
+
+/** TA select (with an AI scorecard, current stage entered on the day) by the NAME and position of the current stage. */
+export function selectByStageSpec(day: string, scope: Scope): HikuQuerySpec {
+  return {
+    from: 'ta_decisions',
+    join: [{ view: 'ashby_stages' }],
+    select: [
+      { column: 'ashby_stages.title' },
+      { column: 'ashby_stages.order_in_plan' },
+      { column: 'ashby_stages.milestone' },
+      { agg: 'count_distinct', column: 'ta_decisions.candidate_id' },
+    ],
+    where: [
+      { column: 'ta_decisions.decided_on_ist', op: 'eq', value: day },
+      { column: 'ta_decisions.ta_decision', op: 'eq', value: 'accepted' },
+      { column: 'ta_decisions.has_ai_scorecard', op: 'eq', value: true },
+      ...scopeWhere(scope),
+    ],
+    limit: 200,
+  };
+}
+
+/** The database specs of a day and scope, by figure name (also what a review pastes and runs read-only). */
+export function dailyFunnelSpecs(day: string, scope: Scope): Record<'imported' | 'dialled' | 'connected' | 'decidedWithCard' | 'decidedAll' | 'selectByStage', HikuQuerySpec> {
+  return {
+    imported: importedSpec(day, scope),
+    dialled: phoneSpec(day, scope, false),
+    connected: phoneSpec(day, scope, true),
+    decidedWithCard: decidedSpec(day, scope, true),
+    decidedAll: decidedSpec(day, scope, false),
+    selectByStage: selectByStageSpec(day, scope),
+  };
 }
 
 /** The first number of the first row (a count may arrive as a number or as digits). */
@@ -116,6 +171,56 @@ function firstCount(rows: Array<Record<string, unknown>>): number | null {
     if (typeof v === 'string' && /^\d{1,12}$/.test(v)) return Number(v);
   }
   return null;
+}
+
+function asCount(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0) return v;
+  if (typeof v === 'string' && /^\d{1,12}$/.test(v)) return Number(v);
+  return null;
+}
+
+/** accepted / rejected counts from a decidedSpec answer (a decision with no row is 0). Null when malformed. */
+export function decidedCounts(rows: Array<Record<string, unknown>>): { accepted: number; rejected: number } | null {
+  const out = { accepted: 0, rejected: 0 };
+  for (const r of rows) {
+    const n = asCount(r.count_distinct_candidate_id);
+    if (n === null) return null;
+    if (r.ta_decision === 'accepted') out.accepted += n;
+    else if (r.ta_decision === 'rejected') out.rejected += n;
+    else return null;
+  }
+  return out;
+}
+
+export interface StageLine {
+  name: string;
+  candidates: number;
+}
+
+/**
+ * The by-stage rows as named lines in pipeline order, or null when they do not fit the total. Rows of one
+ * name (the same stage in several jobs' plans) are added together; the order is the earliest position the name
+ * holds in a plan (a job's own plan: its real order), then the name. A remainder (a stage missing from the
+ * catalogue) is its own last line, so the lines add up to `total`.
+ */
+export function stageLines(rows: Array<Record<string, unknown>>, total: number): StageLine[] | null {
+  const byName = new Map<string, { candidates: number; at: number }>();
+  let sum = 0;
+  for (const r of rows) {
+    const n = asCount(r.count_distinct_candidate_id);
+    if (n === null) return null;
+    const name = cleanText(r.title, 60) ?? 'Unnamed stage';
+    const at = typeof r.order_in_plan === 'number' && Number.isFinite(r.order_in_plan) ? r.order_in_plan : 1_000_000;
+    const cur = byName.get(name);
+    byName.set(name, { candidates: (cur?.candidates ?? 0) + n, at: Math.min(cur?.at ?? at, at) });
+    sum += n;
+  }
+  if (sum > total) return null;
+  const lines = [...byName.entries()]
+    .sort((a, b) => a[1].at - b[1].at || a[0].localeCompare(b[0]))
+    .map(([name, v]) => ({ name, candidates: v.candidates }));
+  if (sum < total) lines.push({ name: 'Stage not in the catalogue', candidates: total - sum });
+  return lines;
 }
 
 /** A whole-number share, null with no base or no figure. */
@@ -155,7 +260,7 @@ function jobTitleOf(raw: unknown, id: string): string | null | undefined {
   return undefined;
 }
 
-interface Figures {
+export interface Figures {
   imported: number | null;
   dialled: number | null;
   connected: number | null;
@@ -164,29 +269,32 @@ interface Figures {
   borderline: number | null;
   reject: number | null;
   noVerdict: number | null;
+  /** TA select / TA rejected made on the day, candidates with an AI scorecard. */
   taSelect: number | null;
   taRejected: number | null;
+  /** The same over every imported application: how many MORE had no AI scorecard (never negative). */
+  taSelectNoCard: number | null;
+  taRejectedNoCard: number | null;
   taPending: number | null;
-  stageAdvanced: number | null;
-  stageHired: number | null;
+  /** TA select by current stage name, in pipeline order; null when it could not be worked out. */
+  stages: StageLine[] | null;
 }
 
 const n = (v: number | null): TableCell => v;
 
 /** The card and the model's data from the figures (pure; exported for the tests). */
-export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; scopeLine: string; readAt: string; f: Figures }): { card: ReturnType<typeof buildTableReportCard>; data: Record<string, unknown> } {
+export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; scopeLine: string; readAt: string; f: Figures }): { card: ReturnType<typeof buildTableReportCard>; data: Record<string, unknown>; stageNames: string[] } {
   const { f } = args;
   const dialledShare = sharePercent(f.dialled, f.imported);
   const connectedShare = sharePercent(f.connected, f.dialled);
   const scoredShare = sharePercent(f.scored, f.connected);
-  const count = { text: 'text', count: 'count', percent: 'percent' } as const;
   const tables: TableReportTable[] = [
     {
       title: 'Funnel',
       columns: [
-        { label: 'Step', format: count.text, align: 'left' },
-        { label: 'Candidates', format: count.count, align: 'right' },
-        { label: 'Share of previous step', format: count.percent, align: 'right' },
+        { label: 'Step', format: 'text', align: 'left' },
+        { label: 'Candidates', format: 'count', align: 'right' },
+        { label: 'Share of previous step', format: 'percent', align: 'right' },
       ],
       rows: [
         { cells: ['Imported', n(f.imported), null] },
@@ -201,9 +309,9 @@ export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; 
   tables.push({
     title: 'AI recommendation, of those scored',
     columns: [
-      { label: 'Verdict', format: count.text, align: 'left' },
-      { label: 'Candidates', format: count.count, align: 'right' },
-      { label: 'Share of scored', format: count.percent, align: 'right' },
+      { label: 'Verdict', format: 'text', align: 'left' },
+      { label: 'Candidates', format: 'count', align: 'right' },
+      { label: 'Share of scored', format: 'percent', align: 'right' },
     ],
     rows: [
       { cells: ['Select', n(f.select), sharePercent(f.select, f.scored)] },
@@ -217,47 +325,52 @@ export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; 
   tables.push({
     title: 'Talent team decision (TA)',
     columns: [
-      { label: 'Measure', format: count.text, align: 'left' },
-      { label: 'Candidates', format: count.count, align: 'right' },
+      { label: 'Measure', format: 'text', align: 'left' },
+      { label: 'Candidates', format: 'count', align: 'right' },
     ],
     rows: [
-      { cells: ['TA select, of those scored on the day', n(f.taSelect)] },
-      { cells: ['TA rejected, of those scored on the day', n(f.taRejected)] },
+      { cells: ['TA select, decided on the day', n(f.taSelect)] },
+      { cells: ['TA rejected, decided on the day', n(f.taRejected)] },
       { cells: ['TA pending, open backlog of all days', n(f.taPending)] },
     ],
   });
 
-  const stageKnown = f.taSelect !== null && f.stageAdvanced !== null && f.stageHired !== null;
-  const stageOther = stageKnown ? f.taSelect! - f.stageAdvanced! - f.stageHired! : null;
-  const stageOtherOk = stageOther !== null && stageOther >= 0;
-  if (stageKnown && stageOtherOk) {
+  const stageNames: string[] = [];
+  if (f.stages !== null && f.taSelect !== null) {
+    for (const s of f.stages) stageNames.push(s.name);
     tables.push({
-      title: 'TA select by current stage group',
+      title: 'TA select by current stage',
       columns: [
-        { label: 'Stage group', format: count.text, align: 'left' },
-        { label: 'Candidates', format: count.count, align: 'right' },
+        { label: 'Stage', format: 'text', align: 'left' },
+        { label: 'Candidates', format: 'count', align: 'right' },
       ],
       rows: [
-        { cells: ['Advanced (past Hello Christy, before Reference check)', f.stageAdvanced] },
-        { cells: ['Hired (Reference check or later)', f.stageHired] },
-        ...(stageOther! > 0 ? [{ cells: ['Other stages', stageOther] }] : []),
+        ...f.stages.map((s) => ({ cells: [s.name, s.candidates] as TableCell[] })),
         { cells: ['TA select', f.taSelect], total: true as const },
       ],
     });
   }
 
   const missing: string[] = [];
-  const check = (name: string, v: number | null) => { if (v === null) missing.push(name); };
+  const check = (name: string, v: unknown) => { if (v === null) missing.push(name); };
   check('imported', f.imported); check('dialled', f.dialled); check('connected', f.connected); check('scored', f.scored);
   check('ai_recommendation', verdictsKnown ? 0 : null); check('ta_select', f.taSelect); check('ta_rejected', f.taRejected); check('ta_pending', f.taPending);
-  if (!(stageKnown && stageOtherOk)) missing.push('ta_select_by_stage');
+  check('ta_select_by_stage', f.stages);
+
+  const extras: string[] = [];
+  if ((f.taSelectNoCard ?? 0) > 0) extras.push(`${f.taSelectNoCard} more moved forward`);
+  if ((f.taRejectedNoCard ?? 0) > 0) extras.push(`${f.taRejectedNoCard} more were archived`);
+  const noCardNote = extras.length > 0
+    ? `Not counted above: ${extras.join(' and ')} that day without an AI scorecard (the wider figure over every imported application).`
+    : null;
 
   const footnotes = [
     'Unique candidates, counted by what happened on that IST day. Each step is that day\'s activity, so a share can pass 100%.',
-    'Imported: Ashby applications imported that day (public booking sign-ups left out). Dialled: at least one call attempt that day. Connected: a person answered at least one call that day; voicemail, no answer, busy, rejected and failed calls do not count.',
+    'Imported: candidates added to HIKU that day (a public booking sign-up counts too). Dialled: at least one call attempt that day. Connected: a person answered at least one call that day; voicemail, no answer, busy, rejected and failed calls do not count.',
     'Scored: the candidate\'s latest phone scorecard was made that day (a re-scored candidate counts once, on the newest score). No verdict: a scorecard without one, or withheld under an open appeal.',
-    'TA select and TA rejected: what the talent team has done in Ashby so far for the candidates scored that day (HIKU keeps the current Ashby state, not the day of a decision). Rejected is archived at any stage; select is hired or moved past the Hello Christy stage. TA pending: every scored candidate with no decision yet, all days.',
-    'Stage groups are the Candidates page groups; stage names are not available here.',
+    'TA select: a candidate with an AI scorecard whose application is accepted in Ashby (hired, or moved past the Hello Christy stage) and whose current stage was entered that day. TA rejected: a candidate with an AI scorecard whose application was archived that day, at any stage. A person who moved again later is counted on the day of their latest move.',
+    ...(noCardNote ? [noCardNote] : []),
+    'TA pending: every candidate with an AI scorecard and no TA decision yet, all days, as of the read. Stages are the current Ashby stage, in the order of the job\'s plan (all jobs: by the earliest position a stage name holds).',
     ...(missing.length > 0 ? ['n/a: could not be read just now.'] : []),
   ];
 
@@ -294,17 +407,17 @@ export function buildDailyFunnel(args: { day: string; scopeKind: Scope['kind']; 
       no_verdict_share_of_scored_percent: sharePercent(f.noVerdict, f.scored),
     },
     ta_decision: {
-      ta_select_of_scored_on_the_day: f.taSelect,
-      ta_rejected_of_scored_on_the_day: f.taRejected,
+      ta_select_decided_on_the_day: f.taSelect,
+      ta_rejected_decided_on_the_day: f.taRejected,
       ta_pending_open_backlog_all_days: f.taPending,
-      ta_select_advanced: f.stageAdvanced,
-      ta_select_hired: f.stageHired,
-      ta_select_other_stages: stageKnown && stageOtherOk ? stageOther : null,
+      more_moved_forward_without_ai_scorecard: f.taSelectNoCard,
+      more_archived_without_ai_scorecard: f.taRejectedNoCard,
+      ta_select_by_stage: f.stages === null ? null : f.stages.map((s, i) => ({ stage_position: i + 1, candidates: s.candidates })),
     },
     ...(missing.length > 0 ? { not_available: missing } : {}),
-    meaning: 'a share can pass 100% (each step is that day\'s activity); TA select and TA rejected are the talent team\'s decision NOW for the candidates scored that day, not decisions made that day (HIKU does not record that day); TA pending is the open backlog of all days',
+    meaning: 'TA select and TA rejected are decisions made ON that day, for candidates with an AI scorecard (select = accepted in Ashby and the current stage entered that day; rejected = archived that day); a person who moved again later counts on the day of their latest move; the more_* figures are the same decisions for people with no AI scorecard, not counted in the tables; TA pending is the open backlog of all days; the stage names are in the untrusted block, numbered by stage_position; a share can pass 100% (each step is that day\'s activity)',
   };
-  return { card, data };
+  return { card, data, stageNames };
 }
 
 async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<HikuReadyReportOutcome> {
@@ -352,7 +465,7 @@ async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<Hiku
 
   const f: Figures = {
     imported: null, dialled: null, connected: null, scored: null, select: null, borderline: null, reject: null, noVerdict: null,
-    taSelect: null, taRejected: null, taPending: null, stageAdvanced: null, stageHired: null,
+    taSelect: null, taRejected: null, taSelectNoCard: null, taRejectedNoCard: null, taPending: null, stages: null,
   };
   const state: { stopped: HikuHandlerResult | null } = { stopped: null };
 
@@ -362,28 +475,31 @@ async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<Hiku
       const answer = await env.query(specs[key]);
       f[key] = answer.ok ? firstCount(answer.rows) : null;
     }
+    // The TA decisions made on the day (the 0236 views: until they exist these answer not available).
+    const withCard = await env.query(specs.decidedWithCard);
+    const all = await env.query(specs.decidedAll);
+    const a = withCard.ok ? decidedCounts(withCard.rows) : null;
+    const b = all.ok ? decidedCounts(all.rows) : null;
+    if (a) { f.taSelect = a.accepted; f.taRejected = a.rejected; }
+    if (a && b) {
+      // The scorecard people are among all of them; a smaller "all" would be an answer this report cannot trust.
+      if (b.accepted >= a.accepted) f.taSelectNoCard = b.accepted - a.accepted;
+      if (b.rejected >= a.rejected) f.taRejectedNoCard = b.rejected - a.rejected;
+    }
+    if (a && a.accepted === 0) {
+      f.stages = [];
+    } else if (a) {
+      const byStage = await env.query(specs.selectByStage);
+      f.stages = byStage.ok ? stageLines(byStage.rows, a.accepted) : null;
+    }
   };
 
   const scopeQuery: Record<string, string> = scope.kind === 'job' ? { job_id: scope.id } : scope.kind === 'agent' ? { role_id: scope.id } : {};
   const scopeBody: Record<string, string> = scope.kind === 'job' ? { job: scope.id } : scope.kind === 'agent' ? { role: scope.id } : {};
-  const page = async (extra: Record<string, string>): Promise<number | null> => {
-    const result = await env.route(HIKU_CANDIDATE_ROUTES.listPage, { body: { page: '1', size: '10', ...scopeBody, ...extra } });
-    if (result.status !== 'ok') {
-      if (stops(result)) state.stopped = result;
-      return null;
-    }
-    const total = mObj(result.raw)?.total;
-    return typeof total === 'number' && Number.isInteger(total) && total >= 0 ? total : null;
-  };
   const routePart = async () => {
-    const window = { scored_from: day, scored_to: day };
-    const [scored, taSelect, taRejected, taPending, advanced, hired] = await Promise.all([
+    const [scored, pending] = await Promise.all([
       env.route(HIKU_CANDIDATE_ROUTES.scored, { query: { from: day, to: day, limit: '1', ...scopeQuery } }),
-      page({ ...window, ta: 'accepted' }),
-      page({ ...window, ta: 'rejected' }),
-      page({ ta: 'pending' }),
-      page({ ...window, ta: 'accepted', group: 'advanced' }),
-      page({ ...window, ta: 'accepted', group: 'hired' }),
+      env.route(HIKU_CANDIDATE_ROUTES.listPage, { body: { page: '1', size: '10', ...scopeBody, ta: 'pending' } }),
     ]);
     if (scored.status === 'ok') {
       const c = mObj(mObj(scored.raw)?.counts);
@@ -400,7 +516,12 @@ async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<Hiku
     } else if (stops(scored)) {
       state.stopped = scored;
     }
-    f.taSelect = taSelect; f.taRejected = taRejected; f.taPending = taPending; f.stageAdvanced = advanced; f.stageHired = hired;
+    if (pending.status === 'ok') {
+      const total = mObj(pending.raw)?.total;
+      f.taPending = typeof total === 'number' && Number.isInteger(total) && total >= 0 ? total : null;
+    } else if (stops(pending)) {
+      state.stopped = pending;
+    }
   };
 
   await Promise.all([dbPart(), routePart()]);
@@ -409,6 +530,7 @@ async function runDailyFunnel(args: Args, env: HikuReadyReportEnv): Promise<Hiku
 
   const built = buildDailyFunnel({ day, scopeKind: scope.kind, scopeLine, readAt: readAtLabel(env.now), f });
   if (!built.card) return { status: 'failed', code: 'card_invalid' };
+  if (built.stageNames.length > 0) untrusted.push({ source: 'ashby_stage_names', text: built.stageNames.map((name, i) => `${i + 1}: ${name}`).join('\n') });
   return { status: 'ok', card: built.card, data: built.data, ...(untrusted.length > 0 ? { untrusted } : {}) };
 }
 
@@ -418,6 +540,6 @@ export const dailyFunnelReport: HikuReadyReport<Args> = {
   label: 'Building the daily funnel',
   roles: ['admin'],
   input,
-  description: 'THE tool for an end-of-day or one-day funnel ("today\'s funnel", "how did we do yesterday", "the funnel for <job>"): ONE call returns the whole report with every number already worked out, and the app draws its tables on the page. For one IST day (day as YYYY-MM-DD, default today in India; not after today) and, optionally, one Ashby job (job_name as the user said it, or job_id) or one agent (agent_id); without either it covers all jobs. It gives, as unique candidates: imported, dialled, connected (a person answered), scored, each with its share of the previous step; the AI recommendation of those scored (Select, Borderline, Reject, No verdict); the talent team\'s decision now (TA select, TA rejected) for those scored that day, the open TA backlog (TA pending, all days) and TA select by stage group. Do NOT retype the tables: call it first, then add what the numbers mean, what stands out and anything it does not cover (a comparison with another day or week, a breakdown by recruiter or reason, who the people are) with other tools. A job name that fits none or several jobs answers with the matches to offer instead. A figure it could not read is null and listed in not_available: say so, never fill it in.',
+  description: 'THE tool for an end-of-day or one-day funnel ("today\'s funnel", "how did we do yesterday", "the funnel for <job>", "how many are in TA select, TA rejected and TA pending"): ONE call returns the whole report with every number already worked out, and the app draws its tables on the page. For one IST day (day as YYYY-MM-DD, default today in India; not after today) and, optionally, one Ashby job (job_name as the user said it, or job_id) or one agent (agent_id); without either it covers all jobs. It gives, as unique candidates: imported, dialled, connected (a person answered), scored, each with its share of the previous step; the AI recommendation of those scored (Select, Borderline, Reject, No verdict); the talent team\'s decisions MADE that day for candidates with an AI scorecard (TA select, with the named stage each is in now, in pipeline order; TA rejected), how many more moved forward or were archived without an AI scorecard, and the open TA backlog (TA pending, all days). Do NOT retype the tables: call it first, then add what the numbers mean, what stands out and anything it does not cover (a comparison with another day or week, a breakdown by recruiter or reason, who the people are) with other tools. A job name that fits none or several jobs answers with the matches to offer instead. A figure it could not read is null and listed in not_available: say so, never fill it in.',
   run: runDailyFunnel,
 };

@@ -41,6 +41,8 @@ const MIGRATION = readFileSync(path.join(REPO, 'app/supabase/migrations/0201_hik
 const MIGRATION_0223 = readFileSync(path.join(REPO, 'app/supabase/migrations/0223_hiku_read_ta_reasons.sql'), 'utf8');
 /** M047 own reviews: 0229 adds two views (Hiku's stored review of a call and its criteria). */
 const MIGRATION_0229 = readFileSync(path.join(REPO, 'app/supabase/migrations/0229_hiku_candidate_reviews.sql'), 'utf8');
+/** Ready-made reports: 0236 adds two views (the TA decision per application with its IST day, and the Ashby stage catalogue). */
+const MIGRATION_0236 = readFileSync(path.join(REPO, 'app/supabase/migrations/0236_hiku_read_ta_decisions.sql'), 'utf8');
 const ASSERT = readFileSync(path.join(REPO, 'app/supabase/tests/hiku_read_assert.sql'), 'utf8');
 
 const UUID = '11111111-1111-4111-8111-111111111111';
@@ -320,7 +322,7 @@ describe('query: the structured query compiler', () => {
 
 // ── the catalogue ──
 
-describe('catalog: the hiku_read views as migrations 0201, 0223 and 0229 create them', () => {
+describe('catalog: the hiku_read views as migrations 0201, 0223, 0229 and 0236 create them', () => {
   const parse = (sql: string) => [...sql.matchAll(/create or replace view hiku_read\.(\w+) as\nselect\n([\s\S]*?)\nfrom /g)].map((m) => ({
     name: m[1],
     columns: m[2].split('\n').map((line) => (/ as (\w+),?$/.exec(line.trimEnd()) as RegExpExecArray)[1]),
@@ -338,6 +340,11 @@ describe('catalog: the hiku_read views as migrations 0201, 0223 and 0229 create 
     if (at >= 0) parsed[at] = v;
     else parsed.push(v);
   }
+  for (const v of parse(MIGRATION_0236)) {
+    const at = parsed.findIndex((p) => p.name === v.name);
+    if (at >= 0) parsed[at] = v;
+    else parsed.push(v);
+  }
 
   it('0223 only adds columns at the END of a view 0201 made (CREATE OR REPLACE VIEW keeps the old ones in place)', () => {
     const before = new Map(parse(MIGRATION).map((v) => [v.name, v.columns]));
@@ -348,7 +355,7 @@ describe('catalog: the hiku_read views as migrations 0201, 0223 and 0229 create 
   });
 
   it('lists exactly the migrations\' views, columns (in order) and comments', () => {
-    expect(parsed.length).toBe(27);
+    expect(parsed.length).toBe(29);
     expect(HIKU_READ_VIEWS.map((v) => ({ name: v.name, columns: [...v.columns], comment: v.comment }))).toEqual(parsed);
   });
 
@@ -358,11 +365,37 @@ describe('catalog: the hiku_read views as migrations 0201, 0223 and 0229 create 
     expect(ASSERT).toContain(`'${md5}'`);
   });
 
-  it('every relation joins key to key between uuid columns', () => {
+  it('every relation joins key to key between columns of one type: uuid, or the Ashby stage id (text)', () => {
     for (const [a, ac, b, bc] of HIKU_READ_RELATIONS) {
-      expect(HIKU_READ_TYPES[a]?.[ac], `${a}.${ac}`).toBe('uuid');
-      expect(HIKU_READ_TYPES[b]?.[bc], `${b}.${bc}`).toBe('uuid');
+      const t = HIKU_READ_TYPES[a]?.[ac];
+      expect(HIKU_READ_TYPES[b]?.[bc], `${a}.${ac} = ${b}.${bc}`).toBe(t);
+      // Text keys exist only for the stage catalogue (ashby_stages.stage_id, 0236); every other key is a uuid.
+      expect(t === 'uuid' || (t === 'text' && b === 'ashby_stages' && bc === 'stage_id'), `${a}.${ac}`).toBe(true);
     }
+  });
+
+  it('0236 adds only new views (it replaces none), keeps the 0198 rule verbatim, and hides a blocked candidate and untracked applications', () => {
+    expect(parse(MIGRATION_0236).map((v) => v.name)).toEqual(['ashby_stages', 'ta_decisions']);
+    // The rule is candidate_ta_decisions' own, line for line (0198's file is the source).
+    const rule198 = readFileSync(path.join(REPO, 'app/supabase/migrations/0198_candidate_ta_decision.sql'), 'utf8');
+    const conds = ["when p.status = 'Archived' then 'rejected'", "when p.status = 'Hired' then 'accepted'", "and coalesce(cc.stage_type, '') not in ('Archived', 'Lead')",
+      "and cc.milestone is distinct from 'archived'", "and cc.stage_id is distinct from coalesce(m.ai_screening_stage_id, l.external_stage_id)", "and cc.milestone is distinct from 'christy'",
+      'and (coalesce(mr.milestone_rank, 0) >= 1', 'or (cc.interview_plan_id = cp.interview_plan_id and cc.order_in_plan > cp.order_in_plan))'];
+    for (const c of conds) {
+      expect(rule198, c).toContain(c);
+      expect(MIGRATION_0236, c).toContain(c);
+    }
+    expect(MIGRATION_0236).toContain("left join (values ('christy', 0), ('r1', 1), ('r2', 2), ('r3', 3), ('r4', 4), ('r5', 5), ('reference', 6), ('offer', 7), ('hired', 8)) as mr (milestone, milestone_rank)");
+    // The fences of 0198, inlined.
+    for (const fence of ["l.provider = 'ashby'", "l.terminal_reason is distinct from 'subject_erasure'", "(l.terminal_state is null or l.candidate_id is not null)",
+      "d.request_type in ('restrict', 'delete')", 'ashby_erased_application_links ea', "l.intake_type is distinct from 'r1_public_booking'"]) expect(MIGRATION_0236, fence).toContain(fence);
+    // A decision-use block nulls every decision field, and the grants are the read-only role's alone.
+    expect(MIGRATION_0236.match(/case when c\.decision_use_blocked_at is null/g)?.length).toBeGreaterThanOrEqual(6);
+    expect(MIGRATION_0236).toContain('grant select on all tables in schema hiku_read to hiku_reader;');
+    expect(MIGRATION_0236).toContain('revoke all on all tables in schema hiku_read from public, anon, authenticated, service_role;');
+    expect(/create (or replace )?function|security definer|\bset search_path\b/i.test(MIGRATION_0236)).toBe(false);
+    expect(columnClass('ashby_stages', 'title')).toBe('untrusted');
+    expect(columnClass('ta_decisions', 'ta_decision')).toBe('structured');
   });
 
   it('marks the text-bearing columns as free text; names and contacts are untrusted, never structured', () => {

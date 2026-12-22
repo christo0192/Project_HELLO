@@ -1,13 +1,41 @@
 {
-  "_comment": "Invented database counts for the ready-made reports (report.daily_funnel). The fake reader (fixture-ready-reports.ts) answers the report's fixed queries from here, by scope: an Ashby job mapping id, an agent id, or all jobs. No real person, job or id.",
+  "_comment": "Invented database counts for the ready-made reports (report.daily_funnel). The fake reader (fixture-ready-reports.ts) answers the report's fixed queries from here, by scope: an Ashby job mapping id, an agent id, or all jobs. decided_with_card: TA decisions made on the day for candidates with an AI scorecard; decided_all: the same over every application; select_by_stage: TA select with a scorecard by the name of the current stage (title, position in the plan). No real person, job or id.",
   "daily_funnel": {
-    "all": { "imported": 61, "dialled": 48, "connected": 31 },
+    "all": {
+      "imported": 61, "dialled": 48, "connected": 31,
+      "decided_with_card": { "accepted": 14, "rejected": 9 },
+      "decided_all": { "accepted": 18, "rejected": 13 },
+      "select_by_stage": [
+        { "title": "R2", "order_in_plan": 4, "milestone": "r2", "count": 3 },
+        { "title": "TA Screen", "order_in_plan": 1, "milestone": "other", "count": 8 },
+        { "title": "R0 - Online Assessment", "order_in_plan": 2, "milestone": "other", "count": 3 }
+      ]
+    },
     "jobs": {
-      "ffffffff-6666-4666-8666-000000000001": { "imported": 14, "dialled": 11, "connected": 7 },
-      "ffffffff-6666-4666-8666-000000000003": { "imported": 9, "dialled": 8, "connected": 0 }
+      "ffffffff-6666-4666-8666-000000000001": {
+        "imported": 14, "dialled": 11, "connected": 7,
+        "decided_with_card": { "accepted": 2, "rejected": 1 },
+        "decided_all": { "accepted": 2, "rejected": 3 },
+        "select_by_stage": [
+          { "title": "TA Screen", "order_in_plan": 1, "milestone": "other", "count": 2 }
+        ]
+      },
+      "ffffffff-6666-4666-8666-000000000003": {
+        "imported": 9, "dialled": 8, "connected": 0,
+        "decided_with_card": { "accepted": 0, "rejected": 0 },
+        "decided_all": { "accepted": 0, "rejected": 0 },
+        "select_by_stage": []
+      }
     },
     "agents": {
-      "aaaaaaaa-1111-4111-8111-000000000001": { "imported": 22, "dialled": 17, "connected": 12 }
+      "aaaaaaaa-1111-4111-8111-000000000001": {
+        "imported": 22, "dialled": 17, "connected": 12,
+        "decided_with_card": { "accepted": 4, "rejected": 2 },
+        "decided_all": { "accepted": 4, "rejected": 2 },
+        "select_by_stage": [
+          { "title": "TA Screen", "order_in_plan": 1, "milestone": "other", "count": 4 }
+        ]
+      }
     }
   }
 }

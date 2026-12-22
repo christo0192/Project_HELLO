@@ -40,6 +40,12 @@ export const READY_REPORT_MEMO_KEY = 'ready_report:calls';
 /** How long a busy reader is waited for: tries, and the pause between them (ms). */
 export const READY_QUERY_TRIES = 8;
 export const READY_QUERY_PAUSE_MS = 400;
+/**
+ * The most a report call spends on its database queries (ms): a tool call is cut at HIKU_TOOL_TIMEOUT_MS (20 s by
+ * default), so once this has passed the remaining queries answer `report_time_budget` (their figures read not
+ * available) and the report still comes back, rather than losing everything to the timeout.
+ */
+export const READY_DB_BUDGET_MS = 12_000;
 
 export interface HikuReadyReportToolDeps {
   routes: Pick<HikuRouteClient, 'call'>;
@@ -88,10 +94,11 @@ export function createReadyReportTools(deps: HikuReadyReportToolDeps): HikuToolD
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   /** One fixed query: a busy reader is waited for (one query at a time per process), anything else answers at once. */
-  async function query(spec: HikuQuerySpec): Promise<ReadyQueryAnswer> {
+  async function query(spec: HikuQuerySpec, startedAt: number): Promise<ReadyQueryAnswer> {
     const reader = deps.db?.() ?? null;
     if (!reader) return { ok: false, code: 'db_unavailable' };
     for (let tries = 0; tries < READY_QUERY_TRIES; tries += 1) {
+      if (deps.clock() - startedAt > READY_DB_BUDGET_MS) return { ok: false, code: 'report_time_budget' };
       const answer = await reader.query(spec);
       if (answer.ok) return { ok: true, rows: answer.rows };
       if (answer.code !== 'db_busy') return { ok: false, code: answer.code };
@@ -101,10 +108,11 @@ export function createReadyReportTools(deps: HikuReadyReportToolDeps): HikuToolD
   }
 
   function envFor(ctx: HikuToolContext): HikuReadyReportEnv {
+    const startedAt = deps.clock();
     return {
       ctx,
-      now: deps.clock(),
-      query,
+      now: startedAt,
+      query: (spec) => query(spec, startedAt),
       route: (route: HikuRouteSpec, args = {}) => deps.routes.call(route.method, route.template, args.params ?? {}, args.body, ctx, args.query),
     };
   }

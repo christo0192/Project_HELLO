@@ -1,5 +1,5 @@
 /**
- * Ask Hiku reads: the hiku_read views (migrations 0201, 0223 and 0229) as the model is told about them. The migrations
+ * Ask Hiku reads: the hiku_read views (migrations 0201, 0223, 0229 and 0236) as the model is told about them. The migrations
  * are the source: a test parses their CREATE VIEW blocks and COMMENT lines (a later file's view replaces an earlier one's) and holds this list equal to them
  * (names, columns in order, comments), and the SQL assert file checks the views themselves. So the
  * description the model reads (db.schema) cannot drift from what the database exposes.
@@ -231,6 +231,20 @@ export const HIKU_READ_VIEWS: readonly HikuReadView[] = Object.freeze([
       'finding', 'evidence', 'confidence'],
     freeText: ['label', 'finding', 'evidence'],
     comment: "How Ask Hiku's review answered each criterion of the request (review_id = candidate_reviews.id): criterion_key (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance or custom:<hex>), the user's own label, the result (meets, does_not_meet, answered, unclear or not_asked; answered is a question whose answer is in finding; not_asked is never a no), the finding and the quoted evidence, and the confidence. label, finding and evidence are text built from the user's words and the candidate's own words. Only criteria of a current review. Under a decision-use block the result, finding, evidence and confidence are null. Left out: a candidate under a restriction or erasure request.",
+  },
+  // Ready-made reports (migration 0236): the TA decision per application with its IST day, and the stage catalogue.
+  {
+    name: 'ashby_stages',
+    columns: ['stage_id', 'interview_plan_id', 'title', 'stage_type', 'order_in_plan', 'milestone'],
+    freeText: [],
+    comment: 'The Ashby stage catalogue: one row per stage (stage_id = application_progress.current_stage_id), with its interview plan, title (text staff wrote in Ashby), Ashby stage type, zero-indexed order_in_plan and the milestone the impact page counts it under (christy, r1 to r5, reference, offer, hired, archived, other). Stages of different jobs can share a title.',
+  },
+  {
+    name: 'ta_decisions',
+    columns: ['application_id', 'candidate_id', 'job_mapping_id', 'role_id', 'decision_use_blocked', 'ta_decision',
+      'has_ai_scorecard', 'current_stage_id', 'stage_entered_on_ist', 'archived_on_ist', 'decided_on_ist'],
+    freeText: [],
+    comment: "What the talent team did in Ashby with each TRACKED application, by the product's own 0198 rule (application_id = applications.id): ta_decision rejected (archived at any stage), accepted (hired, or active past the job's Hello Christy stage) or pending. has_ai_scorecard is true for the one application the candidate's latest phone AI recommendation belongs to. decided_on_ist is the IST day of the CURRENT decision: the archive day when rejected, the day the current stage was entered when accepted (a person who moved again later shows their latest move); null when pending. Left out: untracked applications (no covered Ashby link, a restriction or erasure request, the erasure list, a public booking import). Under a decision-use block the row stays with decision_use_blocked true and every decision field null.",
   },
 ]);
 

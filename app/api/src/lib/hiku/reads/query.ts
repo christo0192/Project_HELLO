@@ -80,6 +80,11 @@ export const HIKU_READ_RELATIONS: ReadonlyArray<readonly [string, string, string
   ['candidate_reviews', 'assessment_id', 'assessments', 'id'],
   ['candidate_review_criteria', 'review_id', 'candidate_reviews', 'id'],
   ['candidate_review_criteria', 'candidate_id', 'candidates', 'id'],
+  // Ready-made reports (0236): the TA decision per application, and the named stage a person is in.
+  ['ta_decisions', 'application_id', 'applications', 'id'],
+  ['ta_decisions', 'candidate_id', 'candidates', 'id'],
+  ['ta_decisions', 'current_stage_id', 'ashby_stages', 'stage_id'],
+  ['application_progress', 'current_stage_id', 'ashby_stages', 'stage_id'],
 ] as const);
 
 /** Text columns that are codes, ids or staff-written agent titles: structured data (review S4). */
@@ -89,6 +94,7 @@ const STRUCTURED_TEXT: Readonly<Record<string, readonly string[]>> = Object.free
   applications: ['ashby_application_id', 'ashby_candidate_id', 'ashby_job_id', 'ashby_stage_id_at_import', 'lifecycle', 'terminal_state', 'intake_type', 'profile_outcome'],
   ashby_mappings: ['ashby_job_id', 'status', 'status_reason', 'mapping_kind', 'screening_mode', 'delivery_mode', 'ai_screening_stage_id', 'ta_screening_stage_id', 'reference_check_stage_id', 'interview_id', 'feedback_form_id'],
   ashby_operations: ['operation_type', 'state', 'error_code'],
+  ashby_stages: ['stage_id', 'interview_plan_id', 'stage_type', 'milestone'],
   assessments: ['source', 'scoring_status', 'recommendation', 'evidence_grade', 'evidence_reason'],
   candidate_questions: ['status'],
   candidate_review_criteria: ['criterion_key', 'result', 'confidence'],
@@ -103,6 +109,7 @@ const STRUCTURED_TEXT: Readonly<Record<string, readonly string[]>> = Object.free
   phone_engagements: ['state', 'state_reason'],
   scorecard_metrics: ['metric_key'],
   sessions: ['mode', 'provider', 'status', 'terminal_reason'],
+  ta_decisions: ['ta_decision', 'current_stage_id'],
   ta_feedback: ['author_kind', 'form_kind'],
   ta_feedback_reads: ['check_error_code'],
   ta_notes: ['author_kind'],

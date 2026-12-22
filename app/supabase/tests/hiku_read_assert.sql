@@ -23,6 +23,9 @@
 --   7c. own reviews (0229): the current review and its criteria; null verdict fields under a decision-use block;
 --      rows left out under a restriction request and once superseded; stale after a newer non-R1 assessment
 --      (an R1 one does not count) and after 90 days.
+--   7d. ready-made reports (0236): ta_decisions (0198's rule per application, equal to candidate_ta_decisions; the IST day
+--      of the decision; has_ai_scorecard; a blocked candidate's null row; restricted, erased and public-booking rows
+--      left out) and ashby_stages, read through the report's own grouped query.
 -- The 5 s statement timeout cancelling a running query (through PostgREST, and in SQL with the timeout
 -- set before the call as PostgREST sets it) needs a real server clock: scripts/test-hiku-read.sh.
 
@@ -150,8 +153,9 @@ end $$;
 do $$
 declare v record; t record;
 begin
-  -- 0201's 22, 0223's three (ta_feedback, ta_notes, ta_feedback_reads) and 0229's two (candidate_reviews, candidate_review_criteria).
-  perform _hkr.expect('27 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '27');
+  -- 0201's 22, 0223's three (ta_feedback, ta_notes, ta_feedback_reads), 0229's two (candidate_reviews, candidate_review_criteria)
+  -- and 0236's two (ta_decisions, ashby_stages).
+  perform _hkr.expect('29 views', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read'), '29');
   perform _hkr.expect('only views (and nothing else) in hiku_read',
     (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hiku_read' and c.relkind <> 'v'), '0');
   perform _hkr.expect('no function in hiku_read',
@@ -679,13 +683,104 @@ begin
 end $$;
 reset role;
 
+-- ── 7d. ready-made reports (0236): the TA decision per application, by day, and the stage catalogue ──
+-- Plan 'hiku-0236-plan': Hello Christy (0), TA Screen (1), R2 (2). c6 accepted at TA Screen (entered 2026-12-20 10:00 UTC, with an
+-- AI scorecard), c7 rejected (archived 2026-12-21 18:00 UTC = 21 Dec 23:30 IST, with a scorecard), c8 accepted at R2 with NO scorecard,
+-- c9 pending at the Christy stage with a scorecard, ca a public booking import (not tracked), c2 (blocked, above) and c4 / c5
+-- (restriction, erasure list, above).
+insert into screening_v2.ashby_stage_catalog (stage_id, interview_plan_id, title, stage_type, order_in_plan, milestone, milestone_source) values
+  ('hiku-0236-christy', 'hiku-0236-plan', 'Hello Christy', 'Active', 0, 'christy', 'default'),
+  ('hiku-0236-screen', 'hiku-0236-plan', 'TA Screen', 'Active', 1, 'other', 'default'),
+  ('hiku-0236-r2', 'hiku-0236-plan', 'R2', 'Active', 2, 'r2', 'default');
+insert into screening_v2.candidates (id, name, email, status, role_id)
+select ('02360000-0000-4000-8000-0000000000c' || n)::uuid, 'Rep ' || n || ' Example', 'rep' || n || '.example@example.test', 'screened', '02010000-0000-4000-8000-0000000000b1'
+  from unnest(array['6', '7', '8', '9', 'a']) n;
+insert into screening_v2.call_sessions (id, candidate_id, mode, status)
+select ('02360000-0000-4000-8000-0000000000d' || n)::uuid, ('02360000-0000-4000-8000-0000000000c' || n)::uuid, 'live', 'created'
+  from unnest(array['6', '7', '9', 'a']) n;
+insert into screening_v2.assessments (session_id, candidate_id, source, overall_score, recommendation, provenance, created_at)
+select ('02360000-0000-4000-8000-0000000000d' || n)::uuid, ('02360000-0000-4000-8000-0000000000c' || n)::uuid, 'phone', 70, 'advance',
+       '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"hiku-read-assert","timestamp":"2026-12-01T00:00:00Z"}'::jsonb,
+       timestamptz '2026-12-19 06:00:00+00'
+  from unnest(array['6', '7', '9', 'a']) n;
+insert into screening_v2.ashby_application_links (id, external_application_id, candidate_id, external_stage_id, session_id, intake_type)
+select ('02360000-0000-4000-8000-0000000000f' || n)::uuid, 'hiku-0236-app-' || n, ('02360000-0000-4000-8000-0000000000c' || n)::uuid, 'hiku-0236-christy',
+       case when n in ('6', '7', '9', 'a') then ('02360000-0000-4000-8000-0000000000d' || n)::uuid end,
+       case when n = 'a' then 'r1_public_booking' else 'resume_parsing' end
+  from unnest(array['6', '7', '8', '9', 'a']) n;
+insert into screening_v2.ashby_application_progress (application_link_id, status, current_stage_id, current_stage_entered_at, archived_at) values
+  ('02360000-0000-4000-8000-0000000000f6', 'Active', 'hiku-0236-screen', timestamptz '2026-12-20 10:00:00+00', null),
+  ('02360000-0000-4000-8000-0000000000f7', 'Archived', 'hiku-0236-screen', timestamptz '2026-12-19 10:00:00+00', timestamptz '2026-12-21 18:00:00+00'),
+  ('02360000-0000-4000-8000-0000000000f8', 'Active', 'hiku-0236-r2', timestamptz '2026-12-20 11:00:00+00', null),
+  ('02360000-0000-4000-8000-0000000000f9', 'Active', 'hiku-0236-christy', timestamptz '2026-12-18 10:00:00+00', null),
+  ('02360000-0000-4000-8000-0000000000fa', 'Active', 'hiku-0236-screen', timestamptz '2026-12-20 12:00:00+00', null);
+-- c2's blocked link (f2 above) is Archived: its row must carry no decision. c3 has no application link at all.
+set local role service_role;
+do $$
+declare j json;
+begin
+  j := screening_v2.hiku_read_query($q$select t0.application_id as application_id, t0.ta_decision as ta_decision, t0.has_ai_scorecard as has_ai_scorecard, t0.stage_entered_on_ist as stage_entered_on_ist, t0.archived_on_ist as archived_on_ist, t0.decided_on_ist as decided_on_ist, t0.decision_use_blocked as decision_use_blocked from hiku_read.ta_decisions t0 where t0.candidate_id in ('02360000-0000-4000-8000-0000000000c6'::uuid, '02360000-0000-4000-8000-0000000000c7'::uuid, '02360000-0000-4000-8000-0000000000c8'::uuid, '02360000-0000-4000-8000-0000000000c9'::uuid) order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('accepted at a stage past Christy: decided the day the stage was entered, with a scorecard',
+    (select concat_ws('/', r ->> 'ta_decision', r ->> 'has_ai_scorecard', r ->> 'stage_entered_on_ist', r ->> 'decided_on_ist') from json_array_elements(j -> 'rows') r where r ->> 'application_id' = '02360000-0000-4000-8000-0000000000f6'),
+    'accepted/true/2026-12-20/2026-12-20');
+  perform _hkr.eq('rejected: decided the IST day it was archived (18:00 UTC is the next IST day), with a scorecard',
+    (select concat_ws('/', r ->> 'ta_decision', r ->> 'has_ai_scorecard', r ->> 'archived_on_ist', r ->> 'decided_on_ist') from json_array_elements(j -> 'rows') r where r ->> 'application_id' = '02360000-0000-4000-8000-0000000000f7'),
+    'rejected/true/2026-12-21/2026-12-21');
+  perform _hkr.eq('accepted without a scorecard: has_ai_scorecard false',
+    (select concat_ws('/', r ->> 'ta_decision', r ->> 'has_ai_scorecard', r ->> 'decided_on_ist') from json_array_elements(j -> 'rows') r where r ->> 'application_id' = '02360000-0000-4000-8000-0000000000f8'),
+    'accepted/false/2026-12-20');
+  perform _hkr.eq('pending at the Christy stage: no decision day',
+    (select concat_ws('/', r ->> 'ta_decision', r ->> 'has_ai_scorecard', coalesce(r ->> 'decided_on_ist', 'none')) from json_array_elements(j -> 'rows') r where r ->> 'application_id' = '02360000-0000-4000-8000-0000000000f9'),
+    'pending/true/none');
+  -- A candidate with a newer non-R1 assessment of ANOTHER application keeps the scorecard on that one only.
+  j := screening_v2.hiku_read_query($q$select t0.application_id as application_id, t0.ta_decision as ta_decision, t0.decision_use_blocked as decision_use_blocked, t0.has_ai_scorecard as has_ai_scorecard, t0.current_stage_id as current_stage_id, t0.decided_on_ist as decided_on_ist from hiku_read.ta_decisions t0 where t0.application_id in ('02010000-0000-4000-8000-0000000000f1'::uuid, '02010000-0000-4000-8000-0000000000f2'::uuid, '02010000-0000-4000-8000-0000000000f4'::uuid, '02010000-0000-4000-8000-0000000000f5'::uuid, '02360000-0000-4000-8000-0000000000fa'::uuid) order by 1 asc nulls last limit 51$q$);
+  perform _hkr.eq('a decision-use block keeps the row with every decision field null; restricted, erased and public-booking applications are left out',
+    (select string_agg(right(r ->> 'application_id', 2) || ':' || (r ->> 'decision_use_blocked') || ':' || coalesce(r ->> 'ta_decision', 'null') || ':' || coalesce(r ->> 'current_stage_id', 'null') || ':' || coalesce(r ->> 'decided_on_ist', 'null'), ',' order by r ->> 'application_id') from json_array_elements(j -> 'rows') r),
+    'f1:false:rejected:hiku-read-stage:null,f2:true:null:null:null');
+end $$;
+reset role;
+-- 0236's view is 0198's rule: the same answer as candidate_ta_decisions for the same sessions.
+do $$
+declare v_view text; v_fn text;
+begin
+  select string_agg(l.session_id::text || '=' || t.ta_decision, ',' order by l.session_id)
+    into v_view
+    from hiku_read.ta_decisions t join screening_v2.ashby_application_links l on l.id = t.application_id
+   where l.session_id in ('02360000-0000-4000-8000-0000000000d6', '02360000-0000-4000-8000-0000000000d7', '02360000-0000-4000-8000-0000000000d9');
+  select string_agg(f.session_id::text || '=' || f.ta_decision, ',' order by f.session_id)
+    into v_fn
+    from screening_v2.candidate_ta_decisions(array['02360000-0000-4000-8000-0000000000d6', '02360000-0000-4000-8000-0000000000d7', '02360000-0000-4000-8000-0000000000d9']::uuid[]) f;
+  perform _hkr.eq('ta_decisions equals candidate_ta_decisions on the same sessions', v_view, v_fn);
+  perform _hkr.eq('and that is accepted, rejected, pending', v_fn,
+    '02360000-0000-4000-8000-0000000000d6=accepted,02360000-0000-4000-8000-0000000000d7=rejected,02360000-0000-4000-8000-0000000000d9=pending');
+end $$;
+-- The report's own queries (lib/hiku/ready-reports/daily-funnel.ts), as the compiler writes them, as service_role.
+set local role service_role;
+do $$
+declare j json;
+begin
+  j := screening_v2.hiku_read_query($q$select t0.ta_decision as ta_decision, count(distinct t0.candidate_id) as count_distinct_candidate_id from hiku_read.ta_decisions t0 where t0.decided_on_ist = '2026-12-20'::date and t0.ta_decision in ('accepted', 'rejected') and t0.has_ai_scorecard = true and t0.candidate_id in ('02360000-0000-4000-8000-0000000000c6'::uuid, '02360000-0000-4000-8000-0000000000c7'::uuid, '02360000-0000-4000-8000-0000000000c8'::uuid, '02360000-0000-4000-8000-0000000000c9'::uuid) group by t0.ta_decision limit 51$q$);
+  perform _hkr.eq('TA decisions made on 20 Dec with a scorecard: one accepted (c6), the rejected one is a day later',
+    (select string_agg((r ->> 'ta_decision') || '=' || (r ->> 'count_distinct_candidate_id'), ',') from json_array_elements(j -> 'rows') r), 'accepted=1');
+  j := screening_v2.hiku_read_query($q$select t0.ta_decision as ta_decision, count(distinct t0.candidate_id) as count_distinct_candidate_id from hiku_read.ta_decisions t0 where t0.decided_on_ist = '2026-12-20'::date and t0.ta_decision in ('accepted', 'rejected') and t0.candidate_id in ('02360000-0000-4000-8000-0000000000c6'::uuid, '02360000-0000-4000-8000-0000000000c7'::uuid, '02360000-0000-4000-8000-0000000000c8'::uuid, '02360000-0000-4000-8000-0000000000c9'::uuid) group by t0.ta_decision limit 51$q$);
+  perform _hkr.eq('the wider figure over every application: c8 (no scorecard) is the one more',
+    (select string_agg((r ->> 'ta_decision') || '=' || (r ->> 'count_distinct_candidate_id'), ',') from json_array_elements(j -> 'rows') r), 'accepted=2');
+  j := screening_v2.hiku_read_query($q$select t1.title as title, t1.order_in_plan as order_in_plan, t1.milestone as milestone, count(distinct t0.candidate_id) as count_distinct_candidate_id from hiku_read.ta_decisions t0 join hiku_read.ashby_stages t1 on t1.stage_id = t0.current_stage_id where t0.decided_on_ist = '2026-12-20'::date and t0.ta_decision = 'accepted' and t0.has_ai_scorecard = true and t0.candidate_id in ('02360000-0000-4000-8000-0000000000c6'::uuid, '02360000-0000-4000-8000-0000000000c7'::uuid, '02360000-0000-4000-8000-0000000000c8'::uuid, '02360000-0000-4000-8000-0000000000c9'::uuid) group by t1.title, t1.order_in_plan, t1.milestone limit 201$q$);
+  perform _hkr.eq('TA select by named stage (the join to the catalogue): TA Screen holds c6',
+    (select string_agg((r ->> 'title') || '@' || (r ->> 'order_in_plan') || '=' || (r ->> 'count_distinct_candidate_id'), ',') from json_array_elements(j -> 'rows') r), 'TA Screen@1=1');
+  j := screening_v2.hiku_read_query($q$select count(*) as count_all from hiku_read.ashby_stages t0 where t0.stage_id in ('hiku-0236-christy', 'hiku-0236-screen', 'hiku-0236-r2') limit 51$q$);
+  perform _hkr.eq('the stage catalogue is readable', (j -> 'rows' -> 0 ->> 'count_all'), '3');
+  raise notice 'hiku 0236: ta_decisions is 0198''s rule per application with the IST day of the decision, ashby_stages names the stages, nothing untracked or blocked shows';
+end $$;
+reset role;
+
 -- ── 8. the compiler's type listing matches the views (lib/hiku/reads/types.ts) ──
 do $$
 begin
   perform _hkr.eq('type listing md5',
     (select md5(string_agg(table_name || '.' || column_name || ':' || data_type, ',' order by table_name collate "C", ordinal_position))
        from information_schema.columns where table_schema = 'hiku_read'),
-    'd40b19a80db2aabc1a5f2e0f7795fcd5');
+    '08bd4ef0ded96f62755036b52695f8fa');
 end $$;
 
 do $$ begin raise notice 'hiku 0201: ALL ASSERTIONS PASSED'; end $$;
