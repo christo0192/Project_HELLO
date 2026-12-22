@@ -124,6 +124,12 @@ export interface TurnSpec {
   /** Upload a job description before this turn (as the upload route does: attachment row + notice). */
   upload?: { text: string };
   /**
+   * M047 pasted pictures: attach these invented pictures (fixtures/pictures/<name>.png, drawn by fixture-pictures.ts)
+   * to the user's message, as the message route does (picture rows, a pictures card on the message). A dry run fails
+   * the turn when the run driver does not receive exactly this many image blocks.
+   */
+  pictures?: string[];
+  /**
    * Calibration slice 1: instead of typing, click an answer on the newest choices card (per question, in
    * order: the picked option indexes and/or free text). Stored as the message route stores it.
    */
