@@ -102,7 +102,6 @@ import {
   buildCandidateSearch,
   candidateDisplayStatus,
   candidateNextAction,
-  candidateStatusLabel,
   hasActiveFilters,
   matchesCandidateFilters,
   matchesCandidateSearch,
@@ -130,7 +129,8 @@ import {
 import { BucketsMenu } from "../components/buckets/BucketsMenu";
 import { BucketCheckbox, SelectionBar } from "../components/buckets/SelectionBar";
 import { useBucketSelection } from "../lib/bucket-selection";
-import { refreshBuckets, useBucketName, useBucketsReady, useBucketsState } from "../lib/buckets";
+import { bucketFiltersAddress, fillsItself, refreshBuckets, useBucketEntry, useBucketName, useBucketsReady, useBucketsState } from "../lib/buckets";
+import { candidateFilterWords, filterWordsLine, type FilterWordId } from "../components/talent/candidateFilterWords";
 import {
   IntakeBadge,
   INTAKE_TYPE_ORDER,
@@ -154,7 +154,7 @@ import {
   type CandidateGroup,
   type GroupCounts,
 } from "../components/talent/candidateGroupView";
-import { dateChoiceOf, dateFilterLabel, type DateChoice, type DateFilter } from "../components/talent/candidateDates";
+import { dateChoiceOf, type DateChoice, type DateFilter } from "../components/talent/candidateDates";
 import { DateFilterSelect, DateRangeFields } from "../components/talent/DateFilterControl";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import { formatDateTime } from "../lib/datetime";
@@ -168,7 +168,6 @@ import {
   pruneRubricSelection,
   removeRubricMetric,
   rowsCarryRubric,
-  rubricChipLabel,
   rubricLevelCounts,
   RUBRIC_NOTES,
   rubricScoredCount,
@@ -978,15 +977,22 @@ export function CandidatesPage() {
   // the server checks the reader's access itself.
   const bucketFilterRefused = useBucketFilterRefused();
   const bucketFilterOn = serverMode && !bucketFilterRefused;
+  // 0228: a bucket that fills itself has no members, so as the list's bucket it is an empty list under its
+  // name: it is never sent (a link to one is turned into its filters or its page, below). Until the person's
+  // buckets are read, a link's bucket is not known to be one, so the list waits for that read.
+  const bucketsState = useBucketsState();
+  const bucketEntry = useBucketEntry(filters.bucket ?? null);
+  const bucketFillsItself = bucketEntry !== null && fillsItself(bucketEntry);
+  const bucketKindPending = bucketFilterOn && (filters.bucket ?? null) !== null && (bucketsState === "loading" || bucketFillsItself);
   const serverFilters: CandidateFilters = {
     ...filters,
-    bucket: bucketFilterOn ? filters.bucket ?? null : null,
+    bucket: bucketFilterOn && !bucketFillsItself ? filters.bucket ?? null : null,
     jobId,
     rubric: rubricGroupKey !== null ? pruneRubricSelection(filters.rubric ?? [], appliedRubricMetrics) : [],
   };
   const serverFilterQuery = serverFilterParams(serverFilters).toString();
   const server = useServerCandidateList({
-    enabled: serverSession && !rubricNeedsLegacy && !awaitingJobs && serverGroups !== "no",
+    enabled: serverSession && !rubricNeedsLegacy && !awaitingJobs && serverGroups !== "no" && !bucketKindPending,
     filterQuery: serverFilterQuery,
     view,
     userKey: serverUserKey,
@@ -1170,19 +1176,43 @@ export function CandidatesPage() {
    */
   const navigate = useNavigate();
   const bucket = filters.bucket ?? null;
-  const bucketsState = useBucketsState();
   const bucketName = useBucketName(bucket);
-  const bucketShown = bucketFilterOn ? bucket : null;
+  const bucketShown = bucketFilterOn && !bucketFillsItself ? bucket : null;
   const bucketNeverHere = bucketFilterRefused || !serverSession || serverGroups === "no";
   useEffect(() => {
     if (!bucket || bucketFilterOn) return;
+    // A bucket that fills itself is turned into its filters or its page (below); one not known yet waits.
+    if (bucketFillsItself || bucketsState === "loading") return;
     const chosen = bucketChosenRef.current === bucket;
     if (!chosen && !bucketNeverHere) return;
     bucketChosenRef.current = null;
     writeSearch((base) => withFilters(base, { bucket: null }), { replace: true });
     if (chosen) navigate(`/buckets/${bucket}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bucket, bucketFilterOn, bucketNeverHere]);
+  }, [bucket, bucketFilterOn, bucketNeverHere, bucketFillsItself, bucketsState]);
+  /**
+   * 0228, A LINK TO A BUCKET THAT FILLS ITSELF (`?bucket=<its id>`): never an empty list under its name. Its
+   * owner gets its saved filters in place of the address; a colleague (who does not see the filters) gets its
+   * page, as does an owner whose filters cannot be read (the page says why).
+   */
+  const bucketNowRef = useRef(bucket);
+  bucketNowRef.current = bucket;
+  const autoLinkRef = useRef<string | null>(null);
+  const bucketOwned = bucketEntry?.mine === true;
+  useEffect(() => {
+    if (!bucket || !bucketFillsItself || autoLinkRef.current === bucket) return;
+    autoLinkRef.current = bucket;
+    bucketChosenRef.current = null;
+    if (!bucketOwned) {
+      navigate(`/buckets/${bucket}`, { replace: true });
+      return;
+    }
+    void bucketFiltersAddress(bucket).then((address) => {
+      if (bucketNowRef.current !== bucket) return;
+      navigate(address !== null ? `/candidates?${address}` : `/buckets/${bucket}`, { replace: true });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bucket, bucketFillsItself, bucketOwned]);
   // Once the server has answered for the bucket chosen, it is an ordinary filter: a later switch to the
   // legacy list drops it like any other and never opens the bucket page unasked.
   const bucketPageNow = serverMode && server.page.answerKey === server.pageKey ? server.page.answer : null;
@@ -1687,6 +1717,77 @@ export function CandidatesPage() {
     : !error &&
       (rawCandidates !== null ? rawCandidates.length > 0 || filters.query !== "" : everLoaded);
 
+  /** The "Active filters" chips: the page's filters in the words a bucket that fills itself is described with. */
+  const chipWords = candidateFilterWords({
+    query: filters.query,
+    groups: selectedGroups,
+    added: filters.added,
+    scored: filters.scored,
+    review,
+    job: selectedJob ? { label: selectedJob.label } : null,
+    lead: filters.lead,
+    bucket: bucketShown ? { label: bucketName ? `Bucket: ${bucketName}` : bucketMissing ? "Bucket: not available" : "Bucket" } : null,
+    role: roleTitle ? { title: roleTitle } : null,
+    statuses: filters.statuses,
+    recommendations: filters.recommendations,
+    taDecisions: filters.taDecisions ?? [],
+    rubric: rubric.map((choice) => ({
+      key: choice.key,
+      name: rubricMetrics.find((m) => m.key === choice.key)?.name ?? choice.key,
+      levels: choice.levels,
+    })),
+    intakeType: filters.intakeType,
+    resumeReview: filters.resumeReview,
+    arriving: filters.arriving,
+    assessed: filters.assessed,
+  });
+  const removeFilterWord = (id: FilterWordId) => {
+    switch (id.kind) {
+      case "query": return applyFilters({ query: "" });
+      case "group": return removeGroup(id.value);
+      case "added": return removeDate("added");
+      case "scored": return removeDate("scored");
+      case "review": return applyFilters({ review: null });
+      case "job": return applyFilters({ jobId: null });
+      case "jobState": return applyFilters({ jobState: null });
+      case "lead": return applyFilters({ lead: null });
+      case "bucket": return removeBucket();
+      case "role": return setRole("");
+      case "status": return removeStatus(id.value);
+      case "recommendation": return removeRecommendation(id.value);
+      case "ta": return removeTaDecision(id.value);
+      case "rubric": return removeRubric(id.value);
+      case "intake": return removeIntakeType(id.value);
+      case "resume": return removeResumeReview(id.value);
+      case "arriving": return applyFilters({ arriving: false });
+      case "assessed": return applyFilters({ assessed: false });
+    }
+  };
+  /**
+   * 0228, "+ Bucket from these filters" (inside the Buckets dropdown, no new row): the page's own address is
+   * saved as it stands. Only with at least one filter applied, no search text (never saved) and no bucket
+   * filter; and only while every filter in the address applies, so the words, the count and what is saved
+   * agree. Otherwise the reason, in words.
+   */
+  const ruleWords = chipWords.filter((w) => w.id.kind !== "query" && w.id.kind !== "bucket");
+  const filtersNotApplied = rubricTicksWaiting || taTicksWaiting || scoredWaiting || awaitingJobs;
+  const fromFiltersReason = filters.query
+    ? "Clear the search first: search text is not saved."
+    : bucket
+      ? "Remove the bucket filter first."
+      : ruleWords.length === 0
+        ? "Choose at least one filter first."
+        : filtersNotApplied
+          ? "Some of these filters are not applied right now. Try again in a moment."
+          : null;
+  const matchesNow: number | null = serverMode ? (sf?.visible ?? sp?.total ?? null) : candidates !== null ? visible.length : null;
+  const fromFilters = {
+    reason: fromFiltersReason,
+    words: filterWordsLine(ruleWords),
+    total: matchesNow,
+    ruleParams: searchParams.toString(),
+  };
+
   return (
     <CandidateShell variant="inset">
       <CandidateHeader
@@ -1870,6 +1971,7 @@ export function CandidatesPage() {
               activeId={bucketShown}
               activeMissing={bucketMissing}
               onFilter={bucketFilterOn ? chooseBucket : undefined}
+              fromFilters={fromFilters}
             />
             {(serverMode ? sf !== null || sp !== null : candidates) && (
               <CandidateFiltersButton
@@ -2005,139 +2107,16 @@ export function CandidatesPage() {
         {active && (
           <div data-active-filters="" className="mt-2 flex flex-wrap items-center gap-2 text-label text-[var(--c-ink-secondary)]">
             <span className="font-medium">Active filters:</span>
-            {filters.query && (
+            {chipWords.map((word) => (
               <FilterChip
-                keepFocus={keepFocus}
-                label={`Search: “${filters.query}”`}
-                onRemove={() => applyFilters({ query: "" })}
-              />
-            )}
-            {selectedGroups.map((group) => (
-              <FilterChip
-                keepFocus={keepFocus}
-                key={`group-${group}`}
-                label={CANDIDATE_GROUP_LABEL[group]}
-                onRemove={() => removeGroup(group)}
+                key={word.key}
+                // A cleared role reloads the list: the keyboard is put back once the row is drawn again.
+                keepFocus={word.id.kind === "role" ? (name) => keepFocus(name, true) : keepFocus}
+                label={word.label}
+                removeLabel={word.removeLabel}
+                onRemove={() => removeFilterWord(word.id)}
               />
             ))}
-            {filters.added && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label={`Added: ${dateFilterLabel(filters.added)}`}
-                onRemove={() => removeDate("added")}
-              />
-            )}
-            {filters.scored && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label={`Scorecard: ${dateFilterLabel(filters.scored)}`}
-                onRemove={() => removeDate("scored")}
-              />
-            )}
-            {review && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label={review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}
-                // The chip says what the picture shows; its button still says which group it clears.
-                removeLabel={`Remove filter: Review, ${review === "reviewed" ? REVIEW_WORDS.reviewed : REVIEW_WORDS.notReviewed}`}
-                onRemove={() => applyFilters({ review: null })}
-              />
-            )}
-            {selectedJob && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label={`Job: ${selectedJob.label}`}
-                onRemove={() => applyFilters({ jobId: null })}
-              />
-            )}
-            {filters.lead && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label={`Lead type: ${LEAD_LANE_LABEL[filters.lead]}`}
-                onRemove={() => applyFilters({ lead: null })}
-              />
-            )}
-            {bucketShown && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label={bucketName ? `Bucket: ${bucketName}` : bucketMissing ? "Bucket: not available" : "Bucket"}
-                onRemove={removeBucket}
-              />
-            )}
-            {roleTitle && (
-              <FilterChip
-                keepFocus={(name) => keepFocus(name, true)}
-                label={`Role: ${roleTitle}`}
-                onRemove={() => setRole("")}
-              />
-            )}
-            {filters.statuses.map((s) => (
-              <FilterChip
-                keepFocus={keepFocus}
-                key={s}
-                // A Disconnected sub-status says so; any other status (an older link) says it is one.
-                label={
-                  isSubStatusKey(s) && (selectedGroups.length === 0 || selectedGroups.includes("disconnected"))
-                    ? `Disconnected: ${disconnectedSubLabel(s)}`
-                    : `Status: ${candidateStatusLabel(s)}`
-                }
-                onRemove={() => removeStatus(s)}
-              />
-            ))}
-            {filters.recommendations.map((r) => (
-              <FilterChip
-                keepFocus={keepFocus}
-                key={r}
-                label={`Rec: ${recommendationLabel(r)}`}
-                onRemove={() => removeRecommendation(r)}
-              />
-            ))}
-            {(filters.taDecisions ?? []).map((t) => (
-              <FilterChip
-                keepFocus={keepFocus}
-                key={`ta-${t}`}
-                label={taDecisionLabel(t) ?? t}
-                onRemove={() => removeTaDecision(t)}
-              />
-            ))}
-            {rubric.map((choice) => (
-              <FilterChip
-                keepFocus={keepFocus}
-                key={`rubric-${choice.key}`}
-                label={rubricChipLabel(rubricMetrics.find((m) => m.key === choice.key)?.name ?? choice.key, choice.levels)}
-                onRemove={() => removeRubric(choice.key)}
-              />
-            ))}
-            {filters.intakeType.map((t) => (
-              <FilterChip
-                keepFocus={keepFocus}
-                key={t}
-                label={`Intake: ${intakeTypeLabel(t) ?? t}`}
-                onRemove={() => removeIntakeType(t)}
-              />
-            ))}
-            {filters.resumeReview.map((r) => (
-              <FilterChip
-                keepFocus={keepFocus}
-                key={r}
-                label={resumeReviewLabel(r) ?? r}
-                onRemove={() => removeResumeReview(r)}
-              />
-            ))}
-            {filters.arriving && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label="Arriving from Ashby"
-                onRemove={() => applyFilters({ arriving: false })}
-              />
-            )}
-            {filters.assessed && (
-              <FilterChip
-                keepFocus={keepFocus}
-                label="Assessed"
-                onRemove={() => applyFilters({ assessed: false })}
-              />
-            )}
             <button
               type="button"
               onClick={() => {

@@ -1,6 +1,8 @@
 /**
- * Name a bucket and pick its colour: the one dialog for "New bucket" and for renaming. The colour is a
- * named choice with a swatch beside the name, so it is never carried by hue alone.
+ * Name a bucket and pick its colour: the one dialog for "New bucket", for renaming, and (0228) for a bucket
+ * saved from the Candidates filters, which also shows two read-only lines (what it fills itself with and how
+ * many match now). The colour is a named choice with a swatch beside the name, so it is never carried by hue
+ * alone.
  */
 
 import { useState } from 'react';
@@ -24,6 +26,10 @@ export interface BucketFormDialogProps {
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Saves it. A refusal is thrown and said in words; the dialog stays open with what was typed. */
   onSubmit: (name: string, colour: BucketColour) => Promise<void>;
+  /** Read-only lines above the name ("Fills itself: …", "Matches now: …"). */
+  facts?: ReadonlyArray<{ label: string; value: string }>;
+  /** Words for a refusal, when this dialog's refusals need their own. */
+  errorWords?: (error: unknown) => string;
 }
 
 export function BucketFormDialog(props: BucketFormDialogProps) {
@@ -42,6 +48,8 @@ function Form({
   initialColour = 'terracotta',
   returnFocusRef,
   onSubmit,
+  facts,
+  errorWords,
 }: BucketFormDialogProps) {
   const [name, setName] = useState(initialName);
   const [colour, setColour] = useState<BucketColour>(initialColour);
@@ -56,7 +64,7 @@ function Form({
     try {
       await onSubmit(value, colour);
     } catch (e) {
-      setError(bucketErrorWords(e, 'The bucket was not saved. Try again.'));
+      setError(errorWords ? errorWords(e) : bucketErrorWords(e, 'The bucket was not saved. Try again.'));
       setBusy(false);
     }
   }
@@ -70,6 +78,15 @@ function Form({
           void save();
         }}
       >
+        {facts && facts.length > 0 && (
+          <dl data-bucket-facts="" className="space-y-1 rounded-control border border-line-strong bg-surface-secondary px-3 py-2 text-sm">
+            {facts.map((fact) => (
+              <div key={fact.label} className="[overflow-wrap:anywhere]">
+                <dt className="inline font-medium text-ink">{fact.label}:</dt> <dd className="inline text-ink-secondary">{fact.value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         <Field label="Bucket name" hint="Up to 60 characters.">
           {({ id, describedBy, invalid }) => (
             <TextField
