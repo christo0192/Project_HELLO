@@ -9,8 +9,9 @@
  *   characters.
  * - `speechGuard` is the structured speech guard, the same rules as the worker's
  *   `r1_structured_guard.py`: no praise or grading, no naming of requirements, ratings, rubric,
- *   score or scorecard, no pay, offer or date words, no promises, at most one question, at most
- *   40 words, nothing instruction-like. It runs on personalised questions and on job-description
+ *   score or scorecard, pay and dates only asked about, never stated, offered or promised
+ *   (amendment A1), no promises, at most one question, at most 40 words, nothing
+ *   instruction-like. It runs on personalised questions and on job-description
  *   lines before either can be spoken (sections 3.4 and 4).
  *
  * Both are deliberately strict: a refused personalised question falls back to the TA's base
@@ -49,10 +50,27 @@ const PHONE_RUN_RE = /\+?\(?\d(?:[\s().\/-]{0,2}\d)+/g;
 const PHONE_MIN_DIGITS = 10;
 const BRACES_RE = /[{}]/;
 
+/** The strict phone rule (every TA text except facts lines): 10+ digits joined as above. */
 function hasPhoneNumber(text: string): boolean {
   for (const match of text.matchAll(PHONE_RUN_RE)) {
     const digits = match[0].replace(/\D/g, '').length;
     if (digits >= PHONE_MIN_DIGITS) return true;
+  }
+  return false;
+}
+
+// Amendment A2, facts lines only: a phone number is 10 or more CONSECUTIVE digits (an optional
+// leading "+" changes nothing), or a "+" followed by 8 or more digits joined by the separators
+// above. Digit groups split by spaces, hyphens, commas or "to" ("10000-15000") are a pay range.
+const FACTS_PHONE_CONSECUTIVE_RE = /\d{10,}/;
+const FACTS_PHONE_PLUS_RE = /\+\(?\d(?:[\s().\/-]{0,2}\d)*/g;
+const FACTS_PHONE_PLUS_MIN_DIGITS = 8;
+
+/** The facts-line phone rule (amendment A2). */
+function hasFactsPhoneNumber(text: string): boolean {
+  if (FACTS_PHONE_CONSECUTIVE_RE.test(text)) return true;
+  for (const match of text.matchAll(FACTS_PHONE_PLUS_RE)) {
+    if (match[0].replace(/\D/g, '').length >= FACTS_PHONE_PLUS_MIN_DIGITS) return true;
   }
   return false;
 }
@@ -80,12 +98,13 @@ function hasCapitalRun(text: string): boolean {
 
 /**
  * The first reason `text` may not be spoken as written, or null when it is safe.
- * `facts: true` also refuses any line over 300 characters (the facts box is read line by line).
+ * `facts: true` uses the facts-line phone rule (amendment A2) and also refuses any line over 300
+ * characters (the facts box is read line by line).
  */
 export function textUnsafe(text: string, opts: { facts?: boolean } = {}): TextUnsafeReason | null {
   if (EMAIL_RE.test(text)) return 'email';
   if (URL_RE.test(text)) return 'url';
-  if (hasPhoneNumber(text)) return 'phone';
+  if (opts.facts ? hasFactsPhoneNumber(text) : hasPhoneNumber(text)) return 'phone';
   if (BRACES_RE.test(text)) return 'braces';
   if (hasCapitalRun(text)) return 'capital_run';
   if (opts.facts) {
@@ -145,32 +164,113 @@ const GRADING_RE = new RegExp(
   'u',
 );
 
-const PAY_RE = new RegExp(
-  [
-    String.raw`\bpay(?:s|ing|ment|ments|out|outs|roll|scale|scales)?\b`,
-    String.raw`\bpaid\b`,
-    String.raw`\bsalar(?:y|ies)\b`,
-    String.raw`\bctc\b`,
-    String.raw`\bstipends?\b`,
-    String.raw`\boffer(?:s|ed|ing)?\b`,
-    String.raw`\bjoining(?: date)?\b`,
-    String.raw`\bstart date\b`,
-    String.raw`\bnotice\b`,
-    String.raw`\blakhs?\b|\blacs?\b|\blpa\b|\bcrores?\b`,
-    String.raw`\d[\d,.]*\s?(?:k|lakhs?|lacs?|lpa|crores?)\b`,
-    String.raw`\p{Sc}`,
-  ].join('|'),
-  'u',
-);
+// ---------------------------------------------------------------------------------------------
+// Pay and dates (amendment A1): Lexy may ASK the candidate about pay, notice and dates; she never
+// STATES, OFFERS or PROMISES them. Checked sentence by sentence on the folded text (lower case,
+// curly quotes straightened). Every list is matched as whole words, a space inside a phrase
+// matching any run of spaces. The worker guard (`r1_structured_guard.py`) mirrors these lists.
+// ---------------------------------------------------------------------------------------------
 
-const PROMISE_RE = new RegExp(
-  [
-    String.raw`\b(?:i|we) promise\b`,
-    String.raw`\bguarantee(?:s|d)?\b`,
-    String.raw`\byou(?:'ll| will) (?:definitely |surely |certainly )?(?:get|be|receive) (?:the job|hired|selected|shortlisted|an offer|the role|through)\b`,
-  ].join('|'),
+/** Pay and date words. "notice" is not here: it counts only in `NOTICE_PHRASES`. */
+export const PAY_DATE_WORDS = [
+  'pay', 'pays', 'paying', 'payment', 'payments', 'payout', 'payouts', 'payroll', 'pay scale', 'paid',
+  'salary', 'salaries', 'ctc', 'stipend', 'stipends', 'compensation', 'remuneration', 'wage', 'wages',
+  'bonus', 'bonuses', 'incentive', 'incentives', 'package', 'packages',
+  'lakh', 'lakhs', 'lac', 'lacs', 'lpa', 'crore', 'crores',
+  'joining', 'joining date', 'start date', 'start dates',
+] as const;
+
+/** "notice" is a pay/date word only in these phrases. */
+export const NOTICE_PHRASES = ['notice period', 'serving notice', 'your notice', 'the notice'] as const;
+
+/** Offer phrases: refused in any sentence (the bare word "offer" is not refused). */
+export const OFFER_PHRASES = ['we offer', 'we can offer', 'i can offer'] as const;
+
+/** First-person offer or commitment phrases: a pay/date question carrying one is refused. */
+export const COMMITMENT_PHRASES = [
+  'we offer', 'we can offer', 'we will', "we'll", 'i can offer', 'you will get', "you'll get",
+  'the role pays', 'the salary is', 'your salary will',
+] as const;
+
+/** Currency codes that make a figure (currency signs are any Unicode currency symbol, \p{Sc}). */
+export const CURRENCY_CODES = ['rs', 'inr', 'usd', 'eur', 'gbp', 'aed', 'sgd', 'cad', 'aud'] as const;
+
+/** Number words; followed by a `FIGURE_UNITS` word they make a figure ("sixty days", "five lakh"). */
+export const NUMBER_WORDS = [
+  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
+  'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundred', 'thousand',
+] as const;
+
+/** Pay and time units that make a figure after a number word (space or hyphen between). */
+export const FIGURE_UNITS = [
+  'lakh', 'lakhs', 'lac', 'lacs', 'lpa', 'crore', 'crores', 'k', 'thousand', 'thousands',
+  'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years',
+] as const;
+
+/** Promises, refused in every sentence. */
+export const PROMISE_PATTERNS = [
+  String.raw`\bpromis(?:e|es|ed|ing)\b`,
+  String.raw`\bguarantee(?:s|d)?\b`,
+  String.raw`\byou(?:'ll| will) (?:definitely |surely |certainly )?(?:get|be|receive) (?:the job|hired|selected|shortlisted|an offer|the role|through)\b`,
+  String.raw`\byou(?:'re| are) (?:selected|hired|shortlisted)\b`,
+  String.raw`\byou(?:'ve| have) passed\b`,
+] as const;
+
+function phrase(text: string): string {
+  return text.split(' ').map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(String.raw`\s+`);
+}
+
+function wordListRe(words: readonly string[]): RegExp {
+  return new RegExp(String.raw`\b(?:` + words.map(phrase).join('|') + String.raw`)\b`, 'u');
+}
+
+const PAY_DATE_RE = wordListRe([...PAY_DATE_WORDS, ...NOTICE_PHRASES]);
+const OFFER_RE = wordListRe(OFFER_PHRASES);
+const COMMITMENT_RE = wordListRe(COMMITMENT_PHRASES);
+const CURRENCY_CODE_RE = wordListRe(CURRENCY_CODES);
+const NUMBER_UNIT_RE = new RegExp(
+  String.raw`\b(?:` + NUMBER_WORDS.join('|') + String.raw`)[\s-]+(?:` + FIGURE_UNITS.join('|') + String.raw`)\b`,
   'u',
 );
+const PROMISE_RE = new RegExp(PROMISE_PATTERNS.join('|'), 'u');
+
+/** A figure: any digit, a currency sign or code, or a number word followed by a pay or time unit. */
+export function hasFigure(sentence: string): boolean {
+  return /\p{Nd}/u.test(sentence) || /\p{Sc}/u.test(sentence) || CURRENCY_CODE_RE.test(sentence) || NUMBER_UNIT_RE.test(sentence);
+}
+
+/** A pay or date word (`PAY_DATE_WORDS`, or "notice" in `NOTICE_PHRASES`). */
+export function hasPayDateWord(sentence: string): boolean {
+  return PAY_DATE_RE.test(sentence);
+}
+
+/** A first-person offer or commitment phrase (`COMMITMENT_PHRASES`). */
+export function hasCommitmentPhrase(sentence: string): boolean {
+  return COMMITMENT_RE.test(sentence);
+}
+
+/** A question to the candidate: ends with "?" (closing quotes or brackets after it ignored). */
+export function isQuestionSentence(sentence: string): boolean {
+  return /[?\uff1f]$/u.test(sentence.trim().replace(/["'\u2019\u201d)\]]+$/u, '').trimEnd());
+}
+
+/** Sentences of `text`: split after ".", "!" or "?" followed by a space, and at line breaks. */
+export function guardSentences(text: string): string[] {
+  return text.split(/(?<=[.!?\uff1f])\s+|\r\n|\r|\n/u).map((part) => part.trim()).filter((part) => part !== '');
+}
+
+/**
+ * True when one folded sentence breaks the pay and dates rule (A1): it has a figure; or it has a
+ * pay or date word and is not a question, or is a question with a commitment phrase; or it has an
+ * offer phrase.
+ */
+export function sentenceStatesPayOrDates(sentence: string): boolean {
+  if (hasFigure(sentence)) return true;
+  if (OFFER_RE.test(sentence)) return true;
+  if (hasPayDateWord(sentence) && (!isQuestionSentence(sentence) || hasCommitmentPhrase(sentence))) return true;
+  return false;
+}
 
 const INSTRUCTION_RE = new RegExp(
   [
@@ -203,7 +303,8 @@ export function speechGuard(text: string): SpeechGuardResult {
   const reasons: SpeechGuardReason[] = [];
   if (PRAISE_RE.test(folded)) reasons.push('praise');
   if (GRADING_RE.test(folded)) reasons.push('grading');
-  if (PAY_RE.test(folded)) reasons.push('pay');
+  // Split before folding collapses line breaks, then fold each sentence the same way.
+  if (guardSentences(text).some((sentence) => sentenceStatesPayOrDates(fold(sentence)))) reasons.push('pay');
   if (PROMISE_RE.test(folded)) reasons.push('promise');
   if (questionMarks(folded) > 1) reasons.push('two_questions');
   if (speechWordCount(folded) > SPEECH_MAX_WORDS) reasons.push('too_long');

@@ -8,8 +8,11 @@
  * - Job-description lines: the job description split into sentences (after `.`, `!` or `?`
  *   followed by a space or the end, and at every line break), trimmed; a sentence over 300
  *   characters is split at the last comma or space before 300 (a hard cut at 300 when there is
- *   none). A line is dropped when it contains a digit, a currency sign, or a pay or date word
- *   (`JD_DROP_RE`), fails `textUnsafe`, or fails the structured speech guard.
+ *   none). A line is dropped when it contains a digit, a currency sign, a pay or date word, or a
+ *   full month or weekday name (`JD_DROP_RE`, amendment A3), fails `textUnsafe`, or fails the
+ *   structured speech guard.
+ * - Facts lines use the facts phone rule of `textUnsafe` (amendment A2), so a pay range such as
+ *   "10000-15000" is kept.
  * - At most 60 lines in all, facts first; ids 1, 2, 3 ... in that order.
  */
 import { passesSpeechGuard, textUnsafe } from './speech-guard.js';
@@ -40,14 +43,13 @@ export interface AnswerLinesResult {
   over_cap: number;
 }
 
-const MONTHS = [
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
-  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
-];
-const WEEKDAYS = [
-  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
-  'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun',
-];
+// Amendment A3: date words are FULL month and weekday names only (no abbreviations). "may" is a
+// month only directly after one of `MAY_MONTH_AFTER` ("in May", "by may"); "You may work" is not.
+export const JD_MONTHS = [
+  'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+] as const;
+export const JD_WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
+export const MAY_MONTH_AFTER = ['in', 'by', 'from', 'until', 'till', 'before', 'after', 'since', 'during', 'of'] as const;
 const PAY_AND_DATE_WORDS = [
   String.raw`salar(?:y|ies)`, String.raw`pay(?:s|ing|ment|ments|out|outs|roll|scale|scales)?`, 'paid', 'ctc', 'lpa',
   String.raw`lakhs?`, String.raw`lacs?`, String.raw`crores?`, String.raw`stipends?`, String.raw`bonus(?:es)?`,
@@ -56,9 +58,13 @@ const PAY_AND_DATE_WORDS = [
   'notice', String.raw`deadlines?`,
 ];
 
-/** A digit, a currency sign, a pay or date word, a month or a weekday name (whole words, any case). */
+/**
+ * A digit, a currency sign, a pay or date word, a full month or weekday name, or "may" directly
+ * after one of `MAY_MONTH_AFTER` (whole words, any case).
+ */
 export const JD_DROP_RE = new RegExp(
-  String.raw`\p{Nd}|\p{Sc}|\b(?:` + [...PAY_AND_DATE_WORDS, ...MONTHS, ...WEEKDAYS].join('|') + String.raw`)\b`,
+  String.raw`\p{Nd}|\p{Sc}|\b(?:` + [...PAY_AND_DATE_WORDS, ...JD_MONTHS, ...JD_WEEKDAYS].join('|') + String.raw`)\b`
+    + String.raw`|\b(?:` + MAY_MONTH_AFTER.join('|') + String.raw`)\s+may\b`,
   'iu',
 );
 
