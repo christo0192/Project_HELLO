@@ -368,6 +368,151 @@
     {
       "text": "Got it. How did the team react?",
       "flags": []
+    },
+    {
+      "text": "Would forty thousand a month be okay for you?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "The package includes health insurance and perks, right?",
+      "flags": [
+        "pay",
+        "company_assertion"
+      ]
+    },
+    {
+      "text": "How did you close the 1.2 crore contract?",
+      "flags": []
+    },
+    {
+      "text": "When did you start the vendor consolidation project?",
+      "flags": []
+    },
+    {
+      "text": "How did you cut the build time from 40 minutes to 12?",
+      "flags": []
+    },
+    {
+      "text": "Did you notice any memory leaks after the upgrade?",
+      "flags": []
+    },
+    {
+      "text": "You said the job ran every Monday night, what happened when it failed?",
+      "flags": []
+    },
+    {
+      "text": "How did you structure the offer you made to that hospital chain?",
+      "flags": []
+    },
+    {
+      "text": "How did you reduce p95 latency on the search API?",
+      "flags": []
+    },
+    {
+      "text": "Which tests caught the regression first?",
+      "flags": []
+    },
+    {
+      "text": "How did you design the schema for multi-tenant data?",
+      "flags": []
+    },
+    {
+      "text": "What did you do when the nightly backup failed?",
+      "flags": []
+    },
+    {
+      "text": "How did the team react when you changed the on-call schedule?",
+      "flags": []
+    },
+    {
+      "text": "Which metric did you watch most closely after launch?",
+      "flags": []
+    },
+    {
+      "text": "How did you prioritise the 2 crore pipeline across accounts?",
+      "flags": []
+    },
+    {
+      "text": "How did you handle a client who asked for a discount?",
+      "flags": []
+    },
+    {
+      "text": "Which industries did you sell into?",
+      "flags": []
+    },
+    {
+      "text": "How did you run your discovery calls?",
+      "flags": []
+    },
+    {
+      "text": "What made you move from support to sales?",
+      "flags": []
+    },
+    {
+      "text": "How did you bring down the ticket backlog?",
+      "flags": []
+    },
+    {
+      "text": "What did you say to a customer whose refund was late?",
+      "flags": []
+    },
+    {
+      "text": "How did you handle escalations from enterprise customers?",
+      "flags": []
+    },
+    {
+      "text": "How did you plan the warehouse layout?",
+      "flags": []
+    },
+    {
+      "text": "What did you do when a truck was delayed at the border?",
+      "flags": []
+    },
+    {
+      "text": "How did you cut stock-outs in the stores?",
+      "flags": []
+    },
+    {
+      "text": "How did you handle the March release freeze?",
+      "flags": []
+    },
+    {
+      "text": "How did you reconcile the vendor ledger at quarter end?",
+      "flags": []
+    },
+    {
+      "text": "How did you prepare for the statutory audit?",
+      "flags": []
+    },
+    {
+      "text": "How did you cut the days sales outstanding?",
+      "flags": []
+    },
+    {
+      "text": "How did you handle a dispute between two team members?",
+      "flags": []
+    },
+    {
+      "text": "How did you run exit interviews?",
+      "flags": []
+    },
+    {
+      "text": "What did your hiring funnel look like for engineers?",
+      "flags": []
+    },
+    {
+      "text": "How did you roll out the new performance review process?",
+      "flags": []
+    },
+    {
+      "text": "When did you join your previous company?",
+      "flags": []
+    },
+    {
+      "text": "Got it. What happened after the migration?",
+      "flags": []
     }
   ]
 }
