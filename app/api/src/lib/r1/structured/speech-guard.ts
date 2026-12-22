@@ -242,8 +242,10 @@ export const DATE_WORDS = [
   'next month', 'tomorrow',
 ] as const;
 
-/** Date words in `statement` mode only (G3). */
-export const DATE_WORDS_STATEMENT_EXTRA = ['start', 'starts', 'starting', 'begin', 'begins'] as const;
+/** Date words in `statement` mode only (G3; "deadline" and "join by" from design 3.4, clarification 4). */
+export const DATE_WORDS_STATEMENT_EXTRA = [
+  'start', 'starts', 'starting', 'begin', 'begins', 'deadline', 'deadlines', 'join by',
+] as const;
 
 /** Company-side subjects (G1.2). "you get" does not count right after `INVERSION_AUXILIARIES`. */
 export const COMPANY_SUBJECTS = [
@@ -296,7 +298,9 @@ export const NUMBER_WORDS = [
   'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundred', 'thousand', 'half',
 ] as const;
 /** After a number (digits or spelled) these make a pay figure on their own (G1.4). */
-export const PAY_UNITS = ['lakh', 'lakhs', 'lac', 'lacs', 'lpa', 'crore', 'crores', 'cr'] as const;
+export const PAY_UNITS = [
+  'lakh', 'lakhs', 'lac', 'lacs', 'lpa', 'l p a', 'l.p.a', 'crore', 'crores', 'cr',
+] as const;
 /** After a spelled number these make a figure (not a pay figure). */
 export const TIME_UNITS = [
   'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'thousand', 'thousands',
@@ -597,4 +601,20 @@ export function speechGuard(text: string, opts: { mode?: SpeechGuardMode } = {})
 /** True when the whole `text` may be spoken as given in `mode` (default `question`). */
 export function passesSpeechGuard(text: string, mode: SpeechGuardMode = 'question'): boolean {
   return speechGuard(text, { mode }).ok;
+}
+
+/**
+ * What may still be spoken of `text` (clarification 2): the whole text when it passes; in
+ * `question` mode the question alone when only the first sentence failed and the question passes
+ * on its own; in `statement` mode the sentences that pass on their own, joined by one space (and
+ * the result must pass again as a whole). An empty string when nothing passes: the caller then
+ * says its fixed line.
+ */
+export function speakableRemainder(text: string, mode: SpeechGuardMode = 'question'): string {
+  const result = speechGuard(text, { mode });
+  if (result.ok) return result.kept ?? '';
+  if (mode === 'question') return result.kept ?? '';
+  if (typeof text !== 'string' || text.length > SPEECH_MAX_CHARS) return '';
+  const kept = guardSentences(text).filter((sentence) => guardStatement(sentence).ok).join(' ');
+  return kept !== '' && guardStatement(kept).ok ? kept : '';
 }
