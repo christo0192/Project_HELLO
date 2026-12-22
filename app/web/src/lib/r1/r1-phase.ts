@@ -43,6 +43,12 @@ export const R1_PHASES = [
   // Meet only, R1_MEET_MEDIA_REQUIRED=on: paused until the candidate's camera and microphone are on.
   // An older page ignores it (parseR1Phase answers null, the previous label stays).
   'paused_media',
+  // Structured interviews only (a Lexy bot with the TA's questions): warm-up questions, must-have
+  // checks, then the main interview. A role-play session never publishes them; an older page
+  // ignores them (parseR1Phase answers null, the previous label stays).
+  'intro',
+  'qualify',
+  'core',
   // Meet only, R1_LEXY_FACE_EVERY_TIME=on: paused while Lexy asks the candidate to come back into the
   // camera's view. Published by the worker during the hold (its own phase machine says paused_media).
   'paused_face',
@@ -99,6 +105,12 @@ export const R1_PHASE_LABELS: Readonly<Record<R1Phase, R1PhaseLabel>> = Object.f
     label: 'Interview paused',
     detail: 'Please turn on your camera and microphone to continue.',
   },
+  intro: { label: 'Getting started', detail: 'A few opening questions.' },
+  qualify: {
+    label: 'Questions about you',
+    detail: 'A few short questions about your background.',
+  },
+  core: { label: 'Interview', detail: 'Your interviewer is asking about your experience.' },
   paused_face: {
     label: 'Interview paused',
     detail: 'Your interviewer will continue in a moment.',

@@ -33,7 +33,10 @@ describe('migration 0159', () => {
   it('is the next migration and the only one that names media_off', () => {
     const files = readdirSync(MIGRATIONS).filter((f) => /^\d{4}_/.test(f)).sort();
     expect(files).toContain('0159_r1_meet_media_off.sql');
-    for (const file of files.filter((f) => f !== '0159_r1_meet_media_off.sql')) {
+    // 0234_r1_structured_phases.sql re-declares r1_settle_attempt as 0159's body plus one marked hunk
+    // (the structured phases qualify and core), so it carries 0159's media_off lines verbatim.
+    const restating = ['0159_r1_meet_media_off.sql', '0234_r1_structured_phases.sql'];
+    for (const file of files.filter((f) => !restating.includes(f))) {
       expect(read(file), file).not.toContain('media_off');
     }
     expect(SQL).toContain("set local lock_timeout = '10s';");

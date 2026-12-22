@@ -46,12 +46,14 @@
 
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { useAuth, type MembershipRole } from '../lib/auth';
 import { LoadingPanel } from './design';
 import { ErrorBoundary } from './ErrorBoundary';
 import { RECHECK_MIN_INTERVAL_MS, haltShellLine } from './mission-control/operatorHalt';
 import { readPhoneHaltView } from '../lib/phone-halt-read';
+import { usageShellLine } from '../lib/livekitUsage';
+import type { LiveKitUsageResponse, UsageShellLine } from '../lib/livekitUsage';
 import type { HaltView } from './mission-control/operatorHalt';
 import { FRESH, queryKeys, queryPrefix } from '../lib/query/keys';
 import type { QueryPrefix } from '../lib/query/keys';
@@ -133,6 +135,71 @@ function useCallingHaltLine(role: MembershipRole | null, pathname: string, prefi
       if (view.kind !== 'unavailable') setLine(haltShellLine(view));
     } catch {
       // See above. The shell has no error state of its own to show.
+    }
+  }, [cache, prefix]);
+
+  useEffect(() => {
+    if (canRead) void read();
+  }, [canRead, pathname, read]);
+
+  useEffect(() => {
+    if (!canRead) return undefined;
+    const onReturn = () => {
+      if (document.visibilityState === 'visible') void read();
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [canRead, read]);
+
+  return canRead ? line : null;
+}
+
+/**
+ * The shell's LiveKit Cloud usage line (0232), or null. Admins only: nobody else
+ * is asked, so no other role sees a 403. Read like the halt line: on arrival, on a
+ * route change and when the tab comes back, at most once per
+ * `RECHECK_MIN_INTERVAL_MS`, through the tab's data cache (`livekitUsage` key,
+ * fresh 60 s); no polling.
+ *
+ * Unlike the halt line, a failed read DOES set a line ("could not be checked"):
+ * a broken meter must never look like "below 70 %". A 401 or 403 says nothing
+ * (the person is not, or no longer, an admin), and so does a 404 (spec A6: the
+ * API is older than this route during the deploy gap).
+ */
+export function useLiveKitUsageLine(
+  role: MembershipRole | null,
+  pathname: string,
+  prefix: QueryPrefix,
+): UsageShellLine | null {
+  const canRead = role === 'admin';
+  const [line, setLine] = useState<UsageShellLine | null>(null);
+  const lastReadAt = useRef(Number.NEGATIVE_INFINITY);
+  const cache = useAppQueryClient();
+
+  const read = useCallback(async () => {
+    if (Date.now() - lastReadAt.current < RECHECK_MIN_INTERVAL_MS) return;
+    lastReadAt.current = Date.now();
+    try {
+      const answer = await fetchThroughCache<LiveKitUsageResponse>(
+        cache,
+        queryKeys.livekitUsage(prefix),
+        () => api.getLiveKitUsage(),
+        { staleTime: FRESH.livekitUsage },
+      );
+      setLine(usageShellLine(answer));
+    } catch (error) {
+      // The status is read off the error itself (ApiError carries it), so any thrown 401/403/404 counts.
+      // 404 (spec A6): an API older than this route, during the deploy gap after the web goes live.
+      const status = error instanceof ApiError ? error.status : (error as { status?: unknown } | null)?.status;
+      if (status === 401 || status === 403 || status === 404) {
+        setLine(null);
+        return;
+      }
+      setLine(usageShellLine(null));
     }
   }, [cache, prefix]);
 
@@ -282,6 +349,7 @@ export function Layout() {
   // Candidate buckets: the bell, one read loop for the shell. Nothing is drawn on an API without it.
   const bell = useBucketNotifications(user?.id ?? null, isAuthenticated);
   const haltLine = useCallingHaltLine(role, location.pathname, cachePrefix);
+  const usageLine = useLiveKitUsageLine(role, location.pathname, cachePrefix);
   // M047: the Ask Hiku item only when /api/me says so (absent = off) and the role may chat.
   const showHiku = hikuEnabledFor(me);
   // 0206: the Calibration item only when /api/me says so (absent = off), for staff interviewers and admins.
@@ -543,6 +611,18 @@ export function Layout() {
             {haltLine}
           </p>
         )}
+        {/* LiveKit Cloud usage (admins): directly under the halt line, in the same place. */}
+        {usageLine && isDesktop && (
+          <p
+            role="status"
+            data-livekit-usage={usageLine.tone}
+            className={`mt-3 px-2.5 text-label font-medium ${
+              usageLine.tone === 'error' ? 'text-error-text' : 'text-warning-text'
+            }`}
+          >
+            {usageLine.text}
+          </p>
+        )}
 
         {/* Notifications: a row like the navigation rows, just above the user details; its list opens upward and to the right. */}
         <NotificationBell bell={bell} variant="row" onNavigate={closeDrawer} className="mt-2" />
@@ -629,6 +709,17 @@ export function Layout() {
             className="border-b border-line-strong bg-surface-tertiary px-4 py-2 text-label font-medium text-error-text sm:px-6"
           >
             {haltLine}
+          </p>
+        )}
+        {usageLine && !isDesktop && (
+          <p
+            role="status"
+            data-livekit-usage={usageLine.tone}
+            className={`border-b border-line-strong bg-surface-tertiary px-4 py-2 text-label font-medium sm:px-6 ${
+              usageLine.tone === 'error' ? 'text-error-text' : 'text-warning-text'
+            }`}
+          >
+            {usageLine.text}
           </p>
         )}
 

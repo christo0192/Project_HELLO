@@ -81,6 +81,31 @@ SESSION_ID = "00000000-0000-4000-8000-000000000001"
 ROOM_NAME = f"screening-{SESSION_ID}"
 _IDS = itertools.count(1)
 
+# The ``transcript_turns.phase`` CHECK as a migration declares it (0116, then the structured phases
+# migration that swaps it).  Anchored on the constraint so a function body's ``t.phase in (...)``
+# in the same file is never read as the CHECK.
+_TRANSCRIPT_PHASE_CHECK = re.compile(
+    r"add\s+constraint\s+chk_transcript_turns_phase\w*\s+check\s*\(\s*phase\s+in\s*\(([^)]*)\)",
+    re.IGNORECASE,
+)
+
+
+def newest_transcript_phase_check(migrations: Path) -> tuple[str, set[str]] | None:
+    """The labels of the newest migration that defines the ``transcript_turns.phase`` CHECK.
+
+    Migrations apply in number order and a later one replaces the CHECK, so the newest definition
+    (the last one in the highest-numbered file that has one) is the database's set (design M1).
+    """
+    def number(path: Path) -> tuple[int, str]:
+        prefix = re.match(r"(\d+)", path.name)
+        return (int(prefix.group(1)) if prefix else -1, path.name)
+
+    for path in sorted(migrations.glob("*.sql"), key=number, reverse=True):
+        checks = _TRANSCRIPT_PHASE_CHECK.findall(path.read_text(encoding="utf-8"))
+        if checks:
+            return path.name, set(re.findall(r"'([a-z_]+)'", checks[-1]))
+    return None
+
 
 class Clock:
     """Manual phase clock; it makes elapsed/paused-clock assertions deterministic."""
@@ -837,23 +862,62 @@ class TestPhaseAndConfiguration(unittest.TestCase):
         machine.rejoin()
         self.assertEqual(machine.remaining_wrapup_seconds(), 50)
 
-    def test_transcript_phase_labels_match_the_0116_check(self) -> None:
-        migration = (
-            HERE.parent / "supabase" / "migrations" / "0116_r1_shared_session_fields.sql"
-        )
-        if not migration.exists():
-            self.skipTest("migration not present in this checkout")
-        check = re.search(r"phase in \(([^)]*)\)", migration.read_text(encoding="utf-8"))
-        self.assertIsNotNone(check)
-        sql_labels = set(re.findall(r"'([a-z_]+)'", check.group(1)))
-        self.assertEqual(set(TRANSCRIPT_PHASES), sql_labels)
+    def test_transcript_phase_labels_match_the_newest_phase_check(self) -> None:
+        # Design M1: the CHECK was declared by 0116 and is swapped by the structured phases
+        # migration, so the worker's labels must equal the NEWEST migration that defines it.
+        migrations = HERE.parent / "supabase" / "migrations"
+        if not migrations.is_dir():
+            self.skipTest("migrations not present in this checkout")
+        found = newest_transcript_phase_check(migrations)
+        self.assertIsNotNone(found, "no migration defines chk_transcript_turns_phase")
+        source, sql_labels = found
+        self.assertEqual(set(TRANSCRIPT_PHASES), sql_labels, source)
         machine = R1PhaseMachine(Clock())
         for phase in R1Phase:
-            machine.phase = phase
-            machine._resume_phase = R1Phase.ROLEPLAY
-            self.assertIn(machine.transcript_phase(), sql_labels, phase)
+            for resume in (None, *R1Phase):
+                machine.phase = phase
+                machine._resume_phase = resume
+                self.assertIn(machine.transcript_phase(), sql_labels, (phase, resume, source))
         machine.phase = R1Phase.PAUSED_DISCONNECTED
+        machine._resume_phase = R1Phase.ROLEPLAY
         self.assertEqual(machine.transcript_phase(), "roleplay")
+
+    def test_the_phase_check_reader_takes_the_newest_definition(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "0116_first.sql").write_text(
+                "alter table public.transcript_turns\n"
+                "  add constraint chk_transcript_turns_phase\n"
+                "    check (phase in ('opening', 'closing')) not valid;\n",
+                encoding="utf-8",
+            )
+            # A later file without the CHECK, whose function body filters on phase.
+            (folder / "0159_other.sql").write_text(
+                "select 1 where t.phase in ('roleplay', 'wrapup');\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                newest_transcript_phase_check(folder), ("0116_first.sql", {"opening", "closing"})
+            )
+            (folder / "0234_r1_structured_phases.sql").write_text(
+                "alter table public.transcript_turns drop constraint if exists chk_transcript_turns_phase;\n"
+                "alter table public.transcript_turns\n"
+                "  add constraint chk_transcript_turns_phase\n"
+                "    check (phase in ('opening', 'closing', 'intro')) not valid;\n"
+                "create or replace function f() as $$ select t.phase in ('core') $$;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                newest_transcript_phase_check(folder),
+                ("0234_r1_structured_phases.sql", {"opening", "closing", "intro"}),
+            )
+            # A higher-numbered file is newer.
+            (folder / "1000_later.sql").write_text(
+                "alter table x add constraint chk_transcript_turns_phase check (phase in ('a')) ;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(newest_transcript_phase_check(folder), ("1000_later.sql", {"a"}))
 
     def test_duration_readers_reject_invalid_environment_values(self) -> None:
         prior = dict(os.environ)

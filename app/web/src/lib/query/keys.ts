@@ -55,6 +55,8 @@ export const FRESH = {
   r1Review: 15_000,
   /** The phone halt switch (the shell line). */
   phoneHalt: 15_000,
+  /** The LiveKit Cloud usage line and card (0232): the API memoises the same answer for 60 s. */
+  livekitUsage: 60_000,
   /** Admin reads (allowlist, members, audit). */
   admin: 30_000,
   /** Any read that writes an audit row when read: read on every visit, never prefetched. */
@@ -155,6 +157,8 @@ export const queryKeys = {
 
   /** The phone halt switch (`/api/phone/halt-state`, or health on an older API). */
   phoneHalt: (p: QueryPrefix) => k(p, 'phone', 'halt'),
+  /** The LiveKit Cloud usage (`/api/admin/livekit-usage`, admin only): the shell line. */
+  livekitUsage: (p: QueryPrefix) => k(p, 'livekit', 'usage'),
   /** The phone calendar between two instants (AUDITED read: FRESH.audited). */
   phoneCalendar: (p: QueryPrefix, from: string, to: string) => k(p, 'phone', 'calendar', from, to),
 

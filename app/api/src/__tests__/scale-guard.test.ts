@@ -1016,6 +1016,7 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/admin/allowlist': STAFF_SIZED,
   '/api/admin/audit': CLIENT_PAGED,
   '/api/admin/funnel/candidates': CLIENT_PAGED,
+  '/api/admin/livekit-usage': ONE_RECORD,
   '/api/admin/members': STAFF_SIZED,
   '/api/admin/quotas': STAFF_SIZED,
   '/api/admin/r1/recording-health': COUNTS_ONLY,

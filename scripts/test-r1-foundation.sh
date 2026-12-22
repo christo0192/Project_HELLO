@@ -136,4 +136,26 @@ log 'Running R1 0148 staged consent assertions...'
 docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
   < "$TESTS/r1_staged_consent_assert.sql"
 
-log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, 0126 incomplete attempts, 0147 staged capacity, and 0148 staged consent'
+# 0233 / 0234 (structured Lexy bots, S1): both migrations are applied a second time over themselves
+# (forward-only and re-runnable), then each assertion file runs twice. Each file is one rolled-back
+# transaction, so the second pass starts from the same state and nothing they write outlives them.
+readonly MIGRATIONS="app/supabase/migrations"
+shopt -s nullglob
+for name in r1_structured_bots r1_structured_phases; do
+  target=("$MIGRATIONS"/[0-9][0-9][0-9][0-9]_"$name".sql)
+  [ "${#target[@]}" -eq 1 ] || { log "ERROR: expected exactly one *_${name}.sql, found ${#target[@]}"; exit 1; }
+  log "Applying $(basename "${target[0]}") a second time (re-runnable)..."
+  docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+    < "${target[0]}" >/dev/null
+done
+shopt -u nullglob
+for pass in 1 2; do
+  log "Running R1 structured bots assertions (0233), pass ${pass}..."
+  docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+    < "$TESTS/r1_structured_bots_assert.sql"
+  log "Running R1 structured phases assertions (0234), pass ${pass}..."
+  docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+    < "$TESTS/r1_structured_phases_assert.sql"
+done
+
+log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, 0126 incomplete attempts, 0147 staged capacity, 0148 staged consent, and 0233/0234 structured bots (re-applied, assertions twice)'

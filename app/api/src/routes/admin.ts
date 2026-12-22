@@ -45,6 +45,7 @@ import {
   funnelRefreshSchema,
   funnelSummaryQuerySchema,
 } from '../schemas/funnel.js';
+import { readLiveKitUsage } from '../lib/livekit-usage.js';
 
 export const adminRouter = Router();
 
@@ -603,6 +604,24 @@ adminRouter.post(
 
 // Funnel summary aggregation lives in lib/funnel/summary.ts so this route and
 // the interviewer-facing /api/funnel/summary cannot drift apart.
+
+/**
+ * GET /api/admin/livekit-usage (0232)
+ * Month-to-date LiveKit Cloud usage against the plan allowances: WebRTC
+ * participant minutes and SIP minutes, each with its percent and the month-end
+ * projection, and one warning level for the sidebar line and the Mission
+ * Control card. Read only: nothing is stopped at any percentage. A failed read
+ * answers 200 `{ state: 'unavailable', reason }` (never the error text), so the
+ * web shows "could not be checked" instead of a silent "below 70 %".
+ */
+adminRouter.get('/livekit-usage', async (_req, res, next) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await readLiveKitUsage(undefined, new Date()));
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * GET /api/admin/funnel/summary

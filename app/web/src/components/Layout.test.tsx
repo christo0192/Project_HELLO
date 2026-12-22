@@ -35,6 +35,23 @@ vi.mock('../api', () => ({
     listR1Queue: (...args: unknown[]) => mockListR1Queue(...args),
     getPhoneHealth: (...args: unknown[]) => getPhoneHealth(...args),
     getPhoneHaltState: (...args: unknown[]) => getPhoneHaltState(...args),
+    // 0232 (spec A4): below the 70% line, so no admin render here shows a usage line.
+    getLiveKitUsage: () =>
+      Promise.resolve({
+        state: 'ok',
+        month_start: '2026-12-01',
+        computed_at: '2026-12-10T12:00:00.000Z',
+        plan_label: 'ship',
+        warn_percent: 70,
+        alert_percent: 90,
+        level: 'ok',
+        worst_meter: 'sip',
+        webrtc: { used_minutes: 5113, phone_minutes: 5113, browser_minutes: 0, allowance_minutes: 150000, percent: 3.4, projected_percent: 10.5 },
+        sip: { used_minutes: 2942, allowance_minutes: 5000, percent: 58.8, projected_percent: 85.3 },
+        cloud_calls: 4583,
+        live_calls: 0,
+        startup_seconds: 19,
+      }),
   },
   ApiError: class extends Error {
     status: number;
