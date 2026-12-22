@@ -28,6 +28,11 @@ class R1Phase(str, Enum):
     # Microphone and camera required (``R1_MEET_MEDIA_REQUIRED=on``, Meet only, ``r1_meet_media``):
     # the interviewer paused the interview until the candidate's camera and microphone are on.
     PAUSED_MEDIA = "paused_media"
+    # Structured interviews only (a Lexy bot with the TA's questions): warm-up topics, must-have
+    # checks, then the main interview.  A role-play session never enters any of them.
+    INTRO = "intro"
+    QUALIFY = "qualify"
+    CORE = "core"
 
 
 # S-clock hard caps (plan section 5.1): icebreaker S=4:30, role-play S=26:00, forced close S=30:00.
@@ -59,7 +64,8 @@ MAX_AGENT_RESIDENCY_SEC = 120 + int(FORCED_CLOSE_SEC) + 15 + 90
 ROLEPLAY_HARD_R_SEC = 1200.0
 ROLEPLAY_SOFT_R_SEC = 1140.0
 
-# The ``transcript_turns.phase`` CHECK set (migration 0116, chk_transcript_turns_phase).
+# The ``transcript_turns.phase`` CHECK set (chk_transcript_turns_phase: migration 0116, widened by
+# the structured phases migration with the three structured labels).
 TRANSCRIPT_PHASES = frozenset(
     {
         "opening",
@@ -70,7 +76,37 @@ TRANSCRIPT_PHASES = frozenset(
         "roleplay_exit",
         "wrapup",
         "closing",
+        "intro",
+        "qualify",
+        "core",
     }
+)
+# The phases a structured interview adds; none is ever entered by a role-play session.
+STRUCTURED_PHASES = frozenset({R1Phase.INTRO, R1Phase.QUALIFY, R1Phase.CORE})
+# The one live-phase set (design B1): the candidate is in the interview and Lexy may speak.  A
+# disconnect or a media pause may interrupt any of them.  The phase machine below reads this set
+# today; the session, the media gate (with the face and identity episodes it gates) still hold
+# their own seven-member copies and take this set in the voice engine slice, together with the
+# test that pins them to it.  The structured members never occur in a role-play session, so for
+# the role-play it is exactly the old seven.
+LIVE_PHASES = frozenset(
+    {
+        R1Phase.OPENING,
+        R1Phase.ICEBREAKER,
+        R1Phase.TRANSITION,
+        R1Phase.ROLEPLAY,
+        R1Phase.ASIDE,
+        R1Phase.ROLEPLAY_EXIT,
+        R1Phase.WRAPUP,
+    }
+    | STRUCTURED_PHASES
+)
+# The phases where an integrity line may be spoken in addition to ``r1_meet_integrity.SPEAK_PHASES``'
+# role-play entries (that module maps each to its spoken rules).
+INTEGRITY_SPEAK_EXTRA = STRUCTURED_PHASES
+# The phases where a scene note or a crowd ask may be spoken (``r1_lexy_scene``).
+SCENE_PHASES = frozenset(
+    {R1Phase.OPENING, R1Phase.ICEBREAKER, R1Phase.TRANSITION, R1Phase.WRAPUP} | STRUCTURED_PHASES
 )
 # Phases without a row label of their own borrow the nearest labelled one.
 _TRANSCRIPT_PHASE_ALIASES = {
@@ -83,17 +119,7 @@ _PAUSED_PHASES = frozenset({R1Phase.ASIDE, R1Phase.PAUSED_DISCONNECTED, R1Phase.
 # The two pauses that resume the phase they interrupted (``_resume_phase``).
 _RESUMING_PAUSES = frozenset({R1Phase.PAUSED_DISCONNECTED, R1Phase.PAUSED_MEDIA})
 # The phases a media pause may interrupt (the live phases, as for a disconnect).
-_MEDIA_PAUSABLE = frozenset(
-    {
-        R1Phase.OPENING,
-        R1Phase.ICEBREAKER,
-        R1Phase.TRANSITION,
-        R1Phase.ROLEPLAY,
-        R1Phase.ASIDE,
-        R1Phase.ROLEPLAY_EXIT,
-        R1Phase.WRAPUP,
-    }
-)
+_MEDIA_PAUSABLE = LIVE_PHASES
 # Entering any of these means the role-play is over, however it ended: R stops counting.
 _AFTER_ROLEPLAY = frozenset(
     {R1Phase.ROLEPLAY_EXIT, R1Phase.WRAPUP, R1Phase.CLOSING, R1Phase.FINISHING, R1Phase.ABORTED}
@@ -111,6 +137,10 @@ class R1PhaseMachine:
             R1Phase.FINISHING,
             R1Phase.ABORTED,
             R1Phase.PAUSED_DISCONNECTED,
+            # Structured interviews only.
+            R1Phase.INTRO,
+            R1Phase.QUALIFY,
+            R1Phase.CORE,
         },
         R1Phase.ICEBREAKER: {
             R1Phase.TRANSITION,
@@ -155,6 +185,32 @@ class R1PhaseMachine:
             R1Phase.ABORTED,
             R1Phase.PAUSED_DISCONNECTED,
         },
+        # Structured interviews only: warm-up, must-have checks, main interview, in that order; any
+        # of them may be skipped forward (no warm-up topics, no checks, a failed check).
+        R1Phase.INTRO: {
+            R1Phase.QUALIFY,
+            R1Phase.CORE,
+            R1Phase.WRAPUP,
+            R1Phase.CLOSING,
+            R1Phase.FINISHING,
+            R1Phase.ABORTED,
+            R1Phase.PAUSED_DISCONNECTED,
+        },
+        R1Phase.QUALIFY: {
+            R1Phase.CORE,
+            R1Phase.WRAPUP,
+            R1Phase.CLOSING,
+            R1Phase.FINISHING,
+            R1Phase.ABORTED,
+            R1Phase.PAUSED_DISCONNECTED,
+        },
+        R1Phase.CORE: {
+            R1Phase.WRAPUP,
+            R1Phase.CLOSING,
+            R1Phase.FINISHING,
+            R1Phase.ABORTED,
+            R1Phase.PAUSED_DISCONNECTED,
+        },
         R1Phase.CLOSING: {R1Phase.FINISHING},
         R1Phase.PAUSED_DISCONNECTED: {
             R1Phase.FINISHING,
@@ -166,6 +222,9 @@ class R1PhaseMachine:
             R1Phase.ROLEPLAY_EXIT,
             R1Phase.WRAPUP,
             R1Phase.CLOSING,
+            R1Phase.INTRO,
+            R1Phase.QUALIFY,
+            R1Phase.CORE,
         },
         R1Phase.ABORTED: {R1Phase.FINISHING},
         R1Phase.FINISHING: set(),
@@ -182,6 +241,9 @@ class R1PhaseMachine:
             R1Phase.WRAPUP,
             R1Phase.CLOSING,
             R1Phase.ABORTED,
+            R1Phase.INTRO,
+            R1Phase.QUALIFY,
+            R1Phase.CORE,
         },
     }
     for _pausable in _MEDIA_PAUSABLE:
@@ -264,16 +326,7 @@ class R1PhaseMachine:
 
     def begin_disconnect(self) -> None:
         """Enter the reconnect pause from a live phase and retain exactly one resume target."""
-        live_phases = {
-            R1Phase.OPENING,
-            R1Phase.ICEBREAKER,
-            R1Phase.TRANSITION,
-            R1Phase.ROLEPLAY,
-            R1Phase.ASIDE,
-            R1Phase.ROLEPLAY_EXIT,
-            R1Phase.WRAPUP,
-        }
-        if self.phase not in live_phases:
+        if self.phase not in LIVE_PHASES:
             raise RuntimeError("r1_invalid_disconnect_transition")
         self._resume_phase = self.phase
         self.transition(R1Phase.PAUSED_DISCONNECTED)
@@ -447,7 +500,7 @@ class R1PhaseMachine:
     def transcript_phase(self) -> str:
         """Return the ``transcript_turns.phase`` label for the current moment.
 
-        Every value is inside the 0116 CHECK set: an unlabelled phase borrows its
+        Every value is inside the CHECK set (``TRANSCRIPT_PHASES``): an unlabelled phase borrows its
         neighbour's label, and a reconnect pause reports the phase it will resume.
         """
         phase = self.phase
