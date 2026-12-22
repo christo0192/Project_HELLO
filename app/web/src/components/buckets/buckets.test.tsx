@@ -16,9 +16,12 @@ import {
   bucketErrorWords,
   notificationLine,
   notificationTarget,
+  refreshBuckets,
   resetBucketsForTests,
   useBucketNotifications,
+  useBucketsState,
 } from '../../lib/buckets';
+import { useEffect } from 'react';
 import { useBucketSelection } from '../../lib/bucket-selection';
 import type { Bucket, BucketMessage, BucketNotificationItem } from '../../lib/buckets-types';
 
@@ -37,6 +40,7 @@ const m = vi.hoisted(() => ({
 vi.mock('../../api', () => ({ api: m }));
 vi.mock('../../lib/auth', () => ({
   useAuthUserId: () => 'user-a',
+  useAuthMe: () => null,
   useIsSharedViewer: () => false,
 }));
 
@@ -391,6 +395,24 @@ describe('the Candidates Buckets menu, checkboxes and bar', () => {
     expect(within(bar).getByRole('button', { name: 'Add to bucket' })).toBeInTheDocument();
     await userEvent.click(within(bar).getByRole('button', { name: 'Clear' }));
     expect(screen.queryByRole('region', { name: 'Selected candidates' })).not.toBeInTheDocument();
+  });
+
+  it('a read asked for by the render an answer causes goes out (it does not get the finished read back)', async () => {
+    m.listBuckets.mockResolvedValue({ buckets: [] });
+    let asked = false;
+    function ReadAgainOnce() {
+      const state = useBucketsState();
+      useEffect(() => {
+        if (state === 'ready' && !asked) {
+          asked = true;
+          void refreshBuckets('user-a');
+        }
+      }, [state]);
+      return null;
+    }
+    render(<ReadAgainOnce />);
+    await act(() => refreshBuckets('user-a'));
+    await waitFor(() => expect(m.listBuckets).toHaveBeenCalledTimes(2));
   });
 
   it('draws nothing of the feature on an older API (404)', async () => {

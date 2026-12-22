@@ -107,11 +107,14 @@ export function refreshBuckets(owner: string | null): Promise<void> {
     .then(() => api.listBuckets())
     .then(
       (answer) => {
+        // Let go first: a read asked for by the render this answer causes must go out, not get this one back.
+        if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         const buckets = Array.isArray(answer?.buckets) ? answer.buckets : [];
         publish({ owner, state: 'ready', buckets, at: Date.now() });
       },
       (error: unknown) => {
+        if (inflight?.run === run) inflight = null;
         if (snapshot.owner !== owner) return;
         // A blip keeps what was held; "not on this API" draws nothing.
         publish({ owner, state: unavailable(error) ? 'off' : snapshot.state === 'ready' ? 'ready' : 'off', buckets: snapshot.state === 'ready' ? snapshot.buckets : [], at: Date.now() });
@@ -171,6 +174,30 @@ export function useBucketsReady(): boolean {
     }
   }, [owner]);
   return ready;
+}
+
+/**
+ * The Candidates page's bucket filter: whether this person's buckets are loading, on or off, and the name
+ * of the bucket the list is filtered by (null when it is not in their list). Each re-renders only when
+ * its own value changes. The list itself is read by `useBucketsReady` on the same page.
+ */
+export function useBucketsState(): BucketsSnapshot['state'] {
+  const owner = useAuthUserId();
+  return useSyncExternalStore(
+    subscribe,
+    () => (snapshot.owner === owner ? snapshot.state : 'loading'),
+    () => 'loading' as const,
+  );
+}
+
+export function useBucketName(id: string | null | undefined): string | null {
+  const owner = useAuthUserId();
+  const key = id ? id.toLowerCase() : null;
+  return useSyncExternalStore(
+    subscribe,
+    () => (key && snapshot.owner === owner ? snapshot.buckets.find((b) => b.id.toLowerCase() === key)?.name ?? null : null),
+    () => null,
+  );
 }
 
 /* ── The bell ──────────────────────────────────────────────────────── */

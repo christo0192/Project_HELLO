@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api-client';
+import { act, renderHook } from '@testing-library/react';
 
 const request = vi.fn();
 const auth = vi.hoisted(() => ({ me: null as { userId: string; serverCandidateList: true } | null }));
@@ -43,6 +44,8 @@ import {
   ServerListUnsupported,
   LIST_QUERY_MAX,
   LIST_FILTER_KEYS,
+  markBucketFilterRefused,
+  useBucketFilterRefused,
 } from './candidate-list-server';
 import { EMPTY_CANDIDATE_FILTERS, DEFAULT_CANDIDATE_VIEW } from '../components/talent/candidateFilters';
 import { serverRubricCapability, serverRubricFits, isFullRubricGroup } from './candidate-list-server';
@@ -406,5 +409,47 @@ describe('the lead type (0218)', () => {
     expect(readFacetsAnswer({ lead: { all: 9, warm: 5, cold: 3 } }).lead).toEqual({ all: 9, warm: 5, cold: 3 });
     expect(readFacetsAnswer({ total: 1 })).not.toHaveProperty('lead');
     expect(LIST_FILTER_KEYS).toContain('lead');
+  });
+});
+
+describe('a bucket as a filter (0227)', () => {
+  const ID = 'b0c4e700-0000-4000-8000-000000000100';
+  it('is a key the server is sent, with the other filters, and the walk keeps it', () => {
+    expect(LIST_FILTER_KEYS).toContain('bucket');
+    expect(serverListParams({ ...EMPTY_CANDIDATE_FILTERS, bucket: ID, statuses: ['new'] }, DEFAULT_CANDIDATE_VIEW).toString())
+      .toBe(`status=new&bucket=${ID}`);
+    expect(sanitizeListQuery(`?status=new&bucket=${ID}&page=2`)).toBe(`status=new&bucket=${ID}&page=2`);
+    expect(listQueryFrom({ listQuery: `?bucket=${ID}&lead=warm` })).toBe(`bucket=${ID}&lead=warm`);
+  });
+  it('a bucket that is not a uuid is never handed on (the server answers it 400); bucket_user is never sent', () => {
+    expect(sanitizeListQuery('?bucket=abc&status=new')).toBe('status=new');
+    expect(sanitizeListQuery(`?bucket_user=${ID}&bucket=${ID}`)).toBe(`bucket=${ID}`);
+  });
+  it('a refusal naming bucket is remembered for the tab, and a reset lets it go', () => {
+    const { result } = renderHook(() => useBucketFilterRefused());
+    expect(result.current).toBe(false);
+    act(() => markBucketFilterRefused());
+    expect(result.current).toBe(true);
+    resetServerListForTests();
+    expect(renderHook(() => useBucketFilterRefused()).result.current).toBe(false);
+  });
+
+  it('the refusal does not outlive an API upgrade: a new /api/me answer asks again (the same answer does not)', () => {
+    auth.me = { userId: 'user-a', serverCandidateList: true };
+    const mode = renderHook(() => useServerCandidateListMode());
+    act(() => markBucketFilterRefused());
+    mode.rerender();
+    expect(renderHook(() => useBucketFilterRefused()).result.current).toBe(true);
+    // A deploy finished: /api/me answers again with new content (the provider hands over a new object).
+    auth.me = { userId: 'user-a', serverCandidateList: true };
+    mode.rerender();
+    expect(renderHook(() => useBucketFilterRefused()).result.current).toBe(false);
+  });
+
+  it('a full page load starts with the bucket filter allowed (the refusal is this page’s memory only)', async () => {
+    act(() => markBucketFilterRefused());
+    vi.resetModules();
+    const fresh = await import('./candidate-list-server');
+    expect(renderHook(() => fresh.useBucketFilterRefused()).result.current).toBe(false);
   });
 });

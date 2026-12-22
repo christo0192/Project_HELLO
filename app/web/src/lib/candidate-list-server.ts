@@ -73,6 +73,7 @@ function subscribeFallback(listener: () => void): () => void {
 /** Tests only: a fresh tab. */
 export function resetServerListForTests(): void {
   fellBack = false;
+  bucketFilterRefused = false;
   boundUser = undefined;
   boundMe = undefined;
   rubricCapability = 'unknown';
@@ -104,6 +105,9 @@ export function useServerCandidateListMode(): boolean {
   if (me !== boundMe) {
     boundMe = me;
     groupFlagRefused = false;
+    // The same for the bucket filter (0227): a 422 refusal does not outlive an API that now has it. (A full
+    // page load starts from nothing anyway: this is module memory.)
+    bucketFilterRefused = false;
     // A new /api/me answer (a deploy may have finished): the server is asked about groups again.
     // Set quietly (this runs during a render): the page reading it renders on with the new value.
     if (groupCapability === 'no') groupCapability = 'unknown';
@@ -127,6 +131,7 @@ function forgetOnUserChange(userId: string | null): void {
   if (userId === boundUser) return;
   if (boundUser !== undefined) {
     fellBack = false;
+    bucketFilterRefused = false;
     anchorStore.clear();
     unsupportedQueries.clear();
     unsupportedVersion += 1;
@@ -250,6 +255,33 @@ export function useUnsupportedListQuery(filterQuery: string): boolean {
   return unsupportedQueries.has(filterQuery);
 }
 
+/* ── The bucket filter (0227) ─────────────────────────────────────────── */
+
+let bucketFilterRefused = false;
+const bucketListeners = new Set<() => void>();
+
+/**
+ * The server answered 422 naming `bucket` (an API or database before 0227): for this tab, a bucket no
+ * longer filters the list in place. Choosing one opens its page, and the page drops it from the address.
+ */
+export function markBucketFilterRefused(): void {
+  if (bucketFilterRefused) return;
+  bucketFilterRefused = true;
+  for (const listener of [...bucketListeners]) listener();
+}
+
+/** True once the server has refused the bucket filter in this tab (for this user). */
+export function useBucketFilterRefused(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      bucketListeners.add(listener);
+      return () => bucketListeners.delete(listener);
+    },
+    () => bucketFilterRefused,
+    () => bucketFilterRefused,
+  );
+}
+
 /* ── The page's URL, as the server takes it ───────────────────────────── */
 
 /**
@@ -265,6 +297,9 @@ export const LIST_FILTER_KEYS = [
   'group', 'added_from', 'added_to', 'scored_from', 'scored_to',
   // 0218: the lead lane. An API that predates it answers 422, and that query is the legacy list's.
   'lead',
+  // 0227: one candidate bucket. An API or database that predates it answers 422 naming `bucket`: the page
+  // then stops offering it (`markBucketFilterRefused`) and drops it from the address.
+  'bucket',
 ] as const;
 /** The list's view keys. */
 export const LIST_VIEW_KEYS = ['page', 'size', 'sort', 'dir'] as const;
@@ -344,7 +379,7 @@ export function sanitizeListQuery(value: unknown): string | null {
   const out = new URLSearchParams();
   for (const [key, raw] of params) {
     if (!LIST_KEYS.has(key) || out.has(key)) continue;
-    if (key === 'role' && raw.trim() !== '' && !UUID.test(raw.trim())) continue;
+    if ((key === 'role' || key === 'bucket') && raw.trim() !== '' && !UUID.test(raw.trim())) continue;
     out.set(key, raw);
   }
   return out.toString();
