@@ -62,10 +62,12 @@ describe('job-description lines: splitting', () => {
     expect(jdTexts(lines)).toEqual(['You will build search systems', 'You will mentor others', 'Do you enjoy data work', 'We value ownership']);
   });
   it('splits a line over 300 characters at the last comma or space before 300, keeping every word', () => {
-    const sentence = `You will work on ${'search, ranking and retrieval systems with the wider team '.repeat(9)}`.trim();
+    // long words keep each piece under the speech guard's 40-word limit (a JD line must also pass the guard)
+    const sentence = `You will work on ${'infrastructure, observability, reliability and scalability engineering '.repeat(7)}`.trim();
     expect(sentence.length).toBeGreaterThan(300);
     const lines = buildLines('', `${sentence}.`);
     expect(lines.length).toBeGreaterThanOrEqual(2);
+    for (const l of lines) expect(l.text.split(/\s+/).length).toBeLessThanOrEqual(40);
     for (const l of lines) {
       expect(l.source).toBe('jd');
       expect(l.text.length).toBeLessThanOrEqual(300);
