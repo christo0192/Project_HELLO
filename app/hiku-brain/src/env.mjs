@@ -37,7 +37,7 @@ export const TURN_MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 const DEFAULTS = Object.freeze({
   HIKU_BRAIN_ENABLED: 'false',
-  HIKU_CHAT_MODEL: 'claude-opus-5-5',
+  HIKU_CHAT_MODEL: 'claude-opus-5-6',
   HIKU_CHAT_EFFORT: 'medium',
   HIKU_CHAT_FALLBACK_MODEL: '',
   // Calibration slice 2 (decision 3): three runs at once on the 4 GB machine.
@@ -98,7 +98,7 @@ export function readConfig(env = process.env) {
 
   const model = value(env, 'HIKU_CHAT_MODEL').trim();
   if (!/^claude-[a-z0-9][a-z0-9.-]{0,62}$/.test(model)) {
-    problems.push('HIKU_CHAT_MODEL must be a Claude model id such as claude-opus-5-5');
+    problems.push('HIKU_CHAT_MODEL must be a Claude model id such as claude-opus-5-6');
   }
 
   const effort = value(env, 'HIKU_CHAT_EFFORT').trim();

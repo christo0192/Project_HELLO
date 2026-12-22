@@ -22,7 +22,7 @@ kill_timeout = 30
   # Non-secret settings only. HIKU_BRAIN_ENABLED (the kill switch, default off),
   # HIKU_BRAIN_SECRET, CLAUDE_CODE_OAUTH_TOKEN and HIKU_CLAUDE_TOKEN_MINTED_ON are Fly secrets.
   HIKU_BRAIN_PORT = "8080"
-  HIKU_CHAT_MODEL = "claude-opus-5-5"
+  HIKU_CHAT_MODEL = "claude-opus-5-6"
   HIKU_CHAT_EFFORT = "medium"
   HIKU_BRAIN_CONCURRENCY = "3" # decision 3 (slice 2)
   HIKU_BRAIN_TURN_ENABLED = "false" # POST /v1/turn, off until switched on with the API's HIKU_ENGINE

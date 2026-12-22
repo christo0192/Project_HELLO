@@ -47,7 +47,7 @@ function readStdin() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const INIT = '{"type":"system","subtype":"init","cwd":"/run/hiku/empty","session_id":"00000000-0000-4000-8000-000000000000","tools":[],"mcp_servers":[],"model":"claude-opus-5-5","permissionMode":"dontAsk","slash_commands":[],"apiKeySource":"none","plugins":[]}';
+const INIT = '{"type":"system","subtype":"init","cwd":"/run/hiku/empty","session_id":"00000000-0000-4000-8000-000000000000","tools":[],"mcp_servers":[],"model":"claude-opus-5-6","permissionMode":"dontAsk","slash_commands":[],"apiKeySource":"none","plugins":[]}';
 
 const stdin = await readStdin();
 if (recordPath !== '-') {
