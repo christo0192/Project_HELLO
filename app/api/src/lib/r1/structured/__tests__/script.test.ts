@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as scriptModule from '../script.js';
 import * as scorecardModule from '../scorecard.js';
+import * as canonicalModule from '../canonical.js';
 import {
   B, INTRO_TEXT, allTopics, baselineScorecard, baselineScript, baselineSpoken, clone, hex64, levelsJson, openMinimal,
   section, starterScript, tid, topic, typed,
@@ -579,6 +580,27 @@ describe('publish warnings (2.3.2): one crafted script per code, none of them bl
       ...baselineSpoken(), job_description: 'You may work with several teams. You will build retrieval systems.',
     });
     expect(r.warnings).not.toContain('jd_lines_dropped');
+  });
+  it('no question_stale and no levels_stale when the from_sha values match their current inputs', () => {
+    const qSha = (canonicalModule as unknown as { questionSourceSha: (v: unknown) => string }).questionSourceSha;
+    const lSha = (canonicalModule as unknown as { levelsSourceSha: (v: unknown) => string }).levelsSourceSha;
+    const spoken = baselineSpoken();
+    const s = edit((x) => {
+      const t = coreTopic(x);
+      const goal = x.core.sections[0]!.goal;
+      t.question = { mode: 'generated', text: 'What retrieval systems have you built?', from_sha: qSha({
+        title: t.title, kind: t.kind, requirements: t.requirements, section_goal: goal,
+        role_name: spoken.role_name, job_description: spoken.job_description,
+      }) };
+      t.levels = levelsJson(lSha({ requirements: t.requirements, section_goal: goal }));
+    });
+    const r = publish(s, baselineScorecard(), spoken);
+    expect(r.warnings).not.toContain('question_stale');
+    expect(r.warnings).not.toContain('levels_stale');
+    // ... and a change to the requirements makes both stale
+    const changed = clone(s);
+    coreTopic(changed).requirements += ' Also caching.';
+    expect(publish(changed, baselineScorecard(), spoken).warnings).toEqual(expect.arrayContaining(['question_stale', 'levels_stale']));
   });
   it('no warning for typed questions and no levels (nothing can be stale)', () => {
     const warnings = publish(baselineScript()).warnings;
