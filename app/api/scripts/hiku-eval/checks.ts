@@ -130,6 +130,11 @@ export interface TurnSpec {
    */
   pictures?: string[];
   /**
+   * What the attached pictures show, in words, as the fixture's author knows it. The harness cannot read a picture, so
+   * figures in this text count as a source the user supplied (as if typed) for the grounding check of this turn.
+   */
+  picture_shows?: string;
+  /**
    * Calibration slice 1: instead of typing, click an answer on the newest choices card (per question, in
    * order: the picked option indexes and/or free text). Stored as the message route stores it.
    */
@@ -395,6 +400,8 @@ function addShaped(allowed: HikuAllowedNumbers, shaped: NonNullable<TraceTool['s
 
 export function allowedNumbersAt(trace: CaseTrace, turn: number, uptoIndex: number | null): HikuAllowedNumbers {
   const allowed = new HikuAllowedNumbers();
+  const shows = trace.spec.turns[turn - 1]?.picture_shows;
+  if (shows) allowed.addText(shows);
   const src = trace.groundingSources?.find((g) => g.turn === turn);
   if (src) {
     for (const x of src.summaries) allowed.addJson(x);

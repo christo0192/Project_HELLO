@@ -10,9 +10,12 @@ import { primePictureUrl } from './picture-urls';
 import type { HikuPictureRef } from './types';
 
 export class PictureUploadError extends Error {
-  constructor(readonly text: string) {
+  readonly text: string;
+
+  constructor(text: string) {
     super(text);
     this.name = 'PictureUploadError';
+    this.text = text;
   }
 }
 

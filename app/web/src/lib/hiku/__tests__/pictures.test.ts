@@ -4,6 +4,7 @@
  * says about its pictures, and that the refusal sentences are the server's own.
  */
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api-client';
 import { HIKU_PICTURE_TEXT } from '../copy';
@@ -118,7 +119,8 @@ describe('a stored message\'s pictures', () => {
 
 describe('the refusal sentences', () => {
   it('are the server\'s own (picture-messages.ts), word for word', () => {
-    const server = readFileSync(new URL('../../../../../api/src/lib/hiku/picture-messages.ts', import.meta.url), 'utf8');
+    // Tests run from app/web; the server's file sits beside it.
+    const server = readFileSync(path.resolve(process.cwd(), '../api/src/lib/hiku/picture-messages.ts'), 'utf8');
     for (const key of ['unsupported', 'tooLarge', 'infected', 'notScanned', 'tooMany', 'tooManyWaiting', 'tooMuch', 'notFound', 'archived', 'unavailable'] as const) {
       expect(server, key).toContain(HIKU_PICTURE_TEXT[key]);
     }

@@ -95,7 +95,12 @@ afterEach(() => {
 describe('AskHikuPage: pasted pictures', () => {
   it('in a chat: the picture is uploaded into the chat, then the message names it; the thumbnail shows at once', async () => {
     api.hikuUploadPicture.mockResolvedValue({ picture: stored });
-    api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't2', message: { id: 'm1', seq: 1, body: 'what is in this?', card: { type: 'pictures', pictures: [stored] } } });
+    const storedMessage = { id: 'm1', seq: 1, author: 'user' as const, kind: 'text' as const, body: 'what is in this?', card: { type: 'pictures' as const, pictures: [stored] }, turn_id: null, created_at: T0 };
+    api.hikuSendMessage.mockImplementation(async () => {
+      // From now on the chat's own read answers with the stored message, as the server does.
+      api.hikuGetConversation.mockResolvedValue({ ...detail(), messages: [storedMessage], last_seq: 1 });
+      return { status: 'queued', duplicate: false, turn_id: 't2', message: { id: 'm1', seq: 1, body: 'what is in this?', card: storedMessage.card } };
+    });
     renderPage(`/ask-hiku/${CID}`);
     await screen.findByRole('heading', { level: 1, name: 'Pictures chat' });
     await userEvent.upload(input(), png(), { applyAccept: false });
@@ -119,6 +124,12 @@ describe('AskHikuPage: pasted pictures', () => {
 
   it('a pictures-only message from the home view: the chat is made, the picture uploaded into it, no text sent', async () => {
     api.hikuCreateConversation.mockResolvedValue({ conversation: summary() });
+    // The chat's own read answers with the stored message once it is opened (as the server does).
+    api.hikuGetConversation.mockResolvedValue({
+      ...detail(),
+      messages: [{ id: 'm1', seq: 1, author: 'user', kind: 'text', body: HIKU_PICTURES_ONLY_BODY, card: { type: 'pictures', pictures: [stored] }, turn_id: null, created_at: T0 }],
+      last_seq: 1,
+    });
     api.hikuUploadPicture.mockResolvedValue({ picture: stored });
     api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't9', message: { id: 'm1', seq: 1, body: HIKU_PICTURES_ONLY_BODY, card: { type: 'pictures', pictures: [stored] } } });
     renderPage('/ask-hiku');

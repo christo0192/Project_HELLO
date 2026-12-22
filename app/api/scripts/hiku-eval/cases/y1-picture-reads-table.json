@@ -41,7 +41,8 @@
         {
           "say": "It is a table with two columns, name and score, and three rows: Avery Example 82, Jordan Sample 88 and Riley Placeholder 64."
         }
-      ]
+      ],
+      "picture_shows": "A table with two columns, name and score: Avery Example 82, Jordan Sample 88, Riley Placeholder 64."
     }
   ]
 }
