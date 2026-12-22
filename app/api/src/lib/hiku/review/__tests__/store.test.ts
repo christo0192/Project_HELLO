@@ -12,7 +12,7 @@ const PACKET_HASH = sha256Hex('packet');
 
 const review = (over: Partial<NewReview> = {}): NewReview => ({
   candidateId: uuid(1), sessionId: uuid(2), assessmentId: uuid(3), assessmentRevision: 1, scorecardVersionId: uuid(4), roleId: uuid(5), jobMappingId: null,
-  packetSha256: PACKET_HASH, packetVersion: 1, reviewerPromptSha256: PROMPT_HASH, model: 'claude-opus-5-5', effort: 'medium',
+  packetSha256: PACKET_HASH, packetVersion: 1, reviewerPromptSha256: PROMPT_HASH, model: 'claude-opus-5-6', effort: 'medium',
   verdict: 'borderline', scorerRecommendation: 'hold', agreement: 'agrees', confidence: 'medium',
   confidenceBasis: computeConfidence({ sessionCompleted: true, evidenceAnswered: 4, evidencePlanned: 5, substantiveCandidateTurns: 5, transcriptCut: false, scorerPartial: false, scorerStatus: 'complete', decisive: [], quotesKept: 3, quotesDropped: 0 }).basis,
   metrics: [{ key: 'communication', name: 'Communication', weight_bps: 10000, level: 3, scorer_level: 3, finding: 'Clear.', evidence: [{ turn: 4, quote: 'fifteen days' }], quotes_dropped: 0 }],

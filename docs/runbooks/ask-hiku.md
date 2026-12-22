@@ -16,7 +16,7 @@ screening by phone), Lexy (the AI screening mock call), calling health, Ashby Li
 It answers only by calling HIKU's own routes with the signed-in user's own sign-in, so it sees exactly
 what that person's pages would show them, nothing more.
 
-How it thinks: every step is one run of Claude Code (`claude -p`, Opus 5.5, effort "medium" requested)
+How it thinks: every step is one run of Claude Code (`claude -p`, Opus 5.6, effort "medium" requested)
 in a separate small private Fly app, **the brain** (`project-hello-hiku-brain`). The brain holds the
 Claude sign-in token and nothing else: no database key and no stored candidate data (since R68 a step's
 input can carry candidate data, in memory only; see "Personal data" below). The model has no tools of
@@ -104,7 +104,7 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 |---|---|---|
 | `HIKU_ENABLED` | off | Master switch. Off: nothing is built, every `/api/hiku` path answers 404, the old pages are untouched. This is the kill switch. |
 | `HIKU_PILOT_USER_IDS` | empty (nobody) | Who may use it: empty = nobody, `*` = every interviewer and admin, else a comma list of user ids. Viewers never get the chat (R2). |
-| `HIKU_CHAT_MODEL` | `claude-opus-5-5` | The only model accepted; any other answer is refused (`model_mismatch`). |
+| `HIKU_CHAT_MODEL` | `claude-opus-5-6` | The only model accepted; any other answer is refused (`model_mismatch`). |
 | `HIKU_BRAIN_URL`, `HIKU_BRAIN_SECRET` | empty | Where the brain is and the shared bearer secret (32+ characters). Without both, every turn answers "Something went wrong on my side. Nothing was changed." |
 | `HIKU_READS_ENABLED` | on (once `HIKU_ENABLED` is on) | The read tools (agents, scorecards, calling health, Ashby, Hiku's own status) and `calc.compute`, the only arithmetic Hiku may do. |
 | `HIKU_WRITES_ENABLED` | off | Draft writes (create, change, copy agents; set scorecards; the JD upload), each read back after saving. Built (S6). |
@@ -187,7 +187,7 @@ has been told.") when:
 
 - the brain reports an **isolation breach** (the CLI showed a tool, an MCP server, a plugin outside the
   four built-ins, a hook event, or any tool activity), or
-- **three model mismatches within an hour** (Claude answered with a model other than Opus 5.5).
+- **three model mismatches within an hour** (Claude answered with a model other than Opus 5.6).
 
 While halted, every new message gets "Hiku is switched off right now." Nothing else in HIKU changes.
 
@@ -238,7 +238,7 @@ day 330.
    ```
 
 3. Clear the stored sign-in state so turns are tried again. The same is needed after "model unavailable"
-   (`login_state = 'model_unavailable'`, once the account can run Opus 5.5 again); a usage limit
+   (`login_state = 'model_unavailable'`, once the account can run Opus 5.6 again); a usage limit
    (`limited`) clears itself when the allowance resets. **Not yet built:** a daily probe step and an
    admin reset route; until then an engineer runs (last resort, SQL editor, service role):
 
@@ -808,6 +808,20 @@ each call comes back to the API through the same registry, checks, recorder, ver
   (`hiku_sessions_erase_all`, in `lib/dsar.ts`): a session may know a person by things that carry no HIKU id.
   The erasure raises an epoch; a question running during it stores no session (`hiku_session_saved ... stale`).
   Chats rebuild from their messages.
+- A typed question does not resume a large session after the model's prompt cache has expired (resuming would
+  rewrite the whole session to the cache): when the stored session was last used more than `HIKU_SESSION_COLD_MIN`
+  minutes ago (55; 0 turns this off) and is at least `HIKU_SESSION_COLD_MIN_BYTES` (150000; 0 makes every session past
+  the window cold; a value that is not a number falls back to the default), the run is built from the chat's messages
+  instead and logs `hiku_session_rebuilt ... cold`. This happens only when the whole chat fits in that prompt (at most
+  `HIKU_CONTEXT_MAX_MESSAGES` messages) and the message is not the answer to choices. The stored session is kept (the
+  run replaces it when it finishes). Confirmations and the digest always resume.
+  A stored session is never resumed after the model changed (the chat's latest finished turn ran on another model than
+  `HIKU_CHAT_MODEL`): it is dropped and the chat rebuilt (`hiku_session_rebuilt ... model_changed`), for every trigger.
+  A run that sent a stored session and ended as `model_mismatch` drops it too (`hiku_session_rebuilt ... model_mismatch`),
+  so the next question rebuilds.
+- `HIKU_RESULT_TABLES` (default true; exactly `true` or `false`, anything else counts as false): a list of records in
+  a tool result reaches the model as a table (`cols`, `same`, `rows`), only when that is at least 15% shorter. `false`
+  sends the plain lists as before.
 - Cost per question is the CLI's cumulative figure minus the stored one. The daily budget counts USD only; a run's
   cap is `HIKU_CONTINUOUS_MAX_USD` (2) or what is left of the day. Backstops: `HIKU_CONTINUOUS_MAX_MS` (10 minutes),
   the USD cap, 2,550 calls (the model is told to answer with what it has). The per-question step, lookup,
@@ -816,6 +830,14 @@ each call comes back to the API through the same registry, checks, recorder, ver
   not be used: the chat was rebuilt from its messages), `brain_lost` on a turn (the stream died; the plain
   "something went wrong" sentence).
 - `HIKU_EFFORT` (default medium) is the effort a run asks for.
+
+### Changing the model
+
+The API and the brain each hold the model id (`HIKU_CHAT_MODEL`), and the API refuses any run whose reported model
+is not its own: every question then fails as `model_mismatch`, is counted at its cost cap, and the third within an
+hour halts Ask Hiku. So change both in one sitting, with nobody able to ask in between (the weekly allowance stop,
+or `HIKU_ENABLED=false`): API first, then the brain, then one real question before anyone else uses it. A stored
+session from the old model is never resumed: the engine drops it and rebuilds the chat from its messages.
 
 ### Deploy order
 

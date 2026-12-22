@@ -87,7 +87,7 @@ const progress: HikuProgressResponse = {
 };
 
 const healthy: HikuHealthResponse = {
-  enabled: true, brain_configured: true, login_state: 'ok', halted: false, model: 'claude-opus-5-5', effort: 'requested: medium',
+  enabled: true, brain_configured: true, login_state: 'ok', halted: false, model: 'claude-opus-5-6', effort: 'requested: medium',
   allowance: { utilization: 0.2, resets_at: null, using_overage: false, stop_at: 0.95 },
   today: { steps_used: 3, steps_limit: 100, usd_used: 0.1, usd_limit: 5 },
   capabilities_on: [],

@@ -275,6 +275,12 @@ export interface HikuStore extends HikuToolRecorder {
   claimTurnSlot(input: HikuClaimInput): Promise<HikuClaimStatus>;
   renewTurnLease(input: { turnId: string; machineId: string; leaseSeconds: number }): Promise<boolean>;
   getTurn(turnId: string): Promise<HikuTurn | null>;
+  /**
+   * The model the chat's most recent earlier turn that could have written its stored session ran on: the latest
+   * turn of the conversation other than `exceptTurnId`, in state `done` or `awaiting_confirmation`; its reported
+   * model, else the one requested. Null when there is no such turn.
+   */
+  lastSessionModel(conversationId: string, exceptTurnId: string): Promise<string | null>;
   /** 1-based position among live queued turns, or null when the turn is not queued. */
   queuePosition(turnId: string): Promise<number | null>;
   updateTurnTotals(turnId: string, machineId: string, totals: HikuTurnTotals): Promise<void>;
@@ -649,6 +655,23 @@ export function createSupabaseHikuStore(client: SupabaseClient, now: () => Date 
       const { data, error } = await client.from('hiku_turns').select(TURN_COLUMNS).eq('id', turnId).maybeSingle();
       if (error) throw new HikuStoreError('hiku_store_turn_read');
       return data ? toTurn(data as Row) : null;
+    },
+
+    async lastSessionModel(conversationId, exceptTurnId) {
+      const { data, error } = await client
+        .from('hiku_turns')
+        .select('model_reported, model_requested')
+        .eq('conversation_id', conversationId)
+        .in('state', ['done', 'awaiting_confirmation'])
+        .neq('id', exceptTurnId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (error) throw new HikuStoreError('hiku_store_turn_read');
+      const row = ((data ?? []) as Row[])[0];
+      if (!row) return null;
+      const reported = typeof row.model_reported === 'string' ? row.model_reported : '';
+      const requested = typeof row.model_requested === 'string' ? row.model_requested : '';
+      return reported !== '' ? reported : requested !== '' ? requested : null;
     },
 
     async queuePosition(turnId) {

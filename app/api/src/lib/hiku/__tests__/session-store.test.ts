@@ -25,6 +25,17 @@ describe('MemoryHikuSessionStore', () => {
     expect(await store.put(session({ ownerId: OTHER }), 0)).toBe('not_owner');
   });
 
+  it('peek gives everything but the blob, and only to the owner', async () => {
+    const store = new MemoryHikuSessionStore();
+    await store.put(session(), 0);
+    const meta = await store.peek(CHAT, OWNER);
+    expect(meta).toMatchObject({ sessionId: '00000000-0000-4000-8000-0000000000e1', bytes: 10, lastSeq: 4, cumulativeUsd: 0.25, sha256: 'a'.repeat(64), cliVersion: '2.1.347' });
+    expect(meta).toHaveProperty('lastUsedAt');
+    expect(meta).not.toHaveProperty('dataB64');
+    expect(await store.peek(CHAT, OTHER)).toBeNull();
+    expect(await store.peek('00000000-0000-4000-8000-0000000000c9', OWNER)).toBeNull();
+  });
+
   it('review 3: any erasure deletes every session and a run that read the old epoch stores nothing', async () => {
     const store = new MemoryHikuSessionStore();
     const epoch = await store.epoch();
@@ -84,6 +95,19 @@ describe('createSupabaseHikuSessionStore', () => {
     await store.drop(CHAT, OWNER);
     const eqs = calls.filter((c) => c.op === 'eq').map((c) => c.args);
     expect(eqs).toEqual([['conversation_id', CHAT], ['owner_id', OWNER], ['conversation_id', CHAT], ['owner_id', OWNER]]);
+  });
+
+  it('peek selects an explicit column list without data_b64, for the chat and the owner', async () => {
+    const { client, calls } = fakeClient();
+    const store = createSupabaseHikuSessionStore(client);
+    const meta = await store.peek(CHAT, OWNER);
+    expect(meta).toMatchObject({ sessionId: 's', bytes: 1, cumulativeUsd: 0.5, lastSeq: 2 });
+    expect(meta).not.toHaveProperty('dataB64');
+    const select = calls.find((c) => c.op === 'select');
+    expect(String(select?.args[0])).not.toContain('data_b64');
+    expect(String(select?.args[0])).not.toBe('*');
+    expect(String(select?.args[0]).split(',').map((c) => c.trim()).sort()).toEqual(['bytes', 'cli_version', 'conversation_id', 'cumulative_usd', 'last_seq', 'last_used_at', 'owner_id', 'session_id', 'sha256']);
+    expect(calls.filter((c) => c.op === 'eq').map((c) => c.args)).toEqual([['conversation_id', CHAT], ['owner_id', OWNER]]);
   });
 
   it('writes only through hiku_session_put with the epoch; reads the epoch row; the idle sweep is the 0220 function', async () => {

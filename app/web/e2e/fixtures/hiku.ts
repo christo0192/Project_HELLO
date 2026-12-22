@@ -246,7 +246,7 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
       brain_configured: true,
       login_state: 'ok',
       halted: false,
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       effort: 'requested: medium',
       allowance: { utilization: 0.31, resets_at: iso(FROZEN_NOW_MS + 4 * 60 * MIN), using_overage: false, stop_at: 0.95 },
       today: { steps_used: 12, steps_limit: 100, usd_used: 0.4, usd_limit: 5 },

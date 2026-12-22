@@ -140,7 +140,7 @@ describe('assembling a review', () => {
     const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
     const review: NewReview = {
       candidateId: uuid(1), sessionId: uuid(2), assessmentId: uuid(3), assessmentRevision: 1, scorecardVersionId: null, roleId: null, jobMappingId: null,
-      packetSha256: packet.sha256, packetVersion: packet.version, reviewerPromptSha256: sha256Hex('prompt'), model: 'claude-opus-5-5', effort: 'medium',
+      packetSha256: packet.sha256, packetVersion: packet.version, reviewerPromptSha256: sha256Hex('prompt'), model: 'claude-opus-5-6', effort: 'medium',
       verdict: r.verdict, scorerRecommendation: r.scorerRecommendation, agreement: r.agreement, confidence: r.confidence, confidenceBasis: r.confidenceBasis,
       metrics: r.metrics, criteriaSeen: r.criteriaSeen, summary: r.summary, quotesDropped: r.quotesDropped, injectionSeen: r.injectionSeen, blind: true,
       requestedBy: null, conversationId: null, runId: null, costUsd: 0.1,

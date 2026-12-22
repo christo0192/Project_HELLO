@@ -691,7 +691,7 @@ jobs:
           curl -fsS -H "Authorization: Bearer $SMOKE_SECRET" -H 'content-type: application/json' \
             --data '{"system_prompt":"You are Hiku in the CI smoke run.","transcript":"<user seq=1>smoke</user>","request_id":"ci-smoke"}' \
             http://127.0.0.1:18080/v1/step > /tmp/hiku-step.json
-          jq -e '.ok == true and .model_reported == "claude-opus-5-5" and .effort_requested == "medium"' /tmp/hiku-step.json
+          jq -e '.ok == true and .model_reported == "claude-opus-5-6" and .effort_requested == "medium"' /tmp/hiku-step.json
           status="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/v1/health)"
           if [ "$status" != "401" ]; then echo "::error::health without the bearer answered $status, not 401"; exit 1; fi
           docker logs hiku-brain-smoke > /tmp/hiku-brain.log 2>&1

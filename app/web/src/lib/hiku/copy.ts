@@ -52,7 +52,7 @@ export const HIKU_COPY = Object.freeze({
   loginExpired:
     "Hiku can't think right now: the Claude sign-in on the server has expired or is no longer valid. An admin needs to renew it. Nothing was changed.",
   modelUnavailable:
-    "The Claude account Hiku uses can't run Opus 5.5 right now, so I've stopped rather than answer with a different model. Nothing was changed.",
+    "The Claude account Hiku uses can't run Opus 5.6 right now, so I've stopped rather than answer with a different model. Nothing was changed.",
   usageLimit: 'The Claude subscription Hiku uses has hit its usage limit. Try again later; the Agents and Live Jobs pages still work.',
   userDailyLimit: "You've used today's Hiku allowance. It resets at midnight IST. Everything else in HIKU still works.",
   globalDailyLimit: 'Hiku is at its daily limit for everyone today.',

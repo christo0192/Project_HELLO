@@ -31,10 +31,15 @@ export interface HikuStoredSession {
   lastUsedAt: string;
 }
 
+/** A stored session without its blob: everything the engine decides on before it reads the data. */
+export type HikuSessionMeta = Omit<HikuStoredSession, 'dataB64'>;
+
 export type HikuSessionPutResult = 'stored' | 'stale' | 'not_owner';
 
 export interface HikuSessionStore {
   get(conversationId: string, ownerId: string): Promise<HikuStoredSession | null>;
+  /** The chat's session without `data_b64` (a metadata read: the blob can be megabytes). */
+  peek(conversationId: string, ownerId: string): Promise<HikuSessionMeta | null>;
   /** The erasure epoch now (read at the start of a run). */
   epoch(): Promise<number>;
   /** Insert or replace the chat's session, unless an erasure happened since `epoch` was read. */
@@ -47,19 +52,24 @@ export interface HikuSessionStore {
 
 type Row = Record<string, unknown>;
 
-function toSession(r: Row): HikuStoredSession {
+const META_COLUMNS = 'conversation_id, owner_id, session_id, cli_version, bytes, sha256, cumulative_usd, last_seq, last_used_at';
+
+function toMeta(r: Row): HikuSessionMeta {
   return {
     conversationId: String(r.conversation_id),
     ownerId: String(r.owner_id),
     sessionId: String(r.session_id),
     cliVersion: String(r.cli_version),
-    dataB64: String(r.data_b64),
     bytes: Number(r.bytes) || 0,
     sha256: String(r.sha256),
     cumulativeUsd: Number(r.cumulative_usd) || 0,
     lastSeq: Number(r.last_seq) || 0,
     lastUsedAt: String(r.last_used_at),
   };
+}
+
+function toSession(r: Row): HikuStoredSession {
+  return { ...toMeta(r), dataB64: String(r.data_b64) };
 }
 
 export function createSupabaseHikuSessionStore(client: SupabaseClient): HikuSessionStore {
@@ -69,6 +79,12 @@ export function createSupabaseHikuSessionStore(client: SupabaseClient): HikuSess
       if (error) throw new HikuStoreError('hiku_session_read');
       const row = ((data ?? []) as Row[])[0];
       return row ? toSession(row) : null;
+    },
+    async peek(conversationId, ownerId) {
+      const { data, error } = await client.from('hiku_sessions').select(META_COLUMNS).eq('conversation_id', conversationId).eq('owner_id', ownerId).limit(1);
+      if (error) throw new HikuStoreError('hiku_session_read');
+      const row = ((data ?? []) as Row[])[0];
+      return row ? toMeta(row) : null;
     },
     async epoch() {
       const { data, error } = await client.from('hiku_session_epoch').select('epoch').eq('id', 1).limit(1);
@@ -117,6 +133,13 @@ export class MemoryHikuSessionStore implements HikuSessionStore {
   async get(conversationId: string, ownerId: string) {
     const s = this.sessions.get(conversationId);
     return s && s.ownerId === ownerId ? { ...s } : null;
+  }
+
+  async peek(conversationId: string, ownerId: string) {
+    const s = this.sessions.get(conversationId);
+    if (!s || s.ownerId !== ownerId) return null;
+    const { dataB64: _data, ...meta } = s;
+    return meta;
   }
 
   async epoch() {

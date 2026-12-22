@@ -213,7 +213,7 @@ export class LocalCliDriver implements HikuModelDriver {
     const stepMaxUsd = options.stepMaxUsd ?? '0.50';
     if (!/^[0-9]{1,2}\.[0-9]{2}$/.test(stepMaxUsd)) throw new Error('local_cli_step_max_usd_invalid');
     this.config = {
-      model: options.model ?? 'claude-opus-5-5',
+      model: options.model ?? 'claude-opus-5-6',
       effort: options.effort ?? 'medium',
       stepMaxUsd,
       concurrency: 1,

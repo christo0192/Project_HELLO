@@ -296,6 +296,17 @@ export class MemoryHikuStore implements HikuStore {
     return { ...turn };
   }
 
+  async lastSessionModel(conversationId: string, exceptTurnId: string): Promise<string | null> {
+    this.maybeFail('last_session_model');
+    let latest: MemTurn | null = null;
+    for (const t of this.turns.values()) {
+      if (t.conversationId !== conversationId || t.id === exceptTurnId || (t.state !== 'done' && t.state !== 'awaiting_confirmation')) continue;
+      if (!latest || t.order > latest.order) latest = t;
+    }
+    if (!latest) return null;
+    return latest.totals?.modelReported || latest.modelRequested || null;
+  }
+
   turnRecord(turnId: string): MemTurn | undefined {
     return this.turns.get(turnId);
   }

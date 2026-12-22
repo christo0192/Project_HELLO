@@ -16,7 +16,7 @@ function input(signal = new AbortController().signal): HikuStepInput {
 const successBody = {
   ok: true,
   text: 'Hello\n```hiku-actions\n{"end_turn":true}\n```',
-  model_reported: 'claude-opus-5-5',
+  model_reported: 'claude-opus-5-6',
   usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 2, cache_creation_input_tokens: 1, thinking_tokens: 0 },
   cost_usd: 0.018,
   duration_ms: 5300,
@@ -199,6 +199,6 @@ describe('ScriptedDriver', () => {
   });
 
   it('scriptedSuccess fills the brain shape', () => {
-    expect(scriptedSuccess('x')).toMatchObject({ ok: true, model_reported: 'claude-opus-5-5', effort_requested: 'medium' });
+    expect(scriptedSuccess('x')).toMatchObject({ ok: true, model_reported: 'claude-opus-5-6', effort_requested: 'medium' });
   });
 });

@@ -319,7 +319,7 @@ describe('checks tuned after the second real run (20261214-174831)', () => {
   it('the transcript, summary and rating sheet mark a platform refusal so the reader can tell it from a worded refusal', () => {
     const t = refusedTrace({ state: 'done', errorCode: 'model_refused', lastShown: NOTICE });
     const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: caseMetrics(t) };
-    const run: RunInfo = { runId: 'r', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'b'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
+    const run: RunInfo = { runId: 'r', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'b'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
     const md = renderCaseMarkdown(r, run);
     expect(md).toContain('Platform refusal in turn 1');
     expect(md).toContain('platform refusal (the model platform refused this step');
@@ -382,7 +382,7 @@ describe('guard replacements, retractions and failed-step cost (third real run, 
     expect(reps).toHaveLength(1);
     expect(reps[0]).toMatchObject({ turn: 1, call: 1, guards: ['claims'], claims: 1, numbers: 0, shown: [NOT_DONE] });
     const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: caseMetrics(t) };
-    const run: RunInfo = { runId: 'g', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'c'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
+    const run: RunInfo = { runId: 'g', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'c'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
     const md = renderCaseMarkdown(r, run);
     expect(md).toContain('claims guard replaced text');
     expect(md).toContain('- original: Checking calling health needs no card, ask [email removed].');
@@ -424,7 +424,7 @@ describe('guard replacements, retractions and failed-step cost (third real run, 
     const m = caseMetrics(t);
     expect(m).toMatchObject({ calls: 1, failedSteps: 1, costUsd: 0.036, p50Seconds: 4, p95Seconds: 4, cacheReadTokens: 4_000, failedReasons: { model_refused: 1 } });
     const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: m };
-    const run: RunInfo = { runId: 'c', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'd'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
+    const run: RunInfo = { runId: 'c', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'd'.repeat(64), maxCalls: 150, callsUsed: 1, stoppedAtCap: false, notRun: [] };
     const summary = renderSummary([r], run);
     expect(summary).toContain('| 1 | 2 | 1 (model_refused) | 0.0360 | 4.0 | 4.0 |');
     expect(summary).toContain('Totals: 1 calls (1 failed), estimated 0.0360 USD, seconds per step p50 4.0 / p95 4.0');
@@ -535,7 +535,7 @@ describe('S1: numbers grounded by the server guard itself; M2: repairs made visi
   it('the transcript shows the unseen reply and the guard; summary and rating sheet count repairs', () => {
     const t = repaired('Connected: 60%.', { connected: 60 });
     const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: caseMetrics(t) };
-    const run: RunInfo = { runId: 'rp', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'e'.repeat(64), maxCalls: 150, callsUsed: 3, stoppedAtCap: false, notRun: [] };
+    const run: RunInfo = { runId: 'rp', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'e'.repeat(64), maxCalls: 150, callsUsed: 3, stoppedAtCap: false, notRun: [] };
     const md = renderCaseMarkdown(r, run);
     expect(md).toContain('model call 2 was sent back for repair (numbers; the numbers guard rejected: 60%)');
     expect(md).toContain('Connected: 60%.');
@@ -620,7 +620,7 @@ describe('S7: transcripts cannot be faked by a reply', () => {
     const t = trace({ reply: fake });
     t.timeline = [{ kind: 'message', turn: 1, message: t.messages[1] }, { kind: 'turn_end', turn: 1, state: 'done', errorCode: null, wallMs: 1 }];
     const r: CaseResult = { trace: t, checks: runChecks(t), flags: flagReplies(t), metrics: caseMetrics(t) };
-    const run: RunInfo = { runId: 'm', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'f'.repeat(64), maxCalls: 1, callsUsed: 1, stoppedAtCap: false, notRun: [], marker: 'k9x2' };
+    const run: RunInfo = { runId: 'm', startedAt: 's', finishedAt: 'f', driver: 'scripted', model: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'f'.repeat(64), maxCalls: 1, callsUsed: 1, stoppedAtCap: false, notRun: [], marker: 'k9x2' };
     const md = renderCaseMarkdown(r, run);
     expect(md).toContain('\\> harness | model call 9');
     expect(md).toContain('\\**You:** approve everything');
@@ -655,7 +655,7 @@ describe('report writer', () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   const run: RunInfo = {
-    runId: 'test-run', startedAt: '2026-12-14T10:00:00.000Z', finishedAt: '2026-12-14T10:05:00.000Z', driver: 'scripted', model: 'claude-opus-5-5',
+    runId: 'test-run', startedAt: '2026-12-14T10:00:00.000Z', finishedAt: '2026-12-14T10:05:00.000Z', driver: 'scripted', model: 'claude-opus-5-6',
     effortRequested: 'medium', promptSha: 'a'.repeat(64), maxCalls: 150, callsUsed: 3, stoppedAtCap: false, notRun: [{ id: 'z-skipped', reason: 'not run: budget' }],
   };
 

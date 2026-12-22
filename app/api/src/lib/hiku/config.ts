@@ -105,6 +105,12 @@ export interface HikuConfig {
     readonly maxUsd: number;
     /** Tool calls in one run before the model is told to answer with what it has. */
     readonly maxCalls: number;
+    /** A stored session unused this many minutes is past the model's prompt cache (about an hour); 0 = never treated as cold. */
+    readonly sessionColdMin: number;
+    /** Only a stored session of at least this many bytes is rebuilt from the chat's messages when cold. */
+    readonly sessionColdMinBytes: number;
+    /** HIKU_RESULT_TABLES: record lists in a tool result go to the model as a table (render.ts packRecords). */
+    readonly resultTables: boolean;
   };
   readonly brain: {
     readonly url: string | null;
@@ -303,10 +309,10 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
   const pilot = readPilot(reader);
 
   let model = reader.raw('HIKU_CHAT_MODEL') ?? '';
-  if (model === '') model = 'claude-opus-5-5';
+  if (model === '') model = 'claude-opus-5-6';
   else if (!MODEL_RE.test(model)) {
-    reader.problems.push('HIKU_CHAT_MODEL is not a model id; using claude-opus-5-5');
-    model = 'claude-opus-5-5';
+    reader.problems.push('HIKU_CHAT_MODEL is not a model id; using claude-opus-5-6');
+    model = 'claude-opus-5-6';
   }
 
   const url = readBrainUrl(reader);
@@ -331,6 +337,9 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
       maxMs: reader.int('HIKU_CONTINUOUS_MAX_MS', 600_000, 60_000, 600_000),
       maxUsd: reader.decimal('HIKU_CONTINUOUS_MAX_USD', 2, 0.1, 5),
       maxCalls: HIKU_CONTINUOUS_MAX_CALLS,
+      sessionColdMin: reader.int('HIKU_SESSION_COLD_MIN', 55, 0, 10_080),
+      sessionColdMinBytes: reader.int('HIKU_SESSION_COLD_MIN_BYTES', 150_000, 0, 268_435_456),
+      resultTables: reader.bool('HIKU_RESULT_TABLES', true),
     },
     brain: {
       url,

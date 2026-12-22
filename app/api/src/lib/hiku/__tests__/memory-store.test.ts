@@ -15,7 +15,7 @@ function storeAt(t = T0) {
 }
 
 const enqueueInput = (turnId: string, conversationId: string, userId = USER_ID, machineId = 'm1') => ({
-  turnId, conversationId, userId, trigger: 'message' as const, modelRequested: 'claude-opus-5-5', effortRequested: 'medium',
+  turnId, conversationId, userId, trigger: 'message' as const, modelRequested: 'claude-opus-5-6', effortRequested: 'medium',
   promptSha: 'a'.repeat(64), machineId, leaseSeconds: 90, queueMax: 10, userQueuedMax: 1,
 });
 const claim = (turnId: string, machineId = 'm1') => ({ turnId, machineId, leaseSeconds: 90, globalMax: 2, userMax: 1 });
@@ -119,7 +119,7 @@ describe('MemoryHikuStore mirrors 0196', () => {
   it('budget usage counts the IST day for the user and for everyone', async () => {
     const { store, set } = storeAt();
     const step = (userId: string, turnId: string, cost: number) => store.insertStep({
-      turnId, step: 1, userId, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-5', costEstimateUsd: cost,
+      turnId, step: 1, userId, kind: 'model', isError: false, errorCode: null, modelReported: 'claude-opus-5-6', costEstimateUsd: cost,
       inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 1, safetyStops: 0,
       allowanceUtilization: 12, allowanceType: null, allowanceResetsAt: null, usingOverage: null, overageStatus: null,
     });

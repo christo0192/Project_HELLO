@@ -14,7 +14,7 @@ after(() => area.cleanup());
 // R11, written out flag by flag from the ruling (RULINGS.md R11), with <tmp>/system.txt in place.
 const R11 = (promptFile) => [
   '-p',
-  '--model', 'claude-opus-5-5',
+  '--model', 'claude-opus-5-6',
   '--effort', 'medium',
   '--system-prompt-file', promptFile,
   '--tools', '',

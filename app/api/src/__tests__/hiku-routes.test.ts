@@ -230,7 +230,7 @@ describe('who may use Hiku', () => {
     const { app } = build();
     const res = await as(request(app).get('/api/hiku/health'), T.int);
     expect(res.body).toMatchObject({
-      enabled: true, brain_configured: false, login_state: 'unknown', halted: false, model: 'claude-opus-5-5', effort: 'requested: medium',
+      enabled: true, brain_configured: false, login_state: 'unknown', halted: false, model: 'claude-opus-5-6', effort: 'requested: medium',
       allowance: { utilization: null, stop_at: 0.95 }, today: { steps_used: 0, steps_limit: 100 }, capabilities_on: ['reads'],
     });
   });
@@ -239,7 +239,7 @@ describe('who may use Hiku', () => {
     const { app, mem } = build();
     const mine = await newChat(app, T.int);
     await mem.appendMessage({ conversationId: mine, author: 'user', kind: 'text', body: 'hello', clientMessageId: cid() });
-    const turnQ = await mem.enqueueTurn({ turnId: cid(), conversationId: mine, userId: INT_ID, trigger: 'message', modelRequested: 'claude-opus-5-5', effortRequested: 'medium', promptSha: 'a'.repeat(64), machineId: 'elsewhere', leaseSeconds: 90, queueMax: 10, userQueuedMax: 1 });
+    const turnQ = await mem.enqueueTurn({ turnId: cid(), conversationId: mine, userId: INT_ID, trigger: 'message', modelRequested: 'claude-opus-5-6', effortRequested: 'medium', promptSha: 'a'.repeat(64), machineId: 'elsewhere', leaseSeconds: 90, queueMax: 10, userQueuedMax: 1 });
     expect(turnQ).toBe('queued');
     const turnId = [...mem.turns.keys()][0];
     for (const token of [T.admin]) {

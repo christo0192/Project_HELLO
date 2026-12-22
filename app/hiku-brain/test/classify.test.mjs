@@ -17,7 +17,7 @@ test('success: text, reported model, usage, cost, rate limit, safety stops, cred
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.match(result.text, /^Here is the draft/);
   assert.match(result.text, /```hiku-actions\n/);
-  assert.equal(result.model_reported, 'claude-opus-5-5');
+  assert.equal(result.model_reported, 'claude-opus-5-6');
   assert.deepEqual(result.usage, {
     input_tokens: 2, output_tokens: 1294, cache_read_input_tokens: 2274, cache_creation_input_tokens: 994, thinking_tokens: 450,
   });
@@ -115,14 +115,14 @@ test('an unknown CLI error is bad_output naming the subtype', async () => {
 test('model mismatch: usage on another model, no usage at all, or an init for another model', async () => {
   const other = await run(vary('success.jsonl', (ev) => {
     const r = resultOf(ev);
-    r.modelUsage = { 'claude-sonnet-5': r.modelUsage['claude-opus-5-5'] };
+    r.modelUsage = { 'claude-sonnet-5': r.modelUsage['claude-opus-5-6'] };
   }));
   assert.deepEqual(other, { ok: false, code: 'model_mismatch', detail: 'usage_models:claude-sonnet-5' });
   const two = await run(vary('success.jsonl', (ev) => {
     const r = resultOf(ev);
-    r.modelUsage['claude-haiku-5'] = r.modelUsage['claude-opus-5-5'];
+    r.modelUsage['claude-haiku-5'] = r.modelUsage['claude-opus-5-6'];
   }));
-  assert.deepEqual(two, { ok: false, code: 'model_mismatch', detail: 'usage_models:claude-opus-5-5,claude-haiku-5' });
+  assert.deepEqual(two, { ok: false, code: 'model_mismatch', detail: 'usage_models:claude-opus-5-6,claude-haiku-5' });
   const none = await run(vary('success.jsonl', (ev) => { resultOf(ev).modelUsage = {}; }));
   assert.deepEqual(none, { ok: false, code: 'model_mismatch', detail: 'usage_models:none' });
   const init = await run(vary('success.jsonl', (ev) => { initOf(ev).model = 'claude-sonnet-5'; }));

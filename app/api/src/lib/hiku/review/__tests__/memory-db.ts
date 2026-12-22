@@ -107,7 +107,7 @@ export class ScriptedStepDriver implements HikuModelDriver {
     let r = this.replies.shift() ?? JSON.stringify(goodOutput());
     if (typeof r === 'function') r = r(input);
     if (typeof r !== 'string') return r;
-    return { ok: true, text: r, model_reported: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, thinking_tokens: 0 }, cost_usd: 0.1, duration_ms: 5, rate_limit: null, safety_stops: null, effort_requested: 'medium', credential_expires_at: null };
+    return { ok: true, text: r, model_reported: 'claude-opus-5-6', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, thinking_tokens: 0 }, cost_usd: 0.1, duration_ms: 5, rate_limit: null, safety_stops: null, effort_requested: 'medium', credential_expires_at: null };
   }
 }
 

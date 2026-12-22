@@ -82,7 +82,7 @@ const readSeen = (file: string) => JSON.parse(readFileSync(file, 'utf8')) as See
 
 // R11 written out flag by flag, as in the brain's own argv test.
 const R11 = (promptFile: string) => [
-  '-p', '--model', 'claude-opus-5-5', '--effort', 'medium', '--system-prompt-file', promptFile,
+  '-p', '--model', 'claude-opus-5-6', '--effort', 'medium', '--system-prompt-file', promptFile,
   '--tools', '', '--disallowedTools', '*', '--strict-mcp-config', '--disable-slash-commands',
   '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--max-turns', '1', '--max-budget-usd', '0.50',
   '--no-session-persistence', '--settings', '{"switchModelsOnFlag":false}', '--setting-sources', '',
@@ -98,7 +98,7 @@ describe('LocalCliDriver: argv and result through the brain runner', () => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
     if (result.ok) {
       expect(result.text).toContain('hiku-actions');
-      expect(result.model_reported).toBe('claude-opus-5-5');
+      expect(result.model_reported).toBe('claude-opus-5-6');
       expect(result.effort_requested).toBe('medium');
       expect(result.rate_limit?.utilization).toBe(0.42);
     }
@@ -106,7 +106,7 @@ describe('LocalCliDriver: argv and result through the brain runner', () => {
     const promptFile = seen.argv[seen.argv.indexOf('--system-prompt-file') + 1];
     const brain = await loadBrainRunner();
     const brainArgv = brain.buildArgv(
-      { model: 'claude-opus-5-5', effort: 'medium', stepMaxUsd: '0.50', concurrency: 1, queueWaitMs: 0, stepTimeoutMs: 1000, oauthToken: '', paths: { home: '', configDir: '', workDir: '', tmpDir: '' } },
+      { model: 'claude-opus-5-6', effort: 'medium', stepMaxUsd: '0.50', concurrency: 1, queueWaitMs: 0, stepTimeoutMs: 1000, oauthToken: '', paths: { home: '', configDir: '', workDir: '', tmpDir: '' } },
       promptFile,
     );
     expect(seen.argv).toEqual(brainArgv);

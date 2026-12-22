@@ -35,7 +35,7 @@ import { HikuEngine, LeaseLost, LIMITER_WAIT_MARGIN_MS, MAY_HAVE_RUN, type HikuE
 import { checkClaims, claimKindsInData, replaceClaims, type HikuLiveClaim } from './guards/claims.js';
 import { checkGrounding, groundingReasons } from './guards/grounding.js';
 import { istDate, newBoundary, renderStepInput, renderToolResultText, type HikuRenderedToolResult, type HikuSystemPrompt } from './render.js';
-import type { HikuSessionStore, HikuStoredSession } from './session-store.js';
+import type { HikuSessionMeta, HikuSessionStore, HikuStoredSession } from './session-store.js';
 import type { HikuConversation } from './store.js';
 import { normalizeContinuousText } from './text.js';
 import { executeToolCall, HikuTurnToolLimits } from './tools/registry.js';
@@ -223,6 +223,12 @@ export class HikuContinuousEngine extends HikuEngine {
       } else {
         await this.recordRun(run, attempt, result, sent, maxUsd, this.clock() - started);
       }
+      // A resumed session whose run reported another model (also when the driver itself says so) is useless and would
+      // fail every later question the same way: it goes, and the next question rebuilds. Not retried in this turn.
+      if (!result.ok && sent && result.code === 'model_mismatch') {
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: 'model_mismatch' });
+        await this.continuous.sessions.drop(run.turn.conversationId, run.user.id).catch(() => undefined);
+      }
       // Decision 7: a resumed session that fails before any tool call is rebuilt once (another CLI version,
       // a file the CLI cannot read). Never after a live proposal or a question to the user.
       if (!result.ok && sent && attempt === 1 && result.toolCalls === 0 && !state.ended && (result.code === 'bad_output' || result.code === 'spawn_failed') && !BRAIN_LOST.has(result.detail)) {
@@ -359,7 +365,7 @@ export class HikuContinuousEngine extends HikuEngine {
     }
     const r = c.results.length > before ? c.results[c.results.length - 1] : null;
     if (!r) return { text: '{"status":"failed"}', isError: true, endRun: false };
-    return { text: renderToolResultText(r, newBoundary(), this.config.context.untrustedMaxChars), isError: r.status !== 'ok', endRun: false };
+    return { text: renderToolResultText(r, newBoundary(), this.config.context.untrustedMaxChars, this.config.continuous.resultTables), isError: r.status !== 'ok', endRun: false };
   }
 
   // ── guards: log only, except the live-action correction (decision 2) ──
@@ -439,6 +445,22 @@ export class HikuContinuousEngine extends HikuEngine {
 
   private async readSession(run: TurnRun): Promise<HikuStoredSession | null> {
     try {
+      // The blob can be megabytes: it is read only once nothing says the session will not be used.
+      const meta = await this.continuous.sessions.peek(run.turn.conversationId, run.user.id);
+      if (!meta) return null;
+      if (await this.sessionWrittenUnderOtherModel(run)) {
+        // The CLI's usage and cost are cumulative across a resume, so a session written under another model would
+        // report both models and every later question would fail as model_mismatch: it goes, the chat is rebuilt.
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: 'model_changed' });
+        await this.continuous.sessions.drop(run.turn.conversationId, run.user.id).catch(() => undefined);
+        return null;
+      }
+      if (await this.sessionIsCold(run, meta)) {
+        // Resuming would rewrite the whole session to the model's prompt cache, which has expired. The stored
+        // session stays (it is replaced when this run finishes); this run is built from the chat's messages.
+        this.log('session_rebuilt', { turn_id: run.turn.id, code: 'cold' });
+        return null;
+      }
       const s = await this.continuous.sessions.get(run.turn.conversationId, run.user.id);
       if (!s) return null;
       if (sha256Hex(s.dataB64) !== s.sha256) {
@@ -451,6 +473,42 @@ export class HikuContinuousEngine extends HikuEngine {
       // A store that cannot be read rebuilds from the messages: the chat never fails for this.
       this.log('session_rebuilt', { turn_id: run.turn.id, code: 'read_failed' });
       return null;
+    }
+  }
+
+  /** True when the chat's latest earlier finished turn ran on a model other than the configured one. Unknown: false. */
+  private async sessionWrittenUnderOtherModel(run: TurnRun): Promise<boolean> {
+    try {
+      const previous = await this.store.lastSessionModel(run.turn.conversationId, run.turn.id);
+      return previous !== null && previous !== '' && previous !== this.config.model;
+    } catch {
+      this.log('engine_error', { turn_id: run.turn.id, code: 'session_model_lookup_failed' });
+      return false;
+    }
+  }
+
+  /**
+   * A typed question on a large session last used past the prompt cache's life (never a confirmation or the digest),
+   * and only when nothing would be lost: the whole chat fits in the rebuilt prompt, and the message is not the
+   * answer to choices (its question lives in the session).
+   */
+  private async sessionIsCold(run: TurnRun, s: HikuSessionMeta): Promise<boolean> {
+    const { sessionColdMin, sessionColdMinBytes } = this.config.continuous;
+    if (run.turn.trigger !== 'message' || sessionColdMin <= 0 || s.bytes < sessionColdMinBytes) return false;
+    const last = Date.parse(s.lastUsedAt);
+    if (!Number.isFinite(last) || this.clock() - last <= sessionColdMin * 60_000) return false;
+    if (run.lastSeq > this.config.context.maxMessages) return false;
+    return !(await this.answersChoices(run));
+  }
+
+  /** The latest message of the chat is the user's answer to choices (the same card render.ts reads as answers_choices_of). */
+  private async answersChoices(run: TurnRun): Promise<boolean> {
+    try {
+      const last = (await this.store.listRecentMessages(run.turn.conversationId, 1)).at(-1);
+      return last?.author === 'user' && last.card?.type === 'choices_answer' && typeof last.card.seq === 'number' && Number.isSafeInteger(last.card.seq);
+    } catch {
+      // Unknown: keep the session.
+      return true;
     }
   }
 

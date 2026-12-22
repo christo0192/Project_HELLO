@@ -24,7 +24,7 @@ went away). The allowance reading passes `utilization`, `type`, `resets_at`, `st
 
 ## How a step runs
 
-`claude -p --model claude-opus-5-5 --effort medium --system-prompt-file <tmp>/system.txt --tools ""
+`claude -p --model claude-opus-5-6 --effort medium --system-prompt-file <tmp>/system.txt --tools ""
 --disallowedTools "*" --strict-mcp-config --disable-slash-commands --permission-mode dontAsk
 --permission-prompts none --max-turns 1 --max-budget-usd 0.50 --no-session-persistence
 --settings '{"switchModelsOnFlag":false}' --setting-sources "" --output-format stream-json --verbose`
@@ -61,7 +61,7 @@ the transcript, model text, CLI stderr, the token or the secret.
 | `HIKU_BRAIN_SECRET` | secret | (required) | Bearer secret shared with the API, 32+ characters. The brain does not start without it. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | secret | (required when enabled) | From `claude setup-token` on the chosen account. |
 | `HIKU_CLAUDE_TOKEN_MINTED_ON` | secret | empty | `YYYY-MM-DD` the token was made; health counts its age. |
-| `HIKU_CHAT_MODEL` | env | `claude-opus-5-5` | |
+| `HIKU_CHAT_MODEL` | env | `claude-opus-5-6` | |
 | `HIKU_CHAT_EFFORT` | env | `medium` | `low`, `medium`, `high`, `xhigh`, `max`. |
 | `HIKU_STEP_MAX_USD` | env | `0.50` | `--max-budget-usd` per step (R17). |
 | `HIKU_BRAIN_CONCURRENCY` | env | `2` | Steps at once (1 to 8). |

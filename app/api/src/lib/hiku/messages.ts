@@ -14,7 +14,7 @@ export const HIKU_TEXT = Object.freeze({
     "Hiku can't think right now: the Claude sign-in on the server has expired or is no longer valid. An admin needs to renew it. Nothing was changed.",
   // design 3.3 (model_unavailable and model_mismatch share the text)
   modelUnavailable:
-    "The Claude account Hiku uses can't run Opus 5.5 right now, so I've stopped rather than answer with a different model. Nothing was changed.",
+    "The Claude account Hiku uses can't run Opus 5.6 right now, so I've stopped rather than answer with a different model. Nothing was changed.",
   // design 3.3 (also R18 allowance stop and R24 overage)
   usageLimit:
     'The Claude subscription Hiku uses has hit its usage limit. Try again later; the Agents and Live Jobs pages still work.',

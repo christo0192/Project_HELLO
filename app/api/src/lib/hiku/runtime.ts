@@ -77,6 +77,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
   process.env.HIKU_REVIEW_WAIT_MAX, process.env.HIKU_REVIEW_SHOW_VERDICT,
   process.env.HIKU_ENGINE, process.env.HIKU_EFFORT, process.env.HIKU_CONTINUOUS_MAX_MS, process.env.HIKU_CONTINUOUS_MAX_USD,
+  process.env.HIKU_SESSION_COLD_MIN, process.env.HIKU_SESSION_COLD_MIN_BYTES, process.env.HIKU_RESULT_TABLES,
   process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED, process.env.HIKU_ASHBY_WRITE_ENABLED,
   process.env.HIKU_MEMORY_ENABLED, process.env.HIKU_USER_AGENTS_ENABLED,
   process.env.HIKU_MAX_STEPS_PER_TURN, process.env.HIKU_MAX_TOOL_CALLS_PER_STEP, process.env.HIKU_MAX_TOOL_CALLS_PER_TURN,
@@ -297,6 +298,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   };
   const sessions: HikuSessionStore = {
     get: (c, o) => realSessions().get(c, o),
+    peek: (c, o) => realSessions().peek(c, o),
     epoch: () => realSessions().epoch(),
     put: (s, epoch) => realSessions().put(s, epoch),
     drop: (c, o) => realSessions().drop(c, o),
