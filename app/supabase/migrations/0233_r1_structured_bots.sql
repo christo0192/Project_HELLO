@@ -53,9 +53,9 @@
 -- live call. Still, it merges only outside 09:00 to 21:00 IST (design 2.7).
 --
 -- Forward-only and re-runnable: `create table if not exists`, `add column if not exists`, constraints
--- dropped `if exists` and added `not valid` then validated (CHECKs) or added once behind a catalogue
--- check (foreign keys, which the TST-15 verifier never lets a migration drop), `create or replace`
--- functions and triggers, grants restated. Nothing is deleted or rewritten. No custom SET clause on any
+-- dropped `if exists` and added `not valid` then validated (CHECKs); foreign keys declared inline with
+-- their `add column if not exists` (never dropped: the TST-15 verifier treats that as destructive);
+-- `create or replace` functions; `drop trigger if exists` before `create trigger`; grants restated. Nothing is deleted or rewritten. No custom SET clause on any
 -- function (the migration role is not a superuser).
 set local lock_timeout = '10s';
 
@@ -79,7 +79,6 @@ create table if not exists screening_v2.r1_bots (
   draft_scorecard jsonb not null,
   draft_revision integer not null default 1,
   draft_valid boolean not null default false,
-  latest_version_id uuid null,
   created_by uuid null,
   updated_by uuid null,
   created_at timestamptz not null default now(),
@@ -98,8 +97,7 @@ create table if not exists screening_v2.r1_bots (
   constraint chk_r1_bots_draft_scorecard check (
     jsonb_typeof(draft_scorecard) = 'object' and octet_length(draft_scorecard::text) <= 32768),
   constraint chk_r1_bots_draft_revision check (draft_revision >= 1),
-  constraint chk_r1_bots_archived check ((status = 'archived') = (archived_at is not null)),
-  constraint chk_r1_bots_live_has_version check (status <> 'live' or latest_version_id is not null)
+  constraint chk_r1_bots_archived check ((status = 'archived') = (archived_at is not null))
 );
 
 create unique index if not exists uq_r1_bots_live_name
@@ -156,7 +154,7 @@ create or replace function screening_v2.prevent_r1_bot_version_mutation()
 returns trigger
 language plpgsql
 security invoker
-set search_path = pg_catalog
+set search_path = pg_catalog, screening_v2
 as $$
 begin
   raise exception 'r1_bot_versions are immutable: % is not permitted', tg_op
@@ -164,26 +162,25 @@ begin
 end;
 $$;
 
-create or replace trigger trg_r1_bot_versions_immutable
+drop trigger if exists trg_r1_bot_versions_immutable on screening_v2.r1_bot_versions;
+create trigger trg_r1_bot_versions_immutable
   before update or delete on screening_v2.r1_bot_versions
   for each row execute function screening_v2.prevent_r1_bot_version_mutation();
 
--- r1_bots.latest_version_id now that the versions table exists. Added once (a foreign key is never
--- dropped and re-added: the TST-15 verifier treats that as destructive), NOT VALID then validated.
-do $$
-begin
-  if not exists (
-    select 1 from pg_catalog.pg_constraint
-     where conname = 'fk_r1_bots_latest_version'
-       and conrelid = 'screening_v2.r1_bots'::regclass
-  ) then
-    alter table screening_v2.r1_bots
-      add constraint fk_r1_bots_latest_version foreign key (latest_version_id)
-        references screening_v2.r1_bot_versions(id) on delete restrict not valid;
-  end if;
-end;
-$$;
-alter table screening_v2.r1_bots validate constraint fk_r1_bots_latest_version;
+-- r1_bots.latest_version_id now that the versions table exists. The foreign key is declared inline
+-- with the column, so `add column if not exists` makes it re-runnable without ever dropping a foreign
+-- key (which the TST-15 verifier treats as destructive) and without a DO block. A live bot always has
+-- a published version.
+alter table screening_v2.r1_bots
+  add column if not exists latest_version_id uuid null
+    constraint fk_r1_bots_latest_version references screening_v2.r1_bot_versions(id) on delete restrict;
+
+alter table screening_v2.r1_bots
+  drop constraint if exists chk_r1_bots_live_has_version;
+alter table screening_v2.r1_bots
+  add constraint chk_r1_bots_live_has_version check (status <> 'live' or latest_version_id is not null) not valid;
+alter table screening_v2.r1_bots
+  validate constraint chk_r1_bots_live_has_version;
 
 -- ---------------------------------------------------------------------------------------------
 -- §3. r1_bot_job_attachments
@@ -275,36 +272,15 @@ create index if not exists idx_r1_structured_runs_round
 -- ---------------------------------------------------------------------------------------------
 -- New nullable columns without defaults: a catalogue change only, no rewrite. Every existing round
 -- is a role-play round and keeps all four null.
+-- The two foreign keys are declared inline with their columns (re-runnable through `if not exists`, no
+-- foreign key is ever dropped); checking them reads only the new all-null columns.
 alter table screening_v2.interview_rounds
-  add column if not exists r1_bot_id uuid null,
-  add column if not exists r1_bot_version_id uuid null,
+  add column if not exists r1_bot_id uuid null
+    constraint fk_interview_rounds_r1_bot references screening_v2.r1_bots(id) on delete restrict,
+  add column if not exists r1_bot_version_id uuid null
+    constraint fk_interview_rounds_r1_bot_version references screening_v2.r1_bot_versions(id) on delete restrict,
   add column if not exists r1_bot_resolved_at timestamptz null,
   add column if not exists r1_bot_tie_source text null;
-
-do $$
-begin
-  if not exists (
-    select 1 from pg_catalog.pg_constraint
-     where conname = 'fk_interview_rounds_r1_bot'
-       and conrelid = 'screening_v2.interview_rounds'::regclass
-  ) then
-    alter table screening_v2.interview_rounds
-      add constraint fk_interview_rounds_r1_bot foreign key (r1_bot_id)
-        references screening_v2.r1_bots(id) on delete restrict not valid;
-  end if;
-  if not exists (
-    select 1 from pg_catalog.pg_constraint
-     where conname = 'fk_interview_rounds_r1_bot_version'
-       and conrelid = 'screening_v2.interview_rounds'::regclass
-  ) then
-    alter table screening_v2.interview_rounds
-      add constraint fk_interview_rounds_r1_bot_version foreign key (r1_bot_version_id)
-        references screening_v2.r1_bot_versions(id) on delete restrict not valid;
-  end if;
-end;
-$$;
-alter table screening_v2.interview_rounds validate constraint fk_interview_rounds_r1_bot;
-alter table screening_v2.interview_rounds validate constraint fk_interview_rounds_r1_bot_version;
 
 -- The pin: a version only with a resolution time, and only on a round that names its bot.
 alter table screening_v2.interview_rounds
@@ -349,7 +325,7 @@ create or replace function screening_v2.reject_interview_round_bot_pin_change()
 returns trigger
 language plpgsql
 security invoker
-set search_path = pg_catalog
+set search_path = pg_catalog, screening_v2
 as $$
 begin
   if new.r1_bot_id is not distinct from old.r1_bot_id
@@ -370,7 +346,10 @@ begin
 end;
 $$;
 
-create or replace trigger trg_interview_rounds_bot_pin_locked
+-- drop + create: in this transaction interview_rounds is already held ACCESS EXCLUSIVE by the column
+-- additions above, so the drop adds no lock of its own.
+drop trigger if exists trg_interview_rounds_bot_pin_locked on screening_v2.interview_rounds;
+create trigger trg_interview_rounds_bot_pin_locked
   before update of r1_bot_id, r1_bot_version_id, r1_bot_resolved_at, r1_bot_tie_source
   on screening_v2.interview_rounds
   for each row execute function screening_v2.reject_interview_round_bot_pin_change();
@@ -390,7 +369,7 @@ create or replace function screening_v2.r1_structured_round_job(p_round_id uuid)
 returns text
 language sql
 stable
-security invoker
+security definer
 set search_path = pg_catalog, screening_v2
 as $$
   select l.external_job_id
@@ -408,8 +387,8 @@ create or replace function screening_v2.r1_structured_version_personalises(p_scr
 returns boolean
 language sql
 immutable
-security invoker
-set search_path = pg_catalog
+security definer
+set search_path = pg_catalog, screening_v2
 as $$
   select coalesce(
     jsonb_path_exists(p_script, '$.intro.topics[*].personalise ? (@ == true)')
@@ -1213,11 +1192,13 @@ grant select on screening_v2.r1_bot_job_attachments to service_role;
 grant select, insert, update, delete on screening_v2.r1_round_preparations to service_role;
 grant select on screening_v2.r1_structured_runs to service_role;
 
--- Trigger functions and internal helpers: no API role.
+-- Trigger functions: no API role. The two read-only helpers: service_role only, like every RPC.
 revoke all on function screening_v2.prevent_r1_bot_version_mutation() from public, anon, authenticated;
 revoke all on function screening_v2.reject_interview_round_bot_pin_change() from public, anon, authenticated;
 revoke all on function screening_v2.r1_structured_round_job(uuid) from public, anon, authenticated;
+grant execute on function screening_v2.r1_structured_round_job(uuid) to service_role;
 revoke all on function screening_v2.r1_structured_version_personalises(jsonb) from public, anon, authenticated;
+grant execute on function screening_v2.r1_structured_version_personalises(jsonb) to service_role;
 
 -- The RPCs: service_role only.
 revoke all on function screening_v2.r1_bot_publish(uuid, integer, text, text, jsonb, boolean, uuid)
