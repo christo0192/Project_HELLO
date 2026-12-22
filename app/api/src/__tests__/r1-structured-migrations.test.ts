@@ -472,7 +472,7 @@ describe('structured bots migrations: behavioural assertions are in place and wi
         'P3 structured: candidate_left with a core turn counts, closes the round and is scored once',
         'P3 structured: candidate_left with only opening, intro, wrapup and closing turns is not counted',
         'P3 role-play: a core turn alone does not count a role-play round (0159 list unchanged)',
-        'P3 structured: candidate_left with one qualify turn counts',,
+        'P3 structured: candidate_left with one qualify turn counts',
       ],
     };
     for (const file of ASSERTS) {
