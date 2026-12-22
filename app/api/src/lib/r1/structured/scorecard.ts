@@ -210,6 +210,42 @@ export interface ScorecardIssue {
 }
 
 /**
+ * P2: at publish the scorecard must match the script (`scorecard_out_of_sync`, one issue per
+ * offending entry or missing topic):
+ * - `items`: no duplicate topic id; each entry is a rateable topic of the main interview (a
+ *   Competency, an Open-ended topic with requirements, or a criteria topic); every Competency and
+ *   Open-ended-with-requirements topic has an entry (a criteria topic's entry is optional: it only
+ *   carries the weight);
+ * - `criteria`: no duplicate topic id; each entry is a main-interview criteria topic; every such
+ *   topic has an entry.
+ */
+export function scorecardSyncIssues(script: ScriptV1Value, scorecard: ScorecardV1Value): ScorecardIssue[] {
+  const issues: ScorecardIssue[] = [];
+  const topics = rateableTopics(script);
+  const itemRole = new Set(topics.filter((topic) => topic.role === 'item').map((topic) => topic.topic_id));
+  const criteriaRole = new Set(topics.filter((topic) => topic.role === 'criteria').map((topic) => topic.topic_id));
+  const seenItems = new Set<string>();
+  scorecard.items.forEach((item, i) => {
+    const bad = seenItems.has(item.topic_id) || !(itemRole.has(item.topic_id) || criteriaRole.has(item.topic_id));
+    if (bad) issues.push({ path: `scorecard.items[${i}]`, code: 'scorecard_out_of_sync' });
+    seenItems.add(item.topic_id);
+  });
+  for (const id of itemRole) {
+    if (!seenItems.has(id)) issues.push({ path: 'scorecard.items', code: 'scorecard_out_of_sync' });
+  }
+  const seenCriteria = new Set<string>();
+  scorecard.criteria.forEach((entry, i) => {
+    const bad = seenCriteria.has(entry.topic_id) || !criteriaRole.has(entry.topic_id);
+    if (bad) issues.push({ path: `scorecard.criteria[${i}]`, code: 'scorecard_out_of_sync' });
+    seenCriteria.add(entry.topic_id);
+  });
+  for (const id of criteriaRole) {
+    if (!seenCriteria.has(id)) issues.push({ path: 'scorecard.criteria', code: 'scorecard_out_of_sync' });
+  }
+  return issues;
+}
+
+/**
  * The scorecard's publish errors (`scorecard_weights_total`, `scorecard_thresholds`,
  * `scorecard_nothing_rated`) and warnings (`no_select_possible`).
  */
@@ -242,7 +278,7 @@ export function scorecardPublishIssues(scorecard: ScorecardV1Value): { errors: S
 }
 
 // ---------------------------------------------------------------------------------------------
-// The verdict (6.5)
+// The verdict (6.5, with the S2 review rulings V1 to V7)
 // ---------------------------------------------------------------------------------------------
 
 export type ScorecardVerdict = 'advance' | 'hold' | 'reject';
@@ -250,11 +286,11 @@ export type ScorecardVerdict = 'advance' | 'hold' | 'reject';
 /** The after-call rating of one topic (the scorer's median and majority, 6.4). */
 export interface TopicRating {
   topic_id: string;
-  /** Used in reasons; the topic id is used when absent. */
+  /** Used in reasons. */
   title?: string;
-  /** Level 1..5 (strong_no .. strong_yes); null or absent when not rated. */
+  /** Any finite number from 1 to 5 (medians such as 3.5 are normal); anything else is no level. */
   level?: number | null;
-  /** Criteria topics: the majority reading. */
+  /** Criteria topics: the majority reading. The only source of a criteria topic's value (V3). */
   criteria?: 'met' | 'not_met' | 'unclear' | null;
   /** `not_met` counts only when this is true: every good run said not met and a quote validated (M5). */
   confirmed?: boolean;
@@ -262,8 +298,10 @@ export interface TopicRating {
 
 /** The subset of the worker's ledger (LedgerV1, 3.3) the verdict reads. */
 export interface ScorecardLedger {
-  topics: ReadonlyArray<{ topic_id: string; status: TopicStatus | string }>;
+  topics: ReadonlyArray<{ topic_id: string; status: TopicStatus | string; block?: string }>;
   gate?: { status: 'not_run' | 'passed' | 'failed' | string; failed_topic_id?: string | null; confirmed?: boolean } | null;
+  /** False: the candidate never reached a must-have check or the main interview (V4). */
+  rated_part_reached?: boolean;
 }
 
 /** The after-call review of the must-have checks. */
@@ -279,7 +317,11 @@ export interface ScorecardGate {
   checks: ReadonlyArray<MustHaveReview>;
 }
 
+/** Where reason texts take topic titles from (V7): the script, a map, or a plain record. */
+export type ScorecardTitles = ScriptV1Value | ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+
 export type ScorecardReasonCode =
+  | 'scorecard_invalid'
   | 'must_have_not_met'
   | 'gate_unconfirmed'
   | 'too_little_interview'
@@ -300,7 +342,7 @@ export interface ScorecardReason {
 export interface ScorecardCoverage {
   /** Rated items in the scorecard. */
   rated: number;
-  /** Rated items with a level (skipped topics never have one). */
+  /** Rated items with a value (skipped topics never have one). */
   scored: number;
   /** Rated items not skipped by the clock or the gate (the floor). */
   eligible: number;
@@ -311,8 +353,11 @@ export interface ScorecardCoverage {
 }
 
 export interface ScorecardOutcome {
-  /** `too_little_interview`: cut short, no verdict, no overall, no status effect. */
-  outcome: 'verdict' | 'too_little_interview';
+  /**
+   * `verdict`: a recommendation. `too_little_interview`: cut short, no verdict, no overall, no
+   * status effect. `no_result`: the scorecard could not be read (`scorecard_invalid`), no verdict.
+   */
+  outcome: 'verdict' | 'too_little_interview' | 'no_result';
   recommendation: ScorecardVerdict | null;
   /** 0..100, null when no rated item was scored. */
   overall: number | null;
@@ -328,50 +373,148 @@ function capAt(current: ScorecardVerdict, cap: ScorecardVerdict): ScorecardVerdi
   return RANK[current] > RANK[cap] ? cap : current;
 }
 
+/** V1: any finite number from 1 to 5; anything else is no level. */
 function validLevel(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5 ? value : null;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 5 ? value : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** V2: an array of plain objects with a string `topic_id`; anything else is skipped. */
+function topicRows<T>(value: unknown): T[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((row): row is T => isRecord(row) && typeof row.topic_id === 'string');
+}
+
+function stringOrUndefined(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+/** Titles from a script (every topic of every block), a Map or a plain record. */
+function titleMap(source: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (source instanceof Map) {
+    for (const [id, title] of source) if (typeof id === 'string' && typeof title === 'string') out.set(id, title);
+    return out;
+  }
+  if (!isRecord(source)) return out;
+  const blocks: unknown[] = [];
+  if (isRecord(source.intro)) blocks.push(source.intro.topics);
+  if (isRecord(source.qualifications)) blocks.push(source.qualifications.topics);
+  if (isRecord(source.core) && Array.isArray(source.core.sections)) {
+    for (const section of source.core.sections) if (isRecord(section)) blocks.push(section.topics);
+  }
+  if (isRecord(source.wrapup)) blocks.push(source.wrapup.topics);
+  if (blocks.length > 0 || source.schema === 1) {
+    for (const block of blocks) {
+      if (!Array.isArray(block)) continue;
+      for (const topic of block) {
+        if (isRecord(topic) && typeof topic.id === 'string' && typeof topic.title === 'string') out.set(topic.id, topic.title);
+      }
+    }
+    return out;
+  }
+  for (const [id, title] of Object.entries(source)) if (typeof title === 'string') out.set(id, title);
+  return out;
+}
+
+const EMPTY_COVERAGE: ScorecardCoverage = { rated: 0, scored: 0, eligible: 0, answered: 0, pct: null };
+
+function noResult(code: ScorecardReasonCode, text: string): ScorecardOutcome {
+  return {
+    outcome: 'no_result', recommendation: null, overall: null, weighted_score_5: null,
+    coverage: { ...EMPTY_COVERAGE }, reasons: [{ code, text }],
+  };
 }
 
 /**
- * The verdict of one structured interview (6.5). Steps, in order:
+ * The verdict of one structured interview (6.5 with rulings V1 to V7). Pure and never throws.
  *
- * 1. a must-have check the review confirmed as not met: Reject;
- * 2. the live gate failed (ledger `gate.status === 'failed'`) and the review did not confirm it:
- *    Borderline;
- * 0. the cut-short floor: `eligible > 0 && answered < ceil(eligible / 2)` gives no verdict
- *    (`too_little_interview`); steps 1 and 2 are exempt;
- * 3. weighted mean m of rated items with a level (renormalised over them; equal mode weighs each
- *    1), `overall = weightedScoreToOverall(m, 5)`;
- * 4. base: `overall >= select_min` Select, `>= borderline_min` Borderline, else Reject;
- * 5. caps in order: confirmed not-met criteria with Reject; with At most Borderline; coverage below
- *    the setting; a Strong no (level 1 on a rated non-criteria topic) when the cap is on; every
- *    rated item a criteria topic (never Select, `criteria_only_cap`);
- * 6. nothing scored and nothing decided: Borderline, "Not enough rated answers", overall null.
+ * Input is normalised first (V2): `levels`, `ledger.topics` and `gate.checks` keep only plain
+ * objects with a string `topic_id`; a scorecard that does not parse as `ScorecardV1` gives
+ * `outcome: 'no_result'` with reason `scorecard_invalid`.
  *
- * A topic the ledger marks `skipped_time` or `skipped_gate` never has its level used, so a skipped
- * topic can lower coverage only (ruling Q17). A `not_met` without `confirmed: true` is unclear (M5).
+ * Steps, in order:
+ * 1. a must-have check the review confirmed as not met: Reject (`must_have_not_met`);
+ * 2. the live gate failed (ledger `gate.status === 'failed'`): Borderline (`gate_unconfirmed`);
+ * 3. the rated part was never reached (V4: `ledger.rated_part_reached === false`, or derived when
+ *    absent): no verdict (`too_little_interview`);
+ * 4. the cut-short floor: `eligible > 0 && answered * 2 < eligible`: no verdict;
+ * 5. weighted mean m over rated items with a value (V1 non-integer levels kept; criteria topics
+ *    valued only from `criteria`, V3: met 5, confirmed not met 1); custom weights all zero fall back
+ *    to equal; `overall = round((m - 1) / 4 * 100)`;
+ * 6. base: `overall >= select_min` Select, `>= borderline_min` Borderline, else Reject;
+ * 7. rules after the base, in order: a confirmed not-met criteria topic set to Reject gives Reject
+ *    (`criteria_reject`, always stated); set to At most Borderline caps (`criteria_cap`); coverage
+ *    below the setting caps a Select at Borderline and lifts a Reject from the score alone to
+ *    Borderline (V5, `coverage_cap`); a Strong no (level below 1.5 on a rated non-criteria topic)
+ *    caps when on (`strong_no_cap`); every rated item a criteria topic caps (`criteria_only_cap`);
+ *    a must-have the review read as not met without confirmation caps (V6, `gate_unconfirmed`).
+ *    A cap's reason is stored only when it changed the verdict (V5);
+ * 8. nothing scored: Reject when a criteria Reject applies, else Borderline (`not_enough_rated`).
+ *
+ * Reasons name topics by title (V7: from `titles`, the rating, or the review), never by id.
+ * Topics the ledger marks `skipped_time` / `skipped_gate` never contribute a value (Q17).
  */
 export function applyScorecard(
   levels: ReadonlyArray<TopicRating>,
   ledger: ScorecardLedger | null | undefined,
   scorecard: ScorecardV1Value,
   gate: ScorecardGate | null | undefined,
+  titles?: ScorecardTitles | null,
 ): ScorecardOutcome {
+  try {
+    return applyScorecardUnsafe(levels, ledger, scorecard, gate, titles);
+  } catch {
+    return noResult('scorecard_invalid', 'The scorecard could not be applied to this interview.');
+  }
+}
+
+function applyScorecardUnsafe(
+  levelsInput: unknown,
+  ledgerInput: unknown,
+  scorecardInput: unknown,
+  gateInput: unknown,
+  titlesInput: unknown,
+): ScorecardOutcome {
+  const parsed = ScorecardV1.safeParse(scorecardInput);
+  if (!parsed.success) return noResult('scorecard_invalid', 'The scorecard could not be read, so there is no result.');
+  const scorecard = parsed.data;
+
+  const ratingsList = topicRows<TopicRating>(levelsInput);
+  const ledger = isRecord(ledgerInput) ? ledgerInput : null;
+  const ledgerTopics = topicRows<{ topic_id: string; status?: unknown; block?: unknown }>(ledger?.topics);
+  const ledgerGate = ledger && isRecord(ledger.gate) ? ledger.gate : null;
+  const checks = topicRows<MustHaveReview>(isRecord(gateInput) ? gateInput.checks : undefined);
+  const titleSource = titleMap(titlesInput);
+
   const reasons: ScorecardReason[] = [];
-  const ratings = new Map(levels.map((rating) => [rating.topic_id, rating]));
-  const statuses = new Map((ledger?.topics ?? []).map((topic) => [topic.topic_id, topic.status as string]));
-  const titleOf = (id: string, fallback?: string): string => fallback ?? ratings.get(id)?.title ?? id;
+  const ratings = new Map<string, TopicRating>();
+  for (const rating of ratingsList) if (!ratings.has(rating.topic_id)) ratings.set(rating.topic_id, rating);
+  const statuses = new Map<string, string>();
+  for (const topic of ledgerTopics) {
+    if (typeof topic.status === 'string' && !statuses.has(topic.topic_id)) statuses.set(topic.topic_id, topic.status);
+  }
+  const checkTitles = new Map<string, string>();
+  for (const check of checks) {
+    const title = stringOrUndefined(check.title);
+    if (title) checkTitles.set(check.topic_id, title);
+  }
+  const titleOf = (id: string, generic: string): string =>
+    stringOrUndefined(titleSource.get(id)) ?? stringOrUndefined(ratings.get(id)?.title) ?? checkTitles.get(id) ?? generic;
 
   const { criteria } = ratedFlags(scorecard);
   const ratedIds = ratedTopicIds(scorecard);
   const isSkipped = (id: string) => SKIPPED.has(statuses.get(id) ?? '');
 
-  /** The level a rated topic contributes, or null. */
-  const levelOf = (id: string): number | null => {
+  /** The value a rated topic contributes, or null (V1, V3). */
+  const valueOf = (id: string): number | null => {
     if (isSkipped(id)) return null;
     const rating = ratings.get(id);
     if (!rating) return null;
-    if (criteria.has(id) && rating.criteria !== undefined && rating.criteria !== null) {
+    if (criteria.has(id)) {
       if (rating.criteria === 'met') return 5;
       if (rating.criteria === 'not_met' && rating.confirmed === true) return 1;
       return null;
@@ -384,12 +527,12 @@ export function applyScorecard(
   let eligible = 0;
   let answered = 0;
   for (const id of ratedIds) {
-    const level = levelOf(id);
-    if (level !== null) scored += 1;
+    const value = valueOf(id);
+    if (value !== null) scored += 1;
     const status = statuses.get(id);
     if (status !== undefined && SKIPPED.has(status)) continue;
     eligible += 1;
-    if (status !== undefined ? ANSWERED.has(status) : level !== null) answered += 1;
+    if (status !== undefined ? ANSWERED.has(status) : value !== null) answered += 1;
   }
   const coverage: ScorecardCoverage = {
     rated: ratedIds.length,
@@ -403,110 +546,150 @@ export function applyScorecard(
   });
 
   // Step 1: a must-have confirmed not met.
-  const failedCheck = (gate?.checks ?? []).find((check) => check.result === 'not_met' && check.confirmed === true);
+  const failedCheck = checks.find((check) => check.result === 'not_met' && check.confirmed === true);
   if (failedCheck) {
     reasons.push({
       code: 'must_have_not_met',
-      text: `Did not meet: ${titleOf(failedCheck.topic_id, failedCheck.title)}`,
+      text: `Did not meet: ${titleOf(failedCheck.topic_id, 'a must-have check')}`,
       topic_id: failedCheck.topic_id,
     });
     return none('verdict', 'reject');
   }
 
   // Step 2: the live gate failed and the review did not confirm it.
-  if (ledger?.gate?.status === 'failed') {
+  if (ledgerGate?.status === 'failed') {
+    const failedId = typeof ledgerGate.failed_topic_id === 'string' ? ledgerGate.failed_topic_id : null;
     reasons.push({
       code: 'gate_unconfirmed',
       text: 'The main interview was skipped after a must-have answer the review could not confirm. A person should decide.',
-      ...(ledger.gate.failed_topic_id ? { topic_id: ledger.gate.failed_topic_id } : {}),
+      ...(failedId ? { topic_id: failedId } : {}),
     });
     return none('verdict', 'hold');
   }
 
-  // Step 0: the cut-short floor.
+  // Step 3 (V4): the rated part was never reached.
+  let ratedPartReached: boolean;
+  if (ledger && typeof ledger.rated_part_reached === 'boolean') {
+    ratedPartReached = ledger.rated_part_reached;
+  } else if (ledger) {
+    const scorecardIds = new Set([...scorecard.items.map((item) => item.topic_id), ...scorecard.criteria.map((entry) => entry.topic_id)]);
+    ratedPartReached = ledgerTopics.some((topic) => {
+      const block = typeof topic.block === 'string' ? topic.block : (scorecardIds.has(topic.topic_id) ? 'core' : null);
+      const status = typeof topic.status === 'string' ? topic.status : 'not_reached';
+      return (block === 'qualify' || block === 'core') && status !== 'not_reached' && !SKIPPED.has(status);
+    });
+  } else {
+    // No ledger at all: reached when any rated topic has a value.
+    ratedPartReached = scored > 0;
+  }
+  if (!ratedPartReached) {
+    reasons.push({ code: 'too_little_interview', text: 'Cut short: not enough of the interview to rate' });
+    return none('too_little_interview', null);
+  }
+
+  // Step 4: the cut-short floor.
   if (eligible > 0 && answered * 2 < eligible) {
     reasons.push({ code: 'too_little_interview', text: 'Cut short: not enough of the interview to rate' });
     return none('too_little_interview', null);
   }
 
-  // Step 3: the weighted mean over rated items with a level.
+  // Step 5: the weighted mean over rated items with a value.
   const weights = new Map(scorecard.items.map((item) => [item.topic_id, item.weight_bps]));
+  const customTotal = ratedIds.reduce((sum, id) => sum + Math.max(0, weights.get(id) ?? 0), 0);
+  const equal = scorecard.weights_mode === 'equal' || customTotal <= 0;
   let weightedSum = 0;
   let weightTotal = 0;
   let strongNo: string | null = null;
   for (const id of ratedIds) {
-    const level = levelOf(id);
-    if (level === null) continue;
-    const weight = scorecard.weights_mode === 'equal' ? 1 : (weights.get(id) ?? 0);
-    if (level === 1 && !criteria.has(id) && strongNo === null) strongNo = id;
-    if (weight <= 0) continue;
-    weightedSum += weight * level;
+    const value = valueOf(id);
+    if (value === null) continue;
+    if (value < 1.5 && !criteria.has(id) && strongNo === null) strongNo = id;
+    const weight = equal ? 1 : Math.max(0, weights.get(id) ?? 0);
+    if (!(weight > 0)) continue;
+    weightedSum += weight * value;
     weightTotal += weight;
   }
   const m = weightTotal > 0 ? Math.round((weightedSum / weightTotal) * 10_000) / 10_000 : null;
-  const overall = weightedScoreToOverall(m, 5);
+  const overall = m === null ? null : weightedScoreToOverall(Math.min(5, Math.max(1, m)), 5);
 
-  // Step 5a/5b inputs: criteria topics confirmed not met.
-  const criteriaFails: Array<{ id: string; effect: CriteriaEffect }> = [];
+  // Criteria topics confirmed not met.
+  let rejectFail: string | null = null;
+  let capFail: string | null = null;
   for (const entry of scorecard.criteria) {
     if (isSkipped(entry.topic_id)) continue;
     const rating = ratings.get(entry.topic_id);
-    if (rating?.criteria === 'not_met' && rating.confirmed === true) {
-      criteriaFails.push({ id: entry.topic_id, effect: entry.when_not_met });
-    }
+    if (rating?.criteria !== 'not_met' || rating.confirmed !== true) continue;
+    if (entry.when_not_met === 'reject' && rejectFail === null) rejectFail = entry.topic_id;
+    if (entry.when_not_met === 'at_most_borderline' && capFail === null) capFail = entry.topic_id;
   }
-  const rejectFail = criteriaFails.find((fail) => fail.effect === 'reject');
-  const capFail = criteriaFails.find((fail) => fail.effect === 'at_most_borderline');
+  // V6: a must-have the review read as not met without confirmation.
+  const splitCheck = checks.find((check) => check.result === 'not_met' && check.confirmed !== true);
 
   if (overall === null) {
-    // Step 6, unless a criteria Reject decides.
+    // Step 8.
     if (rejectFail) {
-      reasons.push({ code: 'criteria_reject', text: `Did not meet: ${titleOf(rejectFail.id)}`, topic_id: rejectFail.id });
+      reasons.push({ code: 'criteria_reject', text: `Did not meet: ${titleOf(rejectFail, 'a yes/no criteria topic')}`, topic_id: rejectFail });
       return none('verdict', 'reject');
-    }
-    if (capFail) {
-      reasons.push({ code: 'criteria_cap', text: `Did not meet: ${titleOf(capFail.id)}. The result is at most Borderline.`, topic_id: capFail.id });
     }
     reasons.push({ code: 'not_enough_rated', text: 'Not enough rated answers' });
     return none('verdict', 'hold');
   }
 
-  // Step 4: the base verdict.
-  let verdict: ScorecardVerdict = overall >= scorecard.select_min
+  // Step 6: the base verdict.
+  const base: ScorecardVerdict = overall >= scorecard.select_min
     ? 'advance'
     : overall >= scorecard.borderline_min ? 'hold' : 'reject';
+  let verdict = base;
   reasons.push({
     code: 'score',
     text: `Score ${overall} of 100 (Select at ${scorecard.select_min}, Borderline at ${scorecard.borderline_min}).`,
   });
 
-  // Step 5: caps, in order.
+  // Step 7: rules after the base, in order. A cap's reason is stored only when it changed the verdict.
   if (rejectFail) {
     verdict = 'reject';
-    reasons.push({ code: 'criteria_reject', text: `Did not meet: ${titleOf(rejectFail.id)}`, topic_id: rejectFail.id });
+    reasons.push({ code: 'criteria_reject', text: `Did not meet: ${titleOf(rejectFail, 'a yes/no criteria topic')}`, topic_id: rejectFail });
   }
+  const cap = (next: ScorecardVerdict, reason: ScorecardReason): void => {
+    if (next !== verdict) {
+      verdict = next;
+      reasons.push(reason);
+    }
+  };
   if (capFail) {
-    verdict = capAt(verdict, 'hold');
-    reasons.push({ code: 'criteria_cap', text: `Did not meet: ${titleOf(capFail.id)}. The result is at most Borderline.`, topic_id: capFail.id });
-  }
-  if (scored * 100 < scorecard.select_needs_coverage_pct * ratedIds.length) {
-    verdict = capAt(verdict, 'hold');
-    reasons.push({
-      code: 'coverage_cap',
-      text: `${scored} of ${ratedIds.length} rated topics were answered; Select needs at least ${scorecard.select_needs_coverage_pct}%.`,
+    cap(capAt(verdict, 'hold'), {
+      code: 'criteria_cap',
+      text: `Did not meet: ${titleOf(capFail, 'a yes/no criteria topic')}. The result is at most Borderline.`,
+      topic_id: capFail,
     });
   }
-  if (scorecard.strong_no_caps_at_borderline && strongNo !== null) {
-    verdict = capAt(verdict, 'hold');
-    reasons.push({ code: 'strong_no_cap', text: `Strong no on ${titleOf(strongNo)}. The result is at most Borderline.`, topic_id: strongNo });
+  if (scored * 100 < scorecard.select_needs_coverage_pct * ratedIds.length) {
+    const counted = `${scored} of ${ratedIds.length} rated topics have a rating`;
+    if (verdict === 'advance') {
+      cap('hold', { code: 'coverage_cap', text: `${counted}, below the ${scorecard.select_needs_coverage_pct}% needed for Select.` });
+    } else if (verdict === 'reject' && base === 'reject' && rejectFail === null) {
+      // V5: a Reject from the score alone needs the coverage setting too.
+      cap('hold', { code: 'coverage_cap', text: `${counted}, below the ${scorecard.select_needs_coverage_pct}% needed to Reject on the score alone.` });
+    }
   }
-  // A bot whose rated items are all yes/no criteria never gives Select (1.1, 10.3,
-  // `no_select_possible`): the best it can give is Borderline.
-  if (verdict === 'advance' && ratedIds.length > 0 && ratedIds.every((id) => criteria.has(id))) {
-    verdict = 'hold';
-    reasons.push({
+  if (scorecard.strong_no_caps_at_borderline && strongNo !== null) {
+    cap(capAt(verdict, 'hold'), {
+      code: 'strong_no_cap',
+      text: `Strong no on ${titleOf(strongNo, 'a rated topic')}. The result is at most Borderline.`,
+      topic_id: strongNo,
+    });
+  }
+  if (ratedIds.length > 0 && ratedIds.every((id) => criteria.has(id))) {
+    cap(capAt(verdict, 'hold'), {
       code: 'criteria_only_cap',
       text: 'Every rated topic is a yes/no check, so the result is at most Borderline.',
+    });
+  }
+  if (splitCheck) {
+    cap(capAt(verdict, 'hold'), {
+      code: 'gate_unconfirmed',
+      text: `The review read ${titleOf(splitCheck.topic_id, 'a must-have check')} as not met but could not confirm it. A person should decide.`,
+      topic_id: splitCheck.topic_id,
     });
   }
 

@@ -8,9 +8,11 @@
  */
 import { z } from 'zod';
 import { buildAnswerLines } from './answer-lines.js';
-import { levelsSourceSha, questionSourceSha, type SpokenSettings } from './canonical.js';
+import { CANONICAL_MAX_DEPTH, isWellFormedText, levelsSourceSha, questionSourceSha, type SpokenSettings } from './canonical.js';
 import { estimateOverLimit, estimateScript } from './estimate.js';
-import { ScorecardV1, defaultScorecard, scorecardPublishIssues, type ScorecardV1Value } from './scorecard.js';
+import {
+  ScorecardV1, defaultScorecard, scorecardPublishIssues, scorecardSyncIssues, type ScorecardV1Value,
+} from './scorecard.js';
 import { textUnsafe } from './speech-guard.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -126,12 +128,17 @@ export const STARTER_CLOSING_QUESTION = 'What would you like to ask me about the
 
 /**
  * The prefilled introduction (1.1). Braces are refused at publish, so the role name is written in
- * when known; without one the text says "this role" and the TA edits it.
+ * when known ("Sales role" loses its trailing "role" first, P4); without one the text says "this
+ * role" and the TA edits it. The promise of time for the candidate's own questions is made only
+ * when `questionsAtEnd` (the closing has a topic or answers the candidate's questions, P4).
  */
-export function starterIntroText(roleName = ''): string {
-  const role = roleName.trim();
+export function starterIntroText(roleName = '', opts: { questionsAtEnd?: boolean } = {}): string {
+  const role = roleName.trim().replace(/\s+/g, ' ').replace(/(?:^|\s+)role$/i, '').trim();
   const about = role === '' ? 'this role' : `the ${role} role`;
-  return `I'll be talking with you today about ${about}. I'll ask about your background and experience, and you'll have time for your own questions at the end.`;
+  const ask = 'I\'ll ask about your background and experience';
+  return opts.questionsAtEnd === false
+    ? `I'll be talking with you today about ${about}. ${ask}.`
+    : `I'll be talking with you today about ${about}. ${ask}, and you'll have time for your own questions at the end.`;
 }
 
 function blankTopic(id: string, kind: TopicKindValue, title: string, depth: TopicDepth, question = ''): TopicValue {
@@ -157,7 +164,8 @@ export function starterScript(opts: { roleName?: string; newId?: (prefix: 't_' |
   const newId = opts.newId ?? newStructuredId;
   return {
     schema: 1,
-    intro: { intro_text: starterIntroText(opts.roleName), small_talk: true, topics: [] },
+    // The starter closing has the "Your questions" topic and answers questions, so the promise holds.
+    intro: { intro_text: starterIntroText(opts.roleName, { questionsAtEnd: true }), small_talk: true, topics: [] },
     qualifications: { topics: [] },
     core: {
       sections: [{ id: newId('s_'), title: STARTER_SECTION_TITLE, goal: '', topics: [blankTopic(newId('t_'), 'competency', '', 'minimal')] }],
@@ -253,6 +261,25 @@ function draftRuleIssues(script: ScriptV1Value, scorecard: ScorecardV1Value | nu
   return issues;
 }
 
+/** Paths of strings with a lone surrogate (P3), in any text field or key. Depth-bounded. */
+function illFormedIssues(value: unknown, path: string, out: ScriptIssue[], depth = 0): void {
+  if (depth > CANONICAL_MAX_DEPTH) return;
+  if (typeof value === 'string') {
+    if (!isWellFormedText(value)) out.push({ path, code: 'text_ill_formed' });
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => illFormedIssues(item, `${path}[${index}]`, out, depth + 1));
+    return;
+  }
+  if (typeof value === 'object' && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      if (!isWellFormedText(key)) out.push({ path: `${path}.<key>`, code: 'text_ill_formed' });
+      illFormedIssues(item, `${path}.${key}`, out, depth + 1);
+    }
+  }
+}
+
 export type DraftResult =
   | { ok: true; script: ScriptV1Value; scorecard: ScorecardV1Value | null; errors: [] }
   | { ok: false; errors: ScriptIssue[] };
@@ -274,6 +301,7 @@ export function validateDraft(script: unknown, scorecard?: unknown): DraftResult
   }
   if (!parsedScript.success || errors.length > 0) return { ok: false, errors };
   const ruleIssues = draftRuleIssues(parsedScript.data, parsedScorecard);
+  illFormedIssues(parsedScript.data, 'script', ruleIssues);
   if (ruleIssues.length > 0) return { ok: false, errors: ruleIssues };
   return { ok: true, script: parsedScript.data, scorecard: parsedScorecard, errors: [] };
 }
@@ -325,7 +353,10 @@ export function validateForPublish(input: PublishInput): ValidationReport {
   );
   let spoken: SpokenSettings | null = null;
   if (spokenResult.success) {
-    spoken = overLimit ? { ...spokenResult.data, max_minutes: rawMinutes as number } : spokenResult.data;
+    const illFormed: ScriptIssue[] = [];
+    illFormedIssues(spokenResult.data, 'spoken', illFormed);
+    if (illFormed.length > 0) errors.push(...illFormed);
+    else spoken = overLimit ? { ...spokenResult.data, max_minutes: rawMinutes as number } : spokenResult.data;
   } else {
     errors.push(...zodIssues('spoken', spokenResult.error));
   }
@@ -341,6 +372,7 @@ export function validateForPublish(input: PublishInput): ValidationReport {
   // Spoken settings.
   if (spoken) {
     if (spoken.role_name.trim() === '') errors.push({ path: 'spoken.role_name', code: 'role_name_required' });
+    else if (textUnsafe(spoken.role_name) !== null) errors.push({ path: 'spoken.role_name', code: 'text_unsafe' });
     if (
       context.attached_to_job === true
       && context.public_booking_on === true
@@ -378,6 +410,7 @@ export function validateForPublish(input: PublishInput): ValidationReport {
   const jobDescription = spoken?.job_description ?? '';
   for (const { topic, block, path, section } of scriptTopics(script)) {
     if (topic.title.trim() === '') errors.push({ path: `${path}.title`, code: 'title_required' });
+    else if (textUnsafe(topic.title) !== null) errors.push({ path: `${path}.title`, code: 'text_unsafe' });
 
     const questionText = topic.question.text.trim();
     if (questionText === '') {
@@ -435,7 +468,8 @@ export function validateForPublish(input: PublishInput): ValidationReport {
     errors.push({ path: 'script.wrapup.closing_note', code: 'text_unsafe' });
   }
 
-  // Scorecard.
+  // Scorecard: it must match the script (P2), then its own rules.
+  errors.push(...scorecardSyncIssues(script, scorecard));
   const scorecardIssues = scorecardPublishIssues(scorecard);
   errors.push(...scorecardIssues.errors);
   warnings.push(...scorecardIssues.warnings);

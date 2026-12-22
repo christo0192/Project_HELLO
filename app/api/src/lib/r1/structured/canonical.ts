@@ -14,7 +14,10 @@
  *   literal, no Unicode normalisation);
  * - numbers: safe integers only, written in decimal (`30`, `-5`, `0`); any other number throws,
  *   so a float can never make the two languages disagree;
- * - `true`, `false`, `null`; arrays keep their order.
+ * - `true`, `false`, `null`; arrays keep their order;
+ * - refused with `CanonicalJsonError` (P3): non-plain objects (Date, Map, Set, class instances;
+ *   only prototype `Object.prototype` or null is plain), strings or keys with a lone surrogate,
+ *   nesting deeper than 64 (the top value is depth 0).
  *
  * The sha is the lower-case hex SHA-256 of the canonical text's UTF-8 bytes.
  */
@@ -27,7 +30,38 @@ export class CanonicalJsonError extends Error {
   }
 }
 
-function write(value: unknown, out: string[], path: string): void {
+/** Nesting deeper than this is refused (P3). */
+export const CANONICAL_MAX_DEPTH = 64;
+
+/** True when `text` has no lone surrogate (well-formed Unicode). Linear scan. */
+export function isWellFormedText(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isPlainObject(value: object): boolean {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function writeString(text: string, out: string[], path: string): void {
+  if (!isWellFormedText(text)) throw new CanonicalJsonError(`canonical JSON refuses ill-formed text (at ${path || '$'})`);
+  out.push(JSON.stringify(text));
+}
+
+function write(value: unknown, out: string[], path: string, depth = 0): void {
+  if (depth > CANONICAL_MAX_DEPTH) {
+    throw new CanonicalJsonError(`canonical JSON refuses nesting deeper than ${CANONICAL_MAX_DEPTH} (at ${path || '$'})`);
+  }
   if (value === null) {
     out.push('null');
     return;
@@ -43,25 +77,29 @@ function write(value: unknown, out: string[], path: string): void {
       out.push(Object.is(value, -0) ? '0' : String(value));
       return;
     case 'string':
-      out.push(JSON.stringify(value));
+      writeString(value, out, path);
       return;
     case 'object': {
       if (Array.isArray(value)) {
         out.push('[');
         value.forEach((item, index) => {
           if (index > 0) out.push(',');
-          write(item === undefined ? null : item, out, `${path}[${index}]`);
+          write(item === undefined ? null : item, out, `${path}[${index}]`, depth + 1);
         });
         out.push(']');
         return;
+      }
+      if (!isPlainObject(value as object)) {
+        throw new CanonicalJsonError(`canonical JSON refuses a non-plain object (at ${path || '$'})`);
       }
       const record = value as Record<string, unknown>;
       const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort();
       out.push('{');
       keys.forEach((key, index) => {
         if (index > 0) out.push(',');
-        out.push(JSON.stringify(key), ':');
-        write(record[key], out, `${path}.${key}`);
+        writeString(key, out, `${path}.<key>`);
+        out.push(':');
+        write(record[key], out, `${path}.${key}`, depth + 1);
       });
       out.push('}');
       return;

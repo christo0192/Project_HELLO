@@ -10,12 +10,12 @@
  *   characters is split at the last comma or space before 300 (a hard cut at 300 when there is
  *   none). A line is dropped when it contains a digit, a currency sign, a pay or date word, or a
  *   full month or weekday name (`JD_DROP_RE`, amendment A3), fails `textUnsafe`, or fails the
- *   structured speech guard.
+ *   structured speech guard in `statement` mode (ruling G2).
  * - Facts lines use the facts phone rule of `textUnsafe` (amendment A2), so a pay range such as
  *   "10000-15000" is kept.
  * - At most 60 lines in all, facts first; ids 1, 2, 3 ... in that order.
  */
-import { passesSpeechGuard, textUnsafe } from './speech-guard.js';
+import { MAY_MONTH_AFTER, MONTH_NAMES, WEEKDAY_NAMES, passesSpeechGuard, textUnsafe } from './speech-guard.js';
 
 export const ANSWER_LINE_MAX_CHARS = 300;
 export const ANSWER_LINES_MAX = 60;
@@ -45,11 +45,10 @@ export interface AnswerLinesResult {
 
 // Amendment A3: date words are FULL month and weekday names only (no abbreviations). "may" is a
 // month only directly after one of `MAY_MONTH_AFTER` ("in May", "by may"); "You may work" is not.
-export const JD_MONTHS = [
-  'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
-] as const;
-export const JD_WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
-export const MAY_MONTH_AFTER = ['in', 'by', 'from', 'until', 'till', 'before', 'after', 'since', 'during', 'of'] as const;
+// One list each, shared with the speech guard.
+export const JD_MONTHS = MONTH_NAMES;
+export const JD_WEEKDAYS = WEEKDAY_NAMES;
+export { MAY_MONTH_AFTER };
 const PAY_AND_DATE_WORDS = [
   String.raw`salar(?:y|ies)`, String.raw`pay(?:s|ing|ment|ments|out|outs|roll|scale|scales)?`, 'paid', 'ctc', 'lpa',
   String.raw`lakhs?`, String.raw`lacs?`, String.raw`crores?`, String.raw`stipends?`, String.raw`bonus(?:es)?`,
@@ -112,7 +111,7 @@ export function jobDescriptionSentences(jobDescription: string): string[] {
 export function jdLineDropReason(line: string): JdDropReason | null {
   if (JD_DROP_RE.test(line)) return 'figure_or_pay';
   if (textUnsafe(line) !== null) return 'text_unsafe';
-  if (!passesSpeechGuard(line)) return 'speech_guard';
+  if (!passesSpeechGuard(line, 'statement')) return 'speech_guard';
   return null;
 }
 
