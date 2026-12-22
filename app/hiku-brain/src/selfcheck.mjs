@@ -56,18 +56,6 @@ async function checkArgv() {
     const init = real.state.inits[0];
     console.log(`argv accepted (exit ${real.run.exitCode ?? real.run.signal}${real.run.timedOut ? ', stopped after 60 s' : ''}; `
       + `${real.state.lines} stream line(s); init ${init ? `seen, isolation ${isolationProblem(init) ?? 'clean'}` : 'not emitted'})`);
-    // F8a: the image's own init must pass the exact R12 assertion the brain applies to every step,
-    // so a CLI bump that changes its tools, MCP servers or built-in plugins fails CI here.
-    if (!init) throw new Error('the real CLI emitted no init event, so the isolation assertion (R12) could not be confirmed for this image');
-    const plugins = Array.isArray(init.plugins) ? init.plugins.map((p) => (typeof p === 'string' ? p : p?.source)) : [];
-    console.log(`init plugins: ${plugins.join(', ') || 'none'} (allowed: ${BUILTIN_PLUGINS.join(', ')})`);
-    const problem = isolationProblem(init);
-    if (problem) {
-      throw new Error(problem.startsWith('init_plugins:')
-        ? `the real CLI lists plugin(s) outside the R12 allowlist (src/runner.mjs BUILTIN_PLUGINS): ${problem.slice('init_plugins:'.length)}`
-        : `isolation assertion failed on the real CLI: ${problem}`);
-    }
-
     // A continuous run's argv: the pinned CLI must parse every flag of it too, for a new session and for a
     // resume. The MCP server named here never starts a tool call: with no token the run ends before the model.
     const mcpConfig = path.join(dir, 'mcp.json');
@@ -78,6 +66,18 @@ async function checkArgv() {
       const turnParseError = turn.out.match(PARSE_ERROR);
       if (turnParseError) throw new Error(`the pinned CLI rejected the continuous-run argv (${resume ? 'resume' : 'new session'}): ${turnParseError[0]}`);
       console.log(`continuous-run argv accepted (${resume ? 'resume' : 'new session'}; exit ${turn.run.exitCode ?? turn.run.signal}${turn.run.timedOut ? ', stopped after 60 s' : ''})`);
+    }
+
+    // F8a: the image's own init must pass the exact R12 assertion the brain applies to every step,
+    // so a CLI bump that changes its tools, MCP servers or built-in plugins fails CI here.
+    if (!init) throw new Error('the real CLI emitted no init event, so the isolation assertion (R12) could not be confirmed for this image');
+    const plugins = Array.isArray(init.plugins) ? init.plugins.map((p) => (typeof p === 'string' ? p : p?.source)) : [];
+    console.log(`init plugins: ${plugins.join(', ') || 'none'} (allowed: ${BUILTIN_PLUGINS.join(', ')})`);
+    const problem = isolationProblem(init);
+    if (problem) {
+      throw new Error(problem.startsWith('init_plugins:')
+        ? `the real CLI lists plugin(s) outside the R12 allowlist (src/runner.mjs BUILTIN_PLUGINS): ${problem.slice('init_plugins:'.length)}`
+        : `isolation assertion failed on the real CLI: ${problem}`);
     }
 
     const control = await capture(['-p', '--hiku-selfcheck-no-such-flag', '--output-format', 'stream-json', '--verbose']);
