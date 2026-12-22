@@ -12,10 +12,11 @@
 # Order:
 #   1. apply every migration BEFORE 0231;
 #   2. hand screening_v2 to a role that is NOT a superuser (wa_migrator), then apply 0231 under that
-#      role, twice (idempotency), then every later one;
+#      role, twice (idempotency), then every later one, then hand screening_v2 to it again;
 #   3. load the Canary-0 fixture helpers (scripts/phone-canary/fixtures.sql);
-#   4. run whatsapp_assert.sql, whatsapp_lexy_assert.sql, then whatsapp_staff_reply_assert.sql (each one
-#      transaction, rolled back). A failed check raises 'wa FAIL', 'wl FAIL' or 'ws FAIL', which stops psql;
+#   4. run whatsapp_assert.sql, whatsapp_lexy_assert.sql, whatsapp_tap_assert.sql, then
+#      whatsapp_staff_reply_assert.sql (each one transaction, rolled back). A failed check raises
+#      'wa FAIL', 'wl FAIL', 'wt FAIL' or 'ws FAIL', which stops psql;
 #   5. the two-session NOWAIT case on committed rows.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -136,36 +137,45 @@ for f in "$MIG"/*.sql; do
 done
 
 # The migration role is no superuser: screening_v2 and everything in it is handed to wa_migrator, and
-# 0231 runs under `set local role wa_migrator`, twice.
-log 'handing screening_v2 to a non-superuser migration role...'
-docker exec -i "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
-do $$
-begin
-  if not exists (select 1 from pg_roles where rolname = 'wa_migrator') then
-    create role wa_migrator nologin nosuperuser nocreatedb nocreaterole;
-  end if;
-end $$;
-grant usage on schema extensions, auth, storage to wa_migrator;
-alter schema screening_v2 owner to wa_migrator;
-do $$
-declare r record;
-begin
-  for r in select c.oid::regclass as obj, c.relkind from pg_class c join pg_namespace n on n.oid = c.relnamespace
-            where n.nspname = 'screening_v2' and c.relkind in ('r', 'p', 'v', 'm') loop
-    execute format('alter %s %s owner to wa_migrator',
-                   case r.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end, r.obj);
-  end loop;
-  for r in select c.oid::regclass as obj from pg_class c join pg_namespace n on n.oid = c.relnamespace
-            where n.nspname = 'screening_v2' and c.relkind = 'S' and pg_get_userbyid(c.relowner) <> 'wa_migrator' loop
-    execute format('alter sequence %s owner to wa_migrator', r.obj);
-  end loop;
-  for r in select p.oid::regprocedure as f, p.prokind from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-            where n.nspname = 'screening_v2' loop
-    execute format('alter %s %s owner to wa_migrator',
-                   case r.prokind when 'p' then 'procedure' when 'a' then 'aggregate' else 'function' end, r.f);
-  end loop;
-end $$;
+# 0231 runs under `set local role wa_migrator`, twice. In production that role reads auth.identities
+# (0225 and 0231 name the acting login from it), so wa_migrator may too.
+# One owner for everything, as in production (every migration runs as the one migration role). Called
+# before the target migration and again after every later one: a later migration applied as postgres
+# would otherwise own its new functions, while a re-declared security definer function keeps
+# wa_migrator as its owner and so could not execute them (CI: permission denied for whatsapp_tap_on).
+hand_to_migrator() {
+  log "handing screening_v2 to a non-superuser migration role ($1)..."
+  docker exec -i "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+  do $$
+  begin
+    if not exists (select 1 from pg_roles where rolname = 'wa_migrator') then
+      create role wa_migrator nologin nosuperuser nocreatedb nocreaterole;
+    end if;
+  end $$;
+  grant usage on schema extensions, auth, storage to wa_migrator;
+  grant select on auth.users, auth.identities to wa_migrator;
+  alter schema screening_v2 owner to wa_migrator;
+  do $$
+  declare r record;
+  begin
+    for r in select c.oid::regclass as obj, c.relkind from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where n.nspname = 'screening_v2' and c.relkind in ('r', 'p', 'v', 'm') loop
+      execute format('alter %s %s owner to wa_migrator',
+                     case r.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end, r.obj);
+    end loop;
+    for r in select c.oid::regclass as obj from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where n.nspname = 'screening_v2' and c.relkind = 'S' and pg_get_userbyid(c.relowner) <> 'wa_migrator' loop
+      execute format('alter sequence %s owner to wa_migrator', r.obj);
+    end loop;
+    for r in select p.oid::regprocedure as f, p.prokind from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+              where n.nspname = 'screening_v2' loop
+      execute format('alter %s %s owner to wa_migrator',
+                     case r.prokind when 'p' then 'procedure' when 'a' then 'aggregate' else 'function' end, r.f);
+    end loop;
+  end $$;
 SQL
+}
+hand_to_migrator 'before 0231'
 [ "$(docker exec "$CTR" psql -U postgres -tAc "select rolsuper from pg_roles where rolname = 'wa_migrator'")" = "f" ] \
   || { log 'ERROR: wa_migrator must not be a superuser.'; exit 1; }
 
@@ -194,6 +204,7 @@ for f in "$MIG"/*.sql; do
   [[ "${n:0:4}" > "$MIGRATION" ]] || continue
   apply "$f"
 done
+hand_to_migrator 'after every later migration'
 
 log 'loading the Canary-0 fixture helpers...'
 docker cp scripts/phone-canary/fixtures.sql "$CTR:/tmp/fixtures.sql" >/dev/null
@@ -204,6 +215,9 @@ run_sql whatsapp_assert.sql
 
 log 'running the Lexy WhatsApp scenarios with 0231 applied...'
 run_sql whatsapp_lexy_assert.sql
+
+log 'running the Call me now (tap) scenarios with 0231 applied...'
+run_sql whatsapp_tap_assert.sql
 
 log 'running the staff reply scenarios...'
 run_sql whatsapp_staff_reply_assert.sql
