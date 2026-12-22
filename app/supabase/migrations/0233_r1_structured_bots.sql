@@ -37,9 +37,10 @@
 -- The guard is against accidents, not a privilege boundary: only service_role can write the table.
 -- Role-play rounds never get these columns written.
 --
--- LOCK ORDER (no cycles): job advisory lock (pg_advisory_xact_lock(hashtext('r1_bot_job'),
--- hashtext(job))) -> bot row -> attachment rows -> round rows. Publish, status and archive lock the
--- bot only. The send locks the bot (share) and then r1_send_round's own settings -> month order. The
+-- LOCK ORDER (no cycles): attach takes the bot (share), then the job advisory lock
+-- (pg_advisory_xact_lock(hashtext('r1_bot_job'), hashtext(job))), then attachment rows, then round
+-- rows; detach and the tie sweep take the job lock, then attachment / round rows, and never a bot.
+-- Publish, status and archive lock the bot only. The send locks the bot (share) and then r1_send_round's own settings -> month order. The
 -- pin locks ONE round row and nothing else (its foreign key checks take key-share locks only, which
 -- no bot writer here conflicts with: they lock the bot FOR NO KEY UPDATE or FOR SHARE).
 -- r1_structured_return_start locks the round, then the attempt (the r1_settle_attempt order).
@@ -624,9 +625,8 @@ begin
     return jsonb_build_object('status', 'invalid_request');
   end if;
 
-  -- The job first (lock order: job, bot, attachments, rounds).
-  perform pg_advisory_xact_lock(hashtext('r1_bot_job'), hashtext(p_external_job_id));
-
+  -- The refusals first (design 2.6 order), then the job's advisory lock. Lock order here: bot (share),
+  -- job, attachments, rounds. No path takes the job lock and then a bot lock, so this cannot cycle.
   select * into v_bot from screening_v2.r1_bots where id = p_bot_id for share;
   if not found then
     return jsonb_build_object('status', 'bot_not_found');
@@ -643,6 +643,8 @@ begin
   ) then
     return jsonb_build_object('status', 'no_live_mapping');
   end if;
+
+  perform pg_advisory_xact_lock(hashtext('r1_bot_job'), hashtext(p_external_job_id));
 
   select * into v_current
     from screening_v2.r1_bot_job_attachments a
