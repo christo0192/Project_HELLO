@@ -1104,7 +1104,7 @@ end;
 $$;
 
 -- The worker's ledger (design 2.6). Upserts when the session is a browser session of an R1 round
--- pinned to p_ledger->>'bot_version_id' (and, when given, that version's content_sha), and p_seq is
+-- pinned to p_ledger->>'bot_version_id', and p_seq is
 -- newer than the stored one. A live session is always accepted; a completed or failed one for 10
 -- minutes after it ended. Answers ok (+created) | ignored (stale seq) | invalid | session_mismatch |
 -- session_closed.
@@ -1122,7 +1122,6 @@ as $$
 declare
   v_session screening_v2.call_sessions%rowtype;
   v_round screening_v2.interview_rounds%rowtype;
-  v_version screening_v2.r1_bot_versions%rowtype;
   v_version_text text;
   v_created boolean;
 begin
@@ -1142,10 +1141,6 @@ begin
   end if;
   select * into v_round from screening_v2.interview_rounds where id = v_session.interview_round_id;
   if not found or v_round.r1_bot_version_id is distinct from v_version_text::uuid then
-    return jsonb_build_object('status', 'session_mismatch');
-  end if;
-  select * into v_version from screening_v2.r1_bot_versions where id = v_round.r1_bot_version_id;
-  if p_ledger ? 'content_sha' and (p_ledger->>'content_sha') is distinct from v_version.content_sha then
     return jsonb_build_object('status', 'session_mismatch');
   end if;
   if v_session.status not in ('created', 'waiting', 'in_progress')
