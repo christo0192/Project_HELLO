@@ -226,3 +226,23 @@ describe('dark at release and privacy', () => {
     expect(audit).not.toMatch(/p_text|v_text/);
   });
 });
+
+describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
+  const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
+  const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
+  const ours = checks.slice(-7);
+  it('appends seven 0231 checks at the end, each token in the 0231 body and (re-declared) in no earlier body', () => {
+    expect(ours.map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
+      'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_thread_messages', 'whatsapp_staff_reply',
+      'whatsapp_staff_reply_check', 'whatsapp_staff_handback', 'set_whatsapp_staff_reply_switch',
+    ]);
+    for (const c of ours) {
+      const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];
+      expect(bodyIn(SQL, name!), c).toContain(token!);
+      expect(token, c).not.toContain("'"); // the script puts the token inside a quoted SQL literal
+      if (['whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_thread_messages'].includes(name!)) {
+        expect(newestBefore(name!).body, c).not.toContain(token!);
+      }
+    }
+  });
+});

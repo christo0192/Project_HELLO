@@ -210,7 +210,9 @@ describe('the challenge fixes (challenge.md, rulings R-2)', () => {
 describe('the drift script (scripts/verify-prod-function-drift.sh)', () => {
   const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
   const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
-  const ours = checks.slice(-9);
+  // The nine 0230 lines; later migrations append after them (0231, M054: seven more).
+  const start = checks.indexOf('"screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_tap_gate"');
+  const ours = checks.slice(start, start + 9);
   it('appends nine 0230 checks at the end, each token in the 0230 body and (re-declared) in no earlier body', () => {
     expect(ours.map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'phone_whatsapp_gate', 'whatsapp_apply_action', 'whatsapp_record_inbound', 'whatsapp_plan', 'whatsapp_wait_until',
@@ -223,7 +225,8 @@ describe('the drift script (scripts/verify-prod-function-drift.sh)', () => {
     }
   });
   it('keeps every earlier check line as it was (the earlier tokens of the re-declared five still hold)', () => {
-    for (const c of checks.slice(0, -9)) {
+    expect(start).toBeGreaterThan(0);
+    for (const c of checks.slice(0, start)) {
       const m = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c);
       if (!m || !REDECLARED.some(([n]) => n === m[1])) continue;
       expect(bodyIn(SQL, m[1]!), c).toContain(m[2]!);
