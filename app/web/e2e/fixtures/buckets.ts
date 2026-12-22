@@ -156,6 +156,12 @@ function matchesOf(db: Dataset, b: StoredBucket): string[] {
 }
 const isAuto = (b: StoredBucket) => b.rule !== undefined;
 
+/** The filters a bucket that fills itself can save (the real API's list); any other key is refused. */
+const RULE_KEYS = new Set([
+  'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'job', 'review', 'rubric', 'ta',
+  'group', 'added', 'scored', 'lead',
+]);
+
 function bucketId(n: number): string {
   return `b0c4e700-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
@@ -316,9 +322,14 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
       if (typeof body?.rule_params === 'string') {
         if (!s.auto) return fail(400, 'invalid_request');
         if (body.candidate_ids !== undefined) return fail(400, 'invalid_request');
+        // As the real API: 400 for an address it cannot read (a repeated key, too long, a NUL); 422 for search
+        // text; 422 unsupported_filter for a key that is not one of the filters a bucket can save.
+        if (body.rule_params.length > 4096 || body.rule_params.includes('\u0000')) return fail(400, 'invalid_request');
         const rule = new URLSearchParams(body.rule_params);
+        const keys = [...rule.keys()];
+        if (new Set(keys).size !== keys.length) return fail(400, 'invalid_request');
         if (rule.has('q')) return fail(422, 'invalid_rule');
-        const refused = [...new Set([...rule.keys()].filter((k) => ['bucket', 'added_from', 'added_to', 'scored_from', 'scored_to'].includes(k)))];
+        const refused = [...new Set(keys.filter((k) => !RULE_KEYS.has(k) && !['page', 'size', 'sort', 'dir'].includes(k)))];
         if (refused.length > 0) return { status: 422, json: { error: 'unsupported_filter', keys: refused } };
         for (const k of ['page', 'size', 'sort', 'dir']) rule.delete(k);
         if ([...rule.keys()].length === 0) return fail(422, 'invalid_rule');
@@ -391,7 +402,7 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
       if (!matches && msgs.length === 0) return fail(404, 'not_found');
       for (const m of msgs) if (m.author !== s.viewer && !s.seen[s.viewer].includes(m.id)) s.seen[s.viewer].push(m.id);
       const out: BucketMessage[] = msgs.map((m) => ({ id: m.id, author_name: BUCKET_PEOPLE[m.author].name, mine: m.author === s.viewer, mark: m.mark, body: m.body, created_at: m.at }));
-      return ok(isAuto(b) ? { messages: out, can_post: matches, matches } : { messages: out, can_post: true });
+      return ok({ messages: out, can_post: matches, matches });
     }],
     ['POST', '/api/buckets/:id/candidates/:candidateId/messages', ({ params, body }, db) => {
       const s = db.buckets;
@@ -437,12 +448,14 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
         const ids = matchesOf(db, b);
         const rows = ids.slice(0, 500).map((id) => rowOf(db, s, b, { id, at: nowIso() })).filter((r): r is BucketRow => r !== null);
         const total = b.totalOverride && ids.length > 0 ? b.totalOverride : { total: ids.length, capped: false };
+        const nobody = b.paused === true || (b.stale ?? null) !== null;
         return ok({
           bucket: shapeBucket(s, b),
           rows,
           shares: b.owner === s.viewer ? b.shares : null,
-          total: total.total,
-          total_capped: total.capped,
+          // Paused or stale: nobody is listed and the count is not known (the real API's null).
+          total: nobody ? null : total.total,
+          total_capped: nobody ? false : total.capped,
           paused: b.paused === true,
           stale: b.stale ?? null,
           facts_as_of: b.paused || b.stale ? null : nowIso(),
@@ -450,7 +463,18 @@ export function bucketRoutes(): Array<[string, string, Handler]> {
         });
       }
       const rows = [...b.members].reverse().map((m) => rowOf(db, s, b, m)).filter((r): r is BucketRow => r !== null);
-      return ok({ bucket: shapeBucket(s, b), rows, shares: b.owner === s.viewer ? b.shares : null });
+      // A picked bucket carries the same fields as the real API, empty.
+      return ok({
+        bucket: shapeBucket(s, b),
+        rows,
+        shares: b.owner === s.viewer ? b.shares : null,
+        total: null,
+        total_capped: false,
+        paused: false,
+        stale: null,
+        facts_as_of: null,
+        rule_params: null,
+      });
     }],
     ['GET', '/api/bucket-notifications', (_r, db) => {
       const s = db.buckets;
