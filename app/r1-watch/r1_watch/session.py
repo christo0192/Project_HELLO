@@ -165,7 +165,10 @@ class LiveSession:
     _identity_latest: IdentityState | None = None
     _identity_stats: dict[str, object] | None = None
     _stats_at = float("-inf")
+    #: review R3: True once a post carrying the final identity object came back ``ok``
     _identity_final_sent = False
+    #: the body ``presence_body`` built last carries the final identity object (read by the loop)
+    _identity_final_in_body = False
 
     def __init__(
         self,
@@ -590,9 +593,10 @@ class LiveSession:
             # SECTION 0.1: only with the CURRENT bind's identity block and the watcher switch on
             body["identity"] = identity.body()
         elif identity is not None and identity.final and self.bind.identity is not None and not self._identity_final_sent:
-            # review R3: after a rollback, the last identity object (all unknown) goes once
-            self._identity_final_sent = True
+            # review R3: after a rollback, the last identity object (all unknown) rides on every
+            # post until one of them is accepted (``_presence_loop`` marks it sent), then never
             body["identity"] = identity.body()
+            self._identity_final_in_body = True
         return body
 
     async def _presence_loop(self) -> None:
@@ -620,6 +624,7 @@ class LiveSession:
             changed = out is not sent
             sent = out
             first = changed or first_pending
+            self._identity_final_in_body = False
             try:
                 res = await asyncio.wait_for(self._api.presence(self.presence_body(out, first)), timeout=PRESENCE_POST_TIMEOUT_S)
                 outcome = res.outcome
@@ -629,6 +634,10 @@ class LiveSession:
                 outcome = "error"
             if outcome == "ok":
                 self.presence_sent += 1
+                if self._identity_final_in_body:
+                    # review R3: only an accepted post delivers the final identity object; after a
+                    # timeout, an error or ``no_session`` it rides on the next post the loop makes
+                    self._identity_final_sent = True
             else:
                 self.presence_dropped += 1
             if (changed or outcome != "ok") and not (held and outcome == "no_session"):
