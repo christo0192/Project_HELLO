@@ -252,7 +252,9 @@ export function noDetailText(index: number, language: ChatLanguage): string {
 }
 
 /** The words already say she has no detail (any of the three languages). */
-const SAYS_NO_DETAIL = /\b(?:don'?t|do not|doesn'?t)\s+have\b|\bno\s+(?:detail|details|information|info)\b|\bnot\s+sure\b|\bcan'?t\s+(?:share|say|tell|confirm|answer)\b|\bnahi\s+(?:pata|hai|bata)\b|\bnahi\s+hai\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902\s*\u0939\u0948/i;
+// Simulation 2026-12-22: also "can't discuss / comment / provide / give", and "unknown" (the model's action name,
+// which it sometimes says: "that's unknown from my side").
+const SAYS_NO_DETAIL = /\b(?:don'?t|do not|doesn'?t)\s+have\b|\bno\s+(?:detail|details|information|info)\b|\bnot\s+sure\b|\bcan'?t\s+(?:share|say|tell|confirm|answer|discuss|comment|provide|give|see|check|access)\b|\bunknown\b|\bnahi\s+(?:pata|hai|bata)\b|\bnahi\s+hai\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902\s*\u0939\u0948/i;
 
 /**
  * Simulation round S4: checked words are enough on their own (no fixed line after them) when they say she
@@ -275,12 +277,16 @@ export function saysNoDetail(words: string): boolean {
 // Simulation 2026-12-22 fixes. Every text here is not yet confirmed (the owner has not read them).
 // ---------------------------------------------------------------------------------------------
 
-/** not yet confirmed (simulation 2026-12-22, problem 1): Christy's chat limit for the day, said once; then quiet that day. */
-export const REPLY_CHAT_LIMIT = "I've answered all I can in this chat for today, so I'll stop replying here until tomorrow.";
+/**
+ * not yet confirmed (simulation 2026-12-22, problem 1): Christy's chat limit, said once a day; then quiet that day.
+ * Review of #680: no "until tomorrow", because the API does not know whether the day's limit (20) or the cycle's
+ * (60, which does not reset tomorrow) was reached.
+ */
+export const REPLY_CHAT_LIMIT = "I've answered all I can in this chat, so I'll stop replying here for now.";
 /** not yet confirmed (problem 1): the same in Hinglish. */
-export const REPLY_CHAT_LIMIT_HINGLISH = 'Aaj is chat mein jitna bata sakti thi, bata diya hai, isliye ab kal tak yahan reply nahi karungi.';
+export const REPLY_CHAT_LIMIT_HINGLISH = 'Is chat mein jitna bata sakti thi, bata diya hai, isliye abhi ke liye yahan reply nahi karungi.';
 /** not yet confirmed (problem 1): the same in Hindi (Devanagari). */
-export const REPLY_CHAT_LIMIT_HINDI = 'आज इस चैट में मैं जितना बता सकती थी, बता दिया है, इसलिए अब कल तक यहाँ जवाब नहीं दूँगी।';
+export const REPLY_CHAT_LIMIT_HINDI = 'इस चैट में मैं जितना बता सकती थी, बता दिया है, इसलिए फ़िलहाल यहाँ जवाब नहीं दूँगी।';
 /** not yet confirmed (problem 1): added when a call is planned (the call status allows "I'll call"). */
 export const REPLY_CHAT_LIMIT_CALL = "I'll still call you within calling hours.";
 /** not yet confirmed (problem 1): the same in Hinglish. */

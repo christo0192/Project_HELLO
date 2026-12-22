@@ -85,6 +85,14 @@ function around(input: LexyChatInput | undefined): { last: string | null; latest
   return { last, latest };
 }
 
+/** Every message the candidate sent since Lexy's last one (review of #680). */
+function trailingCandidate(input: LexyChatInput | undefined): string[] {
+  const chat = input?.chat ?? [];
+  const out: string[] = [];
+  for (let i = chat.length - 1; i >= 0 && chat[i].from === 'candidate'; i -= 1) out.push(chat[i].text);
+  return out;
+}
+
 const FIXED_CODES = ['lexy_unknown', 'lexy_unknown_2', 'lexy_unknown_3'] as const;
 
 export interface LexySettleArgs {
@@ -140,7 +148,8 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettle
       // Simulation 2026-12-22 (problems 9, 10): her words go alone only when they already say she has no detail,
       // or when the candidate asked nothing (a thank-you); otherwise the no-detail line follows, however long
       // the words are (L02: "No Google account is needed..." answered neither question).
-      if (saysNoDetail(words) || !candidateAsked(latest)) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      // Review of #680: every message since her last one is read, not only the newest.
+      if (saysNoDetail(words) || !trailingCandidate(input).some((t) => candidateAsked(t))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
       return noDetail(p.topic, last, latest, false, words);
     }
     case 'confirm':

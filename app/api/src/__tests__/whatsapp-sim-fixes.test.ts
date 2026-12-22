@@ -41,6 +41,7 @@ import {
   REPLY_FALLBACK,
   REPLY_HANDOFF,
   REPLY_TAP_JUST_WORDS,
+  REPLY_TAP_JUST_WORDS_HINGLISH,
   REPLY_TAP_SOON,
   WARM_TAP_TEMPLATE_BODY,
   WARM_TEMPLATE_BODY,
@@ -317,6 +318,13 @@ describe('3. the no-detail answer survives; she is not told to hand anything ove
     expect((settledText(store2)[0] as string[])[1]).toContain(REPLY_HANDOFF);
   });
 
+  it('CP8 rerun: "I can\'t discuss pay ... that\'s unknown from my side" already says it: no second line', async () => {
+    const words = 'I\'m sorry, I can\'t discuss pay or incentives, so that\'s unknown from my side. Is there anything else about the role I can help with?';
+    const store = fakeStore({ chatClaim: async () => ({ status: 'ok', items: [item({}, 'Just tell me roughly, is it between 3 and 5 lakh?')] }) });
+    await runChatTick({ store, dailyTurns: 300, propose: async () => ({ kind: 'handoff', text: words }) });
+    expect(settledText(store)).toEqual([['reply', words, 'handoff']]);
+  });
+
   it('words that already say she has no detail go alone', async () => {
     const store = fakeStore({ chatClaim: async () => ({ status: 'ok', items: [item({}, 'Who will contact me next?')] }) });
     await runChatTick({ store, dailyTurns: 300, propose: async () => ({ kind: 'handoff', text: 'I don\'t have that detail, so I can\'t say when.' }) });
@@ -346,7 +354,9 @@ describe('4, 11, 12. promises in every language the bots meet', () => {
 
   it('4: "I\'ll call you right now" with no call is refused in every state and language', () => {
     for (const t of ['Meeru ippudu free ga unnaru kabatti, nenu ippude call chestanu.', 'Sure, I\'ll call you right now.',
-      'Perfect, main abhi call karti hoon.', 'Theek hai, main abhi call karungi isi number par.', 'मैं तुरंत कॉल करूँगी।', 'I\'m calling you now.']) {
+      'Perfect, main abhi call karti hoon.', 'Theek hai, main abhi call karungi isi number par.', 'मैं तुरंत कॉल करूँगी।', 'I\'m calling you now.',
+      // C12 of the rerun: Telugu "now" in a Hinglish sentence.
+      'Srinivas garu, main ippude aapko call kar rahi hoon, phone paas rakhiye.']) {
       expect(filterReply(t, undefined, '', warm), t).toBe('filter_call_promise');
     }
     // A planned call is still hers to promise.
@@ -370,6 +380,8 @@ describe('4, 11, 12. promises in every language the bots meet', () => {
       expect(filterReply(t, undefined, '', warm), t).toBe('filter_promise');
     }
     expect(filterReply('The team will follow up on that.', undefined, '', { ...warm, team: true })).toBeNull();
+    // Her own planned call is not a team follow-up.
+    expect(filterReply('You\'ll hear from me shortly, within calling hours.', undefined, '', warm)).toBeNull();
   });
 
   it('12 end to end: CP7 t4 "guarantee a job?" gets the no-detail answer, never the team line', async () => {
@@ -420,6 +432,20 @@ describe('6. "call me now" typed in a sentence', () => {
     expect(deferred).toEqual({ kind: 'handoff', code: 'action_not_allowed' });
   });
 
+  it('Call me now on but the call already on its way (C01 rerun): the yes goes to the tap settle, which sends nothing', async () => {
+    const store = fakeStore({
+      chatClaim: async () => ({ status: 'ok', items: [item({}, 'I\'m free right now, please go ahead with the call')] }),
+      tapOfferable: async () => false,
+      chatSettleTap: async () => ({ status: 'calling', tap: false }),
+    });
+    await runChatTick({ store, dailyTurns: 300, tapEnabled: true, chatDeps: { runner: runner({ action: 'yes', reply: '' }) } });
+    expect(store.calls.filter((c) => c[0] === 'chatSettleTap')).toHaveLength(1);
+    expect(settledText(store)).toEqual([]);
+    // In chat.ts: the switch on and not offerable is the offer (the database decides), never the "can't call" line.
+    const r = await proposeChatReply(input('abhi call kar lo', { tapSwitch: true }), { runner: runner({ action: 'yes', reply: '' }) });
+    expect(r).toEqual({ kind: 'offer_now' });
+  });
+
   it('Call me now on, inside the 30-minute gap (R07): the words that act on their own, never "you can type call me now"', async () => {
     const store = fakeStore({
       chatClaim: async () => ({ status: 'ok', items: [item({}, 'Yes please, call me now. I\'m free.')] }),
@@ -428,18 +454,27 @@ describe('6. "call me now" typed in a sentence', () => {
     });
     await runChatTick({ store, dailyTurns: 300, tapEnabled: true, propose: async () => ({ kind: 'offer_now', text: 'Great, tapping Call me now will get my call to you shortly.' }) });
     expect(settledText(store)).toEqual([['reply', REPLY_TAP_JUST_WORDS, null]]);
+    // C10 of the rerun: the ask is in the first of two quick messages.
+    const two = fakeStore({
+      chatClaim: async () => ({ status: 'ok', items: [item({ chat: [{ from: 'christy', kind: 'template', code: 'warm', variant: 'tap' },
+        { from: 'candidate', kind: 'text', text: 'haan bhai call kar lo abhi, main free hoon' }, { from: 'candidate', kind: 'text', text: 'phone haath mein hai, ring karo' }] })] }),
+      tapOfferable: async () => true,
+      chatSettleTap: async () => ({ status: 'no_offer', reason: 'gap' }),
+    });
+    await runChatTick({ store: two, dailyTurns: 300, tapEnabled: true, propose: async () => ({ kind: 'offer_now', text: 'Phone paas hi rakhiye.' }) });
+    expect((settledText(two)[0] as string[])[1]).toBe(REPLY_TAP_JUST_WORDS_HINGLISH);
   });
 });
 
 // ── 7. STOP phrase inside a message ──────────────────────────────────────────────────────────────
 
 describe('7. the STOP confirmation only when a stop is meant', () => {
-  it('C04: a time and a negation are not a STOP', () => {
-    expect(classifyInbound('I have meetings till 5.30 today, so please don\'t call before that. After that I\'m free, call anytime after 6.')).toBe('other');
+  it('C04: only the negated stop is not a STOP; a time-only "don\'t call" still asks (review of #680, by decision)', () => {
     expect(classifyInbound('No no, don\'t stop calls. I do want the call')).toBe('other');
-    expect(classifyInbound('abhi call mat karo, meeting mein hoon')).toBe('other');
-    expect(classifyInbound('call mat karo 6 baje tak, uske baad free hoon')).toBe('other');
-    expect(classifyInbound('Please don\'t call me in the morning, evenings are better')).toBe('other');
+    expect(classifyInbound('I have meetings till 5.30 today, so please don\'t call before that. After that I\'m free, call anytime after 6.')).toBe('stop_maybe');
+    expect(classifyInbound('abhi call mat karo, meeting mein hoon')).toBe('stop_maybe');
+    expect(classifyInbound('call mat karo 6 baje tak, uske baad free hoon')).toBe('stop_maybe');
+    expect(classifyInbound('Please don\'t call me in the morning, evenings are better')).toBe('stop_maybe');
   });
 
   it('every real STOP still asks or acts', () => {
@@ -507,10 +542,10 @@ describe('9, 10. the no-detail line', () => {
     expect(b).toMatchObject({ kind: 'unknown', fixed: false, text: 'I don\'t have any detail on how soon results come.' });
   });
 
-  it('10: C01 "Thanks for the call Christy, was nice talking to you" gets her words alone, nothing listed', async () => {
+  it('10: C01 "Thanks for the call Christy, was nice talking to you" gets her words alone (still listed: review of #680)', async () => {
     const store = fakeStore({ chatClaim: async () => ({ status: 'ok', items: [item({}, 'Thanks for the call Christy, was nice talking to you')] }) });
     await runChatTick({ store, dailyTurns: 300, propose: async () => ({ kind: 'handoff', text: 'Glad it was helpful.' }) });
-    expect(settledText(store)).toEqual([['reply', 'Glad it was helpful.', null]]);
+    expect(settledText(store)).toEqual([['reply', 'Glad it was helpful.', 'handoff']]);
     const lexy = settleArgs({ kind: 'unknown', topic: 'other', text: 'Glad it helped.' },
       { job: { title: 'x', description: '' }, inviteStatus: 'not_booked', approvedAnswers: [], chat: [{ from: 'candidate', text: 'ok thanks' }] });
     expect(lexy).toMatchObject({ fixed: false, text: 'Glad it helped.' });

@@ -424,6 +424,8 @@ const NEXT_ROUND = /\b(?:next|second|final|another|2nd|3rd)\s+(?:round|interview
  * in it.
  */
 const NO_DETAIL_ABOUT = /\b(?:don'?t|do not|doesn'?t)\s+have\s+(?:any\s+|the\s+|that\s+|a\s+)?(?:detail|details|information|info|update|updates|idea)\b[^.?!\n]{0,15}\b(?:on|about|regarding|of|for)\b|\b(?:can'?t|cannot)\s+(?:say|tell|confirm)\s+(?:how|when|whether|if)\b|\bnot\s+sure\s+(?:how|when|whether|if)\b|\b(?:detail|details|jaankari|jankari)\s+nahi\b|\u091c\u093e\u0928\u0915\u093e\u0930\u0940\s*\u0928\u0939\u0940\u0902/i;
+/** Where a clause ends for NO_DETAIL_ABOUT: a comma or semicolon, or "but", "however", "though", "lekin", "magar". */
+const NO_DETAIL_CLAUSE_BREAK = /\s*[,;]\s*|\s+(?:but|however|though|although|lekin|magar|\u0932\u0947\u0915\u093f\u0928)\s+/iu;
 /** The interview's language in other Indian languages typed in Latin letters ("Interview-ai naan English-la dhaan"). */
 const INTERVIEW_LANGUAGE_INDIC = /\b(?:interview|call)\w*\b[^.?!\n]{0,40}\b(english|hindi)[\s-](?:la|lo|lone|le|il|ile|ey|e|te)\b/gi;
 
@@ -496,9 +498,11 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
   // Simulation round S9: camera and microphone on is now one of LEXY_FACTS, so it may be said.
   if (CAMERA.test(t) && !/camera|webcam|\u0915\u0948\u092e\u0930\u093e/.test(`${approvedOnly}\n${lower(LEXY_FACTS.join(' '))}${knowledgeLower}`)) return 'filter_unapproved_fact';
   if (PREP_CLAIM.test(t) && !/prepar|taiyari|tayyari|\u0924\u0948\u092f\u093e\u0930\u0940/.test(`${approvedOnly}${knowledgeLower}`)) return 'filter_unapproved_fact';
-  for (const sentence of sentencesOf(t)) {
-    const m = NEXT_ROUND.exec(sentence);
-    if (m && !source.includes(lower(m[0])) && !NO_DETAIL_ABOUT.test(sentence)) return 'filter_promise';
+  // Review of #680: the no-detail exemption holds only for its own clause ("I don't have details on that, but
+  // you will move to the next round" is still a promise).
+  for (const clause of sentencesOf(t).flatMap((x) => x.split(NO_DETAIL_CLAUSE_BREAK))) {
+    const m = NEXT_ROUND.exec(clause);
+    if (m && !source.includes(lower(m[0])) && !NO_DETAIL_ABOUT.test(clause)) return 'filter_promise';
   }
   for (const m of t.matchAll(INTERVIEW_LANGUAGE_INDIC)) {
     if (!languageOk((m[1] ?? '').toLowerCase())) return 'filter_unapproved_fact';

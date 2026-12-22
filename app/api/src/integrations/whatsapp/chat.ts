@@ -116,6 +116,13 @@ export interface ChatInput {
    * user message and the filter are byte for byte as before. Pay items never reach the model.
    */
   knowledge?: TurnKnowledge;
+  /**
+   * Simulation 2026-12-22 (problem 6): Call me now is switched on but this thread cannot be offered a call now
+   * (the call is on its way, a call is booked, the thread closed). Absent or false: as before. True: a `yes`
+   * where a call is planned goes to the tap settle as an offer (`offer_now`), which answers `calling` (send
+   * nothing, FX-11) or `no_offer`; never the "I can't call you this minute" line, which would be untrue.
+   */
+  tapSwitch?: boolean;
 }
 
 export interface ApprovedAnswer {
@@ -418,6 +425,8 @@ interface PreparedInput {
   payMode: KnowledgePayMode;
   /** M057 fix round (review M4): the candidate asked for the website or whether we are genuine, and it did not just go. */
   websiteTurn: boolean;
+  /** Problem 6: Call me now is on but this thread is not offerable now. */
+  tapSwitch: boolean;
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -477,6 +486,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     tap: input.tap === true,
     knowledge,
     ...turn,
+    tapSwitch: input.tapSwitch === true && input.tap !== true,
   };
 }
 
@@ -747,7 +757,10 @@ const FILTERS: ReadonlyArray<readonly [string, RegExp]> = [
   ['filter_offer', /\b(?:team|hiring team|hr|recruiters?)\s+(?:tak|ko|ke\s+paas)\s+(?:pahunch|pahuch|pohonch|pahonch|bata|bhej|forward|pass)\w*|\baage\s+(?:bhej|forward|pass|badha)\w*\s*(?:kar\s*)?(?:dungi|doongi|deti|rahi|dunga)\b|\bteam[\s-]?(?:ki|ku|kitta|ke)\s+(?:pamp|chepp|forward|sol|anupp|jana|patha)\w*/i],
   ['filter_offer', /(?:\u091f\u0940\u092e|\u090f\u091a\u0906\u0930)\s*(?:\u0924\u0915|\u0915\u094b)\s*(?:\u092a\u0939\u0941\u0901\u091a\u093e|\u092a\u0939\u0941\u0902\u091a\u093e|\u092c\u0924\u093e|\u092d\u0947\u091c|\u092b\u093c\u0949\u0930\u0935\u0930\u094d\u0921|\u092b\u0949\u0930\u0935\u0930\u094d\u0921)|\u0906\u0917\u0947\s*(?:\u092d\u0947\u091c|\u092c\u0922\u093c\u093e)\s*(?:\u0926\u0942\u0901\u0917\u0940|\u0926\u0942\u0902\u0917\u0940|\u0926\u0947\u0924\u0940|\u0930\u0939\u0940)/],
   // The internal action name is never said ("handoff kar rahi hoon", "handoff chestanu").
-  ['filter_leak', /\bhand[\s-]?offs?\b/i],
+  // Review of #680: only the joined word; "hand-off" in a job description ("a hand-off between day and night
+  // teams") is not a leak. Her own "hand off kar rahi hoon" is an offer (filter_offer).
+  ['filter_leak', /\bhandoffs?\b/i],
+  ['filter_offer', /\bhand[\s-]off\s+(?:kar|karti|karungi|karte|chest|chesta|pannu|korb)\w*|\b(?:i'll|i will|i'm|i am|let me|we'll|we will)\s+(?:just\s+)?hand(?:ing)?[\s-]off\b/i],
   // M052: the candidate is never assumed to be a woman (sakti hain); the bot's own feminine forms are fine (sakti hoon).
   // Simulation round S3: only a PERSON addressed as feminine. Verbs of ability or wish (sakti, karti, chahti)
   // with hain/ho, or rahi/chuki/gayi with "ho" (you); never a feminine noun ("booking ho chuki hai", "baatein
@@ -834,10 +847,15 @@ const PROMISE_TO_CALL: readonly RegExp[] = [
  * (it sends "Calling you now" itself), so her words never say it, in any state.
  */
 const CALL_NOW_PROMISE: readonly RegExp[] = [
-  /\b(?:i'll|i will|i'm going to|i am going to|let me|i can)\s+(?:just\s+|now\s+|also\s+)?(?:call|ring|phone)\s+(?:you\s+)?(?:right\s+)?(?:now|away|immediately)\b|\b(?:i'm|i am)\s+(?:calling|ringing)\s+(?:you\s+)?(?:right\s+)?(?:now|away)\b/i,
-  /\b(?:abhi|abi|turant|fauran)\s+(?:hi\s+)?(?:aapko\s+|apko\s+)?(?:call|phone|fone)\s+(?:karti|karungi|karunga|karta|kar\s*rahi|kar\s*raha|kar\s*dungi|kar\s*deti|kar\s*lungi|kar\s*leti)\b/i,
+  /\b(?:i'll|i will|i'm going to|i am going to|let me|i can)\s+(?:just\s+|now\s+|also\s+)?(?:call|ring|phone|give you a (?:quick |short )?(?:call|ring))\s+(?:you\s+)?(?:right\s+)?(?:now|away|immediately)\b|\b(?:i'm|i am)\s+(?:calling|ringing)\s+(?:you\s+)?(?:right\s+)?(?:now|away)\b/i,
+  // Review of #680: "Calling you right away!" without "I'm"; "I'm not calling you now" is not a promise.
+  /(?<!\bnot\s)(?<!n't\s)\b(?:calling|ringing)\s+you\s+(?:right\s+)?(?:now|away|immediately)\b/i,
+  // "Abhi main call karti hoon" (the now word first), "Thoda wait karo, call aa raha hai".
+  /\b(?:abhi|abi|turant|fauran)\s+(?:main|mai|hum)\s+(?:aapko\s+|apko\s+)?(?:call|phone|fone)\s+(?:karti|karungi|karunga|karta|kar\s*rahi|kar\s*raha|kar\s*dungi|kar\s*deti|kar\s*lungi|kar\s*leti)\b|\b(?:call|phone)\s+aa\s+(?:raha|rahi)\s+(?:hai|h)\b/i,
+  // Hinglish, and the "now" words of Telugu, Tamil and Bengali mixed in ("main ippude aapko call kar rahi hoon").
+  /\b(?:abhi|abi|turant|fauran|ippude|ippudu|ipude|ippove|ippo|ekhuni|ekhon)\s+(?:hi\s+)?(?:aapko\s+|apko\s+|aap\s+ko\s+)?(?:call|phone|fone)\s+(?:karti|karungi|karunga|karta|kar\s*rahi|kar\s*raha|kar\s*dungi|kar\s*deti|kar\s*lungi|kar\s*leti)\b/i,
   /\b(?:ippude|ippudu|ipude|ippove|ippo|ekhuni|ekhon)\s+(?:call|phone)\s+(?:chest|chesth|panr|pann|korb|korch)\w*/i,
-  /(?:\u0905\u092d\u0940|\u0924\u0941\u0930\u0902\u0924)\s*(?:\u0939\u0940\s*)?(?:\u0906\u092a\u0915\u094b\s*)?(?:\u0915\u0949\u0932|\u092b\u093c\u094b\u0928|\u092b\u094b\u0928)\s*(?:\u0915\u0930\u0924\u0940|\u0915\u0930\u0942\u0901\u0917\u0940|\u0915\u0930\u0942\u0902\u0917\u0940|\u0915\u0930\s*\u0930\u0939\u0940|\u0915\u0930\s*\u0926\u0942\u0901\u0917\u0940|\u0915\u0930\s*\u0926\u0942\u0902\u0917\u0940|\u0915\u0930\s*\u0932\u0942\u0901\u0917\u0940)/,
+  /(?:\u0905\u092d\u0940|\u0924\u0941\u0930\u0902\u0924)\s*(?:\u0939\u0940\s*)?(?:\u092e\u0948\u0902\s*)?(?:\u0906\u092a\u0915\u094b\s*)?(?:\u0915\u0949\u0932|\u092b\u093c\u094b\u0928|\u092b\u094b\u0928)\s*(?:\u0915\u0930\u0924\u0940|\u0915\u0930\u0942\u0901\u0917\u0940|\u0915\u0930\u0942\u0902\u0917\u0940|\u0915\u0930\s*\u0930\u0939\u0940|\u0915\u0930\s*\u0926\u0942\u0901\u0917\u0940|\u0915\u0930\s*\u0926\u0942\u0902\u0917\u0940|\u0915\u0930\s*\u0932\u0942\u0901\u0917\u0940)/,
 ];
 /** "when you're free" (English, Hinglish, Hindi). */
 const WHEN_FREE = /\b(?:when|whenever|once|jab|jab\s+bhi)\b[^.?!\n\u0964]{0,40}\b(?:free|available|ready|khali)\b|\u091c\u092c[^\u0964?!\n]{0,40}(?:\u092b\u094d\u0930\u0940|\u092b\u093c\u094d\u0930\u0940|\u0916\u093e\u0932\u0940)/i;
@@ -852,12 +870,30 @@ const TELL_ME = /\b(?:message|msg|text|ping|tell|inform|write|type|let me know|b
 const CONTACT_PROMISE_CHRISTY: readonly RegExp[] = [
   /\b(?:team|hiring team|recruiters?|hr|someone|somebody|a colleague|they|we)(?:'ll|\s+will|\s+would|\s+shall|\s+is going to|\s+are going to)\s+(?:also\s+|soon\s+|then\s+)?(?:get back|contact|reach out|update|inform|let you know|follow up|be in touch|message you|email you|send you|share|take (?:it|this|that|things) (?:from here|forward)|take over|help|answer|explain|clarify|guide|look into)\b/i,
   /\b(?:hiring team|the team|our team|recruiters?|hr team|someone)\s+(?:can|could|may|might)\s+(?:help|assist|answer|explain|clarify|guide|share|tell|confirm)\b/i,
-  /\byou(?:'ll| will| should)\s+(?:soon\s+)?(?:hear (?:back|from)|be contacted|get (?:a |an )?(?:update|reply|response|email))\b/i,
+  // "You'll hear from me" is her own call (where one is planned): only a reply from the team is refused here.
+  /\byou(?:'ll| will| should)\s+(?:soon\s+)?(?:hear back|hear from (?:the |our )?(?:team|hiring team|them|someone|hr|recruiters?)|be contacted|get (?:a |an )?(?:update|reply|response|email))\b/i,
   /\b(?:team|hr)\b[^.?!\n]{0,20}\b(?:aapse|aapko|apko|apse)\b[^.?!\n]{0,25}\b(?:karegi|karega|karenge|degi|dega|denge|bataegi|batayegi|batayenge)\b/i,
   /\u091f\u0940\u092e[^\u0964?!\n]{0,25}(?:\u0906\u092a\u0938\u0947|\u0906\u092a\u0915\u094b)[^\u0964?!\n]{0,25}(?:\u0915\u0930\u0947\u0917\u0940|\u0915\u0930\u0947\u0902\u0917\u0947|\u0926\u0947\u0917\u0940|\u0926\u0947\u0902\u0917\u0947|\u092c\u0924\u093e\u090f\u0917\u0940|\u092c\u0924\u093e\u090f\u0901\u0917\u0947|\u092c\u0924\u093e\u090f\u0902\u0917\u0947)/,
+  // Review of #680: up to four words between a person and "will" ("Someone from our side will reach out"),
+  // never across her own "I" or "you" ("we can talk and I will explain" is her call); "get in touch".
+  /\b(?:team|hiring team|recruiters?|hr|someone|somebody|a colleague|colleagues?)\b(?:\s+(?!(?:i|i'll|i'm|me|my|you|main|mai)\b)[\w'-]+){0,4}?(?:'ll|\s+will|\s+would|\s+shall|\s+is going to|\s+are going to)\s+(?:also\s+|soon\s+|then\s+)?(?:get back|get in touch|contact|reach out|update|inform|let you know|follow up|be in touch)\b/i,
+  /\b(?:team|hiring team|recruiters?|hr|someone|they)(?:'ll|\s+will|\s+would|\s+shall)\s+(?:also\s+|soon\s+)?get\s+in\s+touch\b/i,
+  // "You will be updated soon", "I'll let the team know", "I'll keep it in mind" (nothing records it).
+  /\byou(?:'ll| will| would| should)\s+(?:soon\s+|also\s+)?be\s+(?:updated|informed|notified|told|contacted|called back)\b/i,
+  /\blet\s+(?:the\s+|our\s+|my\s+)?(?:hiring\s+)?team\s+know\b|\b(?:i'll|i will|we'll|we will)\s+(?:keep|bear)\s+(?:it|this|that|your\s+\w+)\s+in\s+mind\b/i,
+  // Hinglish: "Team ko inform kar dungi", "Aapko jaldi update mil jayega", "aapka note dhyan mein rakhungi".
+  /\binform\s+(?:kar\s*(?:dungi|dunga|denge|deti|rahi|lungi)|karungi|karunga|karenge)\b|\b(?:update|jawab|reply|response|information)\s+(?:mil|aa)\s*(?:jayega|jaayega|jaega|jayegi|jaegi|egi|ega|enge|jaenge|jayenge)\b|\bdhyan\s+(?:mein|me|main|mai)\s+rakh(?:ungi|unga|enge|ti|ta|lungi|lunga|lenge)\b/i,
+  /\u0927\u094d\u092f\u093e\u0928\s*\u092e\u0947\u0902\s*\u0930\u0916|\u0905\u092a\u0921\u0947\u091f\s*\u092e\u093f\u0932\s*\u091c\u093e\u090f\u0917\u093e/,
 ];
 /** Simulation 2026-12-22 (problem 11): a sentence about the call itself; a shift time from the job is not a call time. */
 const ABOUT_THE_CALL = /\b(?:call|ring|phone)(?:ing)?\s+(?:you|aapko|apko)\b|\b(?:the|my|your|our)\s+call\b|\bcall\s+(?:at|after|before|around|by|between)\b|\u0915\u0949\u0932/i;
+/**
+ * Review of #680: in a sentence about the call, a shift time from the job is still fine in its own clause (split
+ * at ", and", "; ", " but " and the like) when that clause names the shift or the job and is not about the call
+ * ("The shift is 11 AM to 8 PM, and I'll call you within calling hours").
+ */
+const CLAUSE_BREAK = /\s*;\s*|,?\s+(?:and|but|so|while|aur|lekin|magar|isliye|\u0914\u0930|\u0932\u0947\u0915\u093f\u0928|\u0907\u0938\u0932\u093f\u090f)\s+/iu;
+const SHIFT_WORD = /\b(?:shift|shifts|timings?|working hours|work hours|office hours|duty|role|job|office|work)\b|\u0936\u093f\u092b\u094d\u091f|\u0921\u094d\u092f\u0942\u091f\u0940|\u0911\u092b\u093f\u0938/i;
 
 /** A sentence that makes the call depend on a Yes: "if you tap Yes, I'll call". */
 const YES_WORD = /\byes\b|\bhaan\b|\u0939\u093e\u0901|\u0939\u093e\u0902/i;
@@ -1075,13 +1111,17 @@ export function filterReply(
   if (jdTimes.trim() !== '') addTimes(jdTimes, jdAllowed);
   // M057: a time knowledge states (a shift, office hours) is allowed as the job description's are.
   if (knowledge !== null && knowledge.trim() !== '') addTimes(knowledge, jdAllowed);
+  const aboutTheCall = (x: string) => ABOUT_THE_CALL.test(x) || PROMISE_TO_CALL.some((re) => re.test(x));
   for (const sentence of sentencesOf(t)) {
-    const aboutCall = ABOUT_THE_CALL.test(sentence) || PROMISE_TO_CALL.some((re) => re.test(sentence));
-    const ok = (m: number) => allowed.has(m) || (!aboutCall && jdAllowed.has(m));
-    for (const time of clockTimes(sentence)) {
-      if (time.minutes === null) return 'filter_time';
-      const alt = time.minutes < 12 * 60 ? time.minutes + 12 * 60 : time.minutes;
-      if (!ok(time.minutes) && !(time.ambiguous && ok(alt))) return 'filter_time';
+    const aboutCall = aboutTheCall(sentence);
+    for (const clause of aboutCall ? sentence.split(CLAUSE_BREAK) : [sentence]) {
+      const jdOk = !aboutCall || (SHIFT_WORD.test(clause) && !aboutTheCall(clause));
+      const ok = (m: number) => allowed.has(m) || (jdOk && jdAllowed.has(m));
+      for (const time of clockTimes(clause)) {
+        if (time.minutes === null) return 'filter_time';
+        const alt = time.minutes < 12 * 60 ? time.minutes + 12 * 60 : time.minutes;
+        if (!ok(time.minutes) && !(time.ambiguous && ok(alt))) return 'filter_time';
+      }
     }
   }
   // No promise to call where none is planned (a cold thread before a Yes, a closed thread),
@@ -1226,7 +1266,9 @@ export function isQuestionNotCallAsk(text: string): boolean {
 }
 
 /** A request without a question word ("send me the JD", "please share", "bata dijiye", "बताइए"). */
-const REQUEST = /\b(?:can you|could you|would you|will you|tell me|send me|email me|share|explain|let me know|i want to know|i need|i'd like to know|bata\w*|bhej\w*|chahiye|janna|samjha\w*)\b|\u092c\u0924\u093e|\u092d\u0947\u091c|\u091a\u093e\u0939\u093f\u090f|\u091c\u093e\u0928\u0928\u093e/i;
+// Review of #680: also a message that opens like a question ("Is this remote", "Any bond period") or names what
+// it wants ("salary details pls", "Office address", "Need the JD", "Joining date", "pls tell salary").
+const REQUEST = /^\s*(?:is|are|do|does|did|can|could|will|would|any|need)\b|\b(?:can you|could you|would you|will you|tell|send me|email me|share|explain|let me know|i want to know|need|i'd like to know|(?<!for the )details?|address|date|location|jd|bata\w*|bhej\w*|chahiye|janna|samjha\w*)\b|\u092c\u0924\u093e|\u092d\u0947\u091c|\u091a\u093e\u0939\u093f\u090f|\u091c\u093e\u0928\u0928\u093e/i;
 
 /**
  * Simulation 2026-12-22 (problem 10): the candidate asked something (a question or a request). A thank-you
@@ -1478,9 +1520,10 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
         // Simulation 2026-12-22 (problem 6): "abhi call kar lo, main free hoon" where a call is planned. With
         // Call me now on, the offer with its button (as a `now` proposal); off, one true line in their
         // language ("I can't call you this minute, but I'll call you as soon as I can, between 9 AM and 9 PM"),
-        // never the no-detail line.
-        if (action === 'yes' && mayPromiseCall(p.lane, p.state) && p.state !== 'deferred') {
-          if (p.tap) return honest({ kind: 'offer_now' }, aiQuestion);
+        // never the no-detail line. Review of #680 (rulings R-1, D2): only when the candidate's own message asks
+        // for the call now; any other empty yes is as before.
+        if (action === 'yes' && mayPromiseCall(p.lane, p.state) && p.state !== 'deferred' && mentionsCallNow(p.latest)) {
+          if (p.tap || p.tapSwitch) return honest({ kind: 'offer_now' }, aiQuestion);
           return honest({ kind: 'reply', text: callSoonText(chatLanguageOf(p.latest)) }, aiQuestion);
         }
         return honest({ kind: 'handoff', code: 'action_not_allowed' }, aiQuestion);
