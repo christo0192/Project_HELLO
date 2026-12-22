@@ -36,6 +36,9 @@ const WORKER_PHASES = [
   'paused_disconnected',
   'aborted',
   'paused_media',
+  'intro',
+  'qualify',
+  'core',
 ] as const;
 
 const WORKER_PHASES_FILE = resolve(process.cwd(), '..', 'voice-livekit', 'r1_phases.py');
@@ -109,6 +112,28 @@ describe('phase vocabulary', () => {
       label: 'Interview paused',
       detail: 'Your interviewer will continue in a moment.',
     });
+  });
+
+  it('names the structured interview phases plainly, without the mock call', () => {
+    expect(R1_PHASE_LABELS.intro).toEqual({
+      label: 'Getting started',
+      detail: 'A few opening questions.',
+    });
+    expect(R1_PHASE_LABELS.qualify).toEqual({
+      label: 'Questions about you',
+      detail: 'A few short questions about your background.',
+    });
+    expect(R1_PHASE_LABELS.core).toEqual({
+      label: 'Interview',
+      detail: 'Your interviewer is asking about your experience.',
+    });
+    for (const phase of ['intro', 'qualify', 'core'] as const) {
+      expect(parseR1Phase(phase)).toBe(phase);
+      expect(isLeadCardVisible(phase, null)).toBe(false);
+      expect(isR1ResumingPause(phase)).toBe(false);
+      expect(captionSpeakerFor(phase)).toBe('interviewer');
+      expect(isLeadCardVisible('paused_disconnected', phase)).toBe(false);
+    }
   });
 
   it('accepts exact vocabulary only', () => {
