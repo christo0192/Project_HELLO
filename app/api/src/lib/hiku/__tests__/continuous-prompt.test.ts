@@ -15,8 +15,8 @@ import { continuousSystemPrompt, createHikuRuntime, type HikuRuntimeHandle } fro
 import { ScriptedTurnDriver } from '../scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../session-store.js';
 
-/** Change only with the prompt, in the same commit, saying why. (M047 S5/S7: the REVIEWS paragraph and the CANDIDATES line on hearing calls. Ready-made reports: the READY-MADE REPORTS paragraph after READS: report.daily_funnel first when it covers the question, the app draws its tables, add the meaning, other tools stay free. S6: the older reports count people by the day they entered HIKU, report.daily_funnel counts the IST day; the paragraph names when the tool exists.) */
-const SYSTEM_CONTINUOUS_MD_SHA256 = '79dd806db34d1fa86f920975680899de7f33eb7938c889bd702a7abca5206553';
+/** Change only with the prompt, in the same commit, saying why. (M047 S5/S7: the REVIEWS paragraph and the CANDIDATES line on hearing calls. Ready-made reports: the READY-MADE REPORTS paragraph after READS: report.daily_funnel first when it covers the question, the app draws its tables, add the meaning, other tools stay free. S6: the older reports count people by the day they entered HIKU, report.daily_funnel counts the IST day; the paragraph names when the tool exists. Documents: the DOCUMENTS paragraph after READY-MADE REPORTS: when doc.create is enabled and the user wants a report, chart or PDF, gather facts first, design the page freely, only sourced figures, plain-text candidate text, doc.update for changes, a one-sentence reply, no photographs or web files.) */
+const SYSTEM_CONTINUOUS_MD_SHA256 = '1a8c55e388ccde86a5145cabd0808688005674943518735ecb1ddea905445c4d';
 
 /** The system.md lines the continuous prompt leaves out or rewrites, and why. */
 const LIFTED: ReadonlyArray<[string, string]> = [
@@ -85,6 +85,12 @@ describe('prompt/system-continuous.md', () => {
     expect(flat).toContain('The older reports (report.job_week, report.agent_performance, report.funnel, report.stakeholder_summary) count people by the day they ENTERED HIKU');
     expect(flat).toContain('report.daily_funnel counts what happened on that IST day');
     expect(text.slice(text.indexOf('READY-MADE REPORTS'), text.indexOf('NUMBERS:'))).not.toMatch(/admin|interviewer/i);
+    // Documents: a page Hiku designs itself, under the same numbers check as a reply, with what it cannot do said plainly.
+    expect(text).toMatch(/^DOCUMENTS: when doc\.create is among the enabled tools and the user asks for a report/m);
+    expect(flat).toContain('it passes the same check as a reply');
+    expect(flat).toContain('You cannot make photographs or draw from the web');
+    expect(flat).toContain('layout, type, colour and charts are yours to decide');
+    expect(text.slice(text.indexOf('DOCUMENTS:'), text.indexOf('NUMBERS:'))).not.toMatch(/admin|interviewer/i);
   });
 });
 
