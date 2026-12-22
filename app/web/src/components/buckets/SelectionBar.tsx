@@ -39,7 +39,8 @@ export function BucketCheckbox({
   );
 }
 
-export function SelectionBar({ selection }: { selection: BucketSelection }) {
+/** `excludeBucketId`: the bucket the list is filtered by, left out of "Add to bucket". */
+export function SelectionBar({ selection, excludeBucketId = null }: { selection: BucketSelection; excludeBucketId?: string | null }) {
   const [message, setMessage] = useState<BulkMessage | null>(null);
   if (selection.size === 0 && !message) return null;
   return (
@@ -54,7 +55,7 @@ export function SelectionBar({ selection }: { selection: BucketSelection }) {
           <p className="text-sm font-medium text-ink" aria-live="polite">
             {selection.size.toLocaleString()} selected
           </p>
-          <AddToBucketBulk candidateIds={selection.ids} onAdded={selection.clear} onMessage={setMessage} />
+          <AddToBucketBulk candidateIds={selection.ids} onAdded={selection.clear} onMessage={setMessage} excludeId={excludeBucketId} />
           <Button size="sm" variant="ghost" onClick={selection.clear}>
             Clear
           </Button>

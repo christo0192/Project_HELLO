@@ -23,6 +23,8 @@ import { clearReturnTo } from '../lib/return-to';
 import { bucketColourCss, bucketErrorWords, nudgeBell, refreshBuckets, useBuckets } from '../lib/buckets';
 import type { Bucket, BucketColour, BucketOpenResponse, BucketRow } from '../lib/buckets-types';
 import { humanizeEnum } from '../lib/humanize';
+import { markCandidateListsStale } from '../lib/query/candidates';
+import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 
 const POLL_MS = 20_000;
 const SHARED_ONLY_LINE = 'You only have access to shared candidate links. Open the link you were sent.';
@@ -150,6 +152,9 @@ function OneBucket({ id }: { id: string }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const mine = useBuckets();
+  // A Candidates list filtered by this bucket shows other people after a move, a removal or a delete.
+  const { client } = useAppQueryClient();
+  const prefix = useQueryPrefix();
   const [data, setData] = useState<BucketOpenResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -222,6 +227,7 @@ function OneBucket({ id }: { id: string }) {
     setNotice(null);
     try {
       await api.moveBucketMembers(id, { candidate_ids: [candidateId], to: to.id });
+      markCandidateListsStale(client, prefix);
       setNotice(`Moved to ${to.name}.`);
       await read();
       void refreshBuckets(owner);
@@ -234,6 +240,7 @@ function OneBucket({ id }: { id: string }) {
     setNotice(null);
     try {
       await api.editBucketMembers(id, { remove: [candidateId] });
+      markCandidateListsStale(client, prefix);
       setNotice('Removed from this bucket.');
       await read();
       void refreshBuckets(owner);
@@ -254,6 +261,7 @@ function OneBucket({ id }: { id: string }) {
     setDeleteError(null);
     try {
       await api.deleteBucket(id);
+      markCandidateListsStale(client, prefix);
       void refreshBuckets(owner);
       navigate('/candidates', { replace: true });
     } catch (e) {

@@ -14,6 +14,8 @@
  *   - `rubric` over 2,048 characters is a 400; the first 50 choices are kept; a tick on a metric the
  *     agent does not offer in the scope (a retired one nobody there rated) is ignored;
  *   - a failed counts read is 503 `service_unavailable` (`rubricReadFails`);
+ *   - `bucket` (0227) narrows every answer to the people of one bucket the viewer may open (buckets.ts);
+ *     one they may not, or an unknown one, is the empty list; not a UUID is a 400. Older APIs: `unsupported`;
  *   - a request carrying search text (`q`) is a POST with the keys in a JSON body, and a GET with `q`
  *     is a 400; a repeated key is a 400; `role` must be a UUID;
  *   - a page number at or past row 2,000 answers `capped` with `total: null`;
@@ -43,6 +45,7 @@ import {
 } from '../../src/components/talent/rubricFilter';
 import type { RubricMetric } from '../../src/types';
 import type { Dataset } from './data';
+import { bucketFilterMembers } from './buckets';
 
 interface Req {
   method: string;
@@ -84,9 +87,9 @@ export function serverListOf(db: Dataset): ServerListSwitches {
 
 /** The keys the list routes know (lib/candidate-list-query.ts LIST_FILTER_KEYS), and each route's own. */
 const LIST_KEYS = ['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric', 'q', 'page', 'size', 'sort', 'dir',
-  'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead'];
-/** The keys an API before the candidate groups (2026-12-16) does not know (nor the lead type, 0218). */
-const GROUP_KEYS = ['group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead'];
+  'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead', 'bucket'];
+/** The keys an API before the candidate groups (2026-12-16) does not know (nor the lead type, 0218, nor the bucket, 0227). */
+const GROUP_KEYS = ['group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead', 'bucket'];
 
 /** An API before 0194 does not know `rubric` (a 422); one before the groups (`db.noGroups`) not the group keys. */
 const keysFor = (db: Dataset) =>
@@ -267,6 +270,8 @@ function paramsOf(req: Req, routeKeys: readonly string[] = [], known: readonly s
 function refused(db: Dataset, params: URLSearchParams): Res | null {
   const role = params.get('role');
   if (role && role.trim() !== '' && !UUID.test(role.trim())) return invalid('Query parameter validation failed');
+  const bucket = params.get('bucket');
+  if (bucket && bucket.trim() !== '' && !UUID.test(bucket.trim())) return invalid('Query parameter validation failed');
   // The API's bound on the rubric value (S10b): over 2,048 characters is a 400.
   if ((params.get('rubric') ?? '').length > 2048) return invalid('Query parameter validation failed');
   const keys = (serverListOf(db).unsupported ?? []).filter((key) => params.has(key));
@@ -279,7 +284,12 @@ function listOf(db: Dataset, rows: Rows, metricsOf: Metrics, params: URLSearchPa
   // A job the page would not offer (no such mapping) filters nothing.
   const filters = parsed.jobId && !db.ashby.mappings.some((m) => m.id === parsed.jobId) ? { ...parsed, jobId: null } : parsed;
   // Every server row carries `rubric` (the ratings, or null), never absent.
-  const raw = rows(db, filters.roleId).map((c) => ({ ...c, rubric: c.rubric ?? null }) as Candidate);
+  // The bucket (0227) narrows everything, the scope included; a bucket the viewer may not open is nobody.
+  const bucket = (params.get('bucket') ?? '').trim();
+  const members = bucket ? bucketFilterMembers(db, bucket) : null;
+  const raw = rows(db, filters.roleId)
+    .filter((c) => members === null || members.has(c.id))
+    .map((c) => ({ ...c, rubric: c.rubric ?? null }) as Candidate);
   // The rubric filter (0194): only with a job applied whose agent has a rubric; keys it does not offer dropped.
   const jobRole = filters.jobId ? db.ashby.mappings.find((m) => m.id === filters.jobId)?.roleId || null : null;
   const metrics = jobRole ? metricsOf(db, jobRole) : [];
