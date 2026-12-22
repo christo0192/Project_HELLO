@@ -38,6 +38,7 @@ import { MineCardView } from './mine/MineCards';
 import { parseMineCard } from '../../lib/hiku/mine';
 import { parseTableReportCard } from '../../lib/hiku/table-report';
 import { TableReportCard } from './cards/TableReportCard';
+import { DocumentCardView } from './cards/DocumentCard';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
   verified: 'success',
@@ -176,6 +177,7 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
   const tableReport = useMemo(() => parseTableReportCard(message.card), [message.card]);
   if (mine) return <MineCardView card={mine} />;
   if (tableReport) return <TableReportCard card={tableReport} />;
+  if (message.card?.type === 'document') return <DocumentCardView card={message.card} body={message.body} />;
   if (!parsed) return <Neutral body={message.body} />;
   switch (parsed.kind) {
     case 'confirm':

@@ -161,6 +161,7 @@ import type {
   HikuEventsResponse,
   HikuHealthResponse,
   HikuProgressResponse,
+  HikuDocumentResponse,
   HikuReportPrintResponse,
   HikuReportResponse,
   HikuSendMessageInput,
@@ -1291,6 +1292,9 @@ export const api = {
      (owner or admin) answers the same 404. */
   hikuReport: (reportId: string, signal?: AbortSignal) =>
     request<HikuReportResponse>(`/api/hiku/reports/${encodeURIComponent(reportId)}`, { signal }),
+  /** A document Hiku wrote (owner only; the assembled page as a string, drawn only in a sandboxed frame). */
+  hikuDocument: (documentId: string, version: number, signal?: AbortSignal) =>
+    request<HikuDocumentResponse>(`/api/hiku/documents/${encodeURIComponent(documentId)}?version=${encodeURIComponent(String(version))}`, { signal }),
   /** The stored report as CSV, with the server's file name (the API audits the export). */
   hikuReportCsv: (reportId: string) =>
     apiClient.requestFile(`/api/hiku/reports/${encodeURIComponent(reportId)}/export?format=csv`),

@@ -381,6 +381,27 @@ export interface HikuReportResponse {
 }
 
 /**
+ * `GET /api/hiku/documents/:id[?version=N]` (404 while HIKU_DOCUMENTS_ENABLED is off, or not yours, or its chat is
+ * archived). `html` is the page the SERVER assembled (its own Content-Security-Policy first): drawn only inside a
+ * sandboxed frame without scripts (lib/hiku/document.ts), never put in the page itself. `width_px` and `height_px` are
+ * the page's box in CSS pixels (a picture's own size for `image`).
+ */
+export interface HikuDocumentResponse {
+  document: {
+    id: string;
+    version: number;
+    latest_version: number;
+    title: string;
+    summary: string;
+    page: string;
+    width_px: number;
+    height_px: number;
+    created_at: string;
+    html: string;
+  };
+}
+
+/**
  * `GET /api/hiku/reports/:id/export?format=print` → `{print}` (reports.ts `buildReportPrint`): plain data,
  * no HTML. `lines` holds "Prepared by HIKU on … (IST) from HIKU data you may see."; `footer` the fixed
  * closing sentence. `format=csv` answers text/csv with `Content-Disposition: attachment; filename="…"`.
