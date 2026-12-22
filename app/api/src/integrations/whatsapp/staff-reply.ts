@@ -32,6 +32,10 @@ const EMAIL = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/;
 // Ten digits with at most two of space, dot, dash or brackets between them ("98765  43210", "98765.43210",
 // "(987) 654-3210"); "10000 - 20000" and "2024-2025" are not phone numbers.
 const PHONE = /[0-9]([ .()-]{0,2}[0-9]){9}/;
+// Dates (23.12.2026, 23/12/26, 2026-12-23) and clock times (10.30, 4:30) are taken out before the phone
+// check, so "23.12.2026 10.30" is not ten digits; a real number next to them still is.
+const DATE = /(?<![0-9])(?:(?:0?[1-9]|[12][0-9]|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)?[0-9]{2}|(?:19|20)[0-9]{2}[./-](?:0?[1-9]|1[0-2])[./-](?:0?[1-9]|[12][0-9]|3[01]))(?![0-9])/g;
+const TIME = /(?<![0-9])(?:[01]?[0-9]|2[0-3])[.:][0-5][0-9](?![0-9])/g;
 const LINK = /(https?:\/\/|www\.)/;
 // A bare web address; at least three characters before the dot, so "B.Com" and "M.Com" pass.
 const BARE_DOMAIN = /(^|[^a-z0-9_])[a-z0-9-]{3,}\.(com|in|org|net|io|co|ai|ly|me|app|link)($|[^a-z0-9_])/;
@@ -66,7 +70,7 @@ export function staffReplyProblem(text: string, bookUrl: string | null): StaffRe
   if (BAD_CHARACTERS.test(v)) return 'bad_characters';
   let n = v.normalize('NFKC').toLowerCase().replace(ZERO_WIDTH, '');
   if (bookUrl !== null && bookUrl !== '') n = n.replace(exactUrl(bookUrl), ' ');
-  if (EMAIL.test(n) || PHONE.test(n)) return 'contact_in_text';
+  if (EMAIL.test(n) || PHONE.test(n.replace(DATE, ' ').replace(TIME, ' '))) return 'contact_in_text';
   if (LINK.test(n) || BARE_DOMAIN.test(n)) return 'link_not_allowed';
   return null;
 }

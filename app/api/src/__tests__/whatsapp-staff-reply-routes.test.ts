@@ -140,7 +140,8 @@ describe('who may do what', () => {
     const r = await reply(appAs(AS.admin, store), { text: `  Book here: ${BOOK}  ` });
     expect(r.status).toBe(200);
     expect(r.body).toEqual({ status: 'ok', message_id: MSG, duplicate: false, quiet_until: '2026-12-23T05:10:00+00:00' });
-    expect(calls[0]![1][0]).toEqual({
+    expect(calls.map((c) => c[0])).toEqual(['settings', 'send']);
+    expect(calls[1]![1][0]).toEqual({
       threadId: THREAD, actorId: ADMIN, ownerId: null, text: `  Book here: ${BOOK}  `, allowedUrl: BOOK, clientKey: KEY,
       seenUntil: SEEN, now: NOW.toISOString(),
     });
@@ -156,34 +157,49 @@ describe('who may do what', () => {
 });
 
 describe('the switch is off, or WhatsApp is not connected', () => {
-  it('switch off: 403 refused off; the SQL refused before any write', async () => {
-    const { store, calls } = fakeStore({ send: () => ({ status: 'off' }), check: () => ({ ...okCheck, can_reply: false, code: 'off', on: false }) });
+  it('switch off: 403 refused off and the write is never called', async () => {
+    const { store, calls } = fakeStore({ settings: () => ({ status: 'ok', on: false, version: 7 }), check: () => ({ ...okCheck, can_reply: false, code: 'off', on: false }) });
     const app = appAs(AS.admin, store);
     const r = await reply(app);
     expect(r.status).toBe(403);
     expect(r.body).toEqual({ error: 'refused', code: 'off' });
-    expect(calls.map((c) => c[0])).toEqual(['send']);
+    expect(calls.map((c) => c[0])).toEqual(['settings']);
+    // Switched off between the read and the write: the SQL's own `off` is the same answer.
+    const { store: raced } = fakeStore({ send: () => ({ status: 'off' }) });
+    expect((await reply(appAs(AS.admin, raced))).body).toEqual({ error: 'refused', code: 'off' });
     const st = await request(app).get(`/api/whatsapp/conversations/${THREAD}/reply-state`);
     expect(st.body).toMatchObject({ can_reply: false, code: 'off', switch_on: false, may_send: true });
   });
 
-  it('not connected: 409 not_connected and the SQL is never called, even with the switch off (order)', async () => {
-    const { store, calls } = fakeStore({ send: () => ({ status: 'off' }) });
+  it('not connected: 409 not_connected and the write is never called; with the switch off, `off` comes first', async () => {
+    const { store, calls } = fakeStore();
     const app = appAs(AS.admin, store, { env: {} });
     const r = await reply(app);
     expect(r.status).toBe(409);
     expect(r.body).toEqual({ error: 'refused', code: 'not_connected' });
-    expect(calls).toEqual([]);
+    expect(calls.map((c) => c[0])).toEqual(['settings']);
     const st = await request(app).get(`/api/whatsapp/conversations/${THREAD}/reply-state`);
     expect(st.body).toMatchObject({ can_reply: false, code: 'not_connected' });
+    const { store: off } = fakeStore({ settings: () => ({ status: 'ok', on: false, version: 7 }), check: () => ({ ...okCheck, can_reply: false, code: 'off', on: false }) });
+    const offApp = appAs(AS.admin, off, { env: {} });
+    expect((await reply(offApp)).body).toEqual({ error: 'refused', code: 'off' });
+    expect((await request(offApp).get(`/api/whatsapp/conversations/${THREAD}/reply-state`)).body).toMatchObject({ can_reply: false, code: 'off' });
   });
 
-  it('a text problem is answered before the connection check and before SQL (422)', async () => {
+  it('a text problem is 422 after the switch and connection checks, before the write', async () => {
     const { store, calls } = fakeStore();
-    const r = await reply(appAs(AS.admin, store, { env: {} }), { text: 'See example.com' });
+    const r = await reply(appAs(AS.admin, store), { text: 'See example.com' });
     expect(r.status).toBe(422);
     expect(r.body).toEqual({ error: 'refused', code: 'link_not_allowed' });
-    expect(calls).toEqual([]);
+    expect(calls.map((c) => c[0])).toEqual(['settings']);
+  });
+
+  it('a switch read that fails is 503; before 0231 the switch reads off (403)', async () => {
+    const { store: broken } = fakeStore({ settings: () => ({ status: 'db_error' }) });
+    expect((await reply(appAs(AS.admin, broken))).status).toBe(503);
+    const { store: old, calls } = fakeStore({ settings: () => ({ status: 'not_deployed' }) });
+    expect((await reply(appAs(AS.admin, old))).body).toEqual({ error: 'refused', code: 'off' });
+    expect(calls.map((c) => c[0])).toEqual(['settings']);
   });
 });
 
@@ -220,7 +236,7 @@ describe('the body and the text', () => {
       expect([r.status, r.body], text).toEqual([422, { error: 'refused', code }]);
       expect(JSON.stringify(r.body)).not.toContain(text.trim().slice(0, 8) || '\u0000');
     }
-    expect(calls).toEqual([]);
+    expect(calls.filter((c) => c[0] === 'send')).toEqual([]);
   });
 
   it('1000 emoji (2000 UTF-16 units) pass the API; 1001 do not', async () => {
@@ -228,7 +244,7 @@ describe('the body and the text', () => {
     const app = appAs(AS.admin, store);
     expect((await reply(app, { text: '😀'.repeat(1000) })).status).toBe(200);
     expect((await reply(app, { text: '😀'.repeat(1001) })).body).toEqual({ error: 'refused', code: 'too_long' });
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => c[0] === 'send')).toHaveLength(1);
   });
 
   it('the booking URL is allowed only while /book is open', async () => {

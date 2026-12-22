@@ -8,9 +8,9 @@
  * conversation read does); admin turns the switch. A shared view-only visitor never reaches these
  * routes (lib/shared-viewer-routes.ts lists none of them: the uniform 403).
  *
- * Every rule is checked in SQL under the thread's lock (whatsapp_staff_reply). The API checks the text
- * first (staffReplyProblem: 422 before the database is called) and whether a WhatsApp sender exists
- * (409 not_connected). Errors never echo input. Logs carry codes only: never the text, a name, a number
+ * Every rule is checked in SQL under the thread's lock (whatsapp_staff_reply). The API first reads the
+ * switch (403 off), then whether a WhatsApp sender exists (409 not_connected), then the text
+ * (staffReplyProblem: 422), all before the write is called. Errors never echo input. Logs carry codes only: never the text, a name, a number
  * or an id.
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
@@ -124,7 +124,8 @@ export function createWhatsappStaffReplyRouter(deps: WhatsappStaffReplyRouterDep
     const maySend = actor.role !== 'viewer';
     const connected = whatsappCanSend(config());
     const sqlCode = typeof j.code === 'string' && BLOCKS.includes(j.code) ? (j.code as WhatsappStaffReplyBlock) : null;
-    const code: WhatsappStaffReplyBlock | null = !connected ? 'not_connected' : sqlCode;
+    // `off` first (the switch is the first thing a TA is told), then the connection, then the SQL's rules.
+    const code: WhatsappStaffReplyBlock | null = sqlCode === 'off' ? 'off' : !connected ? 'not_connected' : sqlCode;
     const quiet = str(j.quiet_until);
     const out: WhatsappStaffReplyState = {
       can_reply: maySend && connected && j.can_reply === true && sqlCode === null,
@@ -145,16 +146,26 @@ export function createWhatsappStaffReplyRouter(deps: WhatsappStaffReplyRouterDep
     const id = UUID.safeParse(req.params.threadId);
     const b = body(replyBody, req);
     if (!id.success || b === null) return fail(res, 400, 'invalid_request');
+    // The switch is the first thing a TA is told, then the connection, then the text; SQL checks again.
+    const sw = await store().settings();
+    if (sw.status === 'db_error' || sw.status === 'bad_answer') {
+      log('whatsapp_staff_reply', { code: 'write_error' });
+      return fail(res, 503, 'whatsapp_write_error');
+    }
+    if (sw.status !== 'ok' || sw.on !== true) {
+      log('whatsapp_staff_reply', { code: 'off' });
+      return fail(res, 403, 'refused', { code: 'off' });
+    }
+    if (!whatsappCanSend(config())) {
+      log('whatsapp_staff_reply', { code: 'not_connected' });
+      return fail(res, 409, 'refused', { code: 'not_connected' });
+    }
     const book = booking();
     const bookUrl = book.publicOn ? book.bookUrl : null;
     const problem = staffReplyProblem(b.text, bookUrl);
     if (problem !== null) {
       log('whatsapp_staff_reply', { code: problem });
       return fail(res, 422, 'refused', { code: problem });
-    }
-    if (!whatsappCanSend(config())) {
-      log('whatsapp_staff_reply', { code: 'not_connected' });
-      return fail(res, 409, 'refused', { code: 'not_connected' });
     }
     const j = await store().send({
       threadId: id.data,

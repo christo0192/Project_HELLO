@@ -178,7 +178,12 @@ begin
     n := regexp_replace(n, regexp_replace(lower(p_allowed_url), '([^a-z0-9])', '\\\1', 'g')
                            || '(?![a-z0-9/_~%?#&=+-]|\.[a-z0-9])', ' ', 'g');
   end if;
-  if n ~ '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}' or n ~ '[0-9]([ .()-]{0,2}[0-9]){9}' then
+  -- Dates (23.12.2026, 23/12/26, 2026-12-23) and clock times (10.30, 4:30) are taken out before the
+  -- phone check, so "23.12.2026 10.30" is not ten digits; a real number next to them still is.
+  if n ~ '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}'
+     or regexp_replace(regexp_replace(n,
+          '(?<![0-9])(?:(?:0?[1-9]|[12][0-9]|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)?[0-9]{2}|(?:19|20)[0-9]{2}[./-](?:0?[1-9]|1[0-2])[./-](?:0?[1-9]|[12][0-9]|3[01]))(?![0-9])', ' ', 'g'),
+          '(?<![0-9])(?:[01]?[0-9]|2[0-3])[.:][0-5][0-9](?![0-9])', ' ', 'g') ~ '[0-9]([ .()-]{0,2}[0-9]){9}' then
     return 'contact_in_text';
   end if;
   if n ~ '(https?://|www\.)'
