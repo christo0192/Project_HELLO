@@ -18,6 +18,11 @@
  *
  * Works whenever the app secret and our phone number id are set, independent of WHATSAPP_ENABLED and
  * of the pause, so a STOP always acts. Only entries for our own number id are read. Never logs or returns a body, a number, a word or a Meta id: codes and counts only.
+ *
+ * M053 "Call me now": when a chunk's answer says a tap was stamped (`actions.tap_stamped` > 0), the phone
+ * due pass is woken (`phone:due`) after the write returned, so the urgent read dials it at once. The wake
+ * is synchronous, never throws and never delays the answer; with the wake switches off it does nothing
+ * and the due loop's own timer serves the tap.
  */
 import { timingSafeEqual } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
@@ -33,6 +38,7 @@ import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { createSupabaseWhatsappStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import { createLogger } from '../lib/logger.js';
 import { supabase } from '../lib/supabase.js';
+import { wake } from '../lib/wake-bus.js';
 
 export const WHATSAPP_WEBHOOK_MAX_BYTES = 256 * 1024;
 const INBOUND_CHUNK = 100;
@@ -42,6 +48,16 @@ export interface WhatsappWebhookDeps {
   config?: () => WhatsappConfig;
   store?: () => WhatsappStore;
   clock?: () => Date;
+  /** M053: wakes the phone due pass after a stamped tap. Default: the process wake bus. */
+  wakeDue?: () => void;
+}
+
+/** M053: the number of taps a record_inbound answer stamped (`actions.tap_stamped`), 0 when none or unreadable. */
+export function tapStampedCount(answer: unknown): number {
+  const actions = answer !== null && typeof answer === 'object' ? (answer as { actions?: unknown }).actions : undefined;
+  if (actions === null || typeof actions !== 'object' || Array.isArray(actions)) return 0;
+  const n = Number((actions as Record<string, unknown>).tap_stamped);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 function sameSecret(given: unknown, expected: string): boolean {
@@ -54,6 +70,9 @@ function sameSecret(given: unknown, expected: string): boolean {
 export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Router {
   const config = deps.config ?? (() => loadWhatsappConfig(process.env));
   const clock = deps.clock ?? (() => new Date());
+  const wakeDue = deps.wakeDue ?? (() => {
+    wake('phone:due');
+  });
   let lazyStore: WhatsappStore | null = null;
   const store = deps.store ?? (() => {
     if (lazyStore === null) {
@@ -114,6 +133,14 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
         for (let i = 0; i < parsed.messages.length; i += INBOUND_CHUNK) {
           const r = await store().recordInbound(parsed.messages.slice(i, i + INBOUND_CHUNK), c.chatEnabled, now);
           if (r.status !== 'ok') throw new Error('inbound');
+          // M053: a stamped tap wakes the due pass now (after the write returned; never throws).
+          if (tapStampedCount(r) > 0) {
+            try {
+              wakeDue();
+            } catch {
+              /* a wake never breaks the webhook */
+            }
+          }
         }
         for (let i = 0; i < parsed.statuses.length; i += STATUS_CHUNK) {
           const r = await store().applyStatuses(parsed.statuses.slice(i, i + STATUS_CHUNK), now);
