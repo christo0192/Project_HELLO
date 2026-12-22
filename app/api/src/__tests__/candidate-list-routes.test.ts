@@ -973,3 +973,113 @@ describe('the lead type (0218)', () => {
     expect(validateSchema((await get(ADMIN, '/api/candidates/facets')).body, facets.schema, spec)).toEqual([]);
   });
 });
+
+describe('the bucket filter (0227)', () => {
+  const B1 = '0e000000-0000-4000-8000-0000000000b1';
+  /** A database with 0227: bucket_ready on page, facets and the walk. */
+  const with0227 = () => {
+    const base = engine.rpc!;
+    engine.rpc = (name, args) => {
+      const out = base(name, args) as { data: Record<string, unknown> | null; error: unknown };
+      if (name === 'candidate_list_page' || name === 'candidate_list_facets' || name === 'candidate_list_review_next') {
+        return { data: { ...out.data, bucket_ready: true }, error: null };
+      }
+      return out;
+    };
+  };
+
+  it('is read as the page sends it, by GET and POST, on page, facets and review-next, in lower case, with the principal as the acting user', async () => {
+    with0227();
+    for (const [call, who] of [
+      [() => get(ADMIN, `/api/candidates/page?bucket=${B1}`), ADMIN],
+      [() => post(ADMIN, '/api/candidates/page', { bucket: B1.toUpperCase(), q: 'made' }), ADMIN],
+      [() => get(VIEWER, `/api/candidates/facets?bucket=${B1}`), VIEWER],
+      [() => post(INTERVIEWER, '/api/candidates/facets', { bucket: B1 }), INTERVIEWER],
+      [() => get(ADMIN, `/api/candidates/review-next?current=${C1}&bucket=${B1}`), ADMIN],
+    ] as const) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(200);
+      expect(listCalls()[0]!.args.p_query).toMatchObject({ bucket: B1, bucket_user: who.id });
+    }
+  });
+
+  it('no bucket: the query carries a null bucket and no acting user, and the answer is the old one', async () => {
+    for (const path of ['/api/candidates/page', '/api/candidates/page?bucket=', '/api/candidates/facets']) {
+      calls = [];
+      const res = await get(ADMIN, path);
+      expect(res.status, path).toBe(200);
+      expect(listCalls()[0]!.args.p_query).toMatchObject({ bucket: null, bucket_user: null });
+    }
+    calls = [];
+    expect((await get(ADMIN, '/api/candidates/page')).body).toEqual((await get(ADMIN, '/api/candidates/page?bucket=')).body);
+  });
+
+  it('a request can never name the acting user: bucket_user is an unsupported key (422), in the query and in the body', async () => {
+    with0227();
+    for (const call of [
+      () => get(ADMIN, `/api/candidates/page?bucket=${B1}&bucket_user=${ADMIN.id}`),
+      () => post(ADMIN, '/api/candidates/page', { bucket: B1, bucket_user: ADMIN.id }),
+      () => post(ADMIN, '/api/candidates/facets', { bucket_user: ADMIN.id }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&bucket_user=${ADMIN.id}`),
+    ]) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['bucket_user'] });
+      expect(listCalls()).toEqual([]);
+    }
+  });
+
+  it('a bucket that is not a UUID is a 400 and reads nothing (never dropped, which would list everybody)', async () => {
+    with0227();
+    for (const call of [
+      () => get(ADMIN, '/api/candidates/page?bucket=nope'),
+      () => get(ADMIN, `/api/candidates/page?bucket=${B1}x`),
+      () => post(ADMIN, '/api/candidates/page', { bucket: 'nope' }),
+      () => post(ADMIN, '/api/candidates/facets', { bucket: 12 }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&bucket=%27%3Bdrop`),
+    ]) {
+      calls = [];
+      expect((await call()).status).toBe(400);
+      expect(listCalls()).toEqual([]);
+    }
+  });
+
+  it('a database before 0227: no bucket answers as before; a bucket filter is a 422 naming bucket, never a wider list', async () => {
+    expect((await get(ADMIN, '/api/candidates/page')).status).toBe(200);
+    for (const call of [
+      () => get(ADMIN, `/api/candidates/page?bucket=${B1}`),
+      () => post(ADMIN, '/api/candidates/facets', { bucket: B1 }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&bucket=${B1}`),
+    ]) {
+      const res = await call();
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['bucket'] });
+    }
+  });
+
+  it('a lane and a bucket together on a database with neither name both keys', async () => {
+    const res = await get(ADMIN, `/api/candidates/page?bucket=${B1}&lead=cold`);
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['lead', 'bucket'] });
+  });
+
+  it('the pick and the Dashboard never carry a bucket', async () => {
+    with0227();
+    calls = [];
+    await get(ADMIN, '/api/dashboard/summary');
+    await post(ADMIN, '/api/candidates/pick', { q: 'made' });
+    expect(listCalls().length).toBeGreaterThan(0);
+    for (const c of listCalls()) {
+      const q = c.args.p_query as Record<string, unknown> | undefined;
+      if (q) expect(q).toMatchObject({ bucket: null, bucket_user: null });
+    }
+  });
+
+  it('the key is documented on the three reads, and a bucket the user cannot open is documented as an empty list', () => {
+    const text = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../openapi/openapi.yaml'), 'utf8');
+    expect(text.match(/name: bucket\n/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(text).toContain('EMPTY list with total 0');
+  });
+});
