@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app.js';
 import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
+import { createRealEngineDeps } from '../lib/ta-pending-agent/data.js';
 import { isSharedViewerRoute, SHARED_VIEWER_ROUTES } from '../lib/shared-viewer-routes.js';
 
 const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTAwMSIsImFhbCI6ImFhbDIifQ.signature';
@@ -156,11 +157,27 @@ describe('GET /api/candidates/ashby-jobs', () => {
     expect(calls.filter((c) => c.method === 'eq' && c.args[0] === 'owner_id')).toEqual([]);
   });
 
-  it('an interviewer gets only the mappings they own (the candidate list and roles owner rule)', async () => {
-    configure({ ashby_job_mappings: ok([]) });
+  it('an interviewer gets every mapping, unscoped, like an admin (M056)', async () => {
+    configure({ ashby_job_mappings: ok(MAPPINGS) });
     const res = await request(appFor(interviewer)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
     expect(res.status).toBe(200);
-    expect(calls).toContainEqual({ table: 'ashby_job_mappings', method: 'eq', args: ['owner_id', interviewer.id] });
+    expect(res.body.jobs).toHaveLength(3);
+    expect(calls.filter((c) => c.method === 'eq' && c.args[0] === 'owner_id')).toEqual([]);
+  });
+
+  it('the Priority assistant (M059) offers its model the same jobs as this route, for an admin and an interviewer', async () => {
+    configure({ ashby_job_mappings: ok([...MAPPINGS, { id: 'x', label: 'Odd', status: 'some_future_status', role_id: null }]) });
+    const filters = () => calls.filter((c) => ['eq', 'is', 'in', 'not', 'neq'].includes(c.method));
+    for (const user of [admin, interviewer]) {
+      calls.length = 0;
+      const page = await request(appFor(user)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
+      const pageFilters = filters();
+      calls.length = 0;
+      const offered = await createRealEngineDeps().readJobs({ id: user.id, appRole: user.appRole });
+      expect(offered, user.appRole).toEqual(page.body.jobs.map((j: { id: string; name: string | null }) => ({ id: j.id, name: j.name })));
+      expect(offered).toHaveLength(3);
+      expect(filters(), user.appRole).toEqual(pageFilters);
+    }
   });
 
   it('a database error is an error response, never an empty list', async () => {

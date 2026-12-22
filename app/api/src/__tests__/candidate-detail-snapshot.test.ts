@@ -4,8 +4,8 @@
  * WHY. S13 runs the handler's independent reads in parallel, can count words in SQL (migration
  * 0185, `CANDIDATE_WORD_COUNT_MODE=sql`) and adds `role_title`. None of that may change a byte of
  * what the page reads today. The expected text below was captured from the handler BEFORE S13
- * (origin/main e883589c) on this exact fixture, for an admin and for an interviewer; the only
- * difference allowed is the added `role_title` at the end of the answer.
+ * (origin/main e883589c) on this exact fixture, for an admin (and, since M056, an interviewer gets
+ * that same answer); the only difference allowed is the added `role_title` at the end of the answer.
  *
  * The fixture database applies `eq`, `in`, `is`, `not … is true`, `or(… .in.(…))`, `order` and
  * `range`, so a read wired to the wrong ids or the wrong filter changes the answer. It also counts
@@ -198,7 +198,6 @@ const get = (user: Row) => request(app(user)).get(`/api/candidates/${CANDIDATE}`
  * are cut off before comparing (see `withoutRoleTitle`).
  */
 const BEFORE_ADMIN = String.raw`{"candidate":{"id":"00000000-0000-4000-8000-000000000c01","name":"Jane Fixture","email":"jane@example.com","phone_raw":"+91 90000 00000","phone_e164":"+919000000000","phone_valid":true,"status":"screened","role_id":"00000000-0000-4000-8000-0000000000d1","resume_id":null,"owner_id":"00000000-0000-4000-8000-0000000000b1","parsed":{"phone":"+919000000000","skills":["sales"]},"decision_use_blocked_at":null,"ashby_phone_applied_at":null,"created_at":"2026-12-01T10:00:00.000Z","dial_count":0,"phone_state":null,"phone_state_reason":null,"last_dialed_at":null,"intake_type":null},"sessions":[{"id":"00000000-0000-4000-8000-00000000e003","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"failed","started_at":"2026-12-04T10:00:00.000Z","ended_at":null,"duration_sec":null,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":null,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e002","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000a1","mode":"live","status":"completed","started_at":"2026-12-03T10:00:00.000Z","ended_at":"2026-12-03T10:01:00.000Z","duration_sec":60,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":0,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e001","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"completed","started_at":"2026-12-02T10:00:00.000Z","ended_at":"2026-12-02T10:09:00.000Z","duration_sec":540,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":8,"recorded_total_sec":null,"recorded_legs":0,"recorded_unknown_legs":1,"connected_complete":true,"connected_total_sec":535,"connected_unobserved_legs":0,"connected_detected_legs":0,"connected_open_legs":0,"review_mark":{"reviewed_at":"2026-12-05T09:00:00.000Z","reviewed_by":"00000000-0000-4000-8000-0000000000a1"}}],"assessments":[{"id":"00000000-0000-4000-8000-00000000f002","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e002","overall_score":null,"recommendation":null,"created_at":"2026-12-03T10:02:00.000Z"},{"id":"00000000-0000-4000-8000-00000000f001","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e001","overall_score":71,"recommendation":"advance","created_at":"2026-12-02T10:10:00.000Z"}]}`;
-const BEFORE_INTERVIEWER = String.raw`{"candidate":{"id":"00000000-0000-4000-8000-000000000c01","name":"Jane Fixture","email":"jane@example.com","phone_e164":null,"phone_valid":true,"status":"screened","role_id":"00000000-0000-4000-8000-0000000000d1","resume_id":null,"owner_id":"00000000-0000-4000-8000-0000000000b1","parsed":{"phone":null,"skills":["sales"]},"decision_use_blocked_at":null,"ashby_phone_applied_at":null,"created_at":"2026-12-01T10:00:00.000Z","dial_count":0,"phone_state":null,"phone_state_reason":null,"last_dialed_at":null,"intake_type":null},"sessions":[{"id":"00000000-0000-4000-8000-00000000e003","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"failed","started_at":"2026-12-04T10:00:00.000Z","ended_at":null,"duration_sec":null,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":null,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e002","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000a1","mode":"live","status":"completed","started_at":"2026-12-03T10:00:00.000Z","ended_at":"2026-12-03T10:01:00.000Z","duration_sec":60,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":0,"recorded_total_sec":null,"recorded_legs":null,"recorded_unknown_legs":null,"connected_complete":null,"connected_total_sec":null,"connected_unobserved_legs":null,"connected_detected_legs":null,"connected_open_legs":null,"review_mark":null},{"id":"00000000-0000-4000-8000-00000000e001","candidate_id":"00000000-0000-4000-8000-000000000c01","owner_id":"00000000-0000-4000-8000-0000000000b1","mode":"live","status":"completed","started_at":"2026-12-02T10:00:00.000Z","ended_at":"2026-12-02T10:09:00.000Z","duration_sec":540,"recording_revoked_at":null,"recording_quarantined":false,"recording_deleted_at":null,"candidate_words":8,"recorded_total_sec":null,"recorded_legs":0,"recorded_unknown_legs":1,"connected_complete":true,"connected_total_sec":535,"connected_unobserved_legs":0,"connected_detected_legs":0,"connected_open_legs":0,"review_mark":{"reviewed_at":"2026-12-05T09:00:00.000Z","reviewed_by":"00000000-0000-4000-8000-0000000000a1"}}],"assessments":[{"id":"00000000-0000-4000-8000-00000000f002","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e002","overall_score":null,"recommendation":null,"created_at":"2026-12-03T10:02:00.000Z"},{"id":"00000000-0000-4000-8000-00000000f001","candidate_id":"00000000-0000-4000-8000-000000000c01","session_id":"00000000-0000-4000-8000-00000000e001","overall_score":71,"recommendation":"advance","created_at":"2026-12-02T10:10:00.000Z"}]}`;
 
 /** The answer's text with the added `role_title` and `candidate.lead_lane` taken off, and the title it carried. */
 function withoutRoleTitle(text: string): { text: string; roleTitle: unknown } {
@@ -236,14 +235,13 @@ describe('GET /api/candidates/:id answers what it answered before S13', () => {
     expect(roleTitle).toBe('Sales Advisor');
   });
 
-  it.each(['turns', 'sql'])('for an interviewer (phone redacted), word counts by %s', async (mode) => {
+  it.each(['turns', 'sql'])('for an interviewer: the admin\'s answer byte for byte (M056), word counts by %s', async (mode) => {
     vi.stubEnv('CANDIDATE_WORD_COUNT_MODE', mode);
     db.rpc = wordCountsRpc;
     const res = await get(interviewer);
     expect(res.status).toBe(200);
-    if (process.env.S13_CAPTURE) console.log(`CAPTURE interviewer ${res.text}`);
     const { text, roleTitle } = withoutRoleTitle(res.text);
-    expect(text).toBe(BEFORE_INTERVIEWER);
+    expect(text).toBe(BEFORE_ADMIN);
     expect(roleTitle).toBe('Sales Advisor');
   });
 
@@ -269,10 +267,11 @@ describe('role_title', () => {
     expect((await get({ ...admin, appRole: 'viewer' })).body.role_title).toBe('Sales Advisor');
   });
 
-  it('follows the roles list\'s rule for an interviewer: only a role they own', async () => {
+  it('is the title for an interviewer too, whoever owns the role and the candidate (M056)', async () => {
     expect((await get(interviewer)).body.role_title).toBe('Sales Advisor');
     db.tables.roles[0]!.owner_id = ADMIN;
-    expect((await get(interviewer)).body.role_title).toBeNull();
+    db.tables.candidates[0]!.owner_id = ADMIN;
+    expect((await get(interviewer)).body.role_title).toBe('Sales Advisor');
   });
 
   it('is null for a shared viewer, who may not read the roles list', async () => {
@@ -295,8 +294,8 @@ describe('role_title', () => {
     expect(res.body.candidate.id).toBe(CANDIDATE);
   });
 
-  it('never reads roles for a candidate this person may not open', async () => {
-    db.tables.candidates[0]!.owner_id = ADMIN;
+  it('never reads roles for a candidate that is not there', async () => {
+    db.tables.candidates = [];
     const res = await get(interviewer);
     expect(res.status).toBe(404);
     expect(db.reads).toEqual(['candidates']);

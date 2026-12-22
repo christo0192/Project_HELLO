@@ -8,7 +8,7 @@
  * So a re-scored candidate is counted once, on the day of the newest score; a candidate whose older
  * score fell in the window but who was re-scored after it is not in the window at all.
  *
- * ONE SELECTED SET. The set is: candidates in the caller's scope (an interviewer: their own, as
+ * ONE SELECTED SET. The set is: candidates in the caller's scope (every candidate for a staff role, as
  * `candidateScope` says), optionally of one agent (`role_id`) and one Ashby job (`job_id`, the job of the
  * candidate's newest application link, as the list's job column), whose latest phone assessment is in the
  * window. `counts` cover that whole set; `rows` are that set narrowed by `recommendation` (when given),

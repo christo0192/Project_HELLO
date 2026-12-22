@@ -433,16 +433,40 @@ describe('start paths — quota enforcement (enabled policy)', () => {
     expect(mockRpc).toHaveBeenCalledWith('commit_quota_reservation', { p_reservation_id: RES_ID });
   });
 
-  it('livekit: mid-flow ownership conflict → 409 AND reservation RELEASED', async () => {
+  it.each([['nobody', null], ['someone else', 'someone-else']])('livekit: an interviewer starts for a candidate owned by %s, and never becomes the owner (M056)', async (_label, owner) => {
+    const candidateWrites: unknown[] = [];
+    configureTables({
+      system_config: { data: null, error: null },
+      quota_policies: { data: [], error: null },
+      candidates: { data: { ...mockCandidate, owner_id: owner }, error: null },
+      call_sessions: (n: number) =>
+        n === 0 ? { data: mockSession, error: null } : { data: [{ id: mockSession.id }], error: null },
+    });
+    const answer = mockFrom.getMockImplementation();
+    mockFrom.mockImplementation((table: string) => {
+      const query = answer(table);
+      if (table === 'candidates') {
+        const update = query.update;
+        query.update = (values: unknown) => { candidateWrites.push(values); return update(values); };
+      }
+      return query;
+    });
+    const res = await request(makeApp(makeUser('interviewer')))
+      .post('/api/livekit/start')
+      .set('Authorization', AUTH_HEADER)
+      .send({ candidate_id: UUID_2 });
+    expect(res.status).toBe(201);
+    expect(res.body.room_name).toBe(`screening-${UUID_1}`);
+    // The only write is the status, never `owner_id`.
+    expect(candidateWrites).toEqual([{ status: 'screening' }]);
+  });
+
+  it('livekit: mid-flow failure → error AND reservation RELEASED', async () => {
     configureTables({
       system_config: { data: null, error: null },
       quota_policies: { data: [{ id: 'policy-1' }], error: null },
-      candidates: (n: number) =>
-        n === 0
-          ? { data: { ...mockCandidate, owner_id: null }, error: null }
-          : { data: null, error: null }, // claim fails → 409
-      call_sessions: (n: number) =>
-        n === 0 ? { data: mockSession, error: null } : { data: [{ id: mockSession.id }], error: null },
+      candidates: { data: { ...mockCandidate, owner_id: null }, error: null },
+      call_sessions: { data: null, error: { message: 'insert failed' } }, // the session cannot be created
     });
     mockRpc.mockImplementation((name: string) => {
       if (name === 'check_and_reserve_quota') {
@@ -461,8 +485,7 @@ describe('start paths — quota enforcement (enabled policy)', () => {
       .set('Authorization', AUTH_HEADER)
       .set('Idempotency-Key', IDEM)
       .send({ candidate_id: UUID_2 });
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe('candidate_ownership_conflict');
+    expect(res.status).toBe(500);
     expect(mockRpc).toHaveBeenCalledWith('release_quota_reservation', { p_reservation_id: RES_ID });
     expect(mockRpc).not.toHaveBeenCalledWith('commit_quota_reservation', expect.anything());
   });

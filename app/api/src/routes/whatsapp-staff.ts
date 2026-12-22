@@ -26,7 +26,7 @@ import { loadWhatsappConfig, whatsappCanSend, whatsappWebhookActive, type Whatsa
 import { lexyBookingState, type LexyBooking } from '../integrations/whatsapp/lexy-sender.js';
 import { panelMessages, type PanelLane } from '../integrations/whatsapp/render.js';
 import { createSupabaseWhatsappStaffStore, type Json, type WhatsappStaffStore } from '../integrations/whatsapp/store.js';
-import { requireRole } from '../lib/rbac.js';
+import { hasFullAccess, requireRole } from '../lib/rbac.js';
 import { supabase } from '../lib/supabase.js';
 import type {
   LexyEligibleList,
@@ -60,8 +60,8 @@ export interface WhatsappStaffRouterDeps {
   booking?: () => LexyBooking;
   clock?: () => Date;
   /**
-   * Of these application links, the ones whose candidate the caller may act on (interviewer: owned;
-   * admin: all). Null when it cannot be read.
+   * Of these application links, the ones whose candidate the caller may act on (admin and interviewer:
+   * all that exist). Null when it cannot be read.
    */
   visibleLinks?: (linkIds: readonly string[], actor: Actor) => Promise<Set<string> | null>;
 }
@@ -159,19 +159,13 @@ function actorOf(req: Request): Actor | null {
 
 const ownerScope = (a: Actor): string | null => (a.role === 'interviewer' ? a.id : null);
 
-/** Interviewer: only links whose candidate they own; admin: every existing link. */
+/** Admin and interviewer: every existing link (M056). Anyone else: none. */
 async function defaultVisibleLinks(linkIds: readonly string[], actor: Actor): Promise<Set<string> | null> {
+  if (!hasFullAccess(actor.role)) return new Set();
   try {
-    const { data, error } = await supabase.from('ashby_application_links').select('id, candidate_id').in('id', [...linkIds]);
+    const { data, error } = await supabase.from('ashby_application_links').select('id').in('id', [...linkIds]);
     if (error || !Array.isArray(data)) return null;
-    const rows = data as { id: string; candidate_id: string | null }[];
-    if (actor.role === 'admin') return new Set(rows.map((r) => r.id));
-    const candIds = [...new Set(rows.flatMap((r) => (r.candidate_id ? [r.candidate_id] : [])))];
-    if (candIds.length === 0) return new Set();
-    const owned = await supabase.from('candidates').select('id').in('id', candIds).eq('owner_id', actor.id);
-    if (owned.error || !Array.isArray(owned.data)) return null;
-    const ok = new Set((owned.data as { id: string }[]).map((c) => c.id));
-    return new Set(rows.filter((r) => r.candidate_id !== null && ok.has(r.candidate_id)).map((r) => r.id));
+    return new Set((data as { id: string }[]).map((r) => r.id));
   } catch {
     return null;
   }

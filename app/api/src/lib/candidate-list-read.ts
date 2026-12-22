@@ -9,7 +9,7 @@
  * out as it is: one round trip, even while the background refresher is working through marks it holds.
  *
  * READ REPAIR (design 3m), ONE PER SCOPE PER PROCESS. When marks are claimable, the read joins the repair
- * of its scope (every candidate for staff, an interviewer's own for an interviewer, who joins a running
+ * of its scope (every candidate for a staff role, their own for an owner-limited caller, who joins a running
  * all-candidates repair rather than start one), or starts it: passes of the read model's own refresher
  * (refreshOnce, batches of 50) until nothing is claimed, for at most REPAIR_SESSION_MAX_MS. The read
  * waits for it at most LIST_READ_REPAIR_MS (150 ms), then answers; if the repair refreshed anything
@@ -50,6 +50,7 @@ import { isLeadLane } from './candidate-lead-lane.js';
 import { isTaPriorityServed } from './candidate-list-query.js';
 import { isBand } from './ta-priority/banding.js';
 import { taPriorityDbReady } from './ta-priority/rpc.js';
+import { ownerFilterOf } from './rbac.js';
 
 const logger = createLogger('candidates');
 
@@ -440,7 +441,7 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
     return first;
   };
 
-  const ownerOf = (p: CandidateListPrincipal): string | null => (p.appRole === 'interviewer' ? p.id : null);
+  const ownerOf = (p: CandidateListPrincipal): string | null => ownerFilterOf(p);
   const map = <T>(r: ReadResult<Json>, f: (body: Json) => T): ReadResult<T> =>
     (r.kind === 'ok' ? { kind: 'ok', body: f(r.body) } : r);
   /**
@@ -588,7 +589,7 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           status_key: typeof row.status_key === 'string' ? row.status_key : null,
           status: typeof row.status === 'string' ? row.status : null,
           phone_state: typeof row.phone_state === 'string' ? row.phone_state : null,
-          // The list's rule (staff only); the pick is admin-only, so this is belt and braces.
+          // The list's rule (staff only); the pick refuses a viewer, so this is belt and braces.
           phone_state_reason: (principal.appRole === 'admin' || principal.appRole === 'interviewer') && typeof row.phone_state_reason === 'string'
             ? row.phone_state_reason : null,
           dial_count: typeof row.dial_count === 'number' && Number.isInteger(row.dial_count) && row.dial_count >= 0 ? row.dial_count : null,

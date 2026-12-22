@@ -544,16 +544,25 @@ describe('POST /invite — R1 lane fence', () => {
     expect(inserts).toEqual([]);
   });
 
-  it('still answers owner_mismatch first, so a non-owner learns nothing about the lane', async () => {
-    const { app, inserts } = await inviteApp(
+  it('refuses an R1 round session for an interviewer who does not own it, with the admin\'s answer (M056)', async () => {
+    selectR1Lane();
+    const { app, tablesTouched, inserts } = await inviteApp(
       sessionRow({ owner_id: OTHER_USER_ID, interview_round_id: ROUND_ID }),
     );
 
     const res = await request(app).post('/api/livekit/invite').send(body);
 
-    expect(res.status).toBe(403);
-    expect(res.body).toEqual({ error: 'owner_mismatch' });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'r1_session_not_invitable' });
+    expect(tablesTouched).toEqual(['call_sessions']);
     expect(inserts).toEqual([]);
+  });
+
+  it.each([['someone else', OTHER_USER_ID], ['nobody', null]])('lets an interviewer invite to a legacy session owned by %s (M056)', async (_label, owner_id) => {
+    const { app, inserts } = await inviteApp(sessionRow({ owner_id }));
+    const res = await request(app).post('/api/livekit/invite').send(body);
+    expect(res.status).toBe(201);
+    expect(inserts).toHaveLength(1);
   });
 
   it('leaves a legacy session (no interview round) unchanged: 201 and one digest-only invite row', async () => {

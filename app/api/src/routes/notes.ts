@@ -5,7 +5,8 @@
  * - recruiter_notes is append-only (UPDATE/direct DELETE blocked by the
  *   0015 trigger; only INSERT is possible through this API).
  * - Note body is bounded (1..2000 chars, matching the DB CHECK).
- * - Interviewer ownership / admin access; viewer read-only.
+ * - Admin and interviewer: any candidate; viewer read-only. The status change alone, which no page calls,
+ *   still asks an interviewer to own the candidate.
  * - A note can name a moment (0137): a round, an attempt of it, a time in its
  *   recording. The attempt must be the round's and the round the candidate's.
  *   That answers one way whether the round is missing or someone else's.
@@ -26,7 +27,7 @@
 
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { requireRole, requireInterviewer } from '../lib/rbac.js';
+import { isOwnerLimited, requireRole, requireInterviewer } from '../lib/rbac.js';
 import { validateBody, validateQuery, validateParams } from '../lib/validation.js';
 import { readAllPages, type PageResult } from '../lib/id-batches.js';
 import {
@@ -72,8 +73,8 @@ function forbiddenBody(): { error: { type: string; message: string } } {
 }
 
 /**
- * Ownership/existence scope: candidates exist for admin/viewer; interviewers
- * must own the candidate (matches routes/candidates.ts semantics).
+ * Existence scope: every staff role reaches every candidate (matches
+ * routes/candidates.ts semantics).
  */
 async function assertCandidateAccess(
   candidateId: string,
@@ -85,7 +86,7 @@ async function assertCandidateAccess(
     .eq('id', candidateId)
     .maybeSingle();
   if (!data) return 'not_found';
-  if (user.appRole === 'interviewer' && data.owner_id !== user.id) return 'forbidden';
+  if (isOwnerLimited(user.appRole) && data.owner_id !== user.id) return 'forbidden';
   return 'ok';
 }
 
@@ -160,8 +161,7 @@ notesRouter.get(
 
 /**
  * GET /api/notes/rounds/:roundId — every note on one round, oldest first. The rule of /api/notes:
- * viewer and admin any candidate, an interviewer the candidates they own. As the R1 review does, a
- * missing round answers an interviewer the same 403 as someone else's, so an id tells them nothing.
+ * every staff role, any candidate. A missing round is 404.
  * Read through the candidate and paged, so a long list is never cut short.
  */
 notesRouter.get(
@@ -179,7 +179,7 @@ notesRouter.get(
         .maybeSingle();
       if (roundError) return next(new Error('failed to read the round'));
       if (!round) {
-        if (user.appRole === 'interviewer') return res.status(403).json(forbiddenBody());
+        if (isOwnerLimited(user.appRole)) return res.status(403).json(forbiddenBody());
         return res.status(404).json({ error: 'round_not_found' });
       }
 
@@ -224,8 +224,7 @@ async function phoneSessionState(candidateId: string, sessionId: string): Promis
 
 /**
  * GET /api/notes/sessions/:sessionId — every note on one phone screening, oldest first (0171). The rule
- * of the round read: viewer and admin any candidate, an interviewer the candidates they own, and a missing
- * screening answers an interviewer the same 403 as someone else's. An R1 attempt is not a phone
+ * of the round read: every staff role, any candidate, and a missing screening is 404. An R1 attempt is not a phone
  * screening, so it answers as missing. A shared viewer may read it (lib/shared-viewer-routes.ts), as it
  * reads a round's notes.
  */
@@ -246,7 +245,7 @@ notesRouter.get(
       if (sessionError) return next(new Error('failed to read the session'));
       const row = session as { candidate_id?: unknown; interview_round_id?: unknown } | null;
       if (!row || typeof row.candidate_id !== 'string' || row.interview_round_id != null) {
-        if (user.appRole === 'interviewer') return res.status(403).json(forbiddenBody());
+        if (isOwnerLimited(user.appRole)) return res.status(403).json(forbiddenBody());
         return res.status(404).json({ error: 'session_not_found' });
       }
 
@@ -265,7 +264,7 @@ notesRouter.get(
   },
 );
 
-/** POST /api/notes — append-only note (interviewer+/admin, ownership). */
+/** POST /api/notes — append-only note (interviewer and above, any candidate). */
 notesRouter.post(
   '/',
   requireInterviewer,

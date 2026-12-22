@@ -7,8 +7,8 @@
  *
  * Pins: CALIBRATION_PAGE off answers 404 calibration_disabled on the four calibration routes (the status
  * route is not behind it); roles (interviewer and admin; viewer, no user and a shared view-only principal
- * 403; admin only for the status route); an interviewer is scoped to their own candidates, an admin is
- * not; every query parameter validated before the store is asked (400 invalid_filter); the source rule
+ * 403; admin only for the status route); an interviewer reads every candidate, as an admin does (M056);
+ * every query parameter validated before the store is asked (400 invalid_filter); the source rule
  * (CHALLENGE M10: list mode shadow or server, the TA decision on, no stale rows) answers 503
  * calibration_source_unavailable; Cache-Control no-store; audit rows with counts only, never text; the
  * shapes match the OpenAPI schemas; none of these paths is on the shared-viewer list; /api/me sends
@@ -156,18 +156,18 @@ describe('who may read', () => {
       for (const fn of Object.values(s)) expect(fn).not.toHaveBeenCalled();
     }
   });
-  it('an interviewer is scoped to their own candidates, an admin to all', async () => {
+  it('an interviewer reads every candidate, as an admin does (M056)', async () => {
     captureAudits();
     const s = store();
     await request(appWith({ role: 'interviewer', id: INTERVIEWER }, s)).get('/api/calibration/rows');
     await request(appWith({ role: 'admin', id: ADMIN }, s)).get('/api/calibration/rows');
-    expect(s.rows.mock.calls.map((c) => c[0].ownerId)).toEqual([INTERVIEWER, null]);
+    expect(s.rows.mock.calls.map((c) => c[0].ownerId)).toEqual([null, null]);
     await request(appWith({ role: 'interviewer', id: INTERVIEWER }, s)).get(`/api/calibration/applications/${LINK}`);
-    expect(s.detail.mock.calls[0][0]).toMatchObject({ ownerId: INTERVIEWER, linkId: LINK, factsVersion: 19 });
+    expect(s.detail.mock.calls[0][0]).toMatchObject({ ownerId: null, linkId: LINK, factsVersion: 19 });
     await request(appWith({ role: 'interviewer', id: INTERVIEWER }, s)).get(`/api/candidates/${CAND}/ta-feedback`);
-    expect(s.candidate.mock.calls[0][0]).toMatchObject({ ownerId: INTERVIEWER, candidateId: CAND });
+    expect(s.candidate.mock.calls[0][0]).toMatchObject({ ownerId: null, candidateId: CAND });
     await request(appWith({ role: 'interviewer', id: INTERVIEWER }, s)).get('/api/calibration/facets');
-    expect(s.facets.mock.calls[0][0]).toMatchObject({ ownerId: INTERVIEWER });
+    expect(s.facets.mock.calls[0][0]).toMatchObject({ ownerId: null });
   });
   it('the status route is admin only', async () => {
     for (const who of [{ role: 'interviewer' as const }, { role: 'viewer' as const }, { role: 'admin' as const, shared: true }, null]) {

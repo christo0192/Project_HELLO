@@ -9,8 +9,8 @@
  *   POST /api/ta-pending-agent/runs/:id/cancel  stop it (owner only): it ends failed / interrupted, nothing saved
  *
  * Switch: TA_PENDING_AGENT_ENABLED (off = 404 `not_found` on every route, before anything else is read).
- * Staff only (admin or interviewer, never a shared viewer: 403); an interviewer works on their own candidates only
- * (the Candidates list's scope, applied in SQL) and their buckets get only their own candidates.
+ * Staff only (admin or interviewer, never a shared viewer: 403); both work on every candidate, as on the Candidates
+ * page (M056: the list's scope, lib/rbac.ts `ownerFilterOf`), and their buckets may hold any of them.
  * Runs live in memory on the one API machine: a restart loses them (GET then answers 404 and the chat says so).
  * Never cached; no request text, transcript, name or model answer is logged.
  */

@@ -133,13 +133,17 @@ describe('GET /api/notes', () => {
     expect(res.body.notes).toHaveLength(1);
   });
 
-  it('non-owner interviewer denied (403)', async () => {
-    mockFrom.mockReturnValueOnce(chainable({ data: { owner_id: OTHER_RECRUITER_ID }, error: null }));
-    const res = await request(makeApp(makeUser('interviewer')))
-      .get(`/api/notes?candidate_id=${CANDIDATE_ID}`)
-      .set(AUTH);
-    expect(res.status).toBe(403);
-    expect(mockFrom).not.toHaveBeenCalledWith('recruiter_notes');
+  it('interviewer reads notes of a candidate someone else owns, and of one nobody owns (M056)', async () => {
+    for (const owner_id of [OTHER_RECRUITER_ID, null]) {
+      mockFrom
+        .mockReturnValueOnce(chainable({ data: { owner_id }, error: null }))
+        .mockReturnValueOnce(chainable({ data: [NOTE_ROW], error: null }));
+      const res = await request(makeApp(makeUser('interviewer')))
+        .get(`/api/notes?candidate_id=${CANDIDATE_ID}`)
+        .set(AUTH);
+      expect(res.status).toBe(200);
+      expect(res.body.notes).toHaveLength(1);
+    }
   });
 
   it('unknown candidate → 404', async () => {
@@ -263,14 +267,17 @@ describe('POST /api/notes', () => {
     expect(insertCall).toBeTruthy();
   });
 
-  it('non-owner interviewer denied (403) — no insert attempted', async () => {
-    mockFrom.mockReturnValueOnce(chainable({ data: { owner_id: OTHER_RECRUITER_ID }, error: null }));
+  it('interviewer appends a note to a candidate someone else owns → 201 (M056)', async () => {
+    mockFrom
+      .mockReturnValueOnce(chainable({ data: { owner_id: OTHER_RECRUITER_ID }, error: null }))
+      .mockReturnValueOnce(chainable({ data: NOTE_ROW, error: null }));
     const res = await request(makeApp(makeUser('interviewer')))
       .post('/api/notes')
       .set(AUTH)
-      .send({ candidate_id: CANDIDATE_ID, note: 'sneak' });
-    expect(res.status).toBe(403);
-    expect(mockFrom).not.toHaveBeenCalledWith('recruiter_notes');
+      .send({ candidate_id: CANDIDATE_ID, note: 'Needs second round.' });
+    expect(res.status).toBe(201);
+    expect(res.body.note).toBe(NOTE_ROW.note);
+    expect(mockFrom.mock.calls.map((c: string[]) => c[0])).toEqual(['candidates', 'recruiter_notes']);
   });
 
   it('empty note rejected (400)', async () => {
@@ -423,10 +430,18 @@ describe('notes tied to a moment', () => {
 
     it('checks who is asking before it looks at any round', async () => {
       world({}, OTHER_RECRUITER_ID);
-      const res = await post(makeUser('interviewer'), ANCHOR);
+      const res = await post(makeUser('viewer'), ANCHOR);
       expect(res.status).toBe(403);
       expect(mockFrom).not.toHaveBeenCalledWith('interview_rounds');
       expect(inserted).toEqual([]);
+    });
+
+    it('lets an interviewer tie a note to a moment of someone else\'s candidate (M056)', async () => {
+      world({}, OTHER_RECRUITER_ID);
+      const res = await post(makeUser('interviewer'), ANCHOR);
+      expect(res.status).toBe(201);
+      expect(inserted).toHaveLength(1);
+      expect(inserted[0][0]).toMatchObject({ ...ANCHOR, candidate_id: CANDIDATE_ID, author_id: RECRUITER_ID });
     });
 
     it('keeps a viewer out', async () => {
@@ -502,19 +517,20 @@ describe('notes tied to a moment', () => {
       expect((await read(makeUser('interviewer'))).status).toBe(200);
     });
 
-    it('keeps out an interviewer who does not own the candidate', async () => {
+    it('lets an interviewer who does not own the candidate read (M056)', async () => {
       world({ recruiter_notes: stored }, OTHER_RECRUITER_ID);
       const res = await read(makeUser('interviewer'));
-      expect(res.status).toBe(403);
-      expect(mockFrom).not.toHaveBeenCalledWith('recruiter_notes');
+      expect(res.status).toBe(200);
+      expect(res.body.notes).toEqual([THIS_ROUND_NOTE]);
     });
 
-    it('tells an interviewer nothing about a round that does not exist', async () => {
+    it('says 404 to an interviewer for a round that does not exist, as to an admin', async () => {
       world({}, OTHER_RECRUITER_ID);
       const missing = await read(makeUser('interviewer'), '00000000-0000-4000-8000-0000000000b9');
-      const theirs = await read(makeUser('interviewer'));
-      expect(missing.status).toBe(403);
-      expect(missing.body).toEqual(theirs.body);
+      const asAdmin = await read(makeUser('admin'), '00000000-0000-4000-8000-0000000000b9');
+      expect(missing.status).toBe(404);
+      expect(missing.body.error).toBe('round_not_found');
+      expect(asAdmin.body.error).toBe('round_not_found');
     });
 
     it('says 404 to someone who sees every candidate', async () => {

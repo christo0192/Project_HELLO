@@ -694,7 +694,7 @@ export type ListCandidateRow = Record<string, unknown> & { id: string; decision_
 /**
  * One list row, exactly as `GET /api/candidates` answers it (key order included).
  *
- * The role decides two redactions: `phone_e164` (admin only, redactCandidatePhone)
+ * The role decides two redactions: `phone_e164` (admin and interviewer, redactCandidatePhone)
  * and `phone_state_reason` (interviewer and above, phoneProgressFields).
  */
 export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, role: string | null | undefined) {

@@ -9,12 +9,12 @@
  *   - The opaque `applicationLinkId` is resolved to a candidate/session
  *     SERVER-SIDE. The client never names the candidate id, and no candidate id
  *     or PII rides in the URL.
- *   - The link grants NO new privilege. The exact interviewer ownership + role
- *     rules used by /api/candidates are re-applied here; an interviewer who
- *     does not own the linked candidate is treated exactly like an unknown
+ *   - The link grants NO new privilege. The exact scope and role rules used by
+ *     /api/candidates are re-applied here (every staff role: every candidate); a
+ *     candidate outside the caller's scope is treated exactly like an unknown
  *     link.
  *   - Malformed ids, unknown links, links with no resolved candidate, and
- *     unowned links ALL return the identical 404 body, so the surface cannot be
+ *     out-of-scope links ALL return the identical 404 body, so the surface cannot be
  *     used to enumerate which application links exist.
  *   - Read-only: no route here mutates anything, mints a token, or contacts
  *     Ashby. Nothing is logged or audited from these reads, so no opaque link
@@ -23,7 +23,7 @@
 
 import { Router, type Request } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { requireRole } from '../lib/rbac.js';
+import { ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { readAllPages, type PageResult } from '../lib/id-batches.js';
 import { redactCandidatePhone } from '../lib/candidate-phone.js';
 import { loadCandidatePhoneProgress, phoneProgressFields } from '../lib/candidate-phone-progress.js';
@@ -69,11 +69,10 @@ async function resolveScopedCandidateId(req: Request): Promise<ResolvedCandidate
   const candidateId = (link as { candidate_id: string | null } | null)?.candidate_id ?? null;
   if (!candidateId) return null;
 
-  // Re-apply the candidates-route scope: interviewers only own records.
+  // Re-apply the candidates-route scope.
   let q = supabase.from('candidates').select('id').eq('id', candidateId);
-  if (req.authUser?.appRole === 'interviewer') {
-    q = q.eq('owner_id', req.authUser.id);
-  }
+  const ownerId = ownerFilterOf(req.authUser);
+  if (ownerId !== null) q = q.eq('owner_id', ownerId);
   const { data: candidate, error: candidateError } = await q.maybeSingle();
   if (candidateError) return 'error';
   return (candidate as { id: string } | null)?.id ?? null;
@@ -198,7 +197,7 @@ ashbyReviewRouter.get('/:applicationLinkId/notes', requireRole('viewer'), async 
  * the mismatch would be invisible.
  *
  * Access is unchanged: the link is resolved to a candidate server-side and
- * that candidate is checked under the same role + interviewer-ownership rules
+ * that candidate is checked under the same role and scope rules
  * as every other route in this file. The link itself grants nothing.
  *
  * Consistent with the card everywhere: a linked candidate with no Ashby

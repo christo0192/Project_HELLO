@@ -242,14 +242,14 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expectNoSilentLimit();
     });
 
-    it('as interviewer: exactly the candidates they own, complete', async () => {
+    it('as interviewer: every candidate, whoever owns them, complete (M056)', async () => {
       const res = await get('/api/candidates', interviewer);
       expect(res.status).toBe(200);
       const body = res.body as Row[];
-      expect(body).toHaveLength(ws.owned.size);
-      expect(body.every((c) => ws.owned.has(c.id as string))).toBe(true);
-      const ownedScored = [...ws.latest.keys()].filter((id) => ws.owned.has(id));
-      expect(body.filter((c) => c.latest_score != null)).toHaveLength(ownedScored.length);
+      expect(body).toHaveLength(n);
+      expect(new Set(body.map((c) => c.id)).size).toBe(n);
+      expect(body.some((c) => !ws.owned.has(c.id as string))).toBe(true);
+      expect(body.filter((c) => c.latest_score != null)).toHaveLength(ws.latest.size);
       expect(body.every((c) => c.dial_count === 1 && c.resume_review === 'ready')).toBe(true);
       expectNoSilentLimit();
     });
@@ -270,10 +270,10 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expectNoSilentLimit();
     });
 
-    it('as interviewer: counts every assessed candidate they own', async () => {
+    it('as interviewer: counts every assessed candidate, whoever owns them (M056)', async () => {
       const res = await get('/api/candidates/summary', interviewer);
       expect(res.status).toBe(200);
-      expect(res.body).toEqual(expected([...ws.latest.keys()].filter((id) => ws.owned.has(id))));
+      expect(res.body).toEqual(expected([...ws.latest.keys()]));
       expectNoSilentLimit();
     });
   });
@@ -297,13 +297,12 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expectNoSilentLimit();
     });
 
-    it('as interviewer: only the candidates they own', async () => {
+    it('as interviewer: every candidate, whoever owns them (M056)', async () => {
       const res = await get(`/api/candidates/scored?${window}&recommendation=advance`, interviewer);
       expect(res.status).toBe(200);
-      const owned = [...ws.latest.keys()].filter((id) => ws.owned.has(id));
-      expect(res.body.counts).toEqual(expected(owned));
+      expect(res.body.counts).toEqual(expected([...ws.latest.keys()]));
       expect(res.body.matched).toBe(res.body.counts.advance);
-      for (const row of res.body.rows as Row[]) expect(ws.owned.has(String(row.id))).toBe(true);
+      expect((res.body.rows as Row[]).some((row) => !ws.owned.has(String(row.id)))).toBe(true);
       expectNoSilentLimit();
     });
   });
@@ -764,13 +763,12 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expectNoSilentLimit();
     });
 
-    it('as interviewer: exactly the applications they own, at the default page', async () => {
+    it('as interviewer: every application exactly once, at the default page (M056)', async () => {
       const { ids, total } = await walk(interviewer);
-      const owned = Array.from({ length: n }, (_, i) => i).filter((i) => i % 2 === 0).map((i) => scaleIds.link(i));
-      expect(total).toBe(owned.length);
-      expect(ids).toEqual(owned);
+      expect(total).toBe(n);
+      expect(ids).toEqual(Array.from({ length: n }, (_, i) => scaleIds.link(i)));
       for (const { args } of calls) {
-        expect(args.p_owner_id).toBe(SCALE_INTERVIEWER_ID);
+        expect(args.p_owner_id).toBeNull();
         expect(args.p_limit).toBeLessThanOrEqual(MAX_PAGE);
       }
       expectNoSilentLimit();
@@ -788,7 +786,7 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
 
     it.each([
       ['admin', admin, n],
-      ['interviewer', interviewer, Math.ceil(n / 2)],
+      ['interviewer', interviewer, n],
     ] as const)('facets as %s: one call, counts over every application in scope, at most 45 cells', async (_who, user, expected) => {
       engine.queries.length = 0;
       const res = await get('/api/calibration/facets', user);
@@ -1347,9 +1345,8 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   // M044 A5: the same attempts' health rows and post-call jobs (at most 3 tries each).
   { file: 'lib/r1/meet/integrity/staff-store.ts', values: '[...sessionIds]', sites: 2, why: "one round's attempts: a few starts" },
   { file: 'lib/r1/recording/meet-video-store.ts', values: '[...from]', sites: 1, why: 'the compare-and-set source states, a subset of the six video statuses' },
-  // M052: the Lexy invite request's owner check, at most LEXY_INVITE_MAX_ITEMS (50) links and their candidates.
+  // M052: the Lexy invite request's existence check, at most LEXY_INVITE_MAX_ITEMS (50) links.
   { file: 'routes/whatsapp-staff.ts', values: '[...linkIds]', sites: 1, why: 'one invite request, at most 50 application links (schema bound)' },
-  { file: 'routes/whatsapp-staff.ts', values: 'candIds', sites: 1, why: 'the candidates of those at most 50 links' },
   { file: 'lib/r1/meet/integrity/jobs-store.ts', values: '[...from]', sites: 1, why: 'the post-call status source states, a subset of the five post-call statuses (M044 A4)' },
   { file: 'lib/r1/recording/summary.ts', values: 'roundIds', sites: 3, why: "one candidate's R1 rounds" },
   { file: 'lib/r1/review.ts', values: 'otherSessions', sites: 1, why: "one round's attempts: a few starts, less the deciding one" },

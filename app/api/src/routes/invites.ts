@@ -3,7 +3,7 @@
  *
  * Invariants:
  * 1. Recruiter issuance requires an injected authenticated admin/interviewer
- *    context and enforces interviewer ownership.
+ *    context; both may invite to any session (M056).
  * 2. Invite token uses at least 256 random bits, plaintext returned once,
  *    only SHA-256 digest persisted. Exchange response does not distinguish
  *    unknown/expired/revoked/consumed tokens beyond a stable 4xx.
@@ -35,6 +35,7 @@
 import { randomUUID } from 'node:crypto';
 import { Router, Request, Response, NextFunction } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { hasFullAccess } from '../lib/rbac.js';
 import {
   generateInviteToken as mintInviteToken,
   hashInviteToken,
@@ -140,7 +141,8 @@ async function isDrainReExchange(req: Request): Promise<boolean> {
 
 export interface InviteRequestContext {
   interviewer_id: string;
-  is_admin?: boolean;
+  /** May invite to any session, not only their own: admin and interviewer (`hasFullAccess`). */
+  any_session?: boolean;
 }
 
 /**
@@ -170,8 +172,8 @@ invitesRouter.post(
   legacyBrowserScreeningGuard({ route: 'invite' }),
   requireInviteAuth((req) => {
     const user = req.authUser;
-    if (!user || (user.appRole !== 'admin' && user.appRole !== 'interviewer')) return null;
-    return { interviewer_id: user.id, is_admin: user.appRole === 'admin' };
+    if (!user || !hasFullAccess(user.appRole)) return null;
+    return { interviewer_id: user.id, any_session: true };
   }),
   validateBody(inviteCreateSchema),
   async (req, res, next) => {
@@ -199,9 +201,9 @@ invitesRouter.post(
         return res.status(403).json({ error: 'candidate_mismatch' });
       }
 
-      // SEC-04 ownership: only the owner (interviewer who created the session)
-      // or an admin may issue an invite. owner_id is set at session creation.
-      if (!inviteCtx.is_admin && session.owner_id !== inviteCtx.interviewer_id) {
+      // SEC-04 ownership: a context without `any_session` may invite only to the
+      // session it owns. owner_id is set at session creation.
+      if (!inviteCtx.any_session && session.owner_id !== inviteCtx.interviewer_id) {
         return res.status(403).json({ error: 'owner_mismatch' });
       }
 

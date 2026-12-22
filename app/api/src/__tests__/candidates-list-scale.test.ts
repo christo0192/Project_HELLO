@@ -209,16 +209,15 @@ describe('GET /api/candidates at workspace scale', () => {
     expect(ids).toHaveLength(1500);
   });
 
-  it('applies the interviewer scope to every page of candidates', async () => {
-    const own = new Set<string>();
-    seed(2500, { owner: (i) => { const o = i % 2 === 0 ? interviewer.id : admin.id; if (o === interviewer.id) own.add(cid(i)); return o; } });
+  it('gives an interviewer every candidate, whoever owns them: no page is owner-scoped (M056)', async () => {
+    seed(2500, { owner: (i) => (i % 2 === 0 ? interviewer.id : admin.id) });
     const res = await get('/api/candidates', interviewer);
     expect(res.status).toBe(200);
-    expect(res.body).toHaveLength(own.size);
-    expect((res.body as Row[]).every((c) => own.has(c.id as string))).toBe(true);
+    expect(new Set((res.body as Row[]).map((c) => c.id)).size).toBe(2500);
+    expect(res.body).toHaveLength(2500);
     const pages = queries.filter((q) => q.table === 'candidates' && q.range);
     expect(pages.length).toBeGreaterThan(1);
-    expect(pages.every((q) => q.eqs.some(([k, v]) => k === 'owner_id' && v === interviewer.id))).toBe(true);
+    expect(pages.some((q) => q.eqs.some(([k]) => k === 'owner_id'))).toBe(false);
   });
 
   it('applies the role filter to every page of candidates', async () => {
@@ -387,15 +386,14 @@ describe('GET /api/candidates/summary at workspace scale', () => {
     expect(res.body.assessed_count).toBe(assessed.length);
   });
 
-  it('applies the interviewer scope to every page of candidates', async () => {
-    const own = new Set<number>();
-    const { assessed } = seed(2500, { owner: (i) => { if (i % 2 === 0) { own.add(i); return interviewer.id; } return admin.id; } });
+  it('counts every candidate for an interviewer, whoever owns them: no page is owner-scoped (M056)', async () => {
+    const { assessed } = seed(2500, { owner: (i) => (i % 2 === 0 ? interviewer.id : admin.id) });
     const res = await get('/api/candidates/summary', interviewer);
     expect(res.status).toBe(200);
-    expect(res.body.assessed_count).toBe(assessed.filter((i) => own.has(i)).length);
+    expect(res.body.assessed_count).toBe(assessed.length);
     const pages = queries.filter((q) => q.table === 'candidates' && q.range);
     expect(pages.length).toBeGreaterThan(1);
-    expect(pages.every((q) => q.eqs.some(([k, v]) => k === 'owner_id' && v === interviewer.id))).toBe(true);
+    expect(pages.some((q) => q.eqs.some(([k]) => k === 'owner_id'))).toBe(false);
   });
 
   it('answers 503 instead of "no assessments" when one assessments batch fails', async () => {

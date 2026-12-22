@@ -539,10 +539,17 @@ describe('notification intent idempotency (invariant 9)', () => {
 // ════════════════════════════════════════════════════════════════════
 
 describe('non-owner / role denials (invariant 11)', () => {
-  it('interviewer cannot mutate another interviewer-owned candidate notes', async () => {
-    configureTables({ candidates: ok({ id: UUID_2, owner_id: 'someone-else' }) });
-    const app = createAuthedApp(INTERVIEWER);
-    const res = await request(app)
+  it('interviewer adds a note to another interviewer-owned candidate (M056); a viewer cannot', async () => {
+    configureTables({
+      candidates: ok({ id: UUID_2, owner_id: 'someone-else' }),
+      recruiter_notes: ok({ id: UUID_3, candidate_id: UUID_2, author_id: INTERVIEWER.id, note: 'second look', created_at: '2026-01-01T00:00:00Z' }),
+    });
+    const added = await request(createAuthedApp(INTERVIEWER))
+      .post('/api/notes')
+      .set('Authorization', AUTH_HEADER)
+      .send({ candidate_id: UUID_2, note: 'second look' });
+    expect(added.status).toBe(201);
+    const res = await request(createAuthedApp({ ...ADMIN, appRole: 'viewer', id: 'user-view-0000-0000-000000000003' }))
       .post('/api/notes')
       .set('Authorization', AUTH_HEADER)
       .send({ candidate_id: UUID_2, note: 'poach' });

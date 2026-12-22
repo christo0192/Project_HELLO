@@ -3,9 +3,9 @@
  *
  * Proves the security posture the scoped experience depends on:
  *   - the candidate/session are resolved SERVER-SIDE from the opaque link;
- *   - the existing interviewer ownership rule is re-applied (the link grants no
- *     new privilege) and an unowned link is INDISTINGUISHABLE from an unknown
- *     one — identical 404 status and body;
+ *   - the candidate page's scope rule is re-applied (the link grants no new
+ *     privilege): every staff role opens any candidate (M056), and an unlinked
+ *     link is INDISTINGUISHABLE from an unknown one — identical 404 and body;
  *   - malformed ids are rejected before any database read;
  *   - unauthenticated callers get the middleware 401 contract;
  *   - only reads exist — no mutation, no token, no Ashby call.
@@ -48,8 +48,8 @@ let mockFrom: any;
 
 /**
  * Table-driven Supabase fake. `ownerId` decides who owns the candidate; the
- * candidates lookup applies the interviewer `.eq('owner_id', …)` filter the
- * route relies on, so ownership denial is exercised the way production does it.
+ * candidates lookup applies an `.eq('owner_id', …)` filter the way production
+ * does, so a route that wrongly scoped a staff role would answer 404 here.
  */
 function wireSupabase(opts: {
   link?: { candidate_id: string | null } | null;
@@ -65,7 +65,7 @@ function wireSupabase(opts: {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'ashby_application_links') return chainable({ data: link, error: null });
     if (table === 'candidates') {
-      // Emulate the owner filter: an interviewer who is not the owner matches
+      // Emulate an owner filter: a caller filtered on another owner matches
       // no row, exactly like the real query.
       const builder: any = {
         _ownerFiltered: false,
@@ -195,7 +195,7 @@ describe('GET /api/integrations/ashby/review/:applicationLinkId', () => {
 });
 
 describe('indistinguishable failures', () => {
-  it('unknown, unlinked, unowned and malformed all return the identical 404 body', async () => {
+  it('unknown, unlinked and malformed all return the identical 404 body, to an interviewer as to an admin', async () => {
     const bodies: unknown[] = [];
 
     wireSupabase({ link: null }); // unknown link
@@ -206,15 +206,14 @@ describe('indistinguishable failures', () => {
     const unlinked = await request(makeApp(makeUser('admin'))).get(`/api/integrations/ashby/review/${LINK_ID}`).set(AUTH);
     bodies.push(unlinked.body);
 
-    wireSupabase({ ownerId: OTHER_RECRUITER_ID }); // owned by someone else
-    const unowned = await request(makeApp(makeUser('interviewer'))).get(`/api/integrations/ashby/review/${LINK_ID}`).set(AUTH);
-    bodies.push(unowned.body);
+    const asInterviewer = await request(makeApp(makeUser('interviewer'))).get(`/api/integrations/ashby/review/${LINK_ID}`).set(AUTH);
+    bodies.push(asInterviewer.body);
 
     wireSupabase();
     const malformed = await request(makeApp(makeUser('admin'))).get('/api/integrations/ashby/review/not-a-uuid').set(AUTH);
     bodies.push(malformed.body);
 
-    for (const res of [unknown, unlinked, unowned, malformed]) expect(res.status).toBe(404);
+    for (const res of [unknown, unlinked, asInterviewer, malformed]) expect(res.status).toBe(404);
     expect(bodies.every((b) => JSON.stringify(b) === JSON.stringify(bodies[0]))).toBe(true);
     // The 404 body carries no candidate identifier or PII.
     expect(JSON.stringify(bodies[0])).not.toMatch(/email|phone|name|candidate_id|token/i);
@@ -227,11 +226,13 @@ describe('indistinguishable failures', () => {
     expect(mockFrom).not.toHaveBeenCalled();
   });
 
-  it('an interviewer who does not own the candidate is denied like a stranger', async () => {
+  it('an interviewer who does not own the candidate gets the admin\'s answer (M056)', async () => {
     wireSupabase({ ownerId: OTHER_RECRUITER_ID });
     const res = await request(makeApp(makeUser('interviewer'))).get(`/api/integrations/ashby/review/${LINK_ID}`).set(AUTH);
-    expect(res.status).toBe(404);
-    expect(JSON.stringify(res.body)).not.toContain(CANDIDATE_ID);
+    const asAdmin = await request(makeApp(makeUser('admin'))).get(`/api/integrations/ashby/review/${LINK_ID}`).set(AUTH);
+    expect(res.status).toBe(200);
+    expect(res.body.candidate.id).toBe(CANDIDATE_ID);
+    expect(res.body).toEqual(asAdmin.body);
   });
 });
 
@@ -284,8 +285,12 @@ describe('GET …/:applicationLinkId/notes', () => {
     });
   });
 
-  it('applies the same ownership denial and the same 404', async () => {
+  it('serves an interviewer the notes of someone else\'s candidate (M056), with the same 404 for a missing link', async () => {
     wireSupabase({ ownerId: OTHER_RECRUITER_ID });
+    const open = await request(makeApp(makeUser('interviewer'))).get(`/api/integrations/ashby/review/${LINK_ID}/notes`).set(AUTH);
+    expect(open.status).toBe(200);
+    expect(open.body.notes).toHaveLength(1);
+    wireSupabase({ link: null });
     const res = await request(makeApp(makeUser('interviewer'))).get(`/api/integrations/ashby/review/${LINK_ID}/notes`).set(AUTH);
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: 'application_link_not_found' });

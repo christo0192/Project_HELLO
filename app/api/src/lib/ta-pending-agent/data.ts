@@ -2,10 +2,10 @@
  * lib/ta-pending-agent/data.ts — the real dependencies of the TA-pending assistant's engine.
  *
  * - The list: the Candidates list's own reader (lib/candidate-list-read.ts `page`, database function
- *   candidate_list_page) with the page's filters and the principal, so "TA pending" and the interviewer scope mean
+ *   candidate_list_page) with the page's filters and the principal, so "TA pending" and the caller's scope mean
  *   exactly what the Candidates page shows.
- * - The jobs: the page's job dropdown read (`GET /api/candidates/ashby-jobs`): non-archived Ashby job mappings, an
- *   interviewer's own only.
+ * - The jobs: the page's job dropdown read (`GET /api/candidates/ashby-jobs`): every non-archived Ashby job mapping,
+ *   for each staff role (lib/rbac.ts `ownerFilterOf`).
  * - The call: the candidate's newest non-R1 assessment with a session (the scored screening the AI recommendation
  *   came from), its per-criterion scores and rationales (`metric_results`, the same row), and that session's
  *   `transcript_turns` (speaker, text). A candidate whose decision use is blocked or who has an open restrict /
@@ -15,6 +15,7 @@
  */
 import { supabase } from '../supabase.js';
 import { createLogger } from '../logger.js';
+import { ownerFilterOf } from '../rbac.js';
 import { env } from '../env.js';
 import { createDeepseekRunner } from '../deepseek.js';
 import { CircuitBreaker, DefaultTimerSet, MonotonicClock } from '../provider-resilience.js';
@@ -78,7 +79,8 @@ export function createRealEngineDeps(): EngineDeps {
     async readJobs(principal) {
       let q = supabase.from('ashby_job_mappings').select('id, label, status').is('archived_at', null)
         .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(500);
-      if (principal.appRole === 'interviewer') q = q.eq('owner_id', principal.id);
+      const ownerId = ownerFilterOf(principal);
+      if (ownerId !== null) q = q.eq('owner_id', ownerId);
       const rows = await read<Row[]>(q);
       return rows.flatMap((r): AgentJobOption[] => (typeof r.id === 'string' && ['enabled', 'paused', 'drift'].includes(String(r.status))
         ? [{ id: r.id, name: str(r.label)?.trim() ?? null }]

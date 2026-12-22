@@ -3,23 +3,21 @@
  *
  * GET /api/recordings/:sessionId/download
  *
- * Authorization (mirrors the Phase 1 scoped-read RLS policy on
- * call_sessions — migration 0007 "scoped recruiter read call_sessions"):
- *   - Active admin/viewer may read any session's recording.
- *   - Interviewer may read only sessions they own (owner_id === user.id).
- *   - Inactive/revoked membership and lost ownership deny.
+ * Authorization:
+ *   - Any active staff role may read any session's recording (M056; lib/rbac.ts `isOwnerLimited`).
+ *   - An unknown role, or an inactive or revoked membership, is denied.
  *
  * NOTE: this route uses the service-role Supabase client, which BYPASSES
  * RLS. Access control is therefore enforced here in code, not by the DB
- * policy. The code below intentionally reproduces the 0007 policy shape.
+ * policy.
  *
  * Behavior:
- *   - Reads `owner_id` + `recording_object_key` from call_sessions.
+ *   - Reads `recording_object_key` from call_sessions.
  *   - Mints a fresh short-lived signed URL from the private recordings bucket.
  *   - Never persists/logs the URL, token, or object identity.
  *   - Returns stable errors and audits access without sensitive payload.
- *   - Non-privileged roles receive a uniform 403 whether the session is
- *     missing or simply not owned (no existence enumeration).
+ *   - A denied caller receives a uniform 403 before any read (no existence
+ *     enumeration).
  *
  * Candidate `POST /api/livekit/grant/recording` behavior is preserved unchanged.
  */
@@ -31,7 +29,7 @@ import { validateBody, validateParams } from '../lib/validation.js';
 import { authErrorBody } from '../lib/auth.js';
 import { recordingDownloadParamSchema, recordingAttemptDownloadParamSchema, recordingRevokeParamSchema, recordingRevokeBodySchema } from '../schemas/recordings.js';
 import { recordAudit, auditAccessDenied } from '../lib/audit.js';
-import { requireRole } from '../lib/rbac.js';
+import { isOwnerLimited, requireRole } from '../lib/rbac.js';
 import { revokeRecording } from '../lib/retention.js';
 import {
   verifyRecordingBytes,
@@ -211,11 +209,10 @@ recordingsRouter.get('/health', requireRole('admin'), async (_req, res, next) =>
 });
 
 // ── GET /api/recordings/attempts/:attemptId/download ─────────────────
-// Attempt audio follows the session route's authorization exactly: active
-// admin/viewer may read any session; an interviewer must own the associated
-// call_session. Phone candidate ownership is intentionally NOT substituted —
-// phone sessions are commonly ownerless, and silently granting that access
-// would broaden the existing recording policy.
+// Attempt audio follows the session route's authorization exactly: every
+// active staff role may read any session (M056: an interviewer too; phone
+// sessions have no owner, so owning them never could be the rule). An unknown
+// role reads none, and gets one answer for every id.
 recordingsRouter.get(
   '/attempts/:attemptId/download',
   validateParams(recordingAttemptDownloadParamSchema),
@@ -224,7 +221,10 @@ recordingsRouter.get(
       const user = req.authUser;
       if (!user || !user.active) return res.status(403).json(authErrorBody(403));
       const attemptId = req.params.attemptId;
-      const privileged = user.appRole === 'admin' || user.appRole === 'viewer';
+      if (isOwnerLimited(user.appRole)) {
+        await auditAccessDenied(req, 'recording_access_denied').catch(() => {});
+        return res.status(403).json(authErrorBody(403));
+      }
 
       const attemptResult = await supabase
         .from('phone_call_attempts')
@@ -234,37 +234,20 @@ recordingsRouter.get(
       let attempt = attemptResult.data;
       const attemptError = attemptResult.error;
 
-      // A non-privileged caller gets the same answer for missing and
-      // non-owned attempts, preventing existence probing.
       if (attemptError || !attempt) {
-        if (!privileged) {
-          await auditAccessDenied(req, 'recording_access_denied').catch(() => {});
-          return res.status(403).json(authErrorBody(403));
-        }
         return res.status(404).json({ error: { type: 'not_found', message: 'Recording not found' } });
       }
 
       const parentSessionId = attempt.session_id ?? attempt.recording_session_id;
       if (!parentSessionId) {
-        if (!privileged) {
-          await auditAccessDenied(req, 'recording_access_denied').catch(() => {});
-          return res.status(403).json(authErrorBody(403));
-        }
         return res.status(404).json({ error: { type: 'not_found', message: 'Recording not found' } });
       }
 
       const { data: session, error: sessionError } = await supabase
         .from('call_sessions')
-        .select('owner_id,status,recording_quarantined,recording_revoked_at,recording_deleted_at')
+        .select('status,recording_quarantined,recording_revoked_at,recording_deleted_at')
         .eq('id', parentSessionId)
         .maybeSingle();
-      const ownsSession = user.appRole === 'interviewer'
-        && !!session?.owner_id
-        && session.owner_id === user.id;
-      if (!privileged && !ownsSession) {
-        await auditAccessDenied(req, 'recording_access_denied').catch(() => {});
-        return res.status(403).json(authErrorBody(403));
-      }
       if (sessionError || !session) {
         return res.status(404).json({ error: { type: 'not_found', message: 'Recording not found' } });
       }
@@ -437,33 +420,26 @@ recordingsRouter.get(
         return res.status(403).json(authErrorBody(403));
       }
 
+      // ── Access control ───────────────────────────────────────────
+      // Service-role bypasses RLS, so authorization is enforced here: every
+      // staff role reads any session. An unknown role is refused before the
+      // read, so it cannot tell which sessions exist.
+      if (isOwnerLimited(user.appRole)) {
+        await auditAccessDenied(req, 'recording_access_denied').catch(() => {/* fail-open */});
+        return res.status(403).json(authErrorBody(403));
+      }
+
       const sessionId = req.params.sessionId;
 
-      // ── Fetch owner + object key + integrity columns in one query ──
-      // Service-role bypasses RLS, so authorization is enforced below.
+      // ── Fetch object key + integrity columns in one query ──
       // REC-04/05/06 (L5): the integrity/revocation/tombstone columns feed
       // the fail-closed gate before createSignedUrl. recording_sha256 +
       // recording_size_bytes feed the F1 download-time re-verification.
       let { data: session, error: sessionErr } = await supabase
         .from('call_sessions')
-        .select('owner_id, status, mode, recording_object_key, recording_sha256, recording_size_bytes, recording_content_type, recording_quarantined, recording_revoked_at, recording_deleted_at, recording_egress_id, recording_egress_status')
+        .select('status, mode, recording_object_key, recording_sha256, recording_size_bytes, recording_content_type, recording_quarantined, recording_revoked_at, recording_deleted_at, recording_egress_id, recording_egress_status')
         .eq('id', sessionId)
         .single();
-
-      // ── Access control (mirrors 0007 scoped-read policy) ─────────
-      // admin/viewer read all; interviewer must own the session.
-      const isAdminOrViewer = user.appRole === 'admin' || user.appRole === 'viewer';
-      const isOwningInterviewer =
-        user.appRole === 'interviewer' &&
-        !!session?.owner_id &&
-        session.owner_id === user.id;
-
-      if (!isAdminOrViewer && !isOwningInterviewer) {
-        // Uniform denial for non-privileged roles: do NOT distinguish
-        // "not found" from "not owned" (prevents session enumeration).
-        await auditAccessDenied(req, 'recording_access_denied').catch(() => {/* fail-open */});
-        return res.status(403).json(authErrorBody(403));
-      }
 
       if (sessionErr || !session) {
         return res
@@ -519,7 +495,7 @@ recordingsRouter.get(
         if (finalization === 'ready') {
           const refreshed = await supabase
             .from('call_sessions')
-            .select('owner_id, status, mode, recording_object_key, recording_sha256, recording_size_bytes, recording_content_type, recording_quarantined, recording_revoked_at, recording_deleted_at, recording_egress_id, recording_egress_status')
+            .select('status, mode, recording_object_key, recording_sha256, recording_size_bytes, recording_content_type, recording_quarantined, recording_revoked_at, recording_deleted_at, recording_egress_id, recording_egress_status')
             .eq('id', sessionId)
             .single();
           if (!refreshed.error && refreshed.data) session = refreshed.data;

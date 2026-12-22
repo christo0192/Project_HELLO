@@ -343,7 +343,7 @@ describe('the transcript exception (S3)', () => {
     tableData.set('assessments', null);
   }
 
-  it('the shared principal and an admin read it; a staff viewer and an interviewer are refused exactly as today', async () => {
+  it('the shared principal, an admin and an interviewer (M056) read it; a staff viewer is refused exactly as today', async () => {
     seedSession();
     const app = appFor();
     const admin = await send(app, 'GET', `/api/screening/${UUID}`, ADMIN.token);
@@ -353,7 +353,11 @@ describe('the transcript exception (S3)', () => {
     expect(shared.body.transcript).toEqual(admin.body.transcript);
     expect(shared.body.transcript[0].text).toBe('hello there');
 
-    for (const staff of [STAFF_VIEWER, INTERVIEWER]) {
+    const interviewer = await send(app, 'GET', `/api/screening/${UUID}`, INTERVIEWER.token);
+    expect(interviewer.status).toBe(200);
+    expect(interviewer.body).toEqual(admin.body);
+
+    for (const staff of [STAFF_VIEWER]) {
       dbCalls.length = 0;
       const res = await send(app, 'GET', `/api/screening/${UUID}`, staff.token);
       expect(isUniform403(res), staff.email).toBe(true);

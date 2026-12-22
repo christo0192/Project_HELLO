@@ -151,7 +151,7 @@ describe('candidate phone-attempt history', () => {
     expect(cursorFilters.some((filter) => filter.includes(`id.lt.${IDS[1]}`))).toBe(true);
   });
 
-  it('does not reveal another candidate to an interviewer', async () => {
+  it('answers an interviewer 404 for a candidate that does not exist', async () => {
     candidateVisible = false;
     const res = await request(app('interviewer', 'other-owner'))
       .get(`/api/candidates/${CANDIDATE}/phone-attempts`);
@@ -318,14 +318,17 @@ describe('candidate phone-attempt history: recordings made before consent (M011 
     expect(res.body.attempts[0].recording).toEqual({ state: 'unavailable', reason: 'deleted' });
   });
 
-  it('tells a non-owning interviewer only that access is unavailable, never the lifecycle', async () => {
+  it('tells an interviewer the lifecycle of a session someone else owns, as it tells an admin (M056)', async () => {
     sessionRows = [parent({ owner_id: 'someone-else', recording_quarantined: true })];
     attempts = [{ ...row(IDS[0], TIED, true), session_id: null, recording_session_id: SESSION }];
     const res = await request(app('interviewer', 'owner-1')).get(`/api/candidates/${CANDIDATE}/phone-attempts`);
     expect(res.status).toBe(200);
-    expect(res.body.attempts[0].recording).toEqual({ state: 'unavailable', reason: 'access_unavailable' });
-    // ...nor how its audio was captured.
-    expect(res.body.attempts[0].consent_stage).toBeNull();
+    expect(res.body.attempts[0].recording).toEqual({ state: 'unavailable', reason: 'quarantined' });
+    // ...and how its audio was captured, and the transcript link.
+    expect(res.body.attempts[0].consent_stage).not.toBeNull();
+    expect(res.body.attempts[0].transcript).toMatchObject({ href: `/sessions/${SESSION}` });
+    const admin = await request(app('admin', 'admin-1')).get(`/api/candidates/${CANDIDATE}/phone-attempts`);
+    expect(res.body).toEqual(admin.body);
   });
 
   it('names a recording on a consent-revoked parent "revoked", not "no recording"', async () => {
@@ -779,19 +782,15 @@ describe('candidate phone-attempt history: per-leg truth (M013 S02 T07)', () => 
     expect(res.body).not.toHaveProperty('attempts');
   });
 
-  it('tells a non-owning interviewer nothing about the recording: no length, anchor or tail note', async () => {
+  it('tells an interviewer the recording facts of a session someone else owns: the same as an admin (M056)', async () => {
     sessionRows = [parentSession({ owner_id: 'someone-else' })];
     attempts = zeroAnswerShape();
     const res = await request(app('interviewer', 'owner-1')).get(`/api/candidates/${CANDIDATE}/phone-attempts`);
     expect(res.status).toBe(200);
-    for (const attempt of res.body.attempts) {
-      expect(attempt).toMatchObject({
-        recorded_sec: null,
-        recorded_sec_estimated: false,
-        recording_started_at_ms: null,
-        tail_may_be_missing: false,
-      });
-    }
+    expect(res.body.attempts[1]).toMatchObject({ recorded_sec: 17.6, recorded_sec_estimated: true });
+    expect(res.body.attempts[2]).toMatchObject({ recorded_sec: 53.2, recorded_sec_estimated: true });
+    const admin = await request(app('admin', 'admin-1')).get(`/api/candidates/${CANDIDATE}/phone-attempts`);
+    expect(res.body).toEqual(admin.body);
     // The connected window is a call fact, as duration_sec always was.
     expect(res.body.attempts[2].connected_sec).toBe(75.534);
   });

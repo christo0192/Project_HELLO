@@ -7,10 +7,8 @@
  *   PUT    /api/review-marks/r1/:roundId        mark an R1 round reviewed
  *   DELETE /api/review-marks/r1/:roundId        undo
  *
- * WHO. The rule of a note (routes/notes.ts): admin on any candidate, an interviewer on a candidate they
- * own. A staff viewer and a shared viewer are refused before this router (viewerReadOnly,
- * sharedViewerGate). A missing target answers an interviewer the same 403 as someone else's, as the
- * round-notes read does, so an id tells them nothing.
+ * WHO. The rule of a note (routes/notes.ts): admin and interviewer on any candidate. A staff viewer and a
+ * shared viewer are refused before this router (viewerReadOnly, sharedViewerGate). A missing target is 404.
  *
  * WHAT CAN BE MARKED.
  *   - A phone screening: one of the candidate's call sessions that is not an R1 attempt, and is either
@@ -30,7 +28,7 @@
  */
 import { Router, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { requireInterviewer } from '../lib/rbac.js';
+import { hasFullAccess, requireInterviewer } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
 import {
@@ -57,20 +55,16 @@ function forbiddenBody(): { error: { type: string; message: string } } {
 
 const unavailable = (res: Response) => res.status(503).json({ error: 'service_unavailable' });
 
-/** A missing target: 403 to an interviewer, as someone else's would be; 404 otherwise. */
-function missing(res: Response, actor: Actor) {
-  if (actor.appRole === 'interviewer') return res.status(403).json(forbiddenBody());
+function missing(res: Response) {
   return res.status(404).json({ error: 'not_found' });
 }
 
-/** The note rule: admin any candidate, an interviewer one they own. */
+/** The note rule: admin and interviewer, any candidate. */
 async function candidateWritable(candidateId: string, actor: Actor): Promise<'ok' | 'forbidden' | 'missing' | 'unavailable'> {
-  const { data, error } = await supabase.from('candidates').select('id, owner_id').eq('id', candidateId).maybeSingle();
+  const { data, error } = await supabase.from('candidates').select('id').eq('id', candidateId).maybeSingle();
   if (error) return 'unavailable';
   if (!data) return 'missing';
-  if (actor.appRole === 'admin') return 'ok';
-  if (actor.appRole === 'interviewer' && (data as Row).owner_id === actor.id) return 'ok';
-  return 'forbidden';
+  return hasFullAccess(actor.appRole) ? 'ok' : 'forbidden';
 }
 
 /**
@@ -147,10 +141,10 @@ reviewMarksRouter.put('/phone/:sessionId', requireInterviewer, async (req, res, 
     const actor = req.authUser!;
     const target = await phoneTarget(sessionId);
     if (target.kind === 'unavailable') return unavailable(res);
-    if (target.kind === 'missing') return missing(res, actor);
+    if (target.kind === 'missing') return missing(res);
     const access = await candidateWritable(target.candidateId, actor);
     if (access === 'unavailable') return unavailable(res);
-    if (access === 'missing') return missing(res, actor);
+    if (access === 'missing') return missing(res);
     if (access === 'forbidden') return res.status(403).json(forbiddenBody());
     if (!target.reviewable) return res.status(409).json({ error: 'not_reviewable' });
 
@@ -196,10 +190,10 @@ reviewMarksRouter.delete('/phone/:sessionId', requireInterviewer, async (req, re
     const { data: session, error } = await supabase.from('call_sessions').select('id, candidate_id').eq('id', sessionId).maybeSingle();
     if (error) return unavailable(res);
     const candidateId = typeof (session as Row | null)?.candidate_id === 'string' ? ((session as Row).candidate_id as string) : null;
-    if (!candidateId) return missing(res, actor);
+    if (!candidateId) return missing(res);
     const access = await candidateWritable(candidateId, actor);
     if (access === 'unavailable') return unavailable(res);
-    if (access === 'missing') return missing(res, actor);
+    if (access === 'missing') return missing(res);
     if (access === 'forbidden') return res.status(403).json(forbiddenBody());
 
     const { data: removed, error: deleteError } = await supabase
@@ -247,11 +241,11 @@ reviewMarksRouter.put('/r1/:roundId', requireInterviewer, async (req, res, next)
     const actor = req.authUser!;
     const read = await readRound(roundId);
     if (read.kind === 'unavailable') return unavailable(res);
-    if (read.kind === 'missing') return missing(res, actor);
+    if (read.kind === 'missing') return missing(res);
     const candidateId = read.round.candidate_id as string;
     const access = await candidateWritable(candidateId, actor);
     if (access === 'unavailable') return unavailable(res);
-    if (access === 'missing') return missing(res, actor);
+    if (access === 'missing') return missing(res);
     if (access === 'forbidden') return res.status(403).json(forbiddenBody());
     if (!r1RoundFinished(read.round)) return res.status(409).json({ error: 'not_reviewable' });
     const newest = await newestFinishedAttempt(roundId);
@@ -333,11 +327,11 @@ reviewMarksRouter.delete('/r1/:roundId', requireInterviewer, async (req, res, ne
     const actor = req.authUser!;
     const read = await readRound(roundId);
     if (read.kind === 'unavailable') return unavailable(res);
-    if (read.kind === 'missing') return missing(res, actor);
+    if (read.kind === 'missing') return missing(res);
     const candidateId = read.round.candidate_id as string;
     const access = await candidateWritable(candidateId, actor);
     if (access === 'unavailable') return unavailable(res);
-    if (access === 'missing') return missing(res, actor);
+    if (access === 'missing') return missing(res);
     if (access === 'forbidden') return res.status(403).json(forbiddenBody());
 
     const { data: removed, error: deleteError } = await supabase

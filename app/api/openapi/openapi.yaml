@@ -19820,7 +19820,7 @@ paths:
       tags: [ta-pending-agent]
       operationId: getTaPendingAgent
       summary: Whether the TA-pending assistant is available, how many TA-pending candidates the caller may see, and the caller's running run.
-      description: Staff only (admin or interviewer; an interviewer counts only their own candidates). 404 not_found while TA_PENDING_AGENT_ENABLED is off. Never cached.
+      description: Staff only (admin or interviewer; both count every candidate). 404 not_found while TA_PENDING_AGENT_ENABLED is off. Never cached.
       security:
         - bearerAuth: []
       responses:

@@ -18,14 +18,11 @@ mine: 200, handler ran
   > version = null
   audit resource.delete 200 as interviewer
   function cancel_phone_appointment {"p_actor_id":"<user:interviewer>","p_appointment_id":"<appointment:target>","p_expected_version":1,"p_now":"<time>","p_reason":"candidate_request"}
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
+  read candidates where id eq <candidate:target>
   read phone_appointments where id eq <appointment:target>
   read phone_engagements where id eq <engagement:target>
-other: 404, handler ran
-  > error = candidate_not_found
-  > ok = false
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## DELETE /api/hiku/conversations/:id
 own: 204, handler ran
@@ -86,8 +83,13 @@ other: 404, handler ran
   read hiku_user_agents where id eq <thing:target> and owner_id eq <user:interviewer>
 
 ## DELETE /api/phone/appointments/:id
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+mine: 200, handler ran
+  > already_cancelled = false
+  > appointment_id = <appointment:target>
+  > ok = true
+  > version = null
+  audit resource.delete 200 as interviewer
+  function cancel_phone_appointment {"p_actor_id":"<user:interviewer>","p_appointment_id":"<appointment:target>","p_expected_version":1,"p_now":"<time>","p_reason":"candidate_request"}
 other: same as mine
 nobody: same as mine
 
@@ -110,11 +112,8 @@ mine: 200, handler ran
   function candidate_list_mark_dirty {"p_ids":["<candidate:target>"]}
   read call_sessions where id eq <session:target>
   read candidates where id eq <candidate:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read call_sessions where id eq <session:target>
-  read candidates where id eq <candidate:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## DELETE /api/review-marks/r1/:roundId
 mine: 200, handler ran
@@ -123,11 +122,8 @@ mine: 200, handler ran
   delete r1_review_marks where round_id eq <round:target>
   read candidates where id eq <candidate:target>
   read interview_rounds where id eq <round:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read candidates where id eq <candidate:target>
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## DELETE /api/roles/:id
 mine: 200, handler ran
@@ -251,10 +247,10 @@ own: 200, handler ran
 ## GET /api/buckets/:id
 own: 200, handler ran
   > bucket = {"id":"<thing:target>","name":"text"}
-  function candidate_bucket_open {"p_bucket":"<thing:target>","p_scope_owner":"<user:interviewer>","p_staff":true,"p_user":"<user:interviewer>"}
+  function candidate_bucket_open {"p_bucket":"<thing:target>","p_scope_owner":null,"p_staff":true,"p_user":"<user:interviewer>"}
 other: 200, handler ran
   > bucket = {"id":"<thing:own>","name":"text"}
-  function candidate_bucket_open {"p_bucket":"<thing:target>","p_scope_owner":"<user:interviewer>","p_staff":true,"p_user":"<user:interviewer>"}
+  function candidate_bucket_open {"p_bucket":"<thing:target>","p_scope_owner":null,"p_staff":true,"p_user":"<user:interviewer>"}
 
 ## GET /api/buckets/:id/candidates/:candidateId/messages
 own: 200, handler ran
@@ -263,9 +259,9 @@ own: 200, handler ran
 other: same as own
 
 ## GET /api/buckets/for-candidate/:candidateId
-own: 404, handler ran
-  > error = not_found
-  function candidate_bucket_for_candidate {"p_candidate":"<candidate:target>","p_scope_owner":"<user:interviewer>","p_user":"<user:interviewer>"}
+own: 200, handler ran
+  > body = {}
+  function candidate_bucket_for_candidate {"p_candidate":"<candidate:target>","p_scope_owner":null,"p_user":"<user:interviewer>"}
 other: same as own
 
 ## GET /api/calibration/applications/:linkId
@@ -273,19 +269,16 @@ mine: 200, handler ran
   > application = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","bot_cards":[],"candidate_id":"<candidate:target>","candidate_name":"text","cards":[],"furthest_milestone":null,"job_mapping_id":"<mapping:target>","job_name":"text","link_id":"<link:target>","notes":[],"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"stages":[],"ta":"accepted"}
   > ok = true
   audit resource.read 200 as interviewer
-  function calibration_detail {"p_facts_version":27,"p_link_id":"<link:target>","p_owner_id":"<user:interviewer>"}
-other: 404, handler ran
-  > error = not_found
-  > ok = false
-  function calibration_detail {"p_facts_version":27,"p_link_id":"<link:target>","p_owner_id":"<user:interviewer>"}
-nobody: same as other
+  function calibration_detail {"p_facts_version":27,"p_link_id":"<link:target>","p_owner_id":null}
+other: same as mine
+nobody: same as mine
 
 ## GET /api/calibration/facets
 own: 200, handler ran
   > by = []
   > ok = true
-  > total = 1
-  function calibration_facets {"p_facts_version":27,"p_job_mapping_id":null,"p_owner_id":"<user:interviewer>"}
+  > total = 3
+  function calibration_facets {"p_facts_version":27,"p_job_mapping_id":null,"p_owner_id":null}
 
 ## GET /api/calibration/rows
 own: 200, handler ran
@@ -293,8 +286,10 @@ own: 200, handler ran
   > page = 1
   > page_size = 50
   > rows[0] = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","candidate_id":"<candidate:mine>","candidate_name":"text","furthest_milestone":null,"job_mapping_id":"<mapping:mine>","job_name":"text","last_ta_activity":null,"link_id":"<link:mine>","newest_card":null,"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"ta":"accepted","ta_cards":0,"ta_notes":0}
-  > total = 1
-  function calibration_rows {"p_agreement":null,"p_bot":[],"p_facts_version":27,"p_job_mapping_id":null,"p_limit":50,"p_offset":0,"p_owner_id":"<user:interviewer>","p_ta":[]}
+  > rows[1] = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","candidate_id":"<candidate:other>","candidate_name":"text","furthest_milestone":null,"job_mapping_id":"<mapping:other>","job_name":"text","last_ta_activity":null,"link_id":"<link:other>","newest_card":null,"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"ta":"accepted","ta_cards":0,"ta_notes":0}
+  > rows[2] = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","candidate_id":"<candidate:nobody>","candidate_name":"text","furthest_milestone":null,"job_mapping_id":"<mapping:nobody>","job_name":"text","last_ta_activity":null,"link_id":"<link:nobody>","newest_card":null,"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"ta":"accepted","ta_cards":0,"ta_notes":0}
+  > total = 3
+  function calibration_rows {"p_agreement":null,"p_bot":[],"p_facts_version":27,"p_job_mapping_id":null,"p_limit":50,"p_offset":0,"p_owner_id":null,"p_ta":[]}
 
 ## GET /api/candidates
 own: 200, handler ran
@@ -312,7 +307,7 @@ own: 200, handler ran
   > [0].latest_recommendation = advance
   > [0].latest_score = 72
   > [0].name = text
-  > [0].phone_e164 = null
+  > [0].phone_e164 = <phone:mine>
   > [0].phone_state = scheduled
   > [0].phone_state_reason = null
   > [0].phone_valid = true
@@ -327,24 +322,82 @@ own: 200, handler ran
   > [0].status = screened
   > [0].ta_decision = null
   > [0].ta_priority = null
-  function assessment_rubrics {"p_assessment_ids":["<assessment:mine>"]}
-  function candidate_ashby_positions {"p_candidate_ids":["<candidate:mine>"]}
-  function candidate_lead_lanes {"p_candidate_ids":["<candidate:mine>"]}
-  function candidate_ta_decisions {"p_session_ids":["<session:mine>"]}
-  function candidate_ta_priority_bands {"p_candidate_ids":["<candidate:mine>"]}
-  read ashby_application_links where candidate_id in ["<candidate:mine>"] and provider eq ashby
-  read ashby_job_mappings where archived_at is null and id in ["<mapping:mine>"]
-  read assessments where candidate_id in ["<candidate:mine>"]
+  > [1].ashby_job_id = <mapping:other>
+  > [1].ashby_job_status = enabled
+  > [1].created_at = <time>
+  > [1].dial_count = 1
+  > [1].email = text
+  > [1].experience_years = 3
+  > [1].group = select
+  > [1].group_sub = null
+  > [1].id = <candidate:other>
+  > [1].intake_type = resume_parsing
+  > [1].last_dialed_at = <time>
+  > [1].latest_recommendation = advance
+  > [1].latest_score = 72
+  > [1].name = text
+  > [1].phone_e164 = <phone:other>
+  > [1].phone_state = scheduled
+  > [1].phone_state_reason = null
+  > [1].phone_valid = true
+  > [1].resume_review = ready
+  > [1].review_state = reviewed
+  > [1].reviewed_at = <time>
+  > [1].reviewed_by = <user:someone>
+  > [1].role_id = <role:other>
+  > [1].rubric = null
+  > [1].scorecard_at = <time>
+  > [1].skills = ["sales"]
+  > [1].status = screened
+  > [1].ta_decision = null
+  > [1].ta_priority = null
+  > [2].ashby_job_id = <mapping:nobody>
+  > [2].ashby_job_status = enabled
+  > [2].created_at = <time>
+  > [2].dial_count = 1
+  > [2].email = text
+  > [2].experience_years = 3
+  > [2].group = select
+  > [2].group_sub = null
+  > [2].id = <candidate:nobody>
+  > [2].intake_type = resume_parsing
+  > [2].last_dialed_at = <time>
+  > [2].latest_recommendation = advance
+  > [2].latest_score = 72
+  > [2].name = text
+  > [2].phone_e164 = <phone:nobody>
+  > [2].phone_state = scheduled
+  > [2].phone_state_reason = null
+  > [2].phone_valid = true
+  > [2].resume_review = ready
+  > [2].review_state = reviewed
+  > [2].reviewed_at = <time>
+  > [2].reviewed_by = <user:admin>
+  > [2].role_id = <role:nobody>
+  > [2].rubric = null
+  > [2].scorecard_at = <time>
+  > [2].skills = ["sales"]
+  > [2].status = screened
+  > [2].ta_decision = null
+  > [2].ta_priority = null
+  function assessment_rubrics {"p_assessment_ids":["<assessment:mine>","<assessment:other>","<assessment:nobody>"]}
+  function candidate_ashby_positions {"p_candidate_ids":["<candidate:mine>","<candidate:other>","<candidate:nobody>"]}
+  function candidate_lead_lanes {"p_candidate_ids":["<candidate:mine>","<candidate:other>","<candidate:nobody>"]}
+  function candidate_ta_decisions {"p_session_ids":["<session:mine>","<session:other>","<session:nobody>"]}
+  function candidate_ta_priority_bands {"p_candidate_ids":["<candidate:mine>","<candidate:other>","<candidate:nobody>"]}
+  read ashby_application_links where candidate_id in ["<candidate:mine>","<candidate:other>","<candidate:nobody>"] and provider eq ashby
+  read ashby_job_mappings where archived_at is null and id in ["<mapping:mine>","<mapping:other>","<mapping:nobody>"]
+  read assessments where candidate_id in ["<candidate:mine>","<candidate:other>","<candidate:nobody>"]
   read call_sessions where interview_round_id not.is null
-  read candidates where owner_id eq <user:interviewer>
-  read phone_engagements where candidate_id in ["<candidate:mine>"]
-  read phone_review_marks where session_id in ["<session:mine>"]
+  read candidates
+  read phone_engagements where candidate_id in ["<candidate:mine>","<candidate:other>","<candidate:nobody>"]
+  read phone_review_marks where session_id in ["<session:mine>","<session:other>","<session:nobody>"]
 
 ## GET /api/candidates/:id
 mine: 200, handler ran
   > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
   > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
-  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","lead_lane":null,"name":"text","owner_id":"<user:interviewer>","parsed":{"summary":"text"},"phone_e164":null,"phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","lead_lane":null,"name":"text","owner_id":"<user:interviewer>","parsed":{"summary":"text"},"phone_e164":"<phone:target>","phone_raw":"<phone:target>","phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
   > role_title = text
   > sessions[0] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":null,"connected_detected_legs":null,"connected_open_legs":null,"connected_total_sec":null,"connected_unobserved_legs":null,"created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recorded_legs":null,"recorded_total_sec":null,"recorded_unknown_legs":null,"recording_object_key":null,"recording_quarantined":false,"review_mark":null,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
   > sessions[1] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":true,"connected_detected_legs":0,"connected_open_legs":0,"connected_total_sec":3600,"connected_unobserved_legs":0,"created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-mine","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recorded_legs":1,"recorded_total_sec":600,"recorded_unknown_legs":0,"recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"review_mark":{"reviewed_at":"<time>","reviewed_by":"<user:interviewer>"},"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
@@ -353,18 +406,54 @@ mine: 200, handler ran
   read assessments where candidate_id eq <candidate:target>
   read call_sessions where candidate_id eq <candidate:target>
   read call_sessions where id in ["<session:target>","<r1session:target>"]
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
+  read candidates where id eq <candidate:target>
   read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
   read phone_call_attempts where or(recording_session_id.in.(<r1session:target>,<session:target>),session_id.in.(<r1session:target>,<session:target>))
   read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
   read phone_engagements where candidate_id in ["<candidate:target>"]
   read phone_review_marks where session_id in ["<session:target>","<r1session:target>"]
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
+  read roles where id eq <role:target>
   read transcript_turns where is_gate not.is true and session_id in ["<session:target>","<r1session:target>"]
-other: 404, handler ran
-  > error = Candidate not found
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+other: 200, handler ran
+  > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","lead_lane":null,"name":"text","owner_id":"<user:someone>","parsed":{"summary":"text"},"phone_e164":"<phone:target>","phone_raw":"<phone:target>","phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > role_title = text
+  > sessions[0] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":null,"connected_detected_legs":null,"connected_open_legs":null,"connected_total_sec":null,"connected_unobserved_legs":null,"created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recorded_legs":null,"recorded_total_sec":null,"recorded_unknown_legs":null,"recording_object_key":null,"recording_quarantined":false,"review_mark":null,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > sessions[1] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":true,"connected_detected_legs":0,"connected_open_legs":0,"connected_total_sec":3600,"connected_unobserved_legs":0,"created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-other","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recorded_legs":1,"recorded_total_sec":600,"recorded_unknown_legs":0,"recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"review_mark":{"reviewed_at":"<time>","reviewed_by":"<user:someone>"},"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  function candidate_lead_lanes {"p_candidate_ids":["<candidate:target>"]}
+  read ashby_application_links where candidate_id eq <candidate:target> and provider eq ashby
+  read assessments where candidate_id eq <candidate:target>
+  read call_sessions where candidate_id eq <candidate:target>
+  read call_sessions where id in ["<session:target>","<r1session:target>"]
+  read candidates where id eq <candidate:target>
+  read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
+  read phone_call_attempts where or(recording_session_id.in.(<r1session:target>,<session:target>),session_id.in.(<r1session:target>,<session:target>))
+  read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
+  read phone_engagements where candidate_id in ["<candidate:target>"]
+  read phone_review_marks where session_id in ["<session:target>","<r1session:target>"]
+  read roles where id eq <role:target>
+  read transcript_turns where is_gate not.is true and session_id in ["<session:target>","<r1session:target>"]
+nobody: 200, handler ran
+  > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","lead_lane":null,"name":"text","owner_id":null,"parsed":{"summary":"text"},"phone_e164":"<phone:target>","phone_raw":"<phone:target>","phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > role_title = text
+  > sessions[0] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":null,"connected_detected_legs":null,"connected_open_legs":null,"connected_total_sec":null,"connected_unobserved_legs":null,"created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":null,"phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recorded_legs":null,"recorded_total_sec":null,"recorded_unknown_legs":null,"recording_object_key":null,"recording_quarantined":false,"review_mark":null,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > sessions[1] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":true,"connected_detected_legs":0,"connected_open_legs":0,"connected_total_sec":3600,"connected_unobserved_legs":0,"created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-nobody","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":null,"phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recorded_legs":1,"recorded_total_sec":600,"recorded_unknown_legs":0,"recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"review_mark":{"reviewed_at":"<time>","reviewed_by":"<user:admin>"},"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  function candidate_lead_lanes {"p_candidate_ids":["<candidate:target>"]}
+  read ashby_application_links where candidate_id eq <candidate:target> and provider eq ashby
+  read assessments where candidate_id eq <candidate:target>
+  read call_sessions where candidate_id eq <candidate:target>
+  read call_sessions where id in ["<session:target>","<r1session:target>"]
+  read candidates where id eq <candidate:target>
+  read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
+  read phone_call_attempts where or(recording_session_id.in.(<r1session:target>,<session:target>),session_id.in.(<r1session:target>,<session:target>))
+  read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
+  read phone_engagements where candidate_id in ["<candidate:target>"]
+  read phone_review_marks where session_id in ["<session:target>","<r1session:target>"]
+  read roles where id eq <role:target>
+  read transcript_turns where is_gate not.is true and session_id in ["<session:target>","<r1session:target>"]
 
 ## GET /api/candidates/:id/ashby-workflow
 mine: 200, handler ran
@@ -372,15 +461,18 @@ mine: 200, handler ran
   > workflow = {"ingestionState":"ready","intakeType":"resume_parsing","lifecycle":"completed","operations":[{"errorCode":"provider_error","state":"failed","type":"scorecard_write","updatedAt":"<time>"}],"profileOutcome":null,"sessionStatus":"completed","terminalState":null,"updatedAt":"<time>"}
   read ashby_application_links where ashby_operations.operation_type in ["invite_delivery","scorecard_write"] and candidate_id eq <candidate:target> and provider eq ashby
   read call_sessions where id eq <session:target>
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = Candidate not found
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read candidates where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
 
 ## GET /api/candidates/:id/hiku-review
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+mine: 200, handler ran
+  > state = none
+  read assessments where candidate_id in ["<candidate:target>"]
+  read candidates where id eq <candidate:target>
+  read candidates where id in ["<candidate:target>"]
+  read data_subject_requests where candidate_id in ["<candidate:target>"] and request_status in ["fulfilled","in_progress","pending"] and request_type in ["delete","restrict"]
+  read hiku_candidate_reviews where candidate_id in ["<candidate:target>"] and superseded_at is null
 other: same as mine
 nobody: same as mine
 
@@ -401,18 +493,18 @@ nobody: same as other
 
 ## GET /api/candidates/:id/phone-attempts
 mine: 200, handler ran
-  > attempts[0] = {"abandon_reason":null,"admitted_at":"<time>","answered_at":"<time>","attempt_seq":1,"connected_from":"<time>","connected_sec":3600,"connected_to":"<time>","connected_to_source":"ledger","consent_stage":"after_consent","duration_sec":3600,"ended_at":"<time>","id":"<attempt:target>","outcome_class":"completed","recorded_sec":600,"recorded_sec_estimated":false,"recording":{"state":"ready"},"recording_started_at_ms":null,"session_ref":"<session:target>","state":"ended","tail_may_be_missing":false,"transcript":null}
+  > attempts[0] = {"abandon_reason":null,"admitted_at":"<time>","answered_at":"<time>","attempt_seq":1,"connected_from":"<time>","connected_sec":3600,"connected_to":"<time>","connected_to_source":"ledger","consent_stage":"after_consent","duration_sec":3600,"ended_at":"<time>","id":"<attempt:target>","outcome_class":"completed","recorded_sec":600,"recorded_sec_estimated":false,"recording":{"state":"ready"},"recording_started_at_ms":null,"session_ref":"<session:target>","state":"ended","tail_may_be_missing":false,"transcript":{"href":"text with <session:target>","kind":"gate_only","scope":"session","shared_session":true}}
   > next_cursor = null
   read call_sessions where id in ["<session:target>"]
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
+  read candidates where id eq <candidate:target>
   read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
   read phone_call_attempts where engagement_id in ["<engagement:target>"]
   read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
   read phone_engagements where candidate_id eq <candidate:target>
-other: 404, handler ran
-  > error = Candidate not found
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read transcript_turns where is_gate eq false and session_id eq <session:target>
+  read transcript_turns where session_id eq <session:target>
+other: same as mine
+nobody: same as mine
 
 ## GET /api/candidates/:id/phone-cycles
 mine: 200, handler ran
@@ -422,43 +514,37 @@ mine: 200, handler ran
   > ok = true
   audit resource.read 200 as interviewer
   read assessments where session_id in ["<session:target>"] and source eq phone
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
+  read candidates where id eq <candidate:target>
   read phone_appointments where engagement_id in ["<engagement:target>"] and status in ["confirmed","scheduled"]
   read phone_engagements where candidate_id eq <candidate:target>
-other: 404, handler ran
-  > error = candidate_not_found
-  > ok = false
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/candidates/:id/ta-feedback
 mine: 200, handler ran
   > items[0] = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","bot_cards":[],"candidate_id":"<candidate:target>","candidate_name":"text","cards":[],"furthest_milestone":null,"job_mapping_id":"<mapping:target>","job_name":"text","link_id":"<link:target>","notes":[],"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"stages":[],"ta":"accepted"}
   > ok = true
   audit resource.read 200 as interviewer
-  function calibration_candidate {"p_candidate_id":"<candidate:target>","p_facts_version":27,"p_owner_id":"<user:interviewer>"}
-other: 200, handler ran
-  > items = []
-  > ok = true
-  function calibration_candidate {"p_candidate_id":"<candidate:target>","p_facts_version":27,"p_owner_id":"<user:interviewer>"}
-nobody: same as other
+  function calibration_candidate {"p_candidate_id":"<candidate:target>","p_facts_version":27,"p_owner_id":null}
+other: same as mine
+nobody: same as mine
 
 ## GET /api/candidates/:id/whatsapp
 mine: 200, handler ran
   > lexy = null
   > threads = []
   function whatsapp_candidate_view_v2 {"p_candidate_id":"<candidate:target>","p_public_booking_on":false}
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = Candidate not found
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read candidates where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
 
 ## GET /api/candidates/ashby-jobs
 own: 200, handler ran
   > jobs[0] = {"id":"<mapping:mine>","name":"text","role_id":"<role:mine>","rubric_metrics":[],"status":"enabled"}
-  function role_rubric_metrics {"p_role_ids":["<role:mine>"]}
-  read ashby_job_mappings where archived_at is null and owner_id eq <user:interviewer>
+  > jobs[1] = {"id":"<mapping:other>","name":"text","role_id":"<role:other>","rubric_metrics":[],"status":"enabled"}
+  > jobs[2] = {"id":"<mapping:nobody>","name":"text","role_id":"<role:nobody>","rubric_metrics":[],"status":"enabled"}
+  function role_rubric_metrics {"p_role_ids":["<role:mine>","<role:other>","<role:nobody>"]}
+  read ashby_job_mappings where archived_at is null
 
 ## GET /api/candidates/facets
 own: 200, handler ran
@@ -484,7 +570,7 @@ own: 200, handler ran
   > ta_decision = {"advance":{"accepted":0,"pending":0,"rejected":0,"untracked":0},"hold":{"accepted":0,"pending":0,"rejected":0,"untracked":0},"reject":{"accepted":0,"pending":0,"rejected":0,"untracked":0}}
   > total = 0
   > visible = 0
-  function candidate_list_facets {"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"rubric_group":true,"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_list_facets {"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"rubric_group":true,"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
 
 ## GET /api/candidates/page
@@ -500,12 +586,12 @@ own: 200, handler ran
   > size = 10
   > total = 0
   > total_capped = false
-  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
 
 ## GET /api/candidates/pick
-own: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+own: 400, stopped before the handler
+  > error = {"details":[{"code":"custom","field":"q","message":"the pick takes its search text in the JSON body of a POST to this path"}],"message":"Query parameter validation failed","type":"validation_error"}
   function candidate_list_readiness {"p_version":27}
 
 ## GET /api/candidates/review-next
@@ -517,32 +603,34 @@ own: 200, handler ran
   > pending_refresh = 0
   > search_capped = false
   function candidate_list_readiness {"p_version":27}
-  function candidate_list_review_next {"p_current":"<candidate:mine>","p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_list_review_next {"p_current":"<candidate:mine>","p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":true}}
 
 ## GET /api/candidates/scored
 own: 200, handler ran
-  > counts = {"advance":1,"hold":0,"none":0,"reject":0,"total":1,"withheld":0}
+  > counts = {"advance":3,"hold":0,"none":0,"reject":0,"total":3,"withheld":0}
   > filters = {"job_id":null,"recommendation":null,"role_id":null}
   > from = text
   > limit = 50
-  > matched = 1
-  > rows[0] = {"created_at":"<time>","email":"text","id":"<candidate:mine>","name":"text","overall_score":72,"phone_e164":null,"recommendation":"advance","role_id":"<role:mine>","scored_at":"<time>","scores_withheld":false,"status":"screened"}
+  > matched = 3
+  > rows[0] = {"created_at":"<time>","email":"text","id":"<candidate:mine>","name":"text","overall_score":72,"phone_e164":"<phone:mine>","recommendation":"advance","role_id":"<role:mine>","scored_at":"<time>","scores_withheld":false,"status":"screened"}
+  > rows[1] = {"created_at":"<time>","email":"text","id":"<candidate:other>","name":"text","overall_score":72,"phone_e164":"<phone:other>","recommendation":"advance","role_id":"<role:other>","scored_at":"<time>","scores_withheld":false,"status":"screened"}
+  > rows[2] = {"created_at":"<time>","email":"text","id":"<candidate:nobody>","name":"text","overall_score":72,"phone_e164":"<phone:nobody>","recommendation":"advance","role_id":"<role:nobody>","scored_at":"<time>","scores_withheld":false,"status":"screened"}
   > to = text
   > truncated = false
   > window = {"end":"<time>","start":"<time>"}
   read assessments where candidate_id in ["<candidate:mine>","<candidate:other>","<candidate:nobody>"]
   read assessments where created_at gte <time> and created_at lt <time>
   read call_sessions where id in ["<session:mine>","<session:other>","<session:nobody>","<r1session:mine>","<r1session:other>","<r1session:nobody>"] and interview_round_id not.is null
-  read candidates where id in ["<candidate:mine>","<candidate:other>","<candidate:nobody>"] and owner_id eq <user:interviewer>
+  read candidates where id in ["<candidate:mine>","<candidate:other>","<candidate:nobody>"]
 
 ## GET /api/candidates/summary
 own: 200, handler ran
-  > assessed_count = 1
+  > assessed_count = 3
   > average_score = 72
-  > recommendation_distribution = {"advance":1,"hold":0,"reject":0}
-  read assessments where candidate_id in ["<candidate:mine>"]
+  > recommendation_distribution = {"advance":3,"hold":0,"reject":0}
+  read assessments where candidate_id in ["<candidate:mine>","<candidate:other>","<candidate:nobody>"]
   read call_sessions where interview_round_id not.is null
-  read candidates where owner_id eq <user:interviewer>
+  read candidates
 
 ## GET /api/consent/:candidateId/status
 mine: 200, handler ran
@@ -594,7 +682,7 @@ own: 200, handler ran
   > recommendation_distribution = {"advance":0,"hold":0,"reject":0}
   > status = {}
   > total = 0
-  function candidate_dashboard_summary {"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"today":"2026-12-22","whole_phone":null,"with_phone":false}}
+  function candidate_dashboard_summary {"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"today":"2026-12-22","whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
 
 ## GET /api/dsar/:dsarId
@@ -830,7 +918,7 @@ own: 200, handler ran
   > rows = []
   > total = 0
   audit resource.list 200 as interviewer
-  function impact_candidates {"p_dropped":false,"p_from":null,"p_job":null,"p_leave_stage_id":null,"p_now":"<time>","p_outcome":null,"p_owner_id":"<user:interviewer>","p_page":1,"p_page_size":50,"p_progress_enabled":true,"p_scope":"owner","p_step":"came_in","p_to":null,"p_verdict":null}
+  function impact_candidates {"p_dropped":false,"p_from":null,"p_job":null,"p_leave_stage_id":null,"p_now":"<time>","p_outcome":null,"p_owner_id":null,"p_page":1,"p_page_size":50,"p_progress_enabled":true,"p_scope":"all","p_step":"came_in","p_to":null,"p_verdict":null}
 
 ## GET /api/impact/exclusions
 own: 403, stopped before the handler
@@ -960,7 +1048,7 @@ own: 200, handler ran
 mine: 200, handler ran
   > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
   > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
-  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","name":"text","owner_id":"<user:interviewer>","parsed":{"summary":"text"},"phone_e164":null,"phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","name":"text","owner_id":"<user:interviewer>","parsed":{"summary":"text"},"phone_e164":"<phone:target>","phone_raw":"<phone:target>","phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
   > sessions[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recording_object_key":null,"recording_quarantined":false,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
   > sessions[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-mine","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
   read ashby_application_links where candidate_id eq <candidate:target> and id eq <link:target> and provider eq ashby
@@ -968,25 +1056,48 @@ mine: 200, handler ran
   read assessments where candidate_id eq <candidate:target>
   read call_sessions where candidate_id eq <candidate:target>
   read candidates where id eq <candidate:target>
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
   read phone_engagements where candidate_id in ["<candidate:target>"]
-other: 404, handler ran
-  > error = application_link_not_found
+other: 200, handler ran
+  > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","name":"text","owner_id":"<user:someone>","parsed":{"summary":"text"},"phone_e164":"<phone:target>","phone_raw":"<phone:target>","phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > sessions[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recording_object_key":null,"recording_quarantined":false,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > sessions[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-other","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  read ashby_application_links where candidate_id eq <candidate:target> and id eq <link:target> and provider eq ashby
   read ashby_application_links where id eq <link:target> and provider eq ashby
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read assessments where candidate_id eq <candidate:target>
+  read call_sessions where candidate_id eq <candidate:target>
+  read candidates where id eq <candidate:target>
+  read phone_engagements where candidate_id in ["<candidate:target>"]
+nobody: 200, handler ran
+  > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","name":"text","owner_id":null,"parsed":{"summary":"text"},"phone_e164":"<phone:target>","phone_raw":"<phone:target>","phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > sessions[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":null,"phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recording_object_key":null,"recording_quarantined":false,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > sessions[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-nobody","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":null,"phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  read ashby_application_links where candidate_id eq <candidate:target> and id eq <link:target> and provider eq ashby
+  read ashby_application_links where id eq <link:target> and provider eq ashby
+  read assessments where candidate_id eq <candidate:target>
+  read call_sessions where candidate_id eq <candidate:target>
+  read candidates where id eq <candidate:target>
+  read phone_engagements where candidate_id in ["<candidate:target>"]
 
 ## GET /api/integrations/ashby/review/:applicationLinkId/notes
 mine: 200, handler ran
   > notes[0] = {"author_id":"<user:interviewer>","candidate_id":"<candidate:target>","created_at":"<time>","id":"<note:target>","note":"text"}
   read ashby_application_links where id eq <link:target> and provider eq ashby
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
+  read candidates where id eq <candidate:target>
   read recruiter_notes where candidate_id eq <candidate:target>
-other: 404, handler ran
-  > error = application_link_not_found
+other: 200, handler ran
+  > notes[0] = {"author_id":"<user:someone>","candidate_id":"<candidate:target>","created_at":"<time>","id":"<note:target>","note":"text"}
   read ashby_application_links where id eq <link:target> and provider eq ashby
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read candidates where id eq <candidate:target>
+  read recruiter_notes where candidate_id eq <candidate:target>
+nobody: 200, handler ran
+  > notes[0] = {"author_id":"<user:admin>","candidate_id":"<candidate:target>","created_at":"<time>","id":"<note:target>","note":"text"}
+  read ashby_application_links where id eq <link:target> and provider eq ashby
+  read candidates where id eq <candidate:target>
+  read recruiter_notes where candidate_id eq <candidate:target>
 
 ## GET /api/integrations/ashby/review/:applicationLinkId/workflow
 mine: 200, handler ran
@@ -995,12 +1106,9 @@ mine: 200, handler ran
   read ashby_application_links where ashby_operations.operation_type in ["invite_delivery","scorecard_write"] and id eq <link:target> and provider eq ashby
   read ashby_application_links where id eq <link:target> and provider eq ashby
   read call_sessions where id eq <session:target>
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = application_link_not_found
-  read ashby_application_links where id eq <link:target> and provider eq ashby
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read candidates where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
 
 ## GET /api/interview-rounds
 own: 200, handler ran
@@ -1084,17 +1192,12 @@ mine: 200, handler ran
   audit recording.download 200 as interviewer
   object head r1/<round:target>/<r1session:target>/final.mp4
   object sign r1/<round:target>/<r1session:target>/final.mp4
-  read candidates where id eq <candidate:target>
   read interview_round_attempts where round_id eq <round:target> and session_id eq <r1session:target>
   read interview_round_meet_videos where session_id eq <r1session:target>
   read interview_round_recordings where session_id eq <r1session:target>
   read interview_rounds where id eq <round:target>
-other: 403, handler ran
-  > error = access_denied
-  audit rbac.access_denied 403 as interviewer
-  read candidates where id eq <candidate:target>
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/interview-rounds/:id/review
 mine: 200, handler ran
@@ -1201,10 +1304,14 @@ mine: 200, handler ran
   > notes[0] = {"author_id":"<user:interviewer>","candidate_id":"<candidate:target>","created_at":"<time>","id":"<note:target>","media_ms":null,"note":"text","round_id":null,"session_id":null}
   read candidates where id eq <candidate:target>
   read recruiter_notes where candidate_id eq <candidate:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: 200, handler ran
+  > notes[0] = {"author_id":"<user:someone>","candidate_id":"<candidate:target>","created_at":"<time>","id":"<note:target>","media_ms":null,"note":"text","round_id":null,"session_id":null}
   read candidates where id eq <candidate:target>
-nobody: same as other
+  read recruiter_notes where candidate_id eq <candidate:target>
+nobody: 200, handler ran
+  > notes[0] = {"author_id":"<user:admin>","candidate_id":"<candidate:target>","created_at":"<time>","id":"<note:target>","media_ms":null,"note":"text","round_id":null,"session_id":null}
+  read candidates where id eq <candidate:target>
+  read recruiter_notes where candidate_id eq <candidate:target>
 
 ## GET /api/notes/rounds/:roundId
 mine: 200, handler ran
@@ -1212,11 +1319,8 @@ mine: 200, handler ran
   read candidates where id eq <candidate:target>
   read interview_rounds where id eq <round:target>
   read recruiter_notes where candidate_id eq <candidate:target> and round_id eq <round:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read candidates where id eq <candidate:target>
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/notes/sessions/:sessionId
 mine: 200, handler ran
@@ -1224,11 +1328,8 @@ mine: 200, handler ran
   read call_sessions where id eq <session:target>
   read candidates where id eq <candidate:target>
   read recruiter_notes where candidate_id eq <candidate:target> and round_id is null and session_id eq <session:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read call_sessions where id eq <session:target>
-  read candidates where id eq <candidate:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/notifications
 own: 200, handler ran
@@ -1463,11 +1564,8 @@ mine: 200, handler ran
   audit recording.download 200 as interviewer
   read call_sessions where id eq <session:target>
   storage sign recordings_v2/phone/<session:target>.ogg
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  audit rbac.access_denied 403 as interviewer
-  read call_sessions where id eq <session:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/recordings/attempts/:attemptId/download
 mine: 200, handler ran
@@ -1481,12 +1579,8 @@ mine: 200, handler ran
   storage download recordings_v2/phone/<attempt:target>.json
   storage download recordings_v2/phone/<attempt:target>.ogg
   storage sign recordings_v2/phone/<attempt:target>.ogg
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  audit rbac.access_denied 403 as interviewer
-  read call_sessions where id eq <session:target>
-  read phone_call_attempts where id eq <attempt:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/recordings/health
 own: 403, stopped before the handler
@@ -1581,17 +1675,37 @@ other: 403, handler ran
 nobody: same as other
 
 ## GET /api/screening/:id
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-other: same as mine
-nobody: same as mine
+mine: 200, handler ran
+  > assessment = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > session = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-mine","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > transcript[0] = {"is_gate":false,"speaker":"agent","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  > transcript[1] = {"is_gate":false,"speaker":"candidate","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  read assessments where session_id eq <session:target>
+  read call_sessions where id eq <session:target>
+  read transcript_turns where session_id eq <session:target>
+other: 200, handler ran
+  > assessment = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > session = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-other","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > transcript[0] = {"is_gate":false,"speaker":"agent","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  > transcript[1] = {"is_gate":false,"speaker":"candidate","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  read assessments where session_id eq <session:target>
+  read call_sessions where id eq <session:target>
+  read transcript_turns where session_id eq <session:target>
+nobody: 200, handler ran
+  > assessment = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > session = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-nobody","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":null,"phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > transcript[0] = {"is_gate":false,"speaker":"agent","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  > transcript[1] = {"is_gate":false,"speaker":"candidate","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  read assessments where session_id eq <session:target>
+  read call_sessions where id eq <session:target>
+  read transcript_turns where session_id eq <session:target>
 
 ## GET /api/ta-pending-agent
 own: 200, handler ran
   > enabled = true
   > pending = 0
   > running_run_id = null
-  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":["pending"],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":["pending"],"terms":[],"whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
 
 ## GET /api/ta-pending-agent/runs/:id
@@ -1719,14 +1833,11 @@ mine: 200, handler ran
   > version = 1
   audit resource.update 200 as interviewer
   function schedule_phone_appointment {"p_actor_id":"<user:interviewer>","p_ends_at":"<time>","p_engagement_id":"<engagement:target>","p_expected_version":1,"p_now":"<time>","p_source":"hr_manual","p_starts_at":"<time>"}
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
+  read candidates where id eq <candidate:target>
   read phone_appointments where id eq <appointment:target>
   read phone_engagements where id eq <engagement:target>
-other: 404, handler ran
-  > error = candidate_not_found
-  > ok = false
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## PATCH /api/hiku/conversations/:id
 own: 200, handler ran
@@ -1744,8 +1855,16 @@ other: same as mine
 nobody: same as mine
 
 ## PATCH /api/phone/appointments/:id
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+mine: 200, handler ran
+  > appointment_id = <thing:own>
+  > engagement_state = scheduled
+  > ok = true
+  > prereqs_pending = false
+  > superseded_appointment_id = <entry:own>
+  > version = 1
+  audit resource.update 200 as interviewer
+  function schedule_phone_appointment {"p_actor_id":"<user:interviewer>","p_ends_at":"<time>","p_engagement_id":"<engagement:target>","p_expected_version":1,"p_now":"<time>","p_source":"hr_manual","p_starts_at":"<time>"}
+  read phone_appointments where id eq <appointment:target>
 other: same as mine
 nobody: same as mine
 
@@ -1859,7 +1978,7 @@ own: 200, handler ran
 ## POST /api/buckets
 own: 201, handler ran
   > body = {}
-  function candidate_bucket_create {"p_colour":null,"p_ids":["<candidate:mine>","<candidate:other>"],"p_name":"Mine","p_scope_owner":"<user:interviewer>","p_user":"<user:interviewer>"}
+  function candidate_bucket_create {"p_colour":null,"p_ids":["<candidate:mine>","<candidate:other>"],"p_name":"Mine","p_scope_owner":null,"p_user":"<user:interviewer>"}
 
 ## POST /api/buckets/:id/candidates/:candidateId/messages
 own: 201, handler ran
@@ -1870,18 +1989,18 @@ other: same as own
 ## POST /api/buckets/:id/members
 own: 200, handler ran
   > body = {}
-  function candidate_bucket_edit_members {"p_add":["<candidate:mine>","<candidate:other>"],"p_bucket":"<thing:target>","p_remove":[],"p_scope_owner":"<user:interviewer>","p_user":"<user:interviewer>"}
+  function candidate_bucket_edit_members {"p_add":["<candidate:mine>","<candidate:other>"],"p_bucket":"<thing:target>","p_remove":[],"p_scope_owner":null,"p_user":"<user:interviewer>"}
 other: 200, handler ran
   > body = {}
-  function candidate_bucket_edit_members {"p_add":["<candidate:mine>","<candidate:target>"],"p_bucket":"<thing:target>","p_remove":[],"p_scope_owner":"<user:interviewer>","p_user":"<user:interviewer>"}
+  function candidate_bucket_edit_members {"p_add":["<candidate:mine>","<candidate:target>"],"p_bucket":"<thing:target>","p_remove":[],"p_scope_owner":null,"p_user":"<user:interviewer>"}
 
 ## POST /api/buckets/:id/move
 own: 200, handler ran
   > body = {}
-  function candidate_bucket_move {"p_from":"<thing:target>","p_ids":["<candidate:mine>"],"p_scope_owner":"<user:interviewer>","p_to":"<entry:target>","p_user":"<user:interviewer>"}
+  function candidate_bucket_move {"p_from":"<thing:target>","p_ids":["<candidate:mine>"],"p_scope_owner":null,"p_to":"<entry:target>","p_user":"<user:interviewer>"}
 other: 200, handler ran
   > body = {}
-  function candidate_bucket_move {"p_from":"<thing:target>","p_ids":["<candidate:mine>"],"p_scope_owner":"<user:interviewer>","p_to":"<entry:own>","p_user":"<user:interviewer>"}
+  function candidate_bucket_move {"p_from":"<thing:target>","p_ids":["<candidate:mine>"],"p_scope_owner":null,"p_to":"<entry:own>","p_user":"<user:interviewer>"}
 
 ## POST /api/buckets/:id/shares
 own: 201, handler ran
@@ -1923,12 +2042,9 @@ mine: 201, handler ran
   > version = null
   audit resource.create 201 as interviewer
   function schedule_candidate_phone_appointment {"p_actor_id":"<user:interviewer>","p_candidate_id":"<candidate:target>","p_ends_at":"<time>","p_now":"<time>","p_starts_at":"<time>"}
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = candidate_not_found
-  > ok = false
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read candidates where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
 
 ## POST /api/candidates/:id/phone-call
 mine: 202, handler ran
@@ -1936,16 +2052,16 @@ mine: 202, handler ran
   > status = requested
   audit resource.create 202 as interviewer
   function request_candidate_phone_call {"p_candidate_id":"<candidate:target>","p_now":"<time>"}
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = candidate_not_found
-  > ok = false
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read candidates where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
 
 ## POST /api/candidates/:id/phone-number-verification
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+mine: 200, handler ran
+  > ok = true
+  > rechecking = false
+  function verify_candidate_phone {"p_actor_id":"<user:interviewer>","p_candidate_id":"<candidate:target>","p_now":"<time>","p_phone_e164":"+919999999999"}
+  read phone_engagements where candidate_id eq <candidate:target> and state eq pending_prereqs and terminal_at is null
 other: same as mine
 nobody: same as mine
 
@@ -1957,12 +2073,9 @@ mine: 202, handler ran
   > status = ok
   audit resource.create 202 as interviewer
   function request_phone_rescreen {"p_actor_id":"<user:interviewer>","p_candidate_id":"<candidate:target>","p_now":"<time>","p_reason":"candidate_requested","p_request_id":"again","p_source":"hr_manual"}
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = candidate_not_found
-  > ok = false
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read candidates where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
 
 ## POST /api/candidates/:id/phone-test-gate
 mine: 403, stopped before the handler
@@ -1978,13 +2091,10 @@ mine: 200, handler ran
   > status = released
   audit resource.update 200 as interviewer
   function release_phone_identity_hold {"p_actor_id":"<user:interviewer>","p_engagement_id":"<engagement:target>","p_now":"<time>"}
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
+  read candidates where id eq <candidate:target>
   read phone_engagements where candidate_id eq <candidate:target> and state eq pending_prereqs and state_reason eq duplicate_application and terminal_at is null
-other: 404, handler ran
-  > error = candidate_not_found
-  > ok = false
-  read candidates where id eq <candidate:target> and owner_id eq <user:interviewer>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/candidates/facets
 own: 200, handler ran
@@ -2010,7 +2120,7 @@ own: 200, handler ran
   > ta_decision = {"advance":{"accepted":0,"pending":0,"rejected":0,"untracked":0},"hold":{"accepted":0,"pending":0,"rejected":0,"untracked":0},"reject":{"accepted":0,"pending":0,"rejected":0,"untracked":0}}
   > total = 0
   > visible = 0
-  function candidate_list_facets {"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"rubric_group":true,"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_list_facets {"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"rubric_group":true,"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
 
 ## POST /api/candidates/page
@@ -2026,12 +2136,13 @@ own: 200, handler ran
   > size = 10
   > total = 0
   > total_capped = false
-  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
 
 ## POST /api/candidates/pick
-own: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+own: 200, handler ran
+  > candidates = []
+  function candidate_list_pick {"p_limit":20,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"arrivals_in_place","owner_id":null,"phone_terms":[null],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":["candidate"],"whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
 
 ## POST /api/candidates/review-next
@@ -2043,7 +2154,7 @@ own: 200, handler ran
   > pending_refresh = 0
   > search_capped = false
   function candidate_list_readiness {"p_version":27}
-  function candidate_list_review_next {"p_current":"<candidate:mine>","p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_list_review_next {"p_current":"<candidate:mine>","p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":[],"terms":[],"whole_phone":null,"with_phone":true}}
 
 ## POST /api/consent/check
 mine: 200, handler ran
@@ -2621,10 +2732,8 @@ mine: 201, handler ran
   > token = <opaque>
   insert candidate_invites {"candidate_id":"<candidate:target>","created_by":"<user:interviewer>","expires_at":"<time>","session_id":"<session:target>","token_digest":"<opaque>"}
   read call_sessions where id eq <session:target>
-other: 403, handler ran
-  > error = owner_mismatch
-  read call_sessions where id eq <session:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/livekit/start
 mine: 201, handler ran
@@ -2641,28 +2750,8 @@ mine: 201, handler ran
   update call_sessions {"external_call_id":"screening-<id>","status":"waiting","waiting_at":"<time>"} where id eq <id> and status eq created
   update call_sessions {"owner_id":"<user:interviewer>"} where id eq <id> and owner_id is null
   update candidates {"status":"screening"} where id eq <candidate:target>
-other: 403, handler ran
-  > error = access_denied
-  function check_and_reserve_quota {"p_idempotency_key":"start-again-1","p_mode":"live","p_requester_id":"<user:interviewer>"}
-  function release_quota_reservation {"p_reservation_id":"<thing:own>"}
-  read candidates where id eq <candidate:target>
-  read quota_policies where enabled eq true
-  read system_config where key eq maintenance
-nobody: 201, handler ran
-  > room_name = text
-  > session_id = <id>
-  > url = text
-  function check_and_reserve_quota {"p_idempotency_key":"start-again-1","p_mode":"live","p_requester_id":"<user:interviewer>"}
-  function commit_quota_reservation {"p_reservation_id":"<thing:own>"}
-  insert call_sessions {"candidate_id":"<candidate:target>","mode":"browser","provider":"livekit","role_id":"<role:target>","status":"created"}
-  outside POST https://livekit.test/twirp/livekit.RoomService/CreateRoom
-  read candidates where id eq <candidate:target>
-  read quota_policies where enabled eq true
-  read system_config where key eq maintenance
-  update call_sessions {"external_call_id":"screening-<id>","status":"waiting","waiting_at":"<time>"} where id eq <id> and status eq created
-  update call_sessions {"owner_id":"<user:interviewer>"} where id eq <id> and owner_id is null
-  update candidates {"owner_id":"<user:interviewer>"} where id eq <candidate:target> and owner_id is null
-  update candidates {"status":"screening"} where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
 
 ## POST /api/notes
 mine: 201, handler ran
@@ -2676,10 +2765,8 @@ mine: 201, handler ran
   > session_id = null
   insert recruiter_notes {"author_id":"<user:interviewer>","candidate_id":"<candidate:target>","media_ms":null,"note":"Strong closer","round_id":null,"session_id":null}
   read candidates where id eq <candidate:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read candidates where id eq <candidate:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/notes/:candidateId/status
 mine: 200, handler ran
@@ -2894,7 +2981,7 @@ nobody: same as mine
 
 ## POST /api/resumes
 own: 201, handler ran
-  > candidate = {"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","email":"text","experience_years":3,"id":"<id>","name":"text","owner_id":"<user:interviewer>","parsed":{"career_highlights":[],"certifications":[],"current_role":null,"education":[],"email":"text","experience_years":3,"name":"text","phone":null,"prior_roles":[],"recent_role":null,"skills":["sales"],"summary":"text"},"phone_e164":null,"phone_valid":false,"resume_id":"<id>","role_id":null,"skills":["sales"],"status":"new","updated_at":"<time>"}
+  > candidate = {"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","email":"text","experience_years":3,"id":"<id>","name":"text","owner_id":"<user:interviewer>","parsed":{"career_highlights":[],"certifications":[],"current_role":null,"education":[],"email":"text","experience_years":3,"name":"text","phone":null,"prior_roles":[],"recent_role":null,"skills":["sales"],"summary":"text"},"phone_e164":null,"phone_raw":null,"phone_valid":false,"resume_id":"<id>","role_id":null,"skills":["sales"],"status":"new","updated_at":"<time>"}
   > phone = {"e164":null,"raw":null,"valid":false}
   > resume = {"created_at":"<time>","file_name":"resume.pdf","file_path":"text","id":"<id>","mime_type":"text","parsed":{"career_highlights":[],"certifications":[],"current_role":null,"education":[],"email":"text","experience_years":3,"name":"text","phone":null,"prior_roles":[],"recent_role":null,"skills":["sales"],"summary":"text"},"text_extracted":"text","updated_at":"<time>"}
   insert candidates {"consent_at":"<time>","consent_source":"job_application","email":"new@candidate.example","experience_years":3,"name":"New person","owner_id":"<user:interviewer>","parsed":{"career_highlights":[],"certifications":[],"current_role":null,"education":[],"email":"new@candidate.example","experience_years":3,"name":"New person","phone":null,"prior_roles":[],"recent_role":null,"skills":["sales"],"summary":"Sells courses."},"phone_e164":null,"phone_raw":null,"phone_valid":false,"resume_id":"<id>","role_id":null,"skills":["sales"],"status":"new"}
@@ -3029,11 +3116,11 @@ nobody: same as mine
 ## POST /api/ta-pending-agent/runs
 own: 202, handler ran
   > run_id = <id>
-  function candidate_bucket_create {"p_colour":"green","p_ids":["<candidate:mine>","<candidate:other>","<candidate:nobody>"],"p_name":"High · Sales first · 22 Dec 11:30","p_scope_owner":"<user:interviewer>","p_user":"<user:interviewer>"}
-  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":["pending"],"terms":[],"whole_phone":null,"with_phone":false}}
-  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":50,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":"<user:interviewer>","phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":["pending"],"terms":[],"whole_phone":null,"with_phone":false}}
+  function candidate_bucket_create {"p_colour":"green","p_ids":["<candidate:mine>","<candidate:other>","<candidate:nobody>"],"p_name":"High · Sales first · 22 Dec 11:30","p_scope_owner":null,"p_user":"<user:interviewer>"}
+  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":10,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":null,"job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":["pending"],"terms":[],"whole_phone":null,"with_phone":true}}
+  function candidate_list_page {"p_after":null,"p_before":null,"p_limit":50,"p_offset":0,"p_query":{"added_from":null,"added_to":null,"arriving":false,"assessed":false,"bucket":null,"bucket_user":null,"groups":[],"intake":[],"job_id":"<mapping:other>","job_state":null,"lead":null,"order":"default","owner_id":null,"phone_terms":[],"recommendations":[],"resume":[],"review":null,"role_id":null,"rubric":[],"scored_from":null,"scored_to":null,"staff":true,"statuses":[],"ta":["pending"],"terms":[],"whole_phone":null,"with_phone":true}}
   function candidate_list_readiness {"p_version":27}
-  read ashby_job_mappings where archived_at is null and owner_id eq <user:interviewer>
+  read ashby_job_mappings where archived_at is null
   read assessments where candidate_id eq <candidate:mine>
   read assessments where candidate_id eq <candidate:nobody>
   read assessments where candidate_id eq <candidate:other>
@@ -3097,12 +3184,8 @@ mine: 200, handler ran
   > results[0] = {"application_link_id":"<link:target>","code":null,"invite_id":null,"outcome":"queued"}
   function whatsapp_lexy_request {"p_actor":"<user:interviewer>","p_items":[{"application_link_id":"<link:target>"}],"p_now":"<time>","p_public_booking_on":false,"p_source":"manual"}
   read ashby_application_links where id in ["<link:target>"]
-  read candidates where id in ["<candidate:target>"] and owner_id eq <user:interviewer>
-other: 200, handler ran
-  > results[0] = {"application_link_id":"<link:target>","code":"not_found","invite_id":null,"outcome":"refused"}
-  read ashby_application_links where id in ["<link:target>"]
-  read candidates where id in ["<candidate:target>"] and owner_id eq <user:interviewer>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/whatsapp/lexy/invites/:inviteId/again
 mine: 403, stopped before the handler
@@ -3233,12 +3316,22 @@ mine: 200, handler ran
   read interview_round_attempts where session_id eq <session:target>
   read phone_review_marks where session_id eq <session:target>
   upsert phone_review_marks {"candidate_id":"<candidate:target>","reviewed_by":"<user:interviewer>","session_id":"<session:target>"}
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: 200, handler ran
+  > review_mark = {"reviewed_at":"<time>","reviewed_by":"<user:someone>"}
+  function candidate_list_mark_dirty {"p_ids":["<candidate:target>"]}
   read call_sessions where id eq <session:target>
   read candidates where id eq <candidate:target>
   read interview_round_attempts where session_id eq <session:target>
-nobody: same as other
+  read phone_review_marks where session_id eq <session:target>
+  upsert phone_review_marks {"candidate_id":"<candidate:target>","reviewed_by":"<user:interviewer>","session_id":"<session:target>"}
+nobody: 200, handler ran
+  > review_mark = {"reviewed_at":"<time>","reviewed_by":"<user:admin>"}
+  function candidate_list_mark_dirty {"p_ids":["<candidate:target>"]}
+  read call_sessions where id eq <session:target>
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where session_id eq <session:target>
+  read phone_review_marks where session_id eq <session:target>
+  upsert phone_review_marks {"candidate_id":"<candidate:target>","reviewed_by":"<user:interviewer>","session_id":"<session:target>"}
 
 ## PUT /api/review-marks/r1/:roundId
 mine: 200, handler ran
@@ -3248,11 +3341,20 @@ mine: 200, handler ran
   read interview_rounds where id eq <round:target>
   read r1_review_marks where round_id eq <round:target>
   upsert r1_review_marks {"attempt_session_id":"<r1session:target>","reviewed_by":"<user:interviewer>","round_id":"<round:target>"}
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: 200, handler ran
+  > review_mark = {"attempt_session_id":"<r1session:target>","reviewed_at":"<time>","reviewed_by":"<user:someone>","stale":false}
   read candidates where id eq <candidate:target>
+  read interview_round_attempts where counted eq true and round_id eq <round:target>
   read interview_rounds where id eq <round:target>
-nobody: same as other
+  read r1_review_marks where round_id eq <round:target>
+  upsert r1_review_marks {"attempt_session_id":"<r1session:target>","reviewed_by":"<user:interviewer>","round_id":"<round:target>"}
+nobody: 200, handler ran
+  > review_mark = {"attempt_session_id":"<r1session:target>","reviewed_at":"<time>","reviewed_by":"<user:admin>","stale":false}
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where counted eq true and round_id eq <round:target>
+  read interview_rounds where id eq <round:target>
+  read r1_review_marks where round_id eq <round:target>
+  upsert r1_review_marks {"attempt_session_id":"<r1session:target>","reviewed_by":"<user:interviewer>","round_id":"<round:target>"}
 
 ## PUT /api/roles/:id
 mine: 200, handler ran

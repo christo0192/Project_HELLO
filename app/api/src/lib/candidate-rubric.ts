@@ -12,8 +12,8 @@
  * now. A job's `rubric_metrics` carry that current fingerprint as `def`.
  *
  * WHO SEES IT. Exactly who can already open the candidate's scorecard: GET /api/candidates/:id returns
- * every assessment row (metric results, ratings, metric names and weights) to viewer and above, an
- * interviewer only for owned candidates. The list is owner-scoped the same way, and a candidate under a
+ * every assessment row (metric results, ratings, metric names and weights) to viewer and
+ * above, for any candidate. The list has the same scope, and a candidate under a
  * decision-use block gets no rubric (as it gets no recommendation or score): its ratings are not read.
  *
  * FAILURE. Additive: a failed, refused or thrown read leaves the field off EVERY row (never a partial

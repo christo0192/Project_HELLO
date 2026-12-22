@@ -90,7 +90,7 @@ describe('creating a bucket that fills itself', () => {
     expect(res.status).toBe(201);
     expect(res.body).toEqual({ bucket: { id: B, kind: 'auto', size: null }, added: 0, skipped: 0 });
     expect(db.calls[0]).toEqual({ fn: 'candidate_bucket_create', args: {
-      p_user: ME, p_name: 'Warm this week', p_colour: null, p_ids: [], p_scope_owner: ME,
+      p_user: ME, p_name: 'Warm this week', p_colour: null, p_ids: [], p_scope_owner: null,
       p_rule: { job_id: JOB, lead: 'warm', added: { preset: '7d' } }, p_rule_params: `job=${JOB}&added=7d&lead=warm`,
     } });
     db.calls.length = 0;

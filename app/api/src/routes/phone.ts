@@ -13,8 +13,8 @@
  *   GET    /health                    interviewer+  backlog, halt, window, concurrency
  *   GET    /halt-state                interviewer+  the halt switch only (0186), unaudited
  *   POST   /appointments              admin         book a slot
- *   PATCH  /appointments/:id          admin         reschedule (atomic supersede)
- *   DELETE /appointments/:id          admin         cancel
+ *   PATCH  /appointments/:id          interviewer   reschedule (atomic supersede)
+ *   DELETE /appointments/:id          interviewer   cancel
  *   POST   /halt                      admin         raise the kill switch
  *   POST   /halt/clear                admin         lower it
  *   GET    /suppressions/:candidateId interviewer+  is this line do-not-call
@@ -1035,7 +1035,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
    */
   router.patch(
     '/appointments/:id',
-    requireRole('admin'),
+    requireRole('interviewer'),
     validateParams(idParamSchema),
     validateBody(phoneAppointmentPatchSchema),
     async (req: Request, res: Response) => {
@@ -1144,7 +1144,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
 
   router.delete(
     '/appointments/:id',
-    requireRole('admin'),
+    requireRole('interviewer'),
     validateParams(idParamSchema),
     validateBody(phoneAppointmentCancelSchema),
     async (req: Request, res: Response) => {

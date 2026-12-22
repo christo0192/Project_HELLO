@@ -10,8 +10,8 @@
  * panel), `facts_as_of` and `pending_refresh`.
  *
  * 404 unless CANDIDATE_LIST_MODE=server and the read model is ready (and when a 0191 function is
- * missing). Viewer and above, scoped like the list (an interviewer's own
- * candidates only, in SQL; the phone number admin-only and the phone reason staff-only in the recent
+ * missing). Viewer and above, scoped like the list (every
+ * candidate; the phone number and the phone reason for an admin and an interviewer only in the recent
  * rows). Not on the shared viewer's allow-list. No audit row (the two reads it replaces have none).
  * The old `/api/candidates/summary` stays for webs that predate this.
  */

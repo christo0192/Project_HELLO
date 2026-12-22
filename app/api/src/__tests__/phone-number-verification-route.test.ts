@@ -87,8 +87,15 @@ describe('phone number verification', () => {
     expect((await send(MOBILE)).status).toBe(503);
   });
 
-  it('is admin only, and a refusal starts nothing', async () => {
-    expect((await send(MOBILE, 'interviewer')).status).toBe(403);
+  it('an interviewer may save it, as an admin may (M056)', async () => {
+    const res = await send(MOBILE, 'interviewer');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, rechecking: true });
+    expect(rpc.mock.calls).toEqual([['verify_candidate_phone', expect.objectContaining({ p_candidate_id: CANDIDATE, p_phone_e164: MOBILE })]]);
+  });
+
+  it('is not for a viewer, and a refusal starts nothing', async () => {
+    expect((await send(MOBILE, 'viewer')).status).toBe(403);
     rpc.mockResolvedValue({ data: { status: 'candidate_not_found' }, error: null });
     expect((await send(MOBILE)).status).toBe(404);
     expect(rpcNames()).toEqual(['verify_candidate_phone']);

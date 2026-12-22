@@ -162,8 +162,17 @@ describe('who may read it', () => {
     expect(res.body.state).toBe('review');
   });
 
-  it('refuses an interviewer, a viewer and a shared visitor before any read, and a signed-out caller', async () => {
-    for (const who of [AS.interviewer, AS.viewer, AS.shared]) {
+  it('lets an interviewer read, the same answer as an admin, on their own candidate and on anyone else\'s (M056)', async () => {
+    for (const id of [CAND, CAND_OTHER]) {
+      const res = await get(AS.interviewer, id);
+      expect(res.status).toBe(200);
+      expect(res.body.state).toBe('review');
+      expect(res.body).toEqual((await get(AS.admin, id)).body);
+    }
+  });
+
+  it('refuses a viewer and a shared visitor before any read, and a signed-out caller', async () => {
+    for (const who of [AS.viewer, AS.shared]) {
       const res = await get(who);
       expect(res.status).toBe(403);
     }

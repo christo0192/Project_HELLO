@@ -301,12 +301,15 @@ describe('the run engine', () => {
     expect(r.result!.overrode_ai).toBe(2);
   });
 
-  it('the interviewer scope is passed to the list read and to bucket creation', async () => {
+  // The route gives an interviewer no owner limit, as an admin (M056); a caller who has one keeps it.
+  it.each([['no owner limit (an interviewer, an admin)', null], ['an owner limit', USER]])('the caller and their scope are passed to the list read and to bucket creation: %s', async (_name, scopeOwner) => {
     const f = fake();
     const principal: CandidateListPrincipal = { id: USER, appRole: 'interviewer' };
-    await run(f, 'B2C sales first', new RunStore(), { principal, scopeOwner: USER });
+    await run(f, 'B2C sales first', new RunStore(), { principal, scopeOwner });
+    expect(f.listCalls.length).toBeGreaterThan(0);
     expect(f.listCalls.every((c) => c.principal === principal)).toBe(true);
-    expect(f.created.every((c) => c.scopeOwner === USER)).toBe(true);
+    expect(f.created.length).toBeGreaterThan(0);
+    expect(f.created.every((c) => c.scopeOwner === scopeOwner)).toBe(true);
   });
 
   it('the process cap: at most 150 candidates, newest scored first, the rest in over_cap', async () => {

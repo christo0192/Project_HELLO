@@ -1,6 +1,7 @@
 /**
  * phone-rbac-projection.test.ts — the resume-derived mobile number is
- * admin-only at EVERY projection that can return it.
+ * withheld from a viewer at EVERY projection that can return it, and shown to
+ * an admin and (M056, owner 2026-12-22) an interviewer.
  *
  * ── WHY THIS FILE EXISTS ────────────────────────────────────────────────────
  *
@@ -16,7 +17,8 @@
  * WIRE BODY that must not contain the number, not a helper's return value.
  *
  * The rule under test (see `lib/candidate-phone.ts`):
- *   - the NUMBER is admin-only, in all of its carriers;
+ *   - the NUMBER is for an admin and an interviewer, in all of its carriers
+ *     (the DSAR responses, which no page calls, stay admin-only);
  *   - the FACT of a dialable number (`phone_valid`, a bare boolean) is not
  *     redacted for anyone, because the recruiter UI has to be able to explain
  *     why a candidate is or is not reachable by phone.
@@ -27,7 +29,7 @@
  * `parsed.phone` inside the stored structurer blob, which `select('*')`
  * returns and which holds the SAME string as `phone_raw`. Nulling two of the
  * three redacts nothing at all; the number is simply one key further down the
- * same object. Every non-admin case here therefore asserts all three.
+ * same object. Every redacted case here therefore asserts all three.
  *
  * Only synthetic numbers appear in this file.
  */
@@ -37,6 +39,7 @@ import request from 'supertest';
 import { createApp } from '../app.js';
 import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
 import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
+import { redactPhoneView, type CandidatePhone } from '../lib/candidate-phone.js';
 
 const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTAwMSIsImFhbCI6ImFhbDIifQ.signature';
 const AUTH = 'Bearer ' + JWT;
@@ -194,7 +197,7 @@ function expectRedactedCandidate(candidate: Record<string, unknown>): void {
 // A. GET /api/candidates — the list
 // ═══════════════════════════════════════════════════════════════════════
 
-describe('GET /api/candidates — phone_e164 is admin-only', () => {
+describe('GET /api/candidates — phone_e164 is withheld from a viewer', () => {
   function seed(): void {
     configure({
       candidates: ok([LIST_ROW]),
@@ -225,14 +228,11 @@ describe('GET /api/candidates — phone_e164 is admin-only', () => {
     expect('phone_e164' in row).toBe(true);
   });
 
-  it('an interviewer gets null too — ownership scope is not a privacy control', async () => {
-    // An interviewer only sees rows they own, which is an authorization
-    // boundary, not a redaction one: owning a candidate record does not make
-    // you entitled to dial them.
+  it('an interviewer reads the real number, as an admin (M056)', async () => {
     seed();
     const res = await request(appFor(interviewer)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.status).toBe(200);
-    expect(res.body[0].phone_e164).toBeNull();
+    expect(res.body[0].phone_e164).toBe(E164);
   });
 
   it('phone_valid survives for all three roles', async () => {
@@ -266,7 +266,19 @@ describe('GET /api/candidates/:id — all three carriers', () => {
     expect(res.body.candidate.parsed.phone).toBe(RAW);
   });
 
-  for (const user of [viewer, interviewer]) {
+  it('an interviewer keeps all three, on a candidate someone else owns too (M056)', async () => {
+    for (const owner_id of [interviewer.id, admin.id, null]) {
+      configure({ candidates: ok({ ...FULL_ROW, owner_id }), call_sessions: ok([]), assessments: ok([]) });
+      const res = await request(appFor(interviewer))
+        .get(`/api/candidates/${CANDIDATE_ID}`).set('Authorization', AUTH);
+      expect(res.status).toBe(200);
+      expect(res.body.candidate.phone_raw).toBe(RAW);
+      expect(res.body.candidate.phone_e164).toBe(E164);
+      expect(res.body.candidate.parsed.phone).toBe(RAW);
+    }
+  });
+
+  for (const user of [viewer]) {
     it(`a ${user.appRole} gets none of the three`, async () => {
       seed();
       const res = await request(appFor(user))
@@ -304,9 +316,19 @@ describe('GET /api/integrations/ashby/review/:id — the second reader of the sa
     expect(res.body.candidate.parsed.phone).toBe(RAW);
   });
 
-  it('an interviewer gets all three carriers redacted', async () => {
+  it('an interviewer sees all three carriers through the review pane (M056)', async () => {
     seed();
     const res = await request(appFor(interviewer))
+      .get(`/api/integrations/ashby/review/${LINK_ID}`).set('Authorization', AUTH);
+    expect(res.status).toBe(200);
+    expect(res.body.candidate.phone_raw).toBe(RAW);
+    expect(res.body.candidate.phone_e164).toBe(E164);
+    expect(res.body.candidate.parsed.phone).toBe(RAW);
+  });
+
+  it('a viewer gets all three carriers redacted', async () => {
+    seed();
+    const res = await request(appFor(viewer))
       .get(`/api/integrations/ashby/review/${LINK_ID}`).set('Authorization', AUTH);
     expect(res.status).toBe(200);
     expectRedactedCandidate(res.body.candidate);
@@ -346,25 +368,30 @@ describe('POST /api/resumes — the upload response', () => {
     seed();
     const res = await upload(admin);
     expect(res.status).toBe(201);
-    // Proves the derivation actually produced a dialable number — otherwise
-    // the interviewer case below would be asserting nulls against nulls.
+    // Proves the derivation actually produced a dialable number.
     expect(res.body.phone).toEqual({ raw: RAW, e164: E164, valid: true });
     expect(res.body.candidate.phone_raw).toBe(RAW);
     expect(res.body.candidate.phone_e164).toBe(E164);
     expect(res.body.candidate.parsed.phone).toBe(RAW);
   });
 
-  it('an interviewer gets a redacted 201 — including the standalone phone view', async () => {
+  it('an interviewer gets the derived number back in every carrier, as an admin (M056)', async () => {
     seed();
     const res = await upload(interviewer);
     expect(res.status).toBe(201);
+    expect(res.body.phone).toEqual({ raw: RAW, e164: E164, valid: true });
+    expect(res.body.candidate.phone_raw).toBe(RAW);
+    expect(res.body.candidate.phone_e164).toBe(E164);
+    expect(res.body.candidate.parsed.phone).toBe(RAW);
+  });
+
+  it('the standalone phone view is withheld from any other role, the fact of a dialable number is not', () => {
+    // No other role reaches a 201 here; the helper itself still withholds.
     // `null` rather than `''`: a truthful "withheld", where an empty string
     // would read as "the document contained no number".
-    expect(res.body.phone.raw).toBeNull();
-    expect(res.body.phone.e164).toBeNull();
-    // The uploader is still told whether what they just submitted is dialable.
-    expect(res.body.phone.valid).toBe(true);
-    expectRedactedCandidate(res.body.candidate);
+    for (const role of ['viewer', 'recruiter', undefined]) {
+      expect(redactPhoneView({ raw: RAW, e164: E164, valid: true } as CandidatePhone, role)).toEqual({ raw: null, e164: null, valid: true });
+    }
   });
 
   it('an EMPTY model answer falls back to the deterministic extractor', async () => {

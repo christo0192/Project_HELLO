@@ -23,10 +23,9 @@
  * cached a minute): until then they behave as if they were not mounted. A 0191 function that is
  * missing is a 404 too. The legacy `GET /api/candidates` and `/summary` are untouched in every mode.
  *
- * ACCESS, as the legacy list: viewer and above (the pick: admin only, the floor of the booking panel it
- * feeds, PhoneCalendarPage); an interviewer reads only their own candidates, in SQL; a viewer never
- * gets a phone number or the phone reason, and an interviewer never a phone number; phone-digit search
- * only for admins. The shared view-only viewer cannot reach any of these: lib/shared-viewer-routes.ts
+ * ACCESS, as the legacy list: viewer and above (the pick: interviewer and above, the floor of the booking panel
+ * it feeds, PhoneCalendarPage); every staff role reads every candidate; a viewer never gets a phone number
+ * or the phone reason; phone-digit search only for admins and interviewers. The shared view-only viewer cannot reach any of these: lib/shared-viewer-routes.ts
  * allows it only `GET /api/candidates/:id` with a UUID, which none of these is.
  *
  * Bad input is a 400, never a 503: a value the database refuses (22023) included. None of them writes
@@ -241,7 +240,7 @@ export function registerCandidateListRoutes(router: Router): void {
   router.post('/review-next', ...gate, listInput('body', ['current']), validateBody(candidateReviewNextBodySchema),
     (req, res, next) => reviewNext(req, res, next, req.body as ListRaw));
 
-  const pickGate = [requireServerCandidateList, requireRole('admin')];
+  const pickGate = [requireServerCandidateList, requireRole('interviewer')];
   // The pick always carries search text: its GET only says to POST (the schema refuses every GET).
   router.get('/pick', ...pickGate, validateQuery(candidatePickQuerySchema), (_req, res) => {
     res.status(400).json(BAD_REQUEST);

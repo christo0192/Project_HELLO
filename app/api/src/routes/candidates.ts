@@ -19,7 +19,7 @@ import {
 } from '../schemas/candidates.js';
 import { phoneAppointmentCancelSchema } from '../schemas/phone-api.js';
 import { idParamSchema, uuidSchema } from '../schemas/common.js';
-import { requireRole } from '../lib/rbac.js';
+import { hasFullAccess, isOwnerLimited, ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { candidateScope } from '../lib/candidate-scope.js';
 import { redactCandidatePhone } from '../lib/candidate-phone.js';
@@ -102,7 +102,8 @@ async function candidateVisibleToRecruiter(
   user: { id: string; appRole: 'admin' | 'interviewer' | 'viewer' } | undefined,
 ): Promise<boolean> {
   let query = supabase.from('candidates').select('id,owner_id').eq('id', candidateId);
-  if (user?.appRole === 'interviewer') query = query.eq('owner_id', user.id);
+  const ownerId = ownerFilterOf(user);
+  if (ownerId !== null) query = query.eq('owner_id', ownerId);
   const { data, error } = await query.maybeSingle();
   return !error && Boolean(data);
 }
@@ -375,7 +376,7 @@ export async function enrichCandidateListRows(
 
   // Phone progress (dial count, latest engagement state, allowlisted reason,
   // last dial), alongside the links read. One query per 100 ids, over the
-  // SAME authorized candidate set, so interviewer owner-scoping is inherited.
+  // SAME authorized candidate set, so its scope is inherited.
   // It never rejects: a failed or possibly-truncated read reports
   // `dial_count: null` (unknown), never a confident 0. Not read at all while
   // PHONE_SCREENING_ENABLED is off, like every other phone route.
@@ -413,13 +414,14 @@ export async function enrichCandidateListRows(
 }
 
 // List candidates (optionally by role) — viewer and above.
-// Interviewer sees only own records; admin/viewer see all. Each row is
+// Every staff role sees every candidate (lib/rbac.ts isOwnerLimited). Each row is
 // enriched with the latest assessment recommendation + score (nullable),
 // suppressed to null while the candidate is under a decision-use block.
 candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQuerySchema), async (req, res, next) => {
   // Paged past PostgREST's row cap, which would otherwise drop every candidate
   // past the newest 1000 without an error. `id` breaks created_at ties so the
   // pages neither overlap nor skip.
+  const ownerId = ownerFilterOf(req.authUser);
   const page = await readAllPages<ListCandidateRow>((from, to) => {
     let q = supabase
       .from('candidates')
@@ -427,7 +429,7 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
       .order('created_at', { ascending: false })
       .order('id', { ascending: true });
     if (req.query.role_id) q = q.eq('role_id', req.query.role_id as string);
-    if (req.authUser?.appRole === 'interviewer') q = q.eq('owner_id', req.authUser.id);
+    if (ownerId !== null) q = q.eq('owner_id', ownerId);
     return q.range(from, to);
   }, CANDIDATE_MAX_PAGES);
   if (!page.ok) return next(page.error);
@@ -435,8 +437,8 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // shifts the newest-first order by one and repeats a row. Keep the first copy.
   const rows = uniqueById(page.rows);
 
-  // The role this list is being rendered for. `phone_e164` is admin-only —
-  // see `redactCandidatePhone`. This endpoint has always SELECTED the column;
+  // The role this list is being rendered for. `phone_e164` is withheld from a
+  // viewer: see `redactCandidatePhone`. This endpoint has always SELECTED the column;
   // what changed is that it can now hold a real number, which makes an
   // untouched `requireRole('viewer')` route a disclosure the diff would never
   // show. The boolean `phone_valid` is deliberately left visible to everyone.
@@ -453,8 +455,8 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   scheduleCandidateFactsShadow(enriched, role);
 });
 
-// Aggregate pipeline assessment metrics — viewer and above, owner-scoped for
-// interviewers. Truthful and efficient (paged and batched reads, no N+1):
+// Aggregate pipeline assessment metrics — viewer and above, over every
+// candidate the list shows the caller. Truthful and efficient (paged and batched reads, no N+1):
 //   - average_score: mean of each candidate's latest assessment score across
 //     the assessed, non-suppressed cohort; null when none.
 //   - recommendation_distribution: deterministic per-recommendation counts.
@@ -462,9 +464,10 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
 // recommendations are suppressed everywhere). Every candidate is counted,
 // past PostgREST's row cap; a failed assessments read is a 503, never zeros.
 candidatesRouter.get('/summary', requireRole('viewer'), async (req, res, next) => {
+  const ownerId = ownerFilterOf(req.authUser);
   const page = await readAllPages<{ id: string; decision_use_blocked_at: string | null }>((from, to) => {
     let cq = supabase.from('candidates').select('id, decision_use_blocked_at').order('id', { ascending: true });
-    if (req.authUser?.appRole === 'interviewer') cq = cq.eq('owner_id', req.authUser.id);
+    if (ownerId !== null) cq = cq.eq('owner_id', ownerId);
     return cq.range(from, to);
   }, CANDIDATE_MAX_PAGES);
   if (!page.ok) return next(page.error);
@@ -499,8 +502,8 @@ candidatesRouter.get('/summary', requireRole('viewer'), async (req, res, next) =
   });
 });
 
-// Who Christy scored on given IST days (M047, R68 follow-up): viewer and above, an interviewer's own
-// candidates only, the list's phone redaction and decision-use suppression. The rule, the one selected
+// Who Christy scored on given IST days (M047, R68 follow-up): viewer and above, the candidates the list
+// shows the caller, the list's phone redaction and decision-use suppression. The rule, the one selected
 // set behind both the counts and the rows, and the reads are in lib/candidate-scored.ts. No free-text
 // key, so a GET is right. No audit row, like the list. Any failed read is a 503, never zeros. Declared
 // before `/:id`, whose uuid check would otherwise answer it 400.
@@ -583,6 +586,7 @@ function projectAshbyJob(row: Record<string, unknown>): CandidateAshbyJob | null
 //
 // Declared before `/:id`, whose uuid param check would otherwise answer it 400.
 candidatesRouter.get('/ashby-jobs', requireRole('viewer'), async (req, res, next) => {
+  const ownerId = ownerFilterOf(req.authUser);
   const page = await readAllPages<Record<string, unknown>>((from, to) => {
     let q = supabase
       .from('ashby_job_mappings')
@@ -590,7 +594,7 @@ candidatesRouter.get('/ashby-jobs', requireRole('viewer'), async (req, res, next
       .is('archived_at', null)
       .order('created_at', { ascending: true })
       .order('id', { ascending: true });
-    if (req.authUser?.appRole === 'interviewer') q = q.eq('owner_id', req.authUser.id);
+    if (ownerId !== null) q = q.eq('owner_id', ownerId);
     return q.range(from, to);
   }, ASHBY_JOBS_MAX_PAGES);
   if (!page.ok) return next(page.error);
@@ -640,9 +644,8 @@ candidatesRouter.post(
         .from('candidates')
         .select('id, owner_id')
         .eq('id', req.params.id);
-      if (req.authUser?.appRole === 'interviewer') {
-        query = query.eq('owner_id', req.authUser.id);
-      }
+      const ownerId = ownerFilterOf(req.authUser);
+      if (ownerId !== null) query = query.eq('owner_id', ownerId);
       const { data: candidate, error: candidateError } = await query.maybeSingle();
       if (candidateError || !candidate) {
         res.status(404).json({ ok: false, error: 'candidate_not_found' });
@@ -847,11 +850,11 @@ candidatesRouter.get(
         }
       }
 
-      // The existing transcript route is deliberately admin-only. Only admins
-      // receive a link that the current route can actually open; other roles
-      // still get the complete attempt history without a false link.
+      // The transcript route (routes/screening.ts) opens to an admin and an
+      // interviewer. Only they receive a link the route can actually open; a
+      // viewer still gets the complete attempt history without a false link.
       const transcriptKind = new Map<string, 'none' | 'gate_only' | 'session'>();
-      if (user.appRole === 'admin' && sessionIds.length > 0) {
+      if (hasFullAccess(user.appRole) && sessionIds.length > 0) {
         const sawTurn = new Set<string>();
         const sawInterviewTurn = new Set<string>();
         // The classification only needs one row of each kind. Per-session
@@ -884,11 +887,11 @@ candidatesRouter.get(
           const evidenceSessionId = row.session_id ?? row.recording_session_id;
           const kind = evidenceSessionId ? (transcriptKind.get(evidenceSessionId) ?? 'none') : 'none';
           const parent = evidenceSessionId ? sessionLifecycle.get(evidenceSessionId) : undefined;
-          const interviewerCanReadSession = user.appRole !== 'interviewer'
+          const canReadSession = !isOwnerLimited(user.appRole)
             || (parent !== undefined && parent.ownerId === user.id);
           const parentLifecycleBlocked = parent === undefined
             || Boolean(parent.revokedAt || parent.deletedAt || parent.quarantined);
-          const recordingState = !interviewerCanReadSession || parentLifecycleBlocked || row.recording_quarantined || row.recording_deleted_at || row.egress_status === 'failed'
+          const recordingState = !canReadSession || parentLifecycleBlocked || row.recording_quarantined || row.recording_deleted_at || row.egress_status === 'failed'
             ? 'unavailable'
             : row.recording_ready && row.recording_object_key && row.recording_sha256
                 && row.recording_size_bytes && row.recording_content_type
@@ -911,7 +914,7 @@ candidatesRouter.get(
             end_detected_by_sweep: legConsentFacts.get(row.id)?.endDetectedBySweep === true,
             session_ended_at: parent?.status === 'completed' ? parent.endedAt : null,
           });
-          const recordingFacts = interviewerCanReadSession && recordingState !== 'unavailable'
+          const recordingFacts = canReadSession && recordingState !== 'unavailable'
             ? {
                 recorded_sec: timing.recorded_sec,
                 recorded_sec_estimated: timing.recorded_sec_estimated,
@@ -955,7 +958,7 @@ candidatesRouter.get(
               state: recordingState,
               // access_unavailable first: a caller who may not read the
               // session learns nothing about its recording's lifecycle.
-              reason: !interviewerCanReadSession
+              reason: !canReadSession
                 ? 'access_unavailable'
                 : row.recording_deleted_at || parent?.deletedAt
                   ? 'deleted'
@@ -971,14 +974,14 @@ candidatesRouter.get(
             },
             // Same rule as `recording.reason`: a caller who may not read the
             // session learns nothing about how its audio was captured.
-            consent_stage: interviewerCanReadSession
+            consent_stage: canReadSession
               ? attemptConsentStage(
                   row,
                   evidenceSessionId ? (parent ? parent.status : undefined) : undefined,
                   row.session_id ? (legConsentFacts.get(row.id) ?? NO_LEG_CONSENT_FACTS) : null,
                 )
               : null,
-            transcript: user.appRole === 'admin' && evidenceSessionId && kind !== 'none'
+            transcript: hasFullAccess(user.appRole) && evidenceSessionId && kind !== 'none'
               ? {
                   href: `/sessions/${evidenceSessionId}`,
                   scope: 'session',
@@ -1069,7 +1072,7 @@ candidatesRouter.post(
 );
 
 // 0114 (C8-C). Release a same-job duplicate-application hold. The same authz
-// as the manual phone request (interviewer, owner-scoped; admin unrestricted),
+// as the manual phone request (admin and interviewer, any candidate),
 // because releasing the hold is what lets that request's engagement proceed.
 // The engagement is resolved SERVER-SIDE from the candidate: the browser never
 // names one. A candidate row is one application, so normally exactly one held
@@ -1324,14 +1327,14 @@ candidatesRouter.delete(
   },
 );
 
-// M047: Hiku's own review of the candidate's phone screening call, for the candidate page. Admins only, like
-// the call's transcript. It changes nothing in the scorecard or in Ashby. 404 (a route that does not exist)
+// M047: Hiku's own review of the candidate's phone screening call, for the candidate page. Admins and
+// interviewers, like the call's transcript. It changes nothing in the scorecard or in Ashby. 404 (a route that does not exist)
 // while Ask Hiku (HIKU_ENABLED) or its reviews (HIKU_REVIEWS_ENABLED) are off, and the same 404 as an unknown
 // candidate outside the caller's scope. A restriction or erasure request, or no review: `none`; under an
 // appeal, with a review stored: `withheld`. All reading of the review is in lib/hiku/review/page.ts.
 candidatesRouter.get(
   '/:id/hiku-review',
-  requireRole('admin'),
+  requireRole('interviewer'),
   validateParams(candidateIdParamSchema),
   async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1360,8 +1363,8 @@ candidatesRouter.get(
 );
 
 // Phone-cycle history is deliberately a separate, bounded projection. It is
-// candidate-owned rather than a generic phone-calendar read, so the interviewer
-// ownership check happens before any service-role phone query.
+// addressed by candidate rather than a generic phone-calendar read, so the
+// candidate is resolved in the caller's scope before any service-role phone query.
 // M050 (ruling W15): the read-only WhatsApp panel. Same staff access as the page's phone attempts.
 // Our first messages and fixed replies are stored as codes and rendered here from texts.ts; the chat
 // words and the candidate's words are shown as text. An empty list when nothing exists.
@@ -1401,9 +1404,8 @@ candidatesRouter.get(
       .from('candidates')
       .select('id,owner_id')
       .eq('id', req.params.id);
-    if (req.authUser?.appRole === 'interviewer') {
-      candidateQuery = candidateQuery.eq('owner_id', req.authUser.id);
-    }
+    const ownerId = ownerFilterOf(req.authUser);
+    if (ownerId !== null) candidateQuery = candidateQuery.eq('owner_id', ownerId);
     const { data: candidate, error: candidateError } = await candidateQuery.maybeSingle();
     if (candidateError || !candidate) {
       res.status(404).json({ ok: false, error: 'candidate_not_found' });
@@ -1524,9 +1526,8 @@ candidatesRouter.post(
       .from('candidates')
       .select('id,owner_id')
       .eq('id', req.params.id);
-    if (req.authUser?.appRole === 'interviewer') {
-      candidateQuery = candidateQuery.eq('owner_id', req.authUser.id);
-    }
+    const ownerId = ownerFilterOf(req.authUser);
+    if (ownerId !== null) candidateQuery = candidateQuery.eq('owner_id', ownerId);
     const { data: candidate, error: candidateError } = await candidateQuery.maybeSingle();
     if (candidateError || !candidate) {
       res.status(404).json({ ok: false, error: 'candidate_not_found' });
@@ -1787,12 +1788,12 @@ async function waitingCallLink(candidateId: string): Promise<string | null> {
     ? (data[0] as { application_link_id: string }).application_link_id : null;
 }
 
-// A wrong-number cycle may be resumed only after an administrator verifies a
+// A wrong-number cycle may be resumed only after an admin or an interviewer verifies a
 // replacement number. The value is sent to the SQL boundary and never echoed,
 // logged or placed in an audit payload.
 candidatesRouter.post(
   '/:id/phone-number-verification',
-  requireRole('admin'),
+  requireRole('interviewer'),
   validateParams(candidateIdParamSchema),
   validateBody(phoneVerificationBodySchema),
   async (req, res) => {
@@ -1845,8 +1846,7 @@ candidatesRouter.post(
 );
 
 // Candidate detail incl. latest assessment + session list — viewer and above.
-// Interviewer sees only own records; admin sees all. The rule lives in
-// lib/candidate-scope.ts, which the business-impact list follows too (D-M031-5).
+// Which candidates a caller may open is lib/candidate-scope.ts's rule, which the business-impact list follows too (D-M031-5).
 candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdParamSchema), async (req, res) => {
   let q = supabase
     .from('candidates')
@@ -2083,10 +2083,10 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
       const words =
         wordCountsUsable && transcribedSessions.has(id) ? (wordsBySession.get(id) ?? 0) : null;
       const sessionFacts = recordedFacts?.get(id) ?? NULL_SESSION_RECORDED_FACTS;
-      // The recording rule of the attempt history: an interviewer who does
-      // not own the session learns nothing about its audio. The connected
-      // facts are call facts, like duration_sec, and stay.
-      const mayReadRecording = viewerRole !== 'interviewer'
+      // The recording rule of the attempt history: a caller who may not read
+      // the session learns nothing about its audio. The connected facts are
+      // call facts, like duration_sec, and stay.
+      const mayReadRecording = !isOwnerLimited(viewerRole)
         || (typeof row.owner_id === 'string' && row.owner_id === viewerId);
       return {
         ...row,

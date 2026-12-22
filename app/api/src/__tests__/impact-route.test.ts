@@ -30,6 +30,7 @@ import { candidateScope } from '../lib/candidate-scope.js';
 import {
   IMPACT_STEPS,
   impactProgressEnabled,
+  shapeImpactCandidates,
   type ImpactCandidatesInput,
   type ImpactRpcAnswer,
   type ImpactStore,
@@ -373,11 +374,13 @@ function scopedStore(): ImpactStore & { candidates: ReturnType<typeof vi.fn> } {
 }
 
 describe('GET /api/impact/candidates: who is listed', () => {
-  it('the candidate page\'s rule: an interviewer owns, every other role opens all', () => {
-    expect(candidateScope({ id: INTERVIEWER, appRole: 'interviewer' })).toEqual({ kind: 'owner', ownerId: INTERVIEWER });
+  it('the candidate page\'s rule: every staff role opens all (M056), an unknown role only its own', () => {
+    expect(candidateScope({ id: INTERVIEWER, appRole: 'interviewer' })).toEqual({ kind: 'all' });
+    expect(candidateScope({ id: INTERVIEWER, appRole: 'recruiter' as never })).toEqual({ kind: 'owner', ownerId: INTERVIEWER });
     expect(candidateScope({ id: ADMIN, appRole: 'admin' })).toEqual({ kind: 'all' });
     expect(candidateScope({ id: ADMIN, appRole: 'viewer' })).toEqual({ kind: 'all' });
-    expect(candidateScope(undefined)).toEqual({ kind: 'all' });
+    // Nobody signed in reaches nothing: an owner no candidate has.
+    expect(candidateScope(undefined)).toEqual({ kind: 'owner', ownerId: '00000000-0000-0000-0000-000000000000' });
   });
 
   it('GET /api/candidates/:id applies that same function (one rule, not two copies)', () => {
@@ -388,20 +391,15 @@ describe('GET /api/impact/candidates: who is listed', () => {
     expect(detail).not.toContain("appRole === 'interviewer'");
   });
 
-  it('an interviewer gets only their own candidates, the rest counted as hidden, and no hidden id anywhere', async () => {
+  it('an interviewer gets the admin\'s list, nothing hidden (M056)', async () => {
     const store = scopedStore();
     const res = await request(appWith('interviewer', store, { userId: INTERVIEWER })).get('/api/impact/candidates?step=came_in');
     expect(res.status).toBe(200);
-    expect(store.candidates).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'owner', ownerId: INTERVIEWER } }), true, NOW);
-    expect(res.body.total).toBe(2);
-    expect(res.body.hidden).toBe(4);
-    expect(res.body.rows.map((r: { candidateId: string }) => r.candidateId)).toEqual([FIXTURE[0].candidateId, FIXTURE[1].candidateId]);
-    const raw = JSON.stringify(res.body);
-    for (const hidden of FIXTURE.slice(2)) {
-      if (hidden.candidateId) expect(raw).not.toContain(hidden.candidateId);
-      if (hidden.name) expect(raw).not.toContain(hidden.name);
-      expect(raw).not.toContain(hidden.externalApplicationId);
-    }
+    expect(store.candidates).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'all' } }), true, NOW);
+    expect(res.body).toMatchObject({ total: 6, hidden: 0 });
+    expect(res.body.rows.map((r: { candidateId: string | null }) => r.candidateId)).toEqual(FIXTURE.map((a) => a.candidateId));
+    const asAdmin = await request(appWith('admin', scopedStore())).get('/api/impact/candidates?step=came_in');
+    expect(res.body).toEqual(asAdmin.body);
     expect(validateNamed(res.body, 'ImpactCandidatesResponse', SPEC)).toEqual([]);
   });
 
@@ -416,14 +414,11 @@ describe('GET /api/impact/candidates: who is listed', () => {
     expect(validateNamed(res.body, 'ImpactCandidatesResponse', SPEC)).toEqual([]);
   });
 
-  it('a row with no candidate record never reaches an interviewer, even if the database sent one (503)', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const store = pgStore({
-      candidates: vi.fn(async () => ({ ...clone(PG.candidatesAllCameIn), rows: [{ ...clone((PG.candidatesAllHired.rows as unknown[])[0] as object), candidateId: null, name: null }] })),
-    });
-    const res = await request(appWith('interviewer', store, { userId: INTERVIEWER })).get('/api/impact/candidates?step=came_in');
-    expect(res.status).toBe(503);
-    expect(res.body).toEqual({ ok: false, error: 'impact_unavailable' });
+  it('a row with no candidate record is refused for an owner-limited caller, even if the database sent one', () => {
+    // No staff role is owner-limited since M056, so this is the shaper's own rule, not a route's answer.
+    const answer = { ...clone(PG.candidatesAllCameIn), rows: [{ ...clone((PG.candidatesAllHired.rows as unknown[])[0] as object), candidateId: null, name: null }] };
+    expect(() => shapeImpactCandidates(answer, false)).toThrow(/scope/);
+    expect(shapeImpactCandidates(answer, true).rows).toHaveLength(1);
   });
 
   it('a row carries the contract\'s eleven fields and nothing else: no email, phone, Ashby id or free text', async () => {
@@ -472,7 +467,7 @@ describe('GET /api/impact/candidates: the audit row', () => {
     expect(entries[0]).toMatchObject({ event: 'resource.list', userId: INTERVIEWER, userRole: 'interviewer' });
     expect(entries[0].metadata).toEqual({
       resource: 'impact_candidates', job_mapping_id: MAPPING, from: '2026-09-01', to: '2026-11-10',
-      verdict: 'select', outcome: 'r1', scope: 'owner', page: 1, page_size: 50, total: 2, hidden: 4, returned: 2,
+      verdict: 'select', outcome: 'r1', scope: 'all', page: 1, page_size: 50, total: 6, hidden: 0, returned: 6,
     });
     const raw = JSON.stringify(entries[0]);
     for (const a of FIXTURE) {

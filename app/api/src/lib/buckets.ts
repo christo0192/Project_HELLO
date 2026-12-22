@@ -104,7 +104,7 @@ export function isStaffReader(req: Request): boolean {
   return !!user && user.shared !== true && (user.appRole === 'admin' || user.appRole === 'interviewer');
 }
 
-/** An interviewer adds only their own candidates; everyone else is unscoped. */
+/** Whose candidates the caller may add: null for everyone's, which is every staff role (lib/candidate-scope.ts). */
 export function scopeOwner(req: Request): string | null {
   const scope = candidateScope(req.authUser);
   return scope.kind === 'owner' ? scope.ownerId : null;

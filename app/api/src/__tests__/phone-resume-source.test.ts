@@ -477,11 +477,11 @@ describe('role-based redaction', () => {
     parsed: { name: 'Ada', phone: '+91 98765-43210', skills: [] },
   };
 
-  it('admin sees every carrier', () => {
-    expect(redactCandidatePhone({ ...row }, 'admin')).toEqual(row);
+  it.each(['admin', 'interviewer'])('%s sees every carrier (an interviewer since M056)', (role) => {
+    expect(redactCandidatePhone({ ...row }, role)).toEqual(row);
   });
 
-  it.each(['viewer', 'interviewer', undefined, null, 'some-unknown-role'])(
+  it.each(['viewer', undefined, null, 'some-unknown-role'])(
     'role %s receives no number through ANY of the three carriers',
     (role) => {
       const out = redactCandidatePhone({ ...row }, role as string) as Record<string, unknown>;
@@ -527,7 +527,8 @@ describe('role-based redaction', () => {
   it('redactPhoneView withholds both string forms and keeps the boolean', () => {
     const phone = { raw: '9876543210', e164: '+919876543210', valid: true };
     expect(redactPhoneView(phone, 'admin')).toEqual(phone);
-    expect(redactPhoneView(phone, 'interviewer')).toEqual({ raw: null, e164: null, valid: true });
+    expect(redactPhoneView(phone, 'interviewer')).toEqual(phone);
+    expect(redactPhoneView(phone, 'viewer')).toEqual({ raw: null, e164: null, valid: true });
     expect(redactPhoneView({ raw: 'x', e164: null, valid: false }, 'viewer'))
       .toEqual({ raw: null, e164: null, valid: false });
   });

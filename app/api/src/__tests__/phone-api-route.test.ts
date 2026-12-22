@@ -337,15 +337,39 @@ describe('role scoping', () => {
     }
   });
 
-  it('interviewers may NOT write — every mutation is admin-only', async () => {
+  it('interviewers may NOT create an appointment here, or stop and start dialling: those are admin-only', async () => {
     const write = fakeStores();
-    for (const [method, path, body] of WRITES) {
+    const adminOnly = WRITES.filter(([method]) => method === 'post');
+    expect(adminOnly.map(([, path]) => path)).toEqual(['/api/phone/appointments', '/api/phone/halt', '/api/phone/halt/clear']);
+    for (const [method, path, body] of adminOnly) {
       const agent = request(appWith('interviewer', { stores: write.store, readStore: fakeReadStore().store }));
       const res = await (agent as never as Record<string, Function>)[method](path).send(body);
       expect(res.status, `${method} ${path}`).toBe(403);
     }
     // The gate runs BEFORE any delegation: nothing reached the substrate.
     expect(write.calls).toEqual([]);
+  });
+
+  it('interviewers may move and cancel an appointment, with the call an admin\'s request makes (M056)', async () => {
+    const callsAs = async (role: string) => {
+      const write = fakeStores();
+      for (const [method, path, body] of WRITES.filter(([m]) => m === 'patch' || m === 'delete')) {
+        const agent = request(appWith(role, { stores: write.store, readStore: fakeReadStore().store }));
+        const res = await (agent as never as Record<string, Function>)[method](path).send(body);
+        expect(res.status, `${role} ${method} ${path}`).toBe(200);
+      }
+      return write.calls;
+    };
+    const asInterviewer = await callsAs('interviewer');
+    expect(asInterviewer.length).toBeGreaterThanOrEqual(2);
+    expect(asInterviewer).toEqual(await callsAs('admin'));
+    // A viewer still may not, and nothing reaches the substrate.
+    const viewer = fakeStores();
+    for (const [method, path, body] of WRITES) {
+      const agent = request(appWith('viewer', { stores: viewer.store, readStore: fakeReadStore().store }));
+      expect((await (agent as never as Record<string, Function>)[method](path).send(body)).status, `${method} ${path}`).toBe(403);
+    }
+    expect(viewer.calls).toEqual([]);
   });
 
   it('admins may write', async () => {

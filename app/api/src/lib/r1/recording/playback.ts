@@ -4,10 +4,11 @@
  *
  * Expected conditions are NOT errors: a recording that is still being written, failed, or erased
  * comes back as a normal result carrying a `state` and no URL, so the player can say so. Only
- * "not yours" (uniform 403, also for a missing round, so existence cannot be probed), "not found",
+ * "not allowed" (403), "not found",
  * and storage trouble are error results.
  *
- *   1. the actor is active and may read the round's candidate (access.ts)       else forbidden
+ *   1. the actor is active and a staff role (access.ts)                          else forbidden
+ *      and the round exists                                                     else not_found
  *   2. the session is an attempt of THIS round (never trust one id alone)       else not_found
  *   3. the row's state decides whether there is anything to play
  *   4. ready | partial: HEAD every deliverable. 404 -> `failed/object_missing`, an ETag different
@@ -21,7 +22,7 @@
  */
 
 import type { R1DbClient } from '../../../services/r1-assessment.js';
-import { staffMayReadCandidate, seesEveryCandidate, type R1StaffActor } from './access.js';
+import { staffMayPlayRecordings, type R1StaffActor } from './access.js';
 import type { R1RecordingConfig } from './config.js';
 import { OGG_CONTENT_TYPE, isUnderPrefix, mp4ContentType } from './keys.js';
 import {
@@ -46,7 +47,7 @@ export interface R1RecordingPlayback extends R1RecordingSummary {
 
 export type R1PlaybackResult =
   | { readonly kind: 'ok'; readonly body: R1RecordingPlayback }
-  /** Uniform 403: not allowed, or (for an interviewer) the round does not exist. */
+  /** Not an active staff member. */
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'not_found' }
   /** The object store could not answer, or is not configured: no URL. */
@@ -97,16 +98,13 @@ export async function resolvePlayback(
 ): Promise<R1PlaybackResult> {
   try {
     const clock = deps.now ?? ((): Date => new Date());
-    if (!actor.active) return { kind: 'forbidden' };
+    if (!staffMayPlayRecordings(actor)) return { kind: 'forbidden' };
 
     // 1. The round and the candidate it belongs to.
     const { data: round, error: roundError } = await deps.db.from('interview_rounds').select('id,candidate_id').eq('id', roundId).maybeSingle();
     if (roundError) return { kind: 'error' };
     const candidateId = (round as { candidate_id?: unknown } | null)?.candidate_id;
-    if (!round || typeof candidateId !== 'string') return seesEveryCandidate(actor) ? { kind: 'not_found' } : { kind: 'forbidden' };
-    const access = await staffMayReadCandidate(deps.db, actor, candidateId);
-    if (access === 'denied') return { kind: 'forbidden' };
-    if (access === 'unavailable') return { kind: 'error' };
+    if (!round || typeof candidateId !== 'string') return { kind: 'not_found' };
 
     // 2. The session must be an attempt of THIS round.
     const { data: attempt, error: attemptError } = await deps.db

@@ -220,7 +220,7 @@ describe('who may do what', () => {
     expect(calls.find((c) => c[0] === 'conversationList')![1][0]).toBeNull();
   });
 
-  it('an interviewer: reads scoped to their own candidates; invites only their own; no switches or answers', async () => {
+  it('an interviewer: page reads scoped to their own candidates; invites anyone\'s (M056); no switches or answers', async () => {
     const { store, calls } = fakeStore();
     const app = appAs(AS.interviewer, store);
     await request(app).get('/api/whatsapp/conversations?bot=lexy&needs_team=true');
@@ -232,20 +232,22 @@ describe('who may do what', () => {
     await request(app).get(`/api/whatsapp/lexy/eligible?job_mapping_id=${JOB}`);
     expect(calls.find((c) => c[0] === 'lexyEligible')![1].slice(0, 2)).toEqual([JOB, INTERVIEWER]);
 
-    // Someone else's candidate answers exactly like a link that does not exist, and never reaches SQL.
-    const inv = await request(app).post('/api/whatsapp/lexy/invites').send({ application_link_ids: [LINK_MINE, LINK_OTHER] });
+    // Someone else's candidate is invited too; only a link that does not exist is refused.
+    const LINK_NONE = '0e000000-0000-4000-8000-0000000000ff';
+    const inv = await request(app).post('/api/whatsapp/lexy/invites').send({ application_link_ids: [LINK_MINE, LINK_OTHER, LINK_NONE] });
     expect(inv.status).toBe(200);
     expect(inv.body.results).toEqual([
       { application_link_id: LINK_MINE, outcome: 'queued', code: null, invite_id: INVITE },
-      { application_link_id: LINK_OTHER, outcome: 'refused', code: 'not_found', invite_id: null },
+      { application_link_id: LINK_OTHER, outcome: 'queued', code: null, invite_id: INVITE },
+      { application_link_id: LINK_NONE, outcome: 'refused', code: 'not_found', invite_id: null },
     ]);
     const req = calls.find((c) => c[0] === 'lexyRequest')![1];
-    expect(req.slice(0, 4)).toEqual([[{ application_link_id: LINK_MINE }], 'bulk', INTERVIEWER, true]);
+    expect(req.slice(0, 4)).toEqual([[{ application_link_id: LINK_MINE }, { application_link_id: LINK_OTHER }], 'bulk', INTERVIEWER, true]);
 
-    const onlyOther = fakeStore();
-    const r2 = await request(appAs(AS.interviewer, onlyOther.store)).post('/api/whatsapp/lexy/invites').send({ application_link_ids: [LINK_OTHER] });
-    expect(r2.body.results).toEqual([{ application_link_id: LINK_OTHER, outcome: 'refused', code: 'not_found', invite_id: null }]);
-    expect(onlyOther.calls.filter((c) => c[0] === 'lexyRequest')).toEqual([]);
+    const onlyMissing = fakeStore();
+    const r2 = await request(appAs(AS.interviewer, onlyMissing.store)).post('/api/whatsapp/lexy/invites').send({ application_link_ids: [LINK_NONE] });
+    expect(r2.body.results).toEqual([{ application_link_id: LINK_NONE, outcome: 'refused', code: 'not_found', invite_id: null }]);
+    expect(onlyMissing.calls.filter((c) => c[0] === 'lexyRequest')).toEqual([]);
 
     for (const [p, b] of [
       ['/api/whatsapp/switches', { switch: 'lexy_manual', on: true, expected_version: 7 }],
@@ -257,15 +259,17 @@ describe('who may do what', () => {
     }
   });
 
-  it('an interviewer on someone else\'s candidate: the panel is 404 and nothing is read', async () => {
+  it('an interviewer reads the panel of someone else\'s candidate (M056); a missing candidate is 404 and nothing is read', async () => {
     let rpcs = 0;
     db.rpc = () => { rpcs += 1; return { data: { first_name: 'X', threads: [] }, error: null }; };
     const { store } = fakeStore();
     const app = appAs(AS.interviewer, store);
-    expect((await request(app).get(`/api/candidates/${CAND_OTHER}/whatsapp`)).status).toBe(404);
+    expect((await request(app).get('/api/candidates/0c000000-0000-4000-8000-0000000000ff/whatsapp')).status).toBe(404);
     expect(rpcs).toBe(0);
-    expect((await request(app).get(`/api/candidates/${CAND_MINE}/whatsapp`)).status).toBe(200);
+    expect((await request(app).get(`/api/candidates/${CAND_OTHER}/whatsapp`)).status).toBe(200);
     expect(rpcs).toBe(1);
+    expect((await request(app).get(`/api/candidates/${CAND_MINE}/whatsapp`)).status).toBe(200);
+    expect(rpcs).toBe(2);
   });
 
   it('an admin: switches by family with compare-and-set; conflicts and refusals are plain codes', async () => {

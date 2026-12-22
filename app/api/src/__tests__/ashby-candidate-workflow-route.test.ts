@@ -7,9 +7,8 @@
  * ownership rule. The tests below are the negative controls that keep it that
  * way:
  *   - the global auth contract rejects an unauthenticated caller;
- *   - an interviewer cannot read another owner's candidate, and the denial is
- *     byte-identical to "unknown candidate" so neither the candidate nor the
- *     workflow can be enumerated;
+ *   - an interviewer reads any candidate's workflow, whoever owns it (M056), and
+ *     an unknown candidate is one 404 body that names nothing;
  *   - a malformed id is rejected before any database work;
  *   - a non-Ashby candidate is a truthful 200 `workflow: null`, not an error;
  *   - a database failure is a sanitized 500 — never a false 404 and never a
@@ -85,8 +84,8 @@ function chainable(value: unknown): any {
 }
 
 /**
- * Candidates table fake that applies the interviewer `owner_id` filter exactly
- * as PostgREST would, so ownership denial is exercised the production way.
+ * Candidates table fake that applies an `owner_id` filter exactly as PostgREST
+ * would, so a route that wrongly scoped a staff role would answer 404 here.
  */
 function candidatesTable(ownerId: string, opts: { error?: unknown } = {}) {
   const builder: any = {
@@ -200,7 +199,7 @@ describe('GET /api/candidates/:id/ashby-workflow — access', () => {
     expect(res.status).toBe(403);
   });
 
-  it('denies an interviewer another owner’s candidate, indistinguishably from unknown', async () => {
+  it('serves an interviewer another owner’s candidate (M056), and answers an unknown one the admin’s 404', async () => {
     mockFrom.mockImplementation((table: string) => {
       if (table === 'candidates') return candidatesTable(OTHER_RECRUITER_ID);
       throw new Error(`unexpected table ${table}`);
@@ -208,26 +207,27 @@ describe('GET /api/candidates/:id/ashby-workflow — access', () => {
     const unowned = await request(makeApp(makeUser('interviewer')))
       .get(`/api/candidates/${CANDIDATE_ID}/ashby-workflow`)
       .set(AUTH);
+    expect(unowned.status).toBe(200);
+    expect(unowned.body).toEqual({ ok: true, workflow: WORKFLOW });
 
-    // "Unknown candidate" for an admin: no row matches at all.
+    // "Unknown candidate": no row matches at all.
     mockFrom.mockImplementation((table: string) => {
       if (table === 'candidates') {
         return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
       }
       throw new Error(`unexpected table ${table}`);
     });
-    const unknown = await request(makeApp(makeUser('admin')))
-      .get(`/api/candidates/${OTHER_CANDIDATE_ID}/ashby-workflow`)
-      .set(AUTH);
-
-    for (const res of [unowned, unknown]) {
-      expect(res.status).toBe(404);
-      expect(res.body).toEqual(CANDIDATE_NOT_FOUND);
+    for (const role of ['admin', 'interviewer'] as const) {
+      const unknown = await request(makeApp(makeUser(role)))
+        .get(`/api/candidates/${OTHER_CANDIDATE_ID}/ashby-workflow`)
+        .set(AUTH);
+      expect(unknown.status, role).toBe(404);
+      expect(unknown.body, role).toEqual(CANDIDATE_NOT_FOUND);
+      // The 404 leaks neither the candidate id nor whether a workflow exists.
+      const body = JSON.stringify(unknown.body);
+      expect(body).not.toContain(OTHER_CANDIDATE_ID);
+      expect(body).not.toMatch(/workflow|lifecycle|ashby|email|phone|name/i);
     }
-    // The denial leaks neither the candidate id nor whether a workflow exists.
-    const body = JSON.stringify(unowned.body);
-    expect(body).not.toContain(CANDIDATE_ID);
-    expect(body).not.toMatch(/workflow|lifecycle|ashby|email|phone|name/i);
   });
 
   it('rejects a malformed candidate id before touching the database', async () => {
@@ -772,15 +772,21 @@ describe('GET /api/integrations/ashby/review/:applicationLinkId/workflow', () =>
     expect(store.calls.some((c) => c.by === 'candidate')).toBe(false);
   });
 
-  it('applies the same ownership denial and the same link 404 body', async () => {
+  it('serves an interviewer another owner’s application (M056), and keeps the link 404 body for a missing one', async () => {
+    let linked = true;
     mockFrom.mockImplementation((table: string) => {
       if (table === 'candidates') return candidatesTable(OTHER_RECRUITER_ID);
-      if (table === 'ashby_application_links') return chainable({ data: { candidate_id: CANDIDATE_ID }, error: null });
+      if (table === 'ashby_application_links') return chainable({ data: linked ? { candidate_id: CANDIDATE_ID } : null, error: null });
       throw new Error(`unexpected table ${table}`);
     });
-    const res = await request(makeApp(makeUser('interviewer')))
+    const get = () => request(makeApp(makeUser('interviewer')))
       .get(`/api/integrations/ashby/review/${LINK_ID}/workflow`)
       .set(AUTH);
+    const open = await get();
+    expect(open.status).toBe(200);
+    expect(open.body).toEqual({ ok: true, workflow: WORKFLOW });
+    linked = false;
+    const res = await get();
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: 'application_link_not_found' });
     expect(JSON.stringify(res.body)).not.toContain(CANDIDATE_ID);

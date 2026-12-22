@@ -7,12 +7,12 @@
  * recruiter-auth + viewer-read-only middleware and the same rate limiter as
  * every other candidate read.
  *
- * Access rules are the EXISTING ones, re-applied verbatim — this route grants
- * no new privilege:
+ * Access rules are those of the candidate page, re-applied verbatim — this
+ * route grants no new privilege:
  *   - viewer role or above (viewers read everything, as they do on /api/candidates);
- *   - an interviewer sees only candidates they own (`owner_id = auth user`);
- *   - a malformed id, an unknown candidate and an unowned candidate all return
- *     one identical 404 body, so the surface cannot be used to learn that a
+ *   - every staff role sees every candidate (lib/rbac.ts isOwnerLimited);
+ *   - a malformed id, an unknown candidate and one outside the caller's scope
+ *     all return one identical 404 body, so the surface cannot be used to learn that a
  *     candidate — or an Ashby workflow — exists. (The body matches the miss
  *     body of GET /api/candidates/:id; that route answers a MALFORMED id with
  *     a 400 validation error instead, which this route deliberately does not —
@@ -31,7 +31,7 @@
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { requireRole } from '../lib/rbac.js';
+import { ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { uuidSchema } from '../schemas/common.js';
 import {
   createCandidateWorkflowStore,
@@ -90,11 +90,10 @@ export function createAshbyCandidateWorkflowRouter(deps: AshbyCandidateWorkflowD
         return;
       }
 
-      // Re-apply the candidates-route scope: interviewers only own records.
+      // Re-apply the candidates-route scope.
       let q = supabase.from('candidates').select('id').eq('id', parsed.data);
-      if (req.authUser?.appRole === 'interviewer') {
-        q = q.eq('owner_id', req.authUser.id);
-      }
+      const ownerId = ownerFilterOf(req.authUser);
+      if (ownerId !== null) q = q.eq('owner_id', ownerId);
       const { data: candidate, error } = await q.maybeSingle();
       if (error) {
         next(new Error('failed to resolve candidate'));
