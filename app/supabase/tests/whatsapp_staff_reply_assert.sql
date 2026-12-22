@@ -11,7 +11,8 @@
 -- and the Lexy invite lock (NOWAIT); S5 double click; S6 rate limits; S7 the text rule; S8 the write
 -- and the signature; S9 stale view; S10 the bots stay quiet (STOP and buttons still act); S11 hand back,
 -- expiry, switch off; S12 the outbox path (claim, window, settle); S13 the panel view; S14 no fixed
--- fallback while quiet (chat off or limited), hand back drops a pending turn.
+-- fallback while quiet (chat off or limited, or no reply context on a number with a quiet thread), hand
+-- back drops a pending turn.
 -- All people, numbers and ids are invented.
 -- =====================================================================
 
@@ -414,6 +415,10 @@ begin
     ('phone_rlm', 'Call 98765' || chr(8207) || '43210', null, 'contact_in_text'),
     ('phone_alm', 'Call 98765' || chr(1564) || '43210', null, 'contact_in_text'),
     ('link_fullwidth', 'See ｗｗｗ．example', null, 'link_not_allowed'),
+    ('link_dotted_capital_i', 'See w' || chr(304) || 'ki.com', null, 'link_not_allowed'),
+    ('link_dotted_capital_i_upper', 'See W' || chr(304) || 'K' || chr(304) || '.COM', null, 'link_not_allowed'),
+    ('dotless_i_ok', 'See w' || chr(305) || 'ki.com', null, null),
+    ('link_fullwidth_domain', 'See ｗｉｋｉ．ｃｏｍ', null, 'link_not_allowed'),
     ('date_time_ok', 'Your interview is on 23.12.2026 10.30 IST', null, null),
     ('date_slash_ok', 'Slot: 23/12/2026 at 4:30 pm', null, null),
     ('iso_date_ok', 'On 2026-12-23 at 10:30', null, null),
@@ -793,6 +798,77 @@ begin
   perform screening_v2.whatsapp_staff_handback(q, _ws.ta(1), null, _ws.at(4, 12));
   select * into inv from screening_v2.whatsapp_lexy_invites where thread_id = q;
   perform _ws.ok(s, 'lexy_handback_drops_pending', inv.chat_pending_at is null);
+end;
+$$;
+
+-- Re-review major 1: no reply context on a number with two or more threads written to in 7 days is
+-- `ambiguous` (the inbound picks the newest-written thread). While ANY thread of the number is quiet it
+-- gets no fixed fallback and the quiet thread is flagged; with none quiet the fallback is today's.
+-- Thread p_thread's candidate gets p_as's number (the same person on two applications or two bots).
+create function _ws.same_number(p_thread uuid, p_as uuid, p_out timestamptz) returns void language sql as $$
+  update screening_v2.candidates
+     set phone_e164 = (select k.phone_e164 from screening_v2.whatsapp_threads t
+                         join screening_v2.candidates k on k.id = t.candidate_id where t.id = p_as)
+   where id = (select candidate_id from screening_v2.whatsapp_threads where id = p_thread);
+  update screening_v2.whatsapp_threads
+     set recipient_sha256 = (select recipient_sha256 from screening_v2.whatsapp_threads where id = p_as),
+         last_outbound_at = p_out
+   where id = p_thread;
+$$;
+do $$
+declare s constant text := 'S14_quiet_ambiguous'; q uuid; w uuid; v jsonb; a text;
+begin
+  -- The review's input: TA replies on q (the newest written), the candidate types without quoting.
+  q := _ws.christy(252, _ws.at(6, -10));
+  w := _ws.christy(253, _ws.at(6, -10));
+  perform _ws.same_number(q, q, _ws.at(6, -30));
+  perform _ws.same_number(w, q, _ws.at(6, -40));
+  perform _ws.ok(s, 'reply_newest', _ws.code(q, 'The role is in the Pune office.', _ws.at(6)) = 'ok');
+  update screening_v2.whatsapp_threads set needs_team = false where id in (q, w);
+  v := _ws.inbound_chat(q, 'text', 'other', 'is it WFH?', _ws.at(6, 5), false);
+  perform _ws.ok(s, 'text_kept', v -> 'actions' ->> 'kept' = '1', v::text);
+  perform _ws.ok(s, 'text_no_fallback', _ws.replies(q, array['fallback', 'fallback_buttons']) = 0
+                 and _ws.replies(w, array['fallback', 'fallback_buttons']) = 0);
+  perform _ws.ok(s, 'text_needs_team', (_ws.thr(q)).needs_team);
+  v := _ws.inbound_chat(q, 'media', null, null, _ws.at(6, 6), false);
+  perform _ws.ok(s, 'media_kept', v -> 'actions' ->> 'kept' = '1'
+                 and _ws.replies(q, array['fallback', 'fallback_buttons', 'media']) = 0, v::text);
+  -- The quiet thread is the OLDER one: the message lands on the newest, still no fallback, both flagged.
+  q := _ws.christy(254, _ws.at(6, -10));
+  w := _ws.christy(255, _ws.at(6, -10));
+  perform _ws.same_number(q, q, _ws.at(6, -30));
+  perform _ws.same_number(w, q, _ws.at(6, -40));
+  perform _ws.ok(s, 'reply_older', _ws.code(w, 'Hello from the team', _ws.at(6, 1)) = 'ok');
+  update screening_v2.whatsapp_threads set needs_team = false where id in (q, w);
+  v := _ws.inbound_chat(q, 'text', 'other', 'is it WFH?', _ws.at(6, 7), false);
+  perform _ws.ok(s, 'older_kept', v -> 'actions' ->> 'kept' = '1'
+                 and _ws.replies(q, array['fallback', 'fallback_buttons']) = 0
+                 and _ws.replies(w, array['fallback', 'fallback_buttons']) = 0, v::text);
+  perform _ws.ok(s, 'older_flagged', (_ws.thr(w)).needs_team and (_ws.thr(q)).needs_team);
+  -- The twin: two threads on one number, nobody replied: today's fixed fallback, unchanged.
+  q := _ws.christy(256, _ws.at(6, -10));
+  w := _ws.christy(257, _ws.at(6, -10));
+  perform _ws.same_number(q, q, _ws.at(6, -30));
+  perform _ws.same_number(w, q, _ws.at(6, -40));
+  v := _ws.inbound_chat(q, 'text', 'other', 'is it WFH?', _ws.at(6, 8), false);
+  perform _ws.ok(s, 'twin_fallback', v -> 'actions' ->> 'fallback' = '1' and _ws.replies(q, array['fallback']) = 1
+                 and _ws.replies(w, array['fallback', 'fallback_buttons']) = 0, v::text);
+  -- Lexy: two Lexy invites on one number (the apply action as the inbound calls it with `ambiguous`).
+  q := _ws.lexy(258, _ws.at(6, -10));
+  w := _ws.lexy(259, _ws.at(6, -10));
+  perform _ws.same_number(q, q, _ws.at(6, -30));
+  perform _ws.same_number(w, q, _ws.at(6, -40));
+  perform _ws.ok(s, 'lexy_reply_older', _ws.code(w, 'Hello from the team', _ws.at(6, 2)) = 'ok');
+  update screening_v2.whatsapp_threads set needs_team = false where id in (q, w);
+  a := screening_v2.whatsapp_lexy_apply_action(q, 'ambiguous', 'text', _ws.at(6, 9), false, false, _ws.at(6, 9));
+  perform _ws.ok(s, 'lexy_kept', a = 'kept' and _ws.replies(q, array['lexy_fallback']) = 0
+                 and (_ws.thr(w)).needs_team, coalesce(a, 'null'));
+  q := _ws.lexy(260, _ws.at(6, -10));
+  w := _ws.lexy(261, _ws.at(6, -10));
+  perform _ws.same_number(q, q, _ws.at(6, -30));
+  perform _ws.same_number(w, q, _ws.at(6, -40));
+  a := screening_v2.whatsapp_lexy_apply_action(q, 'ambiguous', 'text', _ws.at(6, 9), false, false, _ws.at(6, 9));
+  perform _ws.ok(s, 'lexy_twin_fallback', a = 'fallback' and _ws.replies(q, array['lexy_fallback']) = 1, coalesce(a, 'null'));
 end;
 $$;
 

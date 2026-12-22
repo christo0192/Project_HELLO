@@ -68,7 +68,9 @@ export function staffReplyProblem(text: string, bookUrl: string | null): StaffRe
   if (v === '') return 'empty';
   if ([...v].length > STAFF_REPLY_MAX) return 'too_long';
   if (BAD_CHARACTERS.test(v)) return 'bad_characters';
-  let n = v.normalize('NFKC').toLowerCase().replace(ZERO_WIDTH, '');
+  // U+0130 (capital I with a dot) folds to a plain "i" as Postgres lower() does; JavaScript's
+  // toLowerCase gives "i" + U+0307, whose dot would split "wİki.com" out of the link rule.
+  let n = v.normalize('NFKC').replace(/\u0130/g, 'i').toLowerCase().replace(ZERO_WIDTH, '');
   if (bookUrl !== null && bookUrl !== '') n = n.replace(exactUrl(bookUrl), ' ');
   if (EMAIL.test(n) || PHONE.test(n.replace(DATE, ' ').replace(TIME, ' '))) return 'contact_in_text';
   if (LINK.test(n) || BARE_DOMAIN.test(n)) return 'link_not_allowed';

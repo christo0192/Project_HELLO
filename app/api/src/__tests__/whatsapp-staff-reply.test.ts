@@ -41,6 +41,11 @@ const TABLE: [string, string, string | null, string | null][] = [
   ['phone_rlm', `Call 98765${chr(8207)}43210`, null, 'contact_in_text'],
   ['phone_alm', `Call 98765${chr(1564)}43210`, null, 'contact_in_text'],
   ['link_fullwidth', 'See ｗｗｗ．example', null, 'link_not_allowed'],
+  // Re-review major 2: U+0130 folds to a plain "i" in both (Postgres lower()); U+0131 stays itself.
+  ['link_dotted_capital_i', `See w${chr(0x130)}ki.com`, null, 'link_not_allowed'],
+  ['link_dotted_capital_i_upper', `See W${chr(0x130)}K${chr(0x130)}.COM`, null, 'link_not_allowed'],
+  ['dotless_i_ok', `See w${chr(0x131)}ki.com`, null, null],
+  ['link_fullwidth_domain', 'See ｗｉｋｉ．ｃｏｍ', null, 'link_not_allowed'],
   ['date_time_ok', 'Your interview is on 23.12.2026 10.30 IST', null, null],
   ['date_slash_ok', 'Slot: 23/12/2026 at 4:30 pm', null, null],
   ['iso_date_ok', 'On 2026-12-23 at 10:30', null, null],
