@@ -195,17 +195,30 @@ export const COMMITMENT_PHRASES = [
 /** Currency codes that make a figure (currency signs are any Unicode currency symbol, \p{Sc}). */
 export const CURRENCY_CODES = ['rs', 'inr', 'usd', 'eur', 'gbp', 'aed', 'sgd', 'cad', 'aud'] as const;
 
-/** Number words; followed by a `FIGURE_UNITS` word they make a figure ("sixty days", "five lakh"). */
+/**
+ * Number words; followed by a `PAY_UNITS` word they make a pay figure ("five lakh"), followed by a
+ * `TIME_UNITS` word another figure ("sixty days").
+ */
 export const NUMBER_WORDS = [
   'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
   'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
   'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundred', 'thousand',
 ] as const;
 
-/** Pay and time units that make a figure after a number word (space or hyphen between). */
-export const FIGURE_UNITS = [
-  'lakh', 'lakhs', 'lac', 'lacs', 'lpa', 'crore', 'crores', 'k', 'thousand', 'thousands',
-  'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years',
+/**
+ * Pay units (amendment A1b): after a number in digits (spaces, a hyphen or nothing between:
+ * "15 lakh", "12LPA", "50k") or a number word (space or hyphen between: "five lakh") they make a
+ * PAY FIGURE, refused in every sentence.
+ */
+export const PAY_UNITS = ['lakh', 'lakhs', 'lac', 'lacs', 'lpa', 'crore', 'crores', 'k'] as const;
+
+/**
+ * Time units (amendment A1b): after a number word (space or hyphen between: "sixty days",
+ * "five thousand") they make an OTHER FIGURE, like any digit: refused only in a sentence that also
+ * has a pay or date word or a notice phrase.
+ */
+export const TIME_UNITS = [
+  'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'thousand', 'thousands',
 ] as const;
 
 /** Promises, refused in every sentence. */
@@ -229,15 +242,35 @@ const PAY_DATE_RE = wordListRe([...PAY_DATE_WORDS, ...NOTICE_PHRASES]);
 const OFFER_RE = wordListRe(OFFER_PHRASES);
 const COMMITMENT_RE = wordListRe(COMMITMENT_PHRASES);
 const CURRENCY_CODE_RE = wordListRe(CURRENCY_CODES);
-const NUMBER_UNIT_RE = new RegExp(
-  String.raw`\b(?:` + NUMBER_WORDS.join('|') + String.raw`)[\s-]+(?:` + FIGURE_UNITS.join('|') + String.raw`)\b`,
+const PAY_UNIT_ALT = PAY_UNITS.join('|');
+const NUMBER_WORD_ALT = NUMBER_WORDS.join('|');
+// Digits (with "," or "." inside, "12.5", "1,50,000") then optional spaces or a hyphen, then a pay
+// unit; or a number word, a space or hyphen, then a pay unit.
+const DIGITS_PAY_UNIT_RE = new RegExp(String.raw`\p{Nd}[\p{Nd},.]*[\s-]*(?:` + PAY_UNIT_ALT + String.raw`)\b`, 'u');
+const WORD_PAY_UNIT_RE = new RegExp(String.raw`\b(?:` + NUMBER_WORD_ALT + String.raw`)[\s-]+(?:` + PAY_UNIT_ALT + String.raw`)\b`, 'u');
+const WORD_TIME_UNIT_RE = new RegExp(
+  String.raw`\b(?:` + NUMBER_WORD_ALT + String.raw`)[\s-]+(?:` + TIME_UNITS.join('|') + String.raw`)\b`,
   'u',
 );
 const PROMISE_RE = new RegExp(PROMISE_PATTERNS.join('|'), 'u');
 
-/** A figure: any digit, a currency sign or code, or a number word followed by a pay or time unit. */
+/**
+ * A PAY FIGURE (A1b), refused in every sentence: a currency sign (\p{Sc}) or a `CURRENCY_CODES`
+ * word, or a number in digits or a number word followed by a `PAY_UNITS` word.
+ */
+export function hasPayFigure(sentence: string): boolean {
+  return /\p{Sc}/u.test(sentence)
+    || CURRENCY_CODE_RE.test(sentence)
+    || DIGITS_PAY_UNIT_RE.test(sentence)
+    || WORD_PAY_UNIT_RE.test(sentence);
+}
+
+/**
+ * Any figure (A1b): a pay figure, any digit, or a number word followed by a `TIME_UNITS` word.
+ * A figure that is not a pay figure refuses a sentence only with a pay or date word in it.
+ */
 export function hasFigure(sentence: string): boolean {
-  return /\p{Nd}/u.test(sentence) || /\p{Sc}/u.test(sentence) || CURRENCY_CODE_RE.test(sentence) || NUMBER_UNIT_RE.test(sentence);
+  return hasPayFigure(sentence) || /\p{Nd}/u.test(sentence) || WORD_TIME_UNIT_RE.test(sentence);
 }
 
 /** A pay or date word (`PAY_DATE_WORDS`, or "notice" in `NOTICE_PHRASES`). */
@@ -261,15 +294,20 @@ export function guardSentences(text: string): string[] {
 }
 
 /**
- * True when one folded sentence breaks the pay and dates rule (A1): it has a figure; or it has a
- * pay or date word and is not a question, or is a question with a commitment phrase; or it has an
- * offer phrase.
+ * True when one folded sentence breaks the pay and dates rule (A1 with A1b), in this order:
+ * 1. a pay figure: refused;
+ * 2. an offer phrase: refused;
+ * 3. a pay or date word (or notice phrase) together with any figure: refused;
+ * 4. a pay or date word in a sentence that is not a question, or in a question with a commitment
+ *    phrase: refused.
+ * Anything else, including a plain number with no pay or date word, is allowed.
  */
 export function sentenceStatesPayOrDates(sentence: string): boolean {
-  if (hasFigure(sentence)) return true;
+  if (hasPayFigure(sentence)) return true;
   if (OFFER_RE.test(sentence)) return true;
-  if (hasPayDateWord(sentence) && (!isQuestionSentence(sentence) || hasCommitmentPhrase(sentence))) return true;
-  return false;
+  if (!hasPayDateWord(sentence)) return false;
+  if (hasFigure(sentence)) return true;
+  return !isQuestionSentence(sentence) || hasCommitmentPhrase(sentence);
 }
 
 const INSTRUCTION_RE = new RegExp(
