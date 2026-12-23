@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { HikuAllowedNumbers } from '../guards/grounding.js';
+import { inspectDocument } from '../documents/inspect.js';
 import { HikuContinuousEngine } from '../continuous-engine.js';
 import type { HikuTurnUser } from '../engine.js';
 import { HikuEventBus } from '../events.js';
@@ -69,6 +70,12 @@ function build(over: { now?: number } = {}) {
 }
 
 const PAGE = '<h1>Funnel</h1><svg viewBox="0 0 200 100" width="200" height="100"><rect x="10" y="10" width="60" height="80" fill="#e8a"/><text x="12" y="8">61</text></svg><p>Dialled 48, connected 31.</p>';
+/** What the parser writes out for PAGE (the stored form): its svg children are written with their own closing tags. */
+const STORED = (() => {
+  const r = inspectDocument({ title: 'T', page: 'a4-portrait', widthPx: null, heightPx: null, html: PAGE, css: 'h1{color:#222}' });
+  if (!r.ok) throw new Error('the test page is refused');
+  return r.html;
+})();
 const create = (over: Record<string, unknown> = {}) => ({ title: 'Funnel one-pager', summary: 'Today\'s funnel with a chart', html: PAGE, css: 'h1{color:#222}', ...over });
 
 describe('doc.create', () => {
@@ -78,7 +85,7 @@ describe('doc.create', () => {
     expect(result.status).toBe('ok');
     const s = t.shaped('doc.create', result);
     expect(t.store.rows).toHaveLength(1);
-    expect(t.store.rows[0]).toMatchObject({ version: 1, conversationId: CONVERSATION, ownerId: USER_ID, page: 'a4-portrait', widthPx: null, html: PAGE });
+    expect(t.store.rows[0]).toMatchObject({ version: 1, conversationId: CONVERSATION, ownerId: USER_ID, page: 'a4-portrait', widthPx: null, html: STORED });
     expect(t.posted).toHaveLength(1);
     expect(t.posted[0].card).toMatchObject({ type: 'document', v: 1, version: 1, title: 'Funnel one-pager', page: 'a4-portrait' });
     expect(t.posted[0].body).toBe('Funnel one-pager');
@@ -266,7 +273,7 @@ describe('doc.update', () => {
     const s = t.shaped('doc.update', await t.run('doc.update', { document_id: id, edits: [{ in: 'html', find: '<h1>Funnel</h1>', replace: '<h1>Funnel (horizontal)</h1>' }, { in: 'css', find: '#222', replace: '#333' }] }));
     expect(s.data).toMatchObject({ stored: true, version_label: 'v2' });
     expect(t.store.rows.map((r) => r.version)).toEqual([1, 2]);
-    expect(t.store.rows[0].html).toBe(PAGE);
+    expect(t.store.rows[0].html).toBe(STORED);
     expect(t.store.rows[1].html).toContain('Funnel (horizontal)');
     expect(t.store.rows[1].css).toBe('h1{color:#333}');
     expect(t.posted[0].card).toMatchObject({ document_id: id, version: 2 });
@@ -301,6 +308,59 @@ describe('doc.update', () => {
     expect(await t.run('doc.update', { document_id: id, ...edit }, ctx({ conversationId: 'conv-2' }))).toMatchObject({ code: 'document_not_found' });
     expect(await t.run('doc.update', { document_id: '00000000-0000-4000-8000-0000000000ee', ...edit })).toMatchObject({ code: 'document_not_found' });
     expect(t.store.rows).toHaveLength(1);
+  });
+
+  it('keeps a refused page for the rest of the reply: small edits with draft true fix it, and it is stored once, as a new document', async () => {
+    const t = build();
+    const bad = `${PAGE}<img alt="x" src="data:image/png;base64,AA" onerror="x">`;
+    const refused = t.shaped('doc.create', await t.run('doc.create', create({ html: bad })));
+    expect(refused.data).toMatchObject({ stored: false, draft_kept: true });
+    expect(String(refused.data.how_to_reply)).toContain('doc.update with draft true');
+    const fixed = t.shaped('doc.update', await t.run('doc.update', { draft: true, edits: [{ in: 'html', find: ' onerror="x"', replace: '' }] }));
+    expect(fixed.data).toMatchObject({ stored: true, version_label: 'v1' });
+    expect(t.store.rows).toHaveLength(1);
+    expect(t.posted).toHaveLength(1);
+    // The draft is spent.
+    expect(await t.run('doc.update', { draft: true, edits: [{ in: 'html', find: 'Funnel', replace: 'x' }] })).toMatchObject({ code: 'no_draft' });
+  });
+
+  it('keeps a page refused for its figures, and a refused revision keeps its document, so the fix is the next version', async () => {
+    const { t, id } = await made();
+    const refused = t.shaped('doc.update', await t.run('doc.update', { document_id: id, edits: [{ in: 'html', find: 'Dialled 48', replace: 'Dialled 73' }] }));
+    expect(refused.data).toMatchObject({ stored: false, draft_kept: true });
+    expect(JSON.stringify(refused.data)).not.toMatch(/73/);
+    const fixed = t.shaped('doc.update', await t.run('doc.update', { draft: true, edits: [{ in: 'html', find: 'Dialled 73', replace: 'Dialled 48 again' }] }));
+    expect(fixed.data).toMatchObject({ stored: true, version_label: 'v2' });
+    expect(t.store.rows.map((r) => r.version)).toEqual([1, 2]);
+  });
+
+  it('wants exactly one of document_id and draft', async () => {
+    const { t, id } = await made();
+    expect(await t.run('doc.update', { edits: [{ in: 'html', find: 'Funnel', replace: 'x' }] })).toMatchObject({ code: 'document_or_draft' });
+    expect(await t.run('doc.update', { document_id: id, draft: true, title: 'x' })).toMatchObject({ code: 'document_or_draft' });
+  });
+
+  it('turns away a title or summary with a bidi override, and a page with a control character, in words', async () => {
+    const t = build();
+    expect(t.shaped('doc.create', await t.run('doc.create', create({ title: 'Funnel \u202e' }))).data.stored).toBe(false);
+    expect(t.shaped('doc.create', await t.run('doc.create', create({ summary: 'A \u2067 B' }))).data.stored).toBe(false);
+    const ctl = t.shaped('doc.create', await t.run('doc.create', create({ html: `${PAGE}<p>a\u0001b</p>` })));
+    expect(ctl.data).toMatchObject({ stored: false });
+    expect(String(ctl.data.reason)).toContain('control character');
+    expect(t.store.rows).toHaveLength(0);
+  });
+
+  it('edits text that holds &amp; whether the model copied it from the stored source or from the fence', async () => {
+    const t = build();
+    await t.run('doc.create', create({ html: `${PAGE}<p>Q&amp;A, 5 &amp; 6</p>` }));
+    t.memo.clear();
+    const id = t.store.rows[0].documentId;
+    const viaFence = t.shaped('doc.update', await t.run('doc.update', { document_id: id, edits: [{ in: 'html', find: 'Q&amp;amp;A', replace: 'Questions &amp;amp; answers' }] }));
+    expect(viaFence.data.stored).toBe(true);
+    expect(t.store.rows[1].html).toContain('Questions &amp; answers');
+    t.memo.clear();
+    const direct = t.shaped('doc.update', await t.run('doc.update', { document_id: id, edits: [{ in: 'html', find: '5 &amp; 6', replace: '5 and 6' }] }));
+    expect(direct.data.stored).toBe(true);
   });
 
   it('stops at the version limit of one document', async () => {

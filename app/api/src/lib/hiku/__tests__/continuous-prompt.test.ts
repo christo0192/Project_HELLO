@@ -16,7 +16,7 @@ import { ScriptedTurnDriver } from '../scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../session-store.js';
 
 /** Change only with the prompt, in the same commit, saying why. (M047 S5/S7: the REVIEWS paragraph and the CANDIDATES line on hearing calls. Ready-made reports: the READY-MADE REPORTS paragraph after READS: report.daily_funnel first when it covers the question, the app draws its tables, add the meaning, other tools stay free. S6: the older reports count people by the day they entered HIKU, report.daily_funnel counts the IST day; the paragraph names when the tool exists. Documents: the DOCUMENTS paragraph after READY-MADE REPORTS: when doc.create is enabled and the user wants a report, chart or PDF, gather facts first, design the page freely, only sourced figures, plain-text candidate text, doc.update for changes, a one-sentence reply, no photographs or web files.) */
-const SYSTEM_CONTINUOUS_MD_SHA256 = '1a8c55e388ccde86a5145cabd0808688005674943518735ecb1ddea905445c4d';
+const SYSTEM_CONTINUOUS_MD_SHA256 = 'e2cf24b17f3fe18562c133a3900b2233e2b2e21b8e97d55933b51efc01bc3f50';
 
 /** The system.md lines the continuous prompt leaves out or rewrites, and why. */
 const LIFTED: ReadonlyArray<[string, string]> = [
