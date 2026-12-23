@@ -48,7 +48,7 @@ function fake(opts: {
   onJudge?: (f: Fake) => void;
 } = {}): Fake {
   const list = opts.list ?? rows(6);
-  const f: Fake = { listCalls: [], created: [], archived: [], prompts: [], logs: [], clock: { t: Date.UTC(2026, 11, 23, 9, 2) } } as Fake;
+  const f: Fake = { listCalls: [], created: [], archived: [], prompts: [], logs: [], clock: { t: Date.UTC(2026, 11, 23, 9, 2) } } as unknown as Fake;
   let bucketN = 0;
   f.deps = {
     async readListPage(principal, filters, view) {
@@ -214,13 +214,13 @@ describe('the run engine', () => {
   });
 
   it('finished runs at the memory cap make way for a new one (20 finished runs never lock everyone out)', () => {
-    const store = new RunStore({ ...TA_AGENT_LIMITS, maxRunsInMemory: 3 });
+    const store = new RunStore({ ...TA_AGENT_LIMITS, maxRunsInMemory: 3 } as unknown as typeof TA_AGENT_LIMITS);
     const mk = (n: number, finishedAt: number | null) => ({ id: `r${n}`, userId: `u${n}`, status: finishedAt === null ? 'sorting' : 'done', finishedAt }) as unknown as Run;
     store.add(mk(1, 100)); store.add(mk(2, 200)); store.add(mk(3, 300));
     expect(store.hasRoom(400)).toBe(true);
     expect(store.get('r1')).toBeUndefined();
     expect(store.get('r3')).toBeDefined();
-    const full = new RunStore({ ...TA_AGENT_LIMITS, maxRunsInMemory: 2 });
+    const full = new RunStore({ ...TA_AGENT_LIMITS, maxRunsInMemory: 2 } as unknown as typeof TA_AGENT_LIMITS);
     full.add(mk(1, null)); full.add(mk(2, null));
     expect(full.hasRoom(400)).toBe(false);
   });
