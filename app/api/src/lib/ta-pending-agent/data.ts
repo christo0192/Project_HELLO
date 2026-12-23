@@ -124,8 +124,7 @@ export function createRealEngineDeps(): EngineDeps {
     },
 
     async readAccentScores(candidateIds) {
-      // The house client is bound to the v2 schema (a string schema name), the reader's parameter to the default one.
-      return readAccentScores(supabase as unknown as Parameters<typeof readAccentScores>[0], candidateIds);
+      return readAccentScores(supabase, candidateIds);
     },
 
     async callModel(prompt, opts) {
