@@ -221,4 +221,3 @@ export class MemoryHikuDocumentStore implements HikuDocumentStore {
     return this.rows.filter((r) => r.conversationId === conversationId).length;
   }
 }
-
