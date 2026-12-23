@@ -455,11 +455,15 @@ export function withHandoff(text: string, contact: string | null | undefined): s
 export const BUTTON_CALL_ME_NOW = 'Call me now';
 
 /**
- * not yet confirmed (M053 design 4.1, PROPOSAL for Meta `christy_warm_tap_v1`): the warm notice with the
- * Call me now button. The owner submits it in Meta after Legal reads it; Meta approves by exact body.
+ * The warm notice with the Call me now button, Meta template `christy_warm_tap_v1`: the owner's wording, word
+ * for word as Meta holds it (approved by Meta as UTILITY on 2026-12-23; Legal has not confirmed it yet, so the
+ * spec below keeps `approved: false`). Candidates receive Meta's copy; this one is what the chat history and the
+ * model see, so the words must stay the same. One difference on purpose: Meta's copy has typographic apostrophes,
+ * this one plain ones (the house rule for every candidate-facing text here, and what the reply filters expect).
+ * "about two hours" follows whatsapp_control.tap_wait_minutes (120).
  */
 export const WARM_TAP_TEMPLATE_BODY =
-  "Hi {{1}}, this is Christy from Interview Kickstart. Thank you for your interest in the {{2}} role. I'd like to call you on this number for a short phone screening. Tap Call me now whenever you're free and I'll call you within a couple of minutes. If you don't tap, I'll call you in about 2 hours (after 9 AM tomorrow if that is past our calling hours). The call is recorded so the hiring team can review it.";
+  "Hi {{1}}, Christy here from Interview Kickstart. We appreciate you taking the time to apply for the {{2}} role! Would a quick phone screening call now work for you? If so, tap Call me now below and I'll call you in a couple of minutes. If now isn't a good time, that's completely okay. I'll call you in about two hours.\n\nI call between 9 AM and 9 PM. If it's later than that, I'll call after 9 AM tomorrow. \n\n_The call will be recorded for the hiring team to review_\n\nAwaiting your response!!\n\nRegards,\nTA Team,\nInterview Kickstart";
 
 /** not yet confirmed (M053): a tap that is being dialled now. */
 export const REPLY_TAP_CALLING = 'Calling you now. Your phone should ring within a couple of minutes.';
@@ -637,7 +641,7 @@ const CHRISTY_SPECS: Readonly<Record<WhatsappLane, WhatsappTemplateSpec>> = Obje
 });
 
 /**
- * M053: the warm notice with the Call me now button (PROPOSAL, not approved). Empty `name` = no default:
+ * M053: the warm notice with the Call me now button (in Meta since 2026-12-23). Empty `name` = no default:
  * sent only while WHATSAPP_TEMPLATE_WARM_TAP names the approved Meta template (client.ts templateNameFor).
  * Quick replies in Meta order: Call me now (0), Call me tomorrow (1), Don't call me (2).
  */
