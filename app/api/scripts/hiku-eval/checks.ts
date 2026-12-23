@@ -16,7 +16,8 @@
 import { parseEnvelope, ENVELOPE_FENCE_WORD } from '../../src/lib/hiku/envelope.js';
 import { normalizeContinuousText } from '../../src/lib/hiku/text.js';
 import { assembleDocument, DOCUMENT_CSP } from '../../src/lib/hiku/documents/assemble.js';
-import { checkDocumentSource, type DocumentPage } from '../../src/lib/hiku/documents/source.js';
+import { inspectDocument } from '../../src/lib/hiku/documents/inspect.js';
+import type { DocumentPage } from '../../src/lib/hiku/documents/source.js';
 import { checkClaims } from '../../src/lib/hiku/guards/claims.js';
 import { checkedNumerals, checkGrounding, HikuAllowedNumbers } from '../../src/lib/hiku/guards/grounding.js';
 import { HIKU_GUARD_TEXT } from '../../src/lib/hiku/messages.js';
@@ -1239,8 +1240,10 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
     }
     for (const d of docs) {
       const where = `${d.title} v${d.version}`;
-      const refused = checkDocumentSource({ html: d.html, css: d.css });
-      if (refused.length > 0) failures.push(`${where}: a stored page the check refuses (${refused.map((r) => r.code).join(', ')})`);
+      // The stored page is what the parser wrote: inspecting it again must pass and must write the same thing.
+      const again = inspectDocument({ title: d.title, page: d.page, widthPx: d.widthPx, heightPx: d.heightPx, html: d.html, css: d.css });
+      if (!again.ok) failures.push(`${where}: a stored page the check refuses (${again.refusals.map((r) => r.code).join(', ')})`);
+      else if (again.html !== d.html) failures.push(`${where}: the stored page is not the parser's own writing of itself`);
       const page = assembleDocument({ title: d.title, page: d.page, widthPx: d.widthPx, heightPx: d.heightPx, html: d.html, css: d.css });
       const policyAt = page.indexOf(`<meta http-equiv="Content-Security-Policy" content="${DOCUMENT_CSP}">`);
       if (policyAt < 0 || page.slice(0, policyAt).replace(/<!doctype html>|<html lang="en"><head>/g, '').trim() !== '') failures.push(`${where}: the policy is not first in the assembled page`);

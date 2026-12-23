@@ -11,7 +11,7 @@
  * name a job): one line each, no control characters, no at sign.
  */
 
-import { DOCUMENT_LIMITS, DOCUMENT_PAGES, type DocumentPage } from './source.js';
+import { DOCUMENT_LIMITS, DOCUMENT_PAGES, findBadCharacter, type DocumentPage } from './source.js';
 
 export const DOCUMENT_CARD_TYPE = 'document';
 export const DOCUMENT_CARD_VERSION = 1;
@@ -31,12 +31,18 @@ export interface DocumentCard {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// eslint-disable-next-line no-control-regex
-const BAD_LINE = /[\u0000-\u001f\u007f\u2028\u2029]/;
 
-/** A title or summary: one line of text, no control characters, no at sign (in any width), within its limit. */
+/** A line break of any kind (LF, CR, the Unicode line and paragraph separators). */
+function hasLineBreak(text: string): boolean {
+  return text.includes('\n') || text.includes('\r') || text.includes('\u2028') || text.includes('\u2029');
+}
+
+/**
+ * A title or summary: one line of text, no control characters and no bidirectional override (it would reorder what the reader
+ * sees), no at sign (in any width), within its limit. The length is checked first, so nothing here reads a long text.
+ */
 export function okLine(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.trim() !== '' && value.length <= max && !BAD_LINE.test(value) && !value.normalize('NFKC').includes('@');
+  return typeof value === 'string' && value.trim() !== '' && value.length <= max && findBadCharacter(value) === null && !hasLineBreak(value) && !value.includes('\t') && !value.normalize('NFKC').includes('@');
 }
 
 export function buildDocumentCard(input: unknown): DocumentCard | null {
@@ -84,12 +90,14 @@ const PAGE_WORDS: Readonly<Record<DocumentPage, string>> = Object.freeze({
 });
 
 /**
- * What the model reads of this card on LATER turns (render.ts): one compact line (title, summary, page kind, version
- * and the document id it needs for doc.update and doc.get), never the page's source. Built from the stored card only.
+ * What the model reads of this card on LATER turns (render.ts): one compact line (title, page kind, version and the document id
+ * it needs for doc.update and doc.get), never the page's source and never the summary (both are text Hiku wrote that may carry
+ * other people's words; the title has its quotes taken out so it cannot close the quotation it sits in). Built from the stored
+ * card only.
  */
 export function documentTranscript(card: unknown): string {
   const built = buildDocumentCard(card);
   if (!built) return 'document card';
   const size = built.page === 'image' ? ` ${built.width_px} by ${built.height_px} pixels` : '';
-  return `document shown to the user, drawn by the app with buttons to open it and download it as PDF, PNG or HTML (do not retype it): "${built.title}" (${built.summary}); ${PAGE_WORDS[built.page]}${size}; version ${built.version}; document_id ${built.document_id}. The source is not in this transcript: doc.get reads it, doc.update revises it.`;
+  return `document shown to the user, drawn by the app with buttons to open it and download it as PDF, PNG or HTML (do not retype it): "${built.title.split('"').join("'")}"; ${PAGE_WORDS[built.page]}${size}; version ${built.version}; document_id ${built.document_id}. The source is not in this transcript: doc.get reads it, doc.update revises it.`;
 }

@@ -4,7 +4,9 @@
  * The server writes the document itself, in this order and nowhere else:
  *
  *   <!doctype html><html lang="en"><head>
- *   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">
+ *   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+ *   <meta name="referrer" content="no-referrer">
+ *   <meta http-equiv="x-dns-prefetch-control" content="off">
  *   <meta charset="utf-8"><title>…the title, escaped…</title>
  *   <style id="hiku-base">…the base stylesheet…</style>
  *   <style id="hiku-document">…Hiku's CSS…</style>
@@ -25,7 +27,11 @@
 import { DOCUMENT_LIMITS, type DocumentPage } from './source.js';
 
 /** The policy, exactly. (default-src 'none' also closes scripts, frames, forms' targets, media, connections and workers.) */
-export const DOCUMENT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+export const DOCUMENT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
+
+/** The two hints that follow the policy: no referrer on anything the page might ever request, and no DNS prefetching. */
+export const DOCUMENT_REFERRER_META = '<meta name="referrer" content="no-referrer">';
+export const DOCUMENT_DNS_PREFETCH_META = '<meta http-equiv="x-dns-prefetch-control" content="off">';
 
 export interface DocumentPageBox {
   /** The page's width and height on screen, in CSS pixels at 96 per inch (what the preview frame is sized to). */
@@ -101,6 +107,8 @@ export function assembleDocument(doc: DocumentForAssembly): string {
     '<!doctype html>',
     '<html lang="en"><head>',
     `<meta http-equiv="Content-Security-Policy" content="${DOCUMENT_CSP}">`,
+    DOCUMENT_REFERRER_META,
+    DOCUMENT_DNS_PREFETCH_META,
     '<meta charset="utf-8">',
     `<title>${escapeHtml(doc.title)}</title>`,
     `<style id="hiku-base">\n${baseStylesheet(doc)}\n</style>`,
