@@ -384,6 +384,8 @@ function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTr
       prompt_version: 'test-k1',
       enabled: s.settings.enabled,
       pay_reason: 'Pay is switched off in Settings, so the bots never send Pay text.',
+      pay_code: 'off',
+      pay_asked: true,
       website_reason: 'No official website is set in Settings.',
       fallback_reason: null,
     };
@@ -401,6 +403,8 @@ function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTr
       prompt_version: 'test-k1',
       enabled: s.settings.enabled,
       pay_reason: 'Sent: the candidate asked about pay, so the system added the Pay text word for word.',
+      pay_code: 'sent',
+      pay_asked: true,
       website_reason: 'No official website is set in Settings.',
       fallback_reason: null,
     };
@@ -417,6 +421,8 @@ function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTr
     prompt_version: 'test-k1',
     enabled: s.settings.enabled,
     pay_reason: "Not sent: the candidate's message is not a question about pay.",
+    pay_code: 'not_asked',
+    pay_asked: false,
     website_reason: 'No official website is set in Settings.',
     fallback_reason: null,
   };
