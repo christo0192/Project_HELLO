@@ -137,6 +137,8 @@ describe('AskHikuPage: pasted pictures', () => {
     api.hikuUploadPicture.mockResolvedValue({ picture: stored });
     api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't9', message: { id: 'm1', seq: 1, body: HIKU_PICTURES_ONLY_BODY, card: { type: 'pictures', pictures: [stored] } } });
     renderPage('/ask-hiku');
+    // The composer offers pictures once the health read has said they are switched on.
+    await waitFor(() => expect(document.querySelector('input[data-hiku-picture-input]')).not.toBeNull());
     await userEvent.upload(input(), png(), { applyAccept: false });
     await screen.findByRole('img', { name: 'Picture 1 of 1' });
     await userEvent.click(screen.getByRole('button', { name: 'Send' }));
