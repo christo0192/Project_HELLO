@@ -3,7 +3,7 @@
  * The HTTP side; the replace of a scheduled bot is pinned in r1-meet-staff-trial-replace.test.ts.
  *
  * What this pins:
- *  - admin only (viewer and interviewer 403 before any read), an inactive admin refused and recorded;
+ *  - admin and interviewer (M056; a viewer 403 before any read), an inactive one refused and recorded;
  *  - the body is exactly `{ staff_trial: <boolean> }` (400 invalid_body), the id a uuid (400 invalid_id);
  *  - dark: 404 not_found while Meet is off, with zero database calls;
  *  - a bot-less booking: ONE conditional update that repeats the status list, `recall_bot_id is null`
@@ -146,7 +146,16 @@ afterEach(() => {
 // ── Who may ──────────────────────────────────────────────────────────────────
 
 describe('who may', () => {
-  it.each(['viewer', 'interviewer'] as const)('a %s is refused (403) before any read', async (role) => {
+  it('an interviewer stores the marker as an admin does, audited in their name (M056)', async () => {
+    const id = await pending();
+    const res = await put(id, { staff_trial: true }, { role: 'interviewer' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ staff_trial: true, changed: true });
+    expect(h.db.booking(id)!.staff_trial).toBe(true);
+    expect(audits.map((a) => a.event)).toEqual(['resource.update']);
+    expect(audits[0]).toMatchObject({ userRole: 'interviewer' });
+  });
+  it.each(['viewer'] as const)('a %s is refused (403) before any read', async (role) => {
     const id = await pending();
     queries = [];
     const res = await put(id, { staff_trial: true }, { role });
@@ -159,10 +168,10 @@ describe('who may', () => {
     expect(res.status).toBe(403);
     expect(queries).toEqual([]);
   });
-  it('an inactive admin: 403 access_denied, recorded, nothing read', async () => {
+  it.each(['admin', 'interviewer'] as const)('an inactive %s: 403 access_denied, recorded, nothing read', async (role) => {
     const id = await pending();
     queries = [];
-    const res = await put(id, { staff_trial: true }, { active: false });
+    const res = await put(id, { staff_trial: true }, { role, active: false });
     expect(res.status).toBe(403);
     expect(res.body).toEqual({ error: 'access_denied' });
     expect(queries).toEqual([]);

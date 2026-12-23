@@ -3,11 +3,11 @@
  * behind staff sign-in. The JSON is in routes/whatsapp-staff-types.ts.
  *
  * Roles:
- *   viewer and up   reads (overview, conversations, questions, approved answers). An interviewer sees
- *                   only the candidates they own (p_owner_id, the candidates.ts owner rule).
- *   interviewer up  Lexy invites and the invitable list, only for candidates the caller can see.
- *   admin           switches, approved answers, dismissing a question, "mark done", "invite again",
- *                   Lexy test numbers.
+ *   viewer, admin   the page's reads (overview, conversations, questions, approved answers). The page is
+ *                   hidden from interviewers (M056, owner 2026-12-22): 403.
+ *   interviewer up  Lexy invites, any candidate: the candidate page sends them too.
+ *   admin           the invitable list (this page only), switches, approved answers, dismissing a
+ *                   question, "mark done", "invite again", Lexy test numbers.
  * A shared view-only visitor never reaches these routes (lib/shared-viewer-routes.ts lists none of
  * them: the uniform 403); signed out is the middleware's 401.
  *
@@ -26,7 +26,7 @@ import { loadWhatsappConfig, whatsappCanSend, whatsappWebhookActive, type Whatsa
 import { lexyBookingState, type LexyBooking } from '../integrations/whatsapp/lexy-sender.js';
 import { panelMessages, type PanelLane } from '../integrations/whatsapp/render.js';
 import { createSupabaseWhatsappStaffStore, type Json, type WhatsappStaffStore } from '../integrations/whatsapp/store.js';
-import { requireRole } from '../lib/rbac.js';
+import { hasFullAccess, ownerFilterOf, requireRole, requireWhatsappPageReader } from '../lib/rbac.js';
 import { supabase } from '../lib/supabase.js';
 import type {
   LexyEligibleList,
@@ -60,8 +60,8 @@ export interface WhatsappStaffRouterDeps {
   booking?: () => LexyBooking;
   clock?: () => Date;
   /**
-   * Of these application links, the ones whose candidate the caller may act on (interviewer: owned;
-   * admin: all). Null when it cannot be read.
+   * Of these application links, the ones whose candidate the caller may act on (admin and interviewer:
+   * all that exist). Null when it cannot be read.
    */
   visibleLinks?: (linkIds: readonly string[], actor: Actor) => Promise<Set<string> | null>;
 }
@@ -157,21 +157,16 @@ function actorOf(req: Request): Actor | null {
   return { id: u.id, role: u.appRole };
 }
 
-const ownerScope = (a: Actor): string | null => (a.role === 'interviewer' ? a.id : null);
+/** Null: every candidate. The one rule of lib/rbac.ts. */
+const ownerScope = (a: Actor): string | null => ownerFilterOf({ id: a.id, appRole: a.role });
 
-/** Interviewer: only links whose candidate they own; admin: every existing link. */
+/** Admin and interviewer: every existing link (M056). Anyone else: none. */
 async function defaultVisibleLinks(linkIds: readonly string[], actor: Actor): Promise<Set<string> | null> {
+  if (!hasFullAccess(actor.role)) return new Set();
   try {
-    const { data, error } = await supabase.from('ashby_application_links').select('id, candidate_id').in('id', [...linkIds]);
+    const { data, error } = await supabase.from('ashby_application_links').select('id').in('id', [...linkIds]);
     if (error || !Array.isArray(data)) return null;
-    const rows = data as { id: string; candidate_id: string | null }[];
-    if (actor.role === 'admin') return new Set(rows.map((r) => r.id));
-    const candIds = [...new Set(rows.flatMap((r) => (r.candidate_id ? [r.candidate_id] : [])))];
-    if (candIds.length === 0) return new Set();
-    const owned = await supabase.from('candidates').select('id').in('id', candIds).eq('owner_id', actor.id);
-    if (owned.error || !Array.isArray(owned.data)) return null;
-    const ok = new Set((owned.data as { id: string }[]).map((c) => c.id));
-    return new Set(rows.filter((r) => r.candidate_id !== null && ok.has(r.candidate_id)).map((r) => r.id));
+    return new Set((data as { id: string }[]).map((r) => r.id));
   } catch {
     return null;
   }
@@ -203,7 +198,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     };
 
   // ── Overview ────────────────────────────────────────────────────────────────────────────────────
-  router.get('/overview', requireRole('viewer'), safe(async (req, res) => {
+  router.get('/overview', requireWhatsappPageReader, safe(async (req, res) => {
     const actor = actorOf(req)!;
     const c = config();
     const b = booking();
@@ -309,7 +304,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
   }));
 
   // ── Conversations ───────────────────────────────────────────────────────────────────────────────
-  router.get('/conversations', requireRole('viewer'), safe(async (req, res) => {
+  router.get('/conversations', requireWhatsappPageReader, safe(async (req, res) => {
     const actor = actorOf(req)!;
     const q = listQuery.safeParse(req.query ?? {});
     if (!q.success) return fail(res, 400, 'invalid_request');
@@ -343,7 +338,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     return res.json({ items, next_cursor: str(j.next_cursor) } satisfies WhatsappConversationList);
   }));
 
-  router.get('/conversations/:threadId', requireRole('viewer'), safe(async (req, res) => {
+  router.get('/conversations/:threadId', requireWhatsappPageReader, safe(async (req, res) => {
     const actor = actorOf(req)!;
     const id = UUID.safeParse(req.params.threadId);
     if (!id.success) return fail(res, 400, 'invalid_request');
@@ -402,7 +397,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
   }));
 
   // ── Questions to answer ─────────────────────────────────────────────────────────────────────────
-  router.get('/questions', requireRole('viewer'), safe(async (req, res) => {
+  router.get('/questions', requireWhatsappPageReader, safe(async (req, res) => {
     const actor = actorOf(req)!;
     const q = z.object({ cursor: CURSOR.optional() }).strict().safeParse(req.query ?? {});
     if (!q.success) return fail(res, 400, 'invalid_request');
@@ -436,7 +431,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
   }));
 
   // ── Approved answers ────────────────────────────────────────────────────────────────────────────
-  router.get('/answers', requireRole('viewer'), safe(async (req, res) => {
+  router.get('/answers', requireWhatsappPageReader, safe(async (req, res) => {
     const q = z.object({ archived: z.enum(['true', 'false']).optional() }).strict().safeParse(req.query ?? {});
     if (!q.success) return fail(res, 400, 'invalid_request');
     const j = await store().answersList(q.data.archived === 'true');
@@ -538,7 +533,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     return res.json({ results: ids.map((x) => results.get(x)!) } satisfies LexyInviteResponse);
   }));
 
-  router.get('/lexy/eligible', requireRole('interviewer'), safe(async (req, res) => {
+  router.get('/lexy/eligible', requireRole('admin'), safe(async (req, res) => {
     const actor = actorOf(req)!;
     const q = z.object({ job_mapping_id: UUID, cursor: CURSOR.optional() }).strict().safeParse(req.query ?? {});
     if (!q.success) return fail(res, 400, 'invalid_request');

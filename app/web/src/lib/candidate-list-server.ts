@@ -8,7 +8,7 @@
  *   GET or POST /api/candidates/page          one page of list rows (page number to row 2,000, then keyset)
  *   GET or POST /api/candidates/facets        every count the Candidates page shows
  *   GET or POST /api/candidates/review-next   "Next not reviewed" over a list's query
- *   POST        /api/candidates/pick          the booking panel's type-ahead (POST only; admin only)
+ *   POST        /api/candidates/pick          the booking panel's type-ahead (POST only; interviewer and up)
  *   GET         /api/dashboard/summary        the Dashboard's numbers
  *   GET         /api/interview-rounds/review-next   "Next not reviewed" over the R1 list's query
  *

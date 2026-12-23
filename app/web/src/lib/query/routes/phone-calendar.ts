@@ -5,6 +5,7 @@
  * phone page nothing). The calendar itself, `GET /api/phone/calendar`, writes an audit row when read
  * (`AUDITED_READS`), so it is never warmed: the page reads it on the visit itself.
  */
+import { hasFullAccess } from '../../roles';
 import { registerRoutePrefetch } from '../route-registry';
 import { rolesQuery } from '../page-reads';
 
@@ -12,7 +13,7 @@ registerRoutePrefetch('/phone-calendar', {
   chunk: () => import('../../../pages/PhoneCalendarPage'),
   reads: ['GET /api/roles'],
   data: ({ client, prefix, me }) => {
-    if (!me || (me.role !== 'admin' && me.role !== 'interviewer') || me.principal === 'shared_viewer') return undefined;
+    if (!me || !hasFullAccess(me.role) || me.principal === 'shared_viewer') return undefined;
     return client.prefetchQuery(rolesQuery(prefix));
   },
 });

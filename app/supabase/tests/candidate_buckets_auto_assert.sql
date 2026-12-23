@@ -11,9 +11,9 @@
 --   C  the people are worked out at read time: a matching person is in without any insert; someone who stops
 --      matching is gone on the next read while their messages remain, and reappear with them.
 --   D  presets move with p_today; picked ranges stay.
---   E  the owner's scope now, per role; a disabled, unconfirmed, anonymous or wrongly linked owner, or a downgraded
---      one = paused; a candidate moved to another owner before the facts catch up is not the old owner's; a stale
---      job, metric or key = nobody, with the reason.
+--   E  the owner's access now, per role (0240: an interviewer's rule is company-wide, like an admin's); a disabled,
+--      unconfirmed, anonymous or wrongly linked owner = paused; the id reader's own owner scope still leaves out a
+--      candidate moved to another owner before the facts catch up; a stale job, metric or key = nobody, with the reason.
 --   F  hand edits refused (add, remove, move both ways = auto_bucket); a post to someone who does not match refused;
 --      the thread of someone who stopped matching stays readable; for-candidate lists it only with a message.
 --   G  candidate_list_ids equals the page's ids, in order, for each filter; a bucket in the query is refused.
@@ -295,9 +295,13 @@ begin
   v := screening_v2.candidate_bucket_create(p_user => _ba.uid(1), p_name => 'Long params', p_colour => null, p_ids => null,
          p_scope_owner => null, p_rule => '{"statuses": ["auto_new"]}', p_rule_params => repeat('a', 4097));
   perform _ba.ok(v->>'code' = 'invalid_rule', 'an address over 4096 bytes');
-  -- A job the interviewer does not own is stale at creation (the list would drop it and widen).
-  v := _ba.mkauto('X', 2, 'Not my job', jsonb_build_object('job_id', _ba.xid(32)));
+  -- A job nobody has is stale at creation (the list would drop it and widen).
+  v := _ba.mkauto('X', 2, 'No such job', jsonb_build_object('job_id', _ba.xid(39)));
   perform _ba.ok(v->>'code' = 'invalid_rule', 'a rule already stale is refused: ' || v::text);
+  -- 0240: a job somebody else mapped is as good as their own to an interviewer, and lists its people.
+  v := _ba.mkauto('IVYJ2', 2, 'Not my job', jsonb_build_object('job_id', _ba.xid(32)));
+  perform _ba.ok((v->>'ok')::boolean and _ba.rows(_ba.open(2, 'IVYJ2')) = array[_ba.cid(4)],
+                 'an interviewer on somebody else''s job: ' || v::text);
   v := _ba.mkauto('NEW', 1, 'new this MONTH', '{"statuses": ["auto_new"]}');
   perform _ba.ok(v->>'code' = 'name_taken', 'names are unique across both kinds');
 end $$;
@@ -397,16 +401,25 @@ end $$;
 do $$
 declare
   v jsonb;
+  q jsonb;
 begin
-  -- Interviewer: their own candidates only (1, 2), the job J1 is theirs.
+  -- Interviewer (0240): everybody who matches, whoever owns them (1, 2 theirs; 3 the colleague's; 4, 6, 7 nobody's).
   perform _ba.mkauto('IVY', 2, 'Ivy new', '{"statuses": ["auto_new"]}');
+  v := _ba.open(2, 'IVY');
+  perform _ba.ok(_ba.sorted(_ba.rows(v)) = _ba.set_of(1, 2, 3, 4, 6, 7) and (v->>'total')::int = 6, 'interviewer scope: ' || v::text);
+  perform _ba.ok((select bool_and((r->>'can_open')::boolean) from jsonb_array_elements(v->'rows') r), 'the interviewer can open each');
+  -- An API from before M056 still sends the interviewer's own scope: the same people, masked but for their own.
   v := _ba.open(2, 'IVY', true, 2);
-  perform _ba.ok(_ba.sorted(_ba.rows(v)) = _ba.set_of(1, 2) and (v->>'total')::int = 2, 'interviewer scope: ' || v::text);
-  perform _ba.ok((screening_v2.candidate_bucket_rule_query(_ba.b('IVY'))->'query'->>'owner_id')::uuid = _ba.uid(2)
+  perform _ba.ok(_ba.sorted(_ba.rows(v)) = _ba.set_of(1, 2, 3, 4, 6, 7)
+                 and (select bool_and(((r->>'can_open')::boolean) = ((r->>'candidate_id')::uuid in (_ba.cid(1), _ba.cid(2))))
+                         and bool_and((r->>'can_open')::boolean or (r->'score' = 'null'::jsonb and r->'status' = 'null'::jsonb
+                                                                    and r->'recommendation' = 'null'::jsonb))
+                        from jsonb_array_elements(v->'rows') r), 'an older API masks the people who are not theirs: ' || v::text);
+  perform _ba.ok(screening_v2.candidate_bucket_rule_query(_ba.b('IVY'))->'query'->'owner_id' = 'null'::jsonb
                  and (screening_v2.candidate_bucket_rule_query(_ba.b('IVY'))->'query'->>'staff')::boolean
                  and not (screening_v2.candidate_bucket_rule_query(_ba.b('IVY'))->'query'->>'with_phone')::boolean, 'interviewer query');
   perform _ba.mkauto('IVYJOB', 2, 'Ivy job one', jsonb_build_object('job_id', _ba.xid(31)));
-  perform _ba.ok(_ba.sorted(_ba.rows(_ba.open(2, 'IVYJOB', true, 2))) = _ba.set_of(1, 2), 'interviewer on their own job');
+  perform _ba.ok(_ba.sorted(_ba.rows(_ba.open(2, 'IVYJOB'))) = _ba.set_of(1, 2, 3, 5), 'interviewer on a job: everybody on it');
   -- Viewer: not staff, reads the viewer's status (candidate 2 reads auto_hidden), unscoped.
   perform _ba.mkauto('VIC', 3, 'Vic new', '{"statuses": ["auto_new"]}');
   v := _ba.open(3, 'VIC', false, null);
@@ -426,7 +439,8 @@ begin
   update screening_v2.email_allowlist set role = 'interviewer' where linked_user_id = _ba.uid(6);
   update screening_v2.recruiter_memberships set role = 'interviewer' where user_id = _ba.uid(6);
   v := _ba.open(6, 'DEE');
-  perform _ba.ok(v->'paused' = 'false'::jsonb and jsonb_array_length(v->'rows') = 0, 'downgraded to an interviewer who owns nobody');
+  perform _ba.ok(v->'paused' = 'false'::jsonb and _ba.sorted(_ba.rows(v)) = _ba.set_of(1, 2, 3, 4, 6, 7),
+                 'an interviewer who owns nobody sees what they saw as an admin: ' || v::text);
   update auth.users set banned_until = now() + interval '1 day' where id = _ba.uid(6);
   perform _ba.ok(_ba.open(6, 'DEE')->'paused' = 'true'::jsonb, 'a banned owner: paused');
   update auth.users set banned_until = null, raw_app_meta_data = '{"active": false}' where id = _ba.uid(6);
@@ -464,17 +478,25 @@ begin
   perform _ba.ok(_ba.open(7, 'EVE')->'paused' = 'false'::jsonb, 'Eve restored');
 
   -- Candidate 1 moved from the interviewer (2) to the colleague (4) before the facts refresher ran: the facts still
-  -- say 2. The page does not list 1 for 2, and neither do the ids nor the bucket.
+  -- say 2. Scoped to 2 (a query that carries an owner), the page does not list 1, and neither do the ids. The
+  -- interviewer's bucket is not scoped (0240), so it keeps 1.
   update screening_v2.candidates set owner_id = _ba.uid(4) where id = _ba.cid(1);
   delete from screening_v2.candidate_list_dirty;
   perform _ba.ok((select f.owner_id from screening_v2.candidate_list_facts f where f.candidate_id = _ba.cid(1)) = _ba.uid(2), 'the facts are stale');
-  v := screening_v2.candidate_list_page(screening_v2.candidate_bucket_rule_query(_ba.b('IVYJOB'))->'query', 50);
-  perform _ba.ok(array(select screening_v2.candidate_list_ids(screening_v2.candidate_bucket_rule_query(_ba.b('IVYJOB'))->'query', 50, null))
-                 = array(select (r->>'id')::uuid from jsonb_array_elements(v->'rows') with ordinality e(r, i) order by i),
-                 'ids = page with a stale facts owner');
-  v := _ba.open(2, 'IVYJOB', true, 2);
-  perform _ba.ok(_ba.rows(v) = array[_ba.cid(2)] and (v->>'total')::int = 1, 'a candidate moved away is not the old owner''s: ' || v::text);
-  perform _ba.ok(not screening_v2.candidate_bucket_matches(_ba.b('IVYJOB'), _ba.cid(1)), 'nor does it match for them');
+  foreach q in array array[_ba.q(jsonb_build_object('owner_id', _ba.uid(2), 'job_id', _ba.xid(31))),
+                           screening_v2.candidate_bucket_rule_query(_ba.b('IVYJOB'))->'query'] loop
+    v := screening_v2.candidate_list_page(q, 50);
+    perform _ba.ok(array(select screening_v2.candidate_list_ids(q, 50, null))
+                   = array(select (r->>'id')::uuid from jsonb_array_elements(v->'rows') with ordinality e(r, i) order by i),
+                   'ids = page with a stale facts owner: ' || q::text);
+  end loop;
+  q := _ba.q(jsonb_build_object('owner_id', _ba.uid(2), 'job_id', _ba.xid(31)));
+  perform _ba.ok(array(select screening_v2.candidate_list_ids(q, 50, null)) = array[_ba.cid(2)],
+                 'scoped to an owner: a candidate moved away is not the old owner''s');
+  perform _ba.ok(not exists (select screening_v2.candidate_list_ids(q, 1, array[_ba.cid(1)])), 'nor does it match for them');
+  v := _ba.open(2, 'IVYJOB');
+  perform _ba.ok(_ba.sorted(_ba.rows(v)) = _ba.set_of(1, 2, 3, 5) and (v->>'total')::int = 4
+                 and screening_v2.candidate_bucket_matches(_ba.b('IVYJOB'), _ba.cid(1)), 'the bucket keeps them: ' || v::text);
   update screening_v2.candidates set owner_id = _ba.uid(2) where id = _ba.cid(1);
   delete from screening_v2.candidate_list_dirty;
 

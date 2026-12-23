@@ -282,19 +282,13 @@ describe('candidate detail: per-session recorded facts (M013 S02 T07)', () => {
     expect(res.body.sessions[0]).toMatchObject({ recorded_total_sec: null, recorded_legs: null });
   });
 
-  it('an interviewer who does not own the session gets no recorded facts; connected facts stay', async () => {
-    sessions = [{ id: S_PHONE, owner_id: 'someone-else', status: 'completed' }];
-    const res = await get('interviewer', 'user-1');
-    expect(res.status).toBe(200);
-    expect(res.body.sessions[0]).toMatchObject({
-      recorded_total_sec: null,
-      recorded_legs: null,
-      connected_complete: false,
-    });
-
-    sessions = [{ id: S_PHONE, owner_id: 'user-1', status: 'completed' }];
-    const own = await get('interviewer', 'user-1');
-    expect(own.body.sessions[0]).toMatchObject({ recorded_total_sec: 70.8, recorded_legs: 2 });
+  it('an interviewer gets the recorded facts of any session, whoever owns it (M056)', async () => {
+    for (const owner_id of ['someone-else', null, 'user-1']) {
+      sessions = [{ id: S_PHONE, owner_id, status: 'completed' }];
+      const res = await get('interviewer', 'user-1');
+      expect(res.status).toBe(200);
+      expect(res.body.sessions[0]).toMatchObject({ recorded_total_sec: 70.8, recorded_legs: 2, connected_complete: false });
+    }
   });
 
   it('a session whose recording was erased, revoked or quarantined counts no recorded audio (review, S02)', async () => {

@@ -7,8 +7,8 @@
  * `r1_bot_set_status`, `r1_bot_archive`), so nothing here names them in an update. Every draft
  * write is conditional on `draft_revision` (autosave conflict, design 2.5) and moves it by one.
  *
- * Ownership mirrors Christy's agents (`routes/roles.ts`): an interviewer reads and writes only bots
- * whose `owner_id` is theirs; admin and viewer read every bot; only admin and the owner write. The
+ * Ownership mirrors Christy's agents (`routes/roles.ts`): an admin and an interviewer read and write
+ * every bot, whoever owns it; a viewer reads every bot and writes none. The
  * scope is passed in as `ownerId` (null = every bot), never decided here.
  */
 import { contentSha, type SpokenSettings } from './canonical.js';
@@ -180,7 +180,7 @@ export async function listBots(db: StructuredDb, opts: { ownerId: string | null;
   return (Array.isArray(data) ? data : []) as BotRow[];
 }
 
-/** One bot in scope, or null (not found, or an interviewer's bot they do not own). */
+/** One bot in scope, or null (not found, or outside the owner scope passed in). */
 export async function readBot(db: StructuredDb, botId: string, ownerId: string | null): Promise<BotRow | null> {
   let q = db.from('r1_bots').select(BOT_COLUMNS).eq('id', botId);
   if (ownerId !== null) q = q.eq('owner_id', ownerId);
@@ -421,7 +421,7 @@ export function versionSummary(row: VersionSummaryRow | undefined | null): BotVe
 }
 
 export interface PresentContext {
-  /** The caller may change this bot: admin, or the interviewer who owns it. */
+  /** The caller may change this bot: an admin or an interviewer, whoever owns it. */
   canEdit: boolean;
   latest: VersionSummaryRow | null;
   jobsCount: number;

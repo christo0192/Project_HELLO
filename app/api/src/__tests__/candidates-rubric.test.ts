@@ -6,7 +6,7 @@
  *   * the ratings are read for the latest assessment ids only (never an older revision or an R1 row);
  *   * a decision-use block gives `rubric: null`, like the recommendation;
  *   * a failed, refused or thrown read leaves the field off EVERY row and the list still answers 200;
- *   * an interviewer's list is owner-scoped before any rating is read;
+ *   * an interviewer's list is every candidate's, with their ratings, like an admin's (M056);
  *   * the jobs read gives role jobs their role's metrics, a role-less job [], and nothing on failure.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -180,7 +180,7 @@ describe('GET /api/candidates: rubric', () => {
     });
   }
 
-  it('owner-scopes an interviewer before any rating is read', async () => {
+  it('reads an interviewer the ratings of every candidate, with no owner filter (M056)', async () => {
     configure({
       candidates: ok([candidate('c1')]),
       assessments: ok([assessment('as-c1', 'c1', 's1', '2026-03-01T00:00:00Z')]),
@@ -189,7 +189,7 @@ describe('GET /api/candidates: rubric', () => {
     rubricRpc({ 'as-c1': RUBRIC_C1 });
     const res = await request(appFor(interviewer)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.status).toBe(200);
-    expect(eqCalls).toContainEqual({ table: 'candidates', column: 'owner_id', value: interviewer.id });
+    expect(eqCalls.filter((c) => c.column === 'owner_id')).toEqual([]);
     expect(res.body[0].rubric).toEqual(RUBRIC_C1);
     const asked = mockRpc.mock.calls.filter((c) => c[0] === 'assessment_rubrics').flatMap((c) => (c[1] as { p_assessment_ids: string[] }).p_assessment_ids);
     expect(asked).toEqual(['as-c1']);
@@ -325,13 +325,15 @@ describe('GET /api/candidates/ashby-jobs: rubric_metrics', () => {
     for (const job of res.body.jobs) expect(job).not.toHaveProperty('rubric_metrics');
   });
 
-  it('reads only the roles of the interviewer\'s own jobs', async () => {
-    configure({ ashby_job_mappings: ok([MAPPINGS[2]]) });
+  it('reads an interviewer the roles of every job, with no owner filter (M056)', async () => {
+    configure({ ashby_job_mappings: ok(MAPPINGS) });
     mockRpc.mockImplementation((_fn: string, args: { p_role_ids: string[] }) => Promise.resolve(answerFor(args.p_role_ids)));
     const res = await request(appFor(interviewer)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
     expect(res.status).toBe(200);
-    expect(eqCalls).toContainEqual({ table: 'ashby_job_mappings', column: 'owner_id', value: interviewer.id });
-    expect(mockRpc.mock.calls[0][1]).toEqual({ p_role_ids: [ROLE_B] });
-    expect(res.body.jobs[0].rubric_metrics).toHaveLength(2);
+    expect(eqCalls.filter((c) => c.column === 'owner_id')).toEqual([]);
+    expect(mockRpc.mock.calls[0][1]).toEqual({ p_role_ids: [ROLE_A, ROLE_B] });
+    expect(res.body.jobs).toHaveLength(4);
+    const asAdmin = await request(appFor(admin)).get('/api/candidates/ashby-jobs').set('Authorization', AUTH);
+    expect(res.body).toEqual(asAdmin.body);
   });
 });

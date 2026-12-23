@@ -11,6 +11,7 @@ import { attachLexyBotJob, lexyBotErrorCopy, listLexyJobOptions } from '../../li
 import type { LexyJobOption } from '../../lib/lexy-bots';
 import { namesForJobs, readLiveJobNames } from '../../lib/ashby-job-names';
 import { useAdminCache } from '../../lib/query/admin';
+import { useAuthRole } from '../../lib/auth';
 import { TOUCH } from './TopicCard';
 
 export function jobKindLabel(kind: LexyJobOption['mapping_kind']): string {
@@ -44,6 +45,7 @@ export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose,
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const admin = useAdminCache();
+  const isAdmin = useAuthRole() === 'admin';
 
   useEffect(() => {
     if (!open) return undefined;
@@ -56,10 +58,11 @@ export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose,
     listLexyJobOptions(controller.signal)
       .then(setJobs)
       .catch((e) => { if (!controller.signal.aborted) setLoadError(lexyBotErrorCopy(e, 'Jobs could not load.')); });
-    // The names Ashby Live Jobs shows (live, and dated when two share a title); the saved label otherwise.
-    void readLiveJobNames(admin).then((names) => { if (!controller.signal.aborted) setLiveNames(names); });
+    // The names Ashby Live Jobs shows (live, and dated when two share a title), for an admin, whose page that is;
+    // the saved label otherwise.
+    if (isAdmin) void readLiveJobNames(admin).then((names) => { if (!controller.signal.aborted) setLiveNames(names); });
     return () => controller.abort();
-  }, [open, attempt, admin]);
+  }, [open, attempt, admin, isAdmin]);
 
   const names = useMemo(() => namesForJobs(jobs ?? [], liveNames), [jobs, liveNames]);
   const options = useMemo<ComboboxOption[]>(

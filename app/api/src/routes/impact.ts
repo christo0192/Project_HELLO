@@ -1,8 +1,8 @@
 /**
  * routes/impact.ts — the business-impact page's API (M031 S5).
  *
- *   GET /api/impact/summary                 interviewer and up: the page's aggregates
- *   GET /api/impact/candidates              interviewer and up: the applications behind
+ *   GET /api/impact/summary                 admin: the page's aggregates
+ *   GET /api/impact/candidates              admin: the applications behind
  *                                           one figure, scoped like the candidate page
  *   GET /api/impact/exclusions              admin: every mapping and whether it counts
  *   PUT /api/impact/exclusions/:mappingId   admin: leave a mapping out, keep an archived
@@ -12,11 +12,11 @@
  * `{ ok: false, error }`: 400 `invalid_filter`, 403 `forbidden`, 503
  * `impact_unavailable` (and 404 `not_found` for an unknown mapping).
  *
- * WHO SEES WHAT. The aggregates are counts with no personal data, so every
- * staff role from interviewer up gets them (D-M031-3). The candidate list
- * follows the candidate page's own rule exactly (lib/candidate-scope.ts,
- * D-M031-5): an interviewer is listed only the candidates they own, a role
- * that opens every candidate is listed all. What the viewer cannot open is
+ * WHO SEES WHAT. These routes serve only the Business impact page, which is
+ * hidden from interviewers (owner 2026-12-22): admin only, everyone else 403
+ * (but Ask Hiku's own summary call for an interviewer, lib/hiku-ticket.ts).
+ * The candidate list still follows the candidate page's own rule
+ * (lib/candidate-scope.ts, D-M031-5). What the reader cannot open is
  * never sent, not even as an id; `hidden` counts it so total + hidden is the
  * figure. The rule is applied in the database (impact_candidates), and the
  * shaper refuses a row with no candidate for anyone who is not scoped to all.
@@ -26,7 +26,7 @@
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { hasRoleAtLeast, type AppRole } from '../lib/rbac.js';
+import { passesRoleGate, type AppRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { createLogger } from '../lib/logger.js';
 import { candidateScope } from '../lib/candidate-scope.js';
@@ -67,7 +67,7 @@ function fail(res: Response, status: number, error: ErrorCode): void {
 /** The contract's 403 body, with requireRole's comparison. */
 function atLeast(minRole: AppRole) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (!req.authUser || !hasRoleAtLeast(req.authUser.appRole, minRole)) {
+    if (!passesRoleGate(req, minRole)) {
       fail(res, 403, 'forbidden');
       return;
     }
@@ -90,7 +90,7 @@ export function createImpactRouter(deps: ImpactRouterDeps = {}): Router {
   const progressEnabled = deps.progressEnabled ?? (() => impactProgressEnabled());
   const now = deps.now ?? (() => new Date());
 
-  router.get('/summary', atLeast('interviewer'), async (req: Request, res: Response) => {
+  router.get('/summary', atLeast('admin'), async (req: Request, res: Response) => {
     const parsed = impactSummaryQuerySchema.safeParse(req.query);
     if (!parsed.success) { fail(res, 400, 'invalid_filter'); return; }
     const q = parsed.data;
@@ -122,7 +122,7 @@ export function createImpactRouter(deps: ImpactRouterDeps = {}): Router {
     res.json({ ok: true, ...body });
   });
 
-  router.get('/candidates', atLeast('interviewer'), async (req: Request, res: Response) => {
+  router.get('/candidates', atLeast('admin'), async (req: Request, res: Response) => {
     const parsed = impactCandidatesQuerySchema.safeParse(req.query);
     if (!parsed.success) { fail(res, 400, 'invalid_filter'); return; }
     const q = parsed.data;

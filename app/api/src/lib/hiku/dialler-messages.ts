@@ -59,7 +59,7 @@ export const HIKU_DIALLER_LINES = Object.freeze({
     "A booked callback whose time passes while calling is halted is dialled after the halt is cleared that day; once the day's calling window closes it is marked missed and the person goes back into the queue for an ordinary call.",
   // S10 review S2: the owner test gate dials through an operator pause only.
   pauseOwnerTest: 'An owner test call that is already set up can still go through an operator pause.',
-  pauseClear: 'Only an admin can clear the halt, by naming its reason.',
+  pauseClear: 'Calling stays halted until someone clears the halt, by naming its reason.',
   pauseEscalate: 'Calling is already halted; this raises the reason in force, so only that reason can clear it.',
   resumeEveryJob: 'This lets Christy call again for every live job at once. Paused jobs stay paused.',
   // S10 review S3: no configurable number.

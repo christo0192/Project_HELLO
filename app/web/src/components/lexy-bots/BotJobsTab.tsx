@@ -1,7 +1,7 @@
 /**
  * The Jobs tab (design 1.1 item 8): the jobs this bot is attached to, as TA screening or AI screening
- * jobs, Live / Paused / No live mapping. Interviewers and above read it; only an admin adds or removes a
- * job, as in Ashby Live Jobs.
+ * jobs, Live / Paused / No live mapping. An admin and an interviewer add and remove
+ * jobs (owner, 2026-12-23).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, EmptyPanel, ErrorPanel, InlineNotice, LoadingPanel, StatusBadge } from '../design';
@@ -12,6 +12,7 @@ import { formatDate } from '../../lib/datetime';
 import { AttachJobDialog, jobKindLabel } from './AttachJobDialog';
 import { namesForJobs, readLiveJobNames } from '../../lib/ashby-job-names';
 import { useAdminCache } from '../../lib/query/admin';
+import { useAuthRole } from '../../lib/auth';
 import { DetachJobDialog } from './DetachJobDialog';
 import { TOUCH } from './TopicCard';
 
@@ -26,10 +27,11 @@ function mappingWords(job: LexyBotJob): { label: string; tone: 'success' | 'neut
   return { label: 'No live mapping', tone: 'warning' };
 }
 
-export function BotJobsTab({ botId, botName, status, isAdmin }: { botId: string; botName: string; status: LexyBotStatus; isAdmin: boolean }) {
+export function BotJobsTab({ botId, botName, status, canChange }: { botId: string; botName: string; status: LexyBotStatus; canChange: boolean }) {
   const prefix = useQueryPrefix();
   const cache = useAppQueryClient();
   const admin = useAdminCache();
+  const isAdmin = useAuthRole() === 'admin';
   const query = useAppQuery(
     { queryKey: lexyBotKeys.jobs(prefix, botId), queryFn: ({ signal }) => listLexyBotJobs(botId, signal), staleTime: 0 },
     cache,
@@ -60,7 +62,7 @@ export function BotJobsTab({ botId, botName, status, isAdmin }: { botId: string;
   };
 
   const jobs = query.data ?? null;
-  // Admins read the live job names Ashby Live Jobs shows; the saved label otherwise.
+  // Ashby Live Jobs' names come from an admin's page: an admin reads them, everyone else sees the saved label.
   const [liveNames, setLiveNames] = useState<ReadonlyMap<string, string> | null>(null);
   useEffect(() => {
     if (!isAdmin) return undefined;
@@ -80,7 +82,7 @@ export function BotJobsTab({ botId, botName, status, isAdmin }: { botId: string;
             Candidates of these jobs get this interview. Every other job uses the mock call role-play.
           </p>
         </div>
-        {isAdmin && (
+        {canChange && (
           <Button
             ref={addRef}
             type="button"
@@ -95,12 +97,12 @@ export function BotJobsTab({ botId, botName, status, isAdmin }: { botId: string;
           </Button>
         )}
       </div>
-      {isAdmin && !live && (
+      {canChange && !live && (
         <p id="lexy-jobs-not-live" className="text-label text-ink-secondary">
           {status === 'archived' ? 'An archived bot cannot be attached to a job.' : 'Make the bot live before attaching it to a job.'}
         </p>
       )}
-      {!isAdmin && <p className="text-label text-ink-secondary">Only an admin can change which jobs use this bot.</p>}
+      {!canChange && <p className="text-label text-ink-secondary">Only an admin or an interviewer can change which jobs use this bot.</p>}
 
       <div role="status">{done && <InlineNotice tone="success" role="none">{done}</InlineNotice>}</div>
 
@@ -109,7 +111,7 @@ export function BotJobsTab({ botId, botName, status, isAdmin }: { botId: string;
         <ErrorPanel compact message={lexyBotErrorCopy(query.error, 'Jobs could not load.')} onRetry={() => void query.refetch()} />
       )}
       {jobs && jobs.length === 0 && (
-        <EmptyPanel compact title="No jobs use this bot yet." hint={isAdmin ? 'Add a job with a live mapping to start using it.' : undefined} />
+        <EmptyPanel compact title="No jobs use this bot yet." hint={canChange ? 'Add a job with a live mapping to start using it.' : undefined} />
       )}
       {jobs && jobs.length > 0 && (
         <ul className="divide-y divide-[var(--rule)] border-y border-[var(--rule)]" aria-label="Jobs that use this bot">
@@ -125,7 +127,7 @@ export function BotJobsTab({ botId, botName, status, isAdmin }: { botId: string;
                   </p>
                 </div>
                 <StatusBadge tone={words.tone}>{words.label}</StatusBadge>
-                {isAdmin && (
+                {canChange && (
                   <div className="col-span-2 sm:col-span-1 sm:justify-self-end">
                     <Button
                       id={removeButtonId(job.external_job_id)}

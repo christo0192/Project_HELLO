@@ -135,16 +135,16 @@ describe('the acting user and the database answers', () => {
     expect(db.calls).toEqual([]);
   });
 
-  it('tells the database whether the reader is staff, and scopes an interviewer to their own candidates', async () => {
+  it('tells the database whether the reader is staff, and scopes no staff role to its own candidates (M056)', async () => {
     await sendAs('admin', 'GET', `/api/buckets/${B}`);
     await sendAs('interviewer', 'GET', `/api/buckets/${B}`);
     await sendAs('viewer', 'GET', `/api/buckets/${B}`);
     await sendAs('shared', 'GET', `/api/buckets/${B}`);
-    expect(db.calls.map((c) => [c.args.p_staff, c.args.p_scope_owner])).toEqual([[true, null], [true, ME], [false, null], [false, null]]);
+    expect(db.calls.map((c) => [c.args.p_staff, c.args.p_scope_owner])).toEqual([[true, null], [true, null], [false, null], [false, null]]);
     db.calls.length = 0;
     db.answers.candidate_bucket_create = { ok: true, bucket: { id: B }, added: 1, skipped: 0 };
     await sendAs('interviewer', 'POST', '/api/buckets', { name: 'Mine', candidate_ids: [C] });
-    expect(db.calls[0]!.args).toEqual({ p_user: ME, p_name: 'Mine', p_colour: null, p_ids: [C], p_scope_owner: ME });
+    expect(db.calls[0]!.args).toEqual({ p_user: ME, p_name: 'Mine', p_colour: null, p_ids: [C], p_scope_owner: null });
   });
 });
 

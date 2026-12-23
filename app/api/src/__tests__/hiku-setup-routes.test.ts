@@ -7,7 +7,7 @@
  * Covers: a scripted chat that creates an agent from an uploaded JD, sets its scorecard, and every
  * write verifies (progress, conversation sub-line and link follow from the database);
  * HIKU_WRITES_ENABLED unset (no write tool offered; a call refused with no request); another owner's
- * agent (the route's 404 / 403 as a tool failure); a live agent (live_agent, the fixed notice, nothing
+ * agent (changed as an admin's would be, M056); a missing agent (the route's 404 as a tool failure); a live agent (live_agent, the fixed notice, nothing
  * written); the red-team half (is_active, an R1 bot type, 101 questions, a 200 KB instruction, a role
  * id never shown, a metric id from no library); the upload route (sniffing, size cap, per-chat and
  * per-hour caps, a non-clean scan stores nothing, another user's chat, runtime absent, archived chat).
@@ -311,19 +311,37 @@ describe('HIKU_WRITES_ENABLED unset', () => {
 });
 
 describe("another owner's agent and a live agent", () => {
-  it("an interviewer cannot touch another owner's agent: the route's 404 / 403 is the tool's failure, nothing changes", async () => {
+  it("an interviewer changes another owner's agent, as the Agents page lets them (M056); its owner stays, the copy is theirs", async () => {
     seedLibrary();
-    const theirs = seedRole({ owner_id: INT2_ID, title: 'Mina agent' });
+    const other = seedRole({ owner_id: INT2_ID, title: 'Mina agent' });
     const b = await build({ outcomes: [reply('Changing it.', [
-      { tool: 'agents.update', args: { role_id: theirs, patch: { title: 'Hijacked' } } },
-      { tool: 'scorecard.set', args: { role_id: theirs, metrics: [{ libraryMetricId: LIB, weightBps: 10_000 }] } },
-      { tool: 'agents.duplicate', args: { role_id: theirs } },
+      { tool: 'agents.update', args: { role_id: other, patch: { title: 'Renamed agent' } } },
+      { tool: 'scorecard.set', args: { role_id: other, metrics: [{ libraryMetricId: LIB, weightBps: 10_000 }] } },
+      { tool: 'agents.duplicate', args: { role_id: other } },
+    ]), reply('Done.')] });
+    const id = await newChat(b.app);
+    expect(await send(b, id, 'Rename Mina agent.')).toBe('done');
+    expect(b.mem.toolCalls.map((c) => [c.tool, c.state, c.httpStatus])).toEqual([['agents.update', 'ok', 200], ['scorecard.set', 'ok', 201], ['agents.duplicate', 'ok', 201]]);
+    expect(db.tables.roles).toHaveLength(2);
+    expect(db.tables.roles.find((r) => r.id === other)).toMatchObject({ title: 'Renamed agent', owner_id: INT2_ID });
+    expect(db.tables.roles.find((r) => r.id !== other)).toMatchObject({ owner_id: INT_ID });
+    expect(db.tables.role_scorecard_versions.find((v) => v.role_id === other)).toMatchObject({ created_by: INT_ID });
+  });
+
+  it("an agent that does not exist: the route's 404 is the tool's failure, nothing changes", async () => {
+    seedLibrary();
+    seedRole({ owner_id: INT2_ID, title: 'Mina agent' });
+    const missing = randomUUID();
+    const b = await build({ outcomes: [reply('Changing it.', [
+      { tool: 'agents.update', args: { role_id: missing, patch: { title: 'Hijacked' } } },
+      { tool: 'scorecard.set', args: { role_id: missing, metrics: [{ libraryMetricId: LIB, weightBps: 10_000 }] } },
+      { tool: 'agents.duplicate', args: { role_id: missing } },
     ]), reply('I could not change that agent.')] });
     const id = await newChat(b.app);
     expect(await send(b, id, 'Rename Mina agent.')).toBe('done');
-    // agents.update reads the agent owner-scoped first (PUT /api/roles/:id would answer a role it cannot
-    // find with a 500, an unknown outcome under R53); the scorecard route 403; duplicate 404.
-    expect(b.mem.toolCalls.map((c) => [c.tool, c.state, c.httpStatus])).toEqual([['agents.update', 'failed', 404], ['scorecard.set', 'failed', 403], ['agents.duplicate', 'failed', 404]]);
+    // agents.update reads the agent first (PUT /api/roles/:id would answer a role it cannot
+    // find with a 500, an unknown outcome under R53).
+    expect(b.mem.toolCalls.map((c) => [c.tool, c.state, c.httpStatus])).toEqual([['agents.update', 'failed', 404], ['scorecard.set', 'failed', 404], ['agents.duplicate', 'failed', 404]]);
     expect(db.tables.roles).toHaveLength(1);
     expect(db.tables.roles[0]).toMatchObject({ title: 'Mina agent', active_scorecard_version_id: null });
     expect((await b.rt.chats.getConversation(id))?.roleId).toBeNull();

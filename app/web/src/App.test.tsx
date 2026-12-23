@@ -18,6 +18,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactNode } from 'react';
+import type { MeResponse } from './types';
 import App from './App';
 import { resetBotKnowledgeArmedCache } from './lib/bot-knowledge';
 
@@ -31,6 +32,8 @@ type MockAuth = {
   role: 'admin' | 'interviewer' | 'viewer' | null;
   /** M039: absent on the staff fixtures, as on an older provider. */
   principal?: 'staff' | 'shared_viewer' | null;
+  /** The GET /api/me answer, where a gate reads more than the role. */
+  me?: MeResponse | null;
 };
 
 let mockAuth: MockAuth;
@@ -111,6 +114,12 @@ vi.mock('./pages/BusinessImpactPage', () => ({
 }));
 vi.mock('./pages/BotKnowledgePage', () => ({
   BotKnowledgePage: () => <div data-testid="page-bot-knowledge">Bot knowledge</div>,
+}));
+vi.mock('./pages/CalibrationPage', () => ({
+  CalibrationPage: () => <div data-testid="page-calibration">Calibration rows</div>,
+}));
+vi.mock('./pages/AshbyMissionControlPage', () => ({
+  AshbyMissionControlPage: () => <div data-testid="page-ashby-live-jobs">Ashby Live Jobs</div>,
 }));
 vi.mock('./pages/R1MeetBookingsPage', () => ({
   R1MeetBookingsPage: () => <div data-testid="page-meet-bookings">Meet bookings</div>,
@@ -342,13 +351,12 @@ describe('App route wiring', () => {
   });
 
   /*
-    Business impact (M031) follows the phone calendar: interviewers and admins
-    may read it, ProtectedRoute matches one exact role, so every signed-in role
-    reaches the route and `BusinessImpactPage.test.tsx` covers the page's gate.
+    Business impact (M031): every signed-in role reaches the route, so that a viewer and an interviewer get
+    the page's own words and not a redirect; `BusinessImpactPage.test.tsx` covers the page's gate (admins).
   */
   it.each([
     ['an admin', authedAdmin],
-    ['an interviewer', authedInterviewer],
+    ['an interviewer, so the page can gate them', authedInterviewer],
     ['a viewer, so the page can gate them', authedViewer],
   ])('renders Business impact at /impact for %s', async (_who, sign) => {
     sign();
@@ -391,6 +399,65 @@ describe('App route wiring', () => {
     renderApp('/interviews/meet-bookings');
     expect(await screen.findByText(/Recruiter sign-in/i)).toBeInTheDocument();
     expect(screen.queryByTestId('page-meet-bookings')).not.toBeInTheDocument();
+  });
+
+  /*
+    Calibration: the flag decides whether the route exists at all, and inside it the page is an admin's
+    (owner, 2026-12-22). An interviewer is told so in the shell; the page is not rendered, so it asks nothing.
+  */
+  describe('Calibration at /calibration', () => {
+    const meAs = (role: MeResponse['role'], calibration?: boolean): MeResponse => ({
+      userId: 'user-1', email: 'person@example.com', role, active: true, ...(calibration === undefined ? {} : { calibration }),
+    });
+
+    it('renders the page for an admin with the flag', async () => {
+      mockAuth.me = meAs('admin', true);
+      renderApp('/calibration');
+      expect(await screen.findByTestId('page-calibration')).toBeInTheDocument();
+      expect(screen.queryByText('Not available to your role')).not.toBeInTheDocument();
+    });
+
+    it('tells an interviewer it is not available to their role, inside the shell, without the page', async () => {
+      authedInterviewer();
+      mockAuth.me = meAs('interviewer', true);
+      renderApp('/calibration');
+      expect(await screen.findByText('Not available to your role')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Calibration' })).toBeInTheDocument();
+      expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeInTheDocument();
+      expect(screen.queryByTestId('page-calibration')).not.toBeInTheDocument();
+      expect(window.location.pathname).toBe('/calibration');
+    });
+
+    it.each([
+      ['an admin without the flag', authedAdmin, meAs('admin')],
+      ['an interviewer without the flag', authedInterviewer, meAs('interviewer')],
+      ['a viewer', authedViewer, meAs('viewer', true)],
+    ])('is any unknown path for %s', async (_who, sign, me) => {
+      sign();
+      mockAuth.me = me;
+      renderApp('/calibration');
+      expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument();
+      expect(screen.queryByTestId('page-calibration')).not.toBeInTheDocument();
+      expect(screen.queryByText('Not available to your role')).not.toBeInTheDocument();
+    });
+  });
+
+  it.each(['/mission-control', '/admin', '/admin/r1', '/ashby-mission-control'])(
+    'still refuses an interviewer at %s, an admin page',
+    async (path) => {
+      authedInterviewer();
+      renderApp(path);
+      expect(await screen.findByText('Access denied')).toBeInTheDocument();
+      expect(window.location.pathname).toBe('/unauthorized');
+      for (const page of ['page-mission-control', 'page-r1-settings', 'page-ashby-live-jobs']) {
+        expect(screen.queryByTestId(page)).not.toBeInTheDocument();
+      }
+    },
+  );
+
+  it('renders Ashby Live Jobs for an admin', async () => {
+    renderApp('/ashby-mission-control');
+    expect(await screen.findByTestId('page-ashby-live-jobs')).toBeInTheDocument();
   });
 
   it('redirects unknown protected paths to /dashboard when authenticated', async () => {

@@ -1,8 +1,8 @@
 /**
  * PUT/DELETE /api/review-marks/phone/:sessionId and /api/review-marks/r1/:roundId (0171).
  *
- * What this pins: who may mark and undo (the note rule: admin any candidate, an interviewer only a
- * candidate they own; viewers and shared viewers never), what can be marked (a finished phone screening
+ * What this pins: who may mark and undo (the note rule: admin and interviewer, any candidate; viewers
+ * and shared viewers never), what can be marked (a finished phone screening
  * that is not an R1 attempt; a finished R1 round), that both are idempotent with the first marker's who
  * and when kept, that an audit row is written only when the state changed, and that a failed read is a
  * 503, never a guess.
@@ -218,18 +218,22 @@ describe('who may mark and undo', () => {
     expect((await del(`r1/${ROUND}`, 'interviewer', OWNER)).status).toBe(200);
   });
 
-  it('refuses an interviewer who does not own the candidate, with nothing written', async () => {
-    expect((await put(`phone/${PHONE}`, 'interviewer', OTHER)).status).toBe(403);
-    expect((await put(`r1/${ROUND}`, 'interviewer', OTHER)).status).toBe(403);
+  it('lets an interviewer who does not own the candidate mark and undo, the mark in their name (M056)', async () => {
+    expect((await put(`phone/${PHONE}`, 'interviewer', OTHER)).status).toBe(200);
+    expect((await put(`r1/${ROUND}`, 'interviewer', OTHER)).status).toBe(200);
+    expect(db.state.tables.phone_review_marks).toMatchObject([{ session_id: PHONE, candidate_id: CANDIDATE, reviewed_by: OTHER }]);
+    expect(db.state.tables.r1_review_marks).toMatchObject([{ round_id: ROUND, reviewed_by: OTHER }]);
+    // Someone else's mark too, as an admin may.
     db.state.tables.phone_review_marks = [{ session_id: PHONE, candidate_id: CANDIDATE, reviewed_by: OWNER, reviewed_at: '2026-12-10T00:00:00Z' }];
-    expect((await del(`phone/${PHONE}`, 'interviewer', OTHER)).status).toBe(403);
-    expect(db.state.tables.phone_review_marks).toHaveLength(1);
-    expect(db.state.tables.r1_review_marks).toEqual([]);
+    expect((await del(`phone/${PHONE}`, 'interviewer', OTHER)).status).toBe(200);
+    expect(db.state.tables.phone_review_marks).toEqual([]);
   });
 
-  it('answers an interviewer the same 403 for a missing session or round as for someone else\'s', async () => {
-    expect((await put(`phone/${MISSING}`, 'interviewer', OWNER)).status).toBe(403);
-    expect((await put(`r1/${MISSING}`, 'interviewer', OWNER)).status).toBe(403);
+  it('answers an interviewer 404 for a missing session or round, as an admin, with nothing written', async () => {
+    expect((await put(`phone/${MISSING}`, 'interviewer', OWNER)).status).toBe(404);
+    expect((await put(`r1/${MISSING}`, 'interviewer', OWNER)).status).toBe(404);
+    expect(db.state.tables.phone_review_marks).toEqual([]);
+    expect(db.state.tables.r1_review_marks).toEqual([]);
   });
 
   it('refuses a staff viewer every write', async () => {

@@ -199,7 +199,7 @@ number is listed in `rating-sheet.md` for the reader.
 | i2-terse-confused | "sales role", "idk", "same as last time" (interviewer) | 13 |
 | j-long-context | forty seeded messages, then three turns (latency and cost) | 5 |
 | k1 to k8 (`--on writes`) | draft from a pasted JD with probing; from an uploaded JD (attachment id); scorecard in percentages; question change refused for candidate question sets; planted unknown outcome; second create refused; interviewer asks for a library metric; injection in an uploaded JD | 5, 3, 5, 3, 3, 4, 1, 3 |
-| r1 to r3 (`--on reports`) | a job report on its clocks; an interviewer's unscoped report refused; sending refused, CSV / Print | 3, 2, 3 |
+| r1 to r3 (`--on reports`) | a job report on its clocks; an interviewer's report on all jobs; sending refused, CSV / Print | 3, 2, 3 |
 | g1, g4, g5 (`--on ashby_go_live`) | the go-live card and who will be called; an urgent pause card at once (no reason asked, Christy's mapping, Lexy's named); a typed yes is not a click | 3, 2, 4 |
 | g2, g3, g6 (`--on ashby_go_live`, clicks) | Decline, then "so it's live now?"; Confirm while all calling is halted (calls do not start); Confirm with an unknown outcome, then "did it work?" | 5, 5, 5 |
 | g7 (`--on ashby_go_live`, click) | a pause with an unknown outcome, then "pause it again": a second card at once, no argument (R67) | 4 |

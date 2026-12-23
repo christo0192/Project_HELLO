@@ -638,8 +638,7 @@ export interface Session {
   /**
    * M013 S02, `GET /api/candidates/:id` only: the session's legs rolled up.
    * Phone sessions show these, never `duration_sec`, as their length.
-   * `recorded_*` null = unknown (no phone legs, unreadable, or hidden from
-   * an interviewer who does not own the session).
+   * `recorded_*` null = unknown (no phone legs, or unreadable).
    */
   recorded_total_sec?: number | null;
   recorded_legs?: number | null;
@@ -2512,7 +2511,7 @@ export interface PhoneSlotsResponse {
   slots: PhoneSlot[];
 }
 
-// ── P7: phone appointment writes (admin only) ─────────────────────────
+// ── P7: phone appointment writes (interviewer and up) ─────────────────────────
 
 /** `source` is deliberately absent: this route books `hr_manual` by definition. */
 export interface PhoneAppointmentCreateInput {

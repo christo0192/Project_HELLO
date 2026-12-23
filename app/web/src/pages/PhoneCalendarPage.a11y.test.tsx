@@ -115,7 +115,7 @@ describe('axe — no WCAG A/AA violations', () => {
     await expect(container).toHaveNoViolations();
   });
 
-  it('on the read-only interviewer view', async () => {
+  it('on the interviewer view', async () => {
     signedIn.me = INTERVIEWER_ME;
     const { container } = renderPage();
     await screen.findByRole('table');

@@ -4,8 +4,8 @@
  *   report.job_week             impact (IST days) + funnel (UTC days) for one job, at most 31 days
  *   report.agent_performance    the funnel (UTC days) of one agent, at most 31 days
  *   report.funnel               the funnel (UTC days) for one agent or one job, at most 92 days
- *   report.stakeholder_summary  impact + funnel for one job, at most 92 days; unscoped (admin) adds the
- *                               all-time screening results of every job the admin can see
+ *   report.stakeholder_summary  impact + funnel for one job, at most 92 days; unscoped adds the
+ *                               all-time screening results of every job
  *   report.export               checks a report of THIS chat can be exported as csv or print
  *
  * All interviewer and admin, class `read` (nothing in the product changes; a report is a row of
@@ -13,12 +13,11 @@
  * are in the catalogue (the same bytes for everyone, R20) but never enabled for the model, and a call
  * is refused `switched_off` before any request.
  *
- * SCOPE (R60, review F3). The impact aggregates and the unfiltered funnel totals are company-wide for
- * every interviewer, so an interviewer's report is ALWAYS scoped to a job or an agent they own; an
- * unscoped report is admin-only (`scope_required`, with the fixed notice). Ownership is checked FIRST
- * through an owner-scoped route (the funnel route itself takes any role id, a known gap): an agent
- * through GET /api/roles/:id (404 for another owner's agent), a job through GET
- * /api/candidates/ashby-jobs (an interviewer sees only the mappings they own). A job-scoped report
+ * SCOPE (R60, review F3; M056). The impact aggregates and the unfiltered funnel totals are company-wide,
+ * so an unscoped report needs full access (lib/rbac.ts: an admin or an interviewer); anyone else gets
+ * `scope_required` with the fixed notice. A named agent or job is read FIRST through the route its page
+ * uses (the funnel route itself takes any role id): an agent through GET /api/roles/:id, a job through GET
+ * /api/candidates/ashby-jobs; one that is not there is `not_found`. A job-scoped report
  * has no all-jobs figure (review F2). Any failed read fails the whole report (never a partial one),
  * and a source that says it applied another filter than the one asked is a failure too.
  *
@@ -32,6 +31,7 @@
  */
 
 import { z } from 'zod';
+import { hasFullAccess } from '../../rbac.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import type { HikuReportStore } from '../report-store.js';
@@ -109,7 +109,7 @@ async function readAll(reads: Read[]): Promise<{ ok: true; raws: unknown[] } | {
   return { ok: true, raws };
 }
 
-/** The job, if this user may see it (an interviewer: a mapping they own), from the owner-scoped list. */
+/** The job, if this user's own jobs list has it. */
 function visibleJob(raw: unknown, jobId: string): Record<string, unknown> | null {
   const jobs = (raw as { jobs?: unknown } | null)?.jobs;
   if (!Array.isArray(jobs)) return null;
@@ -213,7 +213,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
   const exportInput = z.object({ report_id: uuid, format: z.enum(HIKU_REPORT_EXPORT_FORMATS) }).strict();
 
   /**
-   * The checks every report call passes before any read: one per turn, the interviewer's scope, and
+   * The checks every report call passes before any read: one per turn, the scope, and
    * the daily cap. Null when it may go ahead (the call is then counted for this turn).
    */
   async function admit(ctx: HikuToolContext, scoped: boolean): Promise<HikuHandlerResult | null> {
@@ -223,7 +223,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       return failed('already_reported', typeof first === 'string' ? { report_id: first } : undefined);
     }
     memo.set(REPORT_MEMO_KEY, null);
-    if (!scoped && ctx.role !== 'admin') {
+    if (!scoped && !hasFullAccess(ctx.role)) {
       await tell(ctx, HIKU_REPORT_TEXT.scopeRequired);
       return failed('scope_required');
     }
@@ -286,7 +286,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
     const owned = await ownJob(jobId, ctx);
     if ('refused' in owned) return owned.refused;
     const window = { from: args.from, to: args.to };
-    // All-jobs figures only in an unscoped (admin) stakeholder summary (review F2).
+    // All-jobs figures only in an unscoped stakeholder summary (review F2).
     const withAssessed = kind === 'stakeholder_summary' && !jobId;
     const reads: Read[] = [
       call(R.impactSummary, {}, ctx, jobId ? { ...window, job: jobId } : window),
@@ -349,7 +349,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: `Builds and saves a job report between two IST days (from and to as YYYY-MM-DD, at most 31 days, not after today): who came in and how far they got, the verdict split, and the screening funnel, for one Ashby job (job_id, the mapping id from ashby.list_mappings). Interviewers must name one of their own jobs; only admins may leave job_id out for all jobs (scope_required otherwise; the user has been told). ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
+      description: `Builds and saves a job report between two IST days (from and to as YYYY-MM-DD, at most 31 days, not after today): who came in and how far they got, the verdict split, and the screening funnel, for one Ashby job (job_id, the mapping id from ashby.list_mappings). Leave job_id out for all jobs. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: jobWeekInput,
       label: 'Building the job report',
       handler: (args: { job_id?: string; from: string; to: string }, ctx) => impactAndFunnel(args, ctx, 'job_week'),
@@ -360,7 +360,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: `Builds and saves one agent's screening funnel for the candidates who ENTERED HIKU between two IST days (at most 31 days, not after today): how many of them were dialled, reached, gave consent, were scored, the verdict split and the rates. Interviewers: your own agents only. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
+      description: `Builds and saves one agent's screening funnel for the candidates who ENTERED HIKU between two IST days (at most 31 days, not after today): how many of them were dialled, reached, gave consent, were scored, the verdict split and the rates. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: agentInput,
       label: 'Building the agent report',
       handler: (args: { role_id: string; from: string; to: string }, ctx) => funnelOnly(args, ctx, 'agent_performance'),
@@ -371,7 +371,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: `Builds and saves the screening funnel between two IST days (at most 92 days, not after today) for one agent (role_id) or one Ashby job (job_id): resumes, dialled, reached, consent, answered, scored, the verdict split, call attempts and the rates. Interviewers must name their own agent or job; only admins may leave both out for all jobs (scope_required otherwise; the user has been told). ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
+      description: `Builds and saves the screening funnel between two IST days (at most 92 days, not after today) for one agent (role_id) or one Ashby job (job_id): resumes, dialled, reached, consent, answered, scored, the verdict split, call attempts and the rates. Leave both out for all jobs. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: funnelInput,
       label: 'Building the funnel report',
       handler: (args: { role_id?: string; job_id?: string; from: string; to: string }, ctx) => funnelOnly(args, ctx, 'funnel'),
@@ -382,7 +382,7 @@ export function createReportTools(deps: HikuReportToolDeps): HikuToolDefinition[
       class: 'read',
       roles: STAFF,
       capability: 'reports',
-      description: `Builds and saves a stakeholder summary between two IST days (at most 92 days, not after today) for one Ashby job (job_id): the pipeline, the verdict split and the screening funnel. Interviewers must name one of their own jobs; only admins may leave job_id out, and then it also has the all-time screening results of every job they can see (scope_required otherwise; the user has been told). Exportable as CSV or a print view. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
+      description: `Builds and saves a stakeholder summary between two IST days (at most 92 days, not after today) for one Ashby job (job_id): the pipeline, the verdict split and the screening funnel. Leave job_id out for all jobs, and then it also has the all-time screening results of every job. Exportable as CSV or a print view. ${CLOCKS} ${LIMITS} Posts the report card; returns the report id and its figures.`,
       input: stakeholderInput,
       label: 'Building the stakeholder summary',
       handler: (args: { job_id?: string; from: string; to: string }, ctx) => impactAndFunnel(args, ctx, 'stakeholder_summary'),

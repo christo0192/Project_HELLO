@@ -14,7 +14,9 @@
     "test:typecheck": "tsc -p tsconfig.test.json --noEmit",
     "e2e": "playwright test --config e2e/playwright.config.ts --grep-invert @shots",
     "e2e:shots": "playwright test --config e2e/playwright.config.ts --grep @shots",
-    "e2e:typecheck": "tsc -p e2e/tsconfig.json"
+    "e2e:typecheck": "tsc -p e2e/tsconfig.json",
+    "e2e:fullstack": "playwright test --config e2e-fullstack/playwright.config.ts",
+    "e2e:fullstack:typecheck": "tsc -p e2e-fullstack/tsconfig.json"
   },
   "dependencies": {
     "@fontsource-variable/figtree": "5.3.0",

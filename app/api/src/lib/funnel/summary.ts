@@ -66,7 +66,7 @@ const FUNNEL_MAX_PAGES = 50;
  */
 const HR_PROBE_MAX_PAGES = 10;
 
-/** Pages of an interviewer's own roles read for the breakdown: 10,000 roles. */
+/** Pages of one owner's roles read for the breakdown: 10,000 roles. */
 const OWNED_ROLES_MAX_PAGES = 10;
 
 /** YYYY-MM-DD `days` before today (UTC). */
@@ -122,10 +122,10 @@ export interface FunnelSummaryInput {
   breakdown?: 'role';
   /**
    * With `breakdown: 'role'`: keep in `by_role` only the roles whose
-   * `roles.owner_id` is this user, the way `GET /api/roles` scopes an
-   * interviewer (the no-role bucket is dropped too: nobody owns it). The route
-   * sets it for an interviewer and leaves it unset for an admin, who sees every
-   * role there. It narrows ONLY the breakdown: the totals and series, and a
+   * `roles.owner_id` is this user, the way `GET /api/roles` scopes a role
+   * limited to its own records (the no-role bucket is dropped too: nobody owns
+   * it). No staff role is (lib/rbac.ts `ownerFilterOf`, M056), so the route
+   * passes null today and every role is listed. It narrows ONLY the breakdown: the totals and series, and a
    * `role_id` read, are computed exactly as before.
    */
   breakdownOwnerId?: string | null;
@@ -431,7 +431,7 @@ export async function loadFunnelSummary(
     }
   })();
 
-  // The roles an interviewer owns, for the breakdown only; started before the
+  // The roles a limited caller owns, for the breakdown only; started before the
   // main read like the two probes above. A failure fails the read (500), never
   // a breakdown that shows roles it should not.
   const ownedRoleIdsP: Promise<Set<string> | null> | null =

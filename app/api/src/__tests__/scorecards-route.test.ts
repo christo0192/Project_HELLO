@@ -146,6 +146,19 @@ describe('metric library — admin gate', () => {
 });
 
 describe('GET /api/scorecards/metrics', () => {
+  it('an interviewer reads the same list, for the agent editor (M056); a write to it stays admin-only', async () => {
+    mockFrom.mockImplementation(() => chainable({ data: [LIB_ROW(LIB_A, 'communication')], error: null }));
+    const res = await request(makeApp(makeUser('interviewer'))).get('/api/scorecards/metrics').set(AUTH);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual((await request(makeApp(makeUser('admin'))).get('/api/scorecards/metrics').set(AUTH)).body);
+    mockFrom.mockClear();
+    for (const [method, path] of [['post', '/metrics/draft'], ['patch', `/metrics/${METRIC_ID}`], ['post', `/metrics/${METRIC_ID}/archive`]] as const) {
+      expect((await request(makeApp(makeUser('interviewer')))[method](`/api/scorecards${path}`).set(AUTH).send({ name: 'x' })).status, path).toBe(403);
+    }
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(updated).toHaveLength(0);
+  });
+
   it('admin lists non-archived metrics', async () => {
     mockFrom.mockReturnValueOnce(chainable({ data: [LIB_ROW(LIB_A, 'communication')], error: null }));
     const res = await request(makeApp(makeUser('admin'))).get('/api/scorecards/metrics').set(AUTH);
@@ -288,10 +301,11 @@ describe('GET /api/scorecards/roles/:roleId/scorecard', () => {
     expect(res.body.error).toBe('role_not_found');
   });
 
-  it('non-owner interviewer → 403', async () => {
-    mockFrom.mockReturnValueOnce(chainable({ data: { id: ROLE_ID, owner_id: OTHER_ID, active_scorecard_version_id: VERSION_ID }, error: null }));
+  it.each([OTHER_ID, null])('an interviewer reads the scorecard of a role owned by %s (M056)', async (ownerId) => {
+    mockFrom.mockReturnValueOnce(chainable({ data: { id: ROLE_ID, owner_id: ownerId, active_scorecard_version_id: null }, error: null }));
     const res = await request(makeApp(makeUser('interviewer'))).get(`/api/scorecards/roles/${ROLE_ID}/scorecard`).set(AUTH);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(res.body.scorecard).toBeNull();
   });
 
   it('FIX 8 — a viewer can no longer read a role scorecard (now owner-scoped) → 403, no DB read', async () => {
@@ -419,14 +433,28 @@ describe('PUT /api/scorecards/roles/:roleId/scorecard', () => {
     expect(res.body.error.message).toContain('unknown library metric');
   });
 
-  it('non-owner interviewer rejected → 403, no library read', async () => {
-    mockFrom.mockReturnValueOnce(chainable({ data: { id: ROLE_ID, owner_id: OTHER_ID, active_scorecard_version_id: VERSION_ID }, error: null }));
+  it("an interviewer saves another owner's scorecard, and the role keeps its owner (M056)", async () => {
+    mockFrom
+      .mockReturnValueOnce(chainable({ data: { id: ROLE_ID, owner_id: OTHER_ID, active_scorecard_version_id: VERSION_ID }, error: null }))
+      .mockReturnValueOnce(chainable({ data: [LIB_ROW(LIB_A, 'communication')], error: null }))
+      .mockImplementation(() => chainable({ data: { id: VERSION_ID, version: 2 }, error: null }));
     const res = await request(makeApp(makeUser('interviewer')))
       .put(`/api/scorecards/roles/${ROLE_ID}/scorecard`)
       .set(AUTH)
       .send({ metrics: [{ libraryMetricId: LIB_A, weightBps: 10000 }] });
+    expect(res.status).toBe(201);
+    // The role is repointed to the new version and nothing else about it is written.
+    expect(updated).toHaveLength(1);
+    expect(Object.keys(updated[0][0])).toEqual(['active_scorecard_version_id']);
+  });
+
+  it('a viewer is refused → 403, nothing read', async () => {
+    const res = await request(makeApp(makeUser('viewer', { aal: 'aal1' })))
+      .put(`/api/scorecards/roles/${ROLE_ID}/scorecard`)
+      .set(AUTH)
+      .send({ metrics: [{ libraryMetricId: LIB_A, weightBps: 10000 }] });
     expect(res.status).toBe(403);
-    expect(mockFrom).not.toHaveBeenCalledWith('scorecard_metric_library');
+    expect(mockFrom).not.toHaveBeenCalled();
   });
 });
 

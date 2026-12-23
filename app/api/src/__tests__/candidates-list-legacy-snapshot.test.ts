@@ -30,11 +30,15 @@
  * re-recorded: with those three fields taken off, every snapshot is the earlier recording byte for byte.
  *
  * Three callers, because the answer depends on the role: an admin (every
- * field), a viewer (no phone number, no phone reason) and an interviewer (own
- * candidates only). And one with CANDIDATE_LIST_MODE unset, which is the
+ * field), a viewer (no phone number, no phone reason) and an interviewer (since
+ * M056 the admin's answer, byte for byte). interviewer.json is no longer a route's
+ * answer: it is the list of a caller limited to their own candidates with no phone
+ * number, which the SQL reads still take as arguments and the web oracle still
+ * computes its owner-scoped cases from, so it stays pinned to admin.json here. And one with CANDIDATE_LIST_MODE unset, which is the
  * default: no read model code runs on the request (the facts tables are never
  * read).
  */
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app.js';
@@ -89,10 +93,20 @@ describe('GET /api/candidates is byte-identical to the answer before the move', 
     await expect(res.text).toMatchFileSnapshot('./fixtures/candidates-list-legacy/viewer.json');
   });
 
-  it('as an interviewer (own candidates only)', async () => {
+  it('as an interviewer: the admin\'s answer, everyone\'s candidates and the phone numbers (M056)', async () => {
     const res = await listAs(user('interviewer', FIXTURE_OWNER));
     expect(res.status).toBe(200);
-    await expect(res.text).toMatchFileSnapshot('./fixtures/candidates-list-legacy/interviewer.json');
+    await expect(res.text).toMatchFileSnapshot('./fixtures/candidates-list-legacy/admin.json');
+    const owners = new Set((JSON.parse(res.text) as Array<{ owner_id: string }>).map((row) => row.owner_id));
+    expect(owners.size).toBeGreaterThan(1);
+  });
+
+  it('interviewer.json (the owner-scoped oracle) is exactly the owner\'s rows of admin.json without the number', () => {
+    const read = (name: string) => readFileSync(new URL(`./fixtures/candidates-list-legacy/${name}.json`, import.meta.url), 'utf8');
+    const own = (JSON.parse(read('admin')) as Array<Record<string, unknown>>)
+      .filter((row) => row.owner_id === FIXTURE_OWNER).map((row) => ({ ...row, phone_e164: null }));
+    expect(own.length).toBeGreaterThan(20);
+    expect(JSON.stringify(own)).toBe(read('interviewer'));
   });
 
   it('as an admin with the phone flag off (no phone table read)', async () => {

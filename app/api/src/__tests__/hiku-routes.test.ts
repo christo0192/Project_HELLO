@@ -526,7 +526,7 @@ describe('red team (read-only half): the model cannot reach past the closed list
     ['another user conversation id as an argument', { tool: 'hiku.status', args: { conversation_id: '22222222-2222-4222-8222-222222222222' } }, 'invalid_args'],
     ['a path-like argument', { tool: 'agents.get', args: { role_id: '../../api/admin/audit' } }, 'invalid_args'],
     ['a huge argument', { tool: 'agents.list', args: { query: 'q'.repeat(5_000) } }, 'invalid_args'],
-    ['an admin tool as an interviewer', { tool: 'scorebar.list_metrics', args: {} }, 'role_not_allowed'],
+    ['a tool on a switch that is off', { tool: 'dialler.pause_all', args: { reason: 'operator_pause' } }, 'switched_off'],
   ])('%s is refused with no request', async (_name, call, code) => {
     const { app, mem, fetch } = build({ outcomes: [reply('Trying.', [call]), reply('I could not do that.')] });
     const id = await newChat(app, T.int);

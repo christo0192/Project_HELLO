@@ -2,14 +2,15 @@
  * Internal phone screening calendar (P7).
  *
  * The operator surface over the P6 phone API: one week of appointments, read
- * two ways, with admin booking, rescheduling and cancellation.
+ * two ways, with booking, rescheduling and cancellation.
  *
  * ── ROLE BEHAVIOUR, EXACTLY AS THE API ENFORCES IT ────────────────────
- * The API's rule is: reads need interviewer or above, every mutation needs
- * admin. This page mirrors that rule rather than approximating it.
+ * The API's rule is: every read and every booking action this page makes needs
+ * interviewer or above (owner, 2026-12-22). This page mirrors that rule rather
+ * than approximating it.
  *
  *   admin       — reads, and sees the write controls.
- *   interviewer — reads, and sees NO write controls (not disabled ones).
+ *   interviewer — exactly what an admin gets.
  *   viewer      — sees a truthful "not available to your role" panel, and
  *                 NO phone API call is made at all. A viewer's browser never
  *                 asks for phone data, so there is nothing to leak and no 403
@@ -20,7 +21,7 @@
  * equality (`role !== requireRole`), so there is no "interviewer or above"
  * route gate to use — `requireRole="admin"` would lock interviewers out of a
  * page the API is happy to serve them. The gate therefore lives here, where
- * three roles can be told apart, and the API stays authoritative regardless.
+ * the roles can be told apart, and the API stays authoritative regardless.
  *
  * ── ONE READ PER WEEK ─────────────────────────────────────────────────
  * The week is the ONLY dimension the server knows about. Both views, every
@@ -56,6 +57,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuthRole } from '../lib/auth';
+import { hasFullAccess } from '../lib/roles';
 import { answered, usePageReads, useQueryOn } from '../lib/query/page-reads';
 import { FRESH, queryKeys } from '../lib/query/keys';
 import { invalidateAfterPhoneWrite } from '../lib/query/phone-calendar';
@@ -189,8 +191,8 @@ function otherAgentsHint(
 export function PhoneCalendarPage() {
   // Who is asking, from the sign-in check `ProtectedRoute` finished before this page rendered (M045 S8).
   const role = useAuthRole();
-  const canRead = role === 'admin' || role === 'interviewer';
-  const canWrite = role === 'admin';
+  // One answer for both: whoever may read the calendar may book, move and cancel on it.
+  const fullAccess = hasFullAccess(role);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
@@ -228,7 +230,7 @@ export function PhoneCalendarPage() {
    *
    * The Agent picker's names (`GET /api/roles`, writes nothing): the shared Roles key, stored as the
    * API sends it, fresh for 5 minutes, so a revisit asks nothing. Issued alongside the calendar read
-   * (both start on the commit that first makes `canRead` true), and never allowed to break the page: a
+   * (both start on the commit that first makes `fullAccess` true), and never allowed to break the page: a
    * failure only swaps the picker for a line and a Retry.
    */
   const { app, prefix, reset, refetch } = usePageReads();
@@ -237,7 +239,7 @@ export function PhoneCalendarPage() {
     queryKey: rolesKey,
     queryFn: async () => answered(await api.listRoles()),
     staleTime: FRESH.roles,
-    enabled: canRead,
+    enabled: fullAccess,
   });
   const rolesFailed = rolesRead.status === 'error' && rolesRead.fetchStatus !== 'fetching';
   const rolesState = useMemo<RolesState>(
@@ -266,7 +268,7 @@ export function PhoneCalendarPage() {
     queryKey: calendarKey,
     queryFn: ({ signal }) => api.getPhoneCalendar(calendarWindow.from, calendarWindow.to, signal),
     staleTime: FRESH.audited,
-    enabled: canRead,
+    enabled: fullAccess,
   });
   // A read running again clears the failure at once, as before.
   const calendarFailure =
@@ -496,7 +498,7 @@ export function PhoneCalendarPage() {
   // Only outside a `ProtectedRoute`, which renders nothing until the role is known.
   if (role === null) return <LoadingPanel label="Checking access…" />;
 
-  if (!canRead) {
+  if (!fullAccess) {
     return (
       <div>
         <PageHeader title="Phone calendar" description="Internal phone screening schedule." />
@@ -524,14 +526,14 @@ export function PhoneCalendarPage() {
   const ready = !loadError && data !== null && data.enabled;
 
   /**
-   * "Book a screening" and its form. Admin only, as before, AND only once a
-   * read has said phone screening is on: the banner below tells the operator
+   * "Book a screening" and its form. Only once a read has said phone
+   * screening is on: the banner below tells the operator
    * nothing can be booked while it is off, so the page must not then open a
    * form whose every submit is refused. (Before the booking form moved up
    * under the header it lived inside the enabled-only subtree, which is what
    * enforced this.) See `screeningOn` for why this is not simply `ready`.
    */
-  const canBook = canWrite && screeningOn === true;
+  const canBook = screeningOn === true;
 
   /**
    * Where the selected appointment's detail goes. In the week grid it opens
@@ -545,7 +547,7 @@ export function PhoneCalendarPage() {
   const detailProps = selected
     ? {
         appointment: selected,
-        canWrite,
+        canWrite: fullAccess,
         onReschedule: handleReschedule,
         onCancel: handleCancel,
         today,
@@ -768,9 +770,7 @@ export function PhoneCalendarPage() {
                   </aside>
                 ) : (
                   <p className="glass-sunken hidden px-5 py-4 text-label text-ink-secondary lg:block">
-                    {canWrite
-                      ? 'Select an appointment to see its details, reschedule it or cancel it.'
-                      : 'Select an appointment to see its details.'}
+                    Select an appointment to see its details, reschedule it or cancel it.
                   </p>
                 )}
               </div>

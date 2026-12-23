@@ -1,0 +1,1835 @@
+## DELETE /api/buckets/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/buckets/:id/shares/:shareId
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/candidates/:id/phone-appointments/:appointmentId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## DELETE /api/hiku/conversations/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/hiku/conversations/:id/agent
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/hiku/conversations/:id/messages/:messageId/rating
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/hiku/conversations/:id/pictures/:pictureId
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/hiku/memories/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/hiku/my-agents/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## DELETE /api/phone/appointments/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## DELETE /api/phone/suppressions/:candidateId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## DELETE /api/r1-bots/:id/jobs/:externalJobId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## DELETE /api/review-marks/phone/:sessionId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## DELETE /api/review-marks/r1/:roundId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## DELETE /api/roles/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/admin/allowlist
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/audit
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/funnel/candidates
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/funnel/failures
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/funnel/summary
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/livekit-usage
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/members
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/quotas
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/r1/recording-health
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/r1/settings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/r1/usage
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/admin/sessions
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/appeals
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/bot-knowledge/history
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/items
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/items/:id/history
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/overview
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/questions
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/questions/:id/words
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bucket-notifications
+own: 200, handler ran
+  > items = []
+  function candidate_bucket_notifications {"p_user":"<user:shared>"}
+
+## GET /api/buckets
+own: 200, handler ran
+  > buckets[0] = {"colour":"blue","count":1,"id":"<thing:target>","name":"text"}
+  function candidate_bucket_list {"p_user":"<user:shared>"}
+
+## GET /api/buckets/:id
+own: 200, handler ran
+  > bucket = {"id":"<thing:target>","name":"text"}
+  function candidate_bucket_open {"p_bucket":"<thing:target>","p_scope_owner":null,"p_staff":false,"p_user":"<user:shared>"}
+other: 200, handler ran
+  > bucket = {"id":"<thing:own>","name":"text"}
+  function candidate_bucket_open {"p_bucket":"<thing:target>","p_scope_owner":null,"p_staff":false,"p_user":"<user:shared>"}
+
+## GET /api/buckets/:id/candidates/:candidateId/messages
+own: 200, handler ran
+  > messages = []
+  function candidate_bucket_thread {"p_bucket":"<thing:target>","p_candidate":"<candidate:target>","p_user":"<user:shared>"}
+other: same as own
+
+## GET /api/buckets/for-candidate/:candidateId
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/calibration/applications/:linkId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/calibration/facets
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/calibration/rows
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates/:id
+mine: 200, handler ran
+  > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","lead_lane":null,"name":"text","owner_id":"<user:interviewer>","parsed":{"summary":"text"},"phone_e164":null,"phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > role_title = null
+  > sessions[0] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":null,"connected_detected_legs":null,"connected_open_legs":null,"connected_total_sec":null,"connected_unobserved_legs":null,"created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recorded_legs":null,"recorded_total_sec":null,"recorded_unknown_legs":null,"recording_object_key":null,"recording_quarantined":false,"review_mark":null,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > sessions[1] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":true,"connected_detected_legs":0,"connected_open_legs":0,"connected_total_sec":3600,"connected_unobserved_legs":0,"created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-mine","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recorded_legs":1,"recorded_total_sec":600,"recorded_unknown_legs":0,"recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"review_mark":{"reviewed_at":"<time>","reviewed_by":"<user:interviewer>"},"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  function candidate_lead_lanes {"p_candidate_ids":["<candidate:target>"]}
+  read ashby_application_links where candidate_id eq <candidate:target> and provider eq ashby
+  read assessments where candidate_id eq <candidate:target>
+  read call_sessions where candidate_id eq <candidate:target>
+  read call_sessions where id in ["<session:target>","<r1session:target>"]
+  read candidates where id eq <candidate:target>
+  read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
+  read phone_call_attempts where or(recording_session_id.in.(<r1session:target>,<session:target>),session_id.in.(<r1session:target>,<session:target>))
+  read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
+  read phone_engagements where candidate_id in ["<candidate:target>"]
+  read phone_review_marks where session_id in ["<session:target>","<r1session:target>"]
+  read transcript_turns where is_gate not.is true and session_id in ["<session:target>","<r1session:target>"]
+other: 200, handler ran
+  > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","lead_lane":null,"name":"text","owner_id":"<user:someone>","parsed":{"summary":"text"},"phone_e164":null,"phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > role_title = null
+  > sessions[0] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":null,"connected_detected_legs":null,"connected_open_legs":null,"connected_total_sec":null,"connected_unobserved_legs":null,"created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recorded_legs":null,"recorded_total_sec":null,"recorded_unknown_legs":null,"recording_object_key":null,"recording_quarantined":false,"review_mark":null,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > sessions[1] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":true,"connected_detected_legs":0,"connected_open_legs":0,"connected_total_sec":3600,"connected_unobserved_legs":0,"created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-other","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recorded_legs":1,"recorded_total_sec":600,"recorded_unknown_legs":0,"recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"review_mark":{"reviewed_at":"<time>","reviewed_by":"<user:someone>"},"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  function candidate_lead_lanes {"p_candidate_ids":["<candidate:target>"]}
+  read ashby_application_links where candidate_id eq <candidate:target> and provider eq ashby
+  read assessments where candidate_id eq <candidate:target>
+  read call_sessions where candidate_id eq <candidate:target>
+  read call_sessions where id in ["<session:target>","<r1session:target>"]
+  read candidates where id eq <candidate:target>
+  read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
+  read phone_call_attempts where or(recording_session_id.in.(<r1session:target>,<session:target>),session_id.in.(<r1session:target>,<session:target>))
+  read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
+  read phone_engagements where candidate_id in ["<candidate:target>"]
+  read phone_review_marks where session_id in ["<session:target>","<r1session:target>"]
+  read transcript_turns where is_gate not.is true and session_id in ["<session:target>","<r1session:target>"]
+nobody: 200, handler ran
+  > assessments[0] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<r1assessment:target>","metric_results":null,"overall_score":64,"partial":false,"provenance":null,"raw":null,"recommendation":"hold","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<r1session:target>","source":"r1","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > assessments[1] = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > candidate = {"ashby_phone_applied_at":null,"ats_external_id":null,"ats_source":null,"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","decision_use_blocked_at":null,"dial_count":1,"email":"text","experience_years":3,"id":"<candidate:target>","intake_type":"resume_parsing","last_dialed_at":"<time>","lead_lane":null,"name":"text","owner_id":null,"parsed":{"summary":"text"},"phone_e164":null,"phone_state":"scheduled","phone_state_reason":null,"phone_valid":true,"resume_id":"<resume:target>","role_id":"<role:target>","skills":["sales"],"status":"screened","updated_at":"<time>"}
+  > role_title = null
+  > sessions[0] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":null,"connected_detected_legs":null,"connected_open_legs":null,"connected_total_sec":null,"connected_unobserved_legs":null,"created_at":"<time>","current_question_index":0,"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","interview_round_id":"<round:target>","mode":"live","observability":{},"owner_id":null,"phone_engagement_id":null,"provenance":null,"provider":"livekit-r1","recorded_legs":null,"recorded_total_sec":null,"recorded_unknown_legs":null,"recording_object_key":null,"recording_quarantined":false,"review_mark":null,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > sessions[1] = {"candidate_id":"<candidate:target>","candidate_words":4,"connected_complete":true,"connected_detected_legs":0,"connected_open_legs":0,"connected_total_sec":3600,"connected_unobserved_legs":0,"created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-nobody","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":null,"phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recorded_legs":1,"recorded_total_sec":600,"recorded_unknown_legs":0,"recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"review_mark":{"reviewed_at":"<time>","reviewed_by":"<user:admin>"},"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  function candidate_lead_lanes {"p_candidate_ids":["<candidate:target>"]}
+  read ashby_application_links where candidate_id eq <candidate:target> and provider eq ashby
+  read assessments where candidate_id eq <candidate:target>
+  read call_sessions where candidate_id eq <candidate:target>
+  read call_sessions where id in ["<session:target>","<r1session:target>"]
+  read candidates where id eq <candidate:target>
+  read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
+  read phone_call_attempts where or(recording_session_id.in.(<r1session:target>,<session:target>),session_id.in.(<r1session:target>,<session:target>))
+  read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
+  read phone_engagements where candidate_id in ["<candidate:target>"]
+  read phone_review_marks where session_id in ["<session:target>","<r1session:target>"]
+  read transcript_turns where is_gate not.is true and session_id in ["<session:target>","<r1session:target>"]
+
+## GET /api/candidates/:id/ashby-workflow
+mine: 200, handler ran
+  > ok = true
+  > workflow = {"ingestionState":"ready","intakeType":"resume_parsing","lifecycle":"completed","operations":[{"errorCode":"provider_error","state":"failed","type":"scorecard_write","updatedAt":"<time>"}],"profileOutcome":null,"sessionStatus":"completed","terminalState":null,"updatedAt":"<time>"}
+  read ashby_application_links where ashby_operations.operation_type in ["invite_delivery","scorecard_write"] and candidate_id eq <candidate:target> and provider eq ashby
+  read call_sessions where id eq <session:target>
+  read candidates where id eq <candidate:target>
+other: same as mine
+nobody: same as mine
+
+## GET /api/candidates/:id/hiku-review
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/candidates/:id/interview-rounds
+mine: 200, handler ran
+  > rounds[0] = {"attempts":[{"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"outcome":"complete","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>"}],"attempts_allowed":1,"attempts_counted":1,"channel":"browser","created_at":"<time>","created_by":"<user:interviewer>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","result":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"},"status":"completed","status_write":null}
+  read assessments where id in ["<r1assessment:target>"]
+  read call_sessions where interview_round_id in ["<round:target>"]
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id in ["<round:target>"]
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_recordings where round_id in ["<round:target>"]
+  read interview_rounds where candidate_id eq <candidate:target>
+other: 200, handler ran
+  > rounds[0] = {"attempts":[{"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"outcome":"complete","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>"}],"attempts_allowed":1,"attempts_counted":1,"channel":"browser","created_at":"<time>","created_by":"<user:someone>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","result":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"},"status":"completed","status_write":null}
+  read assessments where id in ["<r1assessment:target>"]
+  read call_sessions where interview_round_id in ["<round:target>"]
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id in ["<round:target>"]
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_recordings where round_id in ["<round:target>"]
+  read interview_rounds where candidate_id eq <candidate:target>
+nobody: 200, handler ran
+  > rounds[0] = {"attempts":[{"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"outcome":"complete","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>"}],"attempts_allowed":1,"attempts_counted":1,"channel":"browser","created_at":"<time>","created_by":"<user:admin>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","result":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"},"status":"completed","status_write":null}
+  read assessments where id in ["<r1assessment:target>"]
+  read call_sessions where interview_round_id in ["<round:target>"]
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id in ["<round:target>"]
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_recordings where round_id in ["<round:target>"]
+  read interview_rounds where candidate_id eq <candidate:target>
+
+## GET /api/candidates/:id/phone-attempts
+mine: 200, handler ran
+  > attempts[0] = {"abandon_reason":null,"admitted_at":"<time>","answered_at":"<time>","attempt_seq":1,"connected_from":"<time>","connected_sec":3600,"connected_to":"<time>","connected_to_source":"ledger","consent_stage":"after_consent","duration_sec":3600,"ended_at":"<time>","id":"<attempt:target>","outcome_class":"completed","recorded_sec":600,"recorded_sec_estimated":false,"recording":{"state":"ready"},"recording_started_at_ms":null,"session_ref":"<session:target>","state":"ended","tail_may_be_missing":false,"transcript":null}
+  > next_cursor = null
+  read call_sessions where id in ["<session:target>"]
+  read candidates where id eq <candidate:target>
+  read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
+  read phone_call_attempts where engagement_id in ["<engagement:target>"]
+  read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
+  read phone_engagements where candidate_id eq <candidate:target>
+other: same as mine
+nobody: same as mine
+
+## GET /api/candidates/:id/phone-cycles
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/candidates/:id/ta-feedback
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/candidates/:id/whatsapp
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/candidates/ashby-jobs
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates/facets
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates/page
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates/pick
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates/review-next
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates/scored
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/candidates/summary
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/consent/:candidateId/status
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/consent/templates
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/dashboard/summary
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/dsar/:dsarId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/dsar/candidate/:candidateId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/dsar/legal-holds/:holdId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/dsar/legal-holds/check
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/export/:candidateId/csv
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/funnel/summary
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/attention
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/changes
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/conversations
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/conversations/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/conversations/:id/agent
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/conversations/:id/events
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/conversations/:id/pictures/:pictureId
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/conversations/:id/progress
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/documents/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/feedback/ratings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/health
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/memories
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/mine
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/my-agents
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/hiku/my-agents/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/reports/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/hiku/reports/:id/export
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/impact/candidates
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/impact/exclusions
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/impact/summary
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/access-check
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/health
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/jobs
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/jobs/:externalJobId/feedback-form
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/integrations/ashby/mission-control/jobs/:externalJobId/stages
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/integrations/ashby/mission-control/mappings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/mappings/:id/scorecard-binding
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/integrations/ashby/mission-control/progress/status
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/routing
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/stage-catalog
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/ta-feedback/status
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/mission-control/workflows
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/integrations/ashby/review/:applicationLinkId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/integrations/ashby/review/:applicationLinkId/notes
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/integrations/ashby/review/:applicationLinkId/workflow
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/interview-rounds
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/interview-rounds/:id/integrity
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/interview-rounds/:id/integrity/flags/:flagId/frames/:n
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/interview-rounds/:id/recording
+mine: 200, handler ran
+  > camera_off_ms = null
+  > content_type = text
+  > degraded_at_ms = null
+  > deleted_at = null
+  > duration_ms = 1200000
+  > expires_in_sec = 300
+  > has_video = true
+  > mode = single
+  > reason = capture_failed
+  > retention_until = <time>
+  > started_at_ms = 0
+  > state = ready
+  > url = text
+  audit recording.download 200 as viewer
+  object head r1/<round:target>/<r1session:target>/final.mp4
+  object sign r1/<round:target>/<r1session:target>/final.mp4
+  read interview_round_attempts where round_id eq <round:target> and session_id eq <r1session:target>
+  read interview_round_meet_videos where session_id eq <r1session:target>
+  read interview_round_recordings where session_id eq <r1session:target>
+  read interview_rounds where id eq <round:target>
+other: same as mine
+nobody: same as mine
+
+## GET /api/interview-rounds/:id/review
+mine: 200, handler ran
+  > assessment = {"created_at":"<time>","id":"<r1assessment:target>","metric_results":[],"overall_score":64,"r1":{"administration_quality":null,"agreement":null,"code":null,"gate":null,"outcome":null,"thresholds":null,"valid":null},"raw_recommendation":null,"recommendation":"hold","score_scale_max":5,"scoring_status":"complete","session_id":"<r1session:target>","shown":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"}}
+  > attempts[0] = {"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"learner_name":null,"outcome":"complete","persona_id":"p1_career_switcher","persona_label":"text","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>","transcript_hidden":false,"turns":[{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"agent","text":"text","turn_ended_at_ms":null,"turn_index":0,"turn_started_at_ms":null},{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"candidate","text":"text","turn_ended_at_ms":null,"turn_index":1,"turn_started_at_ms":null}]}
+  > candidate = {"experience_years":3,"id":"<candidate:target>","name":"text","resume":{"summary":"text"},"role_title":"text","skills":["sales"]}
+  > events = []
+  > phone_screening = {"created_at":"<time>","evidence_grade":null,"overall_score":72,"recommendation":"advance","scoring_status":"complete"}
+  > replaced_assessments = []
+  > round = {"attempts_allowed":1,"attempts_counted":1,"candidate_id":"<candidate:target>","channel":"browser","created_at":"<time>","created_by":"<user:interviewer>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","review_mark":{"attempt_session_id":"<r1session:target>","reviewed_at":"<time>","reviewed_by":"<user:interviewer>","stale":false},"scores_withheld":false,"status":"completed","status_write":null}
+  > rubric[0] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[1] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[2] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[3] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[4] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2000}
+  audit resource.read 200 as viewer
+  read assessments where id eq <r1assessment:target>
+  read assessments where session_id in ["<session:target>"]
+  read call_sessions where candidate_id eq <candidate:target> and interview_round_id is null
+  read call_sessions where interview_round_id eq <round:target>
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id eq <round:target>
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_meet_videos where round_id eq <round:target>
+  read interview_round_recordings where round_id eq <round:target>
+  read interview_rounds where id eq <round:target>
+  read r1_admin_log where session_id in ["<r1session:target>"]
+  read r1_review_marks where round_id eq <round:target>
+  read roles where id eq <role:target>
+  read transcript_turns where session_id eq <r1session:target>
+other: 200, handler ran
+  > assessment = {"created_at":"<time>","id":"<r1assessment:target>","metric_results":[],"overall_score":64,"r1":{"administration_quality":null,"agreement":null,"code":null,"gate":null,"outcome":null,"thresholds":null,"valid":null},"raw_recommendation":null,"recommendation":"hold","score_scale_max":5,"scoring_status":"complete","session_id":"<r1session:target>","shown":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"}}
+  > attempts[0] = {"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"learner_name":null,"outcome":"complete","persona_id":"p1_career_switcher","persona_label":"text","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>","transcript_hidden":false,"turns":[{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"agent","text":"text","turn_ended_at_ms":null,"turn_index":0,"turn_started_at_ms":null},{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"candidate","text":"text","turn_ended_at_ms":null,"turn_index":1,"turn_started_at_ms":null}]}
+  > candidate = {"experience_years":3,"id":"<candidate:target>","name":"text","resume":{"summary":"text"},"role_title":"text","skills":["sales"]}
+  > events = []
+  > phone_screening = {"created_at":"<time>","evidence_grade":null,"overall_score":72,"recommendation":"advance","scoring_status":"complete"}
+  > replaced_assessments = []
+  > round = {"attempts_allowed":1,"attempts_counted":1,"candidate_id":"<candidate:target>","channel":"browser","created_at":"<time>","created_by":"<user:someone>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","review_mark":{"attempt_session_id":"<r1session:target>","reviewed_at":"<time>","reviewed_by":"<user:someone>","stale":false},"scores_withheld":false,"status":"completed","status_write":null}
+  > rubric[0] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[1] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[2] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[3] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[4] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2000}
+  audit resource.read 200 as viewer
+  read assessments where id eq <r1assessment:target>
+  read assessments where session_id in ["<session:target>"]
+  read call_sessions where candidate_id eq <candidate:target> and interview_round_id is null
+  read call_sessions where interview_round_id eq <round:target>
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id eq <round:target>
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_meet_videos where round_id eq <round:target>
+  read interview_round_recordings where round_id eq <round:target>
+  read interview_rounds where id eq <round:target>
+  read r1_admin_log where session_id in ["<r1session:target>"]
+  read r1_review_marks where round_id eq <round:target>
+  read roles where id eq <role:target>
+  read transcript_turns where session_id eq <r1session:target>
+nobody: 200, handler ran
+  > assessment = {"created_at":"<time>","id":"<r1assessment:target>","metric_results":[],"overall_score":64,"r1":{"administration_quality":null,"agreement":null,"code":null,"gate":null,"outcome":null,"thresholds":null,"valid":null},"raw_recommendation":null,"recommendation":"hold","score_scale_max":5,"scoring_status":"complete","session_id":"<r1session:target>","shown":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"}}
+  > attempts[0] = {"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"learner_name":null,"outcome":"complete","persona_id":"p1_career_switcher","persona_label":"text","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>","transcript_hidden":false,"turns":[{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"agent","text":"text","turn_ended_at_ms":null,"turn_index":0,"turn_started_at_ms":null},{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"candidate","text":"text","turn_ended_at_ms":null,"turn_index":1,"turn_started_at_ms":null}]}
+  > candidate = {"experience_years":3,"id":"<candidate:target>","name":"text","resume":{"summary":"text"},"role_title":"text","skills":["sales"]}
+  > events = []
+  > phone_screening = {"created_at":"<time>","evidence_grade":null,"overall_score":72,"recommendation":"advance","scoring_status":"complete"}
+  > replaced_assessments = []
+  > round = {"attempts_allowed":1,"attempts_counted":1,"candidate_id":"<candidate:target>","channel":"browser","created_at":"<time>","created_by":"<user:admin>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","review_mark":{"attempt_session_id":"<r1session:target>","reviewed_at":"<time>","reviewed_by":"<user:admin>","stale":false},"scores_withheld":false,"status":"completed","status_write":null}
+  > rubric[0] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[1] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[2] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[3] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[4] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2000}
+  audit resource.read 200 as viewer
+  read assessments where id eq <r1assessment:target>
+  read assessments where session_id in ["<session:target>"]
+  read call_sessions where candidate_id eq <candidate:target> and interview_round_id is null
+  read call_sessions where interview_round_id eq <round:target>
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id eq <round:target>
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_meet_videos where round_id eq <round:target>
+  read interview_round_recordings where round_id eq <round:target>
+  read interview_rounds where id eq <round:target>
+  read r1_admin_log where session_id in ["<r1session:target>"]
+  read r1_review_marks where round_id eq <round:target>
+  read roles where id eq <role:target>
+  read transcript_turns where session_id eq <r1session:target>
+
+## GET /api/interview-rounds/availability
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/interview-rounds/meet-bookings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/interview-rounds/meet-bookings/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/interview-rounds/review-next
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/me
+own: 200, handler ran
+  > active = true
+  > email = text
+  > legacyBrowserScreeningEnabled = true
+  > principal = shared_viewer
+  > role = viewer
+  > userId = <user:shared>
+
+## GET /api/notes
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/notes/rounds/:roundId
+mine: 200, handler ran
+  > notes = []
+  read candidates where id eq <candidate:target>
+  read interview_rounds where id eq <round:target>
+  read recruiter_notes where candidate_id eq <candidate:target> and round_id eq <round:target>
+other: same as mine
+nobody: same as mine
+
+## GET /api/notes/sessions/:sessionId
+mine: 200, handler ran
+  > notes = []
+  read call_sessions where id eq <session:target>
+  read candidates where id eq <candidate:target>
+  read recruiter_notes where candidate_id eq <candidate:target> and round_id is null and session_id eq <session:target>
+other: same as mine
+nobody: same as mine
+
+## GET /api/notifications
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/phone/calendar
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/phone/calendar/slots
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/phone/engagements/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/phone/halt-state
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/phone/health
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/phone/suppressions/:candidateId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/r1-bots
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/r1-bots/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## GET /api/r1-bots/:id/calibration
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## GET /api/r1-bots/:id/history
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## GET /api/r1-bots/:id/jobs
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## GET /api/r1-bots/job-options
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/r1-bots/jobs/:externalJobId/booked
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/r1-bots/suggest
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/recordings/:sessionId/download
+mine: 200, handler ran
+  > content_type = text
+  > url = text
+  audit recording.download 200 as viewer
+  read call_sessions where id eq <session:target>
+  storage sign recordings_v2/phone/<session:target>.ogg
+other: same as mine
+nobody: same as mine
+
+## GET /api/recordings/attempts/:attemptId/download
+mine: 200, handler ran
+  > content_type = text
+  > url = text
+  audit recording.download 200 as viewer
+  read call_sessions where id eq <session:target>
+  read phone_appointments where confirmed_from_attempt_id in ["<attempt:target>"]
+  read phone_call_attempts where id eq <attempt:target>
+  read phone_call_events where attempt_id in ["<attempt:target>"] and event_type in ["callback.deferred_in_call","candidate.opt_out","sip.participant_left"]
+  storage download recordings_v2/phone/<attempt:target>.json
+  storage download recordings_v2/phone/<attempt:target>.ogg
+  storage sign recordings_v2/phone/<attempt:target>.ogg
+other: same as mine
+nobody: same as mine
+
+## GET /api/recordings/health
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/roles
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/roles/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/roles/:id/question-parts
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/roles/draft
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/roles/draft/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/scorecards/metrics
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/scorecards/roles/:roleId/scorecard
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/screening/:id
+mine: 200, handler ran
+  > assessment = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > session = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-mine","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:interviewer>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > transcript[0] = {"is_gate":false,"speaker":"agent","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  > transcript[1] = {"is_gate":false,"speaker":"candidate","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  read assessments where session_id eq <session:target>
+  read call_sessions where id eq <session:target>
+  read transcript_turns where session_id eq <session:target>
+other: 200, handler ran
+  > assessment = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > session = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-other","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":"<user:someone>","phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > transcript[0] = {"is_gate":false,"speaker":"agent","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  > transcript[1] = {"is_gate":false,"speaker":"candidate","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  read assessments where session_id eq <session:target>
+  read call_sessions where id eq <session:target>
+  read transcript_turns where session_id eq <session:target>
+nobody: 200, handler ran
+  > assessment = {"candidate_id":"<candidate:target>","created_at":"<time>","evidence_grade":null,"id":"<assessment:target>","metric_results":null,"overall_score":72,"partial":false,"provenance":null,"raw":{"overall_score":72,"recommendation":"advance","summary":"text"},"recommendation":"advance","rescore_request_id":null,"revision":1,"schema_version":1,"score_scale_max":5,"scorecard_version_id":null,"scoring_status":"complete","session_id":"<session:target>","source":"phone","summary":"text","supersedes_assessment_id":null,"updated_at":"<time>","weighted_score_5":null}
+  > session = {"candidate_id":"<candidate:target>","created_at":"<time>","current_question_index":1,"duration_sec":600,"ended_at":"<time>","external_call_id":"phone-nobody","id":"<session:target>","interview_round_id":null,"mode":"live","observability":{},"owner_id":null,"phone_engagement_id":"<engagement:target>","provenance":null,"provider":"livekit-phone","recording_captured_duration_sec":600,"recording_content_type":"text","recording_integrity_verified_at":"<time>","recording_object_key":"text with <session:target>","recording_quarantined":false,"recording_size_bytes":1000,"role_id":"<role:target>","started_at":"<time>","status":"completed","updated_at":"<time>"}
+  > transcript[0] = {"is_gate":false,"speaker":"agent","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  > transcript[1] = {"is_gate":false,"speaker":"candidate","start_offset_sec":null,"started_at_ms":null,"text":"text"}
+  read assessments where session_id eq <session:target>
+  read call_sessions where id eq <session:target>
+  read transcript_turns where session_id eq <session:target>
+
+## GET /api/ta-pending-agent
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/ta-pending-agent/runs/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## GET /api/whatsapp/answers
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/whatsapp/conversations
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/whatsapp/conversations/:threadId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/whatsapp/conversations/:threadId/reply-state
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/whatsapp/lexy/eligible
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## GET /api/whatsapp/overview
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/whatsapp/questions
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/whatsapp/staff-reply/settings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## PATCH /api/admin/allowlist/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PATCH /api/admin/members/:userId
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PATCH /api/admin/quotas/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PATCH /api/buckets/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PATCH /api/candidates/:id/phone-appointments/:appointmentId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PATCH /api/hiku/conversations/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PATCH /api/integrations/ashby/mission-control/stage-catalog/:stageId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PATCH /api/phone/appointments/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PATCH /api/scorecards/metrics/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/admin/allowlist
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/admin/allowlist/:id/handover
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/admin/funnel/refresh
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/admin/maintenance
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/admin/quotas
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/admin/sessions/:sessionId/override
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/appeals/:appealId/review
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/appeals/grants
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/assess/:sessionId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/assess/:sessionId/rescore
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/bot-knowledge/check
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/items
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/items/:id/archive
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/items/:id/live
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/items/:id/restore
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/questions/:id/dismiss
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/try
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bucket-notifications/seen
+own: 200, handler ran
+  > body = {}
+  function candidate_bucket_notifications_seen {"p_all":true,"p_bucket":null,"p_candidate":null,"p_user":"<user:shared>"}
+
+## POST /api/buckets
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/buckets/:id/candidates/:candidateId/messages
+own: 201, handler ran
+  > body = {}
+  function candidate_bucket_post {"p_body":"Good one","p_bucket":"<thing:target>","p_candidate":"<candidate:target>","p_mark":"yes","p_user":"<user:shared>"}
+other: same as own
+
+## POST /api/buckets/:id/members
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/buckets/:id/move
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/buckets/:id/shares
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/candidates/:id/interview-rounds
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/candidates/:id/phone-appointments
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/candidates/:id/phone-call
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/candidates/:id/phone-number-verification
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/candidates/:id/phone-rescreens
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/candidates/:id/phone-test-gate
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/candidates/:id/phone/release-duplicate-hold
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/candidates/facets
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/candidates/page
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/candidates/pick
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/candidates/review-next
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/consent/check
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/consent/submit
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/consent/withdraw
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/dsar
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/dsar/:dsarId/correct
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/dsar/:dsarId/delete
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/dsar/:dsarId/export
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/dsar/:dsarId/fulfill
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/dsar/legal-holds
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/dsar/legal-holds/:holdId/release
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/export/:candidateId/report-audit
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/hiku/actions/:id/confirm
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/actions/:id/decline
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/admin/clear-halt
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/conversations
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/conversations/:id/archive
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/conversations/:id/attachments
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/conversations/:id/digest
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/conversations/:id/messages
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/conversations/:id/pictures
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/email-draft
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/hiku/memories
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/memories/forget-all
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/my-agents
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/my-agents/:id/archive
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/my-agents/:id/copy
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/my-agents/:id/restore
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/reads/ashby
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/reads/db-query
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/turns/:id/cancel
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/hiku/writes/move
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/writes/move/check
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/hiku/writes/move/preview
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/hiku/writes/note
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/hiku/writes/note/check
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/hiku/writes/note/preview
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/ingestions/:applicationLinkId/retry
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/ingestions/:applicationLinkId/retry-legacy-parse
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/ingestions/:applicationLinkId/retry-model-degraded
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/mappings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/mappings/:id/archive
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/mappings/:id/backlog/confirm
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/mappings/:id/backlog/preview
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/mappings/:id/lanes
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/mappings/:id/pause
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/mappings/:id/resume
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/mappings/interview
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/operations/:id/retry
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/progress/backfill
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/routing/switch
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/routing/tests
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/routing/tests/:id/check
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/routing/tests/:id/end
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/scorecards/thin-backfill
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/stage-catalog/refresh
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/tags/new-application-backfill
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/integrations/ashby/mission-control/workflows/:id/cancel
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/integrations/ashby/mission-control/workflows/:id/invite
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/interview-rounds/:id/cancel
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/interview-rounds/:id/cancel-pending-reject
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/interview-rounds/:id/grant-retake
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/interview-rounds/:id/integrity/flags/:flagId/review
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/interview-rounds/:id/reissue
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/interview-rounds/search
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/livekit/:sessionId/recording
+mine: 403, handler ran
+  > error = access_denied
+  function resolve_allowlist_access {"p_email":"shared.person@dexity.com","p_user_id":"<user:shared>"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/livekit/invite
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/livekit/start
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/notes
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/notes/:candidateId/status
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/phone/appointments
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/phone/halt
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/phone/halt/clear
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/phone/suppressions/:candidateId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/r1-bots
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/r1-bots/:id/archive
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/calibration/preview
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/discard
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/duplicate
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/generate/levels
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/generate/question
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/jobs
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/publish
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/r1-bots/:id/status
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## POST /api/recordings/:sessionId/revoke
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/resumes
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/roles
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/roles/:id/archive
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/roles/:id/duplicate
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/roles/draft
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/roles/draft/:id/cancel
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/roles/jd/shorten
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/roles/questions/rephrase
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/scorecards/metrics
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/scorecards/metrics/:id/archive
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/scorecards/metrics/draft
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/scorecards/roles/:roleId/scorecard/redistribute
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/screening/:id/turn
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/screening/start
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/ta-pending-agent/runs
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/ta-pending-agent/runs/:id/cancel
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/whatsapp/answers
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/whatsapp/answers/:id/archive
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## POST /api/whatsapp/conversations/:threadId/done
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/whatsapp/conversations/:threadId/handback
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/whatsapp/conversations/:threadId/reply
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/whatsapp/lexy/invites
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/whatsapp/lexy/invites/:inviteId/again
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/whatsapp/lexy/test-numbers
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/whatsapp/lexy/test-numbers/clear
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/whatsapp/questions/:id/dismiss
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## POST /api/whatsapp/staff-reply/switch
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/whatsapp/switches
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## PUT /api/admin/r1/settings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## PUT /api/bot-knowledge/items/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## PUT /api/bot-knowledge/settings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## PUT /api/hiku/conversations/:id/agent
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PUT /api/hiku/conversations/:id/digest-opt-in
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PUT /api/hiku/conversations/:id/messages/:messageId/rating
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PUT /api/hiku/memories/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PUT /api/hiku/my-agents/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own
+
+## PUT /api/impact/exclusions/:mappingId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PUT /api/interview-rounds/meet-bookings/:id/staff-trial
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PUT /api/r1-bots/:id/draft
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+
+## PUT /api/review-marks/phone/:sessionId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PUT /api/review-marks/r1/:roundId
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PUT /api/roles/:id
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PUT /api/scorecards/roles/:roleId/scorecard
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
+
+## PUT /api/whatsapp/answers/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as own

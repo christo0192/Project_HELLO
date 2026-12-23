@@ -156,8 +156,8 @@ const GENERIC =
  *
  * A 401 never reaches here as page copy — the client dispatches the
  * unauthorized event and the auth provider clears the session — and a 403 is
- * phrased as a permission fact rather than an error, because for an
- * interviewer it is the expected answer, not a fault.
+ * phrased as a permission fact rather than an error, because for a
+ * read-only role it is the expected answer, not a fault.
  */
 export function phoneErrorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return GENERIC;

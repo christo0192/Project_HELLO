@@ -9,12 +9,13 @@ import {
   type HikuToolAccess,
   type HikuToolDefinition,
 } from '../tools/registry.js';
-import { fakeTools, hikuTestConfig, MAPPING_ID, newToolState, USER_ID } from './helpers.js';
+import { fakeTools, hikuTestConfig, MAPPING_ID, newToolState, USER_ID, viewerOnlyRead } from './helpers.js';
 
 const AT = String.fromCharCode(64);
 const allOn = hikuTestConfig({ HIKU_WRITES_ENABLED: 'true', HIKU_ASHBY_GO_LIVE_ENABLED: 'true' }).capabilities;
 const admin: HikuToolAccess = { role: 'admin', capabilities: allOn };
 const interviewer: HikuToolAccess = { role: 'interviewer', capabilities: allOn };
+const viewer: HikuToolAccess = { role: 'viewer', capabilities: allOn };
 
 describe('HikuToolRegistry: definitions', () => {
   const base = fakeTools(newToolState())[0];
@@ -41,13 +42,26 @@ describe('HikuToolRegistry: definitions', () => {
     expect(() => new HikuToolRegistry([{ ...draft, capability: 'reads' } as HikuToolDefinition])).toThrow('hiku_tool_write_on_reads_switch');
   });
 
+  it('a tool registered later for an admin alone is an interviewer\'s too; one for viewers alone is nobody else\'s', () => {
+    const state = newToolState();
+    const later = { ...fakeTools(state)[2], name: 'test.added_later' } as HikuToolDefinition;
+    expect(later.roles).toEqual(['admin']);
+    const registry = new HikuToolRegistry([later, viewerOnlyRead(state)]);
+    expect(registry.enabledFor(admin)).toEqual(['test.added_later']);
+    expect(registry.enabledFor(interviewer)).toEqual(['test.added_later']);
+    expect(registry.enabledFor(viewer)).toEqual(['test.viewer_read']);
+    expect(registry.check({ tool: 'test.added_later', args: {} }, viewer)).toMatchObject({ ok: false, code: 'role_not_allowed' });
+    expect(registry.check({ tool: 'test.viewer_read', args: {} }, interviewer)).toMatchObject({ ok: false, code: 'role_not_allowed' });
+  });
+
   it('enabledFor: role allowed and switch on', () => {
     const registry = new HikuToolRegistry(fakeTools(newToolState()));
     expect(registry.enabledFor(admin)).toContain('test.admin_read');
     expect(registry.enabledFor(admin)).toContain('test.go_live');
     expect(registry.enabledFor(admin)).not.toContain('test.pause_calls'); // dialler_control off
-    expect(registry.enabledFor(interviewer)).not.toContain('test.admin_read');
-    expect(registry.enabledFor(interviewer)).not.toContain('test.go_live');
+    // M056: an interviewer has every tool an admin has, by class (roles: ['admin'] is enough), and a viewer none.
+    expect(registry.enabledFor(interviewer)).toEqual(registry.enabledFor(admin));
+    expect(registry.enabledFor(viewer)).toEqual([]);
     const readsOnly = hikuTestConfig().capabilities;
     expect(registry.enabledFor({ role: 'admin', capabilities: readsOnly }).every((n) => !['test.save_draft', 'test.go_live'].includes(n))).toBe(true);
   });
@@ -59,8 +73,10 @@ describe('HikuToolRegistry.check: order of refusals', () => {
     expect(registry.check({ tool: 'shell.exec', args: {} }, admin)).toMatchObject({ ok: false, code: 'unknown_tool' });
     expect(registry.check({ tool: '__proto__', args: {} }, admin)).toMatchObject({ ok: false, code: 'unknown_tool' });
     expect(registry.check({ tool: 'constructor', args: {} }, admin)).toMatchObject({ ok: false, code: 'unknown_tool' });
-    // Role is checked before the schema: an interviewer with bad args still gets role_not_allowed.
-    expect(registry.check({ tool: 'test.admin_read', args: { bogus: 1 } }, interviewer)).toMatchObject({ ok: false, code: 'role_not_allowed' });
+    // Role is checked before the schema: a viewer with bad args still gets role_not_allowed.
+    expect(registry.check({ tool: 'test.admin_read', args: { bogus: 1 } }, viewer)).toMatchObject({ ok: false, code: 'role_not_allowed' });
+    expect(registry.check({ tool: 'test.admin_read', args: { bogus: 1 } }, interviewer)).toMatchObject({ ok: false, code: 'invalid_args' });
+    expect(registry.check({ tool: 'test.admin_read', args: {} }, interviewer)).toMatchObject({ ok: true });
     expect(registry.check({ tool: 'test.pause_calls', args: { bogus: 1 } }, admin)).toMatchObject({ ok: false, code: 'switched_off' });
     expect(registry.check({ tool: 'test.save_draft', args: { title: 'x', extra: 1 } }, admin)).toMatchObject({ ok: false, code: 'invalid_args' });
     expect(registry.check({ tool: 'test.go_live', args: { mapping_id: 'not-a-uuid' } }, admin)).toMatchObject({ ok: false, code: 'invalid_args' });
@@ -117,7 +133,7 @@ describe('executeToolCall: recording, shaping, idempotency', () => {
   it('refusals are recorded and no handler runs', async () => {
     for (const [call, code, access] of [
       [{ tool: 'nope.tool', args: {} }, 'unknown_tool', admin],
-      [{ tool: 'test.admin_read', args: {} }, 'role_not_allowed', interviewer],
+      [{ tool: 'test.admin_read', args: {} }, 'role_not_allowed', viewer],
       [{ tool: 'test.pause_calls', args: {} }, 'switched_off', admin],
       [{ tool: 'test.read_agents', args: { limit: 'all' } }, 'invalid_args', admin],
     ] as const) {

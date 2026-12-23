@@ -17,9 +17,9 @@
  *    outside the "one retake, granted by HR" rule (plan D1), and the server
  *    does not stop it, so this is the only guard. Rounds that never counted an
  *    attempt (an unused link that expired or was cancelled) do not block.
- *  - A round action (reissue, cancel, retake) is offered only to an admin or
- *    the interviewer who created the round, because that is who the API lets
- *    act on it; anyone else would get a 403 for every click.
+ *  - A round action (reissue, cancel, retake) is offered to an admin or an
+ *    interviewer, on every round, because that is who the API lets act on it;
+ *    a viewer would get a 403 for every click.
  *  - Availability is a hint. `ready` does not promise a send will succeed;
  *    the capacity RPC decides, and its refusals are mapped here too.
  *  - A Meet round (`channel: 'meet'`, 0142) has no candidate link: the
@@ -48,6 +48,8 @@ import type {
   R1UsageResponse,
 } from './r1-types';
 import { RECOMMENDATION_LABELS } from './recommendation-labels';
+import { hasFullAccess } from './roles';
+import type { MembershipRole } from '../types';
 import { r1OwnStatus, r1OwnStatusLine } from './r1-own-status';
 
 /** The link lifetime the API sets on send, reissue and retake (plan decision 9). */
@@ -249,15 +251,15 @@ export function sendGateNotice(gate: R1SendGate): string | null {
 
 /**
  * Whether this person may act on this round. Mirrors the API's `roundAccess`:
- * an admin, or the interviewer who created the round. A viewer never.
+ * an admin or an interviewer, whoever sent the round. A viewer never. The round
+ * and the person stay in the question, though today only the role answers it.
  */
 export function canActOnRound(
-  round: Pick<R1Round, 'created_by'>,
-  role: 'admin' | 'interviewer' | 'viewer',
-  userId: string | null,
+  _round: Pick<R1Round, 'created_by'>,
+  role: MembershipRole,
+  _userId: string | null,
 ): boolean {
-  if (role === 'admin') return true;
-  return role === 'interviewer' && userId !== null && round.created_by === userId;
+  return hasFullAccess(role);
 }
 
 /** "Attempt 1 of 2" is wrong while none has started; say what is true. */

@@ -122,8 +122,6 @@ export const HIKU_GO_LIVE_TEXT = Object.freeze({
   mappingBeyondList: "I can only see the 50 most recently changed mappings, and that one isn't among them. Open it on Live Jobs.",
   // S8 review S11: the backlog count walks Ashby and writes a snapshot row.
   backlogLimited: 'I count the people waiting at most once per reply and once per job every 10 minutes. Live Jobs shows the latest count.',
-  // R2 / design 2.4: what an interviewer is told is left (mapping routes are admin-only).
-  adminStep: 'Mapping the Ashby job and going live are admin steps: an admin does them on Live Jobs, or asks me.',
 });
 
 /** S8 review S3: context after a verified go-live (the resume applied; calls may still not start). */

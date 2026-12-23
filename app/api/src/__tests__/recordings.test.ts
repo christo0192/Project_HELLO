@@ -7,7 +7,7 @@
  *
  * Covers (negative controls are asserted as designed):
  *   - route absent from PUBLIC_ROUTES; unauthenticated 401; inactive 403
- *   - admin/viewer read-all 200; interviewer owner 200; non-owner 403
+ *   - admin/interviewer/viewer read-all 200, whoever owns the session; an unknown role 403
  *   - malformed session id 400; missing object key 404
  *   - deleted tombstone → 404; quarantined → 409; revoked → 403 (download + grant mint)
  *   - signing failure → redacted stable 500
@@ -239,16 +239,28 @@ describe('GET /api/recordings/:sessionId/download', () => {
     expect(res.status).toBe(403);
   });
 
-  // ── Interviewer non-owner 403 ─────────────────────────────────────
-  it('returns 403 when interviewer does not own the session', async () => {
+  // ── Interviewer: any session (M056) ───────────────────────────────
+  it.each([['someone else', 'someone-else'], ['nobody', null]])('returns a signed URL to an interviewer for a session owned by %s', async (_label, owner) => {
     configureTables({
-      call_sessions: { owner_id: 'someone-else', recording_object_key: OBJECT_KEY },
+      call_sessions: { owner_id: owner, recording_object_key: OBJECT_KEY },
     });
+    mockCreateSignedUrl.mockResolvedValue({ data: { signedUrl: SIGNED_URL }, error: null });
     const app = createTestApp(authAs('interviewer', 'interviewer-1'));
     const res = await request(app)
       .get(`/api/recordings/${VALID_SESSION}/download`)
       .set('Authorization', AUTH_HEADER);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(res.body.url).toBe(SIGNED_URL);
+  });
+
+  it('answers an interviewer 404 for a session that does not exist, as an admin', async () => {
+    configureTables({});
+    const app = createTestApp(authAs('interviewer', 'interviewer-1'));
+    const res = await request(app)
+      .get(`/api/recordings/${VALID_SESSION}/download`)
+      .set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(404);
+    expect(mockCreateSignedUrl).not.toHaveBeenCalled();
   });
 
   // ── Interviewer owner 200 ─────────────────────────────────────────
@@ -1960,14 +1972,15 @@ describe('GET /api/recordings/attempts/:attemptId/download (0107)', () => {
     );
   });
 
-  it('mirrors session ownership and denies ownerless/non-owned interviewer access uniformly', async () => {
-    configureAttempt({}, { owner_id: null });
+  it.each([['nobody', null], ['someone else', 'someone-else']])('lets an interviewer download an attempt of a session owned by %s (M056)', async (_label, owner) => {
+    configureAttempt({}, { owner_id: owner });
     const app = createTestApp(authAs('interviewer', 'interviewer-1'));
     const res = await request(app)
       .get(`/api/recordings/attempts/${ATTEMPT}/download`)
       .set('Authorization', AUTH_HEADER);
-    expect(res.status).toBe(403);
-    expect(mockCreateSignedUrl).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ url: SIGNED_URL, content_type: 'audio/mpeg' });
+    expect(mockCreateSignedUrl).toHaveBeenCalledTimes(1);
   });
 
   it('allows an interviewer who owns the associated session', async () => {

@@ -258,10 +258,12 @@ describe('GET and POST /api/candidates/page', () => {
     expect(listCalls()).toHaveLength(1);
   });
 
-  it('as an interviewer: their own candidates, no phone number even if the database answered one', async () => {
-    const res = await get(INTERVIEWER, '/api/candidates/page');
-    expect(listCalls()[0]!.args.p_query).toMatchObject({ owner_id: INTERVIEWER.id, staff: true, with_phone: false });
-    expect(res.body.rows[0].phone_e164).toBeNull();
+  it('as an interviewer: every candidate, the phone number and the search by it, as an admin (M056)', async () => {
+    const res = await post(INTERVIEWER, '/api/candidates/page', { q: '+91 00000 00025' });
+    expect(listCalls()[0]!.args.p_query).toMatchObject({
+      owner_id: null, staff: true, with_phone: true, whole_phone: '910000000025', phone_terms: [null, '00000', '00025'],
+    });
+    expect(res.body.rows[0].phone_e164).toBe('+910000000001');
     expect(res.body.rows[0].phone_state_reason).toBe('no_answer_budget_exhausted');
   });
 
@@ -640,8 +642,7 @@ describe('facets, review-next, pick and the Dashboard', () => {
     expect((await post(ADMIN, '/api/candidates/review-next', { current: C1, q: 'made' })).status).toBe(200);
   });
 
-  it('pick: admin only, POST only, at least 3 characters and a word of 3, at most 50 rows', async () => {
-    expect((await post(INTERVIEWER, '/api/candidates/pick', { q: 'made' })).status).toBe(403);
+  it('pick: admin and interviewer (M056), POST only, at least 3 characters and a word of 3, at most 50 rows', async () => {
     expect((await post(VIEWER, '/api/candidates/pick', { q: 'made' })).status).toBe(403);
     expect((await get(ADMIN, '/api/candidates/pick?q=made')).status).toBe(400);
     for (const body of [{ q: ' ma ' }, { q: 'a b' }, { q: 'ab cd' }, { q: 'made', limit: 51 }, { q: 'made', limit: 0 }, { q: 'made', zz: 1 }]) {
@@ -657,6 +658,10 @@ describe('facets, review-next, pick and the Dashboard', () => {
       id: C1, name: 'Made Up 1', role_id: null, status_key: 'queued', status: 'queued', phone_state: 'awaiting_retry',
       phone_state_reason: 'no_answer', dial_count: 2,
     }] });
+    const asInterviewer = await post(INTERVIEWER, '/api/candidates/pick', { q: 'Made Up', limit: 5 });
+    expect(asInterviewer.status).toBe(200);
+    expect(asInterviewer.body).toEqual(res.body);
+    expect(listCalls()[1]!.args).toEqual(listCalls()[0]!.args);
   });
 
   it('every server row carries rubric, as the SQL answers it or null, never absent (absent = ratings unavailable)', async () => {
@@ -784,12 +789,12 @@ describe('the read repair: one per scope per process (design 3m)', () => {
     release();
   });
 
-  it('an interviewer\'s repair is scoped to their own candidates', async () => {
+  it('an interviewer\'s repair covers every candidate, as an admin\'s (M056)', async () => {
     const refresh = vi.fn(async () => claimed(0));
     const rpc = vi.fn(async () => ({ data: { ...PAGE, repair_claimable: true }, error: null }));
     const reader = createCandidateListReader({ client: { rpc }, store, config, refresh });
     await reader.reviewNext({ id: INTERVIEWER.id, appRole: 'interviewer' }, NO_CANDIDATE_FILTERS, page, C1);
-    expect(refresh).toHaveBeenCalledWith({ limit: 50, ownerId: INTERVIEWER.id });
+    expect(refresh).toHaveBeenCalledWith({ limit: 50, ownerId: null });
   });
 
   it('LIST_READ_REPAIR_MS=0 turns the repair off; the pick never repairs', async () => {
@@ -804,18 +809,19 @@ describe('the read repair: one per scope per process (design 3m)', () => {
 });
 
 describe('a row leaves in the legacy shape, redacted twice', () => {
-  it('legacy key order; a viewer loses the number and the reason, an interviewer the number', () => {
+  it('legacy key order; a viewer loses the number and the reason, an interviewer nothing', () => {
     const raw = sqlRow(C1);
     // ta_priority (0244) is on-or-none behind TA_PRIORITY_ENABLED (off here): every other key, in order.
     expect(Object.keys(shapeListRow(raw, 'admin'))).toEqual(LIST_ROW_KEYS.filter((k) => k !== 'ta_priority'));
     expect(shapeListRow(raw, 'admin')).toMatchObject({ phone_e164: '+910000000001', phone_state_reason: 'no_answer_budget_exhausted' });
-    expect(shapeListRow(raw, 'interviewer')).toMatchObject({ phone_e164: null, phone_state_reason: 'no_answer_budget_exhausted' });
+    expect(shapeListRow(raw, 'interviewer')).toEqual(shapeListRow(raw, 'admin'));
+    expect(shapeListRow(raw, 'recruiter' as never)).toMatchObject({ phone_e164: null, phone_state_reason: null });
     expect(shapeListRow(raw, 'viewer')).toMatchObject({ phone_e164: null, phone_state_reason: null });
     expect('phone_raw' in shapeListRow({ ...raw, phone_raw: 'x' }, 'viewer')).toBe(false);
   });
 });
 
-describe('notifications: one join for an interviewer in server mode (design 3g)', () => {
+describe('notifications: one read, with the name in server mode (design 3g)', () => {
   const OWN = '0d000000-0000-4000-8000-000000000101';
   const OTHER = '0d000000-0000-4000-8000-000000000102';
   const intent = (i: number, candidate: string | null) => ({
@@ -828,7 +834,7 @@ describe('notifications: one join for an interviewer in server mode (design 3g)'
     engine.tables.notification_intents = [intent(1, OWN), intent(2, OTHER), intent(3, OWN), intent(4, null)];
   });
 
-  it('the same intents, newest first, as the legacy path, in one read, with the candidate\'s name', async () => {
+  it('an interviewer reads every intent as an admin does (M056): newest first, as the legacy path, in one read, with the name', async () => {
     vi.stubEnv('CANDIDATE_LIST_MODE', 'legacy');
     const legacy = await get(INTERVIEWER, '/api/notifications');
     expect(legacy.body.intents.every((i: object) => !('candidate_name' in i))).toBe(true);
@@ -837,9 +843,10 @@ describe('notifications: one join for an interviewer in server mode (design 3g)'
     const joined = await get(INTERVIEWER, '/api/notifications');
     expect(joined.status).toBe(200);
     expect(joined.body.intents.map(({ candidate_name: _n, ...rest }: Record<string, unknown>) => rest)).toEqual(legacy.body.intents);
-    expect(joined.body.intents.map((i: { candidate_name: unknown }) => i.candidate_name)).toEqual(['Own Person', 'Own Person']);
-    expect(joined.body.intents.map((i: { candidate_id: string }) => i.candidate_id)).toEqual([OWN, OWN]);
+    expect(joined.body.intents.map((i: { candidate_name: unknown }) => i.candidate_name)).toEqual([null, 'Own Person', 'Other Person', 'Own Person']);
+    expect(joined.body.intents.map((i: { candidate_id: string | null }) => i.candidate_id)).toEqual([null, OWN, OTHER, OWN]);
     expect(engine.queries.map((q) => q.table)).toEqual(['notification_intents']);
+    expect(joined.body).toEqual((await get(ADMIN, '/api/notifications')).body);
   });
 
   it('an admin reads every intent, with the name in server mode only (null with no candidate)', async () => {

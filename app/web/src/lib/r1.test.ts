@@ -146,7 +146,7 @@ describe('round state', () => {
     });
   });
 
-  describe('who may act on a round (the API’s ownership rule)', () => {
+  describe('who may act on a round (the API’s rule)', () => {
     const mine = round({ created_by: 'user-1' });
     const theirs = round({ created_by: 'user-2' });
 
@@ -155,14 +155,14 @@ describe('round state', () => {
       expect(canActOnRound(theirs, 'admin', null)).toBe(true);
     });
 
-    it('lets an interviewer act only on a round they created', () => {
+    it('lets an interviewer act on every round, whoever sent it', () => {
       expect(canActOnRound(mine, 'interviewer', 'user-1')).toBe(true);
-      expect(canActOnRound(theirs, 'interviewer', 'user-1')).toBe(false);
+      expect(canActOnRound(theirs, 'interviewer', 'user-1')).toBe(true);
     });
 
-    it('refuses an interviewer with no known id or a round with no known creator', () => {
-      expect(canActOnRound(mine, 'interviewer', null)).toBe(false);
-      expect(canActOnRound(round(), 'interviewer', 'user-1')).toBe(false);
+    it('asks neither for the interviewer’s id nor for the round’s creator', () => {
+      expect(canActOnRound(mine, 'interviewer', null)).toBe(true);
+      expect(canActOnRound(round(), 'interviewer', 'user-1')).toBe(true);
     });
 
     it('never lets a viewer act', () => {

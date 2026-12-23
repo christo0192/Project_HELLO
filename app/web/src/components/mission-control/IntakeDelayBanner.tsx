@@ -30,6 +30,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import { useAuthRole } from '../../lib/auth';
+import { hasFullAccess } from '../../lib/roles';
 import { ADMIN_READS, adminKey, useAdminCache } from '../../lib/query/admin';
 import { useAppQuery } from '../../lib/query/scope';
 import type { AshbyMcHealthResponse } from '../../types';
@@ -62,7 +63,7 @@ export interface IntakeDelayBannerProps {
 
 export function IntakeDelayBanner({ className }: IntakeDelayBannerProps) {
   const role = useAuthRole();
-  const staff = role === 'admin' || role === 'interviewer';
+  const staff = hasFullAccess(role);
   const admin = useAdminCache();
   const { data } = useAppQuery<AshbyMcHealthResponse>(
     {

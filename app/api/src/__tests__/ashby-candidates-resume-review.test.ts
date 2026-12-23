@@ -215,10 +215,12 @@ describe('GET /api/candidates — resume_review', () => {
     expect(res.body[0].resume_review).toBeNull();
   });
 
-  it('interviewer OWNER scoping is unchanged and still applied to the candidate query', async () => {
-    configure({ candidates: ok([]), assessments: ok([]), ashby_application_links: ok([]) });
-    await request(appFor(interviewer)).get('/api/candidates').set('Authorization', AUTH);
-    expect(eqCalls).toContainEqual({ table: 'candidates', column: 'owner_id', value: interviewer.id });
+  it('an interviewer\'s candidate query carries no owner filter, like an admin\'s (M056)', async () => {
+    configure({ candidates: ok([SHELL]), assessments: ok([]), ashby_application_links: ok([]) });
+    const res = await request(appFor(interviewer)).get('/api/candidates').set('Authorization', AUTH);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    expect(eqCalls.filter((c) => c.column === 'owner_id')).toEqual([]);
   });
 
   it('the row shape is otherwise byte-identical — only resume_review, intake_type, ashby_job_status, ashby_job_id, the four phone-progress fields, the three review fields (0171) and rubric (0183) are added', async () => {

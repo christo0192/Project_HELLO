@@ -1,5 +1,5 @@
 /**
- * The Meet bookings page's staff-trial switch (M044 S01): admins only; one switch per booking, labelled
+ * The Meet bookings page's staff-trial switch (M044 S01): admins and interviewers; one switch per booking, labelled
  * with its slot; keyboard; its state announced. Enabled while the booking has no interview bot or its
  * bot is scheduled and not yet due (the API may then replace that bot, and the cell says so); disabled
  * with a plain reason once the interview is about to start, has started or is over. The answer replaces
@@ -82,7 +82,21 @@ afterEach(() => {
 });
 
 describe('who sees it', () => {
-  it.each(['viewer', 'interviewer', null] as const)('%s: no column, no switch, the list as before', async (role) => {
+  it('an interviewer: the column and a working switch, as an admin has', async () => {
+    mockRole.value = 'interviewer';
+    const row = booking();
+    mockApi.listR1MeetBookings.mockResolvedValue(body([row]));
+    mockApi.setR1MeetStaffTrial.mockResolvedValue(answer(booking({ staff_trial: true })));
+    open();
+    await table();
+    expect(screen.getByRole('columnheader', { name: 'Staff trial' })).toBeInTheDocument();
+    expect(switchFor(row)).not.toBeDisabled();
+    await userEvent.setup().click(switchFor(row));
+    expect(mockApi.setR1MeetStaffTrial).toHaveBeenCalledWith(row.id, true);
+    await waitFor(() => expect(switchFor(row)).toHaveAttribute('aria-checked', 'true'));
+  });
+
+  it.each(['viewer', null] as const)('%s: no column, no switch, the list as before', async (role) => {
     mockRole.value = role;
     mockApi.listR1MeetBookings.mockResolvedValue(body([booking()]));
     open();

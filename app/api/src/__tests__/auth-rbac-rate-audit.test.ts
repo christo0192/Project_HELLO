@@ -10,7 +10,7 @@
  *  - AAL derived from JWT payload (never metadata)
  *  - AAL1 rejection for privileged roles
  *  - Inactive membership rejection
- *  - Cross-owner denial (interviewer filtered by owner_id)
+ *  - An interviewer sees every role like an admin (M056) and still no admin-only route
  *  - Viewer mutation denial
  *  - Global per-IP rate limiter (before auth)
  *  - Retry-After header on 429
@@ -602,18 +602,22 @@ describe('viewer mutation denial', () => {
 });
 
 // ===================================================================
-//  FINDING 4: CROSS-OWNER DENIAL — interviewer filtered by owner_id
+//  FINDING 4: WHAT AN INTERVIEWER REACHES — every role (M056), no admin-only route
 // ===================================================================
 
-describe('SEC-03: interviewer filtered by owner_id', () => {
-  it('interviewer sees only own roles (owner_id filter)', async () => {
+describe('SEC-03: what an interviewer reaches', () => {
+  it('interviewer sees all roles, whoever owns them (M056)', async () => {
     const int = makeInterviewer();
-    const ownRows = [{ id: 'role-1', title: 'My Role', owner_id: int.id }];
-    mockSupabase.from.mockReturnValue(chainable({ data: ownRows, error: null }));
+    const allRows = [
+      { id: 'role-1', title: 'My Role', owner_id: int.id },
+      { id: 'role-2', title: 'Another Role', owner_id: 'someone-else' },
+    ];
+    mockSupabase.from.mockReturnValue(chainable({ data: allRows, error: null }));
     app = createAuthedApp(int);
     const res = await request(app).get('/api/roles').set('Authorization', VALID_TOKEN);
     expect(res.status).toBe(200);
-    // The mock returns data; we verify the query included owner_id filter
+    // The filter itself is recorded by access-matrix.test.ts and roles-list-mapping-flag.test.ts.
+    expect(res.body).toHaveLength(2);
     expect(mockSupabase.from).toHaveBeenCalledWith('roles');
   });
 

@@ -92,7 +92,7 @@ const transcriptAnswer = {
 };
 
 describe('catalogue and roles', () => {
-  it('read tools on reads, strict, fixed labels, no at sign; the transcript is admin-only as on the page', () => {
+  it('read tools on reads, strict, fixed labels, no at sign; the transcript is registered for an admin (an interviewer has it by the registry\'s rule)', () => {
     const list = createCandidateTools({ routes: { call: vi.fn() } });
     expect(list.map((t) => t.name)).toEqual(['candidates.scored', 'candidates.search', 'candidate.transcript']);
     for (const t of list) {
@@ -108,11 +108,19 @@ describe('catalogue and roles', () => {
     expect([...HIKU_CANDIDATE_STATUSES]).toEqual([...CANDIDATE_STATUS_ORDER]);
   });
 
-  it('an interviewer asking for a transcript is refused before any request', async () => {
-    const { seen, registry } = routes({});
-    const { outcome } = await execute(registry, 'candidate.transcript', { candidate_id: CAND }, { role: 'interviewer' });
+  it('a viewer asking for a transcript is refused before any request; an interviewer reads it as an admin does (M056)', async () => {
+    const refused = routes({});
+    const { outcome } = await execute(refused.registry, 'candidate.transcript', { candidate_id: CAND }, { role: 'viewer' });
     expect(outcome).toMatchObject({ kind: 'refused', code: 'role_not_allowed' });
-    expect(seen).toEqual([]);
+    expect(refused.seen).toEqual([]);
+    const read = async (role: 'admin' | 'interviewer') => {
+      const w = routes({ [`GET /api/candidates/${CAND}`]: { status: 200, body: detailAnswer }, [`GET /api/screening/${SESSION}`]: { status: 200, body: transcriptAnswer } });
+      const got = (await execute(w.registry, 'candidate.transcript', { candidate_id: CAND }, { role })).outcome;
+      return { kind: got.kind, result: (got as { result?: unknown }).result, seen: w.seen };
+    };
+    const mine = await read('interviewer');
+    expect(mine.kind).toBe('ok');
+    expect(mine).toEqual(await read('admin'));
   });
 });
 

@@ -15,7 +15,7 @@
  * Who sees what (a UX gate only; the API re-checks role and ownership):
  *   - admin / interviewer: Send R1 (when the candidate has no live round and
  *     has used no attempt), availability reasons, and the round actions on
- *     their own rounds (an admin: every round);
+ *     every round (R1 settings, linked beside a reason, stays an admin's page);
  *   - viewer: the rounds, read-only, with each attempt's recording chip (every staff
  *     role sees them; the API decides who may play one); no card at all when there
  *     are no rounds;
@@ -42,6 +42,7 @@ import { R1RoundsPanel } from './R1RoundsPanel';
 import { SendR1Controls } from './SendR1Controls';
 import type { IssuedLinkValue } from './SendR1Controls';
 import { R1_LINK_VALID_HOURS, sendGate, sendGateNotice } from '../../lib/r1';
+import { hasFullAccess } from '../../lib/roles';
 import type { R1AvailabilityResponse, R1Round } from '../../lib/r1-types';
 import type { MeResponse } from '../../types';
 
@@ -78,7 +79,8 @@ export function R1Section({
 }: R1SectionProps) {
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const canManage = role === 'admin' || role === 'interviewer';
+  const canManage = hasFullAccess(role);
+  // Only for the link to R1 settings, an admin page.
   const isAdmin = role === 'admin';
 
   const [rounds, setRounds] = useState<RoundsState>({ status: 'loading' });

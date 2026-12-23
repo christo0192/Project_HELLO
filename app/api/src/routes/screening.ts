@@ -32,19 +32,15 @@ import {
 
 export const screeningRouter = Router();
 
-// SEC-03: Screening sessions cannot be safely scoped by owner_id because
-// sessions are candidate-centric, not interviewer-owned. Interviewer access
-// is currently denied pending future scoping via candidate owner_id.
-// Only admin may initiate and manage screening sessions.
+// SEC-03: only an admin may start and run a typed screening (no page links to it).
 //
-// M039 exception, this ONE read only: the phone transcript on the candidate page is also read by a
-// SHARED VIEWER (lib/shared-viewer-routes.ts). Registered before the router-wide admin gate so that
-// gate never sees it; `requireRoleOrSharedViewer('admin')` is the same admin gate for every staff
-// role (a staff viewer or interviewer is refused exactly as before) and lets the shared principal
-// through on GET only. Every other screening route stays behind the admin gate below.
+// The ONE read below is the phone transcript on the candidate page: admin and interviewer (M056), any
+// session. M039: it is also read by a SHARED VIEWER (lib/shared-viewer-routes.ts). Registered before the router-wide admin gate so that
+// gate never sees it; `requireRoleOrSharedViewer('interviewer')` refuses a staff viewer exactly as
+// before and lets the shared principal through on GET only. Every other screening route stays behind the admin gate below.
 screeningRouter.get(
   '/:id',
-  requireRoleOrSharedViewer('admin'),
+  requireRoleOrSharedViewer('interviewer'),
   validateParams(screeningSessionIdParamSchema),
   (req, res, next) => {
     void readScreeningSession(req, res, next);

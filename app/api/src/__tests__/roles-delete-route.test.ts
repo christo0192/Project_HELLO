@@ -276,24 +276,21 @@ describe('DELETE /api/roles/:id', () => {
     expect(res.body.reason).toBe('candidates_or_sessions_exist');
   });
 
-  it('SCOPES EVERY roles OPERATION to the caller for an interviewer', async () => {
-    // `.find()` returned the first roles entry — the ownership READ — so both
-    // write-side `.eq('owner_id', …)` guards could be deleted with the suite
-    // green. The read already 404s a non-owner, so those are defence in depth
-    // against a TOCTOU, which is exactly the kind of guard that rots unnoticed.
+  it('does NOT scope an interviewer to their own roles: read, delete and archive alike (M056)', async () => {
+    // Read EVERY roles operation, not the first one: the read and both writes carry the filter separately,
+    // so one left on the write would delete nothing and still answer 200.
     await del('interviewer');
-    const roleOps = touched.filter((t) => t.table === 'roles');
-    expect(roleOps.length).toBeGreaterThan(1);
-    for (const op of roleOps) {
-      expect(op.filters, `${op.op} must be owner-scoped`).toContainEqual(['owner_id', OWNER]);
-    }
-  });
-
-  it('SCOPES THE ARCHIVE WRITE too', async () => {
+    const deleting = touched.filter((t) => t.table === 'roles');
+    expect(deleting.map((t) => t.op)).toContain('delete');
+    touched = [];
     scenario.candidates = 4;
     await del('interviewer');
-    const write = touched.find((t) => t.table === 'roles' && t.op === 'update');
-    expect(write?.filters).toContainEqual(['owner_id', OWNER]);
+    const archiving = touched.filter((t) => t.table === 'roles');
+    expect(archiving.map((t) => t.op)).toContain('update');
+    for (const op of [...deleting, ...archiving]) {
+      expect(op.filters.map(([col]) => col), `${op.op} must not be owner-scoped`).not.toContain('owner_id');
+      expect(op.filters, `${op.op} must name the role`).toContainEqual(['id', ROLE]);
+    }
   });
 
   it('does NOT scope an admin to their own roles', async () => {

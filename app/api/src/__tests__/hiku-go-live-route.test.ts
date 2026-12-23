@@ -22,6 +22,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.js';
 import type { AuthUser, TokenVerifier } from '../lib/auth.js';
+import { cameThroughHiku, hikuTicketGate } from '../lib/hiku-ticket.js';
 import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
 import { setAuditSink, type AuditEntry } from '../lib/audit.js';
 import { MemoryHikuChatStore } from '../lib/hiku/chat-store.js';
@@ -95,6 +96,13 @@ const role = (id: string, over: Partial<FakeRole> = {}): FakeRole => ({
   screening_template: [{ id: 'q1', question: 'Why sales?' }, { id: 'q2', question: 'Targets?' }, { id: 'q3', question: 'Notice?' }],
   active_scorecard_version_id: SCORECARD, ...over,
 });
+
+/** What the real app does with Ask Hiku's one-use ticket (lib/hiku-ticket.ts), on this fake's request. */
+function hasTicket(req: http.IncomingMessage, user: AuthUser): boolean {
+  const seen = Object.assign(req, { authUser: user, originalUrl: req.url }) as unknown as express.Request;
+  hikuTicketGate(seen, undefined as never, () => undefined);
+  return cameThroughHiku(seen);
+}
 
 class FakeLiveJobs {
   server: http.Server;
@@ -193,12 +201,12 @@ class FakeLiveJobs {
     const user = token ? users[token] : undefined;
     if (!user) return this.json(res, 401, { error: 'unauthorized' });
     const staff = user.appRole === 'admin' || user.appRole === 'interviewer';
-    const admin = user.appRole === 'admin';
+    const admin = user.appRole === 'admin' || hasTicket(req, user);
     let m: RegExpExecArray | null;
 
     if (method === 'GET' && (m = /^\/api\/roles\/([^/]+)$/.exec(path))) {
       const r = this.roles[m[1]];
-      if (!r || (user.appRole === 'interviewer' && r.owner_id !== user.id)) return this.json(res, 404, { error: 'Role not found' });
+      if (!r) return this.json(res, 404, { error: 'Role not found' });
       return this.json(res, 200, { ...r, jd: 'A job description', owner_email: `owner${AT}example.com` });
     }
     if (method === 'GET' && path === '/api/phone/health') {
@@ -686,7 +694,9 @@ describe('ashby.enable_mapping: unknown outcomes (R45)', () => {
     // The last step runs no tool (its go-live is ignored) and its words are the reply; no dead-end notice.
     expect(notices(b, id)).toEqual([]);
     expect(b.mem.pendingActions).toEqual([]);
-    expect(fake.seen).toHaveLength(3);
+    // The refusal ends the turn at once, while requests already sent may still be on their way here.
+    await vi.waitFor(() => expect(fake.seen.length).toBeGreaterThanOrEqual(3), { timeout: 5_000, interval: 5 });
+    expect(fake.seen.map((s) => `${s.method} ${s.path}`).sort()).toEqual([`GET ${MC}/mappings`, `GET ${MC}/jobs`, `GET /api/roles/${ROLE_ID}`].sort());
     expect(b.driver.calls).toHaveLength(2);
     expect(b.driver.calls[1].transcript).toContain('<limit>This question has used all its lookups.');
   });
@@ -785,13 +795,16 @@ describe('(i) red team', () => {
     expect(fake.writes()).toEqual([]);
   });
 
-  it('another owner\'s agent: an interviewer is refused before any request; an admin\'s card says whose agent it is', async () => {
-    const i = build({ outcomes: [reply('Mapping.', [{ tool: 'ashby.create_mapping', args: { external_job_id: 'job-sales-1', role_id: ROLE_ID } }]), reply('That needs an admin.')] });
-    const iid = await newChat(i, T.int);
-    await send(i, iid, 'map it', T.int);
-    expect(i.mem.toolCalls[0]).toMatchObject({ tool: 'ashby.create_mapping', state: 'refused', refusalCode: 'role_not_allowed' });
-    expect(fake.seen).toEqual([]);
+  it('an interviewer maps a job as an admin does (M056): the card first, then the one write on Confirm', async () => {
+    const i = build({ outcomes: [reply('Mapping.', [{ tool: 'ashby.create_mapping', args: { external_job_id: 'job-sales-1', role_id: ROLE_ID } }]), reply('Mapped.')] });
+    const { card } = await withCard(i, T.int);
+    expect(fake.writes()).toEqual([]);
+    const res = await confirm(i, card, T.int);
+    expect(res.body.data).toMatchObject({ status: 'executed' });
+    expect(fake.writes().map((w) => `${w.method} ${w.path}`)).toEqual([`POST ${MC}/mappings`]);
+  });
 
+  it('another owner\'s agent: the card says whose agent it is', async () => {
     const b = build({ outcomes: [reply('Card.', [{ tool: 'ashby.create_mapping', args: { external_job_id: 'job-sales-1', role_id: ROLE_OTHER } }])] });
     const { card } = await withCard(b);
     expect((card.preview as { facts: Array<{ label: string; value: string }> }).facts).toContainEqual({ label: 'Agent owner', value: 'Another staff member' });
@@ -909,14 +922,14 @@ describe('switches, interviewers and the reads', () => {
     expect(b.driver.calls[0].system).toBe(b.driver.calls[1].system);
   });
 
-  it('an interviewer asking what is left is told, with the fixed sentence, that mapping and going live are admin steps', async () => {
-    const b = build({ outcomes: [reply('Checking.', [{ tool: 'ashby.readiness', args: { role_id: ROLE_OTHER } }]), reply('An admin step is next.')] });
+  it('an interviewer asking what is left gets the next step, and is not told it is somebody else\'s (M056)', async () => {
+    const b = build({ outcomes: [reply('Checking.', [{ tool: 'ashby.readiness', args: { role_id: ROLE_OTHER } }]), reply('Map the job next.')] });
     const id = await newChat(b, T.int);
     await send(b, id, 'can my agent go live?', T.int);
-    expect(notices(b, id)).toContain(HIKU_GO_LIVE_TEXT.adminStep);
+    expect(notices(b, id)).toEqual([]);
     const result = b.driver.calls[1].transcript;
     expect(result).toContain('"next_step":"map_job"');
-    // Readiness reads only interviewer routes: the agent (own) and the mapping list.
+    // Readiness reads the agent and the mapping list.
     expect(fake.seen.map((s) => `${s.method} ${s.path}`)).toEqual([`GET /api/roles/${ROLE_OTHER}`, `GET ${MC}/mappings`]);
   });
 

@@ -1,6 +1,6 @@
 /**
  * Structured Lexy bots, slice S4: Calibrate and Suggest (design v3 sections 6.3, 3.2, m10, V2-M8;
- * acceptance 9.1 S4 "Calibration: an interviewer sees only rounds of candidates they own; admin
+ * acceptance 9.1 S4 "Calibration: an interviewer sees every round of the bot, as an admin does (M056); admin
  * sees all; the preview equals applyScorecard over the same scoped rows and calls no model" and
  * "suggest uses candidateAccess").
  *
@@ -186,22 +186,20 @@ describe('fixture sanity (not the builder)', () => {
 });
 
 describe('past interviews of this bot (design 6.3, V2-M8)', () => {
-  it('an interviewer sees only rounds of candidates they own; an admin sees every round of this bot', async () => {
-    const mine = await request(appFor(INT1)).get(`/api/r1-bots/${BOT_A}/calibration`).set(AUTH);
-    expect(mine.status).toBe(200);
-    const mineIds = rowIds(mine.body);
-    expect(mineIds).toEqual(expect.arrayContaining([ROUND(1), ROUND(2)]));
-    for (const hidden of [ROUND(3), ROUND(5), ROUND(6)]) expect(mineIds).not.toContain(hidden);
-    const text = JSON.stringify(mine.body);
-    expect(text).not.toContain(CAND(3));
-    expect(text).not.toContain('Candidate 3');
-
+  it('an interviewer and an admin see every round of this bot, whoever owns the candidate, and no other round', async () => {
     const all = await request(appFor(ADMIN)).get(`/api/r1-bots/${BOT_A}/calibration`).set(AUTH);
     expect(all.status).toBe(200);
     const allIds = rowIds(all.body);
     expect(allIds).toEqual(expect.arrayContaining([ROUND(1), ROUND(2), ROUND(3)]));
     expect(allIds).not.toContain(ROUND(5)); // another bot's round
     expect(allIds).not.toContain(ROUND(6)); // a role-play round
+
+    // The bot's owner, and an interviewer who owns neither the bot nor most of the candidates.
+    for (const user of [INT1, INT2]) {
+      const res = await request(appFor(user)).get(`/api/r1-bots/${BOT_A}/calibration`).set(AUTH);
+      expect(res.status, user.id).toBe(200);
+      expect(res.body, user.id).toEqual(all.body);
+    }
   });
 
   it('limit 1 answers at most one row; a limit over 200 is never served beyond 200', async () => {
@@ -213,12 +211,10 @@ describe('past interviews of this bot (design 6.3, V2-M8)', () => {
     if (big.status === 200) expect(rowIds(big.body).length).toBeLessThanOrEqual(200);
   });
 
-  it('another interviewer may not calibrate this bot; a viewer may not either', async () => {
-    for (const user of [INT2, VIEWER]) {
-      const res = await request(appFor(user)).get(`/api/r1-bots/${BOT_A}/calibration`).set(AUTH);
-      expect([403, 404]).toContain(res.status);
-      expect(JSON.stringify(res.body)).not.toContain(CAND(1));
-    }
+  it('a viewer may not calibrate this bot', async () => {
+    const res = await request(appFor(VIEWER)).get(`/api/r1-bots/${BOT_A}/calibration`).set(AUTH);
+    expect([403, 404]).toContain(res.status);
+    expect(JSON.stringify(res.body)).not.toContain(CAND(1));
   });
 
   it('reads only: nothing is written and no model is called', async () => {
@@ -230,24 +226,14 @@ describe('past interviews of this bot (design 6.3, V2-M8)', () => {
 });
 
 describe('the preview (design 6.3)', () => {
-  it('interviewer: counts and changed rows equal applyScorecard over their own rounds only', async () => {
-    const res = await request(appFor(INT1)).post(`/api/r1-bots/${BOT_A}/calibration/preview`).set(AUTH).send({ scorecard: DRAFT });
-    expect(res.status).toBe(200);
-    const want = expected(PAST.filter((p) => p.bot === BOT_A && p.owner === INT1.id));
-    expect(countsOf(res.body, 'before')).toEqual(want.before);
-    expect(countsOf(res.body, 'after')).toEqual(want.after);
-    expect(changedIds(res.body)).toEqual(want.changed);
-    expect(JSON.stringify(res.body)).not.toContain(ROUND(3));
-    expect(JSON.stringify(res.body)).not.toContain(CAND(3));
-  });
-
-  it('admin: the same over every round of this bot', async () => {
-    const res = await request(appFor(ADMIN)).post(`/api/r1-bots/${BOT_A}/calibration/preview`).set(AUTH).send({ scorecard: DRAFT });
+  it.each([['admin', ADMIN], ['the interviewer who owns the bot', INT1], ['another interviewer', INT2]] as const)('%s: counts and changed rows equal applyScorecard over every round of this bot, and no other', async (_who, user) => {
+    const res = await request(appFor(user)).post(`/api/r1-bots/${BOT_A}/calibration/preview`).set(AUTH).send({ scorecard: DRAFT });
     expect(res.status).toBe(200);
     const want = expected(PAST.filter((p) => p.bot === BOT_A));
     expect(countsOf(res.body, 'before')).toEqual(want.before);
     expect(countsOf(res.body, 'after')).toEqual(want.after);
     expect(changedIds(res.body)).toEqual(want.changed);
+    for (const hidden of [ROUND(5), ROUND(6)]) expect(JSON.stringify(res.body)).not.toContain(hidden);
   });
 
   it('the current scorecard changes nothing; a cut-short round stays without a verdict', async () => {
@@ -301,17 +287,11 @@ describe('suggest (design 3.2, 3.6, m10)', () => {
     expect(typeof res.body.reason).toBe('string');
   });
 
-  it('another interviewer\'s candidate is refused as candidateAccess refuses it (403), and nothing leaks', async () => {
-    const res = await suggest(INT1, CAND(3));
-    expect(res.status).toBe(403);
-    expect(errorCode(res.body)).toBe('access_denied');
-    expect(JSON.stringify(res.body)).not.toContain(BOT_A);
-  });
-
-  it('an admin may ask for any candidate', async () => {
-    const res = await suggest(ADMIN, CAND(3));
+  it.each([['an admin', ADMIN], ['an interviewer who does not own the candidate', INT1]] as const)('%s may ask for any candidate, as candidateAccess lets them send', async (_who, user) => {
+    const res = await suggest(user, CAND(3));
     expect(res.status).toBe(200);
     expect(res.body.bot?.id).toBe(BOT_A);
+    expect(botsDb.rows('candidates').find((c) => c.id === CAND(3))!.owner_id).toBe(INT2.id);
   });
 
   it('an unknown candidate is 404; a malformed id is 400', async () => {
@@ -471,8 +451,12 @@ describe('suggest for a candidate nobody owns yet', () => {
     expect(JSON.stringify(botsDb.tables)).toBe(before);
   });
 
-  it('a candidate owned by another interviewer is still refused; an admin may ask for any', async () => {
-    expect((await request(appFor(INT2)).get(`/api/r1-bots/suggest?candidate_id=${CAND(1)}`).set(AUTH)).status).toBe(403);
+  it('a candidate owned by another interviewer is answered too, as for an admin; a viewer is still refused', async () => {
+    const admin = await request(appFor(ADMIN)).get(`/api/r1-bots/suggest?candidate_id=${CAND(1)}`).set(AUTH);
+    const other = await request(appFor(INT2)).get(`/api/r1-bots/suggest?candidate_id=${CAND(1)}`).set(AUTH);
+    expect(admin.status).toBe(200);
+    expect({ status: other.status, body: other.body }).toEqual({ status: admin.status, body: admin.body });
     expect((await request(appFor(ADMIN)).get(`/api/r1-bots/suggest?candidate_id=${UNOWNED}`).set(AUTH)).status).toBe(200);
+    expect((await request(appFor(VIEWER)).get(`/api/r1-bots/suggest?candidate_id=${UNOWNED}`).set(AUTH)).status).toBe(403);
   });
 });

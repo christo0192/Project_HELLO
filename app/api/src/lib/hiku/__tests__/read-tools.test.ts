@@ -83,11 +83,11 @@ describe('the read tool catalogue', () => {
     expect(a.text).toContain('agents.list (read)');
   });
 
-  it('roles: the metric library is admin only; everything else interviewer and admin; viewers nothing', () => {
+  it('roles: an interviewer and an admin get every read, the metric library included (M056); viewers nothing', () => {
     const { registry } = tools();
     const caps = { reads: true, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false, reports: false } as const;
-    expect(registry.enabledFor({ role: 'interviewer', capabilities: caps })).not.toContain('scorebar.list_metrics');
-    expect(registry.enabledFor({ role: 'interviewer', capabilities: caps })).toHaveLength(8);
+    expect(registry.enabledFor({ role: 'interviewer', capabilities: caps })).toEqual(registry.enabledFor({ role: 'admin', capabilities: caps }));
+    expect(registry.enabledFor({ role: 'interviewer', capabilities: caps })).toHaveLength(9);
     expect(registry.enabledFor({ role: 'admin', capabilities: caps })).toContain('scorebar.list_metrics');
     expect(registry.enabledFor({ role: 'viewer', capabilities: caps })).toEqual([]);
     expect(registry.enabledFor({ role: 'admin', capabilities: { ...caps, reads: false } })).toEqual([]);

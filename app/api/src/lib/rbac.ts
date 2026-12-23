@@ -3,8 +3,9 @@
  *
  * Enforces admin/interviewer/viewer least privilege:
  *   - viewer: read-only access to allowed resources
- *   - interviewer: access/manage only owned records
- *   - admin: full access within single-org scope
+ *   - interviewer: on the six staff pages (Ask Hiku, Dashboard, Candidates, R1 interviews, Agents,
+ *     Phone calendar) and what they open, the same as an admin, company-wide (M056, owner 2026-12-22)
+ *   - admin: full access within single-org scope, and alone on the admin pages
  *
  * Denials happen before service-role query/mutation and generate
  * data-minimized audit attempts.
@@ -12,6 +13,7 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthUser } from './auth.js';
+import { cameThroughHiku } from './hiku-ticket.js';
 
 // ── Role hierarchy ───────────────────────────────────────────────────
 
@@ -37,6 +39,46 @@ export function hasRoleAtLeast(role: AppRole | null | undefined, minRole: AppRol
   return roleLevel(role) >= roleLevel(minRole);
 }
 
+/**
+ * What every minimum-role gate asks: the person's role is high enough, or the request is Ask Hiku's own call
+ * for an interviewer, proved by a one-use ticket for exactly this route (lib/hiku-ticket.ts, which also holds
+ * the closed list of routes a ticket can be for). The role itself is never changed.
+ */
+export function passesRoleGate(req: Request, minRole: AppRole): boolean {
+  return hasRoleAtLeast(req.authUser?.appRole, minRole) || (req.authUser !== undefined && cameThroughHiku(req));
+}
+
+// ── What a role may see and do on the six staff pages (M056) ─────────
+
+/**
+ * Everything on the six staff pages: Ask Hiku, Dashboard, Candidates, R1 interviews, Agents and Phone
+ * calendar, with the pages they open. True for an admin and an interviewer, false for a viewer and for
+ * anything that is not one of the three roles. The admin pages (Mission Control, Live Jobs, Scorebar) and
+ * the pages hidden from interviewers do NOT ask this: they stay `requireRole('admin')`.
+ */
+const FULL_ACCESS_ROLES: ReadonlySet<string> = new Set<AppRole>(['admin', 'interviewer']);
+export function hasFullAccess(role: string | null | undefined): boolean {
+  return FULL_ACCESS_ROLES.has(role ?? '');
+}
+
+/**
+ * Whose records a role may reach: every one (the roles listed here), or only those it owns (anything else).
+ * An allow list, so an unknown or missing role is limited, never company-wide. It says nothing about what
+ * the role may DO there; that is the route's gate, or `hasFullAccess`.
+ */
+const COMPANY_WIDE_ROLES: ReadonlySet<string> = new Set<AppRole>(['admin', 'interviewer', 'viewer']);
+export function isOwnerLimited(role: string | null | undefined): boolean {
+  return !COMPANY_WIDE_ROLES.has(role ?? '');
+}
+
+/** An id no record is owned by: what a limited caller with no id is filtered on. */
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+
+/** `isOwnerLimited` as a query filter: the owner id to filter on, or null when the caller sees every record. */
+export function ownerFilterOf(user: { id?: string; appRole?: string } | null | undefined): string | null {
+  return isOwnerLimited(user?.appRole) ? user?.id || NOBODY : null;
+}
+
 // ── Middleware factories ─────────────────────────────────────────────
 
 /**
@@ -56,12 +98,7 @@ function forbiddenBody(): Record<string, unknown> {
  */
 export function requireRole(minRole: AppRole) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const user = req.authUser;
-    if (!user) {
-      res.status(403).json(forbiddenBody());
-      return;
-    }
-    if (roleLevel(user.appRole) < roleLevel(minRole)) {
+    if (!passesRoleGate(req, minRole)) {
       res.status(403).json(forbiddenBody());
       return;
     }
@@ -86,6 +123,22 @@ export function requireRoleOrSharedViewer(minRole: AppRole) {
     }
     staffGate(req, res, next);
   };
+}
+
+/**
+ * M056: a read that ONLY the standalone WhatsApp page makes. That page is hidden from interviewers (owner
+ * 2026-12-22), and a viewer keeps the reads it had, so this names who may read instead of a minimum role:
+ * an admin and a viewer. An interviewer, or an unknown role, gets `requireRole`'s own 403. Never use it on a
+ * route another page calls. (Calibration and Business impact refused a viewer already, so they are plain
+ * admin gates.)
+ */
+const WHATSAPP_PAGE_READERS: ReadonlySet<string> = new Set<AppRole>(['admin', 'viewer']);
+export function requireWhatsappPageReader(req: Request, res: Response, next: NextFunction): void {
+  if (!WHATSAPP_PAGE_READERS.has(req.authUser?.appRole ?? '')) {
+    res.status(403).json(forbiddenBody());
+    return;
+  }
+  next();
 }
 
 /**
@@ -166,12 +219,7 @@ export function requireInterviewer(req: Request, res: Response, next: NextFuncti
  * Require admin role.
  */
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-  const user = req.authUser;
-  if (!user) {
-    res.status(403).json(forbiddenBody());
-    return;
-  }
-  if (roleLevel(user.appRole) < roleLevel('admin')) {
+  if (!passesRoleGate(req, 'admin')) {
     res.status(403).json(forbiddenBody());
     return;
   }
@@ -181,7 +229,8 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
 // ── Ownership helper ────────────────────────────────────────────────
 
 /**
- * Ownership check for interviewer-scoped resources.
+ * Ownership check for interviewer-scoped resources. No route uses it (M056: what an interviewer may reach
+ * is `isOwnerLimited`); it keeps its old rule and is on the exceptions list of rbac-exceptions-guard.test.ts.
  *
  * Interviewers may only access resources they own (matched by a resource's
  * `created_by` or `interviewer_id` field equalling the user's auth id).

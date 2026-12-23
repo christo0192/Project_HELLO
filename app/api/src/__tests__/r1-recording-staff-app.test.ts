@@ -94,6 +94,7 @@ describe('staff recording routes on the real app', () => {
     ['admin', user('admin', 'admin-1')],
     ['viewer', user('viewer', 'viewer-1')],
     ['the owning interviewer', user('interviewer', OWNER_ID)],
+    ['an interviewer who does not own the candidate', user('interviewer', 'someone-else')],
   ])('%s can mint a playback URL (a GET, so even a viewer passes the read-only guard)', async (_label, who) => {
     await align();
     const response = await request(appFor(who)).get(url()).set('Authorization', BEARER);
@@ -104,12 +105,14 @@ describe('staff recording routes on the real app', () => {
     expect(audits.filter((e) => e.event === 'recording.download')).toHaveLength(1);
   });
 
-  it('an interviewer who does not own the candidate is refused with the uniform 403 and an access-denied audit', async () => {
+  it('an interviewer gets the same 404 as an admin for a round that does not exist, with no URL', async () => {
     await align();
-    const response = await request(appFor(user('interviewer', 'someone-else'))).get(url()).set('Authorization', BEARER);
-    expect(response.status).toBe(403);
-    expect(response.body).toEqual({ error: 'access_denied' });
-    expect(audits.filter((e) => e.event === 'rbac.access_denied')).toHaveLength(1);
+    for (const who of [user('interviewer', 'someone-else'), user('admin', 'admin-1')]) {
+      const response = await request(appFor(who)).get(url(fixtureId('a', 9))).set('Authorization', BEARER);
+      expect(response.status, who.appRole).toBe(404);
+      expect(response.body).toEqual({ error: 'not_found' });
+    }
+    expect(audits.filter((e) => e.event === 'rbac.access_denied')).toHaveLength(0);
     expect(store.countCalls('presignGet')).toBe(0);
   });
 

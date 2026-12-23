@@ -3,7 +3,7 @@
  *
  * Verifies the aggregate assessment metrics contract (average score,
  * deterministic recommendation distribution, nullable average), decision-use
- * suppression, interviewer owner-scoping, and the per-candidate latest
+ * suppression, company-wide counts for an interviewer, and the per-candidate latest
  * recommendation/score enrichment that powers the dashboard drill-downs.
  *
  * Supabase is mocked with a capturing chain so `.in`/`.eq` scoping can be
@@ -124,12 +124,15 @@ describe('GET /api/candidates/summary', () => {
     expect(assessmentIn?.values).toEqual(['c1']); // blocked cB never queried
   });
 
-  it('scopes to owned candidates for interviewers', async () => {
-    configure({ candidates: ok([]), assessments: ok([]) });
-    await request(appFor(interviewer)).get('/api/candidates/summary').set('Authorization', AUTH);
-    expect(
-      eqCalls.some((c) => c.table === 'candidates' && c.column === 'owner_id' && c.value === interviewer.id),
-    ).toBe(true);
+  it('counts everyone\'s candidates for an interviewer: no owner filter (M056)', async () => {
+    configure({
+      candidates: ok([{ id: 'c1', decision_use_blocked_at: null }]),
+      assessments: ok([{ candidate_id: 'c1', overall_score: 70, recommendation: 'hold', created_at: '2026-02-01T00:00:00Z' }]),
+    });
+    const res = await request(appFor(interviewer)).get('/api/candidates/summary').set('Authorization', AUTH);
+    expect(res.status).toBe(200);
+    expect(res.body.assessed_count).toBe(1);
+    expect(eqCalls.filter((c) => c.column === 'owner_id')).toEqual([]);
   });
 });
 

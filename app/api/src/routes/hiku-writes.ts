@@ -2,7 +2,8 @@
  * Ask Hiku writes to Ashby (owner ruling R71) and the change log, under /api/hiku.
  *
  * Mounted by createApp next to the other Hiku routers ONLY when the Hiku runtime exists, behind the same
- * visibility gate, admins only (anyone else gets the same 404 as a missing path).
+ * visibility gate, for an admin or Ask Hiku's own call for an interviewer (a one-use ticket,
+ * lib/hiku-ticket.ts); anyone else, an interviewer calling directly included, gets a missing path's 404.
  *
  *   POST /writes/note/preview  { candidate_id, text, notify }   the card of a note (reads only)
  *   POST /writes/note          { tool_call_id }                 the note of that confirmed card
@@ -11,7 +12,7 @@
  *   POST /writes/move          { tool_call_id }                 the move of that confirmed card
  *   POST /writes/move/check    { application_id, stage_id }     is the application in that stage
  *       all six: 404 unless HIKU_ASHBY_WRITE_ENABLED is on.
- *   GET  /changes?actor_id&account&action&from&to&candidate_id&limit   the change log (any switch; admins only)
+ *   GET  /changes?actor_id&account&action&from&to&candidate_id&limit   the change log (any switch)
  *   POST /email-draft { candidate_id }   the e-mail draft card's name and Ashby link (HIKU_ASHBY_READ_ENABLED)
  *
  * The two writes take ONLY their tool call id (review M1). The route claims that card's started change-log row
@@ -25,6 +26,7 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { createLogger } from '../lib/logger.js';
+import { passesRoleGate } from '../lib/rbac.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { HIKU_ASHBY_WRITE_LIMITS, hikuWriteRef, noteSha256 } from '../lib/hiku/writes/ashby-writer.js';
 import { istDayStartIso } from './hiku-reads.js';
@@ -69,7 +71,7 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
 
   const adminGate = (req: Request, res: Response, next: () => void): void => {
-    if (!rt.config.enabled || !rt.visibleFor(req.authUser) || req.authUser?.appRole !== 'admin') {
+    if (!rt.config.enabled || !rt.visibleFor(req.authUser) || !passesRoleGate(req, 'admin')) {
       notFound(res);
       return;
     }
@@ -278,7 +280,7 @@ export function createHikuWritesRouter(rt: HikuRuntimeHandle): Router {
     }
   });
 
-  /** The e-mail draft card's facts (nothing is sent): on the Ashby reads switch, admins only. */
+  /** The e-mail draft card's facts (nothing is sent): on the Ashby reads switch. */
   router.post('/email-draft', async (req, res) => {
     if (!rt.config.capabilities.ashby_read) return void notFound(res);
     const body = z.object({ candidate_id: UUID }).strict().safeParse(req.body);

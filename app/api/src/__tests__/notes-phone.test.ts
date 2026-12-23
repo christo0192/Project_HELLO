@@ -106,11 +106,12 @@ describe('writing a phone note', () => {
     expect((await post({ candidate_id: CANDIDATE, note: 'x', media_ms: 5 })).status).toBe(400);
   });
 
-  it('keeps the R1 note rule: a viewer and a non-owning interviewer write nothing', async () => {
+  it('keeps the R1 note rule: a viewer writes nothing, an interviewer on any candidate (M056)', async () => {
     expect((await post({ candidate_id: CANDIDATE, note: 'x', session_id: PHONE }, 'viewer')).status).toBe(403);
-    expect((await post({ candidate_id: CANDIDATE, note: 'x', session_id: PHONE }, 'interviewer', OTHER)).status).toBe(403);
+    expect((await post({ candidate_id: CANDIDATE, note: 'x', session_id: PHONE }, 'interviewer', OTHER)).status).toBe(201);
+    expect(tableDb.tables.recruiter_notes!.at(-1)).toMatchObject({ author_id: OTHER, session_id: PHONE });
     expect((await post({ candidate_id: CANDIDATE, note: 'x', session_id: PHONE }, 'interviewer', OWNER)).status).toBe(201);
-    expect(tableDb.tables.recruiter_notes).toHaveLength(SEED.recruiter_notes!.length + 1);
+    expect(tableDb.tables.recruiter_notes).toHaveLength(SEED.recruiter_notes!.length + 2);
   });
 
   it('answers 500, never a guess, when the session check cannot be read', async () => {
@@ -145,10 +146,12 @@ describe('reading notes', () => {
     expect((await request(appFor('admin')).get(`/api/notes/sessions/${MISSING}`)).status).toBe(404);
   });
 
-  it('follows the round read\'s rule: owner interviewer reads, another gets 403, missing is 403 to an interviewer', async () => {
+  it('follows the round read\'s rule: any interviewer reads, whoever owns the candidate; missing is 404 (M056)', async () => {
     expect((await request(appFor('interviewer', OWNER)).get(`/api/notes/sessions/${PHONE}`)).status).toBe(200);
-    expect((await request(appFor('interviewer', OTHER)).get(`/api/notes/sessions/${PHONE}`)).status).toBe(403);
-    expect((await request(appFor('interviewer', OWNER)).get(`/api/notes/sessions/${MISSING}`)).status).toBe(403);
+    const other = await request(appFor('interviewer', OTHER)).get(`/api/notes/sessions/${PHONE}`);
+    expect(other.status).toBe(200);
+    expect(ids(other.body)).toEqual(['n-phone']);
+    expect((await request(appFor('interviewer', OWNER)).get(`/api/notes/sessions/${MISSING}`)).status).toBe(404);
   });
 
   it('is a read a shared viewer may make, as a round\'s notes are', () => {

@@ -26,7 +26,7 @@
  *
  * An R1 session is not shown here. Its home is the review page, so the address
  * redirects to the recording of that attempt, and nothing of this page is drawn
- * on the way. The read behind this page is admin-only, so anyone else stops at
+ * on the way. The read behind this page is for admins and interviewers, so a viewer stops at
  * its error, as they always have; the candidate page links them straight there.
  *
  * CACHE (M045 S14, lib/query/sessions.ts). The three reads go through the browser data cache. A revisit

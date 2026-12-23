@@ -7,8 +7,7 @@
  *   review.results  the stored reviews finished so far, for a run or for candidates, progress and an estimate; it
  *                   waits at most 15 seconds on the server.
  *
- * Both: class `read` on the `reviews` capability (HIKU_REVIEWS_ENABLED, off), admins only (transcripts are an
- * admin's), registered for the CONTINUOUS engine only (tool-set.ts). They change nothing in the product: a review
+ * Both: class `read` on the `reviews` capability (HIKU_REVIEWS_ENABLED, off), registered for the CONTINUOUS engine only (tool-set.ts). They change nothing in the product: a review
  * is Hiku's own record. All the work is in lib/hiku/review/ (this file names no review table).
  *
  * What reaches the model: structured fields (levels, results, confidence, counts, ids) and, for the words, ONE
@@ -18,6 +17,7 @@
  */
 
 import { z } from 'zod';
+import { hasFullAccess } from '../../rbac.js';
 import type { HikuRouteClient } from '../route-client.js';
 import { UUID_PARAM_RE } from '../route-client.js';
 import { parseCriteria } from '../review/criteria.js';
@@ -66,10 +66,10 @@ const ADMIN = ['admin'] as const;
 async function visibleSet(ids: readonly string[], routes: HikuReviewToolDeps['routes'], ctx: HikuToolContext): Promise<{ visible: Set<string> } | { stop: HikuHandlerResult }> {
   const visible = new Set<string>();
   const queue = [...new Set(ids.map((i) => i.toLowerCase()))];
-  // An admin opens every candidate (lib/candidate-scope.ts: only an interviewer is scoped to their own), so there
+  // Full access opens every candidate (lib/rbac.ts), so there
   // is nothing to ask the candidate route: whether a candidate exists, is blocked or restricted is decided by the
   // service's own precheck. One request per candidate made a list of 20 take about 40 s behind the rate limiter.
-  if (ctx.role === 'admin') return { visible: new Set(queue) };
+  if (hasFullAccess(ctx.role)) return { visible: new Set(queue) };
   let stop: HikuHandlerResult | null = null;
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -193,7 +193,7 @@ export function createReviewTools(deps: HikuReviewToolDeps): HikuToolDefinition[
       class: 'read',
       roles: ADMIN,
       capability: 'reviews',
-      description: `Starts Hiku's own review of up to ${REVIEW_START_MAX} candidates' screening calls (candidate_ids from cand: references), with up to ${REVIEW_CRITERIA_MAX} criteria: criteria takes ANY question or check about what was said on the call, in the user's own words (label, at most 120 characters), for example "okay with night shifts?", "what notice period did they mention?", "their current and expected pay", "why are they leaving?"; key is only an optional stable id for four common ones (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance) and never limits what may be asked. A criterion about age, gender, religion, caste, accent, health or family is refused. Each candidate is checked as visible to you, then answered reused (a fresh stored review covers it), queued, or refused with a code (not_visible, decision_blocked, restricted, no_screening, not_phone, daily_budget). Returns a run_id and an estimate. Read the reviews with review.results. Nothing in the scorecard, the verdict or Ashby changes. Admins only.`,
+      description: `Starts Hiku's own review of up to ${REVIEW_START_MAX} candidates' screening calls (candidate_ids from cand: references), with up to ${REVIEW_CRITERIA_MAX} criteria: criteria takes ANY question or check about what was said on the call, in the user's own words (label, at most 120 characters), for example "okay with night shifts?", "what notice period did they mention?", "their current and expected pay", "why are they leaving?"; key is only an optional stable id for four common ones (notice_ready_to_join, compensation_negotiable, night_shift_ok, domain_relevance) and never limits what may be asked. A criterion about age, gender, religion, caste, accent, health or family is refused. Each candidate is checked as visible to you, then answered reused (a fresh stored review covers it), queued, or refused with a code (not_visible, decision_blocked, restricted, no_screening, not_phone, daily_budget). Returns a run_id and an estimate. Read the reviews with review.results. Nothing in the scorecard, the verdict or Ashby changes.`,
       input: startInput,
       label: 'Starting the reviews',
       handler: async (args: StartArgs, ctx): Promise<HikuHandlerResult> => {
@@ -212,7 +212,7 @@ export function createReviewTools(deps: HikuReviewToolDeps): HikuToolDefinition[
       class: 'read',
       roles: ADMIN,
       capability: 'reviews',
-      description: `The stored reviews finished so far, for a run (run_id from review.start) or for candidates (candidate_ids): per candidate the confidence and what it rests on, each metric's level beside Christy's, each criterion's result (meets or does_not_meet for a check, answered for a question with the answer in the finding, unclear, not_asked: not asked is never a no), the quoted evidence and a summary as untrusted review_text, and whether the review is stale. Also progress (done, waiting, failed, withheld), an estimate and run_status. wait_s (0 to ${REVIEW_WAIT_MAX_S}) waits that long on the server for unfinished reviews. The verdict and the agreement with Christy appear only when verdict_shown is true; if it is false say the verdict is not shown yet. A review changes nothing. Admins only.`,
+      description: `The stored reviews finished so far, for a run (run_id from review.start) or for candidates (candidate_ids): per candidate the confidence and what it rests on, each metric's level beside Christy's, each criterion's result (meets or does_not_meet for a check, answered for a question with the answer in the finding, unclear, not_asked: not asked is never a no), the quoted evidence and a summary as untrusted review_text, and whether the review is stale. Also progress (done, waiting, failed, withheld), an estimate and run_status. wait_s (0 to ${REVIEW_WAIT_MAX_S}) waits that long on the server for unfinished reviews. The verdict and the agreement with Christy appear only when verdict_shown is true; if it is false say the verdict is not shown yet. A review changes nothing.`,
       input: resultsInput,
       label: 'Reading the reviews',
       handler: async (args: ResultsArgs, ctx): Promise<HikuHandlerResult> => {

@@ -26,7 +26,7 @@
  * was the same silent overwrite in a different costume.
  *
  * Role gating is UX-delegated to the API here (as elsewhere in this SPA — the
- * server enforces "interviewer owns own role, admin all" on every request);
+ * server enforces "interviewer or above" on every request);
  * a viewer's Save simply surfaces the API's 403.
  */
 
@@ -191,9 +191,8 @@ export function RoleScorecardEditor({
       .listScorecardMetrics()
       .then((rows) => setLibrary(rows))
       .catch((e: ApiError) => {
-        // The library list is admin-only server-side. An interviewer who owns
-        // the role can still adjust the metrics already attached; only ADDING
-        // new ones is unavailable to them.
+        // Admins and interviewers may read the library list. Anyone it refuses
+        // is told so, and the metrics already attached still show.
         if (e.status === 403) {
           setLibraryForbidden(true);
         } else {

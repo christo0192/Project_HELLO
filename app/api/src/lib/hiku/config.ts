@@ -36,13 +36,13 @@ export const HIKU_CAPABILITIES = [
   'dialler_resume',
   // M047 S7: the report tools (they store a report row of Hiku's own; nothing in the product changes).
   'reports',
-  // M047 reads (R69): read-only database queries and Ashby reads, admins only.
+  // M047 reads (R69): read-only database queries and Ashby reads.
   'db_query',
   'ashby_read',
   // M047 slice M (R71): the hiring memory and each user's own "My Hiku agents" (their proposal cards).
   'memory',
   'user_agents',
-  // R71: two Ashby writes (a note, a stage move), each only after a person clicks Confirm; admins only.
+  // R71: two Ashby writes (a note, a stage move), each only after a person clicks Confirm.
   'ashby_write',
   // M047 S5: Hiku's own review of a candidate's screening call (the reviewer job and review.start / review.results).
   'reviews',

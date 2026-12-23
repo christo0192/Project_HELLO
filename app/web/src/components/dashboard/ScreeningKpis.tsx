@@ -113,7 +113,7 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
    * FALLBACK, never a broken panel and never one job's name over all jobs'
    * numbers. The web deploys about half an hour before the API, so:
    *  - the jobs read fails (an API older than the route answers 404), or it
-   *    lists no job (an interviewer sees only the mappings they own): the ROLE
+   *    lists no job: the ROLE
    *    dropdown is shown exactly as before;
    *  - a summary asked for a job is REFUSED (an API older than 0162 answers
    *    `job_id` with a 400), or comes back without SAYING it applied that job

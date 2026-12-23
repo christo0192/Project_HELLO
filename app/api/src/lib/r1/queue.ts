@@ -1,9 +1,10 @@
 /**
  * The read behind `GET /api/interview-rounds`: the R1 queue, one server page at a time.
  *
- * WHO SEES WHAT. The rule of the R1 video and the review page (`recording/access.ts`): admin and viewer
- * every candidate, an interviewer only a candidate they own. It is a filter on the join, not a check on
- * the rows that came back, so a page and its total only ever count what this person may see.
+ * WHO SEES WHAT. The rule of the R1 video and the review page (`recording/access.ts`): every
+ * staff role, every candidate (M056). A role limited to its own candidates (none today) is held by a
+ * filter on the join, not by a check on the rows that came back, so a page and its total only ever count
+ * what this person may see.
  *
  * THE VIEWS, since 0171: a person's review mark (`r1_review_marks`, routes/review-marks.ts) decides
  * To review and Reviewed. The web calls them "Not reviewed" and "Reviewed".

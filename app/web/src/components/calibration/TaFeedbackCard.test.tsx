@@ -4,8 +4,8 @@
  * Pins: nothing is read or rendered unless enabled; nothing is rendered for a candidate with no covered
  * application; the newest three cards and notes with "Show all"; TA text as plain text (a typed
  * `<img onerror>` stays characters); private notes marked; source unavailable said plainly; axe;
- * `calibrationEnabledFor` (the nav, the route and the candidate page): staff interviewers and admins
- * only, and only when /api/me says so.
+ * `calibrationEnabledFor` (the candidate page, and whether the route exists): staff interviewers and
+ * admins only, and only when /api/me says so; `calibrationPageFor` (the page and its nav item): admins.
  */
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -20,7 +20,7 @@ vi.mock('../../lib/calibration', async () => {
 });
 
 import { TaFeedbackCard } from './TaFeedbackCard';
-import { calibrationEnabledFor, filtersFromParams, calibrationRowsPath, readNote } from '../../lib/calibration';
+import { calibrationEnabledFor, calibrationPageFor, filtersFromParams, calibrationRowsPath, readNote } from '../../lib/calibration';
 
 const CAND = '00000000-0000-4000-8000-000000000001';
 
@@ -128,6 +128,19 @@ describe('calibrationEnabledFor', () => {
     expect(calibrationEnabledFor(me('admin', { calibration: true, principal: 'shared_viewer' }))).toBe(false);
     expect(calibrationEnabledFor(me('admin'))).toBe(false);
     expect(calibrationEnabledFor(null)).toBe(false);
+  });
+});
+
+describe('calibrationPageFor', () => {
+  const me = (role: 'admin' | 'interviewer' | 'viewer', extra: Record<string, unknown> = {}) =>
+    ({ userId: 'u', email: null, role, active: true, ...extra }) as never;
+  it('admins only, and only when /api/me says so (owner, 2026-12-22)', () => {
+    expect(calibrationPageFor(me('admin', { calibration: true }))).toBe(true);
+    expect(calibrationPageFor(me('interviewer', { calibration: true }))).toBe(false);
+    expect(calibrationPageFor(me('viewer', { calibration: true }))).toBe(false);
+    expect(calibrationPageFor(me('admin', { calibration: true, principal: 'shared_viewer' }))).toBe(false);
+    expect(calibrationPageFor(me('admin'))).toBe(false);
+    expect(calibrationPageFor(null)).toBe(false);
   });
 });
 

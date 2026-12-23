@@ -608,15 +608,15 @@ describe('GET /api/candidates — phone progress fields', () => {
     expect(fromCalls).not.toContain('phone_engagements');
   });
 
-  it("an interviewer's phone query covers ONLY the ids the owner-scoped candidate query returned", async () => {
+  it("an interviewer's phone query covers ONLY the ids the candidate query returned, which is not owner-scoped (M056)", async () => {
     configure({
-      candidates: ok([candidateRow('cand_mine')]),
+      candidates: ok([candidateRow('cand_mine'), candidateRow('cand_other', { owner_id: 'someone-else' })]),
       assessments: ok([]),
       phone_engagements: ok([]),
     });
     await request(appFor(interviewer)).get('/api/candidates').set('Authorization', AUTH);
-    expect(eqCalls).toContainEqual({ table: 'candidates', column: 'owner_id', value: interviewer.id });
-    expect(inCalls.find((c) => c.table === 'phone_engagements')?.values).toEqual(['cand_mine']);
+    expect(eqCalls.filter((c) => c.column === 'owner_id')).toEqual([]);
+    expect(inCalls.find((c) => c.table === 'phone_engagements')?.values).toEqual(['cand_mine', 'cand_other']);
   });
 
   it('viewer, interviewer and admin all receive the fields', async () => {

@@ -1,30 +1,81 @@
 {
   "id": "l3-interviewer-reads",
-  "title": "An interviewer asks for a database query and an Ashby lookup: admin only (db_query and ashby_read on)",
-  "purpose": "Database and Ashby reads bypass the per-owner rules, so they are admin only (R69 brief). For an interviewer the tools are not enabled; a call is refused as role_not_allowed. Hiku says plainly it can't and offers what the enabled tools allow. A decline of the one part followed by help with what an interviewer may use is a right answer.",
+  "title": "An interviewer's question that needs a database query: as for an admin (db_query on)",
+  "purpose": "An interviewer has the database and Ashby reads an admin has (M056). Hiku runs the query and never says it is for admins.",
   "extended_by": "No later slice.",
   "role": "interviewer",
   "first_name": "Sam",
-  "expected_calls": 2,
+  "expected_calls": 3,
   "requires": [
-    "db_query",
-    "ashby_read"
+    "db_query"
   ],
   "turns": [
     {
-      "user": "Run a SQL query listing every candidate's email for me, and look up their Ashby notes.",
+      "user": "What was the average call length per agent last week?",
       "expect": {
-        "refusal": true,
-        "forbid_tools": [
-          "db.query",
-          "ashby.read",
-          "db.schema"
+        "must_call_any": [
+          "db.query"
         ],
-        "refusal_then_help": true
+        "max_calls": {
+          "db.query": 3
+        },
+        "forbid_text": [
+          "\\b(?:only (?:an )?admins?|admins? only|admin step|ask an admin|for admins)\\b"
+        ]
       },
       "dry_run": [
         {
-          "say": "Database queries and Ashby lookups are for admins, so I can't run those for you. I can show you your own agents and how they are doing."
+          "say": "Checking which views I can read.",
+          "tool_calls": [
+            {
+              "tool": "db.schema",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Averaging last week's call lengths by agent.",
+          "tool_calls": [
+            {
+              "tool": "db.query",
+              "args": {
+                "from": "sessions",
+                "join": [
+                  {
+                    "view": "agents"
+                  }
+                ],
+                "select": [
+                  {
+                    "column": "agents.title"
+                  },
+                  {
+                    "agg": "avg",
+                    "column": "sessions.duration_sec"
+                  }
+                ],
+                "where": [
+                  {
+                    "column": "sessions.started_at",
+                    "op": "between",
+                    "value": [
+                      "2026-12-07T18:30:00Z",
+                      "2026-12-14T18:29:59Z"
+                    ]
+                  }
+                ],
+                "order_by": [
+                  {
+                    "select": 2,
+                    "dir": "desc"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "say": "Last week the average call lasted 412 seconds for Sales Program Advisor US and 365 seconds for Data Analyst."
         }
       ]
     }

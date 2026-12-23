@@ -63,6 +63,7 @@ import { CandidateShell } from '../components/talent/CandidateShell';
 import { candidateDisplayName } from '../components/talent/ResumeReviewBadge';
 import { Tabs } from '../components/talent/Tabs';
 import { canActOnRound } from '../lib/r1';
+import { hasFullAccess } from '../lib/roles';
 import { integrityHasContent, integrityReadIsAbsent } from '../lib/r1-integrity';
 import type { IntegrityRead, IntegrityReview } from '../lib/r1-integrity';
 import { attemptLabels, clockText, r1RecordingStateCopy } from '../lib/r1-recording';
@@ -574,8 +575,8 @@ export function R1ReviewPage() {
   const candidateName = candidateDisplayName(body.candidate.name);
   const labels = attemptLabels(body.attempts);
   const mayCancelRejection = !shared && me !== null && canActOnRound(body.round, me.role, me.userId);
-  // The API's own rule for a note. An interviewer who reached this page owns the candidate: nobody else gets it.
-  const mayAddNotes = !shared && me !== null && me.role !== 'viewer';
+  // The API's own rule for a note: an admin or an interviewer, on any candidate.
+  const mayAddNotes = !shared && me !== null && hasFullAccess(me.role);
 
   return (
     <CandidateShell variant="inset" className="type-dense">

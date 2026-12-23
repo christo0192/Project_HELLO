@@ -169,7 +169,7 @@ function BookingRow({ booking, onStaffTrialChange }: { booking: R1MeetBooking; o
 
 export function MeetBookingsTable({ bookings, onStaffTrialChange }: {
   bookings: readonly R1MeetBooking[];
-  /** Admins only: the staff-trial column, and how a change is made. Absent = no such column. */
+  /** Admins and interviewers only: the staff-trial column, and how a change is made. Absent = no such column. */
   onStaffTrialChange?: MeetStaffTrialChange;
 }) {
   return (

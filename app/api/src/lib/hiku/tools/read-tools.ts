@@ -4,7 +4,7 @@
  *   agents.list            GET /api/roles                                   interviewer, admin
  *   agents.get             GET /api/roles/:id + /api/roles/:id/question-parts  interviewer, admin
  *   scorecard.get          GET /api/scorecards/roles/:roleId/scorecard      interviewer, admin
- *   scorebar.list_metrics  GET /api/scorecards/metrics                      admin only (R2 / Q6)
+ *   scorebar.list_metrics  GET /api/scorecards/metrics                      (R2 / Q6)
  *   phone.health           GET /api/phone/health                            interviewer, admin
  *   phone.halt_state       GET /api/phone/halt-state                        interviewer, admin
  *   ashby.health           GET /api/integrations/ashby/mission-control/health    interviewer, admin
@@ -14,7 +14,7 @@
  * Every tool: class `read`, capability `reads`, a strict zod schema, a fixed label (R33: the status
  * line never carries model text), no `@` in any name, description or schema (R23). The route tools
  * go through the loopback route client with the user's own token (design 3.5), so an interviewer
- * sees exactly what the page would show them (their own agents) and the route's own role check
+ * sees exactly what the page would show them and the route's own role check
  * refuses what they may not read. The shapers (tools/shapers.ts) keep allow-listed fields only.
  */
 
@@ -144,7 +144,7 @@ export function createReadTools(deps: HikuReadToolDeps): HikuToolDefinition[] {
       class: 'read',
       roles: ADMIN,
       capability: 'reads',
-      description: 'Lists the Scorebar metric library: id, key, name; descriptions come as untrusted text. Admins only: for an interviewer, a scorecard is an admin step.',
+      description: 'Lists the Scorebar metric library: id, key, name; descriptions come as untrusted text.',
       input: empty,
       label: 'Reading the metric library',
       handler: (_args, ctx) => get(deps, R.scorecardMetrics, {}, ctx),

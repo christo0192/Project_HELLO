@@ -523,7 +523,7 @@ export function createSetupTools(deps: HikuSetupToolDeps): HikuToolDefinition[] 
       roles: ADMIN,
       capability: 'writes',
       description:
-        'Adds a metric to the Scorebar library: name, optional key, description, default instruction and a four-level rubric (1 Poor, 2 Average, 3 Good, 4 Excellent). Admins only: for an interviewer, a scorecard that needs a new library metric is an admin step.',
+        'Adds a metric to the Scorebar library: name, optional key, description, default instruction and a four-level rubric (1 Poor, 2 Average, 3 Good, 4 Excellent).',
       input: createMetricInput,
       label: 'Adding a library metric',
       handler: async (args: MetricArgs, ctx) => {

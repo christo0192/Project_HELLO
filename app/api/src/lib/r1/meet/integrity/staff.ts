@@ -4,10 +4,10 @@
  * `GET …/integrity/flags/:flagId/frames/:n`, and the decision behind `POST …/flags/:flagId/review`.
  * The routes are routes/r1-integrity-staff.ts; the database port is staff-store.ts.
  *
- * WHO. The rule of the R1 review read (lib/r1/review.ts, recording/access.ts): admin and viewer any
- * candidate, an interviewer only a candidate they own, an inactive user nobody. A round the caller
- * cannot read is answered as absent (404, contracts 9.1), never as "forbidden". `can_review` (and the
- * review write) is admin, or the interviewer who owns the candidate; never a viewer. Shared viewers
+ * WHO. The rule of the R1 review read (lib/r1/review.ts, recording/access.ts): every staff role
+ * any candidate (M056), an inactive user nobody. A round the caller cannot read is answered as absent
+ * (404, contracts 9.1), never as "forbidden". `can_review` (and the review write) is an admin or an
+ * interviewer, on any round; never a viewer. Shared viewers
  * never reach these routes (not on lib/shared-viewer-routes.ts's allow-list).
  *
  * THE SWITCH. While `R1_MEET_INTEGRITY` is off (unset, `off`, malformed) the three routes answer 404
@@ -42,6 +42,7 @@
  *
  * Nothing here writes or reads a status, a score or a verdict; a decision is a note for people.
  */
+import { hasFullAccess, isOwnerLimited } from '../../../rbac.js';
 import type { R1RecordingRow } from '../../recording/service.js';
 import { summarizeRecording, withMeetVideo } from '../../recording/summary.js';
 import { resolveR1IntegrityRules, type R1IntegrityRules } from './rules.js';
@@ -286,14 +287,12 @@ export async function r1IntegrityStaffAccess(
   actor: R1IntegrityStaffActor,
   roundId: string,
 ): Promise<R1IntegrityStaffAccess> {
-  if (!actor.active) return { kind: 'forbidden' };
+  if (!actor.active || isOwnerLimited(actor.appRole)) return { kind: 'forbidden' };
   const round = await store.round(roundId);
   if (round === null) return { kind: 'not_found' };
   const candidate = await store.candidateOwner(round.candidateId);
   if (candidate === null) return { kind: 'not_found' };
-  const owns = actor.appRole === 'interviewer' && candidate.ownerId === actor.id;
-  if (actor.appRole !== 'admin' && actor.appRole !== 'viewer' && !owns) return { kind: 'forbidden' };
-  return { kind: 'ok', roundId: round.id, canReview: actor.appRole === 'admin' || owns };
+  return { kind: 'ok', roundId: round.id, canReview: hasFullAccess(actor.appRole) };
 }
 
 // ── Shapes ─────────────────────────────────────────────────────────────────

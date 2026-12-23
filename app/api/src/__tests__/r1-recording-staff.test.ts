@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import request from 'supertest';
 import { getAuditSink, setAuditSink, type AuditEntry } from '../lib/audit.js';
+import { staffMayPlayRecordings } from '../lib/r1/recording/access.js';
 import { getR1RecordingConfig } from '../lib/r1/recording/config.js';
 import { readRecordingHealth } from '../lib/r1/recording/health.js';
 import { recordingKeys } from '../lib/r1/recording/keys.js';
@@ -184,7 +185,7 @@ describe('GET /interview-rounds/:id/recording', () => {
       ['admin', ADMIN, 200],
       ['viewer', VIEWER, 200],
       ['the interviewer who owns the candidate', OWNER, 200],
-      ['an interviewer who does not own the candidate', OTHER_INTERVIEWER, 403],
+      ['an interviewer who does not own the candidate', OTHER_INTERVIEWER, 200],
     ])('%s -> %s', async (_label, user, status) => {
       const r = rig({ user });
       r.store.putObject(KEYS.stream, mp4(64));
@@ -195,9 +196,19 @@ describe('GET /interview-rounds/:id/recording', () => {
       else expect(response.body).toEqual({ error: 'access_denied' });
     });
 
-    it('a non-owner gets the SAME 403 for a missing round, and both are audited as access denied', async () => {
-      const real = rig({ user: OTHER_INTERVIEWER });
-      const missing = rig({ user: OTHER_INTERVIEWER });
+    it('a role that is not one of the three is refused before any URL is minted', async () => {
+      const r = rig({ user: { id: 'x-1', appRole: 'recruiter' as Role } });
+      r.store.putObject(KEYS.stream, mp4(64));
+      expect((await r.mint()).status).toBe(403);
+      expect(staffMayPlayRecordings({ id: 'x-1', appRole: 'recruiter' as Role, active: true })).toBe(false);
+      expect(staffMayPlayRecordings({ id: 'x-1', appRole: 'interviewer', active: true })).toBe(true);
+      expect(staffMayPlayRecordings({ id: 'x-1', appRole: 'interviewer', active: false })).toBe(false);
+    });
+
+    it('a refused caller gets the SAME 403 for a missing round, and both are audited as access denied', async () => {
+      const refused: User = { ...OTHER_INTERVIEWER, active: false };
+      const real = rig({ user: refused });
+      const missing = rig({ user: refused });
       const a = await real.mint();
       const b = await missing.mint({ round: fixtureId('a', 9) });
       expect(a.status).toBe(403);
@@ -208,13 +219,16 @@ describe('GET /interview-rounds/:id/recording', () => {
       expect(denied[0]!.metadata).toMatchObject({ reason: 'recording_access_denied' });
     });
 
-    it('an interviewer owns nothing when the candidate has no owner', async () => {
+    it('an interviewer plays the recording of a candidate with no owner', async () => {
       const r = rig({ user: OWNER, tables: staffTables([recordingRow(1)], { candidates: [{ id: fixtureId('c', 1), owner_id: null }] }) });
-      expect((await r.mint()).status).toBe(403);
+      r.store.putObject(KEYS.stream, mp4(64));
+      const response = await r.mint();
+      expect(response.status).toBe(200);
+      expect(response.body.state).toBe('ready');
     });
 
-    it('admin and viewer get a plain 404 for a round that does not exist', async () => {
-      for (const user of [ADMIN, VIEWER]) {
+    it('every staff role gets a plain 404 for a round that does not exist', async () => {
+      for (const user of [ADMIN, VIEWER, OTHER_INTERVIEWER]) {
         const r = rig({ user });
         const response = await r.mint({ round: fixtureId('a', 9) });
         expect(response.status).toBe(404);
@@ -229,10 +243,10 @@ describe('GET /interview-rounds/:id/recording', () => {
       expect((await nobody.mint()).status).toBe(403);
     });
 
-    it('a failed ownership lookup is a 503, never a guess', async () => {
+    it('a failed round lookup is a 503, never a guess', async () => {
       const r = rig({ user: OWNER });
       const db = createRecordingFakeDb(r.tables);
-      db.failOn('candidates', 'select');
+      db.failOn('interview_rounds', 'select');
       const router = createR1RecordingStaffRouter({ db: db.client as never, store: () => r.store, recordingConfig: () => enabledRecordingConfig(), now: () => new Date(FIXTURE_NOW_MS) });
       const app = express();
       app.use((req, _res, next) => { (req as any).authUser = { ...OWNER, active: true, email: null, aal: 'aal2', orgId: null }; next(); });
@@ -260,9 +274,9 @@ describe('GET /interview-rounds/:id/recording', () => {
         expect(response.body).toEqual({ error: 'not_found' });
         expectNoLeak(response.body);
       }
-      // And the owner of candidate 1 cannot reach round 2 at all.
+      // Named with its own round, the interviewer who owns only candidate 1 plays it too (M056).
       const r = rig({ user: OWNER, tables });
-      expect((await r.mint({ round: fixtureId('a', 2), session: fixtureId('b', 2) })).status).toBe(403);
+      expect((await r.mint({ round: fixtureId('a', 2), session: fixtureId('b', 2) })).status).toBe(200);
     });
 
     it.each([
@@ -662,13 +676,11 @@ describe('the Meet video (0155)', () => {
     expect(audits.find((e) => e.event === 'recording.download')?.metadata).toMatchObject({ resource: 'r1_meet_video', layout: 'meet_video' });
     expectNoLeak({ ...response.body, url: undefined }, true);
   });
-  it('a viewer gets it too; an interviewer who does not own the candidate gets the same 403 as before', async () => {
-    const ok = meetRig(meetRow(), VIEWER);
+  it.each([['a viewer', VIEWER], ['an interviewer who does not own the candidate', OTHER_INTERVIEWER]])('%s gets it too', async (_label, user) => {
+    const ok = meetRig(meetRow(), user);
     ok.store.putObject(MEET_KEY, mp4(64), 'video/mp4');
     ok.store.putObject(KEYS.stream, mp4(64), 'audio/mp4');
     expect((await ok.mint()).status).toBe(200);
-    const denied = meetRig(meetRow(), OTHER_INTERVIEWER);
-    expect((await denied.mint()).status).toBe(403);
   });
   it('a ready video whose object is gone: the VIDEO row is marked failed, the audio plays instead', async () => {
     const r = meetRig(meetRow());

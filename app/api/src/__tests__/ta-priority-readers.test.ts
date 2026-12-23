@@ -45,6 +45,8 @@ const ALLOWED_OBJECT_READERS: readonly string[] = [
   'app/api/src/__tests__/candidate-ta-priority-migration.test.ts',
   'app/api/src/__tests__/candidate-list-server-parity.test.ts',
   'app/api/src/__tests__/candidate-list-routes.test.ts',
+  // The access matrix's test world: it answers the list's batch read, so the matrix records the call for each role.
+  'app/api/src/__tests__/support/access-matrix-world.ts',
   // The five migration lists name the file and say what it adds.
   'app/api/src/__tests__/ashby-business-impact-migration.test.ts',
   'app/api/src/__tests__/ashby-pipeline-progress-migration.test.ts',

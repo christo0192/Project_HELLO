@@ -63,6 +63,7 @@
  */
 
 import { normalizePhone } from './phone.js';
+import { hasFullAccess } from './rbac.js';
 
 /**
  * The strict dialability predicate, identical to 0042's.
@@ -307,16 +308,17 @@ export function toCandidateColumns(phone: CandidatePhone | undefined): {
  * `GET /api/candidates/:id` selects `*`. Both are `requireRole('viewer')`.
  * Those fields have always been in the response — they were simply always
  * null, because nothing populated them. The moment they carry real numbers,
- * every viewer and every interviewer can read candidate mobile numbers through
- * endpoints this change never otherwise touches.
+ * every viewer can read candidate mobile numbers through endpoints this change
+ * never otherwise touches.
  *
- * The decision taken here is that the NUMBER is admin-only and the FACT of a
- * dialable number is not:
+ * The decision taken here is that the NUMBER is for the roles with full access
+ * to the Candidates page (`hasFullAccess`: admin, and since M056 interviewer) and
+ * the FACT of a dialable number is for everyone:
  *
- *  - `phone_e164` — admin only. Below admin it is nulled, NOT deleted, because
+ *  - `phone_e164` — full access only. For anyone else it is nulled, NOT deleted, because
  *    both response schemas declare it `required`; removing the key would make
  *    the API contract untruthful in a different direction.
- *  - `phone_raw`  — removed entirely below admin. It is not in either declared
+ *  - `phone_raw`  — removed entirely without full access. It is not in either declared
  *    schema, so no contract requires its presence, and it is the least
  *    structured, most incidental piece of PII in the row.
  *  - `phone_valid` — left alone for every role. It is a boolean, it discloses
@@ -331,7 +333,7 @@ export function redactCandidatePhone<T extends Record<string, unknown>>(
   row: T,
   role: string | null | undefined,
 ): T {
-  if (role === 'admin') return row;
+  if (hasFullAccess(role)) return row;
   const { phone_raw: _dropped, ...rest } = row as Record<string, unknown>;
   const redacted = rest as Record<string, unknown>;
   if ('phone_e164' in row) redacted.phone_e164 = null;
@@ -361,12 +363,12 @@ function redactParsedPhone(parsed: unknown): unknown {
  * returns alongside the created rows.
  *
  * The boolean survives for every role — an uploader is told whether the number
- * they just submitted is dialable — while both string forms are nulled below
- * admin. `Phone.raw` is `nullable: true` in the OpenAPI schema for exactly this
+ * they just submitted is dialable — while both string forms are nulled without
+ * full access. `Phone.raw` is `nullable: true` in the OpenAPI schema for exactly this
  * redaction; `null` is a truthful "withheld", where `''` would read as "the
  * document contained no number".
  */
 export function redactPhoneView(phone: CandidatePhone, role: string | null | undefined): CandidatePhone {
-  if (role === 'admin') return phone;
+  if (hasFullAccess(role)) return phone;
   return { raw: null, e164: null, valid: phone.valid };
 }

@@ -19,6 +19,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../api';
 import { ApiError } from '../../lib/api-client';
 import { useAuthRole, useIsSharedViewer } from '../../lib/auth';
+import { hasFullAccess } from '../../lib/roles';
 import {
   laneLabel,
   lexyRefusalLabel,
@@ -90,7 +91,7 @@ export function WhatsAppPanel({ candidateId, enabled = true }: { candidateId: st
   if (state.status === 'loading' || state.status === 'hidden') return null;
 
   const lexy = state.status === 'ready' ? state.lexy : null;
-  const canAct = role === 'admin' || role === 'interviewer';
+  const canAct = hasFullAccess(role);
   const showButton = canAct && lexy !== null && lexy.can_invite && lexy.application_link_id !== null;
   // A refusal line only while invites by hand are on (code lexy_off means the switch is off).
   const refusal = canAct && lexy !== null && !lexy.can_invite && lexy.code !== null && lexy.code !== 'lexy_off'

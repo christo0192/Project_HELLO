@@ -1,0 +1,12 @@
+{
+  // Checked by `npm run e2e:fullstack:typecheck`; the build never sees this folder. The stack is plain
+  // JavaScript because Node starts it directly; its types are read from the code.
+  "extends": "../e2e/tsconfig.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../node_modules/.tmp/tsconfig.e2e-fullstack.tsbuildinfo",
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["./**/*.ts"],
+  "exclude": [".artifacts", ".work"]
+}

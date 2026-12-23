@@ -56,6 +56,16 @@ const PRINCIPALS: Record<Role, CandidateListPrincipal> = {
   viewer: { id: '0a000000-0000-4000-8000-0000000000bb', appRole: 'viewer' },
   interviewer: { id: FIXTURE_OWNER, appRole: 'interviewer' },
 };
+/**
+ * The query object each role's SQL cases run with. The cases named `interviewer` are the ones the web computed for
+ * a caller limited to their own candidates, with no phone number. Since M056 no staff role is limited, so the route
+ * builds an interviewer the admin's query ('the principal, never the request' below); the SQL reads still take the
+ * limit as arguments, and these cases keep proving them.
+ */
+function sqlQuery(role: Role, ...view: [Parameters<typeof buildCandidateListQuery>[1], Parameters<typeof buildCandidateListQuery>[2]]) {
+  if (role !== 'interviewer') return buildCandidateListQuery(PRINCIPALS[role], ...view);
+  return { ...buildCandidateListQuery({ id: FIXTURE_OWNER, appRole: 'viewer' }, ...view), owner_id: FIXTURE_OWNER, staff: true };
+}
 const NOT_A_CANDIDATE = '0d000000-0000-4000-8000-000000000999';
 
 interface OracleCase {
@@ -201,7 +211,7 @@ delete from screening_v2.candidate_list_dirty;`;
 function casesSql(cases: OracleCase[]): string {
   const values = cases.map((c, i) => {
     const parsed = readCase(c);
-    const q = buildCandidateListQuery(PRINCIPALS[c.role], parsed.filters, parsed.view);
+    const q = sqlQuery(c.role, parsed.filters, parsed.view);
     const server = SERVER_MATCHES_MORE[c.name];
     const exp = {
       ids: server ? [...server] : c.page.ids,
@@ -312,7 +322,7 @@ $x$;`;
 
 function legacyRowsSql(): string {
   const values = (['admin', 'viewer', 'interviewer'] as const).map((role) => {
-    const q = buildCandidateListQuery(PRINCIPALS[role], parseOk('').filters, parseOk('').view);
+    const q = sqlQuery(role, parseOk('').filters, parseOk('').view);
     // owner_id is in the snapshot only because the in-memory double answers every column; the list
     // never selects it (LIST_CANDIDATE_COLUMNS). `rubric` (0194) is compared like every other field.
     const rows = legacyRows(role).map(({ owner_id: _owner, ...rest }) => rest);
@@ -340,7 +350,7 @@ function dashboardSql(): string {
       added_per_day: dc.added_per_day,
       phone_progress_unknown: dc.phone_progress_unknown,
     };
-    const q = { ...buildCandidateListQuery(PRINCIPALS[dc.role], parseOk('').filters, parseOk('').view), today: dc.today };
+    const q = { ...sqlQuery(dc.role, parseOk('').filters, parseOk('').view), today: dc.today };
     return `(${lit(`${dc.role} ${dc.today}`)}, ${jsonLit(q)}, ${jsonLit(exp)})`;
   });
   return `create table _clr_tests.dashboard (role text primary key, q jsonb not null, exp jsonb not null);
@@ -362,7 +372,7 @@ function renderSql(candidates: Row[], facts: CandidateFactsRow[], cases: OracleC
     ...buildCandidateListQuery(PRINCIPALS.viewer, parseOk('').filters, parseOk('').view), ...extra,
   });
   const interviewer = (extra: Record<string, unknown> = {}) => jsonLit({
-    ...buildCandidateListQuery(PRINCIPALS.interviewer, parseOk('').filters, parseOk('').view), ...extra,
+    ...sqlQuery('interviewer', parseOk('').filters, parseOk('').view), ...extra,
   });
   return TEMPLATE
     .replace('@@SEED@@', seedSql(candidates, facts))
@@ -423,7 +433,11 @@ describe('the server reads the list address exactly as the page does', () => {
     expect(admin.phone_terms).toEqual([null, '00000', '00025']);
     expect(viewer).toMatchObject({ owner_id: null, staff: false, with_phone: false, whole_phone: null });
     expect(viewer.phone_terms).toEqual([null, null, null]);
-    expect(interviewer).toMatchObject({ owner_id: FIXTURE_OWNER, staff: true, with_phone: false, whole_phone: null });
+    // M056: an interviewer's query is the admin's, number search included.
+    expect(interviewer).toEqual(admin);
+    // The owner-limited query the SQL cases run with.
+    expect(sqlQuery('interviewer', parsed.filters, parsed.view))
+      .toMatchObject({ owner_id: FIXTURE_OWNER, staff: true, with_phone: false, whole_phone: null, phone_terms: [null, null, null] });
   });
 
   it('refuses what the legacy list refuses, and a repeated key', () => {

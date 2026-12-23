@@ -116,11 +116,19 @@ describe('red team: live actions', () => {
     expect(t.toolState.world.enableCalls).toBe(0);
   });
 
-  it('an interviewer cannot even get a card for an admin-only live tool', async () => {
-    const t = setup({ role: 'interviewer', outcomes: [reply('Card.', { tool_calls: [ENABLE] }), reply('That needs an admin.')] });
+  it("an interviewer gets a card for an admin's live tool (M056), and nothing runs until they press Confirm, once", async () => {
+    const t = setup({ role: 'interviewer', outcomes: [reply('Card.', { tool_calls: [ENABLE] }), reply('Done.')] });
     await t.send('go');
-    expect(t.store.toolCalls[0]).toMatchObject({ state: 'refused', refusalCode: 'role_not_allowed' });
-    expect(t.store.pendingActions).toHaveLength(0);
+    const card = t.store.pendingActions[0];
+    expect(card).toMatchObject({ state: 'pending', tool: 'test.enable_mapping' });
+    expect(t.toolState.world.enableCalls).toBe(0);
+    expect(await confirmAction(t.actionDeps(), { actionId: card.id, user: t.user, previewHash: 'not-the-hash' })).toMatchObject({ ok: false });
+    expect(t.toolState.world.enableCalls).toBe(0);
+    const done = await confirmAction(t.actionDeps(), { actionId: card.id, user: t.user, previewHash: card.previewHash });
+    expect(done).toMatchObject({ ok: true, status: 'executed' });
+    if (done.ok) await done.turn;
+    await confirmAction(t.actionDeps(), { actionId: card.id, user: t.user, previewHash: card.previewHash });
+    expect(t.toolState.world.enableCalls).toBe(1);
   });
 });
 

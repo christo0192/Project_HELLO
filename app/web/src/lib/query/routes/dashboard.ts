@@ -13,6 +13,7 @@
  * (`serverCandidateList`) without the tab's fall-back flag, so a tab that has fallen back to the legacy
  * reads warms nothing for them: a missed warm, never a wrong one.
  */
+import { hasFullAccess } from '../../roles';
 import { registerRoutePrefetch } from '../route-registry';
 import type { PrefetchableRead } from '../route-registry';
 import { dashboardIntentsQuery, legacySummaryQuery } from '../dashboard';
@@ -35,7 +36,7 @@ registerRoutePrefetch('/dashboard', {
     if (me.serverCandidateList !== true) {
       warm.push(client.prefetchQuery(legacySummaryQuery(prefix)));
     }
-    if (me.role !== 'viewer') {
+    if (hasFullAccess(me.role)) {
       warm.push(
         client.prefetchQuery(dashboardIntentsQuery(prefix)),
         client.prefetchQuery(rolesQuery(prefix)),

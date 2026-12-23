@@ -340,6 +340,9 @@ describe('0138 shape', () => {
       // whatsapp_knowledge_* functions; it only reads ashby_job_mappings and roles, re-declares no function and
       // alters none of these tables.
       '0238_whatsapp_bot_knowledge.sql',
+      // 0240_interviewer_company_wide.sql (M056, interviewers read company-wide) re-declares candidate_bucket_rule_eval (one
+      // line) and changes the row test of the call_sessions read policy; it alters none of these tables.
+      '0240_interviewer_company_wide.sql',
       // 0241_hiku_pictures.sql (Ask Hiku pasted pictures) adds one NEW service-role table keyed to hiku_conversations and alters none of these tables.
       '0241_hiku_pictures.sql',
       // 0242_hiku_documents.sql (Ask Hiku documents) adds one NEW table, screening_v2.hiku_documents, and alters none of these.

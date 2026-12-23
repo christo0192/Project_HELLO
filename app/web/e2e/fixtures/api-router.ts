@@ -640,9 +640,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['POST', '/api/screening/start', () => ok({ session_id: mintId(), message: 'Hello! Could you walk me through your current role?', done: false })],
   ['POST', '/api/screening/:id/turn', () => ok({ message: 'Thank you. What is your notice period?', done: false, assessment: null })],
   ['GET', '/api/screening/:id', ({ params }, db) => {
-    // The real route is admin-only (`screening.ts`); the harness is signed in as an admin unless a
-    // test changes `db.me.role`, and then the transcript is refused exactly as the API refuses it.
-    if (db.me.role !== 'admin') return { status: 403, json: { error: 'Insufficient permissions' } };
+    // The real route is interviewer and up (`screening.ts`); the harness is signed in as an admin unless
+    // a test changes `db.me.role`, and a viewer is refused the transcript exactly as the API refuses it.
+    if (db.me.role === 'viewer') return { status: 403, json: { error: 'Insufficient permissions' } };
     const detail = db.sessionDetails[params.id];
     return detail ? ok({ ...detail, session: bareSessionRow(detail.session) }) : notFound('session');
   }],

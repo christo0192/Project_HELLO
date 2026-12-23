@@ -25,6 +25,7 @@ import { resolveScanner } from '../lib/malware-scanner.js';
 import { recordAudit } from '../lib/audit.js';
 import { extractBearerToken, resolveFullAuth } from '../lib/auth.js';
 import type { AuthUser } from '../lib/auth.js';
+import { hasFullAccess } from '../lib/rbac.js';
 import { createSession, transitionSession } from '../lib/session-lifecycle.js';
 import { getCorrelationId } from '../lib/correlation.js';
 import { handleRecordingGrant, validateRecordingGrant } from './invites.js';
@@ -172,32 +173,18 @@ livekitRouter.post(
       const run = async (): Promise<void> => {
         const { data: candidate, error: candErr } = await supabase
           .from('candidates')
-          .select('id, name, role_id, owner_id')
+          .select('id, name, role_id')
           .eq('id', candidateId)
           .single();
         if (candErr || !candidate) throw new Error('candidate not found');
 
         const recruiter = req.authUser;
-        if (!recruiter || (recruiter.appRole !== 'admin' && recruiter.appRole !== 'interviewer')) {
+        if (!recruiter || !hasFullAccess(recruiter.appRole)) {
           res.status(403).json({ error: 'access_denied' });
           throw new ResponseSentError();
         }
-        if (recruiter.appRole === 'interviewer' && candidate.owner_id && candidate.owner_id !== recruiter.id) {
-          res.status(403).json({ error: 'access_denied' });
-          throw new ResponseSentError();
-        }
-        if (recruiter.appRole === 'interviewer' && !candidate.owner_id) {
-          const { data: claimed, error: claimErr } = await supabase
-            .from('candidates')
-            .update({ owner_id: recruiter.id })
-            .eq('id', candidate.id)
-            .is('owner_id', null)
-            .select('id');
-          if (claimErr || !claimed || claimed.length !== 1) {
-            res.status(409).json({ error: 'candidate_ownership_conflict' });
-            throw new ResponseSentError();
-          }
-        }
+        // Any candidate (M056). The candidate's owner is never changed here: only
+        // the new session below gets one, the person who started it.
 
         // REL-07: insert in `created` state.
         const { data: session, error: insertErr } = await createSession({

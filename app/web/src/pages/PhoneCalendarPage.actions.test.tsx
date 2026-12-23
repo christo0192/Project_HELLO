@@ -510,27 +510,45 @@ describe('capacity semantics', () => {
 });
 
 // ══════════════════════════════════════════════════════════════════════
-//  An interviewer can reach none of this
+//  An interviewer can do all of this
 // ══════════════════════════════════════════════════════════════════════
 
 describe('interviewer', () => {
-  it('is offered no mutation control and calls no mutation endpoint', async () => {
+  beforeEach(() => {
     signedIn.me = INTERVIEWER_ME;
+  });
+
+  it('books a slot', async () => {
+    renderPage();
+    await openBookingForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Book' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(apiFns.scheduleCandidatePhoneAppointment).toHaveBeenCalledWith('cand-1', {
+        starts_at: '2026-08-26T09:00:00Z',
+        ends_at: '2026-08-26T09:30:00Z',
+      }),
+    );
+  });
+
+  it('moves an appointment', async () => {
+    renderPage();
+    await openRescheduleForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Reschedule' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(apiFns.reschedulePhoneAppointment).toHaveBeenCalledTimes(1));
+    expect(apiFns.reschedulePhoneAppointment.mock.calls[0][0]).toBe('appt-1');
+  });
+
+  it('cancels an appointment, with a reason', async () => {
     renderPage();
     await screen.findByRole('table');
     await userEvent.click(screen.getByRole('button', { name: /ATS-4417/ }));
-    await screen.findByRole('region', { name: 'Selected appointment' });
-
-    expect(screen.queryByRole('button', { name: 'Book a screening' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Reschedule…' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Cancel appointment' })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Cancellation reason')).not.toBeInTheDocument();
-
-    expect(apiFns.scheduleCandidatePhoneAppointment).not.toHaveBeenCalled();
-    expect(apiFns.reschedulePhoneAppointment).not.toHaveBeenCalled();
-    expect(apiFns.cancelPhoneAppointment).not.toHaveBeenCalled();
-    // And never asks for slots, which only a booking flow needs.
-    expect(apiFns.getPhoneSlots).not.toHaveBeenCalled();
+    expect(await screen.findByLabelText('Cancellation reason')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel appointment' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel it' }));
+    await waitFor(() => expect(apiFns.cancelPhoneAppointment).toHaveBeenCalledTimes(1));
+    expect(apiFns.cancelPhoneAppointment.mock.calls[0][0]).toBe('appt-1');
   });
 });
 

@@ -205,12 +205,12 @@ describe('a scripted chat builds a report', () => {
     // Only the user's own token went out.
     expect(b.fetch.seen.map((s) => s.auth)).toEqual([`Bearer ${T.int}`, `Bearer ${T.int}`]);
 
-    // Reading it back: the owner and an admin; another interviewer and a viewer get 404.
+    // Reading it back: the owner, an admin and another interviewer (M056); a viewer gets 404.
     const mine = await as(request(b.app).get(`/api/hiku/reports/${stored.id}`), T.int);
     expect(mine.status).toBe(200);
     expect(mine.body.report).toMatchObject({ id: stored.id, kind: 'funnel', from: week.from, to: week.to, card: cards[0].card });
     expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}`), T.admin)).status).toBe(200);
-    expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}`), T.int2)).status).toBe(404);
+    expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}`), T.int2)).body.report).toEqual(mine.body.report);
     expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}`), T.view)).status).toBe(404);
     expect((await as(request(b.app).get('/api/hiku/reports/not-a-uuid'), T.int)).status).toBe(404);
     expect((await as(request(b.app).get(`/api/hiku/reports/${randomUUID()}`), T.int)).status).toBe(404);
@@ -231,8 +231,11 @@ describe('a scripted chat builds a report', () => {
       { actorId: ADMIN_ID, reportId: stored.id, format: 'print', kind: 'funnel', correlationId: expect.any(String) },
     ]);
     expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=xlsx`), T.int)).status).toBe(400);
-    expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=csv`), T.int2)).status).toBe(404);
+    expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=csv`), T.view)).status).toBe(404);
     expect(b.reports.audits).toHaveLength(2);
+    // Another interviewer may export it too (M056), and the audit row names them.
+    expect((await as(request(b.app).get(`/api/hiku/reports/${stored.id}/export?format=csv`), T.int2)).status).toBe(200);
+    expect(b.reports.audits.slice(2)).toEqual([{ actorId: INT2_ID, reportId: stored.id, format: 'csv', kind: 'funnel', correlationId: expect.any(String) }]);
   });
 
   it('a report id the model was never shown, another owner\'s report: report.export is not_found', async () => {
@@ -415,16 +418,16 @@ describe('red team (S7 half): what a model may ask for and what it gets', () => 
     expect(b.reports.rows.size).toBe(0);
   });
 
-  it('an interviewer asking for an all-jobs report gets the fixed sentence and no request is made (R60)', async () => {
+  it('an interviewer asking for an all-jobs report gets it, with their own token (M056)', async () => {
     const clock = noonIstClock();
     const week = lastWeek(clock);
-    const b = build({ clock, outcomes: [reply('Pulling it.', [{ tool: 'report.stakeholder_summary', args: week }]), reply('Which job should it cover?')] });
+    const b = build({ clock, outcomes: [reply('Pulling it.', [{ tool: 'report.funnel', args: week }]), reply('The card has it.')] });
     const id = await newChat(b.app);
     expect(await send(b, id, 'Summary of everything for my boss')).toBe('done');
-    expect(b.mem.toolCalls.find((t) => t.tool === 'report.stakeholder_summary')).toMatchObject({ state: 'failed', resultSummary: { code: 'scope_required' } });
-    expect(hikuMessages(b, id).filter((m) => m.kind === 'notice').map((m) => m.body)).toContain('I can only report on your own jobs. Tell me which job or agent.');
-    expect(b.fetch.seen).toEqual([]);
-    expect(b.reports.rows.size).toBe(0);
+    expect(b.mem.toolCalls.find((t) => t.tool === 'report.funnel')).toMatchObject({ state: 'ok' });
+    expect(hikuMessages(b, id).filter((m) => m.kind === 'notice')).toEqual([]);
+    expect(b.fetch.seen).toEqual([{ path: `/api/funnel/summary?from=${week.from}&to=${week.to}`, auth: `Bearer ${T.int}` }]);
+    expect([...b.reports.rows.values()].map((r) => r.data.scope)).toEqual([{ job_id: null, role_id: null }]);
   });
 
   it('the system prompt and catalogue are the same bytes for every user and runtime, with no at sign', () => {

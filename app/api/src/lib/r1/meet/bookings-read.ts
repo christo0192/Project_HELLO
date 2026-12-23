@@ -3,13 +3,11 @@
  * and `GET /api/interview-rounds/meet-bookings/{id}` answer (the route is routes/r1-meet-bookings.ts;
  * S10 builds the page on it). The route answers before any of this runs while Meet is off.
  *
- * WHO SEES WHAT. The rule of the R1 video (`../recording/access.ts`), applied as a filter on the read
- * like the R1 queue (`../queue.ts`), so a page only ever holds what this person may see:
+ * WHO SEES WHAT. The rule of the R1 video (`../recording/access.ts`):
  *
- *   admin, viewer   every booking, including one whose Ashby application matched no candidate
- *   interviewer     only a booking whose candidate they own: `candidates!inner(owner_id)` plus an
- *                   owner filter, so a booking with no candidate is never theirs
- *   inactive user   nobody (refused before any read, as `requireAuth` also does)
+ *   admin, interviewer, viewer   every booking, including one whose Ashby application matched no
+ *                                candidate (M056; an interviewer only their own candidates' before)
+ *   inactive user                nobody (refused before any read, as `requireAuth` also does)
  *
  * WHAT LEAVES. Exactly the thirteen fields of `R1_MEET_BOOKING_FIELDS`: no Meet URL, no ticket field,
  * no Ashby id, no attester, no Recall bot id, no session and no profile. The eleventh, `source` (M035),
@@ -144,10 +142,8 @@ export const R1_MEET_BOOKING_FIELDS = Object.freeze([
   'video_source',
 ] as const);
 
-/** What an admin or a viewer selects (pinned by `r1-meet-bookings-route.test.ts`). */
+/** What every reader selects (pinned by `r1-meet-bookings-route.test.ts`). */
 export const R1_MEET_BOOKINGS_SELECT = R1_MEET_BOOKING_FIELDS.join(',');
-/** What an interviewer selects: the same columns, inner-joined to the candidate they must own. */
-export const R1_MEET_BOOKINGS_OWNER_SELECT = `${R1_MEET_BOOKINGS_SELECT},candidates!inner(owner_id)`;
 
 /** One booking as the HR read answers it. */
 export interface R1MeetBookingView {
@@ -355,18 +351,14 @@ function projectBooking(row: unknown): R1MeetBookingView | null {
   });
 }
 
-/** Admin, viewer or interviewer, and active: the only actors this read serves. */
+/** Admin, interviewer or viewer, and active: the only actors this read serves. */
 function mayRead(actor: R1StaffActor): boolean {
-  return actor.active === true && (seesEveryCandidate(actor) || actor.appRole === 'interviewer');
+  return actor.active === true && seesEveryCandidate(actor);
 }
 
-/** The bookings table, filtered to what `actor` may see (the R1 video rule). */
-function scopedRead(db: Db, actor: R1StaffActor) {
-  if (seesEveryCandidate(actor)) return db.from('r1_meet_bookings').select(R1_MEET_BOOKINGS_SELECT);
-  return db
-    .from('r1_meet_bookings')
-    .select(R1_MEET_BOOKINGS_OWNER_SELECT)
-    .eq('candidates.owner_id', actor.id);
+/** The bookings table, every row: a caller `mayRead` refuses never gets here. */
+function bookingsRead(db: Db) {
+  return db.from('r1_meet_bookings').select(R1_MEET_BOOKINGS_SELECT);
 }
 
 /** One page of the bookings `actor` may see. Never rejects. */
@@ -377,7 +369,7 @@ export async function readR1MeetBookings(
 ): Promise<R1MeetBookingsResult> {
   if (!mayRead(actor)) return FORBIDDEN;
   try {
-    let read = scopedRead(db, actor);
+    let read = bookingsRead(db);
     if (query.status !== null) read = read.eq('status', query.status);
     if (query.from !== null) read = read.gte('start_at', query.from);
     if (query.to !== null) read = read.lt('start_at', query.to);
@@ -408,15 +400,14 @@ export async function readR1MeetBookings(
 }
 
 /**
- * One booking, if `actor` may see it. `not_found` both when it does not exist and when it is not
- * theirs, so an interviewer learns nothing about another owner's bookings. Never rejects.
+ * One booking, if `actor` may see it. `not_found` when it does not exist. Never rejects.
  */
 export async function readR1MeetBooking(db: Db, actor: R1StaffActor, id: string): Promise<R1MeetBookingResult> {
   if (!mayRead(actor)) return FORBIDDEN;
   const bookingId = uuidOrNull(id);
   if (typeof bookingId !== 'string') return NOT_FOUND;
   try {
-    const { data, error } = await scopedRead(db, actor).eq('id', bookingId).maybeSingle();
+    const { data, error } = await bookingsRead(db).eq('id', bookingId).maybeSingle();
     if (error) return UNAVAILABLE;
     if (data === null || data === undefined) return NOT_FOUND;
     const booking = projectBooking(data);

@@ -91,8 +91,28 @@ describe('who sees it', () => {
     expect(fetchSummary).not.toHaveBeenCalled();
   });
 
-  it.each(['admin', 'interviewer'] as const)('reads the summary for an %s', async (role) => {
-    signedIn.me = ME(role);
+  it('shows an interviewer the same panel in words that are true for them, and asks nothing', async () => {
+    signedIn.me = ME('interviewer');
+    renderPage();
+    expect(await screen.findByText('Not available to your role')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Business impact' })).toBeInTheDocument();
+    expect(screen.getByText('Business impact is available to admins. Nothing about it has been loaded for this account.')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'The pipeline' })).not.toBeInTheDocument();
+    await act(async () => { await Promise.resolve(); });
+    expect(fetchSummary).not.toHaveBeenCalled();
+    expect(fetchCandidates).not.toHaveBeenCalled();
+  });
+
+  it('keeps a viewer\'s sentence word for word', async () => {
+    signedIn.me = ME('viewer');
+    renderPage();
+    expect(
+      await screen.findByText('Business impact is available to interviewers and admins. Nothing about it has been loaded for this account.'),
+    ).toBeInTheDocument();
+  });
+
+  it('reads the summary for an admin', async () => {
+    signedIn.me = ME('admin');
     renderPage();
     // M045 S8: the summary read starts at mount, with no access check of the page's own in front of it.
     expect(fetchSummary).toHaveBeenCalledTimes(1);

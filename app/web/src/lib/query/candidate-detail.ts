@@ -69,7 +69,7 @@ export function useCandidateAshbyWorkflowQuery(candidateId: string | undefined) 
 
 /**
  * Hiku's own review of the phone screening call (M047). Unaudited: fresh 15 s, never on focus. Read only when
- * `enabled` (an admin, with the phone screening tab open); a 404
+ * `enabled` (an admin or an interviewer, with the phone screening tab open); a 404
  * (the reviews switch is off, or the candidate is not visible) is an error the panel treats as "nothing to show".
  */
 export function useCandidateHikuReviewQuery(candidateId: string | undefined, enabled: boolean) {

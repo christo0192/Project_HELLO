@@ -7,8 +7,9 @@
  *   GET /api/candidates/:id/ta-feedback           the candidate page's short TA feedback section
  *   GET /api/integrations/ashby/mission-control/ta-feedback/status   the worker's health, admin only
  *
- * WHO (owner D3): admins see every candidate; interviewers only the candidates they can already open
- * (lib/candidate-scope.ts, the candidate page's rule); role viewer 403; shared view-only links never
+ * WHO: the three calibration routes serve only the Calibration page, which is hidden from interviewers
+ * (owner 2026-12-22): admin only, everyone else 403. The candidate page's TA feedback section is admin and
+ * interviewer, any candidate (lib/candidate-scope.ts); role viewer 403; shared view-only links never
  * (the shared-viewer gate denies every path not on its list, and these are not on it; each route also
  * refuses a shared principal itself).
  *
@@ -132,7 +133,7 @@ export function createCalibrationRouters(deps: CalibrationRouterDeps = {}): {
   };
 
   const calibration = Router();
-  calibration.use(gate, staffAtLeast('interviewer'));
+  calibration.use(gate, staffAtLeast('admin'));
 
   calibration.get('/rows', async (req: Request, res: Response) => {
     const raw = single(req.query);

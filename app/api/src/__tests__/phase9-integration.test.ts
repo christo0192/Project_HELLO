@@ -539,10 +539,17 @@ describe('notification intent idempotency (invariant 9)', () => {
 // ════════════════════════════════════════════════════════════════════
 
 describe('non-owner / role denials (invariant 11)', () => {
-  it('interviewer cannot mutate another interviewer-owned candidate notes', async () => {
-    configureTables({ candidates: ok({ id: UUID_2, owner_id: 'someone-else' }) });
-    const app = createAuthedApp(INTERVIEWER);
-    const res = await request(app)
+  it('interviewer adds a note to another interviewer-owned candidate (M056); a viewer cannot', async () => {
+    configureTables({
+      candidates: ok({ id: UUID_2, owner_id: 'someone-else' }),
+      recruiter_notes: ok({ id: UUID_3, candidate_id: UUID_2, author_id: INTERVIEWER.id, note: 'second look', created_at: '2026-01-01T00:00:00Z' }),
+    });
+    const added = await request(createAuthedApp(INTERVIEWER))
+      .post('/api/notes')
+      .set('Authorization', AUTH_HEADER)
+      .send({ candidate_id: UUID_2, note: 'second look' });
+    expect(added.status).toBe(201);
+    const res = await request(createAuthedApp({ ...ADMIN, appRole: 'viewer', id: 'user-view-0000-0000-000000000003' }))
       .post('/api/notes')
       .set('Authorization', AUTH_HEADER)
       .send({ candidate_id: UUID_2, note: 'poach' });
@@ -565,14 +572,20 @@ describe('non-owner / role denials (invariant 11)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('interviewer cannot issue an appeal grant for a candidate they do not own', async () => {
-    configureTables({ candidates: ok({ id: UUID_2, owner_id: 'someone-else' }) });
-    const app = createAuthedApp(INTERVIEWER);
-    const res = await request(app)
-      .post('/api/appeals/grants')
-      .set('Authorization', AUTH_HEADER)
-      .send({ candidate_id: UUID_2, session_id: UUID_1, expires_in_hours: 24 });
-    expect(res.status).toBe(403);
+  it('interviewer issues an appeal grant for a candidate they do not own, and still not for another candidate\'s session (M056)', async () => {
+    const grant = (sessionCandidate: string) => {
+      configureTables({
+        candidates: ok({ id: UUID_2, owner_id: 'someone-else' }),
+        call_sessions: ok({ id: UUID_1, candidate_id: sessionCandidate }),
+        appeal_grants: ok({ id: UUID_3, expires_at: '2099-01-01T00:00:00Z' }),
+      });
+      return request(createAuthedApp(INTERVIEWER))
+        .post('/api/appeals/grants')
+        .set('Authorization', AUTH_HEADER)
+        .send({ candidate_id: UUID_2, session_id: UUID_1, expires_in_hours: 24 });
+    };
+    expect((await grant(UUID_2)).status).toBe(201);
+    expect((await grant(UUID_3)).status).toBeGreaterThanOrEqual(400);
   });
 
   it('interviewer cannot review an appeal for a candidate they do not own', async () => {

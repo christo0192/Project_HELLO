@@ -108,10 +108,19 @@ describe('the tools', () => {
     expect(passed.userId).toBe(ctx.userId);
   });
 
+  it('review.start for an interviewer is the same as for an admin: every candidate, no request each (M056)', async () => {
+    const t = tools();
+    const args = t.start.input.parse({ candidate_ids: [uuid(11), uuid(12)], criteria: [] });
+    expect((await t.start.handler(args, { ...ctx, role: 'interviewer' } as never)).status).toBe('ok');
+    expect(t.routes.call).not.toHaveBeenCalled();
+    const passed = (t.service.start.mock.calls as unknown as unknown[][])[0]![0] as unknown as { visible: Set<string> };
+    expect([...passed.visible].sort()).toEqual([uuid(11), uuid(12)]);
+  });
+
   it('any other role is checked candidate by candidate through the candidate page\'s own route', async () => {
     const t = tools();
     const args = t.start.input.parse({ candidate_ids: [uuid(11), uuid(12)], criteria: [] });
-    const out = await t.start.handler(args, { ...ctx, role: 'interviewer' } as never);
+    const out = await t.start.handler(args, { ...ctx, role: 'viewer' } as never);
     expect(out.status).toBe('ok');
     expect(t.routes.call).toHaveBeenCalledTimes(2);
     expect(t.routes.call.mock.calls[0]![1]).toBe('/api/candidates/:id');
@@ -143,8 +152,8 @@ describe('the tools', () => {
     const t = tools();
     expect(t.results.input.safeParse({ run_id: uuid(5), wait_s: 16 }).success).toBe(false);
     expect(t.results.input.safeParse({}).success).toBe(false);
-    // A scoped role is checked candidate by candidate; an admin opens every candidate and is asked nothing.
-    const scoped = { ...ctx, role: 'interviewer' } as never;
+    // Without full access each candidate is checked; an admin and an interviewer open every one and are asked nothing.
+    const scoped = { ...ctx, role: 'viewer' } as never;
     const none = await t.results.handler(t.results.input.parse({ candidate_ids: [uuid(12)] }), scoped);
     expect(none).toMatchObject({ status: 'failed', code: 'not_visible' });
     await t.results.handler(t.results.input.parse({ candidate_ids: [uuid(11), uuid(12)], wait_s: 15 }), scoped);
@@ -162,7 +171,7 @@ describe('the tools', () => {
     expect(await t.results.handler(t.results.input.parse({ run_id: uuid(5) }), ctx)).toMatchObject({ status: 'failed', code: 'run_not_found' });
   });
 
-  it('both tools are reads on the reviews capability, admins only, with strict schemas and fixed labels', () => {
+  it('both tools are reads on the reviews capability, registered for an admin, with strict schemas and fixed labels', () => {
     const t = tools();
     for (const d of [t.start, t.results]) {
       expect(d.class).toBe('read');
@@ -173,7 +182,7 @@ describe('the tools', () => {
   });
 });
 
-describe('registration: continuous engine only, off by default, admins only', () => {
+describe('registration: continuous engine only, off by default, never a viewer', () => {
   const never = async (): Promise<never> => { throw new Error('unused'); };
   const deps = (extra: Partial<HikuToolSetDeps> = {}): HikuToolSetDeps => ({
     routes: { call: async () => ({ status: 'failed' as const, code: 'unused' }) }, turnMemo: () => null, clock: () => NOW, status: never,
@@ -190,15 +199,16 @@ describe('registration: continuous engine only, off by default, admins only', ()
     expect(names).not.toContain('review.results');
   });
 
-  it('the continuous engine\'s has both, enabled for an admin only with HIKU_REVIEWS_ENABLED on', () => {
+  it('the continuous engine\'s has both, enabled for an admin and an interviewer with HIKU_REVIEWS_ENABLED on, never a viewer', () => {
     const registry = new HikuToolRegistry(createHikuToolSet(deps({ reviews })));
     expect(registry.list().map((d) => d.name)).toEqual(expect.arrayContaining(['review.start', 'review.results']));
     const on = { reads: true, reviews: true } as never;
     const off = { reads: true, reviews: false } as never;
     expect(registry.enabledFor({ role: 'admin', capabilities: on })).toEqual(expect.arrayContaining(['review.start', 'review.results']));
     expect(registry.enabledFor({ role: 'admin', capabilities: off })).not.toContain('review.start');
-    expect(registry.enabledFor({ role: 'interviewer', capabilities: on })).not.toContain('review.start');
-    expect(registry.enabledFor({ role: 'interviewer', capabilities: on })).not.toContain('review.results');
+    expect(registry.enabledFor({ role: 'interviewer', capabilities: on })).toEqual(registry.enabledFor({ role: 'admin', capabilities: on }));
+    expect(registry.enabledFor({ role: 'interviewer', capabilities: off })).not.toContain('review.start');
+    expect(registry.enabledFor({ role: 'viewer', capabilities: on })).toEqual([]);
   });
 
   it('the review part is inactive (no tools, no loop) unless the switch is on AND the engine is continuous', () => {

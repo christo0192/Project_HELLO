@@ -8,15 +8,22 @@
  *   GET /api/calibration/applications/:linkId   one application (AUDITED: read once per open)
  *   GET /api/candidates/:id/ta-feedback         the candidate page's section (AUDITED)
  *
- * The page exists only when GET /api/me says `calibration: true` (the API sends it while
- * CALIBRATION_PAGE=on, to a staff interviewer or admin) — see {@link calibrationEnabledFor}.
+ * All of it exists only when GET /api/me says `calibration: true` (the API sends it while
+ * CALIBRATION_PAGE=on, to a staff interviewer or admin). The candidate page's section is for both roles
+ * ({@link calibrationEnabledFor}); the page itself is for admins only ({@link calibrationPageFor}, owner
+ * 2026-12-22).
  *
  * TA text (answers, notes) is staff free text about a candidate: rendered as React text nodes only,
  * never as HTML or markdown, never logged.
  */
 import { apiClient } from './api-client';
 import { RECOMMENDATION_LABELS } from './recommendation-labels';
+import { hasFullAccess } from './roles';
 import type { MeResponse } from '../types';
+
+/** The page's heading, here so the panel an interviewer gets says the same without loading the page. */
+export const CALIBRATION_TITLE = 'Calibration';
+export const CALIBRATION_DESCRIPTION = 'Our bot’s verdict next to the TA’s decision, with the TA’s reasons from Ashby.';
 
 export const AGREEMENTS = ['disagree', 'agree', 'borderline', 'withdrawn', 'pending'] as const;
 export type Agreement = (typeof AGREEMENTS)[number];
@@ -44,11 +51,16 @@ export function botLabel(bot: BotVerdict): string {
   return RECOMMENDATION_LABELS[bot];
 }
 
-/** The candidate page and the nav show Calibration only when /api/me says so, for staff interviewers and admins. */
+/** The candidate page's TA feedback section: only when /api/me says so, for staff interviewers and admins. */
 export function calibrationEnabledFor(me: MeResponse | null | undefined): boolean {
   if (!me || me.calibration !== true) return false;
   if (me.principal === 'shared_viewer') return false;
-  return me.role === 'admin' || me.role === 'interviewer';
+  return hasFullAccess(me.role);
+}
+
+/** The Calibration page and its nav item: where the section is on, for admins only. */
+export function calibrationPageFor(me: MeResponse | null | undefined): boolean {
+  return calibrationEnabledFor(me) && me?.role === 'admin';
 }
 
 export interface CalibrationStage {

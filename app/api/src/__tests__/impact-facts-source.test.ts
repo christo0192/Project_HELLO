@@ -278,7 +278,7 @@ describe('the routes answer and audit the same in both modes (armed and fresh)',
   it.each([
     ['admin', '/api/impact/summary?from=2026-09-01&to=2026-11-10'],
     ['admin', '/api/impact/candidates?step=hired'],
-    ['interviewer', '/api/impact/summary'],
+    ['admin', '/api/impact/summary'],
     ['admin', '/api/impact/candidates?verdict=select&outcome=r1&page=1&pageSize=50'],
     ['admin', '/api/impact/exclusions'],
   ])('%s %s', async (role, url) => {
@@ -309,6 +309,17 @@ describe('the routes answer and audit the same in both modes (armed and fresh)',
     } else {
       expect(facts.fns).toEqual(['impact_facts_armed', 'impact_facts_claim', expect.stringMatching(/_v2$/)]);
     }
+  });
+
+  it.each(['view', 'facts'] as const)('%s: an interviewer is refused and the database is not asked (the page is hidden from them, M056)', async (mode) => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    resetSharedImpactFactsForTests();
+    const { client, calls } = fakeClient({ ...PG_ANSWERS, impact_facts_armed: 'all', impact_facts_claim: CLAIM_NONE });
+    for (const url of ['/api/impact/summary', '/api/impact/candidates?step=hired', '/api/impact/exclusions']) {
+      const res = await request(appWith('interviewer', mode, client)).get(url);
+      expect(res.status, url).toBe(403);
+    }
+    expect(calls).toEqual([]);
   });
 });
 

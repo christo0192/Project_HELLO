@@ -143,14 +143,22 @@ describe('POST /api/appeals/grants — boundary', () => {
     expect(res.status).toBe(403);
   });
 
-  it('interviewer non-owner → 403, no grant persisted', async () => {
-    mockFrom.mockReturnValueOnce(chainable(OTHERS_CANDIDATE));
-    const res = await request(makeAuthApp(makeUser('interviewer')))
+  it("an interviewer issues a grant for another owner's candidate (M056); a session of some other candidate is still refused", async () => {
+    mockFrom
+      .mockReturnValueOnce(chainable(OTHERS_CANDIDATE))
+      .mockReturnValueOnce(chainable({ data: { id: SESSION_ID, candidate_id: CANDIDATE_ID }, error: null }))
+      .mockReturnValueOnce(chainable({ data: { id: APPEAL_ID, expires_at: '2999-01-01T00:00:00.000Z' }, error: null }));
+    const send = () => request(makeAuthApp(makeUser('interviewer')))
       .post('/api/appeals/grants')
       .set(AUTH)
       .send({ candidate_id: CANDIDATE_ID, session_id: SESSION_ID, expires_in_hours: 24 });
-    expect(res.status).toBe(403);
-    expect(inserted).toHaveLength(0);
+    expect((await send()).status).toBe(201);
+    expect(inserted).toHaveLength(1);
+    mockFrom
+      .mockReturnValueOnce(chainable(OTHERS_CANDIDATE))
+      .mockReturnValueOnce(chainable({ data: { id: SESSION_ID, candidate_id: APPEAL_ID }, error: null }));
+    expect((await send()).status).toBe(400);
+    expect(inserted).toHaveLength(1);
   });
 
   it('candidate missing → 404', async () => {
@@ -479,23 +487,14 @@ describe('POST /api/appeals/:appealId/review', () => {
 });
 
 describe('GET /api/appeals?candidate_id=', () => {
-  it('owner interviewer lists appeals (200)', async () => {
-    mockFrom
-      .mockReturnValueOnce(chainable(OWNED_CANDIDATE))
-      .mockReturnValueOnce(chainable({ data: [{ id: APPEAL_ID, status: 'open' }], error: null }));
+  it('an interviewer lists a candidate\'s appeals, whoever owns the candidate (M056): the owner is not read', async () => {
+    mockFrom.mockReturnValueOnce(chainable({ data: [{ id: APPEAL_ID, status: 'open' }], error: null }));
     const res = await request(makeAuthApp(makeUser('interviewer')))
       .get(`/api/appeals?candidate_id=${CANDIDATE_ID}`)
       .set(AUTH);
     expect(res.status).toBe(200);
     expect(res.body.appeals).toHaveLength(1);
-  });
-
-  it('non-owner interviewer → 403', async () => {
-    mockFrom.mockReturnValueOnce(chainable(OTHERS_CANDIDATE));
-    const res = await request(makeAuthApp(makeUser('interviewer')))
-      .get(`/api/appeals?candidate_id=${CANDIDATE_ID}`)
-      .set(AUTH);
-    expect(res.status).toBe(403);
+    expect(mockFrom.mock.calls.map((c: unknown[]) => c[0])).toEqual(['appeal_requests']);
   });
 
   it('viewer read-only can list (200)', async () => {

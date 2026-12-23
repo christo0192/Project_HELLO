@@ -567,11 +567,14 @@ describe('POST /api/export/:candidateId/report-audit', () => {
     expect(inserted).toHaveLength(0);
   });
 
-  it('non-owner interviewer -> 403 and nothing is written', async () => {
-    mockFrom.mockReturnValueOnce(chainable({ data: { owner_id: OTHER_RECRUITER_ID }, error: null }));
+  it("an interviewer's report on a candidate somebody else owns -> 204, recorded in their own name (M056)", async () => {
+    mockFrom
+      .mockReturnValueOnce(chainable({ data: { owner_id: OTHER_RECRUITER_ID }, error: null }))
+      .mockReturnValueOnce(chainable({ data: null, error: null }));
     const res = await request(makeApp(makeUser('interviewer'))).post(url).set(AUTH).send(BODY);
-    expect(res.status).toBe(403);
-    expect(inserted).toHaveLength(0);
+    expect(res.status).toBe(204);
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0][0]).toMatchObject({ actor_id: RECRUITER_ID, action: 'export_completed', target_id: CANDIDATE_ID });
   });
 
   it('owner interviewer -> 204 with an export_completed row carrying counts only', async () => {

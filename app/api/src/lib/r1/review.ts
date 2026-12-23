@@ -2,9 +2,8 @@
  * The read behind `GET /api/interview-rounds/:id/review`: one R1 round as a reviewer sees it.
  *
  * WHO MAY READ. The rule of the R1 video (`recording/access.ts`), which owner decision 2026-11-05
- * extends to R1 transcripts: admin and viewer any candidate, an interviewer only a candidate they
- * own. This is the one place a viewer can read an R1 transcript; the phone transcript route stays
- * admin-only.
+ * extends to R1 transcripts: every staff role, any candidate (M056). This is the one place a viewer
+ * can read an R1 transcript; the phone transcript route is interviewer and up.
  *
  * WHAT NEVER LEAVES. Every read names its columns and every field below is projected, so nothing
  * secret reaches the answer by accident: no key, URL, ETag, digest, room name or consent proof, no
@@ -73,7 +72,7 @@ const ROUND_COLUMNS =
 /** Structured Lexy bots: the pinned version and the bot (design v3, 6.6). */
 const BOT_VERSION_COLUMNS = 'id,bot_id,version,script,spoken,content_sha,scorecard_sha';
 const BOT_COLUMNS = 'id,name,role_name';
-const CANDIDATE_COLUMNS = 'id,owner_id,name,role_id,skills,experience_years,parsed,decision_use_blocked_at';
+const CANDIDATE_COLUMNS = 'id,name,role_id,skills,experience_years,parsed,decision_use_blocked_at';
 const ATTEMPT_COLUMNS = 'session_id,attempt_number,persona_id,counted,outcome,created_at';
 const SESSION_COLUMNS = 'id,status,started_at,ended_at';
 const TURN_COLUMNS = 'turn_index,speaker,text,turn_started_at_ms,turn_ended_at_ms,ai_voice,ai_played_ms,is_gate,phase,interrupted';
@@ -505,22 +504,18 @@ export async function readR1Review(
   roundId: string,
   nowMs: number = Date.now(),
 ): Promise<R1ReviewResult> {
-  if (!actor.active) return { kind: 'forbidden' };
+  if (!actor.active || !seesEveryCandidate(actor)) return { kind: 'forbidden' };
   try {
     const roundRead = await db.from('interview_rounds').select(ROUND_COLUMNS).eq('id', roundId).maybeSingle();
     if (roundRead.error) return UNAVAILABLE;
     const round = roundRead.data as Row | null;
-    // As the playback mint: someone who cannot see every candidate learns nothing from a missing id.
-    if (!round) return { kind: seesEveryCandidate(actor) ? 'not_found' : 'forbidden' };
+    if (!round) return { kind: 'not_found' };
 
     const candidateId = String(round.candidate_id);
     const candidateRead = await db.from('candidates').select(CANDIDATE_COLUMNS).eq('id', candidateId).maybeSingle();
     if (candidateRead.error) return UNAVAILABLE;
     const candidate = candidateRead.data as Row | null;
-    if (!candidate) return { kind: seesEveryCandidate(actor) ? 'not_found' : 'forbidden' };
-    if (!seesEveryCandidate(actor) && !(actor.appRole === 'interviewer' && candidate.owner_id === actor.id)) {
-      return { kind: 'forbidden' };
-    }
+    if (!candidate) return { kind: 'not_found' };
 
     // The stored spelling from here on: Postgres matches an id in any case, and `withdrawalCutoffs` is
     // keyed by what is stored, so the caller's spelling must never decide what counts as withdrawn.

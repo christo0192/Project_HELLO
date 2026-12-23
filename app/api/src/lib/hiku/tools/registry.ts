@@ -5,7 +5,7 @@
  * Every call, in this order, before any handler runs:
  *   1. per-step / per-turn limits (`HikuTurnToolLimits`)       -> step_tool_limit | turn_tool_limit | live_limit
  *   2. unknown name (the registry is a closed map)             -> unknown_tool
- *   3. the user's role is not one of the tool's roles          -> role_not_allowed
+ *   3. the user's role may not use the tool (`roleMayUse`)     -> role_not_allowed
  *   4. the tool's capability switch is off                     -> switched_off
  *   5. the strict zod input schema refuses the args, or the args hold a NUL / lone surrogate or are
  *      too large for Postgres (review F3)                      -> invalid_args
@@ -37,6 +37,7 @@ import type { HikuGroundingView } from '../guards/grounding.js';
 import { HIKU_CLAIM_KINDS, type HikuClaimKind } from '../guards/claims.js';
 import { isVerifySpec, runVerify, storedVerification, type HikuVerification, type HikuVerifySpec } from '../verify.js';
 import { HikuStoreError } from '../store.js';
+import { hasFullAccess } from '../../rbac.js';
 
 export type HikuToolClass = 'read' | 'draft' | 'live';
 export type HikuStaffRole = 'admin' | 'interviewer' | 'viewer';
@@ -316,6 +317,15 @@ export function sanitizeLabel(text: string): string {
   return normalizeModelText(text, LABEL_MAX_CHARS).replace(/\s*\n\s*/g, ' ').trim();
 }
 
+/**
+ * The one rule for who may use a tool (M056, owner 2026-12-22): the roles the tool lists and, for a tool an
+ * admin has, an interviewer as well. By class, not by name, so a tool added later with `roles: ['admin']` is
+ * covered. A viewer has what the tool lists, which is nothing today.
+ */
+function roleMayUse(def: Pick<HikuToolDefinition, 'roles'>, role: HikuStaffRole): boolean {
+  return def.roles.includes(role) || (hasFullAccess(role) && def.roles.includes('admin'));
+}
+
 export class HikuToolRegistry {
   private readonly tools: ReadonlyMap<string, HikuToolDefinition>;
 
@@ -399,7 +409,7 @@ export class HikuToolRegistry {
   /** Names this user may call right now: role allowed AND switch on (for `<hiku_context>`). */
   enabledFor(access: HikuToolAccess): string[] {
     return this.list()
-      .filter((def) => def.roles.includes(access.role) && access.capabilities[def.capability] === true)
+      .filter((def) => roleMayUse(def, access.role) && access.capabilities[def.capability] === true)
       .filter((def) => !access.allowTool || access.allowTool(def.name))
       .map((def) => def.name);
   }
@@ -408,7 +418,7 @@ export class HikuToolRegistry {
   check(call: { tool: string; args: unknown }, access: HikuToolAccess): HikuToolCheck {
     const def = typeof call.tool === 'string' ? this.tools.get(call.tool) : undefined;
     if (!def) return { ok: false, code: 'unknown_tool', def: null };
-    if (!def.roles.includes(access.role)) return { ok: false, code: 'role_not_allowed', def };
+    if (!roleMayUse(def, access.role)) return { ok: false, code: 'role_not_allowed', def };
     if (access.capabilities[def.capability] !== true) return { ok: false, code: 'switched_off', def };
     if (access.allowTool && !access.allowTool(def.name)) return { ok: false, code: 'not_in_agent', def };
     if (hasBadText(call.args) || pgJsonbOctets(call.args) > (def.storedArgsOf && def.maxArgsOctets ? def.maxArgsOctets : PG_CAPS.argsOctets)) return { ok: false, code: 'invalid_args', def };

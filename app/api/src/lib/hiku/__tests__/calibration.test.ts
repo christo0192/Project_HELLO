@@ -670,8 +670,15 @@ describe('job.pipeline: the tool', () => {
     expect(seen).toHaveLength(0);
   });
 
-  it('an interviewer is told the scope is their own candidates', () => {
-    const shaped = shapeJobPipeline({ job_id: JOB, group: null, role: 'interviewer', facets, halt: null, jobs: null, list: null, facts });
+  it('an interviewer gets the whole job, word for word what an admin gets (M056)', () => {
+    const as = (role: string) => shapeJobPipeline({ job_id: JOB, group: null, role, facets, halt: null, jobs: null, list: null, facts });
+    expect(as('interviewer')).toEqual(as('admin'));
+    expect(as('interviewer').data).toMatchObject({ scope: 'everyone in this job', everyone_in_this_job: 9 });
+    expect(as('interviewer').data).not.toHaveProperty('your_candidates_in_this_job');
+  });
+
+  it('whoever is limited to their own records is told so', () => {
+    const shaped = shapeJobPipeline({ job_id: JOB, group: null, role: 'no such role', facets, halt: null, jobs: null, list: null, facts });
     expect(shaped.data.scope).toMatch(/your own candidates/);
     // Slice 1 review (q18): the scope is in the total's own name; there is no bare total to drop it from.
     expect(shaped.data.your_candidates_in_this_job).toBe(9);

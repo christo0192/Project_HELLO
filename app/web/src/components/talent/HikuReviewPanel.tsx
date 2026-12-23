@@ -1,7 +1,7 @@
 /**
  * HikuReviewPanel (M047): Hiku's own reading of a candidate's phone screening call, on the Phone screening tab.
  *
- *  - Admins only, and only while the phone screening tab is open (`enabled`): the read is made then and not before.
+ *  - Admins and interviewers only, and only while the phone screening tab is open (`enabled`): the read is made then and not before.
  *  - Nothing at all (no empty box) while it reads, when it fails (a 404 is the reviews switch being off, or a
  *    candidate the caller cannot see), when the API does not have the route, and for `none`.
  *  - `withheld` (an open appeal) is one muted line and no opinion.

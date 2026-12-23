@@ -48,7 +48,7 @@ function emailOf(value: unknown): string | null {
   return text && text.length <= 254 && !/\s/.test(text) && /^[^@]+@[^@]+$/.test(text) ? text : null;
 }
 
-/** A phone number as the route gave it (admins only get one): digits, `+`, spaces, dashes. */
+/** A phone number as the route gave it: digits, `+`, spaces, dashes. */
 function phoneOf(value: unknown): string | null {
   const text = plainText(value, 40);
   return text && /^\+?[0-9][0-9 ()-]{5,30}$/.test(text) ? text : null;

@@ -13,6 +13,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.js';
 import type { AuthUser, TokenVerifier } from '../lib/auth.js';
+import { cameThroughHiku, hikuTicketGate } from '../lib/hiku-ticket.js';
 import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
 import { setAuditSink, type AuditEntry } from '../lib/audit.js';
 import { MemoryHikuChatStore } from '../lib/hiku/chat-store.js';
@@ -64,6 +65,13 @@ const getUser: TokenVerifier = async (token) => {
 const ORDER = ['operator_pause', 'cost_control', 'provider_incident', 'legal_hold', 'emergency_stop'];
 type WriteMode = 'ok' | 'noop' | 'apply_then_500' | 'noapply_500' | 'apply_then_hang' | 'noapply_destroy' | 'c409';
 interface Seen { method: string; path: string; body: unknown; token: string | null }
+
+/** What the real app does with Ask Hiku's one-use ticket (lib/hiku-ticket.ts), on this fake's request. */
+function hasTicket(req: http.IncomingMessage, user: AuthUser): boolean {
+  const seen = Object.assign(req, { authUser: user, originalUrl: req.url }) as unknown as express.Request;
+  hikuTicketGate(seen, undefined as never, () => undefined);
+  return cameThroughHiku(seen);
+}
 
 class FakePhone {
   server: http.Server;
@@ -149,7 +157,7 @@ class FakePhone {
       if (this.haltStateOverride) return this.json(res, 200, { ok: true, enabled: true, admission: { control_present: true, halted: this.haltStateOverride.halted, halt_reason: this.haltStateOverride.reason } });
       return this.json(res, 200, { ok: true, enabled: this.enabled, admission: this.enabled ? this.admission() : null });
     }
-    if (user.appRole !== 'admin') return this.json(res, 403, { error: 'forbidden' });
+    if (user.appRole !== 'admin' && !hasTicket(req, user)) return this.json(res, 403, { error: 'forbidden' });
     if (method === 'POST' && path === '/api/phone/halt') {
       const wanted = String(body?.reason);
       return this.write(req, res, () => {
@@ -809,13 +817,17 @@ describe('claims with real dialler cards (M4, M5, S6)', () => {
 });
 
 describe('roles and switches', () => {
-  it('an interviewer is refused before any request, and told to use Mission Control', async () => {
-    const b = build({ outcomes: [reply('Halting.', [PAUSE]), reply('That is an admin step.')] });
-    const id = await newChat(b, T.int);
-    await send(b, id, 'halt', T.int);
-    expect(b.mem.toolCalls[0]).toMatchObject({ state: 'refused', refusalCode: 'role_not_allowed' });
-    expect(notices(b, id)).toEqual([HIKU_HALT_OUTCOME.refused]);
-    expect(fake.seen).toEqual([]);
+  it.each([['halts', PAUSE, true, '/api/phone/halt'], ['resumes', RESUME, false, '/api/phone/halt/clear']] as const)('an interviewer %s all calling as an admin does: a card first, then one request (M056)', async (_name, call, halted, path) => {
+    fake.halted = !halted;
+    fake.reason = halted ? null : 'operator_pause';
+    const b = build({ outcomes: [reply('Card.', [call]), reply('Done.')] });
+    const { card } = await withCard(b, T.int);
+    expect(fake.writes()).toEqual([]);
+    const res = await confirm(b, card, T.int);
+    expect(res.body.data).toMatchObject({ status: 'executed' });
+    expect(fake.halted).toBe(halted);
+    expect(fake.writes().map((w) => `${w.path} ${w.token}`)).toEqual([`${path} ${T.int}`]);
+    expect(audits.filter((a) => a.metadata?.tool).map((a) => a.userRole)).toContain('interviewer');
   });
 
   it('switches unset: neither tool is enabled for the model, both are refused (the halt names Mission Control), nothing is read', async () => {

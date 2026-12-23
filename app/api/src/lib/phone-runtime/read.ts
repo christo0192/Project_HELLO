@@ -8,7 +8,7 @@
  * RUNTIME, and the only place in the codebase that turns the column into a
  * dialable value. It is NOT the only read of the column in the repository —
  * `routes/candidates.ts` selects it on a `requireRole('viewer')` route and
- * redacts it for non-admins via `redactCandidatePhone`. That is a projection
+ * redacts it for viewers via `redactCandidatePhone`. That is a projection
  * for a human reader, not a dial, and it predates this phase.
  *
  * What IS true and load-bearing: the value never crosses a process boundary

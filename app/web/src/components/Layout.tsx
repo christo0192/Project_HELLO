@@ -2,11 +2,11 @@
  * HIKU app shell: a tinted desk with one paper sheet laid on it.
  *
  * - Brand: the HIKU logo and, below 1024px, a scope line.
- * - Navigation: TA/HR daily items (Dashboard · Business impact · Candidates ·
- *   R1 interviews · Agents) under "Workspace"; Operations for admins/interviewers
- *   — Ashby Live Jobs and Mission Control stay admin-only, the phone calendar is
- *   for both roles. Business impact is for interviewers and admins, the roles
- *   its page and API serve. R1 interviews is for every role, and hidden only on
+ * - Navigation: TA/HR daily items (Dashboard · Candidates · R1 interviews · Agents)
+ *   under "Workspace"; Operations for admins and interviewers, with the phone
+ *   calendar. An interviewer's whole list is Ask Hiku, those four and the phone
+ *   calendar (owner, 2026-12-22): Business impact, Calibration, WhatsApp, Ashby
+ *   Live Jobs and Mission Control are an admin's. R1 interviews is for every role, and hidden only on
  *   a server that does not run R1 and has no round to show.
  * - Material: a sidebar on the desk (232px, 212px at 1024px and wider, where it
  *   is sidebar B "Pill", the owner's pick of 2026-12-10), and the page as one opaque sheet
@@ -60,7 +60,8 @@ import type { QueryPrefix } from '../lib/query/keys';
 import { fetchThroughCache, useAppQueryClient } from '../lib/query/scope';
 import { routePrefetchTask } from '../lib/query/route-prefetch';
 import { hikuEnabledFor } from '../lib/hiku/flag';
-import { calibrationEnabledFor } from '../lib/calibration';
+import { calibrationPageFor } from '../lib/calibration';
+import { hasFullAccess } from '../lib/roles';
 import { useBotKnowledgeArmed } from '../lib/bot-knowledge';
 import { BotKnowledgeIcon } from './bot-knowledge/BotKnowledgeIcon';
 import {
@@ -122,7 +123,7 @@ function useIsDesktop(): boolean {
  * Never prefetched: on an older API the read falls back to the audited health read.
  */
 function useCallingHaltLine(role: MembershipRole | null, pathname: string, prefix: QueryPrefix): string | null {
-  const canRead = role === 'admin' || role === 'interviewer';
+  const canRead = hasFullAccess(role);
   const [line, setLine] = useState<string | null>(null);
   const lastReadAt = useRef(Number.NEGATIVE_INFINITY);
   const cache = useAppQueryClient();
@@ -356,8 +357,8 @@ export function Layout() {
   const usageLine = useLiveKitUsageLine(role, location.pathname, cachePrefix);
   // M047: the Ask Hiku item only when /api/me says so (absent = off) and the role may chat.
   const showHiku = hikuEnabledFor(me);
-  // 0206: the Calibration item only when /api/me says so (absent = off), for staff interviewers and admins.
-  const showCalibration = calibrationEnabledFor(me);
+  // 0206: the Calibration item only when /api/me says so (absent = off), for admins.
+  const showCalibration = calibrationPageFor(me);
   // M057: Bot knowledge, for admins only, while the API answers `armed: true` (an interviewer's and a
   // viewer's shell make no request: rulings 00:30, the interviewer sidebar stays as it is).
   const showBotKnowledge = useBotKnowledgeArmed(role) === true;
@@ -509,9 +510,9 @@ export function Layout() {
               icon={<DashboardIcon className="h-4 w-4" />}
               onNavigate={closeDrawer}
             />
-            {/* The roles the page and its API serve (owner decision D-M031-3).
-                A viewer is not offered a page that would only say no. */}
-            {(role === 'admin' || role === 'interviewer') && (
+            {/* Admins only, as the page and its API are (owner, 2026-12-22). Nobody
+                else is offered a page that would only say no. */}
+            {role === 'admin' && (
               <NavLinkItem
                 to="/impact"
 
@@ -574,11 +575,12 @@ export function Layout() {
             `requireRole="admin"` and offering an interviewer a link that
             redirects to /unauthorized would be a worse experience than not
             showing it. The phone calendar is shown to both roles, matching
-            the API's "interviewer or above may read" rule. Ashby Live Jobs
+            the API's "interviewer or above" rule; WhatsApp is an admin's
+            (owner, 2026-12-22). Ashby Live Jobs
             sits directly above Mission Control; it used to be
             reachable only from a quick link in the Mission Control header.
           */}
-          {(role === 'admin' || role === 'interviewer') && (
+          {hasFullAccess(role) && (
             <NavGroup label="Operations">
               {role === 'admin' && (
                 <>
@@ -609,14 +611,16 @@ export function Layout() {
                 onNavigate={closeDrawer}
               />
               {/* M052: both bots' WhatsApp, next to the phone calendar. */}
-              <NavLinkItem
-                to="/whatsapp"
+              {role === 'admin' && (
+                <NavLinkItem
+                  to="/whatsapp"
 
-                onIntent={intentFor("/whatsapp")}
-                label="WhatsApp"
-                icon={<WhatsAppIcon className="h-4 w-4" onAccent={/^\/whatsapp(?:\/|$)/.test(location.pathname)} />}
-                onNavigate={closeDrawer}
-              />
+                  onIntent={intentFor("/whatsapp")}
+                  label="WhatsApp"
+                  icon={<WhatsAppIcon className="h-4 w-4" onAccent={/^\/whatsapp(?:\/|$)/.test(location.pathname)} />}
+                  onNavigate={closeDrawer}
+                />
+              )}
             </NavGroup>
           )}
         </nav>

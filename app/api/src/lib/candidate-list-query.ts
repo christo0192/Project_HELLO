@@ -26,8 +26,8 @@
  * the stored text (0191 candidate_list_params), so both sides are folded alike.
  *
  * Then `buildCandidateListQuery` turns the reading and the AUTHENTICATED principal into the query
- * object every SQL read of migration 0191 takes: the owner scope (interviewers), `staff` (the phone
- * reason and the staff status key) and `with_phone` (admins only: phone numbers and phone-digit
+ * object every SQL read of migration 0191 takes: the owner scope (null: every candidate), `staff` (the phone
+ * reason and the staff status key) and `with_phone` (admins and interviewers: phone numbers and phone-digit
  * search) come from the principal, never from the request.
  *
  * THE RUBRIC FILTER (0194, `rubric=<key>:<levels>;<key>:<levels>`, levels 1..4 joined by `.`) is read
@@ -79,6 +79,7 @@ import { isTaPriorityEnabled } from './ta-priority/config.js';
 import { TA_PRIORITY_BANDS, type Band as TaPriority } from './ta-priority/banding.js';
 import { CANDIDATE_GROUP_ORDER, type CandidateGroup } from './candidate-facts/candidate-group.js';
 import { isLeadLane, type LeadLane } from './candidate-lead-lane.js';
+import { hasFullAccess, ownerFilterOf } from './rbac.js';
 
 /** The display status keys, in the page's order (candidateFilters.ts CANDIDATE_STATUS_ORDER). */
 export const CANDIDATE_STATUS_ORDER = [
@@ -516,12 +517,12 @@ export function buildCandidateListQuery(
   view: Pick<CandidateListView, 'sort' | 'dir'>,
 ): CandidateListSqlQuery {
   const staff = principal.appRole === 'admin' || principal.appRole === 'interviewer';
-  // The phone number is admin-only (redactCandidatePhone), and so is searching by it: otherwise a
+  // A viewer gets no phone number (redactCandidatePhone), and cannot search by it either: otherwise a
   // search would tell anyone else whether a number belongs to a candidate.
-  const withPhone = principal.appRole === 'admin';
+  const withPhone = hasFullAccess(principal.appRole);
   const search = candidateListSearch(filters.query);
   return {
-    owner_id: principal.appRole === 'interviewer' ? principal.id : null,
+    owner_id: ownerFilterOf(principal),
     staff,
     with_phone: withPhone,
     statuses: [...filters.statuses],

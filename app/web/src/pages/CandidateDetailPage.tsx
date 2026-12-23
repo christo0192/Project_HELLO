@@ -83,6 +83,7 @@ import { WhatsAppPanel } from "../components/whatsapp/WhatsAppPanel";
 import { AddToBucketOne } from "../components/buckets/AddToBucketMenu";
 import { BucketFeedback } from "../components/buckets/BucketFeedback";
 import { calibrationEnabledFor } from "../lib/calibration";
+import { hasFullAccess } from "../lib/roles";
 import { apiErrorCopy } from "../lib/api-error-copy";
 import {
   PhoneSlotDialog,
@@ -614,7 +615,7 @@ export function CandidateDetailPage() {
                 sessionId={reviewSessionId}
                 defaultSessionId={latestAssessment?.session_id ?? null}
                 reviewerId={me.userId || null}
-                canMark={!shared && me.role !== "viewer"}
+                canMark={!shared && hasFullAccess(me.role)}
                 onChange={takeReviewMark}
               />
             )}
@@ -729,7 +730,7 @@ export function CandidateDetailPage() {
                   // 0171: Transcript | Notes, only on an API that answers phone notes (its sessions carry
                   // review_mark). The rule of a note: no write for a viewer or a shared viewer.
                   notes={sessionsCarryReviewMark(sessions)
-                    ? { reviewerId: me.userId || null, mayAdd: !shared && me.role !== "viewer" }
+                    ? { reviewerId: me.userId || null, mayAdd: !shared && hasFullAccess(me.role) }
                     : undefined}
                   // Mounted only while this is the open tab (and the Profile
                   // copy only while Profile is): one player on the page at a
@@ -748,11 +749,11 @@ export function CandidateDetailPage() {
                     ) : null
                   }
                 />
-                {/* M047: Hiku's own reading of the call, below the transcript and scorecard. Admins only, and
+                {/* M047: Hiku's own reading of the call, below the transcript and scorecard. Admins and interviewers, and
                     read only while this tab is open (the panel stays mounted when another tab opens). */}
                 <HikuReviewPanel
                   candidateId={candidate.id}
-                  enabled={tab === "phone" && !shared && me.role === "admin" && candidate.id === id}
+                  enabled={tab === "phone" && !shared && hasFullAccess(me.role) && candidate.id === id}
                 />
                 </>
               ),
@@ -973,10 +974,9 @@ function ProfileTab({
           </div>
         )}
 
-        {phoneRole !== "viewer" && (
+        {hasFullAccess(phoneRole) && (
           <PhoneCycleCard
             candidateId={candidate.id}
-            admin={phoneRole === "admin"}
             callInHeader={callInHeader}
             callRequest={callRequest}
             headerCallRef={headerCallRef}
@@ -1063,7 +1063,6 @@ function indianMobile(typed: string): string {
 
 function PhoneCycleCard({
   candidateId,
-  admin,
   callInHeader = false,
   callRequest = 0,
   headerCallRef,
@@ -1071,7 +1070,6 @@ function PhoneCycleCard({
   rescreenRecommendation = null,
 }: {
   candidateId: string;
-  admin: boolean;
   /**
    * The page header is offering "Call candidate" (nothing to review yet), so
    * this card does not repeat the button: one call action on the page.
@@ -1521,9 +1519,7 @@ function PhoneCycleCard({
             ))}
           </ul>
 
-          {numberMissing && (admin ? verifyNumberCard : !numberBeingChecked && (
-            <p className="mt-3 text-sm text-warning-text">No usable number yet. An administrator must add one before Christy can call.</p>
-          ))}
+          {numberMissing && verifyNumberCard}
           {duplicateHold && (
             // C8 (0114): a same-role duplicate application. The other record
             // is never named. Releasing is a deliberate, audited action.
@@ -1545,17 +1541,11 @@ function PhoneCycleCard({
             <p className="mt-3 text-sm text-ink">
               Re-screening is unavailable because the candidate opted out. Renewed consent requires separate governance.
             </p>
-          ) : canRescreen && requiresVerification && !admin ? (
-            <p className="mt-3 text-sm text-warning-text">An administrator must verify a replacement number before this cycle can be re-screened.</p>
-          ) : canRescreen && requiresVerification && admin ? (
+          ) : canRescreen && requiresVerification ? (
             verifyNumberCard
           ) : canRescreen ? (
             <>
-            {identityUnconfirmed && (admin ? verifyNumberCard : (
-              <p className="mt-3 text-sm text-warning-text">
-                An administrator must verify the candidate&apos;s number before a re-screen can dial.
-              </p>
-            ))}
+            {identityUnconfirmed && verifyNumberCard}
             {rescreenRecommendation && (
               // C3: the newest scorecard is a thin call (too little interview evidence).
               // One click asks for the existing HR re-screen with reason

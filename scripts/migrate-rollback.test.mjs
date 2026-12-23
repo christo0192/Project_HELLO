@@ -196,6 +196,12 @@ function tableFromAlter(stmt) {
   return m ? parseQualified(m[1]) : null;
 }
 
+/** The policy name of a CREATE / ALTER / DROP POLICY statement; a quoted name may hold spaces. */
+function policyNameOf(stmt) {
+  const m = /^\s*(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?(?:"([^"]+)"|([a-z0-9_]+))/i.exec(stmt);
+  return m ? (m[1] ?? m[2].toLowerCase()) : null;
+}
+
 function tableFromOn(stmt) {
   const m = /\bon\s+("?[A-Za-z0-9_.-]+"?)\b/i.exec(stmt);
   return m ? parseQualified(m[1]) : null;
@@ -719,9 +725,8 @@ function analyzeMigrations(files) {
 
       // ── CREATE POLICY / DROP POLICY ──────────────────────────────
       if (/^create\s+policy\b/.test(low)) {
-        const m = /create\s+policy\s+("?[a-z0-9_.-]+"?)/i.exec(stmt);
         const on = tableFromOn(stmt);
-        const pname = m ? m[1].replace(/^"|"$/g, "") : null;
+        const pname = policyNameOf(stmt);
         if (on && !model.tables.has(on.name)) {
           red(migration, stmt, "CONTRACT_UNKNOWN_TABLE", `CREATE POLICY targets '${on.name}' which is not in the contract`);
           continue;
@@ -738,10 +743,29 @@ function analyzeMigrations(files) {
         if (!/\bif\s+exists\b/.test(low)) {
           red(migration, stmt, "DESTRUCTIVE_DROP_POLICY_UNGUARDED", "DROP POLICY without IF EXISTS; guard required in a forward-only chain");
         } else {
-          const m = /drop\s+policy\s+if\s+exists\s+("?[a-z0-9_.-]+"?)/i.exec(stmt);
+          const pname = policyNameOf(stmt);
           const on = tableFromOn(stmt);
-          if (m && on) model.policies.delete(`${on.name}:${m[1].replace(/^"|"$/g, "")}`);
+          if (pname && on) model.policies.delete(`${on.name}:${pname}`);
           ok(migration, stmt, "REPLACEABLE_DROP_POLICY", "DROP POLICY IF EXISTS — sanctioned replaceable hardening (posture re-asserted by RLS static checks)");
+        }
+        continue;
+      }
+
+      // ── ALTER POLICY ─────────────────────────────────────────────
+      // Only the row test of a policy an earlier migration created: `on <table> using (...)` and / or `with check
+      // (...)`. RENAME would break the drops and assertions that name the policy, and TO could hand it to anon or
+      // PUBLIC, which supabase-ci.yml's static check reads in CREATE POLICY only: both stay RED.
+      if (/^alter\s+policy\b/.test(low)) {
+        const pname = policyNameOf(stmt);
+        const on = tableFromOn(stmt);
+        if (!on || !model.tables.has(on.name)) {
+          red(migration, stmt, "CONTRACT_UNKNOWN_TABLE", `ALTER POLICY targets '${on?.name}' which is not in the contract`);
+        } else if (!pname || !model.policies.has(`${on.name}:${pname}`)) {
+          red(migration, stmt, "CONTRACT_UNKNOWN_POLICY", `ALTER POLICY changes '${pname}' on '${on.name}', which no earlier migration created`);
+        } else if (!/^\s*alter\s+policy\s+(?:"[^"]+"|[a-z0-9_]+)\s+on\s+[a-z0-9_."]+\s+(?:using|with\s+check)\s*\(/i.test(stmt)) {
+          red(migration, stmt, "ALTER_POLICY_NOT_ROW_TEST", "ALTER POLICY may change only USING / WITH CHECK, never the name or the roles");
+        } else {
+          ok(migration, stmt, "ALTER_POLICY", "row test of an existing policy replaced in place (posture asserted by the SQL policy tests)");
         }
         continue;
       }
@@ -993,6 +1017,24 @@ function runSelfTests() {
     ]);
     check("P1 guarded policy drop → not RED", reds.length === 0, `unexpected reds: ${JSON.stringify(reds.map((r) => r.rule))}`);
     check("P1 sanctioned drop tracked as OK", findings.some((f) => f.rule === "REPLACEABLE_DROP_POLICY"), "expected REPLACEABLE_DROP_POLICY");
+  }
+  // ALTER POLICY (0240): the row test of a known policy only.
+  {
+    const base = {
+      name: "0001_base.sql",
+      sql: "create table screening_v2.roles (id uuid primary key); create policy \"scoped read roles\" on screening_v2.roles for select to authenticated using (false);",
+    };
+    const scan = (sql) => runScannerOn([base, { name: "0002_alter_policy.sql", sql }]);
+    const good = scan("alter policy \"scoped read roles\" on screening_v2.roles using ((select screening_v2.f()));");
+    check("P12 ALTER POLICY row test of a known policy → not RED", good.reds.length === 0, JSON.stringify(good.reds.map((r) => r.rule)));
+    check("P12 ALTER POLICY tracked as OK", good.findings.some((f) => f.rule === "ALTER_POLICY"), "expected ALTER_POLICY");
+    for (const [label, sql, rule] of [
+      ["N14a a policy nobody created", "alter policy \"scoped read jobs\" on screening_v2.roles using (true);", "CONTRACT_UNKNOWN_POLICY"],
+      ["N14b an unknown table", "alter policy \"scoped read roles\" on screening_v2.jobs using (true);", "CONTRACT_UNKNOWN_TABLE"],
+      ["N14c a policy dropped before", "drop policy if exists \"scoped read roles\" on screening_v2.roles; alter policy \"scoped read roles\" on screening_v2.roles using (true);", "CONTRACT_UNKNOWN_POLICY"],
+      ["N14d the roles", "alter policy \"scoped read roles\" on screening_v2.roles to public using (true);", "ALTER_POLICY_NOT_ROW_TEST"],
+      ["N14e a rename", "alter policy \"scoped read roles\" on screening_v2.roles rename to \"x\";", "ALTER_POLICY_NOT_ROW_TEST"],
+    ]) check(`${label} → RED`, scan(sql).reds.some((r) => r.rule === rule), `expected ${rule}`);
   }
   {
     const { reds } = runScannerOn([

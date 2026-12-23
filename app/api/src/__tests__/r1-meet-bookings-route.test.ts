@@ -4,8 +4,7 @@
  *
  * What this pins:
  *  - who may read: viewer and above; an inactive account is refused (403 access_denied, recorded)
- *    before any read; an interviewer sees only bookings whose candidate they own, through the
- *    `candidates!inner(owner_id)` join and an owner filter, and another owner's booking is a 404;
+ *    before any read; every staff role sees every booking, with no candidate join and no owner filter (M056);
  *  - dark: while Meet is off the list is 200 `{ meet_enabled: false, bookings: [], next_cursor: null }`
  *    and the detail 404, with zero database calls (also through the default router and the real
  *    environment switch);
@@ -40,7 +39,6 @@ import {
   R1_MEET_BOOKING_SOURCES,
   R1_MEET_BOOKING_STATUSES,
   R1_MEET_BOOKING_VIDEO_SOURCES,
-  R1_MEET_BOOKINGS_OWNER_SELECT,
   R1_MEET_BOOKINGS_SELECT,
   decodeR1MeetBookingsCursor,
   encodeR1MeetBookingsCursor,
@@ -433,7 +431,7 @@ describe('who may read', () => {
     }
   });
 
-  it('scopes an interviewer to the candidates they own, through the inner join and an owner filter', async () => {
+  it('reads everything for an interviewer too, whoever owns the candidate, without the candidate join (M056)', async () => {
     addBooking(1);
     addBooking(2, {}, OTHER_OWNER);
     addBooking(3, { candidate_id: null, round_id: null, status: 'unmatched_application', reason: 'application_unknown', recall_bot_id: null });
@@ -441,38 +439,33 @@ describe('who may read', () => {
     addBooking(5);
     const res = await list('', { role: 'interviewer' });
     expect(res.status).toBe(200);
-    expect(ids(res.body)).toEqual([bookingId(1), bookingId(5)]);
+    expect(ids(res.body)).toEqual([1, 2, 3, 4, 5].map(bookingId));
     expectListBody(res.body);
     expect(ops()).toEqual([
-      ['select', R1_MEET_BOOKINGS_OWNER_SELECT],
-      ['eq', 'candidates.owner_id', OWNER],
+      ['select', R1_MEET_BOOKINGS_SELECT],
       ['order', 'start_at', { ascending: true }],
       ['order', 'id', { ascending: true }],
       ['limit', 51],
     ]);
-    expect(R1_MEET_BOOKINGS_OWNER_SELECT).toBe(`${R1_MEET_BOOKINGS_SELECT},candidates!inner(owner_id)`);
+    expect(res.body).toEqual((await list('', { role: 'admin' })).body);
   });
 
-  it("answers 404 to an interviewer for another owner's booking, an unowned one and an unmatched one", async () => {
+  it("shows an interviewer another owner's booking, an unowned one and an unmatched one, as the admin sees it (M056)", async () => {
     addBooking(1);
     addBooking(2, {}, OTHER_OWNER);
     addBooking(3, { candidate_id: null, round_id: null, status: 'unmatched_application', reason: 'application_unknown', recall_bot_id: null });
     addBooking(4, {}, null);
-    expect((await detail(bookingId(1), { role: 'interviewer' })).status).toBe(200);
-    for (const i of [2, 3, 4]) {
+    for (const i of [1, 2, 3, 4]) {
       db.calls = [];
       const res = await detail(bookingId(i), { role: 'interviewer' });
-      expect(res.status, String(i)).toBe(404);
-      expect(res.body).toEqual({ error: 'not_found' });
-      expect(ops()).toEqual([
-        ['select', R1_MEET_BOOKINGS_OWNER_SELECT],
-        ['eq', 'candidates.owner_id', OWNER],
-        ['eq', 'id', bookingId(i)],
-        ['maybeSingle'],
-      ]);
-      // The admin sees it.
-      expect((await detail(bookingId(i), { role: 'admin' })).status).toBe(200);
+      expect(res.status, String(i)).toBe(200);
+      expect(ops()).toEqual([['select', R1_MEET_BOOKINGS_SELECT], ['eq', 'id', bookingId(i)], ['maybeSingle']]);
+      expect(res.body).toEqual((await detail(bookingId(i), { role: 'admin' })).body);
     }
+    // One that does not exist is still 404.
+    const missing = await detail(bookingId(9), { role: 'interviewer' });
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: 'not_found' });
   });
 });
 
@@ -938,10 +931,7 @@ describe('the closed lists', () => {
     expect(R1_MEET_BOOKINGS_SELECT).toBe(
       'id,candidate_id,round_id,status,reason,start_at,end_at,created_at,updated_at,version,source,staff_trial,video_source',
     );
-    expect(R1_MEET_BOOKINGS_OWNER_SELECT).toBe(
-      'id,candidate_id,round_id,status,reason,start_at,end_at,created_at,updated_at,version,source,staff_trial,video_source,'
-        + 'candidates!inner(owner_id)',
-    );
+    expect(R1_MEET_BOOKINGS_SELECT).not.toMatch(/candidates|owner_id/);
     // 0172 (M044 S01): the video sources are its CHECK list, frozen.
     expect([...R1_MEET_BOOKING_VIDEO_SOURCES]).toEqual(inList('chk_r1_meet_bookings_video_source', 'video_source', code0172));
     expect(Object.isFrozen(R1_MEET_BOOKING_VIDEO_SOURCES)).toBe(true);

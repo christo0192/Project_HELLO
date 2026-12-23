@@ -3,9 +3,8 @@
  * used to cost the web or the database more than their answer.
  *
  * `loadCandidateRoleTitle` — the title of the candidate's role, so the page no longer loads the
- * whole roles list to show one title. It follows the roles list's own rule (routes/roles.ts): an
- * interviewer sees a role only if they own it; admin and viewer see every role; a shared viewer
- * (M039) may not read the roles list at all, so gets none. Null whenever the title cannot be stood
+ * whole roles list to show one title. Every staff role sees every role's title (`isOwnerLimited`,
+ * lib/rbac.ts); a shared viewer (M039) may not read the roles list at all, so gets none. Null whenever the title cannot be stood
  * behind (no role, not visible, a failed read): the page then shows no role, as it does today when
  * the role is not in the list. Never rejects.
  *
@@ -14,6 +13,7 @@
  * instead of transferring every turn. Null when the call fails or answers anything but a list of
  * counts: the caller then counts from the turns, as before. Never rejects.
  */
+import { ownerFilterOf } from './rbac.js';
 import { supabase } from './supabase.js';
 
 export interface RoleTitleViewer {
@@ -27,7 +27,8 @@ export async function loadCandidateRoleTitle(roleId: unknown, viewer: RoleTitleV
   if (typeof roleId !== 'string' || roleId === '') return null;
   try {
     let q = supabase.from('roles').select('title').eq('id', roleId);
-    if (viewer.appRole === 'interviewer') q = q.eq('owner_id', viewer.id ?? '');
+    const ownerId = ownerFilterOf(viewer);
+    if (ownerId !== null) q = q.eq('owner_id', ownerId);
     const { data, error } = await q.maybeSingle();
     if (error || !data) return null;
     const title = (data as { title?: unknown }).title;
