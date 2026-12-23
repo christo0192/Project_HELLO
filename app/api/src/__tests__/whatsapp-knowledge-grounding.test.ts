@@ -435,6 +435,7 @@ describe('M057 review fix round (quality M2): on a Call me now turn a number is 
     // Not a tap turn, with knowledge: the length passes, a time for the call does not.
     expect(filterReply('The phone call takes about 10 minutes.', HOURS, JD, CALL, undefined, kText)).toBeNull();
     expect(filterReply('Your call comes 10 minutes from now.', HOURS, JD, CALL, undefined, kText)).toBe('filter_time');
+    expect(filterReply('You will get my call 10 minutes after this.', HOURS, JD, CALL, undefined, kText)).toBe('filter_time');
   });
 });
 

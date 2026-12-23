@@ -1113,7 +1113,7 @@ const TAP_WAIT_WORD = /\b(?:message|messaged|tap|taps|tapped|wait|waiting|baad|b
 /** Review fix round (quality M2): the sentence speaks of the call's length (English and the Hinglish forms). */
 const CALL_LENGTH_WORD = /\b(?:takes?|taking|took|lasts?|lasting|long|duration|length)\b|\b(?:ka|ki|ke)\s+(?:hoga|hogi|hote|hota|hoti|rahega|rahegi)\b|\blag(?:ega|egi|enge|ta|ti|te)\b/i;
 /** When the call comes, not how long it is: "from now", "in 10 minutes", "calling you", "your call comes". */
-const CALL_WHEN = /\bfrom\s+now\b|\b(?:in|within|after)\s+(?:about\s+|around\s+)?(?:\d+|an?|one|two|five|ten|fifteen|twenty|thirty)\s*(?:minutes?|mins?|hours?|hrs?)\b|\b(?:call|ring|phone)(?:ing)?\s+(?:you|aapko|apko)\b|\b(?:my|your|the)\s+call\s+(?:comes|will\s+(?:come|reach|ring|arrive|be\s+(?:in|after|within))|is\s+coming|arrives)\b/i;
+const CALL_WHEN = /\bfrom\s+now\b|\b(?:in|within|after)\s+(?:about\s+|around\s+)?(?:\d+|an?|one|two|five|ten|fifteen|twenty|thirty)\s*(?:minutes?|mins?|hours?|hrs?)\b|\b(?:call|ring|phone)(?:ing)?\s+(?:you|aapko|apko)\b|\b(?:my|your|the)\s+call\s+(?:comes|will\s+(?:come|reach|ring|arrive|be\s+(?:in|after|within))|is\s+coming|arrives)\b|\b(?:get|receive)\s+(?:my|our|the|a)\s+call\b|\b(?:minutes?|mins?|hours?|hrs?)\s+(?:after|from)\s+(?:this|now|my|your)\b/i;
 const TAP_CALL_WORD = /\b(?:call|calls|calling|called|ring|phone|message|messaged|tap|taps|tapped|wait|baad|button)\b|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928|\u092c\u093e\u0926/i;
 
 const CALL_ANOTHER_DAY = /\b((call|ring|phone) you|give you a (call|ring)|calling you)\b[^.!?\n]{0,60}\b(tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal)\b|\bkal\b[^.!?\n]{0,60}\bcall\b|कल[^.!?\n]{0,60}कॉल/i;
@@ -1558,7 +1558,7 @@ export function asksOnlyForPay(text: string): boolean {
   const t = text.slice(0, MAX_MESSAGE_CHARS).replace(CURLY_QUOTES, "'");
   return t.split(PAY_PART_BREAK).map((x) => x.trim()).filter((x) => x !== '')
     // A part that asks nothing ("Hi Lexy", "Before I pick a time") is no other question.
-    .every((x) => PAY_TOPIC.test(x) || PAY_ASK.test(x) || PAY_EXPLICIT.test(x) || PAY_FILLER.test(x.replace(/[?.!।;]+$/, '')) || !candidateAsked(x));
+    .every((x) => PAY_TOPIC.test(x) || PAY_ASK.test(x) || PAY_EXPLICIT.test(x) || PAY_LAKH.test(x) || PAY_FILLER.test(x.replace(/[?.!।;]+$/, '')) || !candidateAsked(x));
 }
 /**
  * Review fix round (quality M1): the turn is about pay alone only when every candidate message since the bot's last
