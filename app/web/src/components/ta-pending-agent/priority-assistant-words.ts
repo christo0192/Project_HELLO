@@ -1,7 +1,7 @@
 /**
  * The Priority assistant's words and timings (M059), apart from the component so the page and the tests share them.
  */
-import type { TaPendingAgentRun, TaPendingBand, TaPendingRunStatus } from '../../lib/ta-pending-agent-types';
+import type { TaPendingAccentMode, TaPendingAgentRun, TaPendingBand, TaPendingRunStatus } from '../../lib/ta-pending-agent-types';
 
 export const POLL_MS = 2_000;
 export const REQUEST_MIN = 3;
@@ -18,6 +18,14 @@ export const ASSISTANT_EXAMPLES: readonly string[] = [
   'Handled the price objection well',
   'Who asked good questions about the role',
 ];
+
+/** Offered only when the server listens to the call for accent (`accent: 'audio'`): it contains the word "accent". */
+export const ASSISTANT_ACCENT_EXAMPLE = 'Clear, neutral accent first (listens to the call)';
+
+/** The examples for the server's accent mode: the accent one only when it will be heard. */
+export function assistantExamples(accent: TaPendingAccentMode | null | undefined): readonly string[] {
+  return accent === 'audio' ? [...ASSISTANT_EXAMPLES, ASSISTANT_ACCENT_EXAMPLE] : ASSISTANT_EXAMPLES;
+}
 
 export const ACTIVE: ReadonlySet<TaPendingRunStatus> = new Set(['reading', 'sorting', 'saving']);
 export const BANDS: readonly TaPendingBand[] = ['high', 'medium', 'low'];

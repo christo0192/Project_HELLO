@@ -1029,7 +1029,7 @@ const ROUTES: Array<[string, string, Handler]> = [
   ...bucketRoutes(),
   // M059: the Candidates page asks whether the TA-pending Priority assistant is on. Off here, so the page
   // draws nothing of it and every existing spec keeps today's Candidates page.
-  ['GET', '/api/ta-pending-agent', () => ok({ enabled: false, pending: 0, running_run_id: null })],
+  ['GET', '/api/ta-pending-agent', () => ok({ enabled: false, pending: 0, running_run_id: null, accent: 'off' })],
   // M057: Bot knowledge. `GET /api/bot-knowledge/overview` answers `{armed: false}` by default (the admin
   // shell reads it), so every existing spec keeps today's sidebar; bot-knowledge.e2e.ts arms it per page.
   ...botKnowledgeRoutes(),

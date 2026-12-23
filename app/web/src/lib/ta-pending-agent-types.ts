@@ -8,11 +8,18 @@ export type TaPendingBand = 'high' | 'medium' | 'low';
 export type TaPendingRunStatus = 'reading' | 'sorting' | 'saving' | 'done' | 'failed';
 export type TaPendingRunError = 'interrupted' | 'model_unavailable' | 'bucket_limit' | 'deadline' | 'internal';
 
+/**
+ * How the server handles a request about accent / MTI (TA_PENDING_AGENT_ACCENT_LENS): `audio` listens to the call
+ * recording (stored results of a voice model), `transcript` reads it from the transcript, `off` does not judge it.
+ */
+export type TaPendingAccentMode = 'audio' | 'transcript' | 'off';
+
 /** `GET /api/ta-pending-agent` (200). A 404 means the switch is off; a 403 a person without a staff role. */
 export interface TaPendingAgentStatus {
   enabled: boolean;
   pending: number;
   running_run_id: string | null;
+  accent: TaPendingAccentMode;
 }
 
 /** `POST /api/ta-pending-agent/runs` (202). */
@@ -40,7 +47,8 @@ export interface TaPendingAgentRow {
 
 export interface TaPendingAgentResult {
   buckets: TaPendingAgentBucket[];
-  left_out: { no_transcript: number; model_failed: number; over_cap: number };
+  /** `no_accent_result`: an accent-only request in audio mode left these out (no listening result yet). */
+  left_out: { no_transcript: number; model_failed: number; over_cap: number; no_accent_result?: number };
   overrode_ai: number;
   rows: TaPendingAgentRow[];
   /** Set when nothing was bucketed (for example a request that is not about sorting): said instead of the bands. */

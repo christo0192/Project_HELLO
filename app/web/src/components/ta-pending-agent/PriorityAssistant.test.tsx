@@ -10,7 +10,7 @@ import { ApiError } from '../../lib/api-client';
 import { resetBucketsForTests } from '../../lib/buckets';
 import type { TaPendingAgentRun } from '../../lib/ta-pending-agent-types';
 import { PriorityAssistant } from './PriorityAssistant';
-import { ASSISTANT_EXAMPLES, POLL_MS } from './priority-assistant-words';
+import { ASSISTANT_ACCENT_EXAMPLE, ASSISTANT_EXAMPLES, POLL_MS, assistantExamples } from './priority-assistant-words';
 
 const m = vi.hoisted(() => ({
   getTaPendingAgent: vi.fn(),
@@ -32,7 +32,7 @@ const OTHER_RUN = 'a0000000-0000-4000-8000-000000000002';
 const HIGH = 'b0000000-0000-4000-8000-000000000001';
 const LOW = 'b0000000-0000-4000-8000-000000000003';
 
-const status = (over: Record<string, unknown> = {}) => ({ enabled: true, pending: 128, running_run_id: null, ...over });
+const status = (over: Record<string, unknown> = {}) => ({ enabled: true, pending: 128, running_run_id: null, accent: 'off', ...over });
 
 const run = (over: Partial<TaPendingAgentRun> = {}): TaPendingAgentRun => ({
   run_id: RUN,
@@ -378,5 +378,43 @@ describe('PriorityAssistant run', () => {
     await within(dialog).findByText('Medium 0');
     await user.click(within(dialog).getByText('Why'));
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('PriorityAssistant accent by audio (M060)', () => {
+  it('offers the accent example only when the server listens to the call', async () => {
+    expect(ASSISTANT_ACCENT_EXAMPLE).toBe('Clear, neutral accent first (listens to the call)');
+    expect(ASSISTANT_ACCENT_EXAMPLE).toContain('accent');
+    expect(assistantExamples('audio')).toEqual([...ASSISTANT_EXAMPLES, ASSISTANT_ACCENT_EXAMPLE]);
+    for (const accent of ['transcript', 'off', undefined, null] as const) expect(assistantExamples(accent)).toEqual(ASSISTANT_EXAMPLES);
+
+    for (const accent of ['off', 'transcript', 'percent', undefined]) {
+      m.getTaPendingAgent.mockResolvedValue(status({ accent }));
+      const view = render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+      const { dialog } = await openPanel();
+      expect(within(dialog).getByRole('button', { name: ASSISTANT_EXAMPLES[0] })).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: ASSISTANT_ACCENT_EXAMPLE })).toBeNull();
+      view.unmount();
+    }
+
+    m.getTaPendingAgent.mockResolvedValue(status({ accent: 'audio' }));
+    render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    const { user, box, dialog } = await openPanel();
+    await user.click(within(dialog).getByRole('button', { name: ASSISTANT_ACCENT_EXAMPLE }));
+    expect(box).toHaveValue(ASSISTANT_ACCENT_EXAMPLE);
+  });
+
+  it('shows the listening note where notes are shown, and counts the candidates left out with no accent result', async () => {
+    const note = 'Accent was sorted by listening to the call recording with a voice model, not from the text.';
+    m.getTaPendingAgent.mockResolvedValue(status({ accent: 'audio' }));
+    m.startTaPendingAgentRun.mockResolvedValue({ run_id: RUN });
+    const answer = doneRun({ accent_lens: true, accent_note: note });
+    answer.result = { ...answer.result!, left_out: { no_transcript: 0, model_failed: 0, over_cap: 0, no_accent_result: 7 } };
+    m.getTaPendingAgentRun.mockResolvedValue(answer);
+    render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    const { user, box, dialog } = await openPanel();
+    await user.type(box, 'Non MTI first{Enter}');
+    expect(await within(dialog).findByText(note)).toBeInTheDocument();
+    expect(within(within(dialog).getByRole('list', { name: 'Left out' })).getByText('7 had no accent result yet')).toBeInTheDocument();
   });
 });
