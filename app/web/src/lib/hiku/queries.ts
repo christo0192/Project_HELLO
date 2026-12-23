@@ -32,6 +32,7 @@ import {
 } from './cache';
 import type { HikuCachedDetail } from './cache';
 import type { HikuChoicesAnswerPayload } from './choices';
+import { refusesPictures } from './picture-drafts';
 import { HIKU_ALREADY_DONE_TEXT, HIKU_COPY, HIKU_PICTURES_ONLY_BODY, refusalText } from './copy';
 import { parsePicturesCard, picturesCardOf } from './pictures';
 import { HikuPoller } from './poller';
@@ -271,8 +272,10 @@ export function useHikuSend(conversationId: string | null, cache: AppQueryClient
         });
         client.setQueryData<HikuCachedDetail>(key, (held) => (held ? afterSend(held, clientMessageId, answer) : held));
       } catch (error) {
+        // A message whose pictures were refused can never succeed on a second try: it leaves no "Not sent" and no Retry
+        // (the page keeps the text and the pictures in the composer instead).
         client.setQueryData<HikuCachedDetail>(key, (held) =>
-          held ? failOptimistic(held, clientMessageId, sendErrorText(error)) : held,
+          held ? (pictures.length > 0 && refusesPictures(error) ? dropOptimistic(held, clientMessageId) : failOptimistic(held, clientMessageId, sendErrorText(error))) : held,
         );
         throw error;
       }

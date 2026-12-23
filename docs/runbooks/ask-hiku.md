@@ -115,6 +115,7 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_REVIEW_DAILY_USD` | 3 | USD of reviews per IST day (about 25). Counted in the global daily figure the chat budget uses. |
 | `HIKU_REVIEW_WAIT_MAX` | 6 | How many candidates one chat reply waits for; a longer list finishes in the background. |
 | `HIKU_REVIEW_SHOW_VERDICT` | off | Show Hiku's verdict and its agreement with Christy. Off: findings, answers, evidence and confidence only. |
+| `HIKU_PICTURES_ENABLED` | off | Pasted pictures (pictures in the composer, `POST/GET/DELETE /conversations/:id/pictures`, and handing them to the model as image blocks). Exactly `true` turns it on. Off: the page does not offer pictures, uploads answer "Pictures are not available right now", the engine sends none. Needs migration 0241, `HIKU_ENGINE=continuous` and a brain whose `/v1/health` says `capabilities.turn_images`. |
 | `HIKU_DIGEST_ENABLED` | off | The daily digest: fixed counts posted once per IST day after 09:00, only in a chat that opted in (`digest_opt_in`, unchecked by default). Independent of `HIKU_REPORTS_ENABLED`. Built (S7). |
 | `HIKU_LIVE_EDITS_ENABLED` | off | Edits to a live agent, each through a card. **Not yet built.** Leave off until asked. |
 | `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job or pause it, through a card. Built (S8); the S10 claims-guard fixes are merged (#610), so it may go on after its own evaluation run (step 7 of section 8). |

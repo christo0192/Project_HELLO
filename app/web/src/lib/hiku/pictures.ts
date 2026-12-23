@@ -6,7 +6,8 @@
  * uses anyway), and written out as a new file. That drops everything in the original that is not pixels (camera
  * make, GPS position, time, a thumbnail inside the file) and keeps the phone's rotation right (the orientation is
  * applied while decoding). A PNG or WebP stays a PNG (screenshots); a JPEG stays a JPEG; a PNG that is still over
- * 5 MB is written once more as a JPEG on white. Over 5 MB after that: refused with a plain sentence. The server
+ * 3.5 MB is written once more as a JPEG on white. Over 3.5 MB after that: refused with a plain sentence (the model API's own
+ * limit is 5 MB and may be counted on the base64 text). The server
  * checks all of it again (real type from the bytes, pixel size, the virus scan), so nothing here is trusted.
  *
  * Decoding and encoding are injected (`PictureCodec`) so the rules run in a test without a browser canvas.
@@ -16,8 +17,12 @@ import type { HikuPictureRef } from './types';
 
 export const PICTURE_MAX_COUNT = 4;
 export const PICTURE_MAX_EDGE = 1568;
-/** The server's cap (lib/hiku/pictures.ts HIKU_PICTURE_MAX_BYTES). */
-export const PICTURE_MAX_BYTES = 5 * 1024 * 1024;
+/** The server's cap (lib/hiku/pictures.ts HIKU_PICTURE_MAX_BYTES). The JPEG fallback below uses the same number. */
+export const PICTURE_MAX_BYTES = 3.5 * 1024 * 1024;
+/** The pictures of one message together (the server's HIKU_PICTURES_MESSAGE_MAX_BYTES): checked before anything is uploaded. */
+export const PICTURES_MESSAGE_MAX_BYTES = 12 * 1024 * 1024;
+/** A picture whose decoded size is beyond this many pixels is refused before anything is drawn. */
+export const PICTURE_MAX_DECODED_PIXELS = 100_000_000;
 /** A file bigger than this is not even decoded (a raw photo or a screenshot of a huge display). */
 export const PICTURE_MAX_INPUT_BYTES = 40 * 1024 * 1024;
 export const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
@@ -91,13 +96,14 @@ export async function preparePicture(file: File, codec: PictureCodec = browserCo
   try {
     decoded = await codec.decode(file);
     if (!(decoded.width >= 1 && decoded.height >= 1)) return fail('unreadable');
+    if (decoded.width * decoded.height > PICTURE_MAX_DECODED_PIXELS) return fail('tooLarge');
     const { width, height } = fitEdge(decoded.width, decoded.height);
     const keepJpeg = file.type === 'image/jpeg';
-    let blob = await codec.encode(decoded.source, width, height, keepJpeg ? 'image/jpeg' : 'image/png', 0.9, keepJpeg ? '#ffffff' : null);
+    let blob = await codec.encode(decoded.source, width, height, keepJpeg ? 'image/jpeg' : 'image/png', 0.9, keepJpeg ? 'white' : null);
     if (!blob) return fail('unreadable');
     let type: PictureType = keepJpeg ? 'image/jpeg' : 'image/png';
     if (blob.size > PICTURE_MAX_BYTES && type === 'image/png') {
-      blob = await codec.encode(decoded.source, width, height, 'image/jpeg', 0.85, '#ffffff');
+      blob = await codec.encode(decoded.source, width, height, 'image/jpeg', 0.85, 'white');
       type = 'image/jpeg';
     }
     if (!blob) return fail('unreadable');

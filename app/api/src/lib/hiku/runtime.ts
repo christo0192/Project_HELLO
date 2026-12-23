@@ -74,7 +74,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_READS_ENABLED, process.env.HIKU_WRITES_ENABLED, process.env.HIKU_LIVE_EDITS_ENABLED,
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
-  process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
+  process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED, process.env.HIKU_PICTURES_ENABLED,
   process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
   process.env.HIKU_REVIEW_WAIT_MAX, process.env.HIKU_REVIEW_SHOW_VERDICT,
   process.env.HIKU_ENGINE, process.env.HIKU_EFFORT, process.env.HIKU_CONTINUOUS_MAX_MS, process.env.HIKU_CONTINUOUS_MAX_USD,
@@ -311,6 +311,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   let pictureStore: HikuPictureStore | null = null;
   const pictures: HikuPictureStore = {
     insert: (r) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).insert(r),
+    expireUnclaimed: (c, o) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).expireUnclaimed(c, o),
+    deleteUnclaimed: (id, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).deleteUnclaimed(id, o, c),
+    markRefused: (ids, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).markRefused(ids, o, c),
     countPending: (c, o) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).countPending(c, o),
     claim: (ids, o, c, m) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).claim(ids, o, c, m),
     release: (ids, o, c, m) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).release(ids, o, c, m),

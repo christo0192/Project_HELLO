@@ -397,7 +397,8 @@ export class BrainTurnClient implements HikuTurnDriver {
       try {
         response = await this.fetchImpl(`${this.url}/v1/turn`, {
           method: 'POST',
-          headers: { authorization: `Bearer ${this.secret}`, 'content-type': 'application/json', accept: 'application/x-ndjson' },
+          // The header tells the brain this request may be large (pictures): without it the brain holds the body to its small cap.
+          headers: { authorization: `Bearer ${this.secret}`, 'content-type': 'application/json', accept: 'application/x-ndjson', ...(input.images && input.images.length > 0 ? { 'x-hiku-images': '1' } : {}) },
           body: JSON.stringify({
             request_id: input.requestId,
             system_prompt: input.system,

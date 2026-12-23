@@ -38,9 +38,9 @@ import { cancelUpload, refuseUpload, startUpload, useHikuUpload } from '../lib/h
 import type { HikuCachedDetail } from '../lib/hiku/cache';
 import { HIKU_AGENT_MISSING, HIKU_COPY, HIKU_PICTURE_TEXT, HIKU_PICTURES_ONLY_BODY, HIKU_UPLOAD_TEXT, STICKY_REFUSALS, refusalText } from '../lib/hiku/copy';
 // M047 pasted pictures: the composer's drafts, their upload and the card a message carries.
-import { usePictureDrafts } from '../lib/hiku/picture-drafts';
-import { PictureUploadError, uploadDraftPictures } from '../lib/hiku/picture-send';
-import { parsePicturesCard, picturesCardOf } from '../lib/hiku/pictures';
+import { refusesPictures, usePictureDrafts, type DraftPicture } from '../lib/hiku/picture-drafts';
+import { PictureUploadError, reuploadPictures, uploadDraftPictures } from '../lib/hiku/picture-send';
+import { parsePicturesCard, picturesCardOf, PICTURES_MESSAGE_MAX_BYTES } from '../lib/hiku/pictures';
 import { saveDigestOptIn, useDigestOnOpen } from '../lib/hiku/digest';
 import {
   activeTurnKey,
@@ -191,10 +191,11 @@ export function AskHikuPage() {
   const upload = useHikuUpload(conversationId);
   // M047 pasted pictures: the pictures waiting in the composer (up to 4), uploaded when the message is sent.
   const drafts = usePictureDrafts();
-  const composerPictures = {
+  // HIKU_PICTURES_ENABLED: the health read says whether the composer offers pictures at all.
+  const composerPictures = health.data?.pictures_available !== true ? undefined : {
     items: drafts.items,
     onAdd: drafts.add,
-    onRemove: drafts.remove,
+    onRemove: (key: string) => removePicture(key),
     error: drafts.error,
     announcement: drafts.announcement,
   };
@@ -318,15 +319,46 @@ export function AskHikuPage() {
     }
   };
 
-  /** A message in an open chat. */
-  const sendInChat = async (value: string, retryPictures?: readonly HikuPictureRef[]) => {
-    // A retry of an earlier message sends that message's own pictures; the composer's pictures are not touched.
-    const picked = retryPictures === undefined ? drafts.ready() : [];
+  /** The composer's pictures that go with this send, as long as the whole fits in one message; else null (said under the thumbnails). */
+  const picturesToSend = (): DraftPicture[] | null => {
+    const picked = drafts.ready();
+    if (picked.reduce((n, d) => n + (d.file?.size ?? 0), 0) > PICTURES_MESSAGE_MAX_BYTES) {
+      drafts.setError(HIKU_PICTURE_TEXT.tooMuch);
+      return null;
+    }
+    return picked;
+  };
+
+  /** Take back a picture that was uploaded and is not going to be sent (best effort: the server drops it after an hour anyway). */
+  const forgetPicture = (draft: DraftPicture | undefined) => {
+    if (draft?.uploaded) void api.hikuDeletePicture(draft.uploaded.conversationId, draft.uploaded.ref.id).catch(() => undefined);
+  };
+  const removePicture = (key: string) => {
+    forgetPicture(drafts.items.find((d) => d.key === key));
+    drafts.remove(key);
+  };
+
+  /**
+   * A message in an open chat. `retry` is an earlier message of this chat sent again: its pictures are fetched (the
+   * browser still holds them, or the server answers), uploaded as new ones, and sent; if one is gone, nothing is sent and
+   * the page says so. The composer's own pictures are not touched by a retry.
+   */
+  const sendInChat = async (value: string, retry?: readonly HikuPictureRef[]) => {
+    const picked = retry === undefined ? picturesToSend() : [];
+    if (picked === null) return;
     setText('');
     setSending(true);
     try {
-      let refs: readonly HikuPictureRef[] = retryPictures ?? [];
-      if (picked.length > 0 && conversationId) {
+      let refs: readonly HikuPictureRef[] = [];
+      if (retry !== undefined && retry.length > 0 && conversationId) {
+        try {
+          refs = await reuploadPictures(conversationId, retry);
+        } catch (error) {
+          drafts.setError(error instanceof PictureUploadError ? error.text : HIKU_PICTURE_TEXT.failed);
+          setText(value);
+          return;
+        }
+      } else if (picked.length > 0 && conversationId) {
         // Pictures first (each is uploaded into this chat), then the message that names them. A refused upload keeps
         // the text and every picture where they were, with the reason under the thumbnails.
         try {
@@ -336,9 +368,28 @@ export function AskHikuPage() {
           setText(value);
           return;
         }
-        drafts.clear();
       }
-      await sender.send(value, refs);
+      try {
+        await sender.send(value, refs);
+        if (retry === undefined) drafts.clear();
+      } catch (error) {
+        if (refs.length > 0 && refusesPictures(error)) {
+          // The server refused the pictures themselves: no Retry could ever work. The text and the pictures stay in the
+          // composer (to be uploaded again), with the server's sentence.
+          noteRefusal(error);
+          if (retry === undefined) {
+            drafts.setError(sendErrorText(error));
+            drafts.forgetUploads();
+            setText(value);
+          } else {
+            drafts.setError(sendErrorText(error));
+          }
+        } else {
+          // Retryable: the failed message in the log carries the pictures (already uploaded); the composer lets go.
+          if (retry === undefined) drafts.clear();
+          throw error;
+        }
+      }
     } catch (error) {
       noteRefusal(error);
     } finally {
@@ -352,7 +403,11 @@ export function AskHikuPage() {
     setSending(true);
     setHomeError(null);
     // M047 pasted pictures: the ones ready now go into the new chat once it exists, before the message that names them.
-    const picked = drafts.ready();
+    const picked = picturesToSend();
+    if (picked === null) {
+      setSending(false);
+      return;
+    }
     // The character shrinks into the new chat's waiting row (a View Transition where the browser has
     // one and motion is allowed; otherwise the row simply appears).
     // Never after the chat has opened (a transition's update runs a frame later).
@@ -419,6 +474,16 @@ export function AskHikuPage() {
         if (refs.length > 0) drafts.clear();
       } catch (error) {
         noteRefusal(error);
+        if (refs.length > 0 && refusesPictures(error)) {
+          // The pictures themselves were refused: no Retry could work. The chat opens empty, the text and the pictures stay
+          // in the composer (to be uploaded again) with the server's sentence.
+          drafts.setError(sendErrorText(error));
+          drafts.forgetUploads();
+          over = true;
+          void cache.client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+          navigate(`/ask-hiku/${encodeURIComponent(conversation.id)}`);
+          return;
+        }
         const now = new Date().toISOString();
         cache.client.setQueryData<HikuCachedDetail>(key, failOptimistic(addOptimistic(seed, clientMessageId, shown, now, pictureCard), clientMessageId, sendErrorText(error)));
         if (refs.length > 0) drafts.clear();

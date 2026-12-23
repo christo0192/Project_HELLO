@@ -6,7 +6,7 @@
 
 export const HIKU_PICTURE_TEXT = Object.freeze({
   unsupported: 'I can look at PNG, JPEG or WebP pictures.',
-  tooLarge: 'That picture is over 5 MB, even after shrinking it. Try a smaller screenshot.',
+  tooLarge: 'That picture is over 3.5 MB, even after shrinking it. Try a smaller screenshot.',
   dimensions: 'That picture is too big in pixels. Try a smaller screenshot.',
   infected: "That picture didn't pass the virus check, so I didn't keep it.",
   notScanned: "I couldn't check that picture for viruses right now, so I didn't keep it. Try again in a few minutes.",
@@ -16,6 +16,7 @@ export const HIKU_PICTURE_TEXT = Object.freeze({
   notFound: 'One of those pictures is no longer here. Add it again.',
   archived: 'This chat is archived. Start a new chat to add a picture.',
   unavailable: 'Pictures are not available right now.',
+  gone: 'This picture is no longer available.',
 });
 
 /** The body of a message that holds pictures and no words. The page shows the pictures alone; the model reads this line. */
@@ -27,6 +28,7 @@ export const HIKU_PICTURES_ONLY_BODY = '(Pictures only, no text.)';
  */
 export const HIKU_PICTURE_NOTICE = Object.freeze({
   brainNotReady: "Pictures aren't available yet, so I'm reading your message without them.",
+  refused: "I couldn't use your pictures, so I'm reading your message without them.",
   readFailed: "I couldn't load your pictures just now, so I'm reading your message without them.",
   engine: 'Pictures need the current engine, so I read your message without them.',
 });

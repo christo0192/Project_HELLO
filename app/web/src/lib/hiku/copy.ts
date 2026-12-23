@@ -290,7 +290,7 @@ export const HIKU_PICTURE_TEXT = Object.freeze({
   // server: unsupported
   unsupported: 'I can look at PNG, JPEG or WebP pictures.',
   // server: tooLarge
-  tooLarge: 'That picture is over 5 MB, even after shrinking it. Try a smaller screenshot.',
+  tooLarge: 'That picture is over 3.5 MB, even after shrinking it. Try a smaller screenshot.',
   // server: infected
   infected: "That picture didn't pass the virus check, so I didn't keep it.",
   // server: notScanned
@@ -307,6 +307,8 @@ export const HIKU_PICTURE_TEXT = Object.freeze({
   archived: 'This chat is archived. Start a new chat to add a picture.',
   // server: unavailable
   unavailable: 'Pictures are not available right now.',
+  /** NEW: a message's picture was removed (a candidate erasure) or cannot be read. */
+  gone: 'This picture is no longer available.',
   /** NEW: the browser could not read the file as a picture. */
   unreadable: "I couldn't read that picture. Try another one.",
   /** NEW: 429 on an upload or a read. */
@@ -329,7 +331,7 @@ export const HIKU_PICTURE_TEXT = Object.freeze({
   startingLabel: (n: number) => (n === 1 ? '1 picture' : `${n} pictures`),
   /** NEW: while a message's picture loads, and when it cannot. */
   loading: 'Loading picture…',
-  notLoaded: "This picture couldn't be loaded.",
+  notLoaded: 'This picture is no longer available.',
   /** NEW: the larger view. */
   viewTitle: (n: number, total: number) => `Picture ${n} of ${total}`,
   /** NEW: the picture button's description. */

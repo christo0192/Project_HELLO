@@ -58,7 +58,7 @@ describe('Composer pictures', () => {
     expect(document.querySelector('[data-hiku-picture-status]')?.textContent).toMatch(/^Picture \d of 2 added\.$/);
   });
 
-  it('paste: a picture on the clipboard is added and nothing is typed; a clipboard with text keeps its text paste', async () => {
+  it('paste: a picture on the clipboard is added and nothing is typed; a clipboard with text pastes the text only (spreadsheet cells arrive with a picture of them)', async () => {
     render(<Harness onSend={vi.fn()} />);
     const box = screen.getByRole('textbox', { name: 'Message to Hiku' });
     const imageOnly = { files: [png()], getData: () => '', types: ['Files'] };
@@ -67,7 +67,9 @@ describe('Composer pictures', () => {
     expect(await screen.findByRole('img', { name: 'Picture 1 of 1' })).toBeInTheDocument();
     const withText = { files: [png('b.png')], getData: (t: string) => (t === 'text/plain' ? 'some cells' : ''), types: ['Files', 'text/plain'] };
     expect(fireEvent.paste(box, { clipboardData: withText })).toBe(true);
-    await waitFor(() => expect(screen.getAllByRole('img')).toHaveLength(2));
+    // No second picture: the text paste stands alone.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getAllByRole('img')).toHaveLength(1);
   });
 
   it('drop: files dropped on the box are added; a drop without files is left alone', async () => {

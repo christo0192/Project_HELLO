@@ -1287,6 +1287,9 @@ export const api = {
   /** M047 pasted pictures: a stored picture's bytes (the page's own sign-in; the chat's owner only). */
   hikuPicture: (conversationId: string, pictureId: string, signal?: AbortSignal) =>
     apiClient.requestFile(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { signal }),
+  /** M047 pasted pictures: take back a picture no message carries (the owner only; 204). */
+  hikuDeletePicture: (conversationId: string, pictureId: string) =>
+    request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { method: 'DELETE' }),
   /** Archive a chat (409 `busy_conversation` while a turn is active). */
   hikuArchiveConversation: (conversationId: string) =>
     request<HikuArchiveResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/archive`, { method: 'POST' }),

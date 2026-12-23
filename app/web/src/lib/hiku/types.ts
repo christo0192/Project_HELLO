@@ -262,6 +262,8 @@ export interface HikuHealthResponse {
   unresolved_actions?: number;
   /** Whether the daily digest exists on this server (HIKU_DIGEST_ENABLED). Absent on older APIs: no. */
   digest_available?: boolean;
+  /** HIKU_PICTURES_ENABLED: the page offers pictures only when this is true. */
+  pictures_available?: boolean;
 }
 
 /* ── Confirmation cards and confirm / decline (design section 4) ──────── */

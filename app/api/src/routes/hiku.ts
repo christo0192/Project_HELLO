@@ -387,6 +387,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         // this chat's or not there reads as not found (a Retry may take pictures an earlier message of the chat carried).
         pictureCard = null;
         if (pictureIds.length > 0) {
+          // Off (HIKU_PICTURES_ENABLED): the same sentence a missing table gives; nothing is stored or claimed.
+          if (!rt.config.picturesEnabled) return fail(res, 503, 'pictures_unavailable', HIKU_PICTURE_TEXT.unavailable);
           let refs: Awaited<ReturnType<typeof rt.pictures.claim>>;
           try {
             refs = await rt.pictures.claim(pictureIds, user.id, c.id, clientMessageId);
@@ -406,7 +408,12 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
         try {
           stored = await rt.store.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: text, ...(answerCardData || pictureCard ? { card: answerCardData ?? pictureCard } : {}), clientMessageId });
         } catch (err) {
-          if (pictureIds.length > 0) await rt.pictures.release(pictureIds, user.id, c.id, clientMessageId).catch(() => undefined);
+          // Let go of the pictures only when no message with this client id was stored (the append may have succeeded
+          // although its answer was lost: that message still carries them).
+          if (pictureIds.length > 0) {
+            const stored = await rt.chats.messageByClientId(c.id, clientMessageId).catch(() => ({ id: 'unknown', seq: 0 }));
+            if (!stored) await rt.pictures.release(pictureIds, user.id, c.id, clientMessageId).catch(() => undefined);
+          }
           throw err;
         }
         // An answer's words are the server's: the page shows them in place of its preview.
@@ -671,7 +678,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
   router.get('/health', async (req, res) => {
     try {
       // S7 follow-up: whether the daily digest exists here at all (HIKU_DIGEST_ENABLED).
-      res.json({ enabled: true, ...(await rt.status(req.authUser!.id)), digest_available: rt.config.digestEnabled === true });
+      res.json({ enabled: true, ...(await rt.status(req.authUser!.id)), digest_available: rt.config.digestEnabled === true, pictures_available: rt.config.picturesEnabled === true });
     } catch {
       serverError(res);
     }

@@ -294,24 +294,30 @@ test('the logger writes only its fixed field names', () => {
   assert.deepEqual(Object.keys(JSON.parse(lines[0])).sort(), ['code', 'event', 'request_id', 't']);
 });
 
-test('pictures: health advertises turn_images, and the turn route reads a larger body only when it carries pictures', async () => {
+test('pictures: health advertises turn_images; the large body is read only for a request that says it carries pictures', async () => {
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(60_000, 1)]).toString('base64');
   const base = { request_id: 'req-turn-0001', system_prompt: 'S', prompt: 'p', tools: [], session: null, max_usd: 1, timeout_ms: 60000 };
+  const PICS = { 'x-hiku-images': '1' };
   const brain = await startBrain({ envOverrides: { HIKU_BRAIN_TURN_ENABLED: 'true' }, overrides: { turn: { enabled: true, maxMs: 600000, stallMs: 45000, configDir: 'per_run', maxBodyBytes: 4096, machineId: 'local' } } });
   try {
     const health = (await brain.request('GET', '/v1/health', { headers: AUTH })).json;
     assert.deepEqual(health.capabilities, { turn_images: true });
-    // No pictures: the text-only cap still holds.
+    // No header: the text-only cap holds, whatever the body carries; refused by its declared length before parsing.
     const text = await brain.request('POST', '/v1/turn', { headers: AUTH, body: { ...base, prompt: 'x'.repeat(5000) } });
     assert.equal(text.status, 413);
     assert.equal(text.json.detail, 'body_too_large');
-    // With a picture the body may be bigger than that cap; it reaches the body check (here refused for its empty tool list).
-    const pictured = await brain.request('POST', '/v1/turn', { headers: AUTH, body: { ...base, prompt: 'x'.repeat(5000), images: [{ media_type: 'image/png', data: png }] } });
+    const sneaky = await brain.request('POST', '/v1/turn', { headers: AUTH, body: { ...base, prompt: 'x'.repeat(5000), images: [{ media_type: 'image/png', data: png }] } });
+    assert.equal(sneaky.status, 413, 'pictures without the header are held to the small cap too');
+    // With the header: a larger body is read and reaches the body check (here refused for its empty tool list).
+    const pictured = await brain.request('POST', '/v1/turn', { headers: { ...AUTH, ...PICS }, body: { ...base, prompt: 'x'.repeat(5000), images: [{ media_type: 'image/png', data: png }] } });
     assert.equal(pictured.status, 400);
     assert.equal(pictured.json.detail, 'tools_invalid');
+    // The header with no picture in the body: still held to the small cap after parsing.
+    const liar = await brain.request('POST', '/v1/turn', { headers: { ...AUTH, ...PICS }, body: { ...base, prompt: 'x'.repeat(5000) } });
+    assert.equal(liar.status, 413);
     // A bad picture is refused by name.
     const tools = [{ name: 'agents__list', description: 'Lists agents.', input_schema: { type: 'object' } }];
-    const bad = await brain.request('POST', '/v1/turn', { headers: AUTH, body: { ...base, tools, images: [{ media_type: 'image/gif', data: png }] } });
+    const bad = await brain.request('POST', '/v1/turn', { headers: { ...AUTH, ...PICS }, body: { ...base, tools, images: [{ media_type: 'image/gif', data: png }] } });
     assert.equal(bad.json.detail, 'images_invalid');
     assert.ok(!brain.logs.join('').includes(png.slice(0, 40)), 'the picture never reaches a log line');
   } finally { await brain.stop(); }

@@ -14,6 +14,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import request from 'supertest';
+import { crc32, deflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.js';
 import type { AuthUser, TokenVerifier } from '../lib/auth.js';
@@ -67,11 +68,30 @@ const scanner: Scanner = {
   async scan(buffer) {
     const text = buffer.toString('latin1');
     if (text.includes('HIKU-TEST-INFECTED')) return { safe: false, status: 'infected', detail: '' };
+    if (text.includes('HIKU-TEST-STALE')) return { safe: false, status: 'scanner_signatures_stale', detail: 'clamav db is 9 days old' };
     return { safe: true, status: 'clean', detail: '' };
   },
 };
 
 const TABLE = tableThreeRows();
+/** A structurally whole PNG whose compressed pixel data (a stored deflate block) holds `marker`, for the scanner double. */
+function stampedPng(marker: string): Buffer {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(8, 0);
+  ihdr.writeUInt32BE(8, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.from(marker), { level: 0 })), chunk('IEND', Buffer.alloc(0))]);
+}
+const stalePicture = (): Buffer => stampedPng('HIKU-TEST-STALE');
 const NOTE = noteWithOrder();
 
 interface Built {
@@ -84,14 +104,14 @@ interface Built {
 const runtimes: HikuRuntimeHandle[] = [];
 const servers: http.Server[] = [];
 
-async function build(opts: { engine?: 'step' | 'continuous'; imageSupport?: boolean; script?: ConstructorParameters<typeof ScriptedTurnDriver>[0] } = {}): Promise<Built> {
+async function build(opts: { engine?: 'step' | 'continuous'; imageSupport?: boolean; switchOff?: boolean; script?: ConstructorParameters<typeof ScriptedTurnDriver>[0] } = {}): Promise<Built> {
   const mem = new MemoryHikuStore();
   const pictures = new MemoryHikuPictureStore(mem);
   const turnDriver = new ScriptedTurnDriver(opts.script ?? []);
   turnDriver.imageSupport = opts.imageSupport !== false;
   let port = 0;
   const rt = createHikuRuntime({
-    env: { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: `${ADMIN_ID},${INT_ID},${INT2_ID}`, ...(opts.engine === 'continuous' ? { HIKU_ENGINE: 'continuous' } : {}) },
+    env: { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: `${ADMIN_ID},${INT_ID},${INT2_ID}`, ...(opts.switchOff ? {} : { HIKU_PICTURES_ENABLED: 'true' }), ...(opts.engine === 'continuous' ? { HIKU_ENGINE: 'continuous' } : {}) },
     makeStore: () => mem,
     makeChatStore: () => new MemoryHikuChatStore(mem),
     makePictureStore: () => pictures,
@@ -188,9 +208,9 @@ describe('POST /api/hiku/conversations/:id/pictures', () => {
     const big = await upload(b.app, id, { body: Buffer.concat([TABLE.subarray(0, 33), Buffer.alloc(HIKU_PICTURE_MAX_BYTES + 1)]) });
     expect(big.status).toBe(413);
     expect(big.body.error).toEqual({ code: 'picture_too_large', message: HIKU_PICTURE_TEXT.tooLarge });
-    const infected = await upload(b.app, id, { body: Buffer.concat([TABLE.subarray(0, TABLE.length - 12), Buffer.from('HIKU-TEST-INFECTED'), TABLE.subarray(TABLE.length - 12)]) });
-    // The marker sits inside the picture's bytes before IEND: the scanner double refuses it; the type check would too.
-    expect([422]).toContain(infected.status);
+    const infected = await upload(b.app, id, { body: stampedPng('HIKU-TEST-INFECTED') });
+    expect(infected.status).toBe(422);
+    expect(infected.body.error).toEqual({ code: 'not_clean', reason: 'infected', message: HIKU_PICTURE_TEXT.infected });
     expect(b.pictures.pictures.size).toBe(0);
     const twoFiles = await as(request(b.app).post(`/api/hiku/conversations/${id}/pictures`), T.int)
       .attach('file', TABLE, { filename: 'a.png', contentType: 'image/png' }).attach('file', NOTE, { filename: 'b.png', contentType: 'image/png' });
@@ -238,6 +258,89 @@ describe('POST /api/hiku/conversations/:id/pictures', () => {
   });
 });
 
+describe('the switch, the generic scanner answer, expiry and taking a picture back', () => {
+  it('S7: off (the default), the page is not offered pictures, uploads and reads answer 404, a message naming pictures is "not available", text works', async () => {
+    const b = await build({ switchOff: true });
+    const id = await newChat(b.app);
+    expect((await upload(b.app, id, { body: TABLE })).status).toBe(404);
+    expect((await as(request(b.app).get(`/api/hiku/conversations/${id}/pictures/${cid()}`), T.int)).status).toBe(404);
+    expect((await as(request(b.app).delete(`/api/hiku/conversations/${id}/pictures/${cid()}`), T.int)).status).toBe(404);
+    const named = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: cid(), picture_ids: [cid()] });
+    expect(named.status).toBe(503);
+    expect(named.body.error).toEqual({ code: 'pictures_unavailable', message: HIKU_PICTURE_TEXT.unavailable });
+    expect(b.mem.messagesOf(id)).toHaveLength(0);
+    expect((await as(request(b.app).get('/api/hiku/health'), T.int)).body.pictures_available).toBe(false);
+    const text = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: cid(), text: 'hello' });
+    expect(text.status).toBe(202);
+    await waitTurn(b, text.body.turn_id);
+    const on = await build();
+    expect((await as(request(on.app).get('/api/hiku/health'), T.int)).body.pictures_available).toBe(true);
+  });
+
+  it('a scanner problem is told to the user as one generic answer; what the scanner said stays out of the response', async () => {
+    const b = await build();
+    const id = await newChat(b.app);
+    const res = await upload(b.app, id, { body: stalePicture() });
+    expect(res.status).toBe(422);
+    expect(res.body.error).toEqual({ code: 'not_clean', reason: 'scanner_error', message: HIKU_PICTURE_TEXT.notScanned });
+    expect(JSON.stringify(res.body)).not.toMatch(/signature|clamav|stale/i);
+    expect(b.pictures.pictures.size).toBe(0);
+  });
+
+  it('S3: pictures nobody sent for an hour are dropped when the chat counts its waiting ones, so they cannot lock it', async () => {
+    const b = await build();
+    const id = await newChat(b.app);
+    for (let i = 0; i < 8; i += 1) expect((await upload(b.app, id, { body: TABLE })).status).toBe(201);
+    expect((await upload(b.app, id, { body: TABLE })).status).toBe(409);
+    for (const p of b.pictures.pictures.values()) p.createdAtMs -= 61 * 60 * 1000;
+    const after = await upload(b.app, id, { body: TABLE });
+    expect(after.status).toBe(201);
+    expect(b.pictures.pictures.size).toBe(1);
+  });
+
+  it('S3: the owner takes back an unsent picture (204); a sent one, another user\'s, another chat\'s and a missing one are the same 404', async () => {
+    const b = await build();
+    const id = await newChat(b.app);
+    const other = await newChat(b.app);
+    const unsent = (await upload(b.app, id, { body: TABLE })).body.picture.id as string;
+    const sent = (await upload(b.app, id, { body: NOTE })).body.picture.id as string;
+    await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: cid(), picture_ids: [sent] });
+    const del = (cid_: string, pid: string, token = T.int) => as(request(b.app).delete(`/api/hiku/conversations/${cid_}/pictures/${pid}`), token);
+    expect((await del(id, sent)).status).toBe(404);
+    expect((await del(id, unsent, T.int2)).status).toBe(404);
+    expect((await del(id, unsent, T.admin)).status).toBe(404);
+    expect((await del(other, unsent)).status).toBe(404);
+    expect((await del(id, cid())).status).toBe(404);
+    expect((await del(id, 'not-a-uuid')).status).toBe(404);
+    expect(b.pictures.pictures.has(unsent)).toBe(true);
+    const ok = await del(id, unsent);
+    expect(ok.status).toBe(204);
+    expect(b.pictures.pictures.has(unsent)).toBe(false);
+    expect(b.pictures.pictures.has(sent)).toBe(true);
+    expect((await del(id, unsent)).status).toBe(404);
+  });
+
+  it('S3: a message whose append failed after the claim lets go of its pictures, but one that WAS stored keeps them', async () => {
+    const b = await build();
+    const id = await newChat(b.app);
+    const a = (await upload(b.app, id, { body: TABLE })).body.picture.id as string;
+    const client = cid();
+    b.mem.failOn.add('append_message');
+    const failed = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: client, picture_ids: [a] });
+    expect(failed.status).toBe(500);
+    expect(b.pictures.pictures.get(a)?.claimedBy).toBeNull();
+    b.mem.failOn.delete('append_message');
+    // Retry-then-refused: sent once, then another message names the same picture: refused, and nothing it does can free it.
+    const first = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: cid(), picture_ids: [a] });
+    expect(first.status).toBe(202);
+    await waitTurn(b, first.body.turn_id);
+    const second = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: cid(), picture_ids: [a] });
+    expect(second.status).toBe(422);
+    expect(second.body.error.code).toBe('picture_not_found');
+    expect(b.pictures.pictures.get(a)?.claimedBy).not.toBeNull();
+  });
+});
+
 describe('GET /api/hiku/conversations/:id/pictures/:pictureId', () => {
   it('answers the owner the stored bytes with private headers, and everyone else the same 404', async () => {
     const b = await build();
@@ -254,6 +357,7 @@ describe('GET /api/hiku/conversations/:id/pictures/:pictureId', () => {
     expect(mine.headers['content-type']).toBe('image/png');
     expect(mine.headers['cache-control']).toBe('private, no-store');
     expect(mine.headers['x-content-type-options']).toBe('nosniff');
+    expect(mine.headers['cross-origin-resource-policy']).toBe('same-origin');
     expect(mine.headers['content-security-policy']).toContain("default-src 'none'");
     expect(mine.headers['content-disposition']).toBe('inline; filename="picture"');
     // Everyone else, and every wrong address, gets the same answer as a picture that does not exist.
@@ -348,7 +452,7 @@ describe('POST /api/hiku/conversations/:id/messages with picture_ids', () => {
     expect(b.mem.messagesOf(id)).toHaveLength(0);
     expect(b.pictures.pictures.get(a)?.claimedBy).toBeNull();
     // Together over 16 MiB: refused, the pictures wait again.
-    const heavy = [0, 1, 2, 3].map(() => Buffer.alloc(4.5 * 1024 * 1024, 1));
+    const heavy = [0, 1, 2, 3].map(() => Buffer.alloc(3.2 * 1024 * 1024, 1)); // each under the 3.5 MiB cap, together over 12 MiB
     const ids: string[] = [];
     for (const h of heavy) {
       const stored = await b.pictures.insert({ conversationId: id, ownerId: INT_ID, mime: 'image/png', bytes: h.length, width: 100, height: 100, sha256: 'b'.repeat(64), data: h });

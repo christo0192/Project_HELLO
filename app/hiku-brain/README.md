@@ -123,9 +123,9 @@ standard input, as in step 4.
 ## Pictures (pasted pictures, M047)
 
 `POST /v1/turn` takes an optional `images` list: up to 4 of `{"media_type": "image/png" | "image/jpeg" | "image/webp",
-"data": "<base64>"}`, each at most 5 MiB decoded and 16 MiB together; the type must match the picture's first bytes
+"data": "<base64>"}`, each at most 3.5 MiB decoded and 12 MiB together; the type must match the picture's first bytes
 (the API has already checked the whole file; this is the second lock). A request with pictures may be larger than the
-usual 8 MiB cap (the body is read up to 30 MiB, and held to 8 MiB again when it carries no picture).
+usual 8 MiB cap (the body is read up to 25 MiB only when the request carries the header `x-hiku-images: 1`, which the API sets when pictures are present; every other request is held to 8 MiB before parsing).
 
 A run with pictures adds `--input-format stream-json` to the argv (nothing else changes) and its stdin is ONE line: a
 `user` message whose content is the image blocks in the order given, then the text. A run without pictures is exactly

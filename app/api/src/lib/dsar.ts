@@ -919,6 +919,15 @@ export async function deleteDSAR(
   if (hikuSessionErr && hikuSessionErrCode !== 'PGRST202' && hikuSessionErrCode !== '42883') return changeLogFailed('hiku_session_erase_error');
   deletedEntities.push(`hiku_sessions_erased:${typeof sessionsErased === 'number' ? sessionsErased : 0}`);
 
+  // 0241 (Ask Hiku pasted pictures): a pasted screenshot may show the person, and a picture cannot be selected by person
+  // (it carries no HIKU id), so, as with the sessions above, EVERY stored picture goes. A message whose picture is gone
+  // shows "This picture is no longer available". Fails closed like the sessions. A missing function means 0241 is not
+  // applied yet, so no picture exists: 0, not a failure.
+  const { data: picturesErased, error: hikuPictureErr } = await client.rpc('hiku_pictures_erase_all');
+  const hikuPictureErrCode = (hikuPictureErr as { code?: string } | null)?.code;
+  if (hikuPictureErr && hikuPictureErrCode !== 'PGRST202' && hikuPictureErrCode !== '42883') return changeLogFailed('hiku_picture_erase_error');
+  deletedEntities.push(`hiku_pictures_erased:${typeof picturesErased === 'number' ? picturesErased : 0}`);
+
   // Finally, delete the candidate
   const { error: candidateErr } = await client
     .from('candidates')

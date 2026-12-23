@@ -27,8 +27,8 @@ import { noteWithOrder, tableThreeRows } from '../../../../scripts/hiku-eval/fix
 
 const PROMPT = { text: 'You are Hiku (continuous test prompt).\n', sha: sha256Hex('You are Hiku (continuous test prompt).\n') };
 
-function setup(script: ScriptedTurn[], opts: { imageSupport?: boolean; noPictureStore?: boolean } = {}) {
-  const config = hikuTestConfig({ HIKU_ENGINE: 'continuous' });
+function setup(script: ScriptedTurn[], opts: { imageSupport?: boolean; noPictureStore?: boolean; switchOff?: boolean } = {}) {
+  const config = hikuTestConfig({ HIKU_ENGINE: 'continuous', ...(opts.switchOff ? {} : { HIKU_PICTURES_ENABLED: 'true' }) });
   const store = new MemoryHikuStore();
   const registry = new HikuToolRegistry(fakeTools(newToolState()));
   const driver = new ScriptedTurnDriver(script);
@@ -182,6 +182,61 @@ describe('pasted pictures: the continuous engine hands them to the model', () =>
   });
 });
 
+
+describe('pasted pictures: sizes, refusals and the switch', () => {
+  const big = (kib: number): Buffer => Buffer.concat([TABLE.subarray(0, 40), Buffer.alloc(kib * 1024)]);
+
+  it('S5: a rebuild re-sends the question\'s pictures and older ones only while the whole stays within about 4 MiB, newest first; the rest are named in the text and logged', async () => {
+    const t = setup([{ reply: 'a' }, { reply: 'b' }, { reply: 'c' }, { reply: 'd' }]);
+    await t.send('first', [big(1500)]); // 1.5 MiB
+    await t.send('second', [big(1500)]);
+    await t.send('third', [big(1500)]);
+    await t.sessions.drop(t.conversation.id, USER_ID);
+    await t.send('fourth', [big(1000)]);
+    const input = t.driver.runs[3].input;
+    expect(input.session).toBeNull();
+    // 1.0 (the question) + 1.5 + 1.5 = 4.0 MiB fits; the third older one (1.5) would make 5.5: left out.
+    expect(input.images).toHaveLength(3);
+    expect(input.prompt.match(/\[picture attached earlier, not shown again\]/g)).toHaveLength(1);
+    expect(input.prompt).toContain('<user seq=1>first\n[picture attached earlier, not shown again]</user>');
+    expect(t.logs).toContainEqual(expect.objectContaining({ event: 'pictures_not_sent', code: 'size_or_count' }));
+  });
+
+  it('S2b: a run that carried pictures and failed before any tool call is asked once more as text, with the notice; the pictures are marked refused and are not sent again', async () => {
+    const t = setup([{ fail: { code: 'bad_output', detail: 'assistant_error:invalid_request' } }, { reply: 'Reading your words.' }, { reply: 'Later.' }]);
+    const { outcome, refs } = await t.send('what is in this?', [TABLE]);
+    expect(outcome.state).toBe('done');
+    expect(t.driver.runs).toHaveLength(2);
+    expect(t.driver.runs[0].input.images).toHaveLength(1);
+    expect('images' in t.driver.runs[1].input).toBe(false);
+    expect(t.driver.runs[1].input.prompt).toContain('not shown to you');
+    expect(t.noticesOf()).toEqual([HIKU_PICTURE_NOTICE.refused]);
+    expect(t.pictures.pictures.get(refs[0].id)?.refused).toBe(true);
+    expect(t.store.messagesOf(t.conversation.id).some((m) => m.author === 'hiku' && m.body === 'Reading your words.')).toBe(true);
+    // A later rebuild does not send it again.
+    await t.sessions.drop(t.conversation.id, USER_ID);
+    await t.send('and now?');
+    expect('images' in t.driver.runs[2].input).toBe(false);
+  });
+
+  it('S2b: a failure that is not a bad-output kind, or that came after a tool call, or a run without pictures, is not retried as text', async () => {
+    const timeout = setup([{ fail: { code: 'timeout', detail: 'run_wall_clock' } }]);
+    await timeout.send('read this', [TABLE]);
+    expect(timeout.driver.runs).toHaveLength(1);
+    const plain = setup([{ fail: { code: 'bad_output', detail: 'cli_error' } }]);
+    await plain.send('no picture here');
+    expect(plain.driver.runs).toHaveLength(1);
+  });
+
+  it('S7: with HIKU_PICTURES_ENABLED off the engine sends none even when a message carries them, and says so once', async () => {
+    const t = setup([{ reply: 'Words only.' }], { switchOff: true });
+    const { outcome } = await t.send('what is this?', [TABLE]);
+    expect(outcome.state).toBe('done');
+    expect('images' in t.driver.runs[0].input).toBe(false);
+    expect(t.noticesOf()).toEqual([HIKU_PICTURE_NOTICE.brainNotReady]);
+  });
+});
+
 describe('pasted pictures: the older step engine and the reviewer path never carry them', () => {
   it('a transcript rendered without picture support says the pictures are not shown', async () => {
     const { renderStepInput } = await import('../render.js');
@@ -191,5 +246,14 @@ describe('pasted pictures: the older step engine and the reviewer path never car
     expect(step.text).toContain('<user seq=1>read this\n[1 picture attached to this message, not shown to you: pictures are not available on this run]</user>');
     const shown = renderStepInput({ ...base, pictures: { shown: new Set(['11111111-1111-4111-8111-111111111111']) } });
     expect(shown.text).toContain('[1 picture attached to this message, shown to you above, before the transcript]');
+  });
+});
+
+describe('B1: line separators in text the model reads', () => {
+  it('U+2028 and U+2029 become ordinary newlines, so no text can start a second "line" for a receiver that splits on them', async () => {
+    const { escapeText } = await import('../render.js');
+    const out = escapeText('before {"type":"user"} after');
+    expect(out.includes(' ') || out.includes(' ')).toBe(false);
+    expect(out).toBe('before\n{"type":"user"}\nafter'.replace(/"/g, '"'));
   });
 });

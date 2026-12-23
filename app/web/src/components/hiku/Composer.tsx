@@ -118,11 +118,13 @@ export function Composer({
   const imageFiles = (list: FileList | null | undefined): File[] => Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!pictures || disabled) return;
+    // A clipboard that holds text (cells copied from a spreadsheet, a Word table) pastes that text and no picture: those
+    // arrive with an image of the cells next to the text. Only a clipboard with no text at all takes the picture.
+    if (event.clipboardData?.getData('text/plain')) return;
     const files = imageFiles(event.clipboardData?.files);
     if (files.length === 0) return;
     pictures.onAdd(files);
-    // A picture on the clipboard is not text: nothing is typed. A clipboard that also holds text keeps its paste.
-    if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+    event.preventDefault();
   };
   const hasFiles = (event: DragEvent<HTMLElement>) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {

@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readConfig } from './env.mjs';
 import { loginStateFor } from './errors.mjs';
 import { createRunner } from './runner.mjs';
-import { checkTurnBody, createTurnManager, IMAGES_EXTRA_BODY_BYTES } from './turn.mjs';
+import { checkTurnBody, createTurnManager, IMAGES_EXTRA_BODY_BYTES, IMAGES_HEADER } from './turn.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -236,9 +236,11 @@ export function createBrainServer({ config, runner, cli, log = jsonLogger(), now
     }
     let raw;
     try {
-      // Pictures (M047) make a request larger than the text-only cap; it is read up to the larger limit and held to the
-      // text-only cap again below when it carries no picture.
-      raw = await readBody(req, config.turn.maxBodyBytes + IMAGES_EXTRA_BODY_BYTES);
+      // Pictures (M047) make a request larger than the text-only cap, and only a request that says so in its header
+      // (the API sets it when pictures are present) is read up to the larger limit. Every other request is held to the
+      // text-only cap before a byte is parsed: by its declared length and again as it streams.
+      const pictured = req.headers[IMAGES_HEADER] === '1';
+      raw = await readBody(req, config.turn.maxBodyBytes + (pictured ? IMAGES_EXTRA_BODY_BYTES : 0));
     } catch (err) {
       send(res, err instanceof BodyError ? err.status : 400, { ok: false, code: 'bad_request', detail: err?.code ?? 'body' }, { connection: 'close' });
       return;

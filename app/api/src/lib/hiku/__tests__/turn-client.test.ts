@@ -276,7 +276,9 @@ describe('BrainTurnClient: pictures', () => {
 
   it('the pictures are in the request only when there are some, as media_type and data in the order given', async () => {
     const bodies: Array<Record<string, unknown>> = [];
+    const headers: Array<Record<string, string>> = [];
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      headers.push(init.headers as Record<string, string>);
       bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
       return new Response(ndjson([STARTED, DONE]), { status: 200 });
     });
@@ -284,6 +286,10 @@ describe('BrainTurnClient: pictures', () => {
     await client.turn(input(), handlers().h);
     await client.turn(input({ images: [] }), handlers().h);
     await client.turn(input({ images: [{ mediaType: 'image/png', data: 'AAAA' }, { mediaType: 'image/jpeg', data: 'BBBB' }] }), handlers().h);
+    // S6: only a request that carries pictures says so, so the brain reads the larger body for it alone.
+    expect(headers[0]['x-hiku-images']).toBeUndefined();
+    expect(headers[1]['x-hiku-images']).toBeUndefined();
+    expect(headers[2]['x-hiku-images']).toBe('1');
     expect('images' in bodies[0]).toBe(false);
     expect('images' in bodies[1]).toBe(false);
     expect(bodies[2].images).toEqual([{ media_type: 'image/png', data: 'AAAA' }, { media_type: 'image/jpeg', data: 'BBBB' }]);

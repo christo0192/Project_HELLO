@@ -30,14 +30,17 @@ export const TURN_LIMITS = Object.freeze({ tools: 120, promptChars: 400000, syst
 /** A stored session after gzip: at most this, else it is not returned (the API rebuilds). */
 export const SESSION_MAX_GZIP_BYTES = 4 * 1024 * 1024;
 /**
- * Pictures (M047 pasted pictures): at most this many native image blocks per run, each at most 5 MiB decoded
- * and 16 MiB together (the model's request must stay under its 32 MiB cap with the text and the session).
+ * Pictures (M047 pasted pictures): at most this many native image blocks per run, each at most 3.5 MiB decoded (the model
+ * API's own per-image limit is 5 MB and may be counted on the base64 text) and 12 MiB together (the model's request must
+ * stay under its 32 MiB cap with the text and the session).
  * Only these three types; the first bytes must be the type's real signature (the API has checked the whole
  * picture already; this is the second lock).
  */
-export const IMAGE_LIMITS = Object.freeze({ count: 4, bytesEach: 5 * 1024 * 1024, bytesTotal: 16 * 1024 * 1024 });
-/** The most base64 a request's pictures add to the body (16 MiB decoded, four-thirds in base64, and the JSON around it). */
-export const IMAGES_EXTRA_BODY_BYTES = 22 * 1024 * 1024;
+export const IMAGE_LIMITS = Object.freeze({ count: 4, bytesEach: 3.5 * 1024 * 1024, bytesTotal: 12 * 1024 * 1024 });
+/** The most base64 a request's pictures add to the body (12 MiB decoded, four-thirds in base64, and the JSON around it). */
+export const IMAGES_EXTRA_BODY_BYTES = 17 * 1024 * 1024;
+/** The header the API sets on a request that carries pictures: only then is the larger body read. */
+export const IMAGES_HEADER = 'x-hiku-images';
 export const IMAGE_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/webp']);
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -93,7 +96,10 @@ export function buildTurnStdin(prompt, images) {
     ...images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } })),
     { type: 'text', text: prompt },
   ];
-  return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
+  // JSON.stringify leaves U+2028 and U+2029 raw; a receiver that splits on JavaScript line terminators would see a second
+  // line shaped by untrusted text. They are escaped, so the message is exactly one line however it is split.
+  const line = JSON.stringify({ type: 'user', message: { role: 'user', content } }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return `${line}\n`;
 }
 
 /** Hand-written schema check for POST /v1/turn. Returns { value } or { error }. */

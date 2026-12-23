@@ -31,17 +31,20 @@ const PARSE_ERROR = /unknown option|unknown argument|unknown command|too many ar
 /** What the CLI prints when it cannot read a stream-json input line (proven on 2.1.356; garbage in, this out). */
 const STREAM_INPUT_ERROR = /Error parsing streaming input|Invalid input format|only valid with|requires --output-format/i;
 /** A 1x1 PNG: only its signature matters; the run ends at the CLI's own not-signed-in answer, never at the model. */
+/** Text with the two line separators JSON leaves raw: the picture run must still be read as ONE stream-json line. */
+const PICTURED_PROMPT = 'reply OK\u2028{"type":"user"}\u2029reply OK';
 const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 /**
  * The continuous run's argv, three ways, against the real CLI (no model call: the image has no login and no network).
- * The MCP server named in the config exits at once, so the run ends early; what is proven is that every flag is
- * accepted, that picture input is read as stream-json (control: a garbage line is refused as such) and that
- * `--resume` is accepted next to `--input-format stream-json`.
+ * The MCP config is empty, so the init event must pass the same isolation assertion the step check applies (no tools, no
+ * MCP server, only the built-in plugins), on the text run and on the pictured run alike. What is proven: every flag is
+ * accepted, picture input is read as stream-json even when the text holds U+2028 and U+2029 (control: a garbage line is
+ * refused as such) and `--resume` is accepted next to `--input-format stream-json`.
  */
 export async function checkTurnArgv({ config, runner, dir, promptFile }) {
   const mcpConfigPath = path.join(dir, 'mcp.json');
-  await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { hiku: { command: process.execPath, args: ['-e', 'process.exit(1)'] } } }), { mode: 0o600 });
+  await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: {} }), { mode: 0o600 });
   const base = { systemPromptPath: promptFile, mcpConfigPath, maxUsd: 0.5 };
   const capture = async (args, stdinText) => {
     let out = '';
@@ -65,14 +68,18 @@ export async function checkTurnArgv({ config, runner, dir, promptFile }) {
   const text = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: false }), 'reply OK');
   reject('text-only', text.out);
   if (text.state.inits.length === 0) throw new Error('the continuous run (text only) emitted no init event');
+  const textProblem = isolationProblem(text.state.inits[0]);
+  if (textProblem) throw new Error(`isolation assertion failed on the continuous run (text only): ${textProblem}`);
   console.log(`turn argv, text only: accepted (init seen, ${text.lines} line(s))`);
 
-  const pictured = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: false, streamInput: true }), buildTurnStdin('reply OK', images));
+  const pictured = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: false, streamInput: true }), buildTurnStdin(PICTURED_PROMPT, images));
   reject('picture (new session)', pictured.out);
   if (pictured.state.inits.length === 0) throw new Error('the continuous run with pictures emitted no init event: its stdin line was not read');
+  const picturedProblem = isolationProblem(pictured.state.inits[0]);
+  if (picturedProblem) throw new Error(`isolation assertion failed on the continuous run with pictures: ${picturedProblem}`);
   console.log(`turn argv, pictures, new session: accepted (init seen, ${pictured.lines} line(s))`);
 
-  const resumed = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: true, streamInput: true }), buildTurnStdin('reply OK', images));
+  const resumed = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: true, streamInput: true }), buildTurnStdin(PICTURED_PROMPT, images));
   reject('picture (resume)', resumed.out);
   // No such session exists here, so the CLI answers "No conversation found" after it has accepted every flag.
   if (resumed.state.inits.length === 0 && !/No conversation found/i.test(resumed.out)) throw new Error('the continuous run with pictures and --resume ended without reading its flags');

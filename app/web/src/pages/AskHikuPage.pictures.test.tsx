@@ -13,6 +13,7 @@ import { AskHikuPage } from './AskHikuPage';
 import { ApiError } from '../lib/api-client';
 import { createAppQueryClient } from '../lib/query/client';
 import { HIKU_PICTURE_TEXT, HIKU_PICTURES_ONLY_BODY } from '../lib/hiku/copy';
+import { primePictureUrl } from '../lib/hiku/picture-urls';
 import { resetPictureUrlsForTests } from '../lib/hiku/picture-urls';
 import type { HikuConversationDetailResponse, HikuConversationSummary, HikuHealthResponse, HikuProgressResponse } from '../lib/hiku/types';
 
@@ -26,6 +27,7 @@ const api = vi.hoisted(() => ({
   hikuHealth: vi.fn(),
   hikuUploadAttachment: vi.fn(),
   hikuUploadPicture: vi.fn(),
+  hikuDeletePicture: vi.fn(),
   hikuPicture: vi.fn(),
   hikuDigest: vi.fn(),
   hikuDigestOptIn: vi.fn(),
@@ -53,6 +55,7 @@ const healthy: HikuHealthResponse = {
   allowance: { utilization: 0.2, resets_at: null, using_overage: false, stop_at: 0.95 },
   today: { steps_used: 3, steps_limit: 100, usd_used: 0.1, usd_limit: 5 },
   capabilities_on: [],
+  pictures_available: true,
 };
 const stored = { id: PID, mime: 'image/png', width: 800, height: 600, bytes: 1000 };
 
@@ -81,6 +84,7 @@ beforeEach(() => {
   api.hikuProgress.mockResolvedValue(progress);
   api.hikuHealth.mockResolvedValue(healthy);
   api.hikuEvents.mockResolvedValue({ events: [], idle: true });
+  api.hikuDeletePicture.mockResolvedValue(undefined);
   // jsdom has no image decoding: a picture decodes at 800 x 600 and is written out as a few bytes.
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 800, height: 600, close: () => undefined })));
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined, fillRect: () => undefined, fillStyle: '' } as unknown as CanvasRenderingContext2D);
@@ -176,5 +180,79 @@ describe('AskHikuPage: pasted pictures', () => {
     await waitFor(() => expect(api.hikuSendMessage).toHaveBeenCalledTimes(2));
     expect(api.hikuSendMessage.mock.calls[1][1]).toMatchObject({ text: 'what is this?', picture_ids: [PID], client_message_id: api.hikuSendMessage.mock.calls[0][1].client_message_id });
     expect(api.hikuUploadPicture).toHaveBeenCalledTimes(1);
+  });
+
+  it('S7: without pictures_available in the health read the composer offers no pictures at all', async () => {
+    api.hikuHealth.mockResolvedValue({ ...healthy, pictures_available: false });
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Pictures chat' });
+    await screen.findByRole('textbox', { name: 'Message to Hiku' });
+    await waitFor(() => expect(api.hikuHealth).toHaveBeenCalled());
+    expect(document.querySelector('input[data-hiku-picture-input]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Add a picture/ })).toBeNull();
+  });
+
+  it('S3: removing a picture that was already uploaded takes it back from the server; one never uploaded asks nothing', async () => {
+    // Two pictures: the first uploads, the second is refused, so the first stays in the composer with its upload remembered.
+    api.hikuUploadPicture.mockResolvedValueOnce({ picture: stored }).mockRejectedValueOnce(new ApiError('x', 413, 'picture_too_large'));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Pictures chat' });
+    await userEvent.upload(input(), [png(), png()], { applyAccept: false });
+    await waitFor(() => expect(screen.getAllByRole('img')).toHaveLength(2));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message to Hiku' }), 'both{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_PICTURE_TEXT.tooLarge);
+    expect(api.hikuSendMessage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove picture 2 of 2' }));
+    expect(api.hikuDeletePicture).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove picture 1 of 1' }));
+    expect(api.hikuDeletePicture).toHaveBeenCalledWith(CID, PID);
+  });
+
+  it('S3: a send the server refuses for its pictures leaves no "Not sent" and no Retry; the text and the pictures stay in the composer with the server\'s sentence', async () => {
+    api.hikuUploadPicture.mockResolvedValue({ picture: stored });
+    api.hikuSendMessage.mockRejectedValue(new ApiError(HIKU_PICTURE_TEXT.notFound, 422, 'picture_not_found'));
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Pictures chat' });
+    await userEvent.upload(input(), png(), { applyAccept: false });
+    await screen.findByRole('img', { name: 'Picture 1 of 1' });
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message to Hiku' }), 'what is this?{Enter}');
+    await waitFor(() => expect(api.hikuSendMessage).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_PICTURE_TEXT.notFound);
+    expect(screen.queryByText(/Not sent\./)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message to Hiku' })).toHaveValue('what is this?');
+    expect(screen.getByRole('img', { name: 'Picture 1 of 1' })).toBeInTheDocument();
+  });
+
+  it('S3/smaller: pictures too big together are refused before anything is uploaded', async () => {
+    renderPage(`/ask-hiku/${CID}`);
+    await screen.findByRole('heading', { level: 1, name: 'Pictures chat' });
+    const huge = (name: string) => new File(['x'], name, { type: 'image/png' });
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb: BlobCallback, type?: string) => {
+      // 3.05 MiB each (under the 3.5 MiB cap): five of them are over the 12 MiB a message may carry together.
+      cb(new Blob([new Uint8Array(3.05 * 1024 * 1024)], { type: type ?? 'image/png' }));
+    });
+    await userEvent.upload(input(), [huge('a.png'), huge('b.png'), huge('c.png'), huge('d.png'), huge('e.png')], { applyAccept: false });
+    await waitFor(() => expect(screen.getAllByRole('img')).toHaveLength(4), { timeout: 15_000 });
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message to Hiku' }), 'all of them{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent(HIKU_PICTURE_TEXT.tooMuch);
+    expect(api.hikuUploadPicture).not.toHaveBeenCalled();
+    expect(api.hikuSendMessage).not.toHaveBeenCalled();
+  });
+
+  it('S3: Retry of a message that carried pictures uploads fresh copies and sends them; a picture that is gone sends nothing and says so', async () => {
+    const message = { id: 'm1', seq: 1, author: 'user' as const, kind: 'text' as const, body: 'what is this?', card: { type: 'pictures' as const, pictures: [stored] }, turn_id: 't1', created_at: T0 };
+    const errorReply = { id: 'm2', seq: 2, author: 'hiku' as const, kind: 'error' as const, body: 'Something went wrong on my side. Nothing was changed.', card: null, turn_id: 't1', created_at: T0 };
+    api.hikuGetConversation.mockResolvedValue({ ...detail(), messages: [message, errorReply], last_seq: 2, turn: { id: 't1', state: 'failed' } });
+    const dataUrl = `data:image/png;base64,${Buffer.from('pixels').toString('base64')}`;
+    primePictureUrl(CID, PID, dataUrl);
+    api.hikuUploadPicture.mockResolvedValue({ picture: { ...stored, id: 'bbbbbbbb-2222-4333-8444-555555555555' } });
+    api.hikuSendMessage.mockResolvedValue({ status: 'queued', duplicate: false, turn_id: 't3', message: { id: 'm3', seq: 3 } });
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(api.hikuSendMessage).toHaveBeenCalledTimes(1));
+    expect(api.hikuUploadPicture).toHaveBeenCalledTimes(1);
+    expect(api.hikuSendMessage.mock.calls[0][1]).toMatchObject({ text: 'what is this?', picture_ids: ['bbbbbbbb-2222-4333-8444-555555555555'] });
+    expect(api.hikuSendMessage.mock.calls[0][1].client_message_id).not.toBe(undefined);
   });
 });

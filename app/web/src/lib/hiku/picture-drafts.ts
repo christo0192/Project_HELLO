@@ -38,6 +38,8 @@ export interface PictureDrafts {
   remove: (key: string) => void;
   clear: () => void;
   setError: (text: string | null) => void;
+  /** Forget where the pictures were uploaded: the next send uploads them again (after the server refused them). */
+  forgetUploads: () => void;
   markUploaded: (key: string, conversationId: string, ref: HikuPictureRef) => void;
 }
 
@@ -116,9 +118,18 @@ export function usePictureDrafts(codec?: PictureCodec): PictureDrafts {
     [write],
   );
 
+  const forgetUploads = useCallback(() => {
+    write(latest.current.map((d) => (d.uploaded ? { ...d, uploaded: null } : d)));
+  }, [write]);
+
   const ready = useCallback(() => latest.current.filter((d) => d.status === 'ready' && d.file), []);
 
-  return { items, error, announcement, busy: items.some((d) => d.status === 'preparing'), ready, add, remove, clear, setError, markUploaded };
+  return { items, error, announcement, busy: items.some((d) => d.status === 'preparing'), ready, add, remove, clear, setError, forgetUploads, markUploaded };
+}
+
+/** The refusals of a message that named pictures: the same send can never succeed, so it is dropped, not left to Retry. */
+export function refusesPictures(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === 'picture_not_found' || error.code === 'pictures_too_large' || error.code === 'pictures_unavailable');
 }
 
 /** The sentence for a refused or failed picture upload (the route's codes). */

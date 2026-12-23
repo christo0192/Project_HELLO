@@ -7,9 +7,12 @@
  *   POST /conversations/:id/pictures              multipart, one field `file`
  *     201 { picture: { id, mime, width, height, bytes } }
  *   GET  /conversations/:id/pictures/:pictureId   the picture's bytes, for the chat's owner only
+ *   DELETE /conversations/:id/pictures/:pictureId the owner takes back a picture no message carries (204)
  *
- * Upload order: the chat must be the caller's (else 404) and active (409 conversation_archived); at most 8 pictures
- * waiting for their message (409 picture_limit), checked BEFORE the body is read; then the body (multer, memory
+ * Everything answers 404 "not available" while HIKU_PICTURES_ENABLED is off (the page then offers no pictures).
+ *
+ * Upload order: the chat must be the caller's (else 404) and active (409 conversation_archived); pictures nobody sent
+ * for an hour are dropped first, then at most 8 may wait for their message (409 picture_limit), checked BEFORE the body is read; then the body (multer, memory
  * storage, 5 MiB, exactly one file and no other field); then lib/hiku/pictures.ts (real type from the bytes, pixel
  * size, the malware scanner). Nothing that does not scan clean is stored. The picture waits unclaimed until a
  * message names it (routes/hiku.ts).
@@ -17,7 +20,8 @@
  * Reading: only the signed-in user who owns the chat, and only while it is active (an archived chat is hidden, so
  * its pictures are too). Another user's picture, another chat's picture, a malformed id and a missing one answer the
  * same 404. The answer is the stored bytes with the stored (validated) type, `nosniff`, a sandboxing CSP and
- * `private, no-store`: no public, shared or guessable address exists, and the page fetches it with its own sign-in.
+ * `private, no-store`, `Cross-Origin-Resource-Policy: same-origin`: no public, shared or guessable address exists, and the
+ * page fetches it with its own sign-in. A picture removed by a candidate erasure reads as a missing one.
  */
 
 import { Router, type Request, type Response } from 'express';
@@ -25,6 +29,9 @@ import multer from 'multer';
 import { HIKU_PICTURE_MAX_BYTES, HIKU_PICTURES_PENDING_PER_CONVERSATION, processPictureUpload } from '../lib/hiku/pictures.js';
 import { HIKU_PICTURE_TEXT } from '../lib/hiku/picture-messages.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
+import { createLogger } from '../lib/logger.js';
+
+const logger = createLogger('hiku-pictures');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -51,7 +58,8 @@ export function createHikuPicturesRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
 
   router.use((req, res, next) => {
-    if (!rt.config.enabled || !rt.visibleFor(req.authUser)) {
+    // Off by default (HIKU_PICTURES_ENABLED): the same 404 a missing path gives.
+    if (!rt.config.enabled || !rt.config.picturesEnabled || !rt.visibleFor(req.authUser)) {
       notFound(res);
       return;
     }
@@ -65,6 +73,8 @@ export function createHikuPicturesRouter(rt: HikuRuntimeHandle): Router {
       const c = await rt.chats.getConversation(id);
       if (!c || c.ownerId !== req.authUser?.id) return notFound(res);
       if (c.status !== 'active') return fail(res, 409, 'conversation_archived', HIKU_PICTURE_TEXT.archived);
+      // Pictures nobody sent for an hour go first, so unsent pictures cannot lock a chat for long.
+      await rt.pictures.expireUnclaimed(c.id, c.ownerId).catch(() => 0);
       if ((await rt.pictures.countPending(c.id, c.ownerId)) >= HIKU_PICTURES_PENDING_PER_CONVERSATION) {
         return fail(res, 409, 'picture_limit', HIKU_PICTURE_TEXT.tooManyWaiting);
       }
@@ -82,7 +92,11 @@ export function createHikuPicturesRouter(rt: HikuRuntimeHandle): Router {
 
       // The declared type and the file name are not passed on: the bytes alone say what this is.
       const result = await processPictureUpload(file.buffer, rt.uploads);
-      if (!result.ok) return fail(res, result.status, result.code, result.message, result.reason);
+      if (!result.ok) {
+        // What the scanner said goes to the log (a code, never a byte); the user is told "infected" or "could not be checked".
+        if (result.logCode && result.logCode !== 'infected') logger.warn('unknown_event', { error_category: `hiku_picture_${result.logCode}` });
+        return fail(res, result.status, result.code, result.message, result.reason);
+      }
 
       let stored: { id: string };
       try {
@@ -122,10 +136,26 @@ export function createHikuPicturesRouter(rt: HikuRuntimeHandle): Router {
         'Content-Length': String(picture.data.length),
         'Content-Disposition': 'inline; filename="picture"',
         'Cache-Control': 'private, no-store',
+        'Cross-Origin-Resource-Policy': 'same-origin',
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'none'; sandbox",
       });
       res.end(picture.data);
+    } catch {
+      if (!res.headersSent) fail(res, 500, 'hiku_error');
+    }
+  });
+
+  router.delete('/conversations/:id/pictures/:pictureId', async (req, res) => {
+    const id = String(req.params.id ?? '');
+    const pictureId = String(req.params.pictureId ?? '');
+    if (!UUID_RE.test(id) || !UUID_RE.test(pictureId)) return notFound(res);
+    try {
+      const c = await rt.chats.getConversation(id);
+      if (!c || c.ownerId !== req.authUser?.id || c.status !== 'active') return notFound(res);
+      // Only the owner's own picture of this chat that no message carries; anything else reads as a missing one.
+      if (!(await rt.pictures.deleteUnclaimed(pictureId, c.ownerId, c.id))) return notFound(res);
+      res.status(204).end();
     } catch {
       if (!res.headersSent) fail(res, 500, 'hiku_error');
     }

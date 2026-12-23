@@ -13,6 +13,7 @@ import {
   fitEdge,
   parsePicturesCard,
   PICTURE_MAX_BYTES,
+  PICTURE_MAX_DECODED_PIXELS,
   PICTURE_MAX_EDGE,
   precheckPicture,
   preparePicture,
@@ -90,11 +91,20 @@ describe('preparePicture: decode, shrink, write out again', () => {
     const ok = await preparePicture(file('image/png'), retry.impl);
     expect(ok).toMatchObject({ ok: true });
     expect((ok as { file: File }).file.type).toBe('image/jpeg');
-    expect(retry.encode).toHaveBeenLastCalledWith(expect.anything(), 800, 600, 'image/jpeg', 0.85, '#ffffff');
+    expect(retry.encode).toHaveBeenLastCalledWith(expect.anything(), 800, 600, 'image/jpeg', 0.85, 'white');
     const tooBig = await preparePicture(file('image/png'), codec({ sizes: [PICTURE_MAX_BYTES + 1, PICTURE_MAX_BYTES + 1] }).impl);
     expect(tooBig).toEqual({ ok: false, reason: 'tooLarge', text: HIKU_PICTURE_TEXT.tooLarge });
     const jpegTooBig = await preparePicture(file('image/jpeg'), codec({ sizes: [PICTURE_MAX_BYTES + 1] }).impl);
     expect(jpegTooBig).toMatchObject({ ok: false, reason: 'tooLarge' });
+  });
+
+  it('S2a: the cap is 3.5 MB, and a picture with an absurd decoded size is refused before anything is drawn', async () => {
+    expect(PICTURE_MAX_BYTES).toBe(3.5 * 1024 * 1024);
+    const c = codec({ width: 20000, height: 20000 });
+    expect(20000 * 20000).toBeGreaterThan(PICTURE_MAX_DECODED_PIXELS);
+    expect(await preparePicture(file('image/png'), c.impl)).toMatchObject({ ok: false, reason: 'tooLarge' });
+    expect(c.encode).not.toHaveBeenCalled();
+    expect(c.close).toHaveBeenCalled();
   });
 
   it('refuses what it cannot read, with plain sentences, and never throws', async () => {
@@ -121,7 +131,7 @@ describe('the refusal sentences', () => {
   it('are the server\'s own (picture-messages.ts), word for word', () => {
     // Tests run from app/web; the server's file sits beside it.
     const server = readFileSync(path.resolve(process.cwd(), '../api/src/lib/hiku/picture-messages.ts'), 'utf8');
-    for (const key of ['unsupported', 'tooLarge', 'infected', 'notScanned', 'tooMany', 'tooManyWaiting', 'tooMuch', 'notFound', 'archived', 'unavailable'] as const) {
+    for (const key of ['unsupported', 'tooLarge', 'infected', 'notScanned', 'tooMany', 'tooManyWaiting', 'tooMuch', 'notFound', 'archived', 'unavailable', 'gone'] as const) {
       expect(server, key).toContain(HIKU_PICTURE_TEXT[key]);
     }
   });

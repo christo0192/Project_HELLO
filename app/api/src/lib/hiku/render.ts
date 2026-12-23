@@ -96,11 +96,14 @@ const LOOKALIKE_LT = /[＜‹〈﹤]/g;
 const LOOKALIKE_GT = /[＞›〉﹥]/g;
 // NUL and C0 controls except tab and newline; DEL.
 const RENDER_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
+// U+2028 and U+2029 are line terminators to some receivers: they become an ordinary newline, so no text can start a second "line".
+const LINE_SEPARATORS = /[\u2028\u2029]/g;
 
 /** `&`, `<`, `>` (and their look-alikes) escaped, controls removed: no text we did not write can form a tag. */
 export function escapeText(text: string): string {
   return text
     .replace(RENDER_CONTROL, '')
+    .replace(LINE_SEPARATORS, '\n')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
