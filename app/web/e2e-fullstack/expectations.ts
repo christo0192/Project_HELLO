@@ -154,6 +154,8 @@ export const CALLS: Record<string, CallRow[]> = {
     call('the calendar', 'GET', '/api/phone/calendar?from=2026-01-01T18:30:00.000Z&to=2026-01-08T18:30:00.000Z', per(200, 200, 403, 403)),
     call('moving a booked call', 'PATCH', `/api/phone/appointments/${appointment}`, per(400, 400, 403, 403)),
     call('Ask Hiku', 'GET', '/api/hiku/health', per(200, 200, 404, 403)),
+    call('the Priority assistant on Candidates', 'GET', '/api/ta-pending-agent', per(200, 200, 403, 403)),
+    call('starting one of its runs', 'POST', '/api/ta-pending-agent/runs', per(400, 400, 403, 403)),
   ],
   'the hidden pages': [
     call('Business impact', 'GET', '/api/impact/summary', per(200, 403, 403, 403)),
