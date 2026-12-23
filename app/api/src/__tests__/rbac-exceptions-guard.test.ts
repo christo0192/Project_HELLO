@@ -43,8 +43,6 @@ vi.hoisted(() => {
 });
 
 const UNCALLED = 'no page calls it, so it kept its rule (owner ruling 2026-12-22)';
-/** #689's own access rules: the owner has been asked whether interviewers get every Lexy bot too, and has not answered. */
-const BOTS_PENDING = 'a structured Lexy bot is its owner\'s, as #689 made it; kept until the owner says otherwise';
 
 /** Comparisons with 'interviewer' alone: an interviewer is limited to what they own. */
 const OWN_RECORDS_ONLY: Record<string, { sites: number; why: string }> = {
@@ -54,7 +52,6 @@ const OWN_RECORDS_ONLY: Record<string, { sites: number; why: string }> = {
   'routes/notes.ts': { sites: 1, why: `POST /api/notes/:candidateId/status: ${UNCALLED}` },
   'routes/livekit.ts': { sites: 1, why: `POST /api/livekit/:sessionId/recording, sent with a staff sign-in: ${UNCALLED}` },
   'lib/rbac.ts': { sites: 1, why: `requireOwnership, which no route uses: ${UNCALLED}` },
-  'routes/r1-bots.ts': { sites: 2, why: `every /api/r1-bots route on a bot, its list and its past interviews: ${BOTS_PENDING}` },
 };
 
 /** The same comparison where it gives an interviewer more, not less: Ask Hiku's one-use ticket. */
@@ -68,8 +65,6 @@ const ADMIN_ONLY: Record<string, { sites: number; why: string }> = {
   'routes/dsar.ts': { sites: 3, why: 'the same data requests: an admin passes the ownership check, and only an admin gets the phone number in an answer' },
   'routes/livekit.ts': { sites: 1, why: 'the same recording upload: an admin and a viewer pass, as before' },
   'lib/rbac.ts': { sites: 1, why: 'requireOwnership again: an admin passes' },
-  'routes/r1-bots.ts': { sites: 1, why: `an admin edits every bot: ${BOTS_PENDING}` },
-  'lib/r1/structured/suggest.ts': { sites: 1, why: `GET /api/r1-bots/suggest, for a candidate who is somebody else's: ${BOTS_PENDING}` },
   'lib/maintenance.ts': { sites: 1, why: 'maintenance mode lets an admin through to end it; not a page an interviewer was given' },
   'routes/hiku-feedback.ts': { sites: 1, why: 'GET /api/hiku/feedback/ratings, everybody\'s ratings of the replies in their private chats, with the words of both: no tool calls it, so it is not one of the admin tools an interviewer was given' },
   'routes/hiku-actions.ts': { sites: 1, why: 'POST /api/hiku/admin/clear-halt, which switches Hiku itself back on after its safety stop: no page and no tool calls it' },
@@ -275,17 +270,17 @@ const OWNED_ROUTES = [
 /** Kept for an admin alone. */
 const ADMIN_ROUTES = [
   'POST /api/phone/appointments', 'POST /api/candidates/:id/phone-test-gate', 'POST /api/dsar/legal-holds', 'POST /api/dsar/legal-holds/:holdId/release',
-  // Which jobs a Lexy bot runs on: #689's rule, pending the owner's answer (BOTS_PENDING).
-  'GET /api/r1-bots/job-options', 'GET /api/r1-bots/jobs/:externalJobId/booked', 'POST /api/r1-bots/:id/jobs', 'DELETE /api/r1-bots/:id/jobs/:externalJobId',
 ];
-/** #689's rule on a Lexy bot, pending the owner's answer (BOTS_PENDING): somebody else's bot does not exist for an interviewer. */
+/** Not kept: #689 limited these to a bot's owner or an admin, and the owner's ruling of 2026-12-23 gave interviewers the admin's access. */
 const BOT_ROUTES = [
   'GET /api/r1-bots/:id', 'PUT /api/r1-bots/:id/draft', 'POST /api/r1-bots/:id/publish', 'POST /api/r1-bots/:id/discard', 'POST /api/r1-bots/:id/status',
   'POST /api/r1-bots/:id/archive', 'POST /api/r1-bots/:id/duplicate', 'GET /api/r1-bots/:id/jobs', 'GET /api/r1-bots/:id/history',
   'GET /api/r1-bots/:id/calibration', 'POST /api/r1-bots/:id/calibration/preview',
+  'GET /api/r1-bots/job-options', 'GET /api/r1-bots/jobs/:externalJobId/booked', 'POST /api/r1-bots/:id/jobs', 'DELETE /api/r1-bots/:id/jobs/:externalJobId',
+  'GET /api/r1-bots/suggest',
 ];
 
-describe('the routes that kept their rule, as an interviewer', () => {
+describe('the routes that kept their rule, and the Lexy bot routes that did not, as an interviewer', () => {
   it.each(OWNED_ROUTES)('%s: refused on a candidate somebody else owns and on one nobody owns, nothing written; allowed on their own', async (key) => {
     for (const owner of ['other', 'nobody'] as const) {
       const refused = await asInterviewer(key, owner);
@@ -303,15 +298,15 @@ describe('the routes that kept their rule, as an interviewer', () => {
     }
   });
 
-  it.each(BOT_ROUTES)('%s: not found for somebody else\'s bot, nothing written; allowed on their own', async (key) => {
-    const refused = await asInterviewer(key, 'other');
-    expect(refused).toEqual({ status: 404, body: { error: 'not_found' }, changed: [] });
-    expect((await asInterviewer(key, 'mine')).status).toBeLessThan(300);
-  });
-
-  it('the bot suggested for a candidate: refused for somebody else\'s candidate, answered for their own and for nobody\'s', async () => {
-    expect((await asInterviewer('GET /api/r1-bots/suggest', 'other')).status).toBe(403);
-    for (const owner of ['mine', 'nobody'] as const) expect((await asInterviewer('GET /api/r1-bots/suggest', owner)).status, owner).toBe(200);
+  it.each(BOT_ROUTES)('%s: allowed whoever owns the bot and the candidate, and the bot keeps its owner', async (key) => {
+    // Every bot has an owner; a candidate may have none.
+    for (const owner of key.endsWith('/suggest') ? (['mine', 'other', 'nobody'] as const) : (['mine', 'other'] as const)) {
+      const res = await asInterviewer(key, owner);
+      expect(res.status, `${owner} ${JSON.stringify(res.body)}`).toBeLessThan(300);
+      // Only making a bot writes an owner: the copy's, the caller.
+      const owners = matrixDb.calls.filter((c) => c.kind !== 'read' && /owner_id/.test(JSON.stringify(c)));
+      expect(owners.map((c) => c.target), owner).toEqual(key === 'POST /api/r1-bots/:id/duplicate' ? ['r1_bots'] : []);
+    }
   });
 
   it('a data request on their own candidate still answers without the phone number', async () => {

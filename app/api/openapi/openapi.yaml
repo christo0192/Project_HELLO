@@ -14129,7 +14129,7 @@ paths:
       tags: [r1]
       operationId: listR1Bots
       summary: 'The Lexy interview bots in scope, with the built-in mock call (viewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Archived bots only with archived=1. Each row: status, estimated length against its limit (estimate_seconds, over_limit), Used on N jobs (jobs_count), the latest published version, whether the draft has changes candidates do not get yet, and can_edit (admin, or the owning interviewer). roleplay is the built-in Mock call role-play (no row, never editable). small_talk_on is null: small talk is switched by the voice app''s own setting (R1_LEXY_SMALL_TALK), which the API does not read. Cache-Control: no-store.'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Archived bots only with archived=1. Each row: status, estimated length against its limit (estimate_seconds, over_limit), Used on N jobs (jobs_count), the latest published version, whether the draft has changes candidates do not get yet, and can_edit (true for an admin and an interviewer). roleplay is the built-in Mock call role-play (no row, never editable). small_talk_on is null: small talk is switched by the voice app''s own setting (R1_LEXY_SMALL_TALK), which the API does not read. Cache-Control: no-store.'
       parameters:
         - name: archived
           in: query
@@ -14177,7 +14177,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14192,7 +14192,7 @@ paths:
       tags: [r1]
       operationId: createR1Bot
       summary: 'Create a structured interview bot (interviewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Creates a draft owned by the caller with the starter script and the default scorecard (design 2.3.4, 6.2.3), so it can go live without scorecard setup once the role name is set. The name is unique among live and draft bots (409 name_taken). Audited (resource.create, resource r1_bot).'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Creates a draft owned by the caller with the starter script and the default scorecard (design 2.3.4, 6.2.3), so it can go live without scorecard setup once the role name is set. The name is unique among live and draft bots (409 name_taken). Audited (resource.create, resource r1_bot).'
       requestBody:
         required: true
         content:
@@ -14269,7 +14269,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14291,7 +14291,7 @@ paths:
       tags: [r1]
       operationId: suggestR1Bot
       summary: 'The default of the dashboard send''s Interview select (interviewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Reads the candidate with the R1 send rule (candidateAccess), read only: admin and viewer any candidate, an interviewer a candidate they own or one nobody owns yet (the send would claim it; this read claims nothing); 403 access_denied for a candidate owned by someone else, 404 not_found for an unknown one. Answers the live bot attached to the job of the candidate''s newest Ashby application whose job has a bot (reason job_bot), else bot null with reason no_ashby_job, job_has_no_bot or bot_not_live (the mock call). While R1_STRUCTURED_INTERVIEWS is off: bot null, reason structured_off. Reads no name, resume or contact detail and writes nothing.'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Reads the candidate with the R1 send rule (candidateAccess), read only: any candidate, whoever owns it; this read claims nothing; 404 not_found for an unknown one. Answers the live bot attached to the job of the candidate''s newest Ashby application whose job has a bot (reason job_bot), else bot null with reason no_ashby_job, job_has_no_bot or bot_not_live (the mock call). While R1_STRUCTURED_INTERVIEWS is off: bot null, reason structured_off. Reads no name, resume or contact detail and writes nothing.'
       parameters:
         - name: candidate_id
           in: query
@@ -14338,7 +14338,7 @@ paths:
                                 message:
                                   type: string
         '403':
-          description: 'The candidate is owned by another interviewer (access_denied; a candidate nobody owns yet is allowed, as the send would claim it), or the caller is below interviewer.'
+          description: 'The caller is below interviewer.'
           content:
             application/json:
               schema:
@@ -14369,7 +14369,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14384,8 +14384,8 @@ paths:
     get:
       tags: [r1]
       operationId: listR1BotJobOptions
-      summary: 'Jobs a bot may be attached to, with their current interview (admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Every live (not archived) Ashby job mapping of either kind (screening: TA screening job; r1_interview: AI screening job), with its mapping_status (enabled, paused, drift) and the bot it runs now (bot null: the mock call role-play). At most 500.'
+      summary: 'Jobs a bot may be attached to, with their current interview (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Every live (not archived) Ashby job mapping of either kind (screening: TA screening job; r1_interview: AI screening job), with its mapping_status (enabled, paused, drift) and the bot it runs now (bot null: the mock call role-play). At most 500.'
       responses:
         '200':
           description: 'The jobs.'
@@ -14425,7 +14425,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14440,8 +14440,8 @@ paths:
     get:
       tags: [r1]
       operationId: countR1BotJobBooked
-      summary: 'Interviews of a job that are booked on a bot and not started (admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. For the Remove dialog (r1_bot_booked_count): live, unpinned rounds of the job tied to a bot. booked counts them all; job_tied are the ones the keep or mock-call choice applies to; send_tied (a dashboard send with a bot) keep their bot whatever is chosen.'
+      summary: 'Interviews of a job that are booked on a bot and not started (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. For the Remove dialog (r1_bot_booked_count): live, unpinned rounds of the job tied to a bot. booked counts them all; job_tied are the ones the keep or mock-call choice applies to; send_tied (a dashboard send with a bot) keep their bot whatever is chosen.'
       parameters:
         - name: externalJobId
           in: path
@@ -14519,7 +14519,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14534,8 +14534,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1Bot
-      summary: 'One bot as the editor reads it (viewer+; an interviewer only their own)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Settings, the draft (revision, script, scorecard, settings), revision, valid and issues {errors, warnings}: the current publish errors and warnings (design 2.3.2; valid is true when there are no errors; a refused publish answers the same lists), the time estimate (null when the draft does not parse), the latest published version, has_unpublished_changes and jobs_count. Cache-Control: no-store.'
+      summary: 'One bot as the editor reads it (viewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Settings, the draft (revision, script, scorecard, settings), revision, valid and issues {errors, warnings}: the current publish errors and warnings (design 2.3.2; valid is true when there are no errors; a refused publish answers the same lists), the time estimate (null when the draft does not parse), the latest published version, has_unpublished_changes and jobs_count. Cache-Control: no-store.'
       parameters:
         - name: id
           in: path
@@ -14583,7 +14583,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14598,8 +14598,8 @@ paths:
     put:
       tags: [r1]
       operationId: saveR1BotDraft
-      summary: 'Autosave the draft (interviewer+, owner or admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Conditional on revision: a stale revision is 409 revision_conflict with the stored revision (another tab or person changed the bot). The script and scorecard must pass the draft rules (design 2.3.1: shapes, unique ids, at most 30 topics, scorecard topics exist), else 400 draft_invalid_shape with errors; the scorecard is then kept in step with the script (a new rateable topic rated, a deleted one dropped, equal weights recomputed) and returned. max_minutes is 10 to 30 in release 1. Saves only the draft and settings columns; never status, the latest version or archiving. valid, errors and warnings are the publish rules over what was saved. An archived bot is 409 archived; a name another live or draft bot has is 409 name_taken. Not audited: drafts never reach a candidate; versions are the audited unit.'
+      summary: 'Autosave the draft (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Conditional on revision: a stale revision is 409 revision_conflict with the stored revision (another tab or person changed the bot). The script and scorecard must pass the draft rules (design 2.3.1: shapes, unique ids, at most 30 topics, scorecard topics exist), else 400 draft_invalid_shape with errors; the scorecard is then kept in step with the script (a new rateable topic rated, a deleted one dropped, equal weights recomputed) and returned. max_minutes is 10 to 30 in release 1. Saves only the draft and settings columns; never status, the latest version or archiving. valid, errors and warnings are the publish rules over what was saved. An archived bot is 409 archived; a name another live or draft bot has is 409 name_taken. Not audited: drafts never reach a candidate; versions are the audited unit.'
       parameters:
         - name: id
           in: path
@@ -14684,7 +14684,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14705,8 +14705,8 @@ paths:
     post:
       tags: [r1]
       operationId: publishR1Bot
-      summary: 'Publish the draft as a new version, and go live (interviewer+, owner or admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Validates with the publish rules (design 2.3.2, including public_slot_too_short for a bot attached to a job while public booking is on and its length exceeds the public slot): any error is 409 draft_invalid with errors and warnings; warnings never block. Then r1_bot_publish with the content and scorecard shas: an identical draft makes no new version (created false); otherwise version = max + 1. go_live true makes a draft bot live, and is refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off (a live bot publishing its changes is not refused). Publishing applies to interviews booked and not started; a started interview keeps its version. Audited by the database function.'
+      summary: 'Publish the draft as a new version, and go live (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Validates with the publish rules (design 2.3.2, including public_slot_too_short for a bot attached to a job while public booking is on and its length exceeds the public slot): any error is 409 draft_invalid with errors and warnings; warnings never block. Then r1_bot_publish with the content and scorecard shas: an identical draft makes no new version (created false); otherwise version = max + 1. go_live true makes a draft bot live, and is refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off (a live bot publishing its changes is not refused). Publishing applies to interviews booked and not started; a started interview keeps its version. Audited by the database function.'
       parameters:
         - name: id
           in: path
@@ -14791,7 +14791,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14812,8 +14812,8 @@ paths:
     post:
       tags: [r1]
       operationId: discardR1BotDraft
-      summary: 'Discard changes: the draft back to the latest version (interviewer+, owner or admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Replaces the draft script, scorecard and spoken settings with the latest version''s (the name stays), at revision (409 revision_conflict otherwise). 409 no_version when nothing was published. Audited (resource.update, event discard).'
+      summary: 'Discard changes: the draft back to the latest version (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Replaces the draft script, scorecard and spoken settings with the latest version''s (the name stays), at revision (409 revision_conflict otherwise). 409 no_version when nothing was published. Audited (resource.update, event discard).'
       parameters:
         - name: id
           in: path
@@ -14898,7 +14898,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -14919,8 +14919,8 @@ paths:
     post:
       tags: [r1]
       operationId: setR1BotStatus
-      summary: 'Take a live bot offline, back to draft (interviewer+, owner or admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Only status draft is accepted (a bot goes live through publish). Refused while the bot is attached to a job (409 attached_to_jobs: Remove it from its jobs first). Interviews already pinned or explicitly sent with it still run on it. Audited by the database function.'
+      summary: 'Take a live bot offline, back to draft (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Only status draft is accepted (a bot goes live through publish). Refused while the bot is attached to a job (409 attached_to_jobs: Remove it from its jobs first). Interviews already pinned or explicitly sent with it still run on it. Audited by the database function.'
       parameters:
         - name: id
           in: path
@@ -15005,7 +15005,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15026,8 +15026,8 @@ paths:
     post:
       tags: [r1]
       operationId: archiveR1Bot
-      summary: 'Archive a bot (interviewer+, owner or admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Refused while attached to a job (409 attached_to_jobs). Idempotent. Frees the name. Interviews already pinned or sent with it still run on it. Audited by the database function.'
+      summary: 'Archive a bot (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Refused while attached to a job (409 attached_to_jobs). Idempotent. Frees the name. Interviews already pinned or sent with it still run on it. Audited by the database function.'
       parameters:
         - name: id
           in: path
@@ -15112,7 +15112,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15134,7 +15134,7 @@ paths:
       tags: [r1]
       operationId: duplicateR1Bot
       summary: 'Duplicate a bot as a new draft owned by the caller (interviewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The source must be in the caller''s scope. Copies the draft script, scorecard and settings; the copy is a draft with no version and no job. Its name is the given one, else Copy of X, then Copy of X (2) and so on. Audited (resource.create, event duplicate).'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. The source may be anybody''s bot. Copies the draft script, scorecard and settings; the copy is a draft with no version and no job. Its name is the given one, else Copy of X, then Copy of X (2) and so on. Audited (resource.create, event duplicate).'
       parameters:
         - name: id
           in: path
@@ -15219,7 +15219,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15240,8 +15240,8 @@ paths:
     post:
       tags: [r1]
       operationId: generateR1BotQuestion
-      summary: 'Write a topic''s question from what the TA is looking for (interviewer+, owner or admin; model)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The body carries the text itself, never a revision (m5). Written by deepseek-v4-flash through the R1 authoring runner (its own breaker; never the phone or default runner), 30 s per call, the attempt and one repair, then 502 generation_failed; a failure never blocks saving. The question is one question ending with a question mark, 15 to 300 characters, with no URL, e-mail, phone number or braces, no run of 8 words copied from the requirements, and passes the structured speech guard in question mode. from_sha is the source sha of exactly the given texts (a later change marks it out of date). The prompt holds only the TA''s own text. Rate limited (the strict bucket, 429).'
+      summary: 'Write a topic''s question from what the TA is looking for (interviewer+; model)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. The body carries the text itself, never a revision (m5). Written by deepseek-v4-flash through the R1 authoring runner (its own breaker; never the phone or default runner), 30 s per call, the attempt and one repair, then 502 generation_failed; a failure never blocks saving. The question is one question ending with a question mark, 15 to 300 characters, with no URL, e-mail, phone number or braces, no run of 8 words copied from the requirements, and passes the structured speech guard in question mode. from_sha is the source sha of exactly the given texts (a later change marks it out of date). The prompt holds only the TA''s own text. Rate limited (the strict bucket, 429).'
       parameters:
         - name: id
           in: path
@@ -15326,7 +15326,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15359,8 +15359,8 @@ paths:
     post:
       tags: [r1]
       operationId: generateR1BotLevels
-      summary: 'Write a topic''s five rating levels (interviewer+, owner or admin; model)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. From the topic''s requirements (at least 10 characters, else 400 requirements_required) and the section goal, in the body (m5). Same runner, limits and failure answer as the question. Each level is 10 to 300 characters, distinct, with no URL, e-mail, phone number or braces. Levels are never spoken and never reach the worker. from_sha is the levels source sha of the given requirements and section goal.'
+      summary: 'Write a topic''s five rating levels (interviewer+; model)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. From the topic''s requirements (at least 10 characters, else 400 requirements_required) and the section goal, in the body (m5). Same runner, limits and failure answer as the question. Each level is 10 to 300 characters, distinct, with no URL, e-mail, phone number or braces. Levels are never spoken and never reach the worker. from_sha is the levels source sha of the given requirements and section goal.'
       parameters:
         - name: id
           in: path
@@ -15445,7 +15445,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15478,8 +15478,8 @@ paths:
     get:
       tags: [r1]
       operationId: listR1BotJobs
-      summary: 'The jobs a bot is attached to (interviewer+; an interviewer only for their own bot)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Live attachments, newest first, each with the job''s live mapping kind (screening or r1_interview) and status (enabled, paused or drift); both null when the job has no live mapping.'
+      summary: 'The jobs a bot is attached to (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Live attachments, newest first, each with the job''s live mapping kind (screening or r1_interview) and status (enabled, paused or drift); both null when the job has no live mapping.'
       parameters:
         - name: id
           in: path
@@ -15558,7 +15558,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15572,8 +15572,8 @@ paths:
     post:
       tags: [r1]
       operationId: attachR1BotJob
-      summary: 'Attach a live bot to an Ashby job (admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off; bot_not_live for a draft bot; bot_archived; bot_longer_than_public_slot while public booking is on and the bot''s published length exceeds the public slot (with max_minutes and slot_minutes); no_live_mapping unless the job has a live mapping of either kind; job_has_bot (with bot_id and bot_name) when another bot is attached and replace is not true. With replace the other bot is detached and its job-tied rounds move to this bot. Attaching ties every booked, unstarted interview of the job to the bot (tied). 200 unchanged when this bot is already attached. Audited by the database function.'
+      summary: 'Attach a live bot to an Ashby job (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off; bot_not_live for a draft bot; bot_archived; bot_longer_than_public_slot while public booking is on and the bot''s published length exceeds the public slot (with max_minutes and slot_minutes); no_live_mapping unless the job has a live mapping of either kind; job_has_bot (with bot_id and bot_name) when another bot is attached and replace is not true. With replace the other bot is detached and its job-tied rounds move to this bot. Attaching ties every booked, unstarted interview of the job to the bot (tied). 200 unchanged when this bot is already attached. Audited by the database function.'
       parameters:
         - name: id
           in: path
@@ -15658,7 +15658,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15679,8 +15679,8 @@ paths:
     delete:
       tags: [r1]
       operationId: detachR1BotJob
-      summary: 'Remove a bot from a job (admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. keep_booked=1 (the default) keeps interviews already booked on this bot; keep_booked=0 gives the job''s booked, unstarted interviews tied by the job the mock call role-play (a dashboard-send tie and a pinned round are never touched). Names the expected bot: another bot attached to the job is 409 bot_mismatch and nothing changes; no bot attached is 404 not_attached. Allowed in every switch state (the safe direction). Audited by the database function.'
+      summary: 'Remove a bot from a job (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. keep_booked=1 (the default) keeps interviews already booked on this bot; keep_booked=0 gives the job''s booked, unstarted interviews tied by the job the mock call role-play (a dashboard-send tie and a pinned round are never touched). Names the expected bot: another bot attached to the job is 409 bot_mismatch and nothing changes; no bot attached is 404 not_attached. Allowed in every switch state (the safe direction). Audited by the database function.'
       parameters:
         - name: id
           in: path
@@ -15792,8 +15792,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1BotHistory
-      summary: 'The Changes tab: versions and events (viewer+; an interviewer only their own)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The newest 50 versions with who, when, the shas, the content (script, scorecard, spoken; for Copy into draft) and what changed against the version before (changes, and summary in one sentence); and the bot''s status and job events from audit_events (create, duplicate, discard, copy_version, publish, status, archive, attach, detach), newest 200. Codes, counts, versions, job ids and job labels only; an event''s text names a job by its label, never by its Ashby id. The audit read starts at the bot''s creation time (less 10 minutes for clock skew).'
+      summary: 'The Changes tab: versions and events (viewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. The newest 50 versions with who, when, the shas, the content (script, scorecard, spoken; for Copy into draft) and what changed against the version before (changes, and summary in one sentence); and the bot''s status and job events from audit_events (create, duplicate, discard, copy_version, publish, status, archive, attach, detach), newest 200. Codes, counts, versions, job ids and job labels only; an event''s text names a job by its label, never by its Ashby id. The audit read starts at the bot''s creation time (less 10 minutes for clock skew).'
       parameters:
         - name: id
           in: path
@@ -15841,7 +15841,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15856,8 +15856,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1BotCalibration
-      summary: 'Past interviews of this bot against the TA''s decisions (interviewer+, owner or admin)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The newest scored rounds of this bot, any version (limit, at most 200, default 200), only of candidates the caller may see: admin every candidate, an interviewer only candidates they own (the candidate page''s rule); a candidate whose decision use is blocked by an appeal is left out. Each row: the stored verdict and overall (outcome verdict, cut_short or not_scored), the version, and the TA''s decision with the agreement word when the Candidates list facts carry one (the Calibration page''s source, CANDIDATE_LIST_MODE and CANDIDATE_TA_DECISION); otherwise ta_decision_available is false and ta_decision and agreement are null. Staff only. Cache-Control: no-store.'
+      summary: 'Past interviews of this bot against the TA''s decisions (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. The newest scored rounds of this bot, any version (limit, at most 200, default 200), only of candidates the caller may see (the candidate page''s rule: an admin and an interviewer every candidate); a candidate whose decision use is blocked by an appeal is left out. Each row: the stored verdict and overall (outcome verdict, cut_short or not_scored), the version, and the TA''s decision with the agreement word when the Candidates list facts carry one (the Calibration page''s source, CANDIDATE_LIST_MODE and CANDIDATE_TA_DECISION); otherwise ta_decision_available is false and ta_decision and agreement are null. Staff only. Cache-Control: no-store.'
       parameters:
         - name: id
           in: path
@@ -15941,7 +15941,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:
@@ -15956,8 +15956,8 @@ paths:
     post:
       tags: [r1]
       operationId: previewR1BotCalibration
-      summary: 'The draft scorecard over the same past interviews (interviewer+, owner or admin; no model)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Applies the given scorecard (applyScorecard, the function the after-call scorer uses) to the stored topic results of the same scoped rows as GET .../calibration; topics missing from the scorecard are ignored; rounds cut short or not scored stay without a verdict. Answers the Select, Borderline and Reject counts now and with the draft, agreement with the TA now and with the draft (null without the TA source), and the rows whose verdict would change. No model call and no write: stored verdicts never change.'
+      summary: 'The draft scorecard over the same past interviews (interviewer+; no model)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Applies the given scorecard (applyScorecard, the function the after-call scorer uses) to the stored topic results of the same scoped rows as GET .../calibration; topics missing from the scorecard are ignored; rounds cut short or not scored stay without a verdict. Answers the Select, Borderline and Reject counts now and with the draft, agreement with the TA now and with the draft (null without the TA source), and the rows whose verdict would change. No model call and no write: stored verdicts never change.'
       parameters:
         - name: id
           in: path
@@ -16042,7 +16042,7 @@ paths:
                                 message:
                                   type: string
         '404':
-          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          description: 'The builder is switched off (not_enabled), or no such bot (not_found).'
           content:
             application/json:
               schema:

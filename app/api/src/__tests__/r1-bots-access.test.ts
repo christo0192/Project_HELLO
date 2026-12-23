@@ -30,8 +30,7 @@ import {
 //  A1. Every route of design 3.2 is mounted at exactly the path the design prints; `:id` is the
 //      bot uuid and `:externalJobId` the Ashby job id (taken from the design, listed in ROUTES).
 //  A2. Error answers carry their code as `error` (a string) or `error.code`; `errorCode` reads both.
-//  A3. A bot the caller may not see answers 403 OR 404 (agents answer 404 for an interviewer
-//      reading another's role, routes/roles.ts GET /:id); both are accepted, nothing leaks.
+//  A3. What the caller may not do answers 403 OR 404; both are accepted, nothing leaks.
 //  A4. Request bodies: PUT draft {revision, script, scorecard, settings:{name, role_name,
 //      max_minutes, job_description, candidate_facts}}; publish {revision, go_live}; discard
 //      {revision}; status {status:'draft'}; generate/question {topic:{title, kind, requirements},
@@ -229,15 +228,15 @@ describe('sign-in (401 on every route)', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// The role matrix, mirroring agents (design 1.1 step 1 and rulings Q12/Q18): admin reads and edits
-// every bot; an interviewer reads and edits only bots they own; a viewer reads every bot and
-// writes nothing. Jobs tab: interviewer and above read; attach, detach, booked count and job
-// options are admin only. Suggest: interviewer and above.
+// The role matrix, mirroring agents (design 1.1 step 1 and rulings Q12/Q18, changed by the owner's
+// ruling of 2026-12-23, M056): an admin and an interviewer read and edit every bot, whoever owns it,
+// and attach it to jobs; a viewer reads every bot and writes nothing. Suggest: interviewer and above.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 type Expect = 'allow' | 'deny';
-const OWNER_ONLY = ['draft', 'publish', 'discard', 'status', 'archive', 'generate_question', 'generate_levels', 'calibration', 'preview', 'duplicate', 'jobs'];
-const ADMIN_ONLY = ['attach', 'booked', 'detach', 'job_options'];
+/** An interviewer and an admin whom the seeded rows do not name: they own nothing and made nothing. */
+const NEWCOMER: AuthUser = { ...INT1, id: 'a0000000-0000-4000-8000-0000000000aa', email: 'int.new@example.com' };
+const NEW_ADMIN: AuthUser = { ...ADMIN, id: 'a0000000-0000-4000-8000-0000000000ab', email: 'admin.new@example.com' };
 const VIEWER_READS = ['list', 'read', 'history'];
 
 function matrix(): Array<[string, AuthUser, string, Expect]> {
@@ -246,15 +245,9 @@ function matrix(): Array<[string, AuthUser, string, Expect]> {
     const k = route.key;
     // viewer
     rows.push([k, VIEWER, BOT_B, VIEWER_READS.includes(k) ? 'allow' : 'deny']);
-    // interviewer on own bot A, and on another interviewer's bot B
-    if (ADMIN_ONLY.includes(k)) {
-      rows.push([k, INT1, BOT_A, 'deny']);
-    } else if (OWNER_ONLY.includes(k) || k === 'read' || k === 'history') {
-      rows.push([k, INT1, BOT_A, 'allow']);
-      rows.push([k, INT1, BOT_B, 'deny']);
-    } else {
-      rows.push([k, INT1, BOT_A, 'allow']);
-    }
+    // interviewer on own bot A, and on another interviewer's bot B: every route, as an admin
+    rows.push([k, INT1, BOT_A, 'allow']);
+    rows.push([k, INT1, BOT_B, 'allow']);
     // admin on another's bot
     rows.push([k, ADMIN, BOT_B, 'allow']);
   }
@@ -282,14 +275,45 @@ describe('who may do what (agents rules)', () => {
     },
   );
 
-  it('the list: an interviewer sees only bots they own; a viewer and an admin see every bot', async () => {
+  it.each(ROUTES.map((r) => [r.key, r] as const))("%s on another's bot: an interviewer gets the admin's answer and leaves the database as the admin does; the bots keep their owners", async (_key, route) => {
+    const run = async (user: AuthUser) => {
+      botsDb.reset(world());
+      resetR1DeepseekRunnerForTests();
+      setRateLimitStore(new MemoryRateLimitStore());
+      const known = new Set(botsDb.rows('r1_bots').map((b) => b.id));
+      const res = await send(appFor(user), route, BOT_B);
+      expect(botsDb.violations).toEqual([]);
+      expect(botsDb.rows('r1_bots').filter((b) => known.has(b.id)).map((b) => [b.id, b.owner_id])).toEqual([[BOT_A, INT1.id], [BOT_B, INT2.id]]);
+      // A bot made by the call belongs to whoever made it.
+      for (const made of botsDb.rows('r1_bots').filter((b) => !known.has(b.id))) expect(made.owner_id).toBe(user.id);
+      // Compared with the caller, fresh ids and the clock taken out.
+      const plain = (v: unknown) => JSON.stringify(v).replaceAll(user.id, '<caller>')
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, (id) => (/-4000-8000-/.test(id) ? id : '<new>'))
+        .replace(/\b([st])_(?!sect0|core0|wrap0)[0-9a-z]{10}\b/g, '$1_<new>')
+        .replace(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/g, '<time>');
+      return { status: res.status, body: plain(res.body), after: plain(JSON.parse(snapshot())) };
+    };
+    const admin = await run(NEW_ADMIN);
+    expect(admin.status).toBeLessThan(500);
+    expect(await run(NEWCOMER)).toEqual(admin);
+  });
+
+  it('can_edit is true for an admin and an interviewer on every bot, and false for a viewer', async () => {
+    for (const [user, want] of [[ADMIN, true], [INT1, true], [INT2, true], [VIEWER, false]] as const) {
+      const list = await request(appFor(user)).get('/api/r1-bots').set(AUTH);
+      expect((list.body.bots as Row[]).map((b) => b.can_edit), user.id).toEqual([want, want]);
+      for (const id of [BOT_A, BOT_B]) expect((await request(appFor(user)).get(`/api/r1-bots/${id}`).set(AUTH)).body.can_edit, `${user.id} ${id}`).toBe(want);
+    }
+  });
+
+  it('the list: an interviewer, a viewer and an admin see every bot', async () => {
     const names = async (user: AuthUser) => {
       const res = await request(appFor(user)).get('/api/r1-bots').set(AUTH);
       expect(res.status).toBe(200);
       return (res.body.bots as Row[]).map((b) => b.id).sort();
     };
-    expect(await names(INT1)).toEqual([BOT_A]);
-    expect(await names(INT2)).toEqual([BOT_B]);
+    expect(await names(INT1)).toEqual([BOT_A, BOT_B].sort());
+    expect(await names(INT2)).toEqual([BOT_A, BOT_B].sort());
     expect(await names(VIEWER)).toEqual([BOT_A, BOT_B].sort());
     expect(await names(ADMIN)).toEqual([BOT_A, BOT_B].sort());
   });
@@ -319,8 +343,8 @@ describe('who may do what (agents rules)', () => {
     }
   });
 
-  it('a duplicate made by an interviewer belongs to that interviewer', async () => {
-    const res = await request(appFor(INT1)).post(`/api/r1-bots/${BOT_A}/duplicate`).set(AUTH).send({});
+  it.each([['their own bot', BOT_A], ["another's bot", BOT_B]])('a duplicate of %s made by an interviewer belongs to that interviewer', async (_whose, source) => {
+    const res = await request(appFor(INT1)).post(`/api/r1-bots/${source}/duplicate`).set(AUTH).send({});
     expect(res.status).toBe(201);
     const copy = botsDb.rows('r1_bots').find((b) => b.id !== BOT_A && b.id !== BOT_B) as Row;
     expect(copy.owner_id).toBe(INT1.id);

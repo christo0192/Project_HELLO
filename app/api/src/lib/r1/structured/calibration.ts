@@ -1,9 +1,9 @@
 /**
  * Structured Lexy bots: "Calibrate" on the Scorecard tab (design v3, section 6.3; V2-M8).
  *
- * SCOPE. Only rounds of candidates the signed-in user may see: admin every candidate, an interviewer
- * only the candidates they own (the candidate page's rule, `lib/candidate-scope.ts`, the scope the
- * Calibration page passes as `p_owner_id`). The route passes `ownerId` (null = every candidate);
+ * SCOPE. Only rounds of candidates the signed-in user may see, the candidate page's rule: an
+ * admin and an interviewer every candidate (`ownerFilterOf`, lib/rbac.ts, the scope the Calibration
+ * page passes as `p_owner_id`). The route passes `ownerId` (null = every candidate);
  * the filter is applied in the read itself, so a row outside the scope is never loaded. A candidate
  * whose decision use is blocked (an open appeal) is left out: its verdict is withheld everywhere.
  *

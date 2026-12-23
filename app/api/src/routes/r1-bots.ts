@@ -8,11 +8,10 @@
  *                             (`structured_off`) are refused; everything else works, and rounds
  *                             already tied or pinned to a bot still run on it (section 8.1).
  *
- * WHO (mirrors Christy's agents, `routes/roles.ts`): admin reads and changes every bot; an
- * interviewer reads and changes only bots they own (any other bot is 404, as an agent is); a viewer
- * reads every bot and changes nothing. The Jobs tab is read by interviewers and above and changed by
- * admins only, as Ashby Live Jobs. Calibrate and the send suggestion read only candidates the
- * signed-in user may see.
+ * WHO (mirrors Christy's agents, `routes/roles.ts`): an admin and an
+ * interviewer read and change every bot, whoever owns it, and which jobs it runs on (owner's ruling of
+ * 2026-12-23, M056); its owner never changes. A viewer reads every bot and changes nothing. Calibrate
+ * and the send suggestion read only candidates the signed-in user may see: for both staff roles, all.
  *
  * WRITES. Drafts and settings through the column-level UPDATE grant, each conditional on the draft
  * revision (409 `revision_conflict`); status, the latest version and archiving only through the
@@ -21,7 +20,7 @@
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { requireRole } from '../lib/rbac.js';
+import { hasFullAccess, ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { createLogger } from '../lib/logger.js';
 import { validateBody, validateParams, validateQuery } from '../lib/validation.js';
@@ -81,15 +80,14 @@ function handle(fn: Handler) {
   };
 }
 
-/** The interviewer's own id (their scope), or null for admin and viewer (every bot). */
+/** Whose bots (and whose candidates in Calibrate) the caller reaches: null, every one, for each staff role and a viewer. */
 function ownerScope(req: Request): string | null {
-  return req.authUser?.appRole === 'interviewer' ? req.authUser.id : null;
+  return ownerFilterOf(req.authUser);
 }
 
-function canEdit(req: Request, row: BotRow): boolean {
-  const user = req.authUser;
-  if (!user) return false;
-  return user.appRole === 'admin' || (user.appRole === 'interviewer' && row.owner_id === user.id);
+/** An admin and an interviewer change any bot; a viewer changes none. */
+function canEdit(req: Request): boolean {
+  return hasFullAccess(req.authUser?.appRole);
 }
 
 /**
@@ -148,10 +146,10 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
   async function answerBot(req: Request, res: Response, row: BotRow, status = 200): Promise<void> {
     const [{ jobs, context }, latest] = await Promise.all([contextFor(row.id), latestOf(row)]);
     const report = draftReport({ script: row.draft_script, scorecard: row.draft_scorecard, settings: row }, context);
-    res.status(status).json(presentBot(row, { canEdit: canEdit(req, row), latest, jobsCount: jobs, report }));
+    res.status(status).json(presentBot(row, { canEdit: canEdit(req), latest, jobsCount: jobs, report }));
   }
 
-  /** The bot the caller may change (admin, or the interviewer who owns it), or a 404 / 409 sent. */
+  /** The bot the caller may change (an admin or an interviewer, any bot), or a 404 / 409 sent. */
   async function editableBot(req: Request, res: Response, opts: { allowArchived?: boolean } = {}): Promise<BotRow | null> {
     const row = await readBot(db, req.params.id as string, ownerScope(req));
     if (!row) {
@@ -177,7 +175,7 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       bots: rows.map((row) => presentListItem(row, {
-        canEdit: canEdit(req, row),
+        canEdit: canEdit(req),
         latest: row.latest_version_id ? latest.get(row.latest_version_id) ?? null : null,
         jobsCount: jobs.get(row.id) ?? 0,
       })),
@@ -215,13 +213,13 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     return res.json(await suggestBot(db, candidateId));
   }));
 
-  // ── Jobs: the Attach dialog's choices and the Remove dialog's count (admin) ──────────────────
-  router.get('/job-options', requireRole('admin'), handle(async (_req, res) => {
+  // ── Jobs: the Attach dialog's choices and the Remove dialog's count ──────────────────────────
+  router.get('/job-options', requireRole('interviewer'), handle(async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ jobs: await readJobOptions(db) });
   }));
 
-  router.get('/jobs/:externalJobId/booked', requireRole('admin'), validateParams(jobParamSchema), handle(async (req, res) => {
+  router.get('/jobs/:externalJobId/booked', requireRole('interviewer'), validateParams(jobParamSchema), handle(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(await bookedCount(db, req.params.externalJobId as string));
   }));
@@ -490,7 +488,7 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     return res.json({ jobs: await readBotJobs(db, row.id) });
   }));
 
-  router.post('/:id/jobs', requireRole('admin'), validateParams(botIdParamSchema), validateBody(attachJobSchema), handle(async (req, res) => {
+  router.post('/:id/jobs', requireRole('interviewer'), validateParams(botIdParamSchema), validateBody(attachJobSchema), handle(async (req, res) => {
     if (!interviewsEnabled()) return res.status(409).json({ error: 'structured_off' });
     const row = await readBot(db, req.params.id as string, null);
     if (!row) return res.status(404).json({ error: 'not_found' });
@@ -514,7 +512,7 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     return res.status(201).json({ tied: answer.tied, unchanged: false, replaced_bot_id: answer.replaced_bot_id });
   }));
 
-  router.delete('/:id/jobs/:externalJobId', requireRole('admin'), validateParams(botJobParamSchema), validateQuery(detachQuerySchema), handle(async (req, res) => {
+  router.delete('/:id/jobs/:externalJobId', requireRole('interviewer'), validateParams(botJobParamSchema), validateQuery(detachQuerySchema), handle(async (req, res) => {
     const keep = (req.query as { keep_booked?: '0' | '1' }).keep_booked !== '0';
     const answer = await detachJob(db, {
       botId: req.params.id as string, externalJobId: req.params.externalJobId as string, keepBooked: keep, actor: req.authUser!.id,

@@ -100,8 +100,10 @@ other: same as mine
 nobody: same as mine
 
 ## DELETE /api/r1-bots/:id/jobs/:externalJobId
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+mine: 200, handler ran
+  > kept = 1
+  > untied = 0
+  function r1_bot_detach_job {"p_actor":"<user:interviewer>","p_expected_bot_id":"<bot:target>","p_external_job_id":"job-mine","p_keep_booked":true}
 other: same as mine
 
 ## DELETE /api/review-marks/phone/:sessionId
@@ -1473,11 +1475,12 @@ nobody: same as mine
 ## GET /api/r1-bots
 own: 200, handler ran
   > bots[0] = {"archived_at":null,"bot_type":"structured","can_edit":true,"created_at":"<time>","estimate_seconds":490,"has_unpublished_changes":false,"id":"<bot:mine>","jobs_count":1,"latest_version":{"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:interviewer>","id":"<botversion:mine>","scorecard_sha":"<opaque>","version":1},"max_minutes":30,"name":"text","over_limit":false,"owner_id":"<user:interviewer>","role_name":"text","status":"live","updated_at":"<time>"}
+  > bots[1] = {"archived_at":null,"bot_type":"structured","can_edit":true,"created_at":"<time>","estimate_seconds":490,"has_unpublished_changes":false,"id":"<bot:other>","jobs_count":1,"latest_version":{"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:other>","scorecard_sha":"<opaque>","version":1},"max_minutes":30,"name":"text","over_limit":false,"owner_id":"<user:someone>","role_name":"text","status":"live","updated_at":"<time>"}
   > roleplay = {"built_in":true,"name":"text"}
   > small_talk_on = null
-  read r1_bot_job_attachments where bot_id in ["<bot:mine>"] and detached_at is null
-  read r1_bot_versions where id in ["<botversion:mine>"]
-  read r1_bots where archived_at is null and owner_id eq <user:interviewer>
+  read r1_bot_job_attachments where bot_id in ["<bot:mine>","<bot:other>"] and detached_at is null
+  read r1_bot_versions where id in ["<botversion:mine>","<botversion:other>"]
+  read r1_bots where archived_at is null
 
 ## GET /api/r1-bots/:id
 mine: 200, handler ran
@@ -1506,23 +1509,56 @@ mine: 200, handler ran
   > valid = true
   read r1_bot_job_attachments where bot_id in ["<bot:target>"] and detached_at is null
   read r1_bot_versions where id in ["<botversion:target>"]
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: 200, handler ran
+  > archived_at = null
+  > bot_type = structured
+  > can_edit = true
+  > created_at = <time>
+  > draft = {"errors":[],"revision":3,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
+  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate_seconds = 490
+  > has_unpublished_changes = false
+  > id = <bot:target>
+  > issues = {"errors":[],"warnings":[]}
+  > jobs_count = 1
+  > latest_version = {"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:target>","scorecard_sha":"<opaque>","version":1}
+  > max_minutes = 30
+  > name = text
+  > over_limit = false
+  > owner_id = <user:someone>
+  > revision = 3
+  > role_name = text
+  > settings = {"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"}
+  > small_talk_on = null
+  > status = live
+  > updated_at = <time>
+  > valid = true
+  read r1_bot_job_attachments where bot_id in ["<bot:target>"] and detached_at is null
+  read r1_bot_versions where id in ["<botversion:target>"]
+  read r1_bots where id eq <bot:target>
 
 ## GET /api/r1-bots/:id/calibration
 mine: 200, handler ran
   > rounds[0] = {"agreement":null,"candidate_id":"<candidate:target>","candidate_name":"text","outcome":"verdict","overall":64,"round_id":"<round:target>","scored_at":"<time>","ta_decision":null,"verdict":"hold","version":1}
+  > rounds[1] = {"agreement":null,"candidate_id":"<candidate:other>","candidate_name":"text","outcome":"verdict","overall":64,"round_id":"<round:other>","scored_at":"<time>","ta_decision":null,"verdict":"hold","version":1}
+  > rounds[2] = {"agreement":null,"candidate_id":"<candidate:nobody>","candidate_name":"text","outcome":"verdict","overall":64,"round_id":"<round:nobody>","scored_at":"<time>","ta_decision":null,"verdict":"hold","version":1}
   > ta_decision_available = true
-  read assessments where id in ["<r1assessment:target>"]
-  read candidate_list_facts where candidate_id in ["<candidate:target>"]
-  read interview_rounds where assessment_id not.is null and candidates.decision_use_blocked_at is null and candidates.owner_id eq <user:interviewer> and r1_bot_id eq <bot:target> and r1_bot_version_id not.is null
+  read assessments where id in ["<r1assessment:target>","<r1assessment:other>","<r1assessment:nobody>"]
+  read candidate_list_facts where candidate_id in ["<candidate:target>","<candidate:other>","<candidate:nobody>"]
+  read interview_rounds where assessment_id not.is null and candidates.decision_use_blocked_at is null and r1_bot_id eq <bot:target> and r1_bot_version_id not.is null
   read r1_bot_versions where bot_id eq <bot:target> and id in ["<botversion:target>"]
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: 200, handler ran
+  > rounds[0] = {"agreement":null,"candidate_id":"<candidate:mine>","candidate_name":"text","outcome":"verdict","overall":64,"round_id":"<round:mine>","scored_at":"<time>","ta_decision":null,"verdict":"hold","version":1}
+  > rounds[1] = {"agreement":null,"candidate_id":"<candidate:target>","candidate_name":"text","outcome":"verdict","overall":64,"round_id":"<round:target>","scored_at":"<time>","ta_decision":null,"verdict":"hold","version":1}
+  > rounds[2] = {"agreement":null,"candidate_id":"<candidate:nobody>","candidate_name":"text","outcome":"verdict","overall":64,"round_id":"<round:nobody>","scored_at":"<time>","ta_decision":null,"verdict":"hold","version":1}
+  > ta_decision_available = true
+  read assessments where id in ["<r1assessment:mine>","<r1assessment:target>","<r1assessment:nobody>"]
+  read candidate_list_facts where candidate_id in ["<candidate:mine>","<candidate:target>","<candidate:nobody>"]
+  read interview_rounds where assessment_id not.is null and candidates.decision_use_blocked_at is null and r1_bot_id eq <bot:target> and r1_bot_version_id not.is null
+  read r1_bot_versions where bot_id eq <bot:target> and id in ["<botversion:target>"]
+  read r1_bots where id eq <bot:target>
 
 ## GET /api/r1-bots/:id/history
 mine: 200, handler ran
@@ -1531,28 +1567,42 @@ mine: 200, handler ran
   read audit_events where created_at gte <time> and target_id eq <bot:target> and target_type eq r1_bot
   read r1_bot_job_attachments where bot_id eq <bot:target>
   read r1_bot_versions where bot_id eq <bot:target>
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: 200, handler ran
+  > events[0] = {"actor_id":"<user:own>","at":"<time>","event":"attach","external_job_id":"job-mine","job_label":"text","kept":null,"status":null,"text":"text","tied":1,"untied":null,"version":null}
+  > versions[0] = {"changes":{"compared":false,"first":true,"intro_or_closing_changed":false,"scorecard_changed":false,"sections_added":1,"sections_removed":0,"settings_changed":[],"topics_added":2,"topics_changed":0,"topics_removed":0},"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:target>","scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"scorecard_sha":"<opaque>","script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"spoken":{"candidate_facts":"text","job_description":"text","max_minutes":30,"role_name":"text"},"summary":"text","version":1}
+  read audit_events where created_at gte <time> and target_id eq <bot:target> and target_type eq r1_bot
+  read r1_bot_job_attachments where bot_id eq <bot:target>
+  read r1_bot_versions where bot_id eq <bot:target>
+  read r1_bots where id eq <bot:target>
 
 ## GET /api/r1-bots/:id/jobs
 mine: 200, handler ran
   > jobs[0] = {"attached_at":"<time>","external_job_id":"job-mine","job_label":"text","mapping_kind":"screening","mapping_status":"enabled"}
   read ashby_job_mappings where archived_at is null and external_job_id in ["job-mine"] and provider eq ashby
   read r1_bot_job_attachments where bot_id eq <bot:target> and detached_at is null
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: 200, handler ran
+  > jobs[0] = {"attached_at":"<time>","external_job_id":"job-other","job_label":"text","mapping_kind":"screening","mapping_status":"enabled"}
+  read ashby_job_mappings where archived_at is null and external_job_id in ["job-other"] and provider eq ashby
+  read r1_bot_job_attachments where bot_id eq <bot:target> and detached_at is null
+  read r1_bots where id eq <bot:target>
 
 ## GET /api/r1-bots/job-options
-own: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+own: 200, handler ran
+  > jobs[0] = {"bot":{"id":"<bot:mine>","name":"text"},"external_job_id":"job-mine","job_label":"text","mapping_kind":"screening","mapping_status":"enabled"}
+  > jobs[1] = {"bot":{"id":"<bot:other>","name":"text"},"external_job_id":"job-other","job_label":"text","mapping_kind":"screening","mapping_status":"enabled"}
+  > jobs[2] = {"bot":null,"external_job_id":"job-nobody","job_label":"text","mapping_kind":"screening","mapping_status":"enabled"}
+  read ashby_job_mappings where archived_at is null and provider eq ashby
+  read r1_bot_job_attachments where detached_at is null and external_job_id in ["job-mine","job-nobody","job-other"] and provider eq ashby
+  read r1_bots where id in ["<bot:mine>","<bot:other>"]
 
 ## GET /api/r1-bots/jobs/:externalJobId/booked
-own: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+own: 200, handler ran
+  > booked = 1
+  > job_tied = 1
+  > send_tied = 0
+  function r1_bot_booked_count {"p_external_job_id":"job-mine"}
 
 ## GET /api/r1-bots/suggest
 mine: 200, handler ran
@@ -1563,9 +1613,14 @@ mine: 200, handler ran
   read r1_bot_job_attachments where detached_at is null and external_job_id in ["job-mine"] and provider eq ashby
   read r1_bot_versions where id eq <botversion:target>
   read r1_bots where id eq <bot:target>
-other: 403, handler ran
-  > error = access_denied
+other: 200, handler ran
+  > bot = {"id":"<bot:target>","name":"text","version":1}
+  > reason = job_bot
+  read ashby_application_links where candidate_id eq <candidate:target> and external_job_id not.is null and provider eq ashby
   read candidates where id eq <candidate:target>
+  read r1_bot_job_attachments where detached_at is null and external_job_id in ["job-other"] and provider eq ashby
+  read r1_bot_versions where id eq <botversion:target>
+  read r1_bots where id eq <bot:target>
 nobody: 200, handler ran
   > bot = null
   > reason = job_has_no_bot
@@ -2873,28 +2928,40 @@ mine: 200, handler ran
   > already_archived = false
   > status = archived
   function r1_bot_archive {"p_actor":"<user:interviewer>","p_bot_id":"<bot:target>"}
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: same as mine
 
 ## POST /api/r1-bots/:id/calibration/preview
 mine: 200, handler ran
-  > after = {"advance":1,"hold":0,"no_verdict":0,"reject":0}
+  > after = {"advance":3,"hold":0,"no_verdict":0,"reject":0}
   > agreement_after = {"agree":0,"borderline":0,"disagree":0,"pending":0,"withdrawn":0}
   > agreement_before = {"agree":0,"borderline":0,"disagree":0,"pending":0,"withdrawn":0}
-  > before = {"advance":0,"hold":1,"no_verdict":0,"reject":0}
+  > before = {"advance":0,"hold":3,"no_verdict":0,"reject":0}
   > changed[0] = {"after":"advance","agreement_after":null,"agreement_before":null,"before":"hold","candidate_id":"<candidate:target>","candidate_name":"text","overall_after":75,"overall_before":64,"reasons":[{"code":"score","text":"text"}],"round_id":"<round:target>","ta_decision":null,"version":1}
-  > rounds = 1
+  > changed[1] = {"after":"advance","agreement_after":null,"agreement_before":null,"before":"hold","candidate_id":"<candidate:other>","candidate_name":"text","overall_after":75,"overall_before":64,"reasons":[{"code":"score","text":"text"}],"round_id":"<round:other>","ta_decision":null,"version":1}
+  > changed[2] = {"after":"advance","agreement_after":null,"agreement_before":null,"before":"hold","candidate_id":"<candidate:nobody>","candidate_name":"text","overall_after":75,"overall_before":64,"reasons":[{"code":"score","text":"text"}],"round_id":"<round:nobody>","ta_decision":null,"version":1}
+  > rounds = 3
   > ta_decision_available = true
-  read assessments where id in ["<r1assessment:target>"]
-  read candidate_list_facts where candidate_id in ["<candidate:target>"]
-  read interview_rounds where assessment_id not.is null and candidates.decision_use_blocked_at is null and candidates.owner_id eq <user:interviewer> and r1_bot_id eq <bot:target> and r1_bot_version_id not.is null
+  read assessments where id in ["<r1assessment:target>","<r1assessment:other>","<r1assessment:nobody>"]
+  read candidate_list_facts where candidate_id in ["<candidate:target>","<candidate:other>","<candidate:nobody>"]
+  read interview_rounds where assessment_id not.is null and candidates.decision_use_blocked_at is null and r1_bot_id eq <bot:target> and r1_bot_version_id not.is null
   read r1_bot_versions where bot_id eq <bot:target> and id in ["<botversion:target>"]
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: 200, handler ran
+  > after = {"advance":3,"hold":0,"no_verdict":0,"reject":0}
+  > agreement_after = {"agree":0,"borderline":0,"disagree":0,"pending":0,"withdrawn":0}
+  > agreement_before = {"agree":0,"borderline":0,"disagree":0,"pending":0,"withdrawn":0}
+  > before = {"advance":0,"hold":3,"no_verdict":0,"reject":0}
+  > changed[0] = {"after":"advance","agreement_after":null,"agreement_before":null,"before":"hold","candidate_id":"<candidate:mine>","candidate_name":"text","overall_after":75,"overall_before":64,"reasons":[{"code":"score","text":"text"}],"round_id":"<round:mine>","ta_decision":null,"version":1}
+  > changed[1] = {"after":"advance","agreement_after":null,"agreement_before":null,"before":"hold","candidate_id":"<candidate:target>","candidate_name":"text","overall_after":75,"overall_before":64,"reasons":[{"code":"score","text":"text"}],"round_id":"<round:target>","ta_decision":null,"version":1}
+  > changed[2] = {"after":"advance","agreement_after":null,"agreement_before":null,"before":"hold","candidate_id":"<candidate:nobody>","candidate_name":"text","overall_after":75,"overall_before":64,"reasons":[{"code":"score","text":"text"}],"round_id":"<round:nobody>","ta_decision":null,"version":1}
+  > rounds = 3
+  > ta_decision_available = true
+  read assessments where id in ["<r1assessment:mine>","<r1assessment:target>","<r1assessment:nobody>"]
+  read candidate_list_facts where candidate_id in ["<candidate:mine>","<candidate:target>","<candidate:nobody>"]
+  read interview_rounds where assessment_id not.is null and candidates.decision_use_blocked_at is null and r1_bot_id eq <bot:target> and r1_bot_version_id not.is null
+  read r1_bot_versions where bot_id eq <bot:target> and id in ["<botversion:target>"]
+  read r1_bots where id eq <bot:target>
 
 ## POST /api/r1-bots/:id/discard
 mine: 200, handler ran
@@ -2925,11 +2992,38 @@ mine: 200, handler ran
   read r1_bot_job_attachments where bot_id in ["<bot:target>"] and detached_at is null
   read r1_bot_versions where bot_id eq <bot:target> and id eq <botversion:target>
   read r1_bot_versions where id in ["<botversion:target>"]
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
   update r1_bots {"candidate_facts":"The office has a canteen.","draft_revision":4,"draft_scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"draft_script":{"core":{"sections":[{"goal":"Learn how the candidate builds production systems.","id":"<section>","title":"Experience","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"Tell me about a system you designed and how you kept it reliable?"},"requirements":"Designs and ships reliable services at scale.","title":"System design"}]}]},"intro":{"intro_text":"I'll be talking with you today about the Applied AI Engineer role, and your background.","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"What would you like to ask me about the role or the team?"},"requirements":"","title":"Your questions"}]}},"draft_valid":true,"job_description":"Sell courses.","max_minutes":30,"name":"Bot mine","role_name":"Advisor","updated_at":"<time>","updated_by":"<user:interviewer>"} where archived_at is null and draft_revision eq 3 and id eq <bot:target>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+other: 200, handler ran
+  > archived_at = null
+  > bot_type = structured
+  > can_edit = true
+  > created_at = <time>
+  > draft = {"errors":[],"revision":4,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
+  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate_seconds = 490
+  > has_unpublished_changes = false
+  > id = <bot:target>
+  > issues = {"errors":[],"warnings":[]}
+  > jobs_count = 1
+  > latest_version = {"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:target>","scorecard_sha":"<opaque>","version":1}
+  > max_minutes = 30
+  > name = text
+  > over_limit = false
+  > owner_id = <user:someone>
+  > revision = 4
+  > role_name = text
+  > settings = {"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"}
+  > small_talk_on = null
+  > status = live
+  > updated_at = <time>
+  > valid = true
+  audit resource.update 200 as interviewer
+  read r1_bot_job_attachments where bot_id in ["<bot:target>"] and detached_at is null
+  read r1_bot_versions where bot_id eq <bot:target> and id eq <botversion:target>
+  read r1_bot_versions where id in ["<botversion:target>"]
+  read r1_bots where id eq <bot:target>
+  update r1_bots {"candidate_facts":"The office has a canteen.","draft_revision":4,"draft_scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"draft_script":{"core":{"sections":[{"goal":"Learn how the candidate builds production systems.","id":"<section>","title":"Experience","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"Tell me about a system you designed and how you kept it reliable?"},"requirements":"Designs and ships reliable services at scale.","title":"System design"}]}]},"intro":{"intro_text":"I'll be talking with you today about the Applied AI Engineer role, and your background.","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"What would you like to ask me about the role or the team?"},"requirements":"","title":"Your questions"}]}},"draft_valid":true,"job_description":"Sell courses.","max_minutes":30,"name":"Bot other","role_name":"Advisor","updated_at":"<time>","updated_by":"<user:interviewer>"} where archived_at is null and draft_revision eq 3 and id eq <bot:target>
 
 ## POST /api/r1-bots/:id/duplicate
 mine: 201, handler ran
@@ -2960,31 +3054,59 @@ mine: 201, handler ran
   insert r1_bots {"bot_type":"structured","candidate_facts":"The office has a canteen.","created_by":"<user:interviewer>","draft_revision":1,"draft_scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"draft_script":{"core":{"sections":[{"goal":"Learn how the candidate builds production systems.","id":"<section>","title":"Experience","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"Tell me about a system you designed and how you kept it reliable?"},"requirements":"Designs and ships reliable services at scale.","title":"System design"}]}]},"intro":{"intro_text":"I'll be talking with you today about the Applied AI Engineer role, and your background.","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"What would you like to ask me about the role or the team?"},"requirements":"","title":"Your questions"}]}},"draft_valid":true,"job_description":"Sell courses.","max_minutes":30,"name":"Copy of Bot mine","owner_id":"<user:interviewer>","role_name":"Advisor","updated_by":"<user:interviewer>"}
   read r1_bot_job_attachments where bot_id in ["<id>"] and detached_at is null
   read r1_bots where archived_at is null and name ilike Copy of Bot mine%
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: 201, handler ran
+  > archived_at = null
+  > bot_type = structured
+  > can_edit = true
+  > created_at = <time>
+  > draft = {"errors":[],"revision":1,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
+  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate_seconds = 490
+  > has_unpublished_changes = false
+  > id = <id>
+  > issues = {"errors":[],"warnings":[]}
+  > jobs_count = 0
+  > latest_version = null
+  > max_minutes = 30
+  > name = text
+  > over_limit = false
+  > owner_id = <user:interviewer>
+  > revision = 1
+  > role_name = text
+  > settings = {"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"}
+  > small_talk_on = null
+  > status = null
+  > updated_at = <time>
+  > valid = true
+  audit resource.create 201 as interviewer
+  insert r1_bots {"bot_type":"structured","candidate_facts":"The office has a canteen.","created_by":"<user:interviewer>","draft_revision":1,"draft_scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"draft_script":{"core":{"sections":[{"goal":"Learn how the candidate builds production systems.","id":"<section>","title":"Experience","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"Tell me about a system you designed and how you kept it reliable?"},"requirements":"Designs and ships reliable services at scale.","title":"System design"}]}]},"intro":{"intro_text":"I'll be talking with you today about the Applied AI Engineer role, and your background.","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"What would you like to ask me about the role or the team?"},"requirements":"","title":"Your questions"}]}},"draft_valid":true,"job_description":"Sell courses.","max_minutes":30,"name":"Copy of Bot other","owner_id":"<user:interviewer>","role_name":"Advisor","updated_by":"<user:interviewer>"}
+  read r1_bot_job_attachments where bot_id in ["<id>"] and detached_at is null
+  read r1_bots where archived_at is null and name ilike Copy of Bot other%
+  read r1_bots where id eq <bot:target>
 
 ## POST /api/r1-bots/:id/generate/levels
 mine: 200, handler ran
   > levels = {"from_sha":"<opaque>","mixed":"text","no":"text","strong_no":"text","strong_yes":"text","yes":"text"}
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: same as mine
 
 ## POST /api/r1-bots/:id/generate/question
 mine: 200, handler ran
   > from_sha = <opaque>
   > text = text
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: same as mine
 
 ## POST /api/r1-bots/:id/jobs
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+mine: 201, handler ran
+  > replaced_bot_id = null
+  > tied = 1
+  > unchanged = false
+  function r1_bot_attach_job {"p_actor":"<user:interviewer>","p_bot_id":"<bot:target>","p_external_job_id":"job-mine","p_job_label":"Job mine","p_replace":false}
+  read ashby_job_mappings where archived_at is null and external_job_id in ["job-mine"] and provider eq ashby
+  read r1_bot_versions where bot_id eq <bot:target> and id eq <botversion:target>
+  read r1_bots where id eq <bot:target>
 other: same as mine
 
 ## POST /api/r1-bots/:id/publish
@@ -2996,20 +3118,16 @@ mine: 200, handler ran
   > warnings = []
   function r1_bot_publish {"p_actor":"<user:interviewer>","p_bot_id":"<bot:target>","p_content_sha":"<opaque>","p_expected_revision":3,"p_go_live":true,"p_scorecard_sha":"<opaque>","p_spoken":{"candidate_facts":"The office has a canteen.","job_description":"Sell courses.","max_minutes":30,"role_name":"Advisor"}}
   read r1_bot_job_attachments where bot_id in ["<bot:target>"] and detached_at is null
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: same as mine
 
 ## POST /api/r1-bots/:id/status
 mine: 200, handler ran
   > changed = true
   > status = draft
   function r1_bot_set_status {"p_actor":"<user:interviewer>","p_bot_id":"<bot:target>","p_status":"draft"}
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
+other: same as mine
 
 ## POST /api/recordings/:sessionId/revoke
 mine: 403, stopped before the handler
@@ -3378,11 +3496,9 @@ mine: 200, handler ran
   > valid = true
   > warnings = []
   read r1_bot_job_attachments where bot_id in ["<bot:target>"] and detached_at is null
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+  read r1_bots where id eq <bot:target>
   update r1_bots {"candidate_facts":"The office has a canteen.","draft_revision":4,"draft_scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"draft_script":{"core":{"sections":[{"goal":"Learn how the candidate builds production systems.","id":"<section>","title":"Experience","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"Tell me about a system you designed and how you kept it reliable?"},"requirements":"Designs and ships reliable services at scale.","title":"System design"}]}]},"intro":{"intro_text":"I'll be talking with you today about the Applied AI Engineer role, and your background.","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"What would you like to ask me about the role or the team?"},"requirements":"","title":"Your questions"}]}},"draft_valid":true,"job_description":"Sell courses.","max_minutes":30,"name":"Renamed bot","role_name":"Advisor","updated_at":"<time>","updated_by":"<user:interviewer>"} where archived_at is null and draft_revision eq 3 and id eq <bot:target>
-other: 404, handler ran
-  > error = not_found
-  read r1_bots where id eq <bot:target> and owner_id eq <user:interviewer>
+other: same as mine
 
 ## PUT /api/review-marks/phone/:sessionId
 mine: 200, handler ran
