@@ -1321,6 +1321,20 @@ fi
 log '0244: PASS - candidate TA priority assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0245: the accent listening result of a TA-pending candidate - posture, the table's checks, the inputs (TA
+# pending only, consent-bound ready legs only, at most six, the key, truncated), the claim (compare-and-set, the
+# due rules, three tries), the store (advisory lock, fixed lists, refused, gone) and erasure, in one rolled-back
+# transaction.
+# =====================================================================
+log '0245: candidate accent scores assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-accent-scores.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0245 candidate accent scores assertions FAILED.'
+  exit 1
+fi
+log '0245: PASS - candidate accent scores assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0232: LiveKit Cloud usage meter - the SIP and WebRTC sums, the start-up seconds, the selfhost exclusion,
 # live and abandoned attempts, the UTC month edge, the settings and livekit_target CHECKs, the posture and a
 # re-apply, in one rolled-back transaction.

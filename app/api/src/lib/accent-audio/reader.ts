@@ -10,7 +10,6 @@
  * WHAT IS SHOWN. Never the raw score: `accentThird` places it in the upper / middle / lower third of the
  * reference group (193 scores, none of them in-sample; cut points fixed with the model version).
  */
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { chunkIds, mapChunks } from '../id-batches.js';
 
 export const ACCENT_MODEL_VERSION = 'xlsr16-s2-p5-v1';
@@ -36,6 +35,15 @@ export function accentThird(score: number): AccentThird {
   return 'middle';
 }
 
+/**
+ * The one call the reader makes, typed by shape: the house client of lib/supabase.ts (bound to screening_v2), a
+ * plain SupabaseClient and the test fakes all fit, so no caller needs a cast.
+ */
+export interface AccentScoresReadClient {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  from(table: 'candidate_accent_scores'): any;
+}
+
 const STATUSES: readonly AccentStatus[] = ['ok', 'too_short', 'unusable', 'failed'];
 const num = (v: unknown): number | null => {
   const n = typeof v === 'string' ? Number(v) : v;
@@ -47,7 +55,7 @@ const num = (v: unknown): number | null => {
  * Throws on a failed read (the caller decides what a missing lens means).
  */
 export async function readAccentScores(
-  client: SupabaseClient,
+  client: AccentScoresReadClient,
   candidateIds: readonly string[],
   modelVersion: string = ACCENT_MODEL_VERSION,
 ): Promise<Map<string, AccentScoreRow>> {
@@ -64,7 +72,7 @@ export async function readAccentScores(
     return (data ?? []) as Array<Record<string, unknown>>;
   });
   for (const rows of batches) {
-    for (const r of rows) {
+    for (const r of rows ?? []) {
       const id = typeof r.candidate_id === 'string' ? r.candidate_id : null;
       const status = STATUSES.find((s) => s === r.status);
       if (!id || !status) continue;

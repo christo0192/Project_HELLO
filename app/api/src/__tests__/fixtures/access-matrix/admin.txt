@@ -2778,6 +2778,7 @@ mine: 200, handler ran
   insert governance_audit {"action":"dsar_fulfilled","actor_id":"system","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","rejection_reason":null,"status":"fulfilled"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   read assessments where candidate_id eq <candidate:target>
   read call_sessions where candidate_id eq <candidate:target>
+  read candidate_accent_scores where candidate_id eq <candidate:target>
   read candidate_ta_priorities where candidate_id eq <candidate:target>
   read candidates where id eq <candidate:target>
   read data_subject_requests where id eq <dsar:target>
@@ -2796,6 +2797,7 @@ other: 200, handler ran
   insert governance_audit {"action":"dsar_fulfilled","actor_id":"system","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","rejection_reason":null,"status":"fulfilled"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   read assessments where candidate_id eq <candidate:target>
   read call_sessions where candidate_id eq <candidate:target>
+  read candidate_accent_scores where candidate_id eq <candidate:target>
   read candidate_ta_priorities where candidate_id eq <candidate:target>
   read candidates where id eq <candidate:target>
   read data_subject_requests where id eq <dsar:target>
@@ -2814,6 +2816,7 @@ nobody: 200, handler ran
   insert governance_audit {"action":"dsar_fulfilled","actor_id":"system","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","rejection_reason":null,"status":"fulfilled"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   read assessments where candidate_id eq <candidate:target>
   read call_sessions where candidate_id eq <candidate:target>
+  read candidate_accent_scores where candidate_id eq <candidate:target>
   read candidate_ta_priorities where candidate_id eq <candidate:target>
   read candidates where id eq <candidate:target>
   read data_subject_requests where id eq <dsar:target>

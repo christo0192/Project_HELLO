@@ -85,6 +85,12 @@ export interface DSARExportResult {
    * so an export without one is byte-identical to before.
    */
   ta_priorities?: Record<string, unknown>[];
+  /**
+   * The accent listening results (migration 0245, M060): what the voice model heard in the candidate's consented
+   * phone recordings, one row per model version, every column (no pitch is ever stored). Present only when the
+   * candidate has any, so an export without one is byte-identical to before.
+   */
+  accent_scores?: Record<string, unknown>[];
   // Recording/outbound data is only included when explicit recording consent exists,
   // not from job_application consent alone.
   recordingDataIncluded: boolean;
@@ -438,6 +444,25 @@ async function listCandidateTaPriorities(candidateId: string, client: SupabaseCl
 }
 
 /**
+ * The accent listening rows of a candidate (0245), for the export: every column, every model version, claim-only
+ * rows included (an erasure takes them all through the candidate key's cascade). Bounded: one candidate's rows. A
+ * table that does not exist yet reads as none; any other failure fails the export.
+ */
+async function listCandidateAccentScores(candidateId: string, client: SupabaseClient): Promise<Record<string, unknown>[]> {
+  const missing = (code: unknown): boolean => code === '42P01' || code === 'PGRST205';
+  const { data, error } = await client
+    .from('candidate_accent_scores')
+    .select('*')
+    .eq('candidate_id', candidateId)
+    .order('created_at', { ascending: false });
+  if (error) {
+    if (missing((error as { code?: unknown }).code)) return [];
+    throw new Error('dsar_accent_scores_read_failed');
+  }
+  return (data ?? []) as Record<string, unknown>[];
+}
+
+/**
  * Export all candidate data for DSAR.
  * Respects consent boundaries: recording/outbound data is only included
  * when explicit recording consent exists (not job_application alone).
@@ -527,6 +552,9 @@ export async function exportDSAR(
   // The review priority (0244): the band stored about the person belongs in their access request too.
   const taPriorities = await listCandidateTaPriorities(dsar.candidateId, client);
 
+  // The accent listening results (0245): an opinion stored about the person belongs in their access request too.
+  const accentScores = await listCandidateAccentScores(dsar.candidateId, client);
+
   // Build export payload (PII stripped from internal IDs, no tokens/secrets)
   const result: DSARExportResult = {
     requestId: dsarId,
@@ -602,6 +630,7 @@ export async function exportDSAR(
     ...(r1Recordings.length > 0 ? { r1_recordings: r1Recordings } : {}),
     ...(hikuReviews.length > 0 ? { hiku_reviews: hikuReviews } : {}),
     ...(taPriorities.length > 0 ? { ta_priorities: taPriorities } : {}),
+    ...(accentScores.length > 0 ? { accent_scores: accentScores } : {}),
     recordingDataIncluded,
     exportedAt: new Date().toISOString(),
   };

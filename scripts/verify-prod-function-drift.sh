@@ -133,6 +133,11 @@
 # the WHERE builder, pinned on `candidate_ta_priority_band`, the read-time helper only its body calls. The
 # store is new (a missing one fails the regprocedure cast), pinned on `left_pending_at`. Appended at the end only.
 #
+# 0245 (M060, the accent listening result of a TA-pending candidate) re-declares no earlier function. Its three new
+# functions fail the regprocedure cast when missing; each is pinned on a token of the rule it carries: the inputs on
+# `recording_revoked_at` (a revoked recording is never sent), the claim on `claimed_until` (the compare-and-set) and
+# the store on `last_error` (the fixed code it writes). Appended at the end only.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -231,6 +236,9 @@ CHECKS=(
   "screening_v2.candidate_list_ta(jsonb)|ta_priority"
   "screening_v2.candidate_list_where_sql(text,text[],integer,boolean)|candidate_ta_priority_band"
   "screening_v2.candidate_ta_priority_store(text,jsonb,jsonb,jsonb)|left_pending_at"
+  "screening_v2.candidate_accent_audio_inputs(text,integer)|recording_revoked_at"
+  "screening_v2.candidate_accent_claim(uuid,text,text,integer)|claimed_until"
+  "screening_v2.candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)|last_error"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
