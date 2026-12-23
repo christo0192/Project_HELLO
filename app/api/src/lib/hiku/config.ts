@@ -48,6 +48,9 @@ export const HIKU_CAPABILITIES = [
   'reviews',
   // Candidate buckets (owner, 2026-12-19): bucket.create and bucket.add_candidates, each after one click.
   'buckets',
+  // Documents (owner, 2026-12-23): doc.create, doc.update and doc.get, a designed page Hiku writes that the chat shows in a
+  // sandboxed frame and the person downloads as a PDF, a PNG or an HTML file. Continuous engine only.
+  'documents',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -69,6 +72,7 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   ashby_write: { name: 'HIKU_ASHBY_WRITE_ENABLED', default: false },
   reviews: { name: 'HIKU_REVIEWS_ENABLED', default: false },
   buckets: { name: 'HIKU_BUCKETS_ENABLED', default: false },
+  documents: { name: 'HIKU_DOCUMENTS_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

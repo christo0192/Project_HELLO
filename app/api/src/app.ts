@@ -64,6 +64,7 @@ import { createHikuRouter } from './routes/hiku.js';
 import { createHikuActionsRouter } from './routes/hiku-actions.js';
 import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
 import { createHikuReportsRouter } from './routes/hiku-reports.js';
+import { createHikuDocumentsRouter } from './routes/hiku-documents.js';
 import { createHikuReadsRouter } from './routes/hiku-reads.js';
 import { createHikuMineRouter } from './routes/hiku-mine.js';
 import { createHikuWritesRouter } from './routes/hiku-writes.js';
@@ -716,6 +717,10 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku/reports', createRateLimitMiddleware({
       config: { limit: 30, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-report:', useUserKey: true,
     }));
+    // Documents (0242): reading a page takes its own modest per-user bucket of 30 per window, AFTER the default one.
+    app.use('/api/hiku/documents', createRateLimitMiddleware({
+      config: { limit: 30, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-document:', useUserKey: true,
+    }));
     const hikuDigestLimiter = createRateLimitMiddleware({
       config: { limit: 10, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-digest:', useUserKey: true,
     });
@@ -862,6 +867,8 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuAttachmentsRouter(hiku));
     // S7: reports (card, CSV, print view) and the digest; the same visibility gate inside.
     app.use('/api/hiku', createHikuReportsRouter(hiku));
+    // Documents: the pages Hiku wrote, owner only (HIKU_DOCUMENTS_ENABLED); the same gate inside.
+    app.use('/api/hiku', createHikuDocumentsRouter(hiku));
     // M047 reads (R69): db.query and ashby.read; admins only, each on its own switch, the same gate inside.
     app.use('/api/hiku', createHikuReadsRouter(hiku));
     // M047 slice M: attention, memory and "My Hiku agents"; the same gate inside, owner in every query.

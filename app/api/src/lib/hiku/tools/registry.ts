@@ -63,7 +63,7 @@ export const HIKU_LIVE_CAPABILITIES: readonly HikuCapability[] = [
 ];
 
 /** Capabilities only `read` tools may use (and every read tool uses one of them). */
-export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read', 'memory', 'user_agents', 'reviews'];
+export const HIKU_READ_CAPABILITIES: readonly HikuCapability[] = ['reads', 'reports', 'db_query', 'ashby_read', 'memory', 'user_agents', 'reviews', 'documents'];
 
 /** The label stored and shown for a refused call (never model text). */
 export const REFUSED_LABEL = 'Refused';
@@ -171,6 +171,11 @@ interface HikuToolBase<A> {
    * result is then digested and redacted like any args. A throw stores `{ unstorable: true }`.
    */
   storedArgsOf?: (args: unknown) => Record<string, unknown>;
+  /**
+   * The most octets a call's arguments may hold (default PG_CAPS.argsOctets, 200,000). Only for a tool whose arguments
+   * are NOT stored as sent (it must also set `storedArgsOf`): a document's page is far larger than a stored argument may be.
+   */
+  maxArgsOctets?: number;
 }
 
 export interface HikuReadOrDraftTool<A = Record<string, unknown>> extends HikuToolBase<A> {
@@ -406,7 +411,7 @@ export class HikuToolRegistry {
     if (!def.roles.includes(access.role)) return { ok: false, code: 'role_not_allowed', def };
     if (access.capabilities[def.capability] !== true) return { ok: false, code: 'switched_off', def };
     if (access.allowTool && !access.allowTool(def.name)) return { ok: false, code: 'not_in_agent', def };
-    if (hasBadText(call.args) || pgJsonbOctets(call.args) > PG_CAPS.argsOctets) return { ok: false, code: 'invalid_args', def };
+    if (hasBadText(call.args) || pgJsonbOctets(call.args) > (def.storedArgsOf && def.maxArgsOctets ? def.maxArgsOctets : PG_CAPS.argsOctets)) return { ok: false, code: 'invalid_args', def };
     const parsed = def.input.safeParse(call.args);
     if (!parsed.success) return { ok: false, code: 'invalid_args', def };
     return { ok: true, def, args: parsed.data as Record<string, unknown> };

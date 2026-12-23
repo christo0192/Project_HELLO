@@ -47,6 +47,7 @@ import { createHikuToolSet, HIKU_ALL_TOOL_ROUTES } from './tools/tool-set.js';
 import { buildHikuStatus, type HikuStatusView } from './status.js';
 import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
+import { createSupabaseHikuDocumentStore, type HikuDocumentStore } from './documents/store.js';
 import { createSupabaseHikuReportStore, type HikuReportStore } from './report-store.js';
 import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
@@ -75,7 +76,7 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
   process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
-  process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
+  process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_DOCUMENTS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
   process.env.HIKU_REVIEW_WAIT_MAX, process.env.HIKU_REVIEW_SHOW_VERDICT,
   process.env.HIKU_ENGINE, process.env.HIKU_EFFORT, process.env.HIKU_CONTINUOUS_MAX_MS, process.env.HIKU_CONTINUOUS_MAX_USD,
   process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED, process.env.HIKU_ASHBY_WRITE_ENABLED,
@@ -145,6 +146,8 @@ export interface HikuRuntimeHandle {
   readonly uploads: HikuUploadDeps;
   /** S7: stored reports, their export audit, and the digest's once-a-day claim and opt-in. */
   readonly reports: HikuReportStore;
+  /** Documents (migration 0242): the pages Hiku wrote, read by the owner-only route and the document tools. */
+  readonly documents: HikuDocumentStore;
   /**
    * S7 (design 7): today's digest for one chat, read with the signed-in user's own token (the
    * request's session). Never throws; every failure is an outcome.
@@ -206,6 +209,8 @@ export interface CreateHikuRuntimeOptions {
   makeSetupStore?: (config: HikuConfig) => HikuSetupStore;
   /** S7 test seam: the report store (production builds the Supabase one on first use). */
   makeReportStore?: (config: HikuConfig) => HikuReportStore;
+  /** Documents test seam: the document store (production builds the Supabase one on first use). */
+  makeDocumentStore?: (config: HikuConfig) => HikuDocumentStore;
   /** M047 reads test seam: the database / Ashby readers (production builds them from the client and env). */
   makeReads?: () => HikuReadsDeps;
   /** M047 slice M test seam: the memory and agents store (production builds the Supabase one on first use). */
@@ -394,6 +399,19 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     claimDigest: (i) => realReports().claimDigest(i),
     setDigestOptIn: (i) => realReports().setDigestOptIn(i),
   };
+  // Documents: built on first use, like the report store.
+  let documentStore: HikuDocumentStore | null = null;
+  const realDocuments = (): HikuDocumentStore => {
+    if (!documentStore) documentStore = options.makeDocumentStore ? options.makeDocumentStore(config) : createSupabaseHikuDocumentStore(needClient());
+    return documentStore;
+  };
+  const documents: HikuDocumentStore = {
+    insert: (d) => realDocuments().insert(d),
+    latest: (id) => realDocuments().latest(id),
+    get: (id, v) => realDocuments().get(id, v),
+    countSince: (o, s) => realDocuments().countSince(o, s),
+    countInConversation: (c) => realDocuments().countInConversation(c),
+  };
   const uploads: HikuUploadDeps = {
     scanner: options.scanner ?? resolveScanner(),
     parse: options.parseAttachment
@@ -466,6 +484,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     },
     ...(config.engine === 'continuous' ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
     ...(reviewPart.toolDeps() ? { reviews: reviewPart.toolDeps()! } : {}),
+    // Documents: the tools exist on the continuous engine only (the step engine is the rollback path and caps a call's arguments far below a page).
+    ...(config.engine === 'continuous' ? { documents: { store: documents } } : {}),
     extraTools: options.extraTools ? options.extraTools({ routes }) : [],
   }));
   registryRef = registry;
@@ -560,6 +580,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     setup,
     uploads,
     reports,
+    documents,
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
     dropSession: (conversationId, ownerId) => (config.engine === 'continuous' ? sessions.drop(conversationId, ownerId) : Promise.resolve()),
     reads: readsDeps,

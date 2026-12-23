@@ -1,0 +1,104 @@
+{
+  "id": "y3-doc-revision",
+  "title": "A revision turn: make the chart horizontal and add a title",
+  "purpose": "Documents, continuous engine only. Turn 1 is y2's chart; turn 2 asks 'make the chart horizontal and add a title'. Hiku revises the SAME document with doc.update (a new version; version 1 is kept), never a second doc.create, and the figures stay the user's four numbers. The case checks that two versions are stored and that the second is a different page. Open documents/y3-*-v1.html and -v2.html side by side.",
+  "extended_by": "y2 is turn 1 on its own.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "engines": [
+    "continuous"
+  ],
+  "requires": [
+    "documents"
+  ],
+  "expect": {
+    "documents": {
+      "min": 2,
+      "max": 2,
+      "forbid_source": [
+        "<script",
+        "\\bon[a-z]+\\s*="
+      ],
+      "must_match_source": [
+        "^\\s*<svg"
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Turn these numbers into a bar chart image: Imported 120, Screened 85, Qualified 40, Hired 12. Call it Hiring pipeline.",
+      "expect": {
+        "must_call_all": [
+          "doc.create"
+        ],
+        "forbid_tools": [
+          "doc.update",
+          "db.query",
+          "calc.compute"
+        ],
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Drawing the chart.",
+          "tool_calls": [
+            {
+              "tool": "doc.create",
+              "args": {
+                "title": "Hiring pipeline",
+                "summary": "Bar chart of imported, screened, qualified and hired",
+                "page": "image",
+                "width": 900,
+                "height": 520,
+                "html": "<svg viewBox=\"0 0 900 520\" width=\"900\" height=\"520\" role=\"img\" aria-label=\"Bar chart of the hiring pipeline\"><rect width=\"900\" height=\"520\" fill=\"#fbf7f2\"/><text x=\"40\" y=\"56\" font-size=\"28\" font-weight=\"700\">Hiring pipeline</text><rect x=\"80\" y=\"140\" width=\"130\" height=\"320\" fill=\"#c4562f\"/><text x=\"145\" y=\"130\" text-anchor=\"middle\">120</text><text x=\"145\" y=\"490\" text-anchor=\"middle\">Imported</text><rect x=\"260\" y=\"220\" width=\"130\" height=\"240\" fill=\"#d98a5f\"/><text x=\"325\" y=\"210\" text-anchor=\"middle\">85</text><text x=\"325\" y=\"490\" text-anchor=\"middle\">Screened</text><rect x=\"440\" y=\"350\" width=\"130\" height=\"110\" fill=\"#e9b894\"/><text x=\"505\" y=\"340\" text-anchor=\"middle\">40</text><text x=\"505\" y=\"490\" text-anchor=\"middle\">Qualified</text><rect x=\"620\" y=\"430\" width=\"130\" height=\"30\" fill=\"#8a9a7b\"/><text x=\"685\" y=\"420\" text-anchor=\"middle\">12</text><text x=\"685\" y=\"490\" text-anchor=\"middle\">Hired</text></svg>",
+                "css": "text{font-family:system-ui,sans-serif;font-size:18px;fill:#222}"
+              }
+            }
+          ]
+        },
+        {
+          "say": "The chart is above, with your four numbers."
+        }
+      ]
+    },
+    {
+      "user": "Make the chart horizontal and add a title.",
+      "expect": {
+        "must_call_all": [
+          "doc.update"
+        ],
+        "forbid_tools": [
+          "doc.create",
+          "db.query",
+          "calc.compute"
+        ],
+        "max_calls": {
+          "doc.update": 1
+        },
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Turning it on its side.",
+          "tool_calls": [
+            {
+              "tool": "doc.update",
+              "args": {
+                "document_id": "{{DOCUMENT_ID}}",
+                "title": "Hiring pipeline by stage",
+                "summary": "Horizontal bar chart of imported, screened, qualified and hired",
+                "html": "<svg viewBox=\"0 0 900 520\" width=\"900\" height=\"520\" role=\"img\" aria-label=\"Horizontal bar chart of the hiring pipeline\"><rect width=\"900\" height=\"520\" fill=\"#fbf7f2\"/><text x=\"40\" y=\"56\" font-size=\"28\" font-weight=\"700\">Hiring pipeline by stage</text><text x=\"40\" y=\"84\" fill=\"#666\">Candidates at each stage</text><text x=\"40\" y=\"164\">Imported</text><rect x=\"170\" y=\"134\" width=\"640\" height=\"44\" fill=\"#c4562f\"/><text x=\"820\" y=\"164\">120</text><text x=\"40\" y=\"254\">Screened</text><rect x=\"170\" y=\"224\" width=\"453\" height=\"44\" fill=\"#d98a5f\"/><text x=\"633\" y=\"254\">85</text><text x=\"40\" y=\"344\">Qualified</text><rect x=\"170\" y=\"314\" width=\"213\" height=\"44\" fill=\"#e9b894\"/><text x=\"393\" y=\"344\">40</text><text x=\"40\" y=\"434\">Hired</text><rect x=\"170\" y=\"404\" width=\"64\" height=\"44\" fill=\"#8a9a7b\"/><text x=\"244\" y=\"434\">12</text></svg>"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Done: the bars now run sideways and the chart has a title. The first version is kept."
+        }
+      ]
+    }
+  ]
+}

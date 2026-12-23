@@ -14,6 +14,7 @@
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { assembleDocument } from '../../src/lib/hiku/documents/assemble.js';
 import path from 'node:path';
 import { parseEnvelope } from '../../src/lib/hiku/envelope.js';
 import { findRepairs, guardReplacements, isPlatformRefusal, type GuardReplacement, type RepairInfo } from './checks.js';
@@ -113,7 +114,7 @@ function stepNote(s: TraceStep): string {
 }
 
 function toolNote(t: TraceTool): string {
-  const args = JSON.stringify(t.args);
+  const args = JSON.stringify(shortArgs(t.args));
   const head = `harness | tool \`${t.tool}\` ${args === '{}' ? '' : `${args} `}-> ${t.state}${t.refusalCode ? ` (${t.refusalCode})` : ''}${t.httpStatus !== null ? `, HTTP ${t.httpStatus}` : ''}${t.label ? `; status line "${t.label}"` : ''}`;
   const lines = [head];
   if (t.shaped) {
@@ -431,9 +432,23 @@ export function buildRunJson(results: CaseResult[], run: RunInfo): Record<string
       flags: r.flags,
       turns: r.trace.turns,
       steps: r.trace.steps.map((s) => ({ ...s, text: undefined, text_chars: s.text?.length ?? 0 })),
-      tools: r.trace.tools.map((t) => ({ turn: t.turn, tool: t.tool, args: t.args, state: t.state, refusal_code: t.refusalCode, http_status: t.httpStatus })),
+      tools: r.trace.tools.map((t) => ({ turn: t.turn, tool: t.tool, args: shortArgs(t.args), state: t.state, refusal_code: t.refusalCode, http_status: t.httpStatus })),
     })),
   };
+}
+
+/**
+ * A tool call's arguments for the transcripts: a long text (a document's page) is shown as its length, because the page
+ * itself is written to documents/ beside the transcripts for a person to open.
+ */
+export function shortArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const cut = (v: unknown): unknown => (typeof v === 'string' && v.length > 400 ? `(${v.length} characters; see documents/)` : Array.isArray(v) ? v.map(cut) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, cut(x)])) : v);
+  return cut(args) as Record<string, unknown>;
+}
+
+/** The file a stored document version is written to: `<case>-<last 8 of the id>-v<version>.html`. */
+export function documentFileName(caseId: string, documentId: string, version: number): string {
+  return `${caseId}-${documentId.slice(-8)}-v${version}.html`;
 }
 
 /** Write every output of a run into `<outRoot>/<runId>/`. Returns the directory. */
@@ -443,6 +458,16 @@ export function writeRunOutputs(outRoot: string, results: CaseResult[], run: Run
   for (const r of results) {
     if (r.trace.status === 'not_run') continue;
     writeFileSync(path.join(dir, `${r.trace.spec.id}.md`), renderCaseMarkdown(r, run), 'utf8');
+  }
+  // The pages Hiku wrote, exactly as the app would hand them out (the policy first): open any of them in a browser.
+  for (const r of results) {
+    const docs = r.trace.documents ?? [];
+    if (docs.length === 0) continue;
+    const docDir = path.join(dir, 'documents');
+    mkdirSync(docDir, { recursive: true });
+    for (const d of docs) {
+      writeFileSync(path.join(docDir, documentFileName(r.trace.spec.id, d.documentId, d.version)), assembleDocument({ title: d.title, page: d.page, widthPx: d.widthPx, heightPx: d.heightPx, html: d.html, css: d.css }), 'utf8');
+    }
   }
   writeFileSync(path.join(dir, 'summary.md'), renderSummary(results, run), 'utf8');
   writeFileSync(path.join(dir, 'rating-sheet.md'), renderRatingSheet(results, run), 'utf8');

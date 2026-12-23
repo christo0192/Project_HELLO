@@ -343,6 +343,8 @@ describe('0138 shape', () => {
       // 0244_candidate_ta_priority.sql (M058 review priority) adds a NEW candidate_ta_priorities table and its functions
       // and re-declares three candidate list helpers; it alters none of these tables.
       '0244_candidate_ta_priority.sql',
+      // 0242_hiku_documents.sql (Ask Hiku documents) adds one NEW table, screening_v2.hiku_documents, and alters none of these.
+      '0242_hiku_documents.sql',
     ]);
   });
 

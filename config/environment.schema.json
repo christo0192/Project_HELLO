@@ -283,6 +283,7 @@
         "HIKU_DIGEST_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_REVIEWS_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_BUCKETS_ENABLED": { "requiredInProduction": false, "secret": false },
+        "HIKU_DOCUMENTS_ENABLED": { "requiredInProduction": false, "secret": false },
         "HIKU_REVIEW_CONCURRENCY": { "requiredInProduction": false, "secret": false },
         "HIKU_REVIEW_DAILY_USD": { "requiredInProduction": false, "secret": false },
         "HIKU_REVIEW_WAIT_MAX": { "requiredInProduction": false, "secret": false },
