@@ -437,9 +437,9 @@ export function shortArgs(args: Record<string, unknown>): Record<string, unknown
   return cut(args) as Record<string, unknown>;
 }
 
-/** The file a stored document version is written to: `<case>-<id first 8>-v<version>.html`. */
+/** The file a stored document version is written to: `<case>-<last 8 of the id>-v<version>.html`. */
 export function documentFileName(caseId: string, documentId: string, version: number): string {
-  return `${caseId}-${documentId.slice(0, 8)}-v${version}.html`;
+  return `${caseId}-${documentId.slice(-8)}-v${version}.html`;
 }
 
 /** Write every output of a run into `<outRoot>/<runId>/`. Returns the directory. */
