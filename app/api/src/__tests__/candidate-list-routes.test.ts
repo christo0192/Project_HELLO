@@ -29,6 +29,7 @@ import {
   shapeListRow,
 } from '../lib/candidate-list-read.js';
 import { NO_CANDIDATE_FILTERS } from '../lib/candidate-list-query.js';
+import { resetTaPriorityDbReady } from '../lib/ta-priority/rpc.js';
 import { loadCandidateFactsConfig } from '../lib/candidate-facts/config.js';
 import type { PassOutcome } from '../lib/candidate-facts/refresher.js';
 import type { CandidateFactsStore } from '../lib/candidate-facts/store.js';
@@ -115,6 +116,7 @@ beforeEach(() => {
   ready = { other_version: false, missing: false };
   resetCandidateListReadiness();
   resetCandidateListRepairs();
+  resetTaPriorityDbReady();
   // The rate buckets are per process: a fresh store per test, so the file's request count never trips them.
   setRateLimitStore(new MemoryRateLimitStore());
   vi.stubEnv('CANDIDATE_LIST_MODE', 'server');
@@ -241,7 +243,8 @@ describe('GET and POST /api/candidates/page', () => {
     });
     expect(res.body).toMatchObject({ page: 3, size: 25, total: 1, page_limit: 80, capped: false, pending_refresh: 0 });
     expect('repair_claimable' in res.body).toBe(false);
-    expect(Object.keys(res.body.rows[0])).toEqual([...LIST_ROW_KEYS]);
+    // ta_priority (0244) is on-or-none behind TA_PRIORITY_ENABLED (off here).
+    expect(Object.keys(res.body.rows[0])).toEqual(LIST_ROW_KEYS.filter((k) => k !== 'ta_priority'));
     expect(res.body.rows[0].phone_e164).toBe('+910000000001');
     expect(res.headers['cache-control']).toBe('no-store');
   });
@@ -498,6 +501,124 @@ describe('the TA decision filter and field (0198)', () => {
   });
 });
 
+describe('the review priority filter and field (0244, M058)', () => {
+  /** The rows the SQL answers after 0244: every row carries ta_priority (null unless pending and banded). */
+  const withPriority = (bandsAnswer: { data: unknown; error: unknown } = { data: [], error: null }) => {
+    const base = engine.rpc!;
+    engine.rpc = (name, args) => {
+      if (name === 'candidate_ta_priority_bands') {
+        calls.push({ name, args: args as Record<string, unknown> });
+        return bandsAnswer as never;
+      }
+      const out = base(name, args) as { data: Record<string, unknown> | null; error: null };
+      const d = out.data;
+      if (d && Array.isArray(d.rows)) {
+        return { data: { ...d, rows: [
+          { ...sqlRow(C1), ta_decision: 'pending', ta_priority: 'high' },
+          { ...sqlRow(C2), ta_decision: 'accepted', ta_priority: 'low' },
+        ] }, error: null };
+      }
+      if (d && Array.isArray(d.recent)) return { data: { ...d, recent: [{ ...sqlRow(C1), ta_decision: 'pending', ta_priority: 'urgent' }] }, error: null };
+      return out;
+    };
+  };
+  const priorityCalls = () => calls.filter((c) => c.name !== 'candidate_list_readiness' && c.name !== 'candidate_ta_priority_bands');
+
+  it('is read as the page reads it, by GET and POST, on page, facets and review-next; the SQL key only when set', async () => {
+    vi.stubEnv('TA_PRIORITY_ENABLED', 'on');
+    withPriority();
+    for (const call of [
+      () => get(ADMIN, '/api/candidates/page?priority=low,bogus,high'),
+      () => post(ADMIN, '/api/candidates/page', { priority: 'high,low', q: 'made' }),
+      () => get(VIEWER, '/api/candidates/facets?priority=low,high'),
+      () => post(INTERVIEWER, '/api/candidates/facets', { priority: 'low,high' }),
+      () => get(ADMIN, `/api/candidates/review-next?current=${C1}&priority=high,low`),
+      () => post(ADMIN, '/api/candidates/review-next', { current: C1, priority: 'low,high,low' }),
+    ]) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(200);
+      expect(priorityCalls()[0]!.args.p_query).toMatchObject({ ta_priority: ['high', 'low'] });
+    }
+    for (const path of ['/api/candidates/page', '/api/candidates/page?priority=bogus', '/api/candidates/page?priority=']) {
+      calls = [];
+      expect((await get(ADMIN, path)).status).toBe(200);
+      expect('ta_priority' in (priorityCalls()[0]!.args.p_query as Record<string, unknown>), path).toBe(false);
+    }
+    expect((await get(ADMIN, `/api/candidates/page?priority=${'a'.repeat(33)}`)).status).toBe(400);
+  });
+
+  it('every row carries ta_priority while on: the band beside TA pending only, a value outside the three is null', async () => {
+    vi.stubEnv('TA_PRIORITY_ENABLED', 'on');
+    withPriority();
+    for (const u of [ADMIN, VIEWER, INTERVIEWER]) {
+      const rows = (await get(u, '/api/candidates/page')).body.rows as Record<string, unknown>[];
+      expect(rows.map((r) => r.ta_priority)).toEqual(['high', null]);
+    }
+    const recent = (await get(ADMIN, '/api/dashboard/summary')).body.recent as Record<string, unknown>[];
+    expect(recent.map((r) => r.ta_priority)).toEqual([null]);
+    expect(Object.keys(shapeListRow({ ...sqlRow(C1), ta_decision: 'pending', ta_priority: 'medium' }, 'admin'))).toEqual([...LIST_ROW_KEYS]);
+  });
+
+  it('switched off (the default, or the TA decision off): `priority` is 422 naming it, nothing is called, no row carries the key', async () => {
+    for (const env of [{}, { TA_PRIORITY_ENABLED: 'off' }, { TA_PRIORITY_ENABLED: 'yes' }, { TA_PRIORITY_ENABLED: 'on', CANDIDATE_TA_DECISION: 'off' }] as Array<Record<string, string>>) {
+      vi.unstubAllEnvs();
+      vi.stubEnv('CANDIDATE_LIST_MODE', 'server');
+      for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+      engine.rpc = (name, args) => {
+        calls.push({ name, args: args as Record<string, unknown> });
+        return { data: answer(name), error: null };
+      };
+      withPriority();
+      calls = [];
+      for (const call of [
+        () => get(ADMIN, '/api/candidates/page?priority=high'),
+        () => post(ADMIN, '/api/candidates/facets', { priority: 'high', q: 'made' }),
+        () => get(ADMIN, `/api/candidates/review-next?current=${C1}&priority=high`),
+      ]) {
+        const res = await call();
+        expect(res.status, JSON.stringify(env)).toBe(422);
+        expect(res.body.error).toBe('unsupported_filter');
+        expect(res.body.keys).toContain('priority');
+      }
+      expect(priorityCalls(), JSON.stringify(env)).toEqual([]);
+      expect(calls.filter((c) => c.name === 'candidate_ta_priority_bands')).toEqual([]);
+      const rows = (await get(ADMIN, '/api/candidates/page')).body.rows as Record<string, unknown>[];
+      for (const row of rows) expect(Object.prototype.hasOwnProperty.call(row, 'ta_priority')).toBe(false);
+    }
+  });
+
+  it('a database before 0244: the filter is 422 naming priority before any list read (never a wider list); no filter, no probe', async () => {
+    vi.stubEnv('TA_PRIORITY_ENABLED', 'on');
+    withPriority({ data: null, error: { code: 'PGRST202', message: 'not there' } });
+    for (const call of [
+      () => get(ADMIN, '/api/candidates/page?priority=high'),
+      () => post(ADMIN, '/api/candidates/facets', { priority: 'medium' }),
+      () => post(ADMIN, '/api/candidates/review-next', { current: C1, priority: 'low' }),
+    ]) {
+      calls = [];
+      const res = await call();
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({ error: 'unsupported_filter', keys: ['priority'] });
+      expect(priorityCalls()).toEqual([]);
+    }
+    // The probe is cached (15 s when not ready): asked once for the three requests above.
+    calls = [];
+    expect((await get(ADMIN, '/api/candidates/page')).status).toBe(200);
+    expect(calls.filter((c) => c.name === 'candidate_ta_priority_bands')).toEqual([]);
+  });
+
+  it('the readiness probe asks the batch read with an empty array, at most once a minute', async () => {
+    vi.stubEnv('TA_PRIORITY_ENABLED', 'on');
+    withPriority();
+    calls = [];
+    await get(ADMIN, '/api/candidates/page?priority=high');
+    await get(ADMIN, '/api/candidates/facets?priority=high');
+    const probes = calls.filter((c) => c.name === 'candidate_ta_priority_bands');
+    expect(probes).toEqual([{ name: 'candidate_ta_priority_bands', args: { p_candidate_ids: [] } }]);
+  });
+});
+
 describe('facets, review-next, pick and the Dashboard', () => {
   it('facets: the counts the page shows, one call', async () => {
     const res = await get(VIEWER, '/api/candidates/facets?review=not_reviewed&ashby=active');
@@ -685,7 +806,8 @@ describe('the read repair: one per scope per process (design 3m)', () => {
 describe('a row leaves in the legacy shape, redacted twice', () => {
   it('legacy key order; a viewer loses the number and the reason, an interviewer the number', () => {
     const raw = sqlRow(C1);
-    expect(Object.keys(shapeListRow(raw, 'admin'))).toEqual([...LIST_ROW_KEYS]);
+    // ta_priority (0244) is on-or-none behind TA_PRIORITY_ENABLED (off here): every other key, in order.
+    expect(Object.keys(shapeListRow(raw, 'admin'))).toEqual(LIST_ROW_KEYS.filter((k) => k !== 'ta_priority'));
     expect(shapeListRow(raw, 'admin')).toMatchObject({ phone_e164: '+910000000001', phone_state_reason: 'no_answer_budget_exhausted' });
     expect(shapeListRow(raw, 'interviewer')).toMatchObject({ phone_e164: null, phone_state_reason: 'no_answer_budget_exhausted' });
     expect(shapeListRow(raw, 'viewer')).toMatchObject({ phone_e164: null, phone_state_reason: null });
@@ -943,7 +1065,8 @@ describe('the lead type (0218)', () => {
     with0218();
     const rows = (await get(ADMIN, '/api/candidates/page?lead=cold')).body.rows as Record<string, unknown>[];
     expect(rows.map((r) => r.lead_lane)).toEqual(['cold', null]);
-    expect(LIST_ROW_KEYS.at(-1)).toBe('lead_lane');
+    // lead_lane is the last key on every row; only the switched review priority (0244) follows it.
+    expect(LIST_ROW_KEYS.slice(-2)).toEqual(['lead_lane', 'ta_priority']);
     const facets = (await get(ADMIN, '/api/candidates/facets')).body;
     expect(facets.lead).toEqual(LANES);
   });

@@ -150,6 +150,8 @@ const FILTER_KEY_WORDS: Readonly<Record<string, string>> = {
   scored_from: 'Scorecard date',
   scored_to: 'Scorecard date',
   bucket: 'Bucket',
+  // 0244: never a bucket rule (a bucket is never filled by priority).
+  priority: 'Review priority',
   q: 'Search',
 };
 

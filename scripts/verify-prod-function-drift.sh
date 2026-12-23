@@ -123,6 +123,10 @@
 # `whatsapp_knowledge_settings` (it reads the area switch first), make live on `forbidden_scope` (an
 # interviewer never makes a Pay or all-jobs item live) and the settings write on `ta_access_off` (the
 # audited TA-access switch). Appended at the end only.
+# 0244 (M058, the review priority of a TA-pending candidate) re-declares three list helpers: the row builder
+# (the `ta_priority` field) and the TA parse (the `ta_priority` query key), both pinned on `ta_priority`, and
+# the WHERE builder, pinned on `candidate_ta_priority_band`, the read-time helper only its body calls. The
+# store is new (a missing one fails the regprocedure cast), pinned on `left_pending_at`. Appended at the end only.
 #
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
@@ -217,6 +221,10 @@ CHECKS=(
   "screening_v2.whatsapp_knowledge_for_thread(uuid)|whatsapp_knowledge_settings"
   "screening_v2.whatsapp_knowledge_make_live(uuid,integer,uuid,text,timestamptz)|forbidden_scope"
   "screening_v2.whatsapp_knowledge_settings_write(boolean,boolean,text,boolean,integer,uuid,text,timestamptz)|ta_access_off"
+  "screening_v2.candidate_list_row_sql()|ta_priority"
+  "screening_v2.candidate_list_ta(jsonb)|ta_priority"
+  "screening_v2.candidate_list_where_sql(text,text[],integer,boolean)|candidate_ta_priority_band"
+  "screening_v2.candidate_ta_priority_store(text,jsonb,jsonb,jsonb)|left_pending_at"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

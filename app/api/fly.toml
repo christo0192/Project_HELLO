@@ -202,6 +202,16 @@ primary_region = "sin"
   # GET /api/me). Drain, verification and rollback:
   # docs/runbooks/r1-operations.md. R1 and phone never read this.
   LEGACY_BROWSER_SCREENING_ENABLED = "false"
+  # M058 (migration 0244): the TA priority agent. "on" runs a background pass
+  # every 10 minutes that ranks TA-pending candidates of the listed Ashby jobs
+  # from their stored scorecard and shows High / Medium / Low priority on the
+  # Candidates list. It never changes a status, verdict, stage, scorecard or
+  # Ashby record. The job list is intersected in code with the jobs the formula
+  # was validated on. KILL SWITCH, no deploy needed (a Fly secret overrides [env]):
+  #   fly secrets set TA_PRIORITY_ENABLED=off -a project-hello-api
+  # Off hides the tag and the filter on the next request and stops the agent.
+  TA_PRIORITY_ENABLED = "on"
+  TA_PRIORITY_ASHBY_JOB_IDS = "22fcd2e7-ed30-4852-8be0-c8cbca3033a2"
 
 [http_service]
   internal_port = 8787

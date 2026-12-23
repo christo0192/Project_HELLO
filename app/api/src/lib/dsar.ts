@@ -79,6 +79,12 @@ export interface DSARExportResult {
    * asked, the chat and the run, the cost, the hashes of what the reviewer was given, the model and the effort.
    */
   hiku_reviews?: Record<string, unknown>[];
+  /**
+   * The review priority rows (migration 0244, M058): the order-of-review band the TA priority agent stored for
+   * this candidate while their TA decision was pending, every column. Present only when the candidate has any,
+   * so an export without one is byte-identical to before.
+   */
+  ta_priorities?: Record<string, unknown>[];
   // Recording/outbound data is only included when explicit recording consent exists,
   // not from job_application consent alone.
   recordingDataIncluded: boolean;
@@ -413,6 +419,25 @@ async function listCandidateHikuReviews(candidateId: string, client: SupabaseCli
 }
 
 /**
+ * The review priority rows of a candidate (0244), for the export: every column, current, superseded and frozen
+ * rows alike (an erasure takes them all through the candidate key's cascade). Bounded: one candidate's rows. A
+ * table that does not exist yet reads as none; any other failure fails the export.
+ */
+async function listCandidateTaPriorities(candidateId: string, client: SupabaseClient): Promise<Record<string, unknown>[]> {
+  const missing = (code: unknown): boolean => code === '42P01' || code === 'PGRST205';
+  const { data, error } = await client
+    .from('candidate_ta_priorities')
+    .select('*')
+    .eq('candidate_id', candidateId)
+    .order('created_at', { ascending: false });
+  if (error) {
+    if (missing((error as { code?: unknown }).code)) return [];
+    throw new Error('dsar_ta_priorities_read_failed');
+  }
+  return (data ?? []) as Record<string, unknown>[];
+}
+
+/**
  * Export all candidate data for DSAR.
  * Respects consent boundaries: recording/outbound data is only included
  * when explicit recording consent exists (not job_application alone).
@@ -499,6 +524,9 @@ export async function exportDSAR(
   // Ask Hiku's own reviews (0229): an opinion stored about the person belongs in their access request.
   const hikuReviews = await listCandidateHikuReviews(dsar.candidateId, client);
 
+  // The review priority (0244): the band stored about the person belongs in their access request too.
+  const taPriorities = await listCandidateTaPriorities(dsar.candidateId, client);
+
   // Build export payload (PII stripped from internal IDs, no tokens/secrets)
   const result: DSARExportResult = {
     requestId: dsarId,
@@ -573,6 +601,7 @@ export async function exportDSAR(
     recordings,
     ...(r1Recordings.length > 0 ? { r1_recordings: r1Recordings } : {}),
     ...(hikuReviews.length > 0 ? { hiku_reviews: hikuReviews } : {}),
+    ...(taPriorities.length > 0 ? { ta_priorities: taPriorities } : {}),
     recordingDataIncluded,
     exportedAt: new Date().toISOString(),
   };
