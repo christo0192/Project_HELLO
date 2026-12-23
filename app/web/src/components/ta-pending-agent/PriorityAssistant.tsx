@@ -290,7 +290,7 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
             <span aria-hidden="true" className="assistant-launcher__glow absolute inset-0 -z-20 rounded-full" />
             <span aria-hidden="true" className="assistant-launcher__lift absolute inset-0 -z-20 rounded-full" />
             {/* The fill: the deepened terracotta, where white is 5.5:1. */}
-            <span aria-hidden="true" className="absolute inset-0 -z-10 rounded-full bg-info-text" />
+            <span aria-hidden="true" className="assistant-launcher__fill absolute inset-0 -z-10 rounded-full bg-info-text" />
             <SparkIcon className="h-4 w-4 shrink-0" />
             <span>Priority assistant</span>
             <span

@@ -476,27 +476,42 @@
    (PriorityAssistant.tsx), so the label keeps white on the deepened
    terracotta (5.5:1) and the focus outline, drawn on the box, is never
    covered. A floating layer, so it may carry a shadow (SHADOW_ALLOWED). */
+/* Every layer inside the button lets clicks through, so the button's own box, which never moves or scales,
+   is the whole click target: not the breathing glow a few pixels outside it, nor the lifted face. */
 .assistant-launcher__body {
+  pointer-events: none;
   transition: transform 160ms var(--ease-standard);
 }
+.assistant-launcher__fill {
+  pointer-events: none;
+}
 .assistant-launcher__glow {
+  pointer-events: none;
   background-color: rgb(var(--info-rgb) / 0.3);
   box-shadow: 0 0 18px 4px rgb(var(--info-rgb) / 0.6);
   opacity: 0.7;
   animation: assistant-breathe 1.8s var(--ease-standard) infinite alternate;
 }
 .assistant-launcher__lift {
+  pointer-events: none;
   opacity: 0;
   box-shadow: 0 6px 18px -4px rgb(var(--info-rgb) / 0.8), 0 2px 6px -2px rgb(var(--ink-rgb) / 0.3);
   transition: opacity 160ms var(--ease-standard);
 }
-.assistant-launcher:hover .assistant-launcher__lift,
 .assistant-launcher:focus-visible .assistant-launcher__lift {
   opacity: 1;
 }
-.assistant-launcher:hover .assistant-launcher__body,
 .assistant-launcher:focus-visible .assistant-launcher__body {
   transform: translateY(-2px);
+}
+/* Hover only where there is one: on a touch screen a tap would leave it stuck lifted. */
+@media (hover: hover) {
+  .assistant-launcher:hover .assistant-launcher__lift {
+    opacity: 1;
+  }
+  .assistant-launcher:hover .assistant-launcher__body {
+    transform: translateY(-2px);
+  }
 }
 .assistant-launcher:active .assistant-launcher__body {
   transform: none;

@@ -243,6 +243,14 @@ export const AMBIENT_MOTION = {
   'assistant-breathe': '.assistant-launcher__glow',
   'assistant-pop': '.assistant-launcher__count--pop',
 };
+/** The one source file that may wear the launcher's classes, and its layers that must never take a click. */
+export const LAUNCHER_SOURCE = 'src/components/ta-pending-agent/PriorityAssistant.tsx';
+export const LAUNCHER_LAYERS = [
+  '.assistant-launcher__body',
+  '.assistant-launcher__glow',
+  '.assistant-launcher__lift',
+  '.assistant-launcher__fill',
+];
 /** Where an AI verdict about a candidate is drawn. Each may use a verdict's family and no other colour. */
 export const VERDICT_FILES = [
   'src/components/session/ScoreVerdict.tsx',
@@ -298,22 +306,29 @@ function restingShadows(code, floating) {
     .filter((utility) => !(floating && utility === 'shadow-pop'));
 }
 
-/** The body of every `@media <query> {` block in `css`, nested braces and all. */
-function mediaBlocks(css, query) {
-  const blocks = [];
-  const head = `@media ${query} {`;
-  for (let at = css.indexOf(head); at !== -1; at = css.indexOf(head, at + 1)) {
+/**
+ * The body of every block in `css` whose head matches `head` (a global regex ending at the block's `{`),
+ * nested braces and all. With `topLevel`, a block nested inside another (`@media print { @media ... }`) is left out.
+ */
+function blocksOf(css, head, { topLevel = false } = {}) {
+  const found = [];
+  for (const match of css.matchAll(head)) {
+    const open = match.index + match[0].length - 1;
+    if (topLevel) {
+      const before = css.slice(0, match.index);
+      if ((before.match(/\{/g) ?? []).length !== (before.match(/\}/g) ?? []).length) continue;
+    }
     let depth = 0;
-    for (let i = at + head.length - 1; i < css.length; i += 1) {
+    for (let i = open; i < css.length; i += 1) {
       if (css[i] === '{') depth += 1;
       if (css[i] === '}') depth -= 1;
       if (depth === 0) {
-        blocks.push(css.slice(at + head.length, i));
+        found.push(css.slice(open + 1, i));
         break;
       }
     }
   }
-  return blocks;
+  return found;
 }
 
 /** `[selectors, body]` of every innermost rule in `css`. */
@@ -500,22 +515,41 @@ export function checkDesignSystem({ css, stylesheets, app, tailwind, main, packa
     ].filter((name) => name !== 'none' && !allowed.includes(name));
     if (off.length) errors.push(`${rel} declares entrance motion: ${[...new Set(off)].join(', ')}`);
   }
-  const reduced = mediaBlocks(plainCss, '(prefers-reduced-motion: reduce)').flatMap(rules);
+  // Only a top-level reduced-motion block counts: one nested in another query (`@media print`) does not apply always.
+  const reduced = blocksOf(plainCss, /@media \(prefers-reduced-motion: reduce\)\s*\{/g, { topLevel: true }).flatMap(rules);
   for (const [name, selector] of Object.entries(AMBIENT_MOTION)) {
     const users = rules(plainCss)
-      .filter(([, body]) => new RegExp(`\\banimation(?:-name)?:\\s*${name}\\b`).test(body))
+      .filter(([, body]) => new RegExp(`\\banimation(?:-name)?\\s*:\\s*${name}\\b`).test(body))
       .flatMap(([selectors]) => selectors);
     if (users.some((user) => user !== selector)) {
       errors.push(`${name} may run on ${selector} only, found on ${[...new Set(users)].join(', ')}`);
     }
-    const frames = new RegExp(`@keyframes ${name} \\{((?:[^{}]*\\{[^{}]*\\})*[^{}]*)\\}`).exec(plainCss);
-    const moved = frames ? [...frames[1].matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]) : [];
+    // Exactly one keyframes block of the name (the browser uses the last one), on opacity and transform only.
+    const frames = blocksOf(plainCss, new RegExp(`@keyframes\\s+${name}\\s*\\{`, 'g'));
+    if (frames.length !== 1) errors.push(`${name} needs exactly one @keyframes block, found ${frames.length}`);
+    const moved = frames.flatMap((body) => [...body.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]));
     const offCompositor = moved.filter((property) => property !== 'opacity' && property !== 'transform');
     if (offCompositor.length) {
       errors.push(`${name} must move opacity and transform only, found ${[...new Set(offCompositor)].join(', ')}`);
     }
-    const stopped = reduced.some(([selectors, body]) => selectors.includes(selector) && /\banimation:\s*none\b/.test(body));
+    // No `!important` on its animation, which would outrank the reduced-motion rule.
+    const forced = rules(plainCss).filter(
+      ([selectors, body]) => selectors.includes(selector) && /\banimation(?:-name)?\s*:[^;}]*!important/.test(body),
+    );
+    if (forced.length) errors.push(`${selector} may not set its animation with !important`);
+    const stopped = reduced.some(([selectors, body]) => selectors.includes(selector) && /\banimation\s*:\s*none\s*(?:;|$)/.test(body.trim()));
     if (users.length && !stopped) errors.push(`${name} keeps running under reduced motion: ${selector} needs animation: none`);
+  }
+  // The launcher's motion lives in index.css only: never by name in source (an arbitrary `animate-[...]` or
+  // `[animation:...]` utility, an inline style), and its class names belong to the launcher alone.
+  const namedInSource = offenders(new RegExp(`\\b(?:${Object.keys(AMBIENT_MOTION).join('|')})\\b|animate-\\[assistant-|\\[animation(?:-name)?:\\s*assistant-|\\banimation(?:Name)?\\s*:\\s*['"\`]\\s*assistant-`));
+  if (namedInSource.length) errors.push(`the launcher's motion is named in source, not index.css: ${namedInSource.join(', ')}`);
+  const borrowed = offenders(/assistant-launcher__/, [LAUNCHER_SOURCE]);
+  if (borrowed.length) errors.push(`the launcher's classes are used outside ${LAUNCHER_SOURCE}: ${borrowed.join(', ')}`);
+  // Its decorative layers never take a click: only the button's own box is the target.
+  for (const layer of LAUNCHER_LAYERS) {
+    const own = rules(plainCss).filter(([selectors]) => selectors.includes(layer));
+    if (!own.some(([, body]) => /\bpointer-events\s*:\s*none\b/.test(body))) errors.push(`${layer} must set pointer-events: none`);
   }
   const motionUsers = offenders(/from ['"]motion/);
   if (motionUsers.length) errors.push(`the motion library is imported by ${motionUsers.join(', ')}`);

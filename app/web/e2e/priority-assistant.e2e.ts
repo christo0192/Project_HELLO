@@ -103,6 +103,21 @@ test.describe('the Priority assistant launcher', () => {
     expect(await launcher.boundingBox()).toEqual(before);
     expect(await face.boundingBox()).toEqual(faceBefore);
 
+    // Every layer inside lets clicks through: the button's own box is the whole target, never the glow around it.
+    const layers = await launcher.evaluate((button) =>
+      ['body', 'glow', 'lift', 'fill'].map((part) => {
+        const el = button.querySelector(`.assistant-launcher__${part}`);
+        return [part, el ? getComputedStyle(el).pointerEvents : 'missing'];
+      }),
+    );
+    expect(Object.fromEntries(layers)).toEqual({ body: 'none', glow: 'none', lift: 'none', fill: 'none' });
+    const outside = await launcher.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top - 2);
+      return Boolean(hit && button.contains(hit));
+    });
+    expect(outside, 'a point in the glow just above the pill is not the button').toBe(false);
+
     await auditA11y(page, testInfo, 'priority-assistant-launcher', { strict: true });
     app.expectHealthy();
   });
@@ -163,8 +178,24 @@ test.describe('the Priority assistant launcher', () => {
     const before = await launcher.boundingBox();
     const face = launcher.locator('.assistant-launcher__body');
     const faceBefore = await face.boundingBox();
+    const lifted = async () => Math.round(((await face.boundingBox())?.y ?? 0) - (faceBefore?.y ?? 0));
+    const canHover = await page.evaluate(() => matchMedia('(hover: hover)').matches);
     await launcher.hover();
-    await expect.poll(async () => Math.round(((await face.boundingBox())?.y ?? 0) - (faceBefore?.y ?? 0))).toBeLessThan(0);
+    if (canHover) {
+      await expect.poll(lifted).toBeLessThan(0);
+    } else {
+      // A touch screen: a tap must not leave the pill stuck lifted.
+      await page.waitForTimeout(250);
+      expect(await lifted(), 'no hover lift on a touch screen').toBe(0);
+    }
+    expect(await launcher.boundingBox(), 'the click target never moves').toEqual(before);
+    // Keyboard focus lifts it everywhere.
+    await page.mouse.move(1, 1);
+    await launcher.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(launcher).toBeFocused();
+    await expect.poll(lifted).toBeLessThan(0);
     expect(await launcher.boundingBox(), 'the click target never moves').toEqual(before);
     app.expectHealthy();
   });
@@ -193,6 +224,13 @@ test.describe('pictures of the launcher @shots', () => {
     });
   }
 
+  /** Wait for the panel's own finite animations (its entrance) to end. */
+  async function settled(panel: Locator): Promise<void> {
+    await panel.evaluate((el) =>
+      Promise.all(el.getAnimations({ subtree: true }).filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime))).map((a) => a.finished)),
+    );
+  }
+
   test('at rest, breathing, on hover, and the panel on a short window', async ({ app, page }, testInfo) => {
     const project = testInfo.project.name;
     const launcher = await openCandidates(app);
@@ -215,8 +253,11 @@ test.describe('pictures of the launcher @shots', () => {
     await at('high');
     await shoot(page, project, 'a-rest-closeup-breath-high', launcher);
 
+    const lift = launcher.locator('.assistant-launcher__lift');
+    const liftOpacity = async () => Number(await lift.evaluate((el) => getComputedStyle(el).opacity));
+    const canHover = await page.evaluate(() => matchMedia('(hover: hover)').matches);
     await launcher.hover();
-    await page.waitForTimeout(400);
+    if (canHover) await expect.poll(liftOpacity).toBe(1);
     await shoot(page, project, 'b-hover-closeup', launcher);
     await shoot(page, project, 'b-hover-page');
     await page.mouse.move(5, 5);
@@ -225,20 +266,20 @@ test.describe('pictures of the launcher @shots', () => {
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
     await expect(launcher).toBeFocused();
-    await page.waitForTimeout(300);
+    await expect.poll(liftOpacity).toBe(1);
     await shoot(page, project, 'b-keyboard-focus-closeup', launcher);
 
     if (project === 'desktop') await page.setViewportSize({ width: 1280, height: 500 });
     await launcher.click();
     const dialog = page.getByRole('dialog', { name: 'Priority assistant' });
     await expect(dialog.getByRole('group', { name: 'Examples' })).toBeVisible();
-    await page.waitForTimeout(300);
+    await settled(dialog);
     await shoot(page, project, project === 'desktop' ? 'c-panel-empty-1280x500' : 'c-panel-empty');
     const conversation = dialog.locator('.overflow-y-auto').first();
     const roomEmpty = (await conversation.boundingBox())?.height ?? 0;
     await sendOne(page);
     await expect(dialog.getByRole('group', { name: 'Examples' })).toHaveCount(0);
-    await page.waitForTimeout(300);
+    await settled(dialog);
     await shoot(page, project, project === 'desktop' ? 'c-panel-after-request-1280x500' : 'c-panel-after-request');
     const panel = await dialog.boundingBox();
     const room = (await conversation.boundingBox())?.height ?? 0;
@@ -246,7 +287,6 @@ test.describe('pictures of the launcher @shots', () => {
       type: 'measured',
       description: `${project}: panel top ${Math.round(panel?.y ?? -1)}px, height ${Math.round(panel?.height ?? 0)}px; conversation ${Math.round(roomEmpty)}px empty, ${Math.round(room)}px after one request`,
     });
-    console.log(testInfo.annotations.at(-1)?.description);
     app.expectHealthy();
   });
 });
