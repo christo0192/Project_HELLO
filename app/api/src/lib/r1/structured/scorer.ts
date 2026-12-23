@@ -7,7 +7,8 @@
  * side; a topic whose span alone is over the budget is its own part, trimmed to its first ask and
  * answer and its newest turns (`window_trimmed`). So no call carries the whole interview, and one
  * section of 8 Deep topics is at least 2 parts. A topic with no candidate turn in its span is not sent
- * to the model (it has no level), unless the ledger says it was asked and not answered (ruling R2).
+ * to the model (it has no level), unless the ledger says the candidate declined to answer it (ruling
+ * R2, confirm F1); a silent `unanswered` topic stays unrated.
  *
  * RUNS. Three runs per part: run 0 for every part, then runs 1 and 2; at most
  * `R1_STRUCTURED_CONCURRENCY` calls at once. A run is one call; an answer whose shape is wrong, or
@@ -81,10 +82,11 @@ export interface StructuredScoringTopic {
   /** The phase of the topic's block (evidence outside the span must be in it). */
   readonly blockPhase: string;
   /**
-   * The ledger says the candidate was asked and did not answer (`declined`, `unanswered`): only then
-   * may a level of 1 or 2 stand without a quote (ruling R2).
+   * The ledger says the candidate heard the question and said they would not or could not answer
+   * (`declined`): only then may a level of 1 or 2 stand without a quote (ruling R2, confirm F1). A
+   * silent `unanswered` topic never gets this: it is left unrated (the question may not have been heard).
    */
-  readonly unanswered?: boolean;
+  readonly declined?: boolean;
 }
 
 export interface StructuredScoreInput {
@@ -295,9 +297,9 @@ function median(values: readonly number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-/** Sent to the model: the candidate answered, or the topic was asked and not answered (R2). */
+/** Sent to the model: the candidate answered, or declined the topic (R2, F1). Never a silent topic. */
 function isRateable(topic: StructuredScoringTopic): boolean {
-  return topic.span.candidate.size > 0 || (topic.unanswered === true && topic.span.span.length > 0);
+  return topic.span.candidate.size > 0 || (topic.declined === true && topic.span.span.length > 0);
 }
 
 /** Pack the topics into parts (see the header) and build each part's prompt. */
@@ -312,8 +314,8 @@ export function planStructuredParts(input: StructuredScoreInput): PartPlan[] {
   let open: Open | null = null;
   let openBlock: string | null = null;
   for (const topic of input.topics) {
-    // A topic with no candidate turn is rated only when the ledger says it was asked and not answered
-    // and its turns (Lexy's ask) are there: a low level may then stand without a quote (ruling R2).
+    // A topic with no candidate turn is rated only when the ledger says the candidate declined it and its
+    // turns (Lexy's ask) are there: a low level may then stand without a quote (ruling R2, confirm F1).
     if (!isRateable(topic)) continue;
     const window = topicWindow(input.turns, topic.span, R1_STRUCTURED_PART_MAX_TRANSCRIPT_CHARS);
     const union = new Set([...(open?.indexes ?? []), ...window.indexes]);
@@ -412,7 +414,10 @@ export async function scoreStructuredTopics(deps: StructuredScoreDeps, input: St
   });
 
   /** Ruling R2: a level of 3 or more always needs a quote; 1 or 2 too, unless the candidate did not answer. */
-  const needsQuote = (topic: StructuredScoringTopic, level: number): boolean => level >= 3 || topic.unanswered !== true;
+  const needsQuote = (topic: StructuredScoringTopic, level: number): boolean => level >= 3 || topic.declined !== true;
+  /** Confirm F3: a level of 4 or 5 needs a confirm-grade quote (3 words or 15 characters, not filler). */
+  const quoteBacks = (level: number, inSpan: readonly StructuredEvidence[]): boolean =>
+    (level >= 4 ? inSpan.some((item) => item.confirms) : inSpan.length > 0);
 
   const checkAll = (plan: PartPlan, parsed: ReadonlyMap<string, ParsedTopic>) => {
     const violations: StructuredEvidenceCode[] = [];
@@ -426,7 +431,7 @@ export async function scoreStructuredTopics(deps: StructuredScoreDeps, input: St
       const inSpan = check.valid.filter((item) => !item.outside_topic);
       // R3: a not-met needs a quote that can confirm it. R2: a level needs a quote in the topic's span.
       const missing = (reading.criteria === 'not_met' && !inSpan.some((item) => item.confirms))
-        || (reading.level !== null && needsQuote(topic, reading.level) && inSpan.length === 0);
+        || (reading.level !== null && needsQuote(topic, reading.level) && !quoteBacks(reading.level, inSpan));
       if (missing) violations.push('structured_evidence_missing');
       topics.set(topic.prompt.topic_id, { parsed: reading, evidence: check.valid });
     }
@@ -466,8 +471,8 @@ export async function scoreStructuredTopics(deps: StructuredScoreDeps, input: St
     for (const topic of plan.topics) {
       const entry = checked.topics.get(topic.prompt.topic_id)!;
       const level = entry.parsed.level;
-      const quoted = entry.evidence.some((item) => !item.outside_topic);
-      topics.set(topic.prompt.topic_id, level !== null && needsQuote(topic, level) && !quoted
+      const inSpan = entry.evidence.filter((item) => !item.outside_topic);
+      topics.set(topic.prompt.topic_id, level !== null && needsQuote(topic, level) && !quoteBacks(level, inSpan)
         ? { parsed: { ...entry.parsed, level: null }, evidence: entry.evidence }
         : entry);
     }

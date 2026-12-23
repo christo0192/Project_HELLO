@@ -927,7 +927,8 @@ export async function runR1StructuredAssessment(ctx: StructuredAssessmentContext
         prompt: plan.prompt,
         span: plan.span,
         blockPhase: STRUCTURED_BLOCK_PHASE[plan.block],
-        unanswered: plan.ledger?.status === 'declined' || plan.ledger?.status === 'unanswered',
+        // Confirm F1: only a declined topic may keep a low level without a quote; silence is never rated.
+        declined: plan.ledger?.status === 'declined',
       }));
     const score = (only: 'qualify' | null): Promise<StructuredScoreResult> => scoreStructuredTopics(
       {
@@ -966,10 +967,11 @@ export async function runR1StructuredAssessment(ctx: StructuredAssessmentContext
       return await persistPlaceholder('scoring_failed', R1_STRUCTURED_SCORECARD_INVALID, rawFor(applied, checks, ratings, scored, false));
     }
     // R4: the cap and its reason, applied here, after applyScorecard (the merged S2 module is unchanged).
-    // Usable: a final ledger with a status for every rated topic, and no rated topic on the whole-phase
-    // fallback (a topic missing from the ledger never decides on its own).
+    // Usable: a final ledger with a status for every rated topic, and no rated or criteria topic on the
+    // whole-phase fallback (a topic missing from the ledger never decides on its own).
     const ledgerUsable = ledger.ledger !== null && ledger.final && ratedIds.every((id) => statusKnown.has(id))
-      && !plans.some((plan) => plan.rated && plan.span.noLedger);
+      // Confirm F2: a criteria topic counts too, rated or not (its Reject effect needs its own turns).
+      && !plans.some((plan) => (plan.rated || (plan.block === 'core' && plan.topic.kind === 'criteria')) && plan.span.noLedger);
     const outcome = capWithoutLedger(applied, ledgerUsable);
     const cutShort = outcome.outcome === 'too_little_interview';
     const recommendation: R1Recommendation = outcome.outcome === 'verdict' && isVerdict(outcome.recommendation)

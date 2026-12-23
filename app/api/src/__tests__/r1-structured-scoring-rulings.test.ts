@@ -152,12 +152,14 @@ describe('R2: a level of 3 or more needs a valid candidate quote', () => {
     expect(row.recommendation).not.toBe('advance');
   });
 
-  it('levels 1 and 2 without a quote stand when the ledger says the candidate was asked and did not answer', async () => {
+  // Superseded by confirm-pass F1 (2026-12-23): only `declined` (the candidate's own refusal) may carry a
+  // level of 1 or 2 without a quote; `unanswered` is silence, never rated (next describe, F1).
+  it('levels 1 and 2 without a quote stand when the ledger says the candidate declined to answer', async () => {
     const topics = [comp('lo1'), comp('lo2'), comp('lo3')];
     const world = structuredSession({
       script: scriptWith({ sections: [{ name: 's', topics }] }),
       scorecard: scorecardFor(topics.map((t) => t.id)),
-      plans: { [topics[2]!.id]: { status: 'unanswered', answers: [] } },
+      plans: { [topics[2]!.id]: { status: 'declined', answers: [] } },
     });
     await run(world, createFakeModel(world, (id) => (id === topics[2]!.id ? { level: 1, evidence: [] } : {})).infer);
     expect(metricOf(storedRow(world), topics[2]!.id)?.level).toBe(1);
@@ -533,5 +535,131 @@ describe('R6: the minors', () => {
 
   it('quoteOf is a verbatim slice of the answer (fixture self-check)', () => {
     expect(quoteOf('abc')).toBe('abc');
+  });
+});
+
+// ── Confirm pass (s7-review-confirm.md): F1 to F3 ───────────────────────────────────────────────
+
+describe('F1: silence never produces an automatic Reject', () => {
+  it('a topic the ledger marks unanswered is never sent, gets no level even when a model offers 1 or 2, and lowers coverage', async () => {
+    const topics = [comp('si1'), comp('si2'), comp('si3')];
+    const world = structuredSession({
+      script: scriptWith({ sections: [{ name: 's', topics }] }),
+      scorecard: scorecardFor(topics.map((t) => t.id)),
+      plans: { [topics[2]!.id]: { status: 'unanswered', answers: [] } },
+    });
+    const model = createFakeModel(world, (id) => (id === topics[2]!.id ? { level: 1, evidence: [] } : {}));
+    await run(world, model.infer);
+    const row = storedRow(world);
+    expect(metricOf(row, topics[2]!.id)?.level ?? null).toBeNull();
+    for (const call of model.calls) expect(call.prompt).not.toContain(topics[2]!.id);
+    expect(row.raw.r1.structured.coverage.scored).toBe(2);
+  });
+
+  it('six rated topics, three answered low, the call drops with two unanswered: Borderline by the coverage cap, never a score-only Reject', async () => {
+    const six = ['dr1', 'dr2', 'dr3', 'dr4', 'dr5', 'dr6'].map((n) => comp(n));
+    const sixIds = six.map((t) => t.id);
+    const world = structuredSession({
+      script: scriptWith({ sections: [{ name: 's1', topics: six.slice(0, 3) }, { name: 's2', topics: six.slice(3) }] }),
+      scorecard: scorecardFor(sixIds),
+      plans: {
+        [sixIds[3]!]: { status: 'unanswered', answers: [] },
+        [sixIds[4]!]: { status: 'unanswered', answers: [] },
+        [sixIds[5]!]: { status: 'not_reached' },
+      },
+      endReason: 'candidate_left',
+    });
+    // The three answers are rated 2 (below the bar); a model shown the silent topics would offer 1.
+    const model = createFakeModel(world, (id) => (sixIds.slice(3).includes(id) ? { level: 1, evidence: [] } : { level: 2 }));
+    await run(world, model.infer);
+    const row = storedRow(world);
+    // Floor: 3 of 6 eligible answered, so it is scored. Coverage 3 of 6 (50%) < 60%: a score-only
+    // Reject becomes Borderline (V5, coverage_cap).
+    expect(row.recommendation).toBe('hold');
+    expect(JSON.stringify(row.raw.r1.structured.reasons)).toContain('coverage_cap');
+    expect(row.raw.r1.structured.coverage.scored).toBe(3);
+    for (const id of sixIds.slice(3, 5)) {
+      expect(metricOf(row, id)?.level ?? null, id).toBeNull();
+      for (const call of model.calls) expect(call.prompt, id).not.toContain(id);
+    }
+    expect(verdictEffects(world.db)).not.toContain('reject');
+  });
+});
+
+describe('F2: an unrated criteria topic without its own span never confirms a fail', () => {
+  const comps = [comp('cf1'), comp('cf2')];
+  const crit: TopicJson = {
+    ...comp('crx1'), kind: 'criteria', depth: 'minimal', title: 'Criteria crx1', levels: null,
+    requirements: 'REQ-crx1: can work from the Bengaluru office three days a week.',
+    question: { mode: 'typed', text: 'Can you work from the Bengaluru office three days a week?', from_sha: null },
+  };
+  const NO = 'I cannot work from the office at all, I need to be fully remote.';
+  function criteriaWorld(plan: Record<string, unknown>): StructuredWorld {
+    return structuredSession({
+      script: scriptWith({ sections: [{ name: 's', topics: [...comps, crit] }] }),
+      // "Also rate it" off: the criteria topic is not rated, its effect is Reject.
+      scorecard: scorecardFor(comps.map((t) => t.id), [{ id: crit.id, effect: 'reject', rated: false }]),
+      plans: {
+        [comps[0]!.id]: { answers: [`${NO} That was the main problem in my last job.`] },
+        [crit.id]: { answers: [NO], ...plan },
+      },
+    });
+  }
+  /** Every run says not met, quoting the FIRST competency topic's answer (another topic's words). */
+  const borrowing = (world: StructuredWorld) => createFakeModel(world, (id) => (id === crit.id ? {
+    criteria: 'not_met', evidence: [`T${world.topicTurns.get(comps[0]!.id)!.answers[0]}: I cannot work from the office at all`],
+  } : {}));
+
+  it('missing from the final ledger: the ledger is not usable, Borderline with ledger_missing, no Reject', async () => {
+    const world = criteriaWorld({ omitFromLedger: true });
+    await run(world, borrowing(world).infer);
+    const row = storedRow(world);
+    expect(row.recommendation).toBe('hold');
+    expect(JSON.stringify(row.raw.r1.structured.reasons)).toContain('ledger_missing');
+    expect(verdictEffects(world.db)).not.toContain('reject');
+  });
+
+  it('marked covered with no first turn: the same, Borderline with ledger_missing, no Reject', async () => {
+    const world = criteriaWorld({});
+    const entry = world.ledger!.topics.find((t) => t.topic_id === crit.id)!;
+    entry.first_turn = null;
+    entry.last_turn = null;
+    await run(world, borrowing(world).infer);
+    const row = storedRow(world);
+    expect(row.recommendation).toBe('hold');
+    expect(JSON.stringify(row.raw.r1.structured.reasons)).toContain('ledger_missing');
+    expect(verdictEffects(world.db)).not.toContain('reject');
+  });
+
+  it('with a proper span of its own and a unanimous not met quoting its own answer, it rejects as designed', async () => {
+    const world = criteriaWorld({});
+    const own = world.topicTurns.get(crit.id)!.answers[0]!;
+    await run(world, createFakeModel(world, (id) => (id === crit.id
+      ? { criteria: 'not_met', evidence: [`T${own}: I cannot work from the office at all`] } : {})).infer);
+    expect(storedRow(world).recommendation).toBe('reject');
+  });
+});
+
+describe('F3: a level of 4 or 5 needs a quote of substance', () => {
+  const ANSWER = 'Okay, sure. I built the retrieval pipeline and measured recall on held out queries.';
+  const cases: Array<[string, string]> = [
+    ['two short words', 'I built'],
+    ['only filler', 'Okay, sure'],
+  ];
+
+  it.each(cases)('a level 5 whose only quote is %s gets one repair, then no level', async (_label, quote) => {
+    const { world, id } = single({ plans: { [comp('rl1').id]: { answers: [ANSWER] } } });
+    const turn = world.topicTurns.get(id)!.answers[0]!;
+    const model = createFakeModel(world, () => ({ level: 5, evidence: [`T${turn}: ${quote}`] }));
+    await run(world, model.infer);
+    expect(metricOf(storedRow(world), id)?.level ?? null).toBeNull();
+    expect(model.calls.length).toBeGreaterThan(3);
+  });
+
+  it('a proper quote keeps the level', async () => {
+    const { world, id } = single({ plans: { [comp('rl1').id]: { answers: [ANSWER] } } });
+    const turn = world.topicTurns.get(id)!.answers[0]!;
+    await run(world, createFakeModel(world, () => ({ level: 5, evidence: [`T${turn}: I built the retrieval pipeline and measured recall`] })).infer);
+    expect(metricOf(storedRow(world), id)?.level).toBe(5);
   });
 });
