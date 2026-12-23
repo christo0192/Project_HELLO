@@ -4,6 +4,11 @@
  * Reads and writes with the service role; every read is by id and the owner and chat checks are the caller's (the
  * rows carry `ownerId` and `conversationId` for them). Errors are sanitised to stable codes. The page source is
  * returned to the caller only; nothing in this file puts it anywhere a browser could navigate to.
+ *
+ * Facts the owner should have: no deletion job exists for these rows; they stay when a chat is hidden (archived); a candidate's
+ * erasure does not reach them (a page may carry a candidate's name; chat messages and reports are the same today). The daily and
+ * per-chat caps are counted here before each insert (`countSince`, `countInConversation`), not enforced by the database: a small
+ * overshoot is possible only if one user's turns run at the same moment, which the engine limits, and the per-turn cap bounds it.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';

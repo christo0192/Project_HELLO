@@ -20,8 +20,16 @@
 -- can reach the table (RLS on, every privilege revoked from public, anon and authenticated).
 --
 -- SIZE. A CHECK caps html and css at 420,000 bytes each (the API's own limit is about 400 KB together), so one document
--- can never grow without bound whatever the API does. Intended retention 400 days after created_at, as hiku_reports; no
--- deletion job exists yet.
+-- can never grow without bound whatever the API does.
+--
+-- RETENTION AND ERASURE (stated plainly, for the owner to decide): the intended retention is 400 days after created_at, as
+-- hiku_reports, but NO DELETION JOB EXISTS. Rows stay when a chat is hidden (archived): they cascade only if the chat row itself
+-- is deleted, which nothing does. A candidate's erasure (lib/dsar.ts) does NOT reach them: a page may carry a candidate's name,
+-- and the same is true today of chat messages and reports. Nothing here changes that.
+--
+-- DAILY AND PER-CHAT CAPS are counted by the API before each insert, not enforced by the database: two turns of one user at
+-- the same moment could overshoot a cap by the few versions one turn may store (the engine runs one turn per chat and limits
+-- a user's turns at once), and the per-turn, per-document and per-row limits bound the rest.
 --
 -- KEYS AND LOCKS. The only foreign key is to the new hiku_conversations table's primary key (on delete cascade, as
 -- hiku_attachments: the chat's documents go with the chat). Creating it takes a brief lock on hiku_conversations;
