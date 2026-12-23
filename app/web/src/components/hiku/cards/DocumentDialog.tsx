@@ -6,10 +6,10 @@
  * screen (never below half size: past that the box scrolls sideways), and its box scrolls when the page is taller than
  * the window. Nothing about the document is put into this page's own DOM, into innerHTML or into a URL.
  */
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { useModal } from '../../design/useModal';
 import { cx } from '../../design/cx';
-import { DOCUMENT_SANDBOX, pageBoxOf, type DocumentCardData } from '../../../lib/hiku/document';
+import { DOCUMENT_REFERRER_POLICY, DOCUMENT_SANDBOX, pageBoxOf, type DocumentCardData } from '../../../lib/hiku/document';
 import { HIKU_DOCUMENT_COPY } from '../../../lib/hiku/document-copy';
 import { DocumentStatus, DownloadButtons, type DocumentActions } from './DocumentActions';
 
@@ -38,12 +38,32 @@ function Preview({ html, title, page, widthPx, heightPx }: { html: string; title
   const box = useRef<HTMLDivElement>(null);
   const available = useWidth(box);
   const scale = available > 0 ? Math.max(MIN_SCALE, Math.min(1, available / widthPx)) : 1;
+  // The keyboard stops on this box, never inside the frame: a key pressed in a frame goes to the frame's own document, so
+  // Escape (the dialog listens on this page) would not close the dialog from there. The arrow keys scroll the box.
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const el = box.current;
+    if (!el) return;
+    const line = 48;
+    const keys: Record<string, [number, number]> = {
+      ArrowDown: [0, line], ArrowUp: [0, -line], ArrowRight: [line, 0], ArrowLeft: [-line, 0],
+      PageDown: [0, el.clientHeight * 0.9], PageUp: [0, -el.clientHeight * 0.9],
+    };
+    if (event.key === 'Home' || event.key === 'End') {
+      el.scrollTo({ top: event.key === 'Home' ? 0 : el.scrollHeight });
+      event.preventDefault();
+    } else if (keys[event.key]) {
+      el.scrollBy({ left: keys[event.key][0], top: keys[event.key][1] });
+      event.preventDefault();
+    }
+  };
   return (
-    <div ref={box} data-hiku-document-preview={page} className="max-h-[65vh] overflow-auto rounded-card border border-line bg-surface-secondary" tabIndex={0} role="region" aria-label={HIKU_DOCUMENT_COPY.previewFrame(title)}>
+    <div ref={box} data-hiku-document-preview={page} onKeyDown={onKeyDown} className="max-h-[65vh] overflow-auto rounded-card border border-line bg-surface-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-ink" tabIndex={0} role="region" aria-label={HIKU_DOCUMENT_COPY.previewRegion}>
       <div style={{ width: widthPx * scale, height: heightPx * scale }}>
         <iframe
           title={HIKU_DOCUMENT_COPY.previewFrame(title)}
           sandbox={DOCUMENT_SANDBOX.preview}
+          referrerPolicy={DOCUMENT_REFERRER_POLICY}
+          tabIndex={-1}
           srcDoc={html}
           // The frame keeps the page's own size; the scale only shrinks how it is drawn.
           style={{ width: widthPx, height: heightPx, border: 0, background: 'white', transform: `scale(${scale})`, transformOrigin: '0 0' }}
@@ -108,7 +128,7 @@ export function DocumentDialog({
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label={HIKU_DOCUMENT_COPY.actions}>
           <DownloadButtons actions={actions} describedBy={titleId} />
         </div>
-        <DocumentStatus actions={actions} />
+        <DocumentStatus actions={actions} beforeFirstPdf />
         {payload ? (
           <Preview html={payload.html} title={card.title} page={card.page} widthPx={box.width} heightPx={box.height} />
         ) : (

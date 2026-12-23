@@ -21,7 +21,7 @@ vi.mock('../../../lib/hiku/document', async () => {
   return { ...actual, printDocument: hoisted.printDocument, documentToPng: hoisted.documentToPng, saveFile: hoisted.saveFile };
 });
 
-import { PngUnsupportedError } from '../../../lib/hiku/document';
+import { PngTooLongError, PngUnsupportedError } from '../../../lib/hiku/document';
 import { HIKU_DOCUMENT_COPY } from '../../../lib/hiku/document-copy';
 import { DocumentCardView } from '../cards/DocumentCard';
 
@@ -79,10 +79,18 @@ describe('Open', () => {
     await userEvent.click(open);
     const dialog = await screen.findByRole('dialog', { name: 'Funnel one-pager' });
     expect(hoisted.hikuDocument).toHaveBeenCalledWith(ID, 2);
-    const frame = await within(dialog).findByTitle('Preview of Funnel one-pager');
+    const frame = await within(dialog).findByTitle('Page written by Hiku: Funnel one-pager');
     expect(frame.tagName).toBe('IFRAME');
     expect(frame.getAttribute('sandbox')).toBe('');
     expect(frame.hasAttribute('sandbox')).toBe(true);
+    // The keyboard stops on the scrollable box, never inside the frame (Escape would not reach the dialog from there).
+    expect(frame.getAttribute('tabindex')).toBe('-1');
+    expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
+    const box = within(dialog).getByRole('region', { name: HIKU_DOCUMENT_COPY.previewRegion });
+    expect(box.getAttribute('tabindex')).toBe('0');
+    // The page's name is said once (the frame's title); the scroll box has its own, different name.
+    expect(within(dialog).queryAllByLabelText('Page written by Hiku: Funnel one-pager')).toHaveLength(0);
+    expect(within(dialog).queryAllByTitle('Page written by Hiku: Funnel one-pager')).toHaveLength(1);
     expect((frame as HTMLIFrameElement).srcdoc).toBe(HTML);
     expect(within(dialog).getByText(HIKU_DOCUMENT_COPY.shownSafely)).toBeTruthy();
     // The same four actions are in the dialog.
@@ -95,7 +103,7 @@ describe('Open', () => {
   it('never gives any frame a script, form, popup or navigation permission', async () => {
     renderCard();
     await userEvent.click(screen.getByRole('button', { name: 'Open' }));
-    await screen.findByTitle('Preview of Funnel one-pager');
+    await screen.findByTitle('Page written by Hiku: Funnel one-pager');
     for (const frame of Array.from(document.querySelectorAll('iframe'))) {
       const sandbox = frame.getAttribute('sandbox');
       expect(sandbox).not.toBeNull();
@@ -126,19 +134,30 @@ describe('Open', () => {
 });
 
 describe('the downloads', () => {
-  it('PDF opens the print window on the page, and the first-time sentence goes once it has been used', async () => {
-    renderCard();
-    expect(screen.getByText(HIKU_DOCUMENT_COPY.pdfHint)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+  it('PDF opens the print window on the page; the "Save as PDF" sentence is said once per browser, not once per card', async () => {
+    render(<><DocumentCardView card={CARD} body="a" /><DocumentCardView card={{ ...CARD, document_id: '00000000-0000-4000-8000-000000000002', title: 'Second' }} body="b" /></>);
+    // Cards say nothing before a PDF is asked for.
+    expect(screen.queryByText(HIKU_DOCUMENT_COPY.pdfHint)).toBeNull();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Download PDF' })[0]);
     await waitFor(() => expect(hoisted.printDocument).toHaveBeenCalledWith(HTML, 'Print view of Funnel one-pager'));
-    await waitFor(() => expect(screen.queryByText(HIKU_DOCUMENT_COPY.pdfHint)).toBeNull());
+    // The card that asked says it; the other card does not.
+    await waitFor(() => expect(screen.getAllByText(HIKU_DOCUMENT_COPY.pdfHint)).toHaveLength(1));
     expect(window.localStorage.getItem('hiku.document.pdfHintSeen')).toBe('1');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Download PDF' })[1]);
+    await waitFor(() => expect(hoisted.printDocument).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByText(HIKU_DOCUMENT_COPY.pdfHint)).toHaveLength(1);
   });
 
-  it('does not show the sentence again once seen', () => {
-    window.localStorage.setItem('hiku.document.pdfHintSeen', '1');
+  it('the dialog says it before the first PDF, and not once it has been seen', async () => {
     renderCard();
-    expect(screen.queryByText(HIKU_DOCUMENT_COPY.pdfHint)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(HIKU_DOCUMENT_COPY.pdfHint)).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    window.localStorage.setItem('hiku.document.pdfHintSeen', '1');
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+    const again = await screen.findByRole('dialog');
+    expect(within(again).queryByText(HIKU_DOCUMENT_COPY.pdfHint)).toBeNull();
   });
 
   it('says so when the print window cannot be opened', async () => {
@@ -154,7 +173,8 @@ describe('the downloads', () => {
     await waitFor(() => expect(hoisted.saveFile).toHaveBeenCalledTimes(1));
     const [blob, name] = hoisted.saveFile.mock.calls[0] as [Blob, string];
     expect(name).toBe('funnel-one-pager-v2.html');
-    expect(blob.type).toBe('text/html;charset=utf-8');
+    // Saved, never opened as a page on this app's address.
+    expect(blob.type).toBe('application/octet-stream');
     // jsdom's Blob has no text(): read it as a browser's FileReader does.
     const text = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -178,6 +198,39 @@ describe('the downloads', () => {
     expect(button.disabled).toBe(true);
     expect(button.getAttribute('aria-describedby')).toContain(reason.id);
     expect(hoisted.saveFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('says a page is too long for one picture (not that the browser cannot), and leaves the button on', async () => {
+    hoisted.documentToPng.mockRejectedValueOnce(new PngTooLongError());
+    renderCard();
+    await userEvent.click(screen.getByRole('button', { name: 'Download PNG' }));
+    expect(await screen.findByText(HIKU_DOCUMENT_COPY.pngTooLong)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Download PNG' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(HIKU_DOCUMENT_COPY.pngUnavailable)).toBeNull();
+  });
+
+  it('opening the dialog starts clean: an old message from an earlier action is gone', async () => {
+    hoisted.hikuDocument.mockRejectedValueOnce(new Error('network'));
+    renderCard();
+    await userEvent.click(screen.getByRole('button', { name: 'Download HTML' }));
+    expect(await screen.findByText(HIKU_DOCUMENT_COPY.loadFailed)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByTitle('Page written by Hiku: Funnel one-pager');
+    expect(screen.queryByText(HIKU_DOCUMENT_COPY.loadFailed)).toBeNull();
+  });
+
+  it('ignores a second press in the same moment (a ref, not the render, says it is busy)', async () => {
+    let release: () => void = () => undefined;
+    hoisted.printDocument.mockImplementation(() => new Promise<void>((r) => { release = r; }));
+    renderCard();
+    const pdf = screen.getByRole('button', { name: 'Download PDF' });
+    await act(async () => {
+      pdf.click();
+      pdf.click();
+    });
+    expect(hoisted.printDocument).toHaveBeenCalledTimes(1);
+    await act(async () => { release(); });
   });
 
   it('keeps focus on a busy button (aria-disabled, never disabled) and ignores a second press', async () => {

@@ -15,7 +15,10 @@ import {
   parseDocumentCard,
   parseDocumentPayload,
   PNG_SCALE,
+  PngTooLongError,
   PngUnsupportedError,
+  PRINT_DONE_AFTER_MS,
+  PRINT_FRAME_MAX_MS,
   printDocument,
   svgMarkupToPng,
   type PngEnv,
@@ -109,6 +112,7 @@ describe('printDocument', () => {
     expect(frame.srcdoc).toBe('<p>hello</p>');
     expect(frame.getAttribute('title')).toBe('Print view of T');
     expect(frame.getAttribute('aria-hidden')).toBe('true');
+    expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
     expect(frame.tabIndex).toBe(-1);
     expect(frame.style.width).toBe('0px');
     const win = { focus: vi.fn(), print: vi.fn(), addEventListener: vi.fn((_e: string, cb: () => void) => { setTimeout(cb, 0); }) };
@@ -129,16 +133,37 @@ describe('printDocument', () => {
     expect(document.querySelector('iframe')).toBeNull();
   });
 
-  it('keeps the frame no longer than five minutes if the print window never reports back', async () => {
+  it('reports done a short time after print() returns even if afterprint never comes, and removes the frame at the cap', async () => {
     vi.useFakeTimers();
-    const promise = printDocument('<p>x</p>', 'T');
+    let done = false;
+    const promise = printDocument('<p>x</p>', 'T').then(() => { done = true; });
     const frame = document.querySelector('iframe') as HTMLIFrameElement;
     Object.defineProperty(frame, 'contentWindow', { value: { focus: vi.fn(), print: vi.fn(), addEventListener: vi.fn() } });
     frame.dispatchEvent(new Event('load'));
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(PRINT_DONE_AFTER_MS + 10);
+    expect(done).toBe(true);
+    // A browser that prints asynchronously may still need the frame: it stays until afterprint or the cap.
     expect(document.querySelector('iframe')).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(5 * 60_000 + 10);
+    await vi.advanceTimersByTimeAsync(PRINT_FRAME_MAX_MS);
     await promise;
     expect(document.querySelector('iframe')).toBeNull();
+    expect(PRINT_FRAME_MAX_MS).toBeLessThanOrEqual(60_000);
+  });
+
+  it('puts focus back on the control that was pressed', async () => {
+    const button = document.createElement('button');
+    document.body.append(button);
+    button.focus();
+    const promise = printDocument('<p>x</p>', 'T');
+    const frame = document.querySelector('iframe') as HTMLIFrameElement;
+    const other = document.createElement('input');
+    document.body.append(other);
+    const win = { focus: vi.fn(() => other.focus()), print: vi.fn(), addEventListener: vi.fn((_e: string, cb: () => void) => { setTimeout(cb, 0); }) };
+    Object.defineProperty(frame, 'contentWindow', { value: win });
+    frame.dispatchEvent(new Event('load'));
+    await promise;
+    expect(document.activeElement).toBe(button);
   });
 });
 
@@ -188,7 +213,9 @@ describe('the PNG export', () => {
     const tainted = fakeEnv();
     tainted.env.createCanvas = () => ({ getContext: () => ({ fillRect() {}, scale() {}, drawImage() {} }), toBlob: () => { throw new DOMException('tainted', 'SecurityError'); } }) as unknown as HTMLCanvasElement;
     await expect(svgMarkupToPng('<svg/>', 100, 100, tainted.env)).rejects.toBeInstanceOf(PngUnsupportedError);
-    await expect(svgMarkupToPng('<svg/>', 5000, 5000, fakeEnv().env)).rejects.toBeInstanceOf(PngUnsupportedError);
+    // Too long is its own thing: the canvas limit, not a browser that cannot.
+    await expect(svgMarkupToPng('<svg/>', 5000, 5000, fakeEnv().env)).rejects.toBeInstanceOf(PngTooLongError);
+    await expect(svgMarkupToPng('<svg/>', 100, 4097, fakeEnv().env)).rejects.toBeInstanceOf(PngTooLongError);
   });
 
   it('knows a body that is one svg and nothing else', () => {

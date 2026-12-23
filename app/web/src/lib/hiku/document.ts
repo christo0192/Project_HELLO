@@ -121,6 +121,9 @@ export const DOCUMENT_SANDBOX = Object.freeze({
   measure: 'allow-same-origin',
 } as const);
 
+/** Every frame a document is put in sends no referrer (the page cannot load anything, but nothing about the app should leave with a request either). */
+export const DOCUMENT_REFERRER_POLICY = 'no-referrer';
+
 export const DOCUMENT_FORBIDDEN_SANDBOX_TOKENS = Object.freeze(['allow-scripts', 'allow-forms', 'allow-popups', 'allow-top-navigation'] as const);
 
 /** The page's box on screen for a kind (CSS pixels; the API sends the same numbers). */
@@ -161,43 +164,62 @@ export function saveFile(blob: Blob, fileName: string): void {
 
 // ── PDF: the browser's print window on a hidden, script-less frame ───────
 
-/** How long a print frame is kept if the browser never says the print window closed. */
-export const PRINT_FRAME_MAX_MS = 5 * 60_000;
+/** The print frame is kept at most this long if the browser never says the print window closed (afterprint). */
+export const PRINT_FRAME_MAX_MS = 60_000;
+/** The work is reported done this long after print() returns (the busy state must not wait for an event some browsers never send). */
+export const PRINT_DONE_AFTER_MS = 1_500;
 
 /**
- * Opens the browser's print window on the document (the person chooses "Save as PDF"). Resolves when the print window
- * has closed (or the frame has been kept as long as it may be); rejects when the frame cannot be printed. The frame is
- * hidden, takes no focus, has no scripts (see DOCUMENT_SANDBOX.print) and is removed afterwards.
+ * Opens the browser's print window on the document (the person chooses "Save as PDF"). Resolves a short while after the print
+ * call returns, or when the browser says the print window closed (afterprint), whichever is first; rejects when the frame
+ * cannot be printed. Focus goes back to where it was. The frame is hidden, takes no focus, has no scripts (see
+ * DOCUMENT_SANDBOX.print) and is removed at afterprint, or at the latest after PRINT_FRAME_MAX_MS (a browser that prints
+ * asynchronously may still need it for a moment after print() returns).
  */
 export function printDocument(html: string, title: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', DOCUMENT_SANDBOX.print);
+    frame.setAttribute('referrerpolicy', DOCUMENT_REFERRER_POLICY);
     frame.setAttribute('title', title);
     frame.setAttribute('aria-hidden', 'true');
     frame.tabIndex = -1;
     frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none';
-    let finished = false;
-    const finish = (error?: unknown) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      frame.remove();
+    let reported = false;
+    let removed = false;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const report = (error?: unknown) => {
+      if (reported) return;
+      reported = true;
+      // The print frame took focus to print; the person goes back to the button they pressed.
+      if (previous && document.contains(previous)) previous.focus();
       if (error === undefined) resolve();
       else reject(error);
     };
-    const timer = setTimeout(() => finish(), PRINT_FRAME_MAX_MS);
+    const remove = () => {
+      if (removed) return;
+      removed = true;
+      for (const t of timers) clearTimeout(t);
+      frame.remove();
+      report();
+    };
+    timers.push(setTimeout(remove, PRINT_FRAME_MAX_MS));
     frame.addEventListener(
       'load',
       () => {
         try {
           const w = frame.contentWindow;
           if (!w) throw new Error('no_print_window');
-          w.addEventListener('afterprint', () => finish());
+          w.addEventListener('afterprint', remove);
           w.focus();
           w.print();
+          timers.push(setTimeout(() => report(), PRINT_DONE_AFTER_MS));
         } catch (error) {
-          finish(error);
+          removed = true;
+          for (const t of timers) clearTimeout(t);
+          frame.remove();
+          report(error);
         }
       },
       { once: true },
@@ -209,6 +231,7 @@ export function printDocument(html: string, title: string): Promise<void> {
 
 // ── PNG: an svg drawn on a canvas at 2x, no dependency ───────────────────
 
+/** This browser cannot make the picture (the image will not load, the canvas is tainted, nothing came out). */
 export class PngUnsupportedError extends Error {
   constructor() {
     super('png_unsupported');
@@ -216,9 +239,19 @@ export class PngUnsupportedError extends Error {
   }
 }
 
+/** The page is too tall or wide for one picture (the canvas limit): a different thing from a browser that cannot. */
+export class PngTooLongError extends Error {
+  constructor() {
+    super('png_too_long');
+    this.name = 'PngTooLongError';
+  }
+}
+
 export const PNG_SCALE = 2;
 /** The largest canvas side the export tries (browsers refuse far less than this to draw, and a huge file helps no one). */
 export const PNG_MAX_SIDE = 8_192;
+/** How long the measuring frame may take to load before the export gives up. */
+export const PNG_FRAME_TIMEOUT_MS = 10_000;
 
 /** The browser pieces the export draws with (replaced in tests). */
 export interface PngEnv {
@@ -252,14 +285,16 @@ export function isSingleSvgBody(body: Element): boolean {
 export async function svgMarkupToPng(svgMarkup: string, width: number, height: number, env: PngEnv = defaultEnv): Promise<Blob> {
   const w = Math.round(width * PNG_SCALE);
   const h = Math.round(height * PNG_SCALE);
-  if (!(w >= 1 && h >= 1 && w <= PNG_MAX_SIDE && h <= PNG_MAX_SIDE)) throw new PngUnsupportedError();
+  if (!(w >= 1 && h >= 1)) throw new PngUnsupportedError();
+  if (w > PNG_MAX_SIDE || h > PNG_MAX_SIDE) throw new PngTooLongError();
   try {
     const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
     const img = await env.loadImage(url);
     const canvas = env.createCanvas(w, h);
     const g = canvas.getContext('2d');
     if (!g) throw new PngUnsupportedError();
-    g.fillStyle = 'white'; // paper: a document page is white in every theme
+    // Paper, not a transparent background: the page is white (keyword, not a colour literal: the design-system check).
+    g.fillStyle = 'white';
     g.fillRect(0, 0, w, h);
     g.scale(PNG_SCALE, PNG_SCALE);
     g.drawImage(img, 0, 0, width, height);
@@ -268,7 +303,7 @@ export async function svgMarkupToPng(svgMarkup: string, width: number, height: n
     if (!blob || blob.size === 0) throw new PngUnsupportedError();
     return blob;
   } catch (error) {
-    throw error instanceof PngUnsupportedError ? error : new PngUnsupportedError();
+    throw error instanceof PngUnsupportedError || error instanceof PngTooLongError ? error : new PngUnsupportedError();
   }
 }
 
@@ -280,53 +315,76 @@ export function foreignObjectMarkup(xhtml: string, width: number, height: number
 }
 
 /**
- * The PNG of a document. Reads the page's layout in a hidden frame with no scripts (DOCUMENT_SANDBOX.measure), then
- * draws it. Throws PngUnsupportedError when this browser cannot (the caller says so and turns the button off).
+ * The page's own document read through the prototype, never through the document's properties: a page can name an element
+ * "body", "head" or "querySelector" and, on a document, a named element shadows the property of that name (DOM clobbering).
+ */
+function readDoc(d: Document) {
+  const query = (selector: string): Element | null => Document.prototype.querySelector.call(d, selector) as Element | null;
+  return {
+    query,
+    create: (tag: string): Element => Document.prototype.createElementNS.call(d, SVG_NS, tag) as Element,
+    createHtml: (tag: string): Element => Document.prototype.createElement.call(d, tag) as Element,
+  };
+}
+
+/**
+ * The PNG of a document. Reads the page's layout in a hidden frame with no scripts (DOCUMENT_SANDBOX.measure), then draws it.
+ * Throws PngTooLongError when the page is too long for one picture, and PngUnsupportedError when this browser cannot (the
+ * caller says so and turns the button off). The frame's load is raced against a timer.
  */
 export async function documentToPng(doc: Pick<DocumentPayload, 'html' | 'page' | 'widthPx' | 'heightPx'>, env: PngEnv = defaultEnv): Promise<Blob> {
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', DOCUMENT_SANDBOX.measure);
+  frame.setAttribute('referrerpolicy', DOCUMENT_REFERRER_POLICY);
   frame.setAttribute('title', 'measure');
   frame.setAttribute('aria-hidden', 'true');
   frame.tabIndex = -1;
   frame.style.cssText = `position:fixed;left:-10000px;top:0;width:${doc.widthPx}px;height:${doc.heightPx}px;border:0;visibility:hidden`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const loaded = new Promise<void>((resolve, reject) => {
       frame.addEventListener('load', () => resolve(), { once: true });
       frame.addEventListener('error', () => reject(new PngUnsupportedError()), { once: true });
+      timer = setTimeout(() => reject(new PngUnsupportedError()), PNG_FRAME_TIMEOUT_MS);
     });
     frame.srcdoc = doc.html;
     document.body.append(frame);
     await loaded;
     const d = frame.contentDocument;
-    if (!d || !d.body) throw new PngUnsupportedError();
+    if (!d) throw new PngUnsupportedError();
+    const r = readDoc(d);
+    const body = r.query('body');
+    const root = r.query('html');
+    const head = r.query('head');
+    if (!body || !root || !head) throw new PngUnsupportedError();
     const serializer = new XMLSerializer();
-    if (doc.page === 'image' && isSingleSvgBody(d.body)) {
+    if (doc.page === 'image' && isSingleSvgBody(body)) {
       // A picture: the svg itself, with the page's own CSS inside it (a standalone svg does not see the page's styles).
-      const svg = d.body.firstElementChild as Element;
+      const svg = body.firstElementChild as Element;
       const copy = svg.cloneNode(true) as Element;
       if (!copy.getAttribute('xmlns')) copy.setAttribute('xmlns', SVG_NS);
       copy.setAttribute('width', String(doc.widthPx));
       copy.setAttribute('height', String(doc.heightPx));
       if (!copy.getAttribute('viewBox')) copy.setAttribute('viewBox', `0 0 ${doc.widthPx} ${doc.heightPx}`);
-      const css = d.getElementById('hiku-document')?.textContent ?? '';
+      const css = r.query('#hiku-document')?.textContent ?? '';
       if (css.trim() !== '') {
-        const style = d.createElementNS(SVG_NS, 'style');
+        const style = r.create('style');
         style.textContent = css;
         copy.insertBefore(style, copy.firstChild);
       }
       return await svgMarkupToPng(serializer.serializeToString(copy), doc.widthPx, doc.heightPx, env);
     }
     // Any other page: through a foreignObject. On a page the sheet is white (not the screen's grey backdrop).
-    const override = d.createElement('style');
+    const override = r.createHtml('style');
     override.textContent = 'html{background:white !important}';
-    d.head.append(override);
+    head.append(override);
     const width = doc.widthPx;
-    const height = doc.page === 'image' ? doc.heightPx : Math.max(doc.heightPx, d.documentElement.scrollHeight);
-    return await svgMarkupToPng(foreignObjectMarkup(serializer.serializeToString(d.documentElement), width, height), width, height, env);
+    const height = doc.page === 'image' ? doc.heightPx : Math.max(doc.heightPx, root.scrollHeight);
+    return await svgMarkupToPng(foreignObjectMarkup(serializer.serializeToString(root), width, height), width, height, env);
   } catch (error) {
-    throw error instanceof PngUnsupportedError ? error : new PngUnsupportedError();
+    throw error instanceof PngUnsupportedError || error instanceof PngTooLongError ? error : new PngUnsupportedError();
   } finally {
+    if (timer !== undefined) clearTimeout(timer);
     frame.remove();
   }
 }

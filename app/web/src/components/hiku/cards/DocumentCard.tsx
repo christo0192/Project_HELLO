@@ -24,6 +24,7 @@ export function DocumentCard({ card }: { card: DocumentCardData }) {
   const actions = useDocumentActions(card);
 
   const openIt = () => {
+    actions.clearProblem();
     setOpen(true);
     void actions.load();
   };

@@ -11,6 +11,7 @@ import {
   documentFileName,
   documentToPng,
   parseDocumentPayload,
+  PngTooLongError,
   PngUnsupportedError,
   printDocument,
   saveFile,
@@ -44,7 +45,12 @@ export interface DocumentActions {
   busy: Busy;
   problem: string | null;
   pngBlocked: boolean;
+  /** The "choose Save as PDF" sentence is still due: no PDF has been asked for in this browser yet (shown in the dialog). */
   showPdfHint: boolean;
+  /** This card's PDF was just asked for for the first time in this browser: the sentence shows on the card too. */
+  pdfHintNow: boolean;
+  /** Clears a message left by an earlier action (opening starts clean). */
+  clearProblem: () => void;
   load: () => Promise<DocumentPayload | null>;
   pdf: () => Promise<void>;
   png: () => Promise<void>;
@@ -57,7 +63,10 @@ export function useDocumentActions(card: DocumentCardData): DocumentActions {
   const [busy, setBusy] = useState<Busy>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [pngBlocked, setPngBlocked] = useState(false);
-  const [hint, setHint] = useState(() => !hintSeen());
+  const [hintNow, setHintNow] = useState(false);
+  const [, refresh] = useState(0);
+  // A ref, not the state: a second click in the same moment sees the first one's busy at once (state is one render behind).
+  const busyRef = useRef<Busy>(null);
   const inflight = useRef<Promise<DocumentPayload | null> | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -90,24 +99,28 @@ export function useDocumentActions(card: DocumentCardData): DocumentActions {
 
   const guarded = useCallback(
     async (kind: Exclude<Busy, null>, work: (doc: DocumentPayload) => Promise<void>) => {
-      if (busy) return;
+      if (busyRef.current) return;
+      busyRef.current = kind;
       setBusy(kind);
       setProblem(null);
       try {
         const doc = await load();
         if (doc) await work(doc);
       } finally {
+        busyRef.current = null;
         if (mounted.current) setBusy(null);
       }
     },
-    [busy, load],
+    [load],
   );
 
   const pdf = useCallback(
     () =>
       guarded('pdf', async (doc) => {
+        // The first PDF in this browser: say what to choose (once per browser, not once per card), and remember it.
+        if (!hintSeen()) setHintNow(true);
         rememberHint();
-        setHint(false);
+        refresh((n) => n + 1);
         try {
           await printDocument(doc.html, HIKU_DOCUMENT_COPY.printFrame(doc.title));
         } catch {
@@ -124,19 +137,23 @@ export function useDocumentActions(card: DocumentCardData): DocumentActions {
           saveFile(await documentToPng(doc), documentFileName(doc.title, doc.version, 'png'));
         } catch (error) {
           if (!mounted.current) return;
-          if (error instanceof PngUnsupportedError) setPngBlocked(true);
+          if (error instanceof PngTooLongError) setProblem(HIKU_DOCUMENT_COPY.pngTooLong);
+          else if (error instanceof PngUnsupportedError) setPngBlocked(true);
           else setProblem(HIKU_DOCUMENT_COPY.loadFailed);
         }
       }),
     [guarded],
   );
 
+  // application/octet-stream: the browser saves the file instead of opening it as a page on this app's address.
   const html = useCallback(
-    () => guarded('load', async (doc) => saveFile(new Blob([doc.html], { type: 'text/html;charset=utf-8' }), documentFileName(doc.title, doc.version, 'html'))),
+    () => guarded('load', async (doc) => saveFile(new Blob([doc.html], { type: 'application/octet-stream' }), documentFileName(doc.title, doc.version, 'html'))),
     [guarded],
   );
 
-  return { payload, busy, problem, pngBlocked, showPdfHint: hint, load, pdf, png, html };
+  const clearProblem = useCallback(() => setProblem(null), []);
+
+  return { payload, busy, problem, pngBlocked, showPdfHint: !hintSeen(), pdfHintNow: hintNow, clearProblem, load, pdf, png, html };
 }
 
 /** The three download buttons, in the card and in the dialog. */
@@ -172,12 +189,14 @@ export function DownloadButtons({ actions, describedBy }: { actions: DocumentAct
 }
 
 /** What the buttons have to say: a failure or a hint, in one live region that exists before it gains words. */
-export function DocumentStatus({ actions }: { actions: DocumentActions }) {
+export function DocumentStatus({ actions, beforeFirstPdf = false }: { actions: DocumentActions; beforeFirstPdf?: boolean }) {
   const text = actions.problem ?? (actions.busy === 'png' ? HIKU_DOCUMENT_COPY.pngBusy : null);
+  // The dialog says it before the first PDF; a card only after that card's own first PDF request (so a chat of cards says it once).
+  const hint = actions.pdfHintNow || (beforeFirstPdf && actions.showPdfHint);
   return (
     <div role="status" aria-live="polite" className="min-h-0">
       {text && <p className="text-label text-ink [overflow-wrap:anywhere]">{text}</p>}
-      {actions.showPdfHint && <p className="text-label text-ink-secondary">{HIKU_DOCUMENT_COPY.pdfHint}</p>}
+      {hint && <p className="text-label text-ink-secondary">{HIKU_DOCUMENT_COPY.pdfHint}</p>}
     </div>
   );
 }
