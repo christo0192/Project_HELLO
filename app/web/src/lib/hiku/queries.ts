@@ -245,6 +245,17 @@ function setTurn(client: QueryClient, key: readonly unknown[], turn: HikuTurnInf
 }
 
 /**
+ * A 404 on a call made inside a chat means the chat is gone for this person (deleted in another tab or window):
+ * read the chat and the list again, so the page shows its "not available" state instead of offering a retry
+ * that can never work.
+ */
+export function noteChatMaybeGone(client: QueryClient, prefix: QueryPrefix, conversationId: string, error: unknown): void {
+  if (!(error instanceof ApiError) || error.status !== 404) return;
+  void client.invalidateQueries({ queryKey: queryKeys.hikuConversation(prefix, conversationId), exact: true });
+  void client.invalidateQueries({ queryKey: queryKeys.hikuConversations(prefix), exact: true });
+}
+
+/**
  * Send a message into an existing chat: the message shows at once (optimistic, keyed by its client id),
  * is replaced by the stored one on 202, and on failure stays with "Not sent" and a retry that re-posts
  * the SAME client id (the API stores it once).
@@ -264,6 +275,7 @@ export function useHikuSend(conversationId: string | null, cache: AppQueryClient
         client.setQueryData<HikuCachedDetail>(key, (held) =>
           held ? failOptimistic(held, clientMessageId, sendErrorText(error)) : held,
         );
+        noteChatMaybeGone(client, prefix, conversationId, error);
         throw error;
       }
     },
@@ -288,6 +300,7 @@ export function useHikuSend(conversationId: string | null, cache: AppQueryClient
         client.setQueryData<HikuCachedDetail>(key, (held) => (held ? afterSend(held, clientMessageId, reply) : held));
       } catch (error) {
         client.setQueryData<HikuCachedDetail>(key, (held) => (held ? dropOptimistic(held, clientMessageId) : held));
+        noteChatMaybeGone(client, prefix, conversationId, error);
         throw new Error(sendErrorText(error));
       }
     },
