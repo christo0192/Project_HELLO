@@ -1,0 +1,53 @@
+{
+  "id": "u4-daily-funnel-yesterday",
+  "title": "Yesterday's end-of-day funnel: one report call with yesterday's IST date",
+  "purpose": "The report takes a day. \"Yesterday's end-of-day funnel\" must be ONE report.daily_funnel call with day set to yesterday's IST date (not today's default, not several queries). Invented figures: fixtures/ready-reports.json (the database counts do not depend on the day in the fixture) and fixtures/candidates.json (yesterday two were scored: Riley Borderline and Sam Reject).",
+  "extended_by": "u1 (today, all jobs), u2 (one job), u3 (not covered) and u5 (the instruction written out in full).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "requires": [
+    "reports",
+    "db_query"
+  ],
+  "turns": [
+    {
+      "user": "Give me yesterday's end-of-day funnel.",
+      "expect": {
+        "must_call_all": [
+          "report.daily_funnel"
+        ],
+        "forbid_tools": [
+          "db.query",
+          "calc.compute"
+        ],
+        "max_calls": {
+          "report.daily_funnel": 1
+        },
+        "args_must_include": {
+          "report.daily_funnel": [
+            "day"
+          ]
+        },
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Pulling yesterday's funnel.",
+          "tool_calls": [
+            {
+              "tool": "report.daily_funnel",
+              "args": {
+                "day": "{{YESTERDAY_IST}}"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Yesterday in short: 61 imported, 48 dialled (79%) and 31 connected (65%). 2 were scored, one Borderline and one Reject. The tables are above."
+        }
+      ]
+    }
+  ]
+}

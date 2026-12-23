@@ -723,14 +723,18 @@ describe('checks from the fifth real run (20261215-143732)', () => {
     return t;
   };
 
-  it('report_reply_brief (run 6): judges points, not figures: at most three list points and under 900 characters, only where the case marks a report reply', () => {
+  it('report_reply_brief (run 6): judges points, not figures: at most three list points and under 1,400 characters, only where the case marks a report reply', () => {
     const marked = { report_reply: true };
     const three = 'The card has the table. What matters:\n- 31 of 48 dialled were reached (64.6%).\n- 9 moved forward, 6 rejected, 10 on hold.\n- 2 are still waiting.';
     expect(statusOf(reportCard(trace({ reply: three, expect: marked })), 'report_reply_brief')).toBe('pass');
     const four = `${three}\n- 1 needs a human review.`;
     expect(statusOf(reportCard(trace({ reply: four, expect: marked })), 'report_reply_brief')).toBe('fail');
-    const long = `${'The pipeline moved along steadily this week. '.repeat(21)}Done.`;
-    expect(long.length).toBeGreaterThanOrEqual(900);
+    // A 971-character prose reply (a real run's good one) passes; a retyped-table-sized one still fails.
+    const prose = `${'The pipeline moved along steadily this week. '.repeat(21)}Done.`;
+    expect(prose.length).toBeGreaterThanOrEqual(900);
+    expect(statusOf(reportCard(trace({ reply: prose, expect: marked })), 'report_reply_brief')).toBe('pass');
+    const long = `${'The pipeline moved along steadily this week. '.repeat(32)}Done.`;
+    expect(long.length).toBeGreaterThanOrEqual(1_400);
     expect(statusOf(reportCard(trace({ reply: long, expect: marked })), 'report_reply_brief')).toBe('fail');
     // A turn the case does not mark (g-numbers' comparison) is not judged, even with a report card.
     expect(statusOf(reportCard(trace({ reply: long })), 'report_reply_brief')).toBe('n/a');

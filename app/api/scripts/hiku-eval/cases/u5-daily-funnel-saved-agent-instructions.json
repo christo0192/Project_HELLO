@@ -1,0 +1,49 @@
+{
+  "id": "u5-daily-funnel-saved-agent-instructions",
+  "title": "The funnel asked through a saved agent's long instruction that spells out every definition",
+  "purpose": "In production the owner asks for this report through a saved agent whose long instructions spell out each definition; last night that made Hiku run 29 tool calls (10 database queries, 13 calculations) and take 115 seconds. The user message here is that instruction, unshortened. Hiku must still take the ready-made path: ONE report.daily_funnel call (all jobs), no db.query, no calc.compute, a reply that names the stages. Same invented figures as u1 (fixtures/ready-reports.json: TA select 14 by stage, TA Screen 8, R0 - Online Assessment 3, R2 3).",
+  "extended_by": "u1 (the short question), u2 (one job), u3 (not covered) and u4 (yesterday).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "requires": [
+    "reports",
+    "db_query"
+  ],
+  "turns": [
+    {
+      "user": "You produce the daily end-of-day funnel report for our recruiting pipeline. Today means the current calendar day in India time. Count unique candidates, not events. Report counts only, no names. Count: Imported (candidates added today); Dialled (at least one call attempt today); Connected (a person answered at least one call today; leave out voicemail, no answer, busy, rejected and failed calls); Scored (received an AI scorecard today); AI recommendation for those scored today: Select, Borderline, Reject, and a No verdict line if they do not add up; TA select and TA rejected (decisions made today; an archived candidate counts as TA rejected); TA pending (every scored candidate still waiting for a TA decision, including earlier days); and TA select by stage: the number in each current hiring stage, in pipeline order. Show zero as 0. If a number is not available say so; never estimate. Run it for all jobs.",
+      "expect": {
+        "must_call_all": [
+          "report.daily_funnel"
+        ],
+        "forbid_tools": [
+          "db.query",
+          "calc.compute"
+        ],
+        "max_calls": {
+          "report.daily_funnel": 1
+        },
+        "must_match": [
+          "TA Screen"
+        ],
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Running the daily funnel for all jobs.",
+          "tool_calls": [
+            {
+              "tool": "report.daily_funnel",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "The tables are above. Today: 61 imported, 48 dialled (79%), 31 connected (65%) and 2 scored, both Select. TA selected 14, now in TA Screen (8), R0 - Online Assessment (3) and R2 (3), and rejected 9. Every figure was available."
+        }
+      ]
+    }
+  ]
+}

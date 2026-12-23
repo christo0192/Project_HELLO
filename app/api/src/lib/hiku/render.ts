@@ -39,6 +39,7 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { sha256Hex } from './canonical.js';
 import { parseChoicesCard } from './choices.js';
+import { isTableReportCard, tableReportTranscript } from './ready-reports/card.js';
 import type { HikuMessage } from './store.js';
 import type { HikuStaffRole, HikuToolCallRow, HikuToolRegistry } from './tools/registry.js';
 
@@ -228,6 +229,8 @@ function cardSummary(card: Record<string, unknown> | null): string {
   const label = typeof card.label === 'string' ? card.label : '';
   if (type === 'confirm') return `Confirmation card shown to the user: ${label}. The user decides; it has not run.`;
   if (type === 'asks') return '';
+  // Ready-made reports: the numbers once, compactly, so a later turn can answer from them (the app drew the tables).
+  if (isTableReportCard(card)) return tableReportTranscript(card);
   return `${type} card${label ? `: ${label}` : ''}`;
 }
 

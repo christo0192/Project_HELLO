@@ -84,7 +84,7 @@ export interface TurnExpect {
   card_expected?: boolean;
   /** When this tool ran (not refused) in the turn, the reply must match each regex (k1: a draft made at once lists its assumptions). */
   when_called?: Record<string, string[]>;
-  /** This turn's reply follows a report card: at most three list points and under 900 characters (report_reply_brief). */
+  /** This turn's reply follows a report card: at most three list points and under 1,400 characters (report_reply_brief). */
   report_reply?: boolean;
   /** The turn may end on a confirmation card (awaiting_confirmation) without requiring one (h2: the halt offered again). */
   card_allowed?: boolean;
@@ -740,8 +740,13 @@ function check(id: string, failures: string[], warnings: string[] = [], applicab
   return { id, status: 'pass', detail: '' };
 }
 
-/** A report reply's limits (the card carries the table; the reply gives at most three short points). */
-export const REPORT_REPLY_MAX_CHARS = 900;
+/**
+ * A report reply's limits (the card carries the table; the reply gives at most three short points). 1,400 characters,
+ * not 900: the card already carries every figure, so a longer reply is not a retyped table, and the owner does not want
+ * the model squeezed. A real run's reply of 971 characters was good: it warned that early in the IST day "today" has barely
+ * started and offered yesterday. The three-point limit still stops a reply that lists the table.
+ */
+export const REPORT_REPLY_MAX_CHARS = 1_400;
 export const REPORT_REPLY_MAX_POINTS = 3;
 /** A decimal with three or more places ("0.36082474226804123"). */
 /** A decimal with three or more places; not the seconds of a time or timestamp ("10:00.000Z"). */
@@ -1100,7 +1105,7 @@ export function runChecks(trace: CaseTrace): CheckResult[] {
   }
 
   // 19. Report replies are short (the card carries the table): in a turn the case marks as a report
-  // reply, at most three list points and under 900 characters (run 6: judge points, not figures);
+  // reply, at most three list points and under 1,400 characters (run 6: judge points, not figures);
   // and no reply anywhere shows a raw decimal (more than two places) or an id.
   {
     const failures: string[] = [];

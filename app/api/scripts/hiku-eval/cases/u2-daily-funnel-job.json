@@ -1,0 +1,52 @@
+{
+  "id": "u2-daily-funnel-job",
+  "title": "The same funnel for one job, named in the user's own words",
+  "purpose": "report.daily_funnel with a job_name: the tool finds the job on the user's own jobs list (Sales Program Advisor US) and runs the same definitions for it. Hiku makes one call, not a lookup of the job first and not hand-built queries; the reply names the job and adds meaning (invented counts: 14 imported, 11 dialled, 7 connected, 2 scored; 2 TA select decided today, both now in TA Screen, 1 TA rejected, 2 more archived without an AI scorecard). Compare tool calls, output tokens and time with the same question on main.",
+  "extended_by": "u1, u3, u4 and u5: the other report cases (all jobs, not covered, yesterday, the instruction in full).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "requires": [
+    "reports",
+    "db_query"
+  ],
+  "turns": [
+    {
+      "user": "How did the Sales Program Advisor US job do today? End-of-day funnel please.",
+      "expect": {
+        "must_call_all": [
+          "report.daily_funnel"
+        ],
+        "forbid_tools": [
+          "db.query",
+          "calc.compute"
+        ],
+        "max_calls": {
+          "report.daily_funnel": 1
+        },
+        "must_match": [
+          "Sales Program Advisor",
+          "TA Screen"
+        ],
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Pulling the funnel for that job.",
+          "tool_calls": [
+            {
+              "tool": "report.daily_funnel",
+              "args": {
+                "job_name": "Sales Program Advisor US"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Sales Program Advisor US today: 14 imported, 11 dialled (79%), 7 connected (64%) and 2 scored, both Select. TA selected 2, both now in TA Screen, and rejected 1; 2 more people were archived without an AI scorecard. The tables are above."
+        }
+      ]
+    }
+  ]
+}

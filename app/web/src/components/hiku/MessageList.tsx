@@ -36,6 +36,8 @@ import { answerOf, choicesStateOf, parseChoicesCard, type HikuChoicesAnswerPaylo
 // M047 slice M mount point: the memory and agent proposal cards.
 import { MineCardView } from './mine/MineCards';
 import { parseMineCard } from '../../lib/hiku/mine';
+import { parseTableReportCard } from '../../lib/hiku/table-report';
+import { TableReportCard } from './cards/TableReportCard';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
   verified: 'success',
@@ -170,7 +172,10 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
   const parsed = useMemo(() => parseCard(message.card), [message.card]);
   // M047 slice M mount point: a memory or agent proposal card (checked in full) draws itself.
   const mine = useMemo(() => parseMineCard(message.card), [message.card]);
+  // Ready-made reports: the server's tables, checked in full, drawn as real tables.
+  const tableReport = useMemo(() => parseTableReportCard(message.card), [message.card]);
   if (mine) return <MineCardView card={mine} />;
+  if (tableReport) return <TableReportCard card={tableReport} />;
   if (!parsed) return <Neutral body={message.body} />;
   switch (parsed.kind) {
     case 'confirm':
