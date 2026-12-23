@@ -271,7 +271,8 @@ describe('the command line', () => {
     const lines: string[] = [];
     const out = path.join(root, 'benchmark.md');
     expect(compareMain(['--before', before, '--after', after, '--out', out], (l) => lines.push(l))).toBe(0);
-    expect(lines[0]).toContain('1 regression(s)');
+    // The case and the total over the common cases both say it.
+    expect(lines[0]).toContain('2 regression(s)');
     expect(readFileSync(out, 'utf8')).toContain('output tokens 1000 -> 2000 (+100.0%)');
     expect(compareMain(['--before', before, '--after', after, '--fail-on-regression'], (l) => lines.push(l))).toBe(1);
     expect(lines.at(-1)).toContain('# Ask Hiku benchmark: b (before) vs a (after)');
