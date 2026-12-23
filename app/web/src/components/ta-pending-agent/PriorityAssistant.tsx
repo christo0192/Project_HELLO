@@ -261,7 +261,7 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
           aria-label="Priority assistant"
           onKeyDown={onPanelKey}
           className={cx(
-            'glass-modal assistant-panel fixed inset-x-0 bottom-0 z-40 flex flex-col',
+            'glass-modal fixed inset-x-0 bottom-0 z-40 flex flex-col',
             'max-h-[min(35rem,calc(100dvh/var(--app-zoom,1)_-_1rem))]',
             'sm:inset-x-auto sm:bottom-16 sm:right-4 sm:w-[23.75rem]',
           )}

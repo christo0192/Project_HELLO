@@ -544,25 +544,9 @@
   animation: combobox-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* The Priority assistant's pop-up (M059): a fade and a 4px rise from its launcher. */
-@keyframes assistant-in {
-  from {
-    transform: translateY(4px);
-    opacity: 0;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
-}
-.assistant-panel {
-  animation: assistant-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .combobox-panel,
-  .disclosure-body,
-  .assistant-panel {
+  .disclosure-body {
     animation: none;
     transform: none;
     opacity: 1;

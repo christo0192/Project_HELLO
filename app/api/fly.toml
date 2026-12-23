@@ -218,6 +218,9 @@ primary_region = "sin"
   # KILL SWITCH, no deploy needed (a Fly secret overrides [env]):
   #   fly secrets set TA_PENDING_AGENT_ENABLED=off -a project-hello-api
   TA_PENDING_AGENT_ENABLED = "on"
+  # Its transcript-only language lens stays off until it matches the TAs' own
+  # ratings: a request that mentions accent is told it was not judged.
+  TA_PENDING_AGENT_ACCENT_LENS = "off"
 
 [http_service]
   internal_port = 8787

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   bucketName, cancelRun, RunStore, runView, startRun, type EngineDeps, type PendingRow,
 } from '../lib/ta-pending-agent/engine.js';
-import { ACCENT_LENS_PROMPT, ACCENT_NOTE, requestAsksAccent } from '../lib/ta-pending-agent/accent-lens.js';
+import { ACCENT_LENS_PROMPT, ACCENT_NOTE, ACCENT_OFF_NOTE, ACCENT_OFF_PROMPT, isAccentLensEnabled, requestAsksAccent } from '../lib/ta-pending-agent/accent-lens.js';
 import { cleanAgentFilters, pendingListQuery, resolveRuleDate } from '../lib/ta-pending-agent/filters.js';
 import { TA_AGENT_LIMITS } from '../lib/ta-pending-agent/config.js';
 import type { CandidateListFilters, CandidateListPrincipal } from '../lib/candidate-list-query.js';
@@ -43,6 +43,7 @@ function fake(opts: {
   noCall?: Set<string>;
   bucketAnswers?: Array<{ ok: true; bucketId: string } | { ok: false; code: string }>;
   modelAvailable?: boolean;
+  accentLensOn?: boolean;
   onJudge?: (f: Fake) => void;
 } = {}): Fake {
   const list = opts.list ?? rows(6);
@@ -84,6 +85,7 @@ function fake(opts: {
       f.archived.push(bucketId);
     },
     now: () => f.clock.t,
+    accentLensEnabled: () => opts.accentLensOn === true,
     logger: {
       info: (...a: unknown[]) => { f.logs.push(a); },
       error: (...a: unknown[]) => { f.logs.push(a); },
@@ -216,11 +218,25 @@ describe('the run engine', () => {
     expect(r1.accentLens).toBe(false);
     expect(off.prompts.filter((p) => p.kind === 'judge').every((p) => !p.system.includes(ACCENT_LENS_PROMPT))).toBe(true);
 
-    const on = fake();
+    const on = fake({ accentLensOn: true });
     const r2 = await run(on, 'check for MTI please');
     expect(r2.accentLens).toBe(true);
+    expect(r2.lensActive).toBe(true);
     expect(runView(r2).accent_note).toBe(ACCENT_NOTE);
     expect(on.prompts.filter((p) => p.kind === 'judge').every((p) => p.system.includes(ACCENT_LENS_PROMPT))).toBe(true);
+
+    // Asked for while the lens is switched off (the default): told so, never judged, sorted on the rest.
+    const asked = fake();
+    const r3 = await run(asked, 'check for MTI please');
+    expect(r3.accentLens).toBe(true);
+    expect(r3.lensActive).toBe(false);
+    expect(runView(r3).accent_lens).toBe(true);
+    expect(runView(r3).accent_note).toBe(ACCENT_OFF_NOTE);
+    const judges = asked.prompts.filter((p) => p.kind === 'judge');
+    expect(judges.length).toBeGreaterThan(0);
+    expect(judges.every((p) => p.system.includes(ACCENT_OFF_PROMPT) && !p.system.includes(ACCENT_LENS_PROMPT))).toBe(true);
+    expect(isAccentLensEnabled({})).toBe(false);
+    expect(isAccentLensEnabled({ TA_PENDING_AGENT_ACCENT_LENS: ' ON ' })).toBe(true);
 
     for (const t of ['mti', 'non-MTI only', 'neutral English', 'pronunciation', 'how they pronounce', 'mother tongue', 'strong accent']) {
       expect(requestAsksAccent(t)).toBe(true);

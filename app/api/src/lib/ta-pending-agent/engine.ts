@@ -13,7 +13,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { CandidateListFilters, CandidateListPrincipal, CandidateListView } from '../candidate-list-query.js';
-import { ACCENT_NOTE, requestAsksAccent } from './accent-lens.js';
+import { ACCENT_NOTE, ACCENT_OFF_NOTE, isAccentLensEnabled, requestAsksAccent } from './accent-lens.js';
 import { TA_AGENT_LIMITS } from './config.js';
 import { cleanAgentFilters, istDay, pendingListQuery, type AgentJobOption, type FilterApplied } from './filters.js';
 import {
@@ -54,6 +54,8 @@ export interface EngineDeps {
   readCall(candidateId: string): Promise<CandidateCall | null>;
   /** One model call answering JSON. Throws on any failure. */
   callModel(prompt: string, opts: { system: string; kind: 'interpret' | 'judge' }): Promise<unknown>;
+  /** Whether the language lens is switched on (default: the TA_PENDING_AGENT_ACCENT_LENS switch). */
+  accentLensEnabled?: () => boolean;
   /** Whether the model can be called now (key present, provider circuit not open). */
   modelAvailable(): boolean;
   createBucket(args: { user: string; name: string; colour: string; ids: string[]; scopeOwner: string | null }): Promise<BucketCreateAnswer>;
@@ -93,7 +95,10 @@ export interface Run {
   request: string;
   status: RunStatus;
   title: string | null;
+  /** The request itself mentions accent / MTI / pronunciation. */
   accentLens: boolean;
+  /** The lens actually runs: asked for AND switched on (TA_PENDING_AGENT_ACCENT_LENS). */
+  lensActive: boolean;
   filtersApplied: FilterApplied[];
   total: number;
   done: number;
@@ -114,7 +119,7 @@ export function runView(run: Run): Record<string, unknown> {
     request: run.request,
     title: run.title,
     accent_lens: run.accentLens,
-    accent_note: run.accentLens ? ACCENT_NOTE : null,
+    accent_note: run.accentLens ? (run.lensActive ? ACCENT_NOTE : ACCENT_OFF_NOTE) : null,
     filters_applied: run.filtersApplied,
     total: run.total,
     done: run.done,
@@ -281,6 +286,7 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
   if (store.runningCount() >= limits.maxRunningInProcess) return { ok: false, status: 503, error: 'busy' };
 
   let settle!: () => void;
+  const asksAccent = requestAsksAccent(input.request);
   const run: Run = {
     id: randomUUID(),
     userId: input.userId,
@@ -289,7 +295,8 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
     request: input.request,
     status: 'reading',
     title: null,
-    accentLens: requestAsksAccent(input.request),
+    accentLens: asksAccent,
+    lensActive: asksAccent && (deps.accentLensEnabled ? deps.accentLensEnabled() : isAccentLensEnabled()),
     filtersApplied: [],
     total: 0,
     done: 0,
@@ -301,7 +308,7 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
     finished: new Promise<void>((resolve) => { settle = resolve; }),
   };
   store.add(run);
-  deps.logger.info('unknown_event', { phase: 'ta_agent_run_started', error_type: run.accentLens ? 'lens-on' : 'lens-off' });
+  deps.logger.info('unknown_event', { phase: 'ta_agent_run_started', error_type: run.lensActive ? 'lens-on' : run.accentLens ? 'lens-asked-off' : 'lens-off' });
   void execute(run, deps, limits).finally(() => settle());
   return { ok: true, run };
 }
@@ -374,7 +381,7 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
 
     // 3. Judge every candidate.
     run.status = 'sorting';
-    const system = judgeSystem(run.accentLens);
+    const system = judgeSystem(run.lensActive ? 'lens' : run.accentLens ? 'not_judged' : 'none');
     const judged: ResultRow[] = [];
     let noTranscript = 0;
     let modelFailed = 0;

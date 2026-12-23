@@ -16,7 +16,7 @@ export const ASSISTANT_INTRO =
 export const ASSISTANT_EXAMPLES: readonly string[] = [
   'Sales Program Advisor US, added this week: real B2C sales first',
   'Handled the price objection well',
-  'Check English and MTI from the transcript',
+  'Who asked good questions about the role',
 ];
 
 export const ACTIVE: ReadonlySet<TaPendingRunStatus> = new Set(['reading', 'sorting', 'saving']);

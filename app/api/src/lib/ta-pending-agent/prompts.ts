@@ -7,7 +7,7 @@
  * strictly: a band is exactly `high`, `medium` or `low` (anything else is a failed candidate, never bucketed), a
  * reason is plain text cut to 200 characters, a title to 40.
  */
-import { ACCENT_LENS_PROMPT } from './accent-lens.js';
+import { ACCENT_LENS_PROMPT, ACCENT_OFF_PROMPT } from './accent-lens.js';
 import { TA_AGENT_LIMITS } from './config.js';
 import { filterHelpLines, type AgentJobOption } from './filters.js';
 
@@ -93,9 +93,14 @@ export const JUDGE_SYSTEM = [
   'Answer one JSON object: {"band": "high" | "medium" | "low", "reason": "one sentence citing what was said on the call"}.',
 ].join('\n');
 
-/** The per-candidate system prompt: the rules, plus the language lens only when the request asked for it. */
-export function judgeSystem(accentLens: boolean): string {
-  return accentLens ? `${JUDGE_SYSTEM}\n${ACCENT_LENS_PROMPT}` : JUDGE_SYSTEM;
+/** How a request that mentions accent is handled: not mentioned, lens running, or mentioned while the lens is off. */
+export type AccentMode = 'none' | 'lens' | 'not_judged';
+
+/** The per-candidate system prompt: the rules, plus the language lens only when the request asked for it and it is on. */
+export function judgeSystem(accent: AccentMode): string {
+  if (accent === 'lens') return `${JUDGE_SYSTEM}\n${ACCENT_LENS_PROMPT}`;
+  if (accent === 'not_judged') return `${JUDGE_SYSTEM}\n${ACCENT_OFF_PROMPT}`;
+  return JUDGE_SYSTEM;
 }
 
 export interface TranscriptTurn {
