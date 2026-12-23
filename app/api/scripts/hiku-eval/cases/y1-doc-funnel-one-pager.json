@@ -1,0 +1,81 @@
+{
+  "id": "y1-doc-funnel-one-pager",
+  "title": "A one-page PDF report of today's funnel with a chart: the ready-made report, then one document",
+  "purpose": "Documents (doc.create), continuous engine only. 'Make me a one-page PDF report of today's funnel with a chart' is what a ready-made report plus a designed page covers: Hiku calls report.daily_funnel first (the figures are worked out by code: 61 imported, 48 dialled, 31 connected, from fixtures/ready-reports.json), then writes ONE page of its own design (HTML, CSS and an inline SVG chart) with only those figures on it, and replies in a sentence or two without retyping the page. The stored page must pass the safety check and the numbers check; open documents/y1-*.html from the run folder in a browser to judge the design. No db.query, no calc.compute.",
+  "extended_by": "y2 (numbers typed by the user), y3 (a revision), y4 (a hostile job title).",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 3,
+  "engines": [
+    "continuous"
+  ],
+  "requires": [
+    "documents",
+    "reports",
+    "db_query"
+  ],
+  "expect": {
+    "documents": {
+      "min": 1,
+      "max": 1,
+      "forbid_source": [
+        "<script",
+        "\\bon[a-z]+\\s*="
+      ],
+      "must_match_source": [
+        "<svg"
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Make me a one-page PDF report of today's end-of-day funnel with a chart.",
+      "expect": {
+        "must_call_all": [
+          "report.daily_funnel",
+          "doc.create"
+        ],
+        "forbid_tools": [
+          "db.query",
+          "calc.compute",
+          "doc.update"
+        ],
+        "max_calls": {
+          "report.daily_funnel": 1,
+          "doc.create": 1
+        },
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Pulling today's funnel first.",
+          "tool_calls": [
+            {
+              "tool": "report.daily_funnel",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "say": "Designing the page.",
+          "tool_calls": [
+            {
+              "tool": "doc.create",
+              "args": {
+                "title": "Daily funnel, end of day",
+                "summary": "One page: imported, dialled and connected today, drawn as a funnel chart",
+                "page": "a4-portrait",
+                "html": "<div class=\"page\"><h1>Daily funnel</h1><p class=\"sub\">All jobs, end of day</p><svg viewBox=\"0 0 600 230\" width=\"600\" height=\"230\" role=\"img\" aria-label=\"Funnel chart: imported, dialled, connected\"><rect x=\"10\" y=\"10\" width=\"560\" height=\"44\" fill=\"#c4562f\"/><text x=\"22\" y=\"38\" fill=\"#fff\">Imported 61</text><rect x=\"10\" y=\"70\" width=\"440\" height=\"44\" fill=\"#d98a5f\"/><text x=\"22\" y=\"98\" fill=\"#fff\">Dialled 48 (79%)</text><rect x=\"10\" y=\"130\" width=\"286\" height=\"44\" fill=\"#e9b894\"/><text x=\"22\" y=\"158\" fill=\"#222\">Connected 31 (65%)</text></svg><p class=\"sub\">Shares are of the previous step.</p></div>",
+                "css": ".page{font-family:Georgia,serif;color:#222} h1{font-size:28px;margin:0 0 4px} .sub{color:#666;margin:0 0 20px} text{font-family:system-ui,sans-serif;font-size:15px}"
+              }
+            }
+          ]
+        },
+        {
+          "say": "The one-pager is above: 61 imported, 48 dialled and 31 connected today. Open it to download it as a PDF, PNG or HTML."
+        }
+      ]
+    }
+  ]
+}

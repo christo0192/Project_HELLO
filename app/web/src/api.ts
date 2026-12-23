@@ -149,6 +149,8 @@ import type { IntegrityDecision } from './lib/r1-integrity';
 import type {
   HikuArchiveResponse,
   HikuRenameResponse,
+  HikuRatingResponse,
+  HikuRatingValue,
   HikuCancelResponse,
   HikuConfirmInput,
   HikuConversationDetailResponse,
@@ -161,7 +163,9 @@ import type {
   HikuDigestResponse,
   HikuEventsResponse,
   HikuHealthResponse,
+  HikuPictureUploadResponse,
   HikuProgressResponse,
+  HikuDocumentResponse,
   HikuReportPrintResponse,
   HikuReportResponse,
   HikuSendMessageInput,
@@ -1352,12 +1356,40 @@ export const api = {
       signal,
     });
   },
+  /** M047 pasted pictures: upload one picture into a chat (multipart, one field `file`), before the message that carries it. */
+  hikuUploadPicture: (conversationId: string, file: File, signal?: AbortSignal) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<HikuPictureUploadResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures`, {
+      method: 'POST',
+      body: form,
+      signal,
+    });
+  },
+  /** M047 pasted pictures: a stored picture's bytes (the page's own sign-in; the chat's owner only). */
+  hikuPicture: (conversationId: string, pictureId: string, signal?: AbortSignal) =>
+    apiClient.requestFile(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { signal }),
+  /** M047 pasted pictures: take back a picture no message carries (the owner only; 204). */
+  hikuDeletePicture: (conversationId: string, pictureId: string) =>
+    request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { method: 'DELETE' }),
   /** Rename my chat (400 `invalid_request` for an empty or over-long title; 404 for a chat that is not mine or is gone). */
   hikuRenameConversation: (conversationId: string, title: string) =>
     request<HikuRenameResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ title }),
     }),
+  /** Set my thumb on one Hiku reply (`note` only with a "not helpful"; left out keeps the note a repeated "not helpful" had). */
+  hikuRateReply: (conversationId: string, messageId: string, body: { rating: HikuRatingValue; note?: string | null }) =>
+    request<HikuRatingResponse>(
+      `/api/hiku/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/rating`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+  /** Take my thumb off one Hiku reply (the same end state when there was none). */
+  hikuClearReplyRating: (conversationId: string, messageId: string) =>
+    request<HikuRatingResponse>(
+      `/api/hiku/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/rating`,
+      { method: 'DELETE' },
+    ),
   /** Delete my chat: it is hidden, never removed (409 `busy_conversation` while Hiku answers, 409 `card_waiting` while a card waits). 204. */
   hikuDeleteConversation: (conversationId: string) =>
     request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),
@@ -1379,6 +1411,9 @@ export const api = {
      (owner or admin) answers the same 404. */
   hikuReport: (reportId: string, signal?: AbortSignal) =>
     request<HikuReportResponse>(`/api/hiku/reports/${encodeURIComponent(reportId)}`, { signal }),
+  /** A document Hiku wrote (owner only; the assembled page as a string, drawn only in a sandboxed frame). */
+  hikuDocument: (documentId: string, version: number, signal?: AbortSignal) =>
+    request<HikuDocumentResponse>(`/api/hiku/documents/${encodeURIComponent(documentId)}?version=${encodeURIComponent(String(version))}`, { signal }),
   /** The stored report as CSV, with the server's file name (the API audits the export). */
   hikuReportCsv: (reportId: string) =>
     apiClient.requestFile(`/api/hiku/reports/${encodeURIComponent(reportId)}/export?format=csv`),

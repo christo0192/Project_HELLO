@@ -95,6 +95,10 @@ export interface HikuFixtureState {
   deleted: string[];
   /** Renames the page made, in order (what the API was sent). */
   renamed: Array<{ conversationId: string; title: string }>;
+  /** Reply feedback: the thumbs the page set or cleared, in order (what the API was sent). */
+  rated: Array<{ conversationId: string; messageId: string; action: 'set' | 'clear'; rating?: string; note?: string | null }>;
+  /** Answer the next thumb with this refusal instead of storing it. */
+  ratingRefusal: { status: number; code: string } | null;
   /** JD upload (setup slice): the name the fake server reports (the harness cannot read multipart). */
   uploadName: string;
   /** Answer the next upload with this refusal instead of 201. */
@@ -266,6 +270,8 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
     afterDecision: [],
     deleted: [],
     renamed: [],
+    rated: [],
+    ratingRefusal: null,
     uploadName: 'jd.txt',
     uploadRefusal: null,
     uploads: [],
@@ -509,6 +515,48 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         const row = db.hiku.conversations.find((c) => c.id === params.id);
         if (row) row.title = title;
         return ok({ conversation: detail.conversation });
+      },
+    ],
+    // Reply feedback (routes/hiku-feedback.ts): a thumb on a Hiku text reply of my chat. The chat read carries it back.
+    [
+      'PUT',
+      '/api/hiku/conversations/:id/messages/:messageId/rating',
+      ({ params, body }, db) => {
+        const detail = db.hiku.details[params.id];
+        const target = detail?.messages.find((m) => m.id === params.messageId);
+        if (!detail || db.hiku.deleted.includes(params.id) || !target || target.author !== 'hiku' || target.kind !== 'text') return missing;
+        const rating = body?.rating;
+        const note = typeof body?.note === 'string' ? body.note.replace(/\s+/g, ' ').trim() : body?.note === null ? null : undefined;
+        if ((rating !== 'up' && rating !== 'down') || (note && (rating !== 'down' || Array.from(note).length > 500))) return { status: 400, json: { error: { code: 'invalid_request' } } };
+        db.hiku.rated.push({ conversationId: params.id, messageId: params.messageId, action: 'set', rating, ...(note !== undefined ? { note } : {}) });
+        if (db.hiku.ratingRefusal) {
+          const r = db.hiku.ratingRefusal;
+          db.hiku.ratingRefusal = null;
+          return { status: r.status, json: { error: { code: r.code } } };
+        }
+        const kept = rating === 'down' && target.rating === 'down' ? (target.rating_note ?? null) : null;
+        const stored = note === undefined ? kept : note || null;
+        target.rating = rating;
+        target.rating_note = rating === 'down' ? stored : null;
+        return ok({ rating: { value: rating, note: target.rating_note, updated_at: new Date(FROZEN_NOW_MS).toISOString() } });
+      },
+    ],
+    [
+      'DELETE',
+      '/api/hiku/conversations/:id/messages/:messageId/rating',
+      ({ params }, db) => {
+        const detail = db.hiku.details[params.id];
+        const target = detail?.messages.find((m) => m.id === params.messageId);
+        if (!detail || db.hiku.deleted.includes(params.id) || !target || target.author !== 'hiku' || target.kind !== 'text') return missing;
+        db.hiku.rated.push({ conversationId: params.id, messageId: params.messageId, action: 'clear' });
+        if (db.hiku.ratingRefusal) {
+          const r = db.hiku.ratingRefusal;
+          db.hiku.ratingRefusal = null;
+          return { status: r.status, json: { error: { code: r.code } } };
+        }
+        target.rating = null;
+        target.rating_note = null;
+        return ok({ rating: null });
       },
     ],
     [

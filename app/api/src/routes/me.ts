@@ -13,6 +13,7 @@ import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.j
 import type { MeResponse } from '../schemas/me.js';
 import { serverCandidateListServing } from './candidate-list.js';
 import { calibrationPageEnabled } from '../lib/calibration.js';
+import { r1StructuredBuilderEnabled } from '../lib/r1/config.js';
 
 export const meRouter = Router();
 
@@ -34,7 +35,9 @@ meRouter.get('/', async (req, res, next) => { try {
     res.status(403).json({ error: { type: 'authorization_error', message: 'Insufficient permissions' } });
     return;
   }
-  const body: MeResponse = {
+  // Structured Lexy bots (design v3, 3.1 / 3.2, m4): `lexy_bots` is sent only when true, like the flags
+  // below, so with R1_STRUCTURED_BUILDER off this answer is byte for byte what it was.
+  const body: MeResponse & { lexy_bots?: true } = {
     userId: user.id,
     email: user.email ?? null,
     role: user.appRole,
@@ -57,6 +60,9 @@ meRouter.get('/', async (req, res, next) => { try {
     // for byte what it was. True for an interviewer or admin staff member while the page is on.
     ...(user.shared !== true && hasRoleAtLeast(user.appRole, 'interviewer') && calibrationPageEnabled()
       ? { calibration: true as const } : {}),
+    // The Agents page's Christy / Lexy control: a staff interviewer or admin while the builder is on.
+    ...(user.shared !== true && hasRoleAtLeast(user.appRole, 'interviewer') && r1StructuredBuilderEnabled()
+      ? { lexy_bots: true as const } : {}),
   };
   res.json(body);
 } catch (e) { next(e); } });

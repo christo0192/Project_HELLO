@@ -94,7 +94,7 @@ import {
 } from '../scheduler.js';
 import { createLogger } from '../logger.js';
 import { supabase } from '../supabase.js';
-import { getR1Config, type R1Config } from './config.js';
+import { getR1Config, r1StructuredInterviewsEnabled, type R1Config } from './config.js';
 import {
   R1_ASSESSMENT_QUEUE,
   createR1AssessmentHandler,
@@ -128,7 +128,12 @@ import {
 } from '../../services/r1-assessment.js';
 import { env, r1AssessmentConcurrencyFrom } from '../env.js';
 // M045 S4: the work probe (R1_PROBE, default off).
-import { R1_BEAT_LOOPS, R1_PROBE_LOOPS, probeGateFor, r1ProbeWork, type ProbeGate } from '../work-probe/index.js';
+import {
+  R1_BEAT_LOOPS, R1_PROBE_LOOPS, R1_STRUCTURED_PROBE_LOOPS, probeGateFor, r1ProbeWork, type ProbeGate,
+} from '../work-probe/index.js';
+// Structured Lexy bots (design v3 sections 4 and 8.1): question preparation and the tie sweep.
+import { R1_STRUCTURED_PREPARE_QUEUE } from './structured/prepare.js';
+import { createStructuredLane, type R1StructuredLane } from './structured/sweep.js';
 
 /** The ONLY queues this runtime registers. A structural test pins it. */
 export const R1_RUNTIME_QUEUES: readonly string[] = [
@@ -157,6 +162,10 @@ export const R1_RUNTIME_BOUNDS = {
   /** The cadence of `r1.sweep`: one job per bucket of this length. */
   sweepBucketMs: 15 * 60_000,
   statusPollMs: 60_000,
+  /** Structured Lexy bots: the preparation runner's poll (`r1-structured`; under the probe when R1_PROBE is on). */
+  structuredPollMs: 15_000,
+  /** Structured Lexy bots: how often the tie sweep's loop wakes; a pass runs once per 2-minute bucket. */
+  structuredSweepPollMs: 60_000,
   /** How long an `r1_settings.enabled` read is trusted. */
   enabledCacheMs: 5_000,
   pendingRejectBatch: 50,
@@ -174,6 +183,8 @@ export interface R1RuntimeSnapshot {
   readonly storageJobEvents: Readonly<Record<string, number>>;
   /** The `r1-meet` lane's queue events (empty while the lane is off). */
   readonly meetJobEvents: Readonly<Record<string, number>>;
+  /** The structured lane's queue events (empty while the lane is off). */
+  readonly structuredJobEvents: Readonly<Record<string, number>>;
 }
 
 /**
@@ -220,6 +231,12 @@ export interface R1RuntimeOptions {
    * Ashby feedback for a Meet round (`notifyR1MeetScorecardReady`); it must never throw.
    */
   readonly meetScorecardHook?: (result: R1AssessmentResult) => void;
+  /**
+   * Structured Lexy bots: `R1_STRUCTURED_INTERVIEWS` (test seam; production reads it at call time). Read
+   * once at construction to decide whether the structured lane exists, then at every sweep pass and
+   * every preparation claim.
+   */
+  readonly structuredInterviews?: () => boolean;
 }
 
 export interface R1RuntimeHandle {
@@ -229,6 +246,8 @@ export interface R1RuntimeHandle {
   readonly storageRunner: QueueRunnerHandle;
   /** The `r1-meet` lane (M034 S06), or null unless R1 and Meet are both on. */
   readonly meetLane: R1MeetLane | null;
+  /** The structured Lexy bots lane (preparation runner and tie sweep), or null unless R1_STRUCTURED_INTERVIEWS was on at start-up. */
+  readonly structuredLane: R1StructuredLane | null;
   readonly queue: Queue;
   /** The queue names this runtime claims from. */
   readonly queues: readonly string[];
@@ -376,6 +395,26 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
     ...(options.meetRecall === undefined ? {} : { recall: options.meetRecall }),
   });
 
+  // Structured Lexy bots (design 4, 8.1): with R1_STRUCTURED_INTERVIEWS off at start-up (the default)
+  // this adds nothing: no runner, no loop, no queue, no read. On, `queues` gains
+  // `r1.structured.prepare` and the scheduler two loops: `r1-structured` (the preparation runner; under
+  // the work probe with R1_PROBE on, keyed on its queue) and `r1-structured-sweep` (the tie sweep, once
+  // per 2-minute bucket; NOT under the probe, like r1-sweep: the rounds it ties are not work the probe
+  // reads). The switch is read again at each pass and each claim, so turning it off stops both at once.
+  const structuredOn = options.structuredInterviews ?? ((): boolean => r1StructuredInterviewsEnabled());
+  const structuredLane = structuredOn()
+    ? createStructuredLane({
+      db: client as never,
+      queue,
+      owner,
+      now: () => clock().getTime(),
+      logger,
+      structuredOn,
+      leaseSeconds: R1_RUNTIME_BOUNDS.jobLeaseSeconds,
+      pollMs: R1_RUNTIME_BOUNDS.structuredPollMs,
+    })
+    : null;
+
   const sweepPendingRejects = async (): Promise<boolean> => {
     try {
       const { data, error } = await client.rpc('r1_apply_due_pending_rejects', {
@@ -420,25 +459,31 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
     return rejected || lapsed;
   };
 
-  const loopIntervalsMs = {
+  const loopIntervalsMs: Readonly<Record<string, number>> = {
     'r1-assessment': R1_RUNTIME_BOUNDS.queuePollMs,
     'r1-status': R1_RUNTIME_BOUNDS.statusPollMs,
     'r1-storage': R1_RUNTIME_BOUNDS.storagePollMs,
     'r1-sweep': R1_RUNTIME_BOUNDS.sweepPollMs,
-  } as const;
+    ...(structuredLane === null ? {} : {
+      'r1-structured': R1_RUNTIME_BOUNDS.structuredPollMs,
+      'r1-structured-sweep': R1_RUNTIME_BOUNDS.structuredSweepPollMs,
+    }),
+  };
   // M045 S4 (R1_PROBE, design 1C). Off: every loop below unchanged. On: r1-assessment, r1-status and
   // r1-storage run when the probe reports their work (r1_settings.enabled applied to the first two, as
   // their own gates do), while they drain (a hot Meet call keeps r1-storage at its base cadence, as
   // today), and on the 10-minute safety net. r1-sweep is NOT gated: one task of the `r1.sweep` job
   // lists the object store for orphaned uploads, which no database read can see.
   const r1StorageServed = meetLane === null ? [...R1_STORAGE_QUEUES] : [...R1_STORAGE_QUEUES, ...meetLane.queues];
+  const structuredServed = structuredLane === null ? [] : [R1_STRUCTURED_PREPARE_QUEUE];
   const probeGate = probeGateFor('r1', {
-    loops: R1_PROBE_LOOPS,
-    queueNames: [R1_ASSESSMENT_QUEUE, ...r1StorageServed],
+    loops: structuredLane === null ? R1_PROBE_LOOPS : [...R1_PROBE_LOOPS, ...R1_STRUCTURED_PROBE_LOOPS],
+    queueNames: [R1_ASSESSMENT_QUEUE, ...r1StorageServed, ...structuredServed],
     busyOf: (name) => (name === 'r1-assessment' ? runner.inFlight() > 0
-      : name === 'r1-storage' ? storageRunner.inFlight() > 0 || (meetLane?.runner.inFlight() ?? 0) > 0 : false),
+      : name === 'r1-storage' ? storageRunner.inFlight() > 0 || (meetLane?.runner.inFlight() ?? 0) > 0
+        : name === 'r1-structured' ? (structuredLane?.runner.inFlight() ?? 0) > 0 : false),
     beatLoops: R1_BEAT_LOOPS,
-    workOf: r1ProbeWork({ assessmentQueues: [R1_ASSESSMENT_QUEUE], storageQueues: r1StorageServed }),
+    workOf: r1ProbeWork({ assessmentQueues: [R1_ASSESSMENT_QUEUE], storageQueues: r1StorageServed, structuredQueues: structuredServed }),
   });
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
@@ -465,6 +510,10 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
           return swept || meet;
         },
       },
+      ...(structuredLane === null ? [] : [
+        { name: 'r1-structured', intervalMs: R1_RUNTIME_BOUNDS.structuredPollMs, tick: queueRunnerTick(structuredLane.runner) },
+        { name: 'r1-structured-sweep', intervalMs: R1_RUNTIME_BOUNDS.structuredSweepPollMs, tick: structuredLane.sweepTick },
+      ]),
     ]),
   });
   probeGate.bind(scheduler); // M045 S4 (a no-op with R1_PROBE off)
@@ -475,8 +524,11 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
     runner,
     storageRunner,
     meetLane,
+    structuredLane,
     queue,
-    queues: meetLane === null ? R1_RUNTIME_QUEUES : Object.freeze([...R1_RUNTIME_QUEUES, ...meetLane.queues]),
+    queues: meetLane === null && structuredLane === null
+      ? R1_RUNTIME_QUEUES
+      : Object.freeze([...R1_RUNTIME_QUEUES, ...(meetLane?.queues ?? []), ...structuredServed]),
     assessmentConcurrency,
     loopIntervalsMs,
     snapshot: () => ({
@@ -487,6 +539,7 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
       jobEvents: { ...jobEvents },
       storageJobEvents: { ...storageJobEvents },
       meetJobEvents: meetLane === null ? {} : meetLane.events(),
+      structuredJobEvents: structuredLane === null ? {} : structuredLane.events(),
     }),
     async tickAll(): Promise<void> {
       await runner.tick();
@@ -494,6 +547,10 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
       await meetSweepTick();
       await storageRunner.tick();
       if (meetLane !== null) await meetLane.tick();
+      if (structuredLane !== null) {
+        await structuredLane.sweepTick();
+        await structuredLane.runner.tick();
+      }
       await statusTick();
     },
     async stop(): Promise<void> {
@@ -502,6 +559,7 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
       await runner.stop();
       await storageRunner.stop();
       if (meetLane !== null) await meetLane.stop();
+      if (structuredLane !== null) await structuredLane.runner.stop();
     },
   };
 }

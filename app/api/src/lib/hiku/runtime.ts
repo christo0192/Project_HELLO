@@ -30,6 +30,7 @@ import { createLogger } from '../logger.js';
 import { createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../scheduler.js';
 import { BrainDriver } from './brain-driver.js';
 import { createSupabaseHikuChatStore, type HikuChatStore } from './chat-store.js';
+import { createSupabaseHikuFeedbackStore, type HikuFeedbackStore } from './feedback-store.js';
 import { hikuVisibleFor, type HikuStaffUser } from './access.js';
 import { readHikuConfig, type HikuConfig, type HikuEnv } from './config.js';
 import { driverFailure, type HikuModelDriver } from './driver.js';
@@ -46,6 +47,7 @@ import { createHikuToolSet, HIKU_ALL_TOOL_ROUTES } from './tools/tool-set.js';
 import { buildHikuStatus, type HikuStatusView } from './status.js';
 import { createSupabaseHikuStore, type HikuStore } from './store.js';
 import { HikuSweepCadence, sweepHiku } from './sweeper.js';
+import { createSupabaseHikuDocumentStore, type HikuDocumentStore } from './documents/store.js';
 import { createSupabaseHikuReportStore, type HikuReportStore } from './report-store.js';
 import { prepareDigest, type HikuDigestOutcome } from './digest.js';
 import { HikuToolRegistry, type HikuToolDefinition } from './tools/registry.js';
@@ -57,6 +59,7 @@ import { createHikuMinePart, type HikuMinePart } from './mine/runtime-part.js';
 import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from './continuous-prompt.js';
 import { HikuContinuousEngine } from './continuous-engine.js';
 import { createSupabaseHikuSessionStore, type HikuSessionStore } from './session-store.js';
+import { createSupabaseHikuPictureStore, type HikuPictureStore } from './picture-store.js';
 import { BrainTurnClient, turnFailure, type HikuTurnDriver } from './turn-client.js';
 import { agentUnavailablePersonal } from './mine/personal.js';
 import type { HikuMineStore } from './mine/store.js';
@@ -73,8 +76,8 @@ const _contractVisibleEnvReads = [
   process.env.HIKU_READS_ENABLED, process.env.HIKU_WRITES_ENABLED, process.env.HIKU_LIVE_EDITS_ENABLED,
   process.env.HIKU_ASHBY_GO_LIVE_ENABLED, process.env.HIKU_LEXY_GO_LIVE_ENABLED, process.env.HIKU_TEST_CALLS_ENABLED,
   process.env.HIKU_DIALLER_CONTROL_ENABLED, process.env.HIKU_DIALLER_RESUME_ENABLED,
-  process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED,
-  process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
+  process.env.HIKU_REPORTS_ENABLED, process.env.HIKU_DIGEST_ENABLED, process.env.HIKU_PICTURES_ENABLED,
+  process.env.HIKU_REVIEWS_ENABLED, process.env.HIKU_BUCKETS_ENABLED, process.env.HIKU_DOCUMENTS_ENABLED, process.env.HIKU_REVIEW_CONCURRENCY, process.env.HIKU_REVIEW_DAILY_USD,
   process.env.HIKU_REVIEW_WAIT_MAX, process.env.HIKU_REVIEW_SHOW_VERDICT,
   process.env.HIKU_ENGINE, process.env.HIKU_EFFORT, process.env.HIKU_CONTINUOUS_MAX_MS, process.env.HIKU_CONTINUOUS_MAX_USD,
   process.env.HIKU_DB_QUERY_ENABLED, process.env.HIKU_ASHBY_READ_ENABLED, process.env.HIKU_ASHBY_WRITE_ENABLED,
@@ -142,8 +145,12 @@ export interface HikuRuntimeHandle {
   readonly setup: HikuSetupStore;
   /** S6: the JD upload's scanner and parser (design 3.7). */
   readonly uploads: HikuUploadDeps;
+  /** M047 pasted pictures: their bytes, kept with the chat (migration 0241), built on first use. */
+  readonly pictures: HikuPictureStore;
   /** S7: stored reports, their export audit, and the digest's once-a-day claim and opt-in. */
   readonly reports: HikuReportStore;
+  /** Documents (migration 0242): the pages Hiku wrote, read by the owner-only route and the document tools. */
+  readonly documents: HikuDocumentStore;
   /**
    * S7 (design 7): today's digest for one chat, read with the signed-in user's own token (the
    * request's session). Never throws; every failure is an outcome.
@@ -157,6 +164,8 @@ export interface HikuRuntimeHandle {
   readonly mine: HikuMinePart;
   /** R71: the change log (confirmed live actions and saved drafts, by account). */
   readonly changeLog: HikuChangeLogStore;
+  /** M047: the thumbs up / down on a reply (0237; built on first use). */
+  readonly feedback: HikuFeedbackStore;
   /** R71: the Ashby writer behind /api/hiku/writes (null when HIKU is not connected to Ashby). */
   readonly writes: HikuWritesDeps;
   readonly machineId: string;
@@ -203,10 +212,14 @@ export interface CreateHikuRuntimeOptions {
   makeSetupStore?: (config: HikuConfig) => HikuSetupStore;
   /** S7 test seam: the report store (production builds the Supabase one on first use). */
   makeReportStore?: (config: HikuConfig) => HikuReportStore;
+  /** Documents test seam: the document store (production builds the Supabase one on first use). */
+  makeDocumentStore?: (config: HikuConfig) => HikuDocumentStore;
   /** M047 reads test seam: the database / Ashby readers (production builds them from the client and env). */
   makeReads?: () => HikuReadsDeps;
   /** M047 slice M test seam: the memory and agents store (production builds the Supabase one on first use). */
   makeMineStore?: (config: HikuConfig) => HikuMineStore;
+  /** Reply feedback test seam: the ratings store (production builds the Supabase one on first use). */
+  makeFeedbackStore?: () => HikuFeedbackStore;
   /** R71 test seam: the change log (production builds the Supabase one on first use). */
   makeChangeLog?: () => HikuChangeLogStore;
   /** R71 test seam: the Ashby writer (production builds it from HIKU's Ashby configuration). */
@@ -216,6 +229,8 @@ export interface CreateHikuRuntimeOptions {
   /** Calibration slice 2 test seams (HIKU_ENGINE=continuous): the run driver and the session store. */
   makeTurnDriver?: (config: HikuConfig) => HikuTurnDriver;
   makeSessionStore?: () => HikuSessionStore;
+  /** M047 pasted pictures test seam: the picture store (production builds the Supabase one on first use). */
+  makePictureStore?: () => HikuPictureStore;
   scanner?: Scanner;
   parseAttachment?: HikuUploadDeps['parse'];
   port?: number | (() => number);
@@ -304,6 +319,19 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     drop: (c, o) => realSessions().drop(c, o),
     dropIdle: (before) => realSessions().dropIdle(before),
   };
+  // M047 pasted pictures (0241): built on first use, so a deployment before its migration only fails a picture upload.
+  let pictureStore: HikuPictureStore | null = null;
+  const pictures: HikuPictureStore = {
+    insert: (r) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).insert(r),
+    expireUnclaimed: (c, o) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).expireUnclaimed(c, o),
+    deleteUnclaimed: (id, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).deleteUnclaimed(id, o, c),
+    markRefused: (ids, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).markRefused(ids, o, c),
+    countPending: (c, o) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).countPending(c, o),
+    claim: (ids, o, c, m) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).claim(ids, o, c, m),
+    release: (ids, o, c, m) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).release(ids, o, c, m),
+    read: (id, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).read(id, o, c),
+    readMany: (ids, o, c) => (pictureStore ??= options.makePictureStore ? options.makePictureStore() : createSupabaseHikuPictureStore(needClient())).readMany(ids, o, c),
+  };
   const driver = options.makeDriver
     ? options.makeDriver(config)
     : config.brain.ready && config.brain.url && config.brain.secret
@@ -359,6 +387,22 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     markStale: (a, before) => realChangeLog().markStale(a, before),
     findCard: (t, a, act) => realChangeLog().findCard(t, a, act),
   };
+  // Reply feedback (0237): built on first use, so a runtime without a Supabase client (tests) only fails if a rating is read.
+  let feedbackStore: HikuFeedbackStore | null = null;
+  const realFeedback = (): HikuFeedbackStore => {
+    feedbackStore ??= options.makeFeedbackStore ? options.makeFeedbackStore() : createSupabaseHikuFeedbackStore(needClient());
+    return feedbackStore;
+  };
+  const feedback: HikuFeedbackStore = {
+    messageForRating: async (c, m) => realFeedback().messageForRating(c, m),
+    turnModel: async (t) => realFeedback().turnModel(t),
+    getRating: async (u, m) => realFeedback().getRating(u, m),
+    ratingsFor: async (u, c, ids) => realFeedback().ratingsFor(u, c, ids),
+    setRating: async (i) => realFeedback().setRating(i),
+    clearRating: async (u, m) => realFeedback().clearRating(u, m),
+    listRatings: async (f, p) => realFeedback().listRatings(f, p),
+    dailyTotals: async (f) => realFeedback().dailyTotals(f),
+  };
   // S7: built on first use, like the setup store.
   let reportStore: HikuReportStore | null = null;
   const realReports = (): HikuReportStore => {
@@ -372,6 +416,19 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     recordExport: (a) => realReports().recordExport(a),
     claimDigest: (i) => realReports().claimDigest(i),
     setDigestOptIn: (i) => realReports().setDigestOptIn(i),
+  };
+  // Documents: built on first use, like the report store.
+  let documentStore: HikuDocumentStore | null = null;
+  const realDocuments = (): HikuDocumentStore => {
+    if (!documentStore) documentStore = options.makeDocumentStore ? options.makeDocumentStore(config) : createSupabaseHikuDocumentStore(needClient());
+    return documentStore;
+  };
+  const documents: HikuDocumentStore = {
+    insert: (d) => realDocuments().insert(d),
+    latest: (id) => realDocuments().latest(id),
+    get: (id, v) => realDocuments().get(id, v),
+    countSince: (o, s) => realDocuments().countSince(o, s),
+    countInConversation: (c) => realDocuments().countInConversation(c),
   };
   const uploads: HikuUploadDeps = {
     scanner: options.scanner ?? resolveScanner(),
@@ -445,6 +502,8 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     },
     ...(config.engine === 'continuous' ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
     ...(reviewPart.toolDeps() ? { reviews: reviewPart.toolDeps()! } : {}),
+    // Documents: the tools exist on the continuous engine only (the step engine is the rollback path and caps a call's arguments far below a page).
+    ...(config.engine === 'continuous' ? { documents: { store: documents } } : {}),
     extraTools: options.extraTools ? options.extraTools({ routes }) : [],
   }));
   registryRef = registry;
@@ -471,7 +530,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
       if (event === 'guard_repair' || event === 'grounding_removed') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       if (event === 'claims_replaced') log('hiku_claims_replaced', { code: `turn=${fields.turn_id ?? '?'} step=${fields.step ?? 0} ${fields.code ?? ''}` });
       // Calibration slice 2: the continuous engine's ids-only events, and the stored session's size (decision 1).
-      if (event === 'guard_would_replace' || event === 'turn_retry' || event === 'session_rebuilt' || event === 'cost_baseline_unknown') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''}` });
+      if (event === 'guard_would_replace' || event === 'turn_retry' || event === 'session_rebuilt' || event === 'cost_baseline_unknown' || event === 'pictures_not_sent') log(`hiku_${event}`, { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''}` });
       if (event === 'session_saved') log('hiku_session_saved', { code: `turn=${fields.turn_id ?? '?'} ${fields.code ?? ''} bytes=${fields.bytes ?? 0}` });
       if (event === 'reconcile_unresolved') log('hiku_reconcile_unresolved', { code: `${fields.code ?? 'tool'} age_ms=${Math.round(fields.age_ms ?? 0)}` });
     },
@@ -486,6 +545,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
           ? new BrainTurnClient({ url: config.brain.url, secret: config.brain.secret })
           : UNCONFIGURED_TURN_DRIVER,
       sessions,
+      pictures,
       systemPrompt: continuousSystemPrompt(),
     })
     : new HikuEngine(engineDeps);
@@ -538,12 +598,15 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     systemPrompt,
     setup,
     uploads,
+    pictures,
     reports,
+    documents,
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
     dropSession: (conversationId, ownerId) => (config.engine === 'continuous' ? sessions.drop(conversationId, ownerId) : Promise.resolve()),
     reads: readsDeps,
     mine,
     changeLog,
+    feedback,
     writes: options.makeWrites ? options.makeWrites() : createHikuWritesDeps(options.supabase),
     machineId,
     scheduler,

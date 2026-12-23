@@ -226,3 +226,92 @@ describe('BrainTurnClient', () => {
     expect(posted).toEqual(['http://brain/v1/turn/run0123456/cancel']);
   });
 });
+
+// ── pasted pictures (M047): the brain advertises them, the client asks first ──
+
+describe('BrainTurnClient: pictures', () => {
+  const health = (body: Record<string, unknown> | null, status = 200) => new Response(body === null ? 'nope' : JSON.stringify(body), { status });
+
+  it('supportsImages: only a brain whose turn route is on and that says turn_images; an older brain, a refusal and silence are no', async () => {
+    const cases: Array<[string, () => Response | Promise<Response>, boolean]> = [
+      ['new brain', () => health({ ok: true, turn_enabled: true, capabilities: { turn_images: true } }), true],
+      ['turn route off', () => health({ ok: true, turn_enabled: false, capabilities: { turn_images: true } }), false],
+      ['older brain: no capabilities field', () => health({ ok: true, turn_enabled: true }), false],
+      ['capability false', () => health({ ok: true, turn_enabled: true, capabilities: { turn_images: false } }), false],
+      ['not json', () => health(null), false],
+      ['401', () => health({ ok: false }, 401), false],
+      ['unreachable', () => { throw new Error('connect ECONNREFUSED'); }, false],
+    ];
+    for (const [name, answer, want] of cases) {
+      const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+        expect(url).toBe('http://brain.internal:8080/v1/health');
+        expect((init?.headers as Record<string, string>).authorization).toBe(`Bearer ${SECRET}`);
+        return answer();
+      });
+      const client = new BrainTurnClient({ url: 'http://brain.internal:8080', secret: SECRET, fetchImpl: fetchImpl as unknown as typeof fetch });
+      expect(await client.supportsImages(), name).toBe(want);
+    }
+  });
+
+  it('a reading is kept for a while (a yes for the whole time, a no for a fifth of it) and read again after', async () => {
+    let now = 1_000_000;
+    let ready = false;
+    const fetchImpl = vi.fn(async () => health({ ok: true, turn_enabled: true, ...(ready ? { capabilities: { turn_images: true } } : {}) }));
+    const client = new BrainTurnClient({ url: 'http://brain', secret: SECRET, fetchImpl: fetchImpl as unknown as typeof fetch, capabilityTtlMs: 50_000, now: () => now });
+    expect(await client.supportsImages()).toBe(false);
+    ready = true;
+    now += 5_000;
+    expect(await client.supportsImages()).toBe(false); // the no is still held
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    now += 6_000; // a no is held for a fifth: 10 s
+    expect(await client.supportsImages()).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    now += 40_000;
+    expect(await client.supportsImages()).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2); // a yes is held the whole 50 s
+    now += 11_000;
+    await client.supportsImages();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('the pictures are in the request only when there are some, as media_type and data in the order given', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const headers: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      headers.push(init.headers as Record<string, string>);
+      bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return new Response(ndjson([STARTED, DONE]), { status: 200 });
+    });
+    const client = new BrainTurnClient({ url: 'http://brain', secret: SECRET, fetchImpl: fetchImpl as unknown as typeof fetch });
+    await client.turn(input(), handlers().h);
+    await client.turn(input({ images: [] }), handlers().h);
+    await client.turn(input({ images: [{ mediaType: 'image/png', data: 'AAAA' }, { mediaType: 'image/jpeg', data: 'BBBB' }] }), handlers().h);
+    // S6: only a request that carries pictures says so, so the brain reads the larger body for it alone.
+    expect(headers[0]['x-hiku-images']).toBeUndefined();
+    expect(headers[1]['x-hiku-images']).toBeUndefined();
+    expect(headers[2]['x-hiku-images']).toBe('1');
+    expect('images' in bodies[0]).toBe(false);
+    expect('images' in bodies[1]).toBe(false);
+    expect(bodies[2].images).toEqual([{ media_type: 'image/png', data: 'AAAA' }, { media_type: 'image/jpeg', data: 'BBBB' }]);
+    // Everything else in the request is exactly what it was.
+    const { images: _images, ...rest } = bodies[2];
+    expect(rest).toEqual(bodies[0]);
+  });
+
+  it('a brain that refuses the field (an older build after a rollback) makes the client ask its health again next time', async () => {
+    let healthCalls = 0;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith('/v1/health')) {
+        healthCalls += 1;
+        return health({ ok: true, turn_enabled: true, capabilities: { turn_images: healthCalls === 1 } });
+      }
+      return new Response('{"ok":false,"code":"bad_request","detail":"unknown_field"}', { status: 400 });
+    });
+    const client = new BrainTurnClient({ url: 'http://brain', secret: SECRET, fetchImpl: fetchImpl as unknown as typeof fetch });
+    expect(await client.supportsImages()).toBe(true);
+    const result = await client.turn(input({ images: [{ mediaType: 'image/png', data: 'AAAA' }] }), handlers().h);
+    expect(result).toMatchObject({ ok: false, code: 'bad_output', detail: 'brain_status:400' });
+    expect(await client.supportsImages()).toBe(false);
+    expect(healthCalls).toBe(2);
+  });
+});

@@ -120,6 +120,23 @@ Renewing the token: run `claude setup-token` again, then feed `CLAUDE_CODE_OAUTH
 `HIKU_CLAUDE_TOKEN_MINTED_ON=YYYY-MM-DD` to `fly secrets import -a project-hello-hiku-brain` on
 standard input, as in step 4.
 
+## Pictures (pasted pictures, M047)
+
+`POST /v1/turn` takes an optional `images` list: up to 4 of `{"media_type": "image/png" | "image/jpeg" | "image/webp",
+"data": "<base64>"}`, each at most 3.5 MiB decoded and 12 MiB together; the type must match the picture's first bytes
+(the API has already checked the whole file; this is the second lock). A request with pictures may be larger than the
+usual 8 MiB cap (the body is read up to 25 MiB only when the request carries the header `x-hiku-images: 1`, which the API sets when pictures are present; every other request is held to 8 MiB before parsing).
+
+A run with pictures adds `--input-format stream-json` to the argv (nothing else changes) and its stdin is ONE line: a
+`user` message whose content is the image blocks in the order given, then the text. A run without pictures is exactly
+what it was: the same argv and the prompt text on stdin. A resume after a stall that followed a tool call carries no
+picture (the session already holds it). Nothing writes a picture to disk or to a log; the `@` stand-in still applies to
+the text. `GET /v1/health` answers `capabilities: { turn_images: true }`: the API reads it before it sends a picture,
+so a new API in front of an older brain sends none. Old requests and old API builds work unchanged on a new brain.
+
+`node src/selfcheck.mjs argv` also runs the continuous run's own argv against the real CLI, three ways (text, pictures
+for a new session, pictures with `--resume`), plus a control that a garbage stdin line is refused.
+
 ## Tests
 
 ```

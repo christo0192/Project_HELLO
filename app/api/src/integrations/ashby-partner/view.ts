@@ -178,6 +178,21 @@ export function ashbyStartStatus(inviteMailBy: InviteMailBy): AshbyDataValue {
     : status(ASHBY_VIEW_WORDS.invited);
 }
 
+/**
+ * Structured Lexy bots (design v3, 6.6, S-4): is this verdict row a structured interview's? Yes when
+ * it carries `r1_structured` (the `R1_SHOWN_VERDICT_COLUMNS` marker), or, in the partner read's
+ * fields, when the verdict column holds a verdict with no overall on a scored row: a combination the
+ * role-play never writes (its verdict always comes with an overall, lib/r1/verdict.ts
+ * `decideR1Verdict`), so every role-play row reads exactly as before.
+ */
+export function isStructuredVerdictRow(row: Record<string, unknown> | null): boolean {
+  if (row === null) return false;
+  if (row.r1_structured === 1 || row.r1_structured === '1') return true;
+  const verdict = row.recommendation === 'advance' || row.recommendation === 'hold' || row.recommendation === 'reject';
+  const overallMissing = row.overall_score === null || row.overall_score === undefined || row.overall_score === '';
+  return verdict && overallMissing && row.r1_outcome === 'scored';
+}
+
 /** The report link: the R1 review page of the round. Null when WEB_ORIGIN or the id is not usable. */
 export function hikuReportLink(webOrigin: string, roundId: string): string | null {
   const origin = firstWebOrigin(webOrigin);
@@ -220,8 +235,22 @@ export function computeAshbyView(input: AshbyViewInput): AshbyView {
     const link = hikuReportLink(input.webOrigin, round.id.toLowerCase());
     if (link === null) return { code: 'report_link_unavailable', body: null, complete: false };
     const profile: AshbyDataValue = { identifier: 'hiku_report', label: 'Open in HIKU', type: 'url', value: link };
-    const shown = r1ShownVerdictOfSelect(view.verdict, alwaysActs);
+    const structured = isStructuredVerdictRow(view.verdict);
+    const shown = r1ShownVerdictOfSelect(structured ? { ...view.verdict, r1_structured: '1' } : view.verdict, alwaysActs);
     const word = shown.recommendation === null ? undefined : VERDICT_WORDS[shown.recommendation];
+    // Structured Lexy bots (design v3, 6.6, S-4): a verdict with no overall is sent as the verdict word,
+    // in the existing string form of `assessment_result`. A structured verdict with an overall is sent
+    // exactly like a role-play one, below.
+    if (structured && shown.state === 'verdict' && shown.overall === null && word !== undefined) {
+      const meta: AshbyDataValue[] = [{ identifier: 'hiku_recommendation', label: 'HIKU recommendation', type: 'string', value: word }];
+      if (shown.has_warnings) meta.push({ identifier: 'hiku_checks', label: 'Checks', type: 'string', value: ASHBY_VIEW_WORDS.checks });
+      return send('result', {
+        assessment_status: status(ASHBY_VIEW_WORDS.completed),
+        assessment_result: { identifier: 'hiku_score', label: 'HIKU score', type: 'string', value: word },
+        assessment_profile_url: profile,
+        metadata: meta,
+      }, true);
+    }
     if (shown.state === 'verdict' && shown.overall !== null && word !== undefined) {
       const meta: AshbyDataValue[] = [{ identifier: 'hiku_recommendation', label: 'HIKU recommendation', type: 'string', value: word }];
       if (shown.has_warnings) meta.push({ identifier: 'hiku_checks', label: 'Checks', type: 'string', value: ASHBY_VIEW_WORDS.checks });
@@ -232,8 +261,10 @@ export function computeAshbyView(input: AshbyViewInput): AshbyView {
         metadata: meta,
       }, true);
     }
-    // Not scored: the floor (too little of the mock call) or no verdict at all.
-    const words = shown.state === 'not_scored' ? ASHBY_VIEW_WORDS.notScored : ASHBY_VIEW_WORDS.notScoredShort;
+    // Not scored: the floor (too little of the mock call) or no verdict at all. A structured interview
+    // cut short is sent as today's plain not-scored answer (it was not a mock call).
+    const words = shown.state === 'not_scored' || shown.state === 'cut_short'
+      ? ASHBY_VIEW_WORDS.notScored : ASHBY_VIEW_WORDS.notScoredShort;
     return send('not_scored', {
       assessment_status: status(ASHBY_VIEW_WORDS.completed),
       assessment_result: { identifier: 'hiku_score', label: 'HIKU score', type: 'string', value: words },

@@ -48,6 +48,9 @@ export const HIKU_CAPABILITIES = [
   'reviews',
   // Candidate buckets (owner, 2026-12-19): bucket.create and bucket.add_candidates, each after one click.
   'buckets',
+  // Documents (owner, 2026-12-23): doc.create, doc.update and doc.get, a designed page Hiku writes that the chat shows in a
+  // sandboxed frame and the person downloads as a PDF, a PNG or an HTML file. Continuous engine only.
+  'documents',
 ] as const;
 export type HikuCapability = (typeof HIKU_CAPABILITIES)[number];
 
@@ -69,6 +72,7 @@ export const HIKU_CAPABILITY_SWITCHES: Readonly<Record<HikuCapability, { name: s
   ashby_write: { name: 'HIKU_ASHBY_WRITE_ENABLED', default: false },
   reviews: { name: 'HIKU_REVIEWS_ENABLED', default: false },
   buckets: { name: 'HIKU_BUCKETS_ENABLED', default: false },
+  documents: { name: 'HIKU_DOCUMENTS_ENABLED', default: false },
 });
 
 export const HIKU_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -167,6 +171,8 @@ export interface HikuConfig {
   readonly capabilities: Readonly<Record<HikuCapability, boolean>>;
   /** M047 S7 (design 7): the once-a-day digest on a chat's first open or message. Off by default. */
   readonly digestEnabled: boolean;
+  /** M047 pasted pictures (HIKU_PICTURES_ENABLED, exactly `true`): the page offers them, uploads work, the engine sends them. */
+  readonly picturesEnabled: boolean;
   /** M047 S5: the reviewer job's own limits (the switch is `capabilities.reviews`). */
   readonly reviews: {
     /** Reviewer runs at once on the brain (it holds 3 slots shared with the chat). */
@@ -383,6 +389,7 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
     maxActiveConversations: reader.int('HIKU_MAX_ACTIVE_CONVERSATIONS', 200, 1, 10_000),
     capabilities: Object.freeze(capabilities),
     digestEnabled: reader.bool('HIKU_DIGEST_ENABLED', false),
+    picturesEnabled: reader.bool('HIKU_PICTURES_ENABLED', false),
     reviews: {
       concurrency: reader.int('HIKU_REVIEW_CONCURRENCY', 1, 1, 2),
       dailyUsd: reader.decimal('HIKU_REVIEW_DAILY_USD', 3, 0.01, 1_000),

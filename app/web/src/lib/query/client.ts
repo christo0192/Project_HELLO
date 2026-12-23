@@ -19,6 +19,7 @@
  *     watches is removed as soon as nothing watches it: removing it at once would make that page ask
  *     again at once, and again on each refusal.
  */
+import { clearPictureCache } from '../hiku/picture-cache';
 import { QueryCache, QueryClient, notifyManager } from '@tanstack/react-query';
 import type { Query } from '@tanstack/react-query';
 import { ApiError } from '../api-client';
@@ -95,4 +96,6 @@ export function createUncachedQueryClient(): QueryClient {
 export function dropQueryCache(client: QueryClient): void {
   void client.cancelQueries();
   client.clear();
+  // Ask Hiku pasted pictures held as data URLs for the tab: nothing of this person's outlives the sign-out.
+  clearPictureCache();
 }

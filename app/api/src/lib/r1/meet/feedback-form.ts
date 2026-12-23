@@ -171,6 +171,15 @@ export interface R1MeetAssessmentRow {
   readonly r1_valid?: unknown;
   /** `raw.r1.gate.failures`. */
   readonly r1_gate_failures?: unknown;
+  /**
+   * Structured Lexy bots only (design v3, 6.7), added by the handler from `structuredCard`
+   * (feedback-store.ts): the bot's name, the pinned version number, and `raw.r1.structured`'s reasons
+   * and coverage. Never present on a role-play row.
+   */
+  readonly bot_name?: unknown;
+  readonly bot_version?: unknown;
+  readonly r1_structured_reasons?: unknown;
+  readonly r1_structured_coverage?: unknown;
 }
 
 export interface R1MeetFeedbackMetric {
@@ -251,6 +260,15 @@ export function isR1MeetFeedbackRefused(
 /** Read the persisted v2 row into the card's source, or refuse (see the header). Never throws. */
 export function r1MeetFeedbackSource(row: R1MeetAssessmentRow | null | undefined): R1MeetFeedbackSourceResult {
   if (!isRecord(row) || finiteNumber(row.schema_version) !== SCORECARD_SCHEMA_VERSION) return refused('not_v2');
+  // Structured Lexy bots (6.7): their own source. A role-play row never has topic-id keys.
+  if (r1MeetIsStructuredRow(row)) {
+    return r1MeetStructuredFeedbackSource(row, {
+      botName: typeof row.bot_name === 'string' && row.bot_name.trim() !== '' ? row.bot_name : null,
+      version: typeof row.bot_version === 'number' && Number.isSafeInteger(row.bot_version) && row.bot_version >= 1 ? row.bot_version : null,
+      reasons: row.r1_structured_reasons ?? null,
+      coverage: row.r1_structured_coverage ?? null,
+    });
+  }
 
   const verdict = r1VerdictOf({
     recommendation: row.recommendation,
@@ -307,6 +325,8 @@ export function r1MeetFeedbackSource(row: R1MeetAssessmentRow | null | undefined
 
 /** The Summary field's text (D-S09-7). Pure; always at most `summaryMax` characters. */
 export function r1MeetFeedbackSummary(source: R1MeetFeedbackSource, profile: R1MeetFeedbackProfile): string {
+  // Structured Lexy bots (6.7): the structured Summary. A role-play source has no `structured`.
+  if (isStructuredSource(source)) return r1MeetStructuredFeedbackSummary(source);
   const scaleMax = source.scaleMax;
   const total = source.metrics.length;
   const scoredCount = source.metrics.filter((metric) => metric.score !== null).length;
@@ -337,6 +357,211 @@ export function r1MeetFeedbackSummary(source: R1MeetFeedbackSource, profile: R1M
   // Whole lines only: a rationale is never cut mid-sentence by the total bound.
   let out = header.slice(0, R1_MEET_FEEDBACK_LIMITS.summaryMax);
   for (const line of [...(humanReviewLine === null ? [] : [humanReviewLine]), ...unscoredLines, ...scoredLines]) {
+    const next = `${out}\n${line}`;
+    if (next.length > R1_MEET_FEEDBACK_LIMITS.summaryMax) break;
+    out = next;
+  }
+  return out;
+}
+
+// ── Structured Lexy bots (design v3, 6.7) ───────────────────────────────────
+//
+// A round pinned to a structured bot posts its own card: Overall and a structured Summary. The
+// role-play source and Summary above are not used for it, and nothing above changed for the role-play.
+
+const STRUCTURED_TOPIC_ID = /^t_[a-z0-9]{10}$/;
+const STRUCTURED_SCALE_MAX = 5;
+/** Ruling N2: posted instead of a reason that repeats the TA's hidden texts. */
+const STRUCTURED_HIDDEN_REASON = 'The reason for this rating is shown to the hiring team only.';
+
+/** The Summary words of a topic's signal (the builder's chip labels). */
+const STRUCTURED_SIGNAL_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  strong_no: 'Strong no', no: 'No', mixed: 'Mixed', yes: 'Yes', strong_yes: 'Strong yes',
+});
+/** The Summary words of a topic the interview never asked. */
+const STRUCTURED_NOT_ASKED_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  skipped_time: 'out of time', skipped_gate: 'skipped after a must-have answer', not_reached: 'not reached',
+});
+
+/** The facts the structured card read adds (feedback-store.ts `structuredCard`); null fields are left out. */
+export interface R1MeetStructuredCardInput {
+  readonly botName: string | null;
+  readonly version: number | null;
+  readonly reasons: unknown;
+  readonly coverage: unknown;
+}
+
+export interface R1MeetStructuredTopicLine {
+  readonly title: string;
+  readonly block: 'qualify' | 'core';
+  readonly status: string | null;
+  readonly rated: boolean;
+  readonly level: number | null;
+  readonly signal: string | null;
+  readonly criteria: string | null;
+  readonly confirmed: boolean;
+  readonly rationale: string;
+}
+
+/** The structured card's source: the binder's fields, plus what its Summary says. */
+export interface R1MeetStructuredFeedbackSource extends R1MeetFeedbackSource {
+  readonly structured: {
+    readonly botName: string | null;
+    readonly version: number | null;
+    /** 0..100, or null: a structured verdict may have no overall (Overall then maps as 0, below). */
+    readonly overall: number | null;
+    readonly reasons: readonly string[];
+    readonly coverage: { readonly rated: number; readonly scored: number } | null;
+    readonly topics: readonly R1MeetStructuredTopicLine[];
+  };
+}
+
+/** True for the structured card's source (`r1MeetStructuredFeedbackSource`). */
+export function isStructuredSource(source: R1MeetFeedbackSource): source is R1MeetStructuredFeedbackSource {
+  return isRecord((source as { structured?: unknown }).structured);
+}
+
+/**
+ * True when the row is a structured interview's assessment: its `metric_results` are keyed by topic
+ * ids (`t_` and 10 characters), which no role-play metric key ever is. Reads only `metric_results`.
+ */
+export function r1MeetIsStructuredRow(row: R1MeetAssessmentRow | null | undefined): boolean {
+  if (!isRecord(row) || !Array.isArray(row.metric_results)) return false;
+  return row.metric_results.some((entry) => isRecord(entry) && typeof entry.metricKey === 'string'
+    && STRUCTURED_TOPIC_ID.test(entry.metricKey));
+}
+
+/**
+ * The structured card's source, or a refusal. Only a decided verdict (the column) is posted: a
+ * cut-short interview or a placeholder is `not_postable`. Overall:
+ * `overallRecommendationValue(recommendation, overall_score ?? 0)` (a Borderline with no overall reads
+ * 2). A topic's Score field binds only with a whole level on the 1..5 scale. Never throws.
+ */
+export function r1MeetStructuredFeedbackSource(
+  row: R1MeetAssessmentRow | null | undefined,
+  card: R1MeetStructuredCardInput | null,
+): R1MeetStructuredFeedbackSource | { readonly refused: R1MeetFeedbackSourceRefusal } {
+  if (!isRecord(row) || finiteNumber(row.schema_version) !== SCORECARD_SCHEMA_VERSION) return refused('not_v2');
+  if (!r1MeetIsStructuredRow(row)) return refused('not_postable');
+  const recommendation = row.recommendation;
+  if (recommendation !== 'advance' && recommendation !== 'hold' && recommendation !== 'reject') return refused('not_postable');
+  const overall = finiteNumber(row.overall_score);
+  const overallValue = overallRecommendationValue(recommendation, overall ?? 0);
+  if (overallValue === null) return refused('not_postable');
+  const weighted = finiteNumber(row.weighted_score_5);
+
+  const metrics: R1MeetFeedbackMetric[] = [];
+  const topics: R1MeetStructuredTopicLine[] = [];
+  const seen = new Set<string>();
+  for (const raw of Array.isArray(row.metric_results) ? row.metric_results : []) {
+    if (!isRecord(raw) || typeof raw.metricKey !== 'string' || !STRUCTURED_TOPIC_ID.test(raw.metricKey)) continue;
+    if (seen.has(raw.metricKey)) continue;
+    seen.add(raw.metricKey);
+    const title = typeof raw.name === 'string' ? boundedText(raw.name, MAX_METRIC_NAME_LEN) : '';
+    const level = finiteNumber(raw.level);
+    const block = raw.block === 'qualify' ? 'qualify' : 'core';
+    // Ruling N2: a reason that repeats the TA's hidden texts is never posted.
+    const rationale = raw.rationale_restates_hidden === true
+      ? STRUCTURED_HIDDEN_REASON
+      : typeof raw.rationale === 'string' ? boundedText(raw.rationale, R1_MEET_FEEDBACK_LIMITS.rationaleMax) : '';
+    topics.push(Object.freeze({
+      title: title || boundedText(raw.metricKey, MAX_METRIC_NAME_LEN),
+      block,
+      status: typeof raw.status === 'string' ? raw.status : null,
+      rated: raw.rated === true,
+      level,
+      signal: typeof raw.signal === 'string' ? raw.signal : null,
+      criteria: typeof raw.criteria === 'string' ? raw.criteria : null,
+      confirmed: raw.confirmed === true,
+      rationale,
+    }));
+    if (block === 'core' && raw.rated === true && metrics.length < SCORECARD_MAX_METRICS) {
+      const whole = level !== null && Number.isInteger(level) && level >= 1 && level <= STRUCTURED_SCALE_MAX;
+      metrics.push(Object.freeze({
+        key: raw.metricKey,
+        name: title || boundedText(raw.metricKey, MAX_METRIC_NAME_LEN),
+        score: whole ? level : null,
+        rationale,
+      }));
+    }
+  }
+
+  const rawReasons: unknown = card?.reasons;
+  const reasons = Array.isArray(rawReasons)
+    ? rawReasons.flatMap((reason: unknown) => (isRecord(reason) && typeof reason.text === 'string'
+      ? [boundedText(reason.text, 300)] : [])).filter((text) => text.length > 0).slice(0, 8)
+    : [];
+  const rawCoverage: unknown = card?.coverage;
+  const coverageRecord = isRecord(rawCoverage) ? rawCoverage : null;
+  const rated = coverageRecord ? finiteNumber(coverageRecord.rated) : null;
+  const scored = coverageRecord ? finiteNumber(coverageRecord.scored) : null;
+
+  return Object.freeze({
+    recommendation,
+    // Ruling N6: the runs disagreed (`raw.r1.valid` false): flagged for human review, as the role-play card is.
+    humanReview: row.r1_valid === false ? Object.freeze({ gateFailures: Object.freeze(['runs_disagree']) }) : null,
+    overallValue,
+    // The binder never reads the weighted score; a verdict with nothing rated has none.
+    weighted: weighted ?? 0,
+    scaleMax: STRUCTURED_SCALE_MAX as ScoreScaleMax,
+    metrics: Object.freeze(metrics),
+    structured: Object.freeze({
+      botName: card?.botName ?? null,
+      version: card?.version ?? null,
+      overall,
+      reasons: Object.freeze(reasons),
+      coverage: rated !== null && scored !== null
+        ? Object.freeze({ rated, scored })
+        : Object.freeze({
+          // Without the stored coverage: the rated topics, and those with a value.
+          rated: topics.filter((topic) => topic.block === 'core' && topic.rated).length,
+          scored: topics.filter((topic) => topic.block === 'core' && topic.rated
+            && (topic.level !== null || topic.criteria === 'met' || (topic.criteria === 'not_met' && topic.confirmed))).length,
+        }),
+      topics: Object.freeze(topics),
+    }),
+  });
+}
+
+/**
+ * The structured card's Summary (6.7): a header naming the bot and its version, the verdict word, the
+ * scorecard's reasons, the coverage, the topics that were not asked FIRST (so the bound never drops
+ * them), the must-have results, then one line per rated topic with its signal and reason. No transcript
+ * quote. Whole lines, at most `summaryMax` (2000) characters. Pure.
+ */
+export function r1MeetStructuredFeedbackSummary(source: R1MeetStructuredFeedbackSource): string {
+  const s = source.structured;
+  const bot = s.botName ? boundedText(s.botName, MAX_METRIC_NAME_LEN) : 'Interview bot';
+  const header = `Lexy AI interview: ${bot}${s.version !== null ? ` (version ${s.version})` : ''}. `
+    + `Verdict: ${R1_MEET_VERDICT_WORDS[source.recommendation]}.`
+    + (s.overall !== null ? ` Score ${Math.round(s.overall)} of 100.` : '');
+  const lines: string[] = [];
+  if (source.humanReview !== null) {
+    lines.push('Needs human review: the AI verdict is shown, but these checks did not pass. '
+      + [...new Set(source.humanReview.gateFailures.map((code) => r1GateFailureWords(code)))].join(' '));
+  }
+  if (s.reasons.length > 0) lines.push(`Why: ${s.reasons.join(' ')}`);
+  if (s.coverage) lines.push(`Coverage: ${s.coverage.scored} of ${s.coverage.rated} rated topics have a rating.`);
+  for (const topic of s.topics) {
+    const why = topic.status !== null ? STRUCTURED_NOT_ASKED_WORDS[topic.status] : undefined;
+    if (why) lines.push(`Not asked: ${topic.title} (${why}).`);
+  }
+  for (const topic of s.topics) {
+    if (topic.block !== 'qualify') continue;
+    const result = topic.criteria === 'met' ? 'Passed' : topic.criteria === 'not_met' && topic.confirmed ? 'Not met' : 'Not clear';
+    lines.push(`Must-have, ${topic.title}: ${result}.`);
+  }
+  for (const topic of s.topics) {
+    if (topic.block !== 'core' || !topic.rated) continue;
+    if (topic.status !== null && STRUCTURED_NOT_ASKED_WORDS[topic.status]) continue;
+    const signal = topic.signal !== null ? STRUCTURED_SIGNAL_LABELS[topic.signal] : undefined;
+    const reading = topic.criteria !== null
+      ? (topic.criteria === 'met' ? 'Met' : topic.criteria === 'not_met' && topic.confirmed ? 'Not met' : 'Not clear')
+      : signal !== undefined ? `${signal}${topic.level !== null ? ` (${formatWeighted(topic.level)}/5)` : ''}` : 'No rating';
+    lines.push(`${topic.title}: ${reading}${topic.rationale ? ` — ${topic.rationale}` : ''}`);
+  }
+  let out = header.slice(0, R1_MEET_FEEDBACK_LIMITS.summaryMax);
+  for (const line of lines) {
     const next = `${out}\n${line}`;
     if (next.length > R1_MEET_FEEDBACK_LIMITS.summaryMax) break;
     out = next;

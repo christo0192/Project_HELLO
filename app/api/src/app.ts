@@ -48,6 +48,8 @@ import { r1IntegrityInternalRouter } from './routes/r1-integrity.js';
 import { R1_INTEGRITY_UTTERANCES_BODY_LIMIT, r1IntegrityUtterancesRouter } from './routes/r1-integrity-utterances.js';
 import { r1IntegrityStaffRouter } from './routes/r1-integrity-staff.js';
 import { r1HrRouter } from './routes/r1-hr.js';
+import { r1BotsRouter } from './routes/r1-bots.js';
+import { r1StructuredInternalRouter } from './routes/r1-structured-internal.js';
 import { r1CandidateRouter } from './routes/r1-candidate.js';
 import { r1MeetBookingsRouter } from './routes/r1-meet-bookings.js';
 import {
@@ -63,10 +65,13 @@ import { scorecardsRouter } from './routes/scorecards.js';
 import { createHikuRouter } from './routes/hiku.js';
 import { createHikuActionsRouter } from './routes/hiku-actions.js';
 import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
+import { createHikuPicturesRouter } from './routes/hiku-pictures.js';
 import { createHikuReportsRouter } from './routes/hiku-reports.js';
+import { createHikuDocumentsRouter } from './routes/hiku-documents.js';
 import { createHikuReadsRouter } from './routes/hiku-reads.js';
 import { createHikuMineRouter } from './routes/hiku-mine.js';
 import { createHikuWritesRouter } from './routes/hiku-writes.js';
+import { createHikuFeedbackRouter } from './routes/hiku-feedback.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -345,6 +350,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Every path answers 404 having read nothing while R1_MEET_INTEGRITY is off (the default). The
   // largest body is a flag: two flat objects under 4 KB each, so 64kb is generous.
   app.use('/api/internal/r1/integrity/v1', express.json({ limit: '64kb' }), r1IntegrityInternalRouter);
+  // Structured Lexy bots (design v3, 3.2): the worker's ledger post. Same worker bearer, same 64 kB
+  // limit (the ledger itself is at most 48 kB, m22). Never switch-gated: a pinned round's ledger must land.
+  app.use('/api/internal/r1/structured', express.json({ limit: '64kb' }), r1StructuredInternalRouter);
 
   // Internal phone-worker surface for the named phone voice worker. Mounted
   // beside the scoring callback and for the same reason: it uses the SAME
@@ -634,6 +642,13 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/notes', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'notes:', useUserKey: true }));
   app.use('/api/review-marks', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'review-marks:', useUserKey: true }));
   app.use('/api/scorecards', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'scorecards:', useUserKey: true }));
+  // Structured Lexy bots (design v3, 3.2): the default bucket for the builder, and the STRICT bucket under
+  // its own prefix for the two model-invoking routes (question and levels), mounted on the POSTs only and
+  // AFTER the default one, so their X-RateLimit-* headers describe the tighter bucket (the Rephrase rule).
+  app.use('/api/r1-bots', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'r1-bots:', useUserKey: true }));
+  const r1BotGenerateLimiter = createRateLimitMiddleware({ config: strictRateLimit, prefix: 'r1-bot-generate:', useUserKey: true });
+  app.post('/api/r1-bots/:id/generate/question', r1BotGenerateLimiter);
+  app.post('/api/r1-bots/:id/generate/levels', r1BotGenerateLimiter);
   // ASK HIKU ON THE METRIC FORM is model-invoking like Rephrase — one short
   // generation, retried once — so it takes the same STRICT bucket under its
   // own prefix, mounted on the POST for Rephrase's reason: `app.use` would
@@ -710,10 +725,22 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.post('/api/hiku/conversations/:id/attachments', createRateLimitMiddleware({
       config: { limit: 5, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'hiku-upload:', useUserKey: true,
     }));
+    // M047 pasted pictures: an upload takes its own per-user bucket (60 an hour: four pictures a message, a dozen
+    // messages), a picture read another (a chat page reads each of its pictures once), AFTER the default one.
+    app.post('/api/hiku/conversations/:id/pictures', createRateLimitMiddleware({
+      config: { limit: 60, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'hiku-picture-up:', useUserKey: true,
+    }));
+    app.get('/api/hiku/conversations/:id/pictures/:pictureId', createRateLimitMiddleware({
+      config: { limit: 300, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-picture:', useUserKey: true,
+    }));
     // S7: a report read or export takes its own modest per-user bucket of 30 per window, and the
     // digest and its opt-in one of 10, AFTER the default one like the message bucket.
     app.use('/api/hiku/reports', createRateLimitMiddleware({
       config: { limit: 30, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-report:', useUserKey: true,
+    }));
+    // Documents (0242): reading a page takes its own modest per-user bucket of 30 per window, AFTER the default one.
+    app.use('/api/hiku/documents', createRateLimitMiddleware({
+      config: { limit: 30, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-document:', useUserKey: true,
     }));
     const hikuDigestLimiter = createRateLimitMiddleware({
       config: { limit: 10, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-digest:', useUserKey: true,
@@ -732,6 +759,13 @@ export function createApp(opts: CreateAppOptions = {}) {
     });
     app.use(['/api/hiku/mine', '/api/hiku/attention', '/api/hiku/memories', '/api/hiku/my-agents'], hikuMineLimiter);
     app.use('/api/hiku/conversations/:id/agent', hikuMineLimiter);
+    // Reply feedback (thumbs up / down): pressing a thumb is one small write; the admin read is rarer.
+    const hikuFeedbackLimiter = createRateLimitMiddleware({
+      config: { limit: 60, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-feedback:', useUserKey: true,
+    });
+    app.put('/api/hiku/conversations/:id/messages/:messageId/rating', hikuFeedbackLimiter);
+    app.delete('/api/hiku/conversations/:id/messages/:messageId/rating', hikuFeedbackLimiter);
+    app.use('/api/hiku/feedback', hikuFeedbackLimiter);
     // R71: the Ashby writes (each after Confirm; 20 a day per account) take their own small bucket.
     app.use('/api/hiku/writes', createRateLimitMiddleware({
       config: { limit: 20, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-writes:', useUserKey: true,
@@ -824,6 +858,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Reads are viewer/interviewer+, library mutations admin-only, role scorecard
   // mutations interviewer-owns-own / admin-all (each guarded inside the router).
   app.use('/api/scorecards', scorecardsRouter);
+  // Structured Lexy bots, the builder (design v3, 3.2; dark: 404 `not_enabled` unless
+  // R1_STRUCTURED_BUILDER=on). Roles and ownership mirror Christy's agents inside the router.
+  app.use('/api/r1-bots', r1BotsRouter);
   app.use('/api/candidate-consent', candidateConsentRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/dashboard', dashboardRouter);
@@ -852,14 +889,20 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuActionsRouter(hiku));
     // S6: the JD upload; the same visibility gate inside.
     app.use('/api/hiku', createHikuAttachmentsRouter(hiku));
+    // M047: pasted pictures (upload and read); the same visibility gate inside, owner and active chat in every read.
+    app.use('/api/hiku', createHikuPicturesRouter(hiku));
     // S7: reports (card, CSV, print view) and the digest; the same visibility gate inside.
     app.use('/api/hiku', createHikuReportsRouter(hiku));
+    // Documents: the pages Hiku wrote, owner only (HIKU_DOCUMENTS_ENABLED); the same gate inside.
+    app.use('/api/hiku', createHikuDocumentsRouter(hiku));
     // M047 reads (R69): db.query and ashby.read; admins only, each on its own switch, the same gate inside.
     app.use('/api/hiku', createHikuReadsRouter(hiku));
     // M047 slice M: attention, memory and "My Hiku agents"; the same gate inside, owner in every query.
     app.use('/api/hiku', createHikuMineRouter(hiku));
     // R71: the two Ashby writes (each after Confirm, HIKU_ASHBY_WRITE_ENABLED) and the change log; admins only.
     app.use('/api/hiku', createHikuWritesRouter(hiku));
+    // M047: thumbs up / down on a reply, and the admin read of them; the same gate inside, owner in every query.
+    app.use('/api/hiku', createHikuFeedbackRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─

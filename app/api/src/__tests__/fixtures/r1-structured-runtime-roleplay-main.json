@@ -1,0 +1,1474 @@
+{
+  "about": "Role-play R1 requests recorded before slice S6 (structured Lexy bots). Written by r1-structured-runtime-roleplay.test.ts; do not edit by hand.",
+  "cases": {
+    "send": {
+      "status": 201,
+      "cache_control": "no-store",
+      "body": {
+        "id": "<uuid>",
+        "status": "invited",
+        "expires_at": "<iso>",
+        "join_url": "<secret>"
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "candidates",
+          "chain": [
+            [
+              "select",
+              "id,owner_id,status,decision_use_blocked_at"
+            ],
+            [
+              "eq",
+              "id",
+              "10000000-0000-4000-8000-0000000000b1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "roles",
+          "chain": [
+            [
+              "select",
+              "id"
+            ],
+            [
+              "eq",
+              "interview_kind",
+              "sales_r1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "rpc",
+          "fn": "r1_send_round",
+          "args": {
+            "p_candidate_id": "10000000-0000-4000-8000-0000000000b1",
+            "p_role_id": "10000000-0000-4000-8000-0000000000c1",
+            "p_created_by": "b3000000-0000-4000-8000-000000000001",
+            "p_link_token_digest": "<secret>",
+            "p_candidate_status_at_send": "new",
+            "p_expires_at": "<iso>"
+          }
+        }
+      ]
+    },
+    "send with r1_bot_id": {
+      "status": 201,
+      "cache_control": "no-store",
+      "body": {
+        "id": "<uuid>",
+        "status": "invited",
+        "expires_at": "<iso>",
+        "join_url": "<secret>"
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "candidates",
+          "chain": [
+            [
+              "select",
+              "id,owner_id,status,decision_use_blocked_at"
+            ],
+            [
+              "eq",
+              "id",
+              "10000000-0000-4000-8000-0000000000b1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "roles",
+          "chain": [
+            [
+              "select",
+              "id"
+            ],
+            [
+              "eq",
+              "interview_kind",
+              "sales_r1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "rpc",
+          "fn": "r1_send_round",
+          "args": {
+            "p_candidate_id": "10000000-0000-4000-8000-0000000000b1",
+            "p_role_id": "10000000-0000-4000-8000-0000000000c1",
+            "p_created_by": "b3000000-0000-4000-8000-000000000001",
+            "p_link_token_digest": "<secret>",
+            "p_candidate_status_at_send": "new",
+            "p_expires_at": "<iso>"
+          }
+        }
+      ]
+    },
+    "candidate rounds list": {
+      "status": 200,
+      "cache_control": null,
+      "body": {
+        "rounds": [
+          {
+            "id": "20000000-0000-4000-8000-0000000000a1",
+            "status": "invited",
+            "expires_at": "<iso>",
+            "attempts_allowed": 2,
+            "attempts_counted": 0,
+            "recommendation": null,
+            "overall": null,
+            "status_write": null,
+            "pending_reject_until": null,
+            "created_at": "<iso>",
+            "created_by": "b3000000-0000-4000-8000-000000000001",
+            "is_staff_dry_run": false,
+            "channel": "browser",
+            "result": null,
+            "attempts": []
+          }
+        ]
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "candidates",
+          "chain": [
+            [
+              "select",
+              "id,owner_id,status,decision_use_blocked_at"
+            ],
+            [
+              "eq",
+              "id",
+              "10000000-0000-4000-8000-0000000000b1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,pending_reject_until,consent_locale,created_at,created_by,channel,assessment_id"
+            ],
+            [
+              "eq",
+              "candidate_id",
+              "10000000-0000-4000-8000-0000000000b1"
+            ],
+            [
+              "order",
+              "created_at",
+              {
+                "ascending": false
+              }
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_attempts",
+          "chain": [
+            [
+              "select",
+              "session_id,round_id,attempt_number,counted,outcome,created_at"
+            ],
+            [
+              "in",
+              "round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ],
+            [
+              "order",
+              "attempt_number",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "order",
+              "created_at",
+              {
+                "ascending": true
+              }
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_recordings",
+          "chain": [
+            [
+              "select",
+              "session_id,round_id,status,layout,has_video,started_at_ms,duration_ms,camera_off_ms,degraded_at_ms,degraded_reason,failure_reason,delete_after,delete_requested_at,delete_reason,deleted_at,updated_at"
+            ],
+            [
+              "in",
+              "round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "call_sessions",
+          "chain": [
+            [
+              "select",
+              "id,interview_round_id,status,started_at,ended_at"
+            ],
+            [
+              "in",
+              "interview_round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consents",
+          "chain": [
+            [
+              "select",
+              "round_id,withdrawn_at,proof"
+            ],
+            [
+              "in",
+              "round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ],
+            [
+              "not",
+              "withdrawn_at",
+              "is",
+              null
+            ]
+          ]
+        }
+      ]
+    },
+    "interviews queue": {
+      "status": 200,
+      "cache_control": "no-store",
+      "body": {
+        "view": "to-review",
+        "sort": "oldest",
+        "page": 1,
+        "page_size": 25,
+        "total": 1,
+        "rounds": [
+          {
+            "id": "20000000-0000-4000-8000-0000000000a1",
+            "candidate_id": "10000000-0000-4000-8000-0000000000b1",
+            "candidate_name": "Ava Candidate",
+            "status": "invited",
+            "expires_at": "<iso>",
+            "attempts_allowed": 2,
+            "attempts_counted": 0,
+            "recommendation": null,
+            "overall": null,
+            "status_write": null,
+            "pending_reject_until": null,
+            "scores_withheld": false,
+            "is_staff_dry_run": false,
+            "created_at": "<iso>",
+            "attempts": [],
+            "channel": "browser",
+            "result": null,
+            "review_mark": null
+          }
+        ],
+        "counts": {
+          "in-progress": 1,
+          "reviewed": 1,
+          "all": 1,
+          "to-review": 1
+        },
+        "r1_deployed": true
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id,candidate_id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,pending_reject_until,consent_locale,created_at,channel,assessment_id,candidates!inner(name,decision_use_blocked_at),r1_review_marks(reviewed_at,reviewed_by,attempt_session_id)",
+              {
+                "count": "exact"
+              }
+            ],
+            [
+              "neq",
+              "consent_locale",
+              "en-IN-x-staff"
+            ],
+            [
+              "or",
+              "status.eq.completed,and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<iso>)))"
+            ],
+            [
+              "is",
+              "r1_review_marks",
+              null
+            ],
+            [
+              "is",
+              "candidates.decision_use_blocked_at",
+              null
+            ],
+            [
+              "order",
+              "created_at",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "order",
+              "id",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "range",
+              0,
+              24
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id,candidates!inner(name,decision_use_blocked_at),r1_review_marks(reviewed_at,reviewed_by,attempt_session_id)",
+              {
+                "count": "exact",
+                "head": true
+              }
+            ],
+            [
+              "neq",
+              "consent_locale",
+              "en-IN-x-staff"
+            ],
+            [
+              "in",
+              "status",
+              [
+                "invited",
+                "in_progress"
+              ]
+            ],
+            [
+              "gt",
+              "expires_at",
+              "<iso>"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id,candidates!inner(name,decision_use_blocked_at),r1_review_marks!inner(reviewed_at,reviewed_by,attempt_session_id)",
+              {
+                "count": "exact",
+                "head": true
+              }
+            ],
+            [
+              "neq",
+              "consent_locale",
+              "en-IN-x-staff"
+            ],
+            [
+              "or",
+              "status.eq.completed,and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<iso>)))"
+            ],
+            [
+              "is",
+              "candidates.decision_use_blocked_at",
+              null
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id,candidates!inner(name,decision_use_blocked_at),r1_review_marks(reviewed_at,reviewed_by,attempt_session_id)",
+              {
+                "count": "exact",
+                "head": true
+              }
+            ],
+            [
+              "neq",
+              "consent_locale",
+              "en-IN-x-staff"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_attempts",
+          "chain": [
+            [
+              "select",
+              "session_id,round_id,attempt_number,counted,outcome,created_at"
+            ],
+            [
+              "in",
+              "round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ],
+            [
+              "order",
+              "attempt_number",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "order",
+              "created_at",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "order",
+              "session_id",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "range",
+              0,
+              999
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_recordings",
+          "chain": [
+            [
+              "select",
+              "session_id,round_id,status,layout,has_video,started_at_ms,duration_ms,camera_off_ms,degraded_at_ms,degraded_reason,failure_reason,delete_after,delete_requested_at,delete_reason,deleted_at,updated_at"
+            ],
+            [
+              "in",
+              "round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ],
+            [
+              "order",
+              "session_id",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "range",
+              0,
+              999
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "call_sessions",
+          "chain": [
+            [
+              "select",
+              "id,interview_round_id,status,started_at,ended_at"
+            ],
+            [
+              "in",
+              "interview_round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ],
+            [
+              "order",
+              "id",
+              {
+                "ascending": true
+              }
+            ],
+            [
+              "range",
+              0,
+              999
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consents",
+          "chain": [
+            [
+              "select",
+              "round_id,withdrawn_at,proof"
+            ],
+            [
+              "in",
+              "round_id",
+              [
+                "20000000-0000-4000-8000-0000000000a1"
+              ]
+            ],
+            [
+              "not",
+              "withdrawn_at",
+              "is",
+              null
+            ]
+          ]
+        }
+      ]
+    },
+    "status": {
+      "status": 200,
+      "cache_control": "no-store",
+      "body": {
+        "round_status": "invited",
+        "expires_at": "<iso>",
+        "availability": "open",
+        "attempts_allowed": 2,
+        "attempts_remaining": 2,
+        "starts_remaining": 3,
+        "consent": {
+          "state": "required",
+          "template_version": "002"
+        },
+        "live_attempt": false,
+        "can_start": false,
+        "role_title": "Sales Program Advisor",
+        "format": {
+          "duration_minutes": 30,
+          "camera_required": true,
+          "microphone_required": true,
+          "interviewer": "ai",
+          "includes_role_play": true
+        },
+        "audience": "candidate"
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id, candidate_id, role_id, status, expires_at, attempts_allowed, attempts_counted, starts_used, consent_locale, channel"
+            ],
+            [
+              "eq",
+              "link_token_digest",
+              "<hex64>"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "r1_settings",
+          "chain": [
+            [
+              "select",
+              "enabled, paused, livekit_target"
+            ],
+            [
+              "eq",
+              "singleton",
+              true
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consent_templates",
+          "chain": [
+            [
+              "select",
+              "id, version, locale, title, body_md, required_consents"
+            ],
+            [
+              "eq",
+              "is_active",
+              true
+            ],
+            [
+              "order",
+              "version",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "call_sessions",
+          "chain": [
+            [
+              "select",
+              "id, candidate_id, status, external_call_id, interview_round_id, mode"
+            ],
+            [
+              "eq",
+              "interview_round_id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "in",
+              "status",
+              [
+                "created",
+                "waiting",
+                "in_progress"
+              ]
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "roles",
+          "chain": [
+            [
+              "select",
+              "title"
+            ],
+            [
+              "eq",
+              "id",
+              "10000000-0000-4000-8000-0000000000c1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consents",
+          "chain": [
+            [
+              "select",
+              "id, template_id, consents, granted_at"
+            ],
+            [
+              "eq",
+              "round_id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "is",
+              "withdrawn_at",
+              null
+            ],
+            [
+              "order",
+              "granted_at",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consents",
+          "chain": [
+            [
+              "select",
+              "proof, granted_at"
+            ],
+            [
+              "eq",
+              "round_id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "order",
+              "granted_at",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        }
+      ]
+    },
+    "browser start": {
+      "status": 201,
+      "cache_control": "no-store",
+      "body": {
+        "attempt_id": "<uuid>",
+        "attempt_number": 1,
+        "attempt_token": "<secret>",
+        "attempt_token_expires_at": "<iso>",
+        "nonce": "<secret>",
+        "rejoin": false
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id, candidate_id, role_id, status, expires_at, attempts_allowed, attempts_counted, starts_used, consent_locale, channel"
+            ],
+            [
+              "eq",
+              "link_token_digest",
+              "<hex64>"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "r1_settings",
+          "chain": [
+            [
+              "select",
+              "enabled, paused, livekit_target"
+            ],
+            [
+              "eq",
+              "singleton",
+              true
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consent_templates",
+          "chain": [
+            [
+              "select",
+              "id, version, locale, title, body_md, required_consents"
+            ],
+            [
+              "eq",
+              "is_active",
+              true
+            ],
+            [
+              "order",
+              "version",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consents",
+          "chain": [
+            [
+              "select",
+              "id, template_id, consents, granted_at"
+            ],
+            [
+              "eq",
+              "round_id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "is",
+              "withdrawn_at",
+              null
+            ],
+            [
+              "order",
+              "granted_at",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consent_templates",
+          "chain": [
+            [
+              "select",
+              "id, version, locale, title, body_md, required_consents, is_active"
+            ],
+            [
+              "eq",
+              "id",
+              "40000000-0000-4000-8000-0000000000d1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "rpc",
+          "fn": "r1_admit_attempt",
+          "args": {
+            "p_round_id": "20000000-0000-4000-8000-0000000000a1",
+            "p_nonce_digest": "<secret>"
+          }
+        }
+      ]
+    },
+    "browser start after a spent start": {
+      "status": 201,
+      "cache_control": "no-store",
+      "body": {
+        "attempt_id": "<uuid>",
+        "attempt_number": 1,
+        "attempt_token": "<secret>",
+        "attempt_token_expires_at": "<iso>",
+        "nonce": "<secret>",
+        "rejoin": false
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id, candidate_id, role_id, status, expires_at, attempts_allowed, attempts_counted, starts_used, consent_locale, channel"
+            ],
+            [
+              "eq",
+              "link_token_digest",
+              "<hex64>"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "r1_settings",
+          "chain": [
+            [
+              "select",
+              "enabled, paused, livekit_target"
+            ],
+            [
+              "eq",
+              "singleton",
+              true
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consent_templates",
+          "chain": [
+            [
+              "select",
+              "id, version, locale, title, body_md, required_consents"
+            ],
+            [
+              "eq",
+              "is_active",
+              true
+            ],
+            [
+              "order",
+              "version",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consents",
+          "chain": [
+            [
+              "select",
+              "id, template_id, consents, granted_at"
+            ],
+            [
+              "eq",
+              "round_id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "is",
+              "withdrawn_at",
+              null
+            ],
+            [
+              "order",
+              "granted_at",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consent_templates",
+          "chain": [
+            [
+              "select",
+              "id, version, locale, title, body_md, required_consents, is_active"
+            ],
+            [
+              "eq",
+              "id",
+              "40000000-0000-4000-8000-0000000000d1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "rpc",
+          "fn": "r1_admit_attempt",
+          "args": {
+            "p_round_id": "20000000-0000-4000-8000-0000000000a1",
+            "p_nonce_digest": "<secret>"
+          }
+        }
+      ]
+    },
+    "worker context": {
+      "status": 200,
+      "cache_control": null,
+      "body": {
+        "first_name": "Ava",
+        "round_id": "20000000-0000-4000-8000-0000000000a1",
+        "attempt_id": "30000000-0000-4000-8000-0000000000e1",
+        "attempt": {
+          "round_id": "20000000-0000-4000-8000-0000000000a1",
+          "attempt_number": 1,
+          "persona_id": "p1",
+          "persona_version": 1,
+          "persona_variant": "a",
+          "content_sha": "<hex64>"
+        },
+        "settings": {
+          "enabled": true,
+          "paused": false,
+          "advance_threshold": 65,
+          "hold_threshold": 45,
+          "livekit_target": "cloud"
+        },
+        "recording": {
+          "mode": "off"
+        }
+      },
+      "text": "{\"first_name\":\"Ava\",\"round_id\":\"20000000-0000-4000-8000-0000000000a1\",\"attempt_id\":\"30000000-0000-4000-8000-0000000000e1\",\"attempt\":{\"round_id\":\"20000000-0000-4000-8000-0000000000a1\",\"attempt_number\":1,\"persona_id\":\"p1\",\"persona_version\":1,\"persona_variant\":\"a\",\"content_sha\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},\"settings\":{\"enabled\":true,\"paused\":false,\"advance_threshold\":65,\"hold_threshold\":45,\"livekit_target\":\"cloud\"},\"recording\":{\"mode\":\"off\"}}",
+      "calls": [
+        {
+          "t": "from",
+          "table": "call_sessions",
+          "chain": [
+            [
+              "select",
+              "id,candidate_id,interview_round_id,status,external_call_id,mode"
+            ],
+            [
+              "eq",
+              "external_call_id",
+              "screening-30000000-0000-4000-8000-0000000000e1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "candidates",
+          "chain": [
+            [
+              "select",
+              "name"
+            ],
+            [
+              "eq",
+              "id",
+              "10000000-0000-4000-8000-0000000000b1"
+            ],
+            [
+              "single"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_attempts",
+          "chain": [
+            [
+              "select",
+              "round_id,attempt_number,persona_id,persona_version,persona_variant,content_sha"
+            ],
+            [
+              "eq",
+              "session_id",
+              "30000000-0000-4000-8000-0000000000e1"
+            ],
+            [
+              "single"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "r1_settings",
+          "chain": [
+            [
+              "select",
+              "enabled,paused,advance_threshold,hold_threshold,livekit_target"
+            ],
+            [
+              "eq",
+              "singleton",
+              true
+            ],
+            [
+              "single"
+            ]
+          ]
+        }
+      ]
+    },
+    "worker context with the capability": {
+      "status": 200,
+      "cache_control": null,
+      "body": {
+        "first_name": "Ava",
+        "round_id": "20000000-0000-4000-8000-0000000000a1",
+        "attempt_id": "30000000-0000-4000-8000-0000000000e1",
+        "attempt": {
+          "round_id": "20000000-0000-4000-8000-0000000000a1",
+          "attempt_number": 1,
+          "persona_id": "p1",
+          "persona_version": 1,
+          "persona_variant": "a",
+          "content_sha": "<hex64>"
+        },
+        "settings": {
+          "enabled": true,
+          "paused": false,
+          "advance_threshold": 65,
+          "hold_threshold": 45,
+          "livekit_target": "cloud"
+        },
+        "recording": {
+          "mode": "off"
+        }
+      },
+      "text": "{\"first_name\":\"Ava\",\"round_id\":\"20000000-0000-4000-8000-0000000000a1\",\"attempt_id\":\"30000000-0000-4000-8000-0000000000e1\",\"attempt\":{\"round_id\":\"20000000-0000-4000-8000-0000000000a1\",\"attempt_number\":1,\"persona_id\":\"p1\",\"persona_version\":1,\"persona_variant\":\"a\",\"content_sha\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},\"settings\":{\"enabled\":true,\"paused\":false,\"advance_threshold\":65,\"hold_threshold\":45,\"livekit_target\":\"cloud\"},\"recording\":{\"mode\":\"off\"}}",
+      "calls": [
+        {
+          "t": "from",
+          "table": "call_sessions",
+          "chain": [
+            [
+              "select",
+              "id,candidate_id,interview_round_id,status,external_call_id,mode"
+            ],
+            [
+              "eq",
+              "external_call_id",
+              "screening-30000000-0000-4000-8000-0000000000e1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "candidates",
+          "chain": [
+            [
+              "select",
+              "name"
+            ],
+            [
+              "eq",
+              "id",
+              "10000000-0000-4000-8000-0000000000b1"
+            ],
+            [
+              "single"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_attempts",
+          "chain": [
+            [
+              "select",
+              "round_id,attempt_number,persona_id,persona_version,persona_variant,content_sha"
+            ],
+            [
+              "eq",
+              "session_id",
+              "30000000-0000-4000-8000-0000000000e1"
+            ],
+            [
+              "single"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "r1_settings",
+          "chain": [
+            [
+              "select",
+              "enabled,paused,advance_threshold,hold_threshold,livekit_target"
+            ],
+            [
+              "eq",
+              "singleton",
+              true
+            ],
+            [
+              "single"
+            ]
+          ]
+        }
+      ]
+    },
+    "Meet exchange (admission)": {
+      "status": 202,
+      "cache_control": "no-store",
+      "body": {
+        "status": "preparing",
+        "retry_after_sec": 3,
+        "resume_token": "<secret>"
+      },
+      "text": null,
+      "calls": [
+        {
+          "t": "from",
+          "table": "r1_meet_bookings",
+          "chain": [
+            [
+              "select",
+              "id, status, round_id, session_id, objective_profile, ticket_not_before, ticket_expires_at, ticket_claimed_at"
+            ],
+            [
+              "eq",
+              "ticket_digest",
+              "<hex64>"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_rounds",
+          "chain": [
+            [
+              "select",
+              "id, candidate_id, role_id, status, expires_at, attempts_allowed, attempts_counted, starts_used, consent_locale, channel"
+            ],
+            [
+              "eq",
+              "id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "r1_settings",
+          "chain": [
+            [
+              "select",
+              "enabled, paused, livekit_target"
+            ],
+            [
+              "eq",
+              "singleton",
+              true
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consent_templates",
+          "chain": [
+            [
+              "select",
+              "id, version, locale, title, body_md, required_consents"
+            ],
+            [
+              "eq",
+              "is_active",
+              true
+            ],
+            [
+              "order",
+              "version",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consents",
+          "chain": [
+            [
+              "select",
+              "id, template_id, consents, granted_at"
+            ],
+            [
+              "eq",
+              "round_id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "is",
+              "withdrawn_at",
+              null
+            ],
+            [
+              "order",
+              "granted_at",
+              {
+                "ascending": false
+              }
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "from",
+          "table": "interview_round_consent_templates",
+          "chain": [
+            [
+              "select",
+              "id, version, locale, title, body_md, required_consents, is_active"
+            ],
+            [
+              "eq",
+              "id",
+              "40000000-0000-4000-8000-0000000000d1"
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "rpc",
+          "fn": "r1_meet_claim_ticket",
+          "args": {
+            "p_ticket_digest": "<hex64>",
+            "p_now": "<iso>"
+          }
+        },
+        {
+          "t": "from",
+          "table": "call_sessions",
+          "chain": [
+            [
+              "select",
+              "id, candidate_id, status, external_call_id, interview_round_id, mode"
+            ],
+            [
+              "eq",
+              "interview_round_id",
+              "20000000-0000-4000-8000-0000000000a1"
+            ],
+            [
+              "in",
+              "status",
+              [
+                "created",
+                "waiting",
+                "in_progress"
+              ]
+            ],
+            [
+              "limit",
+              1
+            ],
+            [
+              "maybeSingle"
+            ]
+          ]
+        },
+        {
+          "t": "rpc",
+          "fn": "r1_admit_attempt",
+          "args": {
+            "p_round_id": "20000000-0000-4000-8000-0000000000a1",
+            "p_nonce_digest": "<secret>"
+          }
+        },
+        {
+          "t": "rpc",
+          "fn": "r1_meet_bind_session",
+          "args": {
+            "p_booking_id": "70000000-0000-4000-8000-0000000000f2",
+            "p_session_id": "<uuid>",
+            "p_now": "<iso>"
+          }
+        }
+      ]
+    }
+  }
+}

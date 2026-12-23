@@ -96,7 +96,7 @@ export interface HikuTurnUser {
 }
 
 export type HikuEngineLog = (
-  event: 'guard_would_replace' | 'turn_retry' | 'session_rebuilt' | 'session_saved' | 'cost_baseline_unknown' | 'allowance_reading_missing' | 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved' | 'model_refused' | 'claims_replaced' | 'guard_repair' | 'grounding_removed',
+  event: 'guard_would_replace' | 'turn_retry' | 'session_rebuilt' | 'session_saved' | 'cost_baseline_unknown' | 'allowance_reading_missing' | 'turn_claimed' | 'turn_end' | 'step_end' | 'lease_lost' | 'halted' | 'engine_error' | 'guard_alert' | 'reconciled' | 'reconcile_unresolved' | 'model_refused' | 'claims_replaced' | 'guard_repair' | 'grounding_removed' | 'pictures_not_sent',
   fields: { turn_id?: string; conversation_id?: string; step?: number; code?: string; state?: string; duration_ms?: number; age_ms?: number; bytes?: number },
 ) => void;
 

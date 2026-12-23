@@ -15,9 +15,11 @@ import type { Read } from './consent.js';
 type Db = typeof supabase;
 
 export const LIVE_SESSION_STATUSES = ['created', 'waiting', 'in_progress'] as const;
+// The four pin columns (0233 §3, structured Lexy bots) ride in the same request: the admission
+// routes decide the pin step from them without a read of their own (lib/r1/structured/resolve.ts).
 const ROUND_COLUMNS =
   'id, candidate_id, role_id, status, expires_at, attempts_allowed, attempts_counted, starts_used, '
-  + 'consent_locale, channel';
+  + 'consent_locale, channel, r1_bot_id, r1_bot_version_id, r1_bot_resolved_at, r1_bot_tie_source';
 
 export interface RoundRow {
   id: string;
@@ -39,6 +41,15 @@ export interface RoundRow {
    * that lacks it reads as browser. Never returned to the candidate.
    */
   channel: string;
+  /**
+   * Structured Lexy bots (0233 §3): the round's bot (the tie before the pin, the bot after it), the
+   * pinned version, when it was pinned, and who tied it. All null on a role-play round, and absent on
+   * a row read before 0233. Never returned to the candidate.
+   */
+  r1_bot_id?: string | null;
+  r1_bot_version_id?: string | null;
+  r1_bot_resolved_at?: string | null;
+  r1_bot_tie_source?: string | null;
 }
 
 /** Look a round up by the link token the candidate holds. Digest only; no plaintext. */
