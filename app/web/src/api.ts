@@ -214,6 +214,22 @@ import type {
   WhatsappStaffReplyState,
   WhatsappStaffReplySwitchResult,
 } from './lib/whatsapp-staff-reply-types';
+import type {
+  KnowledgeCheckBody,
+  KnowledgeCheckResult,
+  KnowledgeHistory,
+  KnowledgeItemEdit,
+  KnowledgeItemList,
+  KnowledgeItemResponse,
+  KnowledgeItemWrite,
+  KnowledgeOverview,
+  KnowledgeQuestionList,
+  KnowledgeQuestionWords,
+  KnowledgeSettings,
+  KnowledgeSettingsWrite,
+  KnowledgeTryRequest,
+  KnowledgeTryResponse,
+} from './lib/bot-knowledge-types';
 
 export { ApiError };
 
@@ -1105,6 +1121,68 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ on, expected_version: expectedVersion }),
     }),
+
+  // ── M057: Bot knowledge (/bot-knowledge). Admin only until an admin turns on "Let TAs use this page";
+  // the API checks every call again. ──
+  getBotKnowledgeOverview: (signal?: AbortSignal) =>
+    request<KnowledgeOverview>('/api/bot-knowledge/overview', { signal }),
+  listBotKnowledgeItems: (q: { bot?: 'christy' | 'lexy'; job?: string; archived?: boolean }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (q.bot) qs.set('bot', q.bot);
+    if (q.job) qs.set('job', q.job);
+    if (q.archived) qs.set('archived', '1');
+    const query = qs.toString();
+    return request<KnowledgeItemList>(`/api/bot-knowledge/items${query ? `?${query}` : ''}`, { signal });
+  },
+  createBotKnowledgeItem: (body: KnowledgeItemWrite) =>
+    request<KnowledgeItemResponse>('/api/bot-knowledge/items', { method: 'POST', body: JSON.stringify(body) }),
+  editBotKnowledgeItem: (id: string, body: KnowledgeItemEdit) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  makeBotKnowledgeItemLive: (id: string, expectedVersion: number) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}/live`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  archiveBotKnowledgeItem: (id: string, expectedVersion: number) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  restoreBotKnowledgeItem: (id: string, revisionId: string, expectedVersion: number) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ revision_id: revisionId, expected_version: expectedVersion }),
+    }),
+  getBotKnowledgeItemHistory: (id: string, cursor?: string | null, signal?: AbortSignal) =>
+    request<KnowledgeHistory>(
+      `/api/bot-knowledge/items/${encodeURIComponent(id)}/history${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { signal },
+    ),
+  getBotKnowledgeHistory: (cursor?: string | null, signal?: AbortSignal) =>
+    request<KnowledgeHistory>(`/api/bot-knowledge/history${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, { signal }),
+  checkBotKnowledgeText: (body: KnowledgeCheckBody, signal?: AbortSignal) =>
+    request<KnowledgeCheckResult>('/api/bot-knowledge/check', { method: 'POST', body: JSON.stringify(body), signal }),
+  listBotKnowledgeQuestions: (q: { bot?: 'christy' | 'lexy'; job?: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (q.bot) qs.set('bot', q.bot);
+    if (q.job) qs.set('job', q.job);
+    const query = qs.toString();
+    return request<KnowledgeQuestionList>(`/api/bot-knowledge/questions${query ? `?${query}` : ''}`, { signal });
+  },
+  getBotKnowledgeQuestionWords: (id: string, signal?: AbortSignal) =>
+    request<KnowledgeQuestionWords>(`/api/bot-knowledge/questions/${encodeURIComponent(id)}/words`, { signal }),
+  dismissBotKnowledgeQuestion: (id: string) =>
+    request<{ ok: true }>(`/api/bot-knowledge/questions/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  saveBotKnowledgeSettings: (body: KnowledgeSettingsWrite) =>
+    request<{ settings: KnowledgeSettings }>('/api/bot-knowledge/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  tryBotKnowledge: (body: KnowledgeTryRequest, signal?: AbortSignal) =>
+    request<KnowledgeTryResponse>('/api/bot-knowledge/try', { method: 'POST', body: JSON.stringify(body), signal }),
 
   getAshbyScopedReviewWorkflow: (applicationLinkId: string) =>
     request<AshbyCandidateWorkflowResponse>(

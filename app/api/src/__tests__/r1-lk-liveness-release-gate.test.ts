@@ -463,9 +463,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // three bodies it re-declares, its send, check, hand back and switch, and the two apply
     // actions it re-declares (whatsapp-staff-reply-migration.test.ts), then 0235 (the WhatsApp
     // simulation fixes) appends two: the chat claim and the apply action it re-declares
-    // (whatsapp-sim-fixes-migration.test.ts), and nothing else follows.
+    // (whatsapp-sim-fixes-migration.test.ts), then 0238 (M057, Bot knowledge) appends three for
+    // new functions only: the Christy read, make live and the settings write
+    // (whatsapp-knowledge-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
-      3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2);
+      3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -546,6 +548,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_lexy_apply_action',
       'whatsapp_chat_claim',
       'whatsapp_apply_action',
+      'whatsapp_knowledge_for_thread',
+      'whatsapp_knowledge_make_live',
+      'whatsapp_knowledge_settings_write',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

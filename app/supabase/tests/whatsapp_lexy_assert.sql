@@ -869,7 +869,8 @@ begin
       and not has_table_privilege('authenticated', 'screening_v2.' || r.relname, 'select'));
     n := n + 1;
   end loop;
-  perform _wl.ok(s, 'twelve_tables', n = 12, n::text);
+  -- 0238 (Bot knowledge) adds four: whatsapp_knowledge_items, _revisions, _settings, _events.
+  perform _wl.ok(s, 'twelve_tables', n = 12 + 4, n::text);
   for r in select p.oid::regprocedure as f, p.prosecdef, p.proconfig from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
             where ns.nspname = 'screening_v2' and (p.proname like 'whatsapp\_lexy%' or p.proname in (
               'set_whatsapp_lexy_switch', 'whatsapp_route_open_thread', 'whatsapp_thread_open', 'whatsapp_answers_write',
@@ -883,18 +884,26 @@ begin
       and not has_function_privilege('anon', r.f, 'execute') and not has_function_privilege('authenticated', r.f, 'execute'));
   end loop;
   -- No number, name, email, Meta id or text outside the chat body and the approved answers.
+  -- 0238 (Bot knowledge): the staff-written knowledge items and their history hold question and body text
+  -- (a table check refuses a link, an email or a phone number; no candidate's words are copied in).
   perform _wl.ok(s, 'no_pii_columns', not exists (
     select 1 from information_schema.columns
      where table_schema = 'screening_v2' and table_name like 'whatsapp\_%'
        and (column_name ~ '(phone|e164|name|wa_id|wamid|text|message_body|email)'
-            or (column_name = 'body' and table_name <> 'whatsapp_chat_messages')
-            or (column_name in ('question', 'answer') and table_name not in ('whatsapp_answers', 'whatsapp_threads')))
+            or (column_name = 'body' and table_name not in ('whatsapp_chat_messages', 'whatsapp_knowledge_items',
+                                                            'whatsapp_knowledge_revisions'))
+            or (column_name in ('question', 'answer') and table_name not in ('whatsapp_answers', 'whatsapp_threads',
+                                                                            'whatsapp_knowledge_items',
+                                                                            'whatsapp_knowledge_revisions')))
        and column_name not in ('switch_name')),
     (select string_agg(table_name || '.' || column_name, ', ') from information_schema.columns
       where table_schema = 'screening_v2' and table_name like 'whatsapp\_%'
         and (column_name ~ '(phone|e164|name|wa_id|wamid|text|message_body|email)'
-             or (column_name = 'body' and table_name <> 'whatsapp_chat_messages')
-             or (column_name in ('question', 'answer') and table_name not in ('whatsapp_answers', 'whatsapp_threads')))
+             or (column_name = 'body' and table_name not in ('whatsapp_chat_messages', 'whatsapp_knowledge_items',
+                                                             'whatsapp_knowledge_revisions'))
+             or (column_name in ('question', 'answer') and table_name not in ('whatsapp_answers', 'whatsapp_threads',
+                                                                             'whatsapp_knowledge_items',
+                                                                             'whatsapp_knowledge_revisions')))
         and column_name <> 'switch_name'));
   perform _wl.ok(s, 'digests_only', not exists (select 1 from screening_v2.whatsapp_control, unnest(lexy_test_digests) d
                                                  where d !~ '^[0-9a-f]{64}$'));

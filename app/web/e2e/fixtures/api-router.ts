@@ -53,6 +53,7 @@ import { fixtureDef } from './rubric';
 import { hikuRoutes } from './hiku';
 import { whatsappRoutes } from './whatsapp';
 import { bucketRoutes } from './buckets';
+import { botKnowledgeRoutes } from './bot-knowledge';
 
 export interface MockRequest {
   method: string;
@@ -1026,6 +1027,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   ...whatsappRoutes(),
   // Candidate buckets: both reads answer 404 until a spec enables them (buckets.ts).
   ...bucketRoutes(),
+  // M057: Bot knowledge. `GET /api/bot-knowledge/overview` answers `{armed: false}` by default (the admin
+  // shell reads it), so every existing spec keeps today's sidebar; bot-knowledge.e2e.ts arms it per page.
+  ...botKnowledgeRoutes(),
 
   // ── Scorecards: metric library ("Scorebar") + role scorecards ──────
   ['GET', '/api/scorecards/metrics', (_r, db) => ok(db.metrics)],

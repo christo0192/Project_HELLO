@@ -61,6 +61,8 @@ import { fetchThroughCache, useAppQueryClient } from '../lib/query/scope';
 import { routePrefetchTask } from '../lib/query/route-prefetch';
 import { hikuEnabledFor } from '../lib/hiku/flag';
 import { calibrationEnabledFor } from '../lib/calibration';
+import { useBotKnowledgeArmed } from '../lib/bot-knowledge';
+import { BotKnowledgeIcon } from './bot-knowledge/BotKnowledgeIcon';
 import {
   Brand,
   BriefcaseIcon,
@@ -258,6 +260,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/buckets/, 'Buckets'],
   [/^\/interviews\/meet-bookings/, 'Meet bookings'],
   [/^\/roles/, 'Agents'],
+  [/^\/bot-knowledge/, 'Bot knowledge'],
   [/^\/phone-calendar/, 'Phone calendar'],
   [/^\/whatsapp/, 'WhatsApp'],
   [/^\/ashby-mission-control/, 'Ashby Live Jobs'],
@@ -288,6 +291,7 @@ const PAGE_TITLES: Array<[RegExp, string]> = [
   [/^\/sessions\//, 'Session'],
   [/^\/screening\//, 'Screening'],
   [/^\/roles/, 'Agents'],
+  [/^\/bot-knowledge/, 'Bot knowledge'],
   [/^\/phone-calendar/, 'Phone calendar'],
   [/^\/whatsapp/, 'WhatsApp'],
   [/^\/ashby-mission-control/, 'Ashby Live Jobs'],
@@ -354,6 +358,9 @@ export function Layout() {
   const showHiku = hikuEnabledFor(me);
   // 0206: the Calibration item only when /api/me says so (absent = off), for staff interviewers and admins.
   const showCalibration = calibrationEnabledFor(me);
+  // M057: Bot knowledge, for admins only, while the API answers `armed: true` (an interviewer's and a
+  // viewer's shell make no request: rulings 00:30, the interviewer sidebar stays as it is).
+  const showBotKnowledge = useBotKnowledgeArmed(role) === true;
   // The chat fills the sheet edge to edge (its own columns carry the padding).
   const fullBleed = showHiku && location.pathname.startsWith('/ask-hiku');
   // M045 S14 (design 4c): a sidebar link warms its route (chunk and first reads) after 100 ms of hover or
@@ -549,6 +556,15 @@ export function Layout() {
               icon={<BriefcaseIcon className="h-4 w-4" />}
               onNavigate={closeDrawer}
             />
+            {/* M057: no prefetch entry (no `onIntent`): its reads are read on visit only. */}
+            {showBotKnowledge && (
+              <NavLinkItem
+                to="/bot-knowledge"
+                label="Bot knowledge"
+                icon={<BotKnowledgeIcon className="h-4 w-4" />}
+                onNavigate={closeDrawer}
+              />
+            )}
           </NavGroup>
 
           {/*
