@@ -272,9 +272,43 @@ describe('M057 quality round: one item answering two questions', () => {
     expect(out.messages).toEqual([{ by: 'bot', kind: 'chat', text: `As I mentioned: ${K1}` }]);
     // Lexy's settle does the same with knowledge, and swaps to the no-detail line without it (as before).
     const input = { job: { title: 'Inside Sales Associate', description: '' }, inviteStatus: 'not_booked' as const, approvedAnswers: [],
-      chat: [{ from: 'candidate' as const, text: 'Which language?' }, { from: 'lexy' as const, text: 'It is in English.' }, { from: 'candidate' as const, text: 'So not Hindi?' }] };
+      chat: [{ from: 'candidate' as const, text: 'Which language?' }, { from: 'lexy' as const, text: 'The interview is in English.' }, { from: 'candidate' as const, text: 'So not Hindi?' }] };
     const kn = { items: [{ id: id(5), heading: 'the_interview' as const, question: null, text: 'The interview is in English.' }], payText: null, payItemId: null, website: null };
-    expect(settleArgs({ kind: 'reply', text: 'It is in English.' }, { ...input, knowledge: kn })).toEqual({ kind: 'reply', text: 'As I mentioned: It is in English.', action: null, topic: null });
-    expect(settleArgs({ kind: 'reply', text: 'It is in English.' }, input).kind).toBe('unknown');
+    expect(settleArgs({ kind: 'reply', text: 'The interview is in English.' }, { ...input, knowledge: kn })).toEqual({ kind: 'reply', text: 'As I mentioned: The interview is in English.', action: null, topic: null });
+    expect(settleArgs({ kind: 'reply', text: 'The interview is in English.' }, input).kind).toBe('unknown');
+    // Review fix round (quality M3): a repeat that is not the item's own words is swapped as before.
+    const own = { ...input, chat: [input.chat[0]!, { from: 'lexy' as const, text: 'It is in English.' }, input.chat[2]!] };
+    expect(settleArgs({ kind: 'reply', text: 'It is in English.' }, { ...own, knowledge: kn }).kind).toBe('unknown');
+  });
+});
+
+describe('M057 review fix round (quality): Try it shows what the workers do', () => {
+  it('B1: a deposit question gets the model\'s words, no Pay line, pay_asked false and pay_code not_asked', async () => {
+    const read: Json = { ...ANSWER, pay_allowed: true, items: [...(ANSWER.items as unknown[]), { id: id(3), heading: 'pay', kind: 'note', question: null, text: 'Fixed pay is 4.5 LPA.', is_pay: true }] };
+    for (const t of ['Is there a 1 lakh security deposit?', 'Kya 1 lakh deposit dena padega?']) {
+      const out = await runKnowledgeTry({ ...REQ, chat: [{ from: 'candidate', text: t }] }, {
+        store: onlyTryItems(read).store, runner: runnerAnswering({ action: 'reply', reply: 'No, we never ask for any deposit or fee.' }).runner, log: () => undefined,
+      });
+      if ('error' in out) throw new Error('unexpected');
+      expect([t, out.messages]).toEqual([t, [{ by: 'bot', kind: 'chat', text: 'No, we never ask for any deposit or fee.' }]]);
+      expect([out.pay_asked, out.pay_code, out.pay_item_id]).toEqual([false, 'not_asked', null]);
+    }
+  });
+
+  it('M3: a repeated "not able to confirm" is swapped and listed; a repeated item sentence goes after the lead', async () => {
+    const one: Json = { ...ANSWER, items: [(ANSWER.items as unknown[])[0]] };
+    const NOT = "I'm not able to confirm that right now.";
+    const out = await runKnowledgeTry({ ...REQ, chat: [{ from: 'candidate', text: 'Is there a bond?' }, { from: 'bot', text: NOT }, { from: 'candidate', text: 'Is there a notice period?' }] }, {
+      store: onlyTryItems(one).store, runner: runnerAnswering({ action: 'reply', reply: NOT }).runner, log: () => undefined,
+    });
+    if ('error' in out) throw new Error('unexpected');
+    expect(out.messages.map((m) => m.text).join(' ')).not.toContain('As I mentioned');
+    expect(out.messages.map((m) => m.text)).not.toContain(NOT);
+    expect(out.would_list_question).toBe(true);
+    const item = await runKnowledgeTry({ ...REQ, chat: [{ from: 'candidate', text: 'Where is it?' }, { from: 'bot', text: 'The office is in HSR Layout, Bengaluru.' }, { from: 'candidate', text: 'Which area exactly?' }] }, {
+      store: onlyTryItems(one).store, runner: runnerAnswering({ action: 'reply', reply: 'The office is in HSR Layout, Bengaluru.' }).runner, log: () => undefined,
+    });
+    if ('error' in item) throw new Error('unexpected');
+    expect(item.messages[0]!.text).toBe('As I mentioned: The office is in HSR Layout, Bengaluru.');
   });
 });

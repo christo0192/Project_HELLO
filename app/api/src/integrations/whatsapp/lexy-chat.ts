@@ -37,7 +37,8 @@ import {
   WHATSAPP_CHAT_MAX_TOKENS,
   asciiDigits,
   asksForPay,
-  asksOnlyForPay,
+  payOnlyTurn,
+  websiteAgain,
   bareAmounts,
   chatErrorCode,
   clampChatTimeout,
@@ -285,6 +286,7 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
     if (text === '') continue;
     chat.push({ from: m.from, text });
   }
+  // Known limit (review fix round m1): the Pay line goes "once" per this window of the last 10 messages.
   const recent = chat.slice(-MAX_CHAT_MESSAGES);
   const last = recent[recent.length - 1];
   if (!last || last.from !== 'candidate') return { code: 'no_candidate_text' };
@@ -647,7 +649,7 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
   const polished = withoutBelowResult(await proposeLexyReplyUnpolished(input, deps, turn), input);
   let result: LexyChatResult = polished;
   try {
-    if (turn.p !== undefined && turn.p.knowledge !== undefined) result = finishLexyKnowledgeTurn(polished, turn.p);
+    if (turn.p !== undefined && turn.p.knowledge !== undefined) result = finishLexyKnowledgeTurn(polished, turn.p, turn.website);
   } catch {
     result = polished;
   }
@@ -684,7 +686,7 @@ function withoutBelowResult(result: LexyChatResult, input: LexyChatInput): LexyC
 const GENUINE_ASK = /\b(?:scam|fake|fraud|genuine|legit|legitimate|real|safe|trust\w*|asli|farzi|suspicious|fishy|phishing|verify)\b|\u092b\u094d\u0930\u0949\u0921|\u0927\u094b\u0916\u093e|\u0905\u0938\u0932\u0940|\u092b\u0930\u094d\u091c\u0940/i;
 
 /** M057: Lexy's result with the code-written pay and website lines (a send_link stays one: the link follows). */
-function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared): LexyChatResult {
+function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared, askedWebsite = false): LexyChatResult {
   const k = p.knowledge;
   if (k === undefined) return core;
   const pay = p.payTurn && k.payText !== null;
@@ -693,6 +695,11 @@ function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared): LexyChatRes
   // A confirmation (not interested, stop) is the candidate's decision: never replaced.
   if (core.kind === 'confirm') return core;
   if (!pay && !site) {
+    // Review fix round (quality m2): asked for the website again after its line went: no "the address follows".
+    if (askedWebsite && core.kind === 'reply' && k.website !== null) {
+      const again = websiteAgain(core.text, chatLanguageOf(p.latest), k.website);
+      if (again !== null) return again;
+    }
     // Fix round (review B2): pay asked again right after the line went: her words, or a short pointer.
     if (p.payMode !== 'sent' || !asksForPay(p.latest) || (core.kind !== 'unknown' && core.kind !== 'reply')) return core;
     return { kind: 'reply', text: withPayPointer(core.text ?? null, chatLanguageOf(p.latest)) };
@@ -713,7 +720,8 @@ function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared): LexyChatRes
   }
   const raw = core.kind === 'reply' ? core.text : core.kind === 'send_link' || core.kind === 'unknown' ? (core.text ?? null) : null;
   // Quality round: a message about pay alone gets the pay line alone; with the website line, no "I can't share a link".
-  const words = pay && asksOnlyForPay(p.latest) ? null : site ? withoutLinkRefusal(raw, language) : raw;
+  // Review fix round (quality M1): every candidate message since her last one is about pay alone.
+  const words = pay && payOnlyTurn(p.chat) ? null : site ? withoutLinkRefusal(raw, language) : raw;
   const text = joinKnowledgeLines(
     words,
     pay ? k.payText : null,

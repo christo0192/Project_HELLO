@@ -370,3 +370,101 @@ describe('M057 quality round: pay-only questions with a greeting, and no "cannot
       .toEqual({ kind: 'reply', text: `Booking page par aap apna time chun sakte hain. ${PAY}`, pay: true });
   });
 });
+
+describe('M057 review fix round (quality B1): a deposit, fee or loan question is no pay question', () => {
+  const payK = k({ payText: PAY, payItemId: id(41) });
+  const HONEST = 'No, we never ask for any deposit or fee.';
+  const notPay = [
+    'Is there a 1 lakh security deposit?', 'Do I have to pay 2 lakh for training?', 'Kya 1 lakh deposit dena padega?',
+    'I have a 2 lakh education loan, is the training free?', 'Mere 50 lakh followers hain, kya main apply kar sakta hoon?',
+  ];
+  const pay = ['Is the salary between 3 and 5 lakh?', 'kitna package milega, 4 lakh?', 'What is the salary?', 'Is it 4 lakh per annum?'];
+
+  it('asksForPay: false on the fee, deposit and loan messages, true on real salary asks with lakh', () => {
+    for (const t of notPay) expect([t, asksForPay(t)]).toEqual([t, false]);
+    for (const t of pay) expect([t, asksForPay(t)]).toEqual([t, true]);
+  });
+
+  it('both bots: the model\'s answer goes, with no Pay line, on a deposit or fee question', async () => {
+    for (const t of notPay.slice(0, 4)) {
+      const c = await proposeChatReply(christy(t, payK), { runner: answering({ action: 'reply', reply: HONEST }) });
+      expect([t, c]).toEqual([t, { kind: 'reply', text: HONEST }]);
+      const l = await proposeLexyReply(lexy(t, payK), { runner: answering({ action: 'reply', reply: HONEST }) });
+      expect([t, l]).toEqual([t, { kind: 'reply', text: HONEST }]);
+    }
+  });
+
+  it('both bots: a real salary ask with lakh still gets the Pay line', async () => {
+    for (const t of pay.slice(0, 3)) {
+      const c = await proposeChatReply(christy(t, payK), { runner: answering({ action: 'reply', reply: 'Good question!' }) });
+      expect([t, c.kind === 'reply' ? c.pay : null]).toEqual([t, true]);
+      expect(c.kind === 'reply' ? c.text : '').toContain(PAY);
+      const l = await proposeLexyReply(lexy(t, payK), { runner: answering({ action: 'reply', reply: 'Good question!' }) });
+      expect([t, l.kind === 'reply' ? l.pay : null]).toEqual([t, true]);
+      expect(l.kind === 'reply' ? l.text : '').toContain(PAY);
+    }
+  });
+});
+
+describe('M057 review fix round (quality M1): pay-only only when every message since her last one is', () => {
+  const SHIFT = 'Shifts are 10 AM to 7 PM.';
+  const payK = k({ payText: PAY, payItemId: id(42), items: [item(44, SHIFT, 'timings')] });
+  it('"What are the shift timings?" then "And salary kitna hai?": her shift answer stays and the Pay line follows (both bots)', async () => {
+    const c = christy('x', payK);
+    const cIn: ChatInput = { ...c, chat: [c.chat[0]!, { from: 'candidate', text: 'What are the shift timings?' }, { from: 'candidate', text: 'And salary kitna hai?' }] };
+    expect(await proposeChatReply(cIn, { runner: answering({ action: 'reply', reply: SHIFT }) })).toEqual({ kind: 'reply', text: `${SHIFT} ${PAY}`, pay: true });
+    const l = lexy('x', payK);
+    const lIn: LexyChatInput = { ...l, chat: [l.chat[0]!, { from: 'candidate', text: 'What are the shift timings?' }, { from: 'candidate', text: 'And salary kitna hai?' }] };
+    expect(await proposeLexyReply(lIn, { runner: answering({ action: 'reply', reply: SHIFT }) })).toEqual({ kind: 'reply', text: `${SHIFT} ${PAY}`, pay: true });
+    // One pay-only message (or a greeting before it) is still pay-only.
+    const hi: ChatInput = { ...c, chat: [c.chat[0]!, { from: 'candidate', text: 'Hi' }, { from: 'candidate', text: 'What is the salary?' }] };
+    expect(await proposeChatReply(hi, { runner: answering({ action: 'reply', reply: SHIFT }) })).toEqual({ kind: 'reply', text: PAY, pay: true });
+  });
+});
+
+describe('M057 review fix round (quality M2): on a Call me now turn a number is the call length only in a length sentence', () => {
+  const kText = 'The phone call takes about 10 minutes.';
+  const TAP = { ...CALL, tap: true };
+  it('when the call comes is refused again; how long it takes passes on a knowledge turn', () => {
+    expect(filterReply('I am calling you 10 minutes from now.', HOURS, JD, TAP, undefined, kText)).toBe('filter_time');
+    expect(filterReply('Your call comes 10 minutes from now.', HOURS, JD, TAP, undefined, kText)).toBe('filter_time');
+    expect(filterReply('The phone call takes about 10 minutes.', HOURS, JD, TAP, undefined, kText)).toBeNull();
+    // Without knowledge, as on main.
+    expect(filterReply('The phone call takes about 10 minutes.', HOURS, JD, TAP)).toBe('filter_time');
+    expect(filterReply('I am calling you 10 minutes from now.', HOURS, JD, TAP)).toBe('filter_time');
+    // Not a tap turn, with knowledge: the length passes, a time for the call does not.
+    expect(filterReply('The phone call takes about 10 minutes.', HOURS, JD, CALL, undefined, kText)).toBeNull();
+    expect(filterReply('Your call comes 10 minutes from now.', HOURS, JD, CALL, undefined, kText)).toBe('filter_time');
+  });
+});
+
+describe('M057 review fix round (quality m2): the website asked again after its line went', () => {
+  const siteK = k({ website: SITE, items: [item(43, 'The office is in HSR Layout, Bengaluru.', 'location')] });
+  const withLine = (latest: string) => [{ from: 'candidate' as const, text: 'Website?' }, { text: `${websiteLine('en', SITE)}` }, { from: 'candidate' as const, text: latest }];
+  it('both bots: "the system will send the address after this message" goes; nothing left: the website line again', async () => {
+    const c = christy('x', siteK);
+    const cIn: ChatInput = { ...c, chat: withLine('Is this genuine?').map((m) => ('from' in m ? m : { from: 'christy' as const, text: m.text })) };
+    expect(await proposeChatReply(cIn, { runner: answering({ action: 'website', reply: 'Yes, it is genuine. The system will send you the official address after this message.' }) }))
+      .toEqual({ kind: 'reply', text: 'Yes, it is genuine.' });
+    expect(await proposeChatReply(cIn, { runner: answering({ action: 'website', reply: 'The system will send you the official address after this message.' }) }))
+      .toEqual({ kind: 'reply', text: websiteLine('en', SITE), website: true });
+    const l = lexy('x', siteK);
+    const lIn: LexyChatInput = { ...l, chat: withLine('Is this genuine?').map((m) => ('from' in m ? m : { from: 'lexy' as const, text: m.text })) };
+    expect(await proposeLexyReply(lIn, { runner: answering({ action: 'website', reply: 'Yes, it is genuine. The system will send you the official address after this message.' }) }))
+      .toEqual({ kind: 'reply', text: 'Yes, it is genuine.' });
+    expect(await proposeLexyReply(lIn, { runner: answering({ action: 'website', reply: 'The system will share the official address next.' }) }))
+      .toEqual({ kind: 'reply', text: websiteLine('en', SITE), website: true });
+  });
+});
+
+describe('M057 review fix round (quality m3): more "later" promises, on knowledge turns only', () => {
+  const kText = 'The office is in HSR Layout, Bengaluru.';
+  it('refused with knowledge for both bots; Christy without knowledge as before', () => {
+    for (const t of ['You will hear from us within 2 days.', 'We usually respond within a week.', 'Salary ki details call pe milegi.']) {
+      expect([t, filterReply(t, HOURS, JD, CALL, undefined, kText)]).toEqual([t, 'filter_promise']);
+      expect([t, filterLexyReply(t, { jobDescription: JD, knowledge: [kText] })]).toEqual([t, 'filter_promise']);
+    }
+    expect(filterReply('We usually respond within a week.', HOURS, JD, CALL)).toBeNull();
+    expect(filterReply('Salary ki details call pe milegi.', HOURS, JD, CALL)).toBeNull();
+  });
+});
