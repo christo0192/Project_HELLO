@@ -22,10 +22,14 @@ function jobs(text) {
 }
 const graph = jobs(workflow);
 const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch', 'hiku-brain', 'accent-scorer'];
+// The order of the jobs in the file. accent-scorer sits before r1-watch because the watcher's own structure test
+// reads everything from `r1-watch:` to the verdict job as the watcher job; a job placed between them would be
+// judged by the watcher's install rules.
+const fileOrder = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'accent-scorer', 'r1-watch', 'hiku-brain'];
 
 function assertGraph(text) {
   const graph = jobs(text);
-  assert.deepEqual(Object.keys(graph), [...required, 'quality']);
+  assert.deepEqual(Object.keys(graph), [...fileOrder, 'quality']);
   assert.match(text, /^name: Quality$/m);
   for (const name of required) {
     if (name === 'voice-union') assert.match(graph[name], /^    if: always\(\)$/m);

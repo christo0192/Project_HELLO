@@ -579,6 +579,49 @@ jobs:
         if: steps.scope.outputs.voice_tests != 'skip'
         run: python3 scripts/voice-test-shards.py verify --artifacts /tmp/voice-evidence
 
+  # Accent scorer (app/accent-scorer, M060). The full runtime pins are installed exactly as the image
+  # installs them (PyTorch CPU from the PyTorch index only, --no-deps; everything else hashed from PyPI),
+  # then ruff and the tests. The tests use a FAKE encoder (no model weights, no network) and the real
+  # engines on synthetic audio (PyAV, the Silero VAD bundled with faster-whisper, Praat);
+  # ACCENT_SCORER_REQUIRE_HEAVY=1 makes a missing engine fail instead of skip, and the log is refused if
+  # anything was skipped.
+  accent-scorer:
+    name: quality-accent-scorer
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out scorer sources
+        uses: actions/checkout@v4
+      - name: Set up scorer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Download cache only: a fresh venv and pip resolution still run every time.
+      - name: Cache scorer dependency downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-${{ runner.arch }}-accent-scorer-pip-${{ hashFiles('app/accent-scorer/requirements*.txt') }}
+      - name: Install scorer dependencies (fully pinned, PyTorch CPU index for torch only)
+        run: |
+          python -m venv /tmp/accent-scorer-venv
+          /tmp/accent-scorer-venv/bin/pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/accent-scorer/requirements-torch.txt
+          /tmp/accent-scorer-venv/bin/pip install --require-hashes -r app/accent-scorer/requirements.txt
+          /tmp/accent-scorer-venv/bin/pip install --require-hashes -r app/accent-scorer/requirements-test.txt
+      - name: The pinned torch and transformers import together
+        run: /tmp/accent-scorer-venv/bin/python -c "import torch, transformers; assert torch.__version__ == '2.16.0+cpu', torch.__version__; assert transformers.__version__ == '5.27.1', transformers.__version__"
+      - name: Lint the scorer (ruff)
+        working-directory: app/accent-scorer
+        run: /tmp/accent-scorer-venv/bin/ruff check .
+      - name: Test the scorer (fake encoder, real engines, no skips)
+        working-directory: app/accent-scorer
+        env:
+          ACCENT_SCORER_REQUIRE_HEAVY: "1"
+        run: |
+          /tmp/accent-scorer-venv/bin/python -m pytest -p no:cacheprovider -ra > /tmp/accent-scorer-test.log 2>&1 || { cat /tmp/accent-scorer-test.log; exit 1; }
+          cat /tmp/accent-scorer-test.log
+          if grep -Eq '[0-9]+ skipped' /tmp/accent-scorer-test.log; then echo "::error::scorer tests skipped"; exit 1; fi
+
   # Preserve the required check identity. Voice skips happen only at step level,
   # so every needed JOB must succeed; skipped/cancelled/failed jobs are failures.
   # R1 Meet integrity watcher (app/r1-watch, M044): the whole suite on Linux with the native
@@ -700,49 +743,6 @@ jobs:
             if grep -qF -- "$secret" /tmp/hiku-brain.log; then echo "::error::the brain logged a secret, the prompt or the transcript"; exit 1; fi
           done
           docker rm --force hiku-brain-smoke
-
-  # Accent scorer (app/accent-scorer, M060). The full runtime pins are installed exactly as the image
-  # installs them (PyTorch CPU from the PyTorch index only, --no-deps; everything else hashed from PyPI),
-  # then ruff and the tests. The tests use a FAKE encoder (no model weights, no network) and the real
-  # engines on synthetic audio (PyAV, the Silero VAD bundled with faster-whisper, Praat);
-  # ACCENT_SCORER_REQUIRE_HEAVY=1 makes a missing engine fail instead of skip, and the log is refused if
-  # anything was skipped.
-  accent-scorer:
-    name: quality-accent-scorer
-    needs: scope
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out scorer sources
-        uses: actions/checkout@v4
-      - name: Set up scorer Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      # Download cache only: a fresh venv and pip resolution still run every time.
-      - name: Cache scorer dependency downloads
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-${{ runner.arch }}-accent-scorer-pip-${{ hashFiles('app/accent-scorer/requirements*.txt') }}
-      - name: Install scorer dependencies (fully pinned, PyTorch CPU index for torch only)
-        run: |
-          python -m venv /tmp/accent-scorer-venv
-          /tmp/accent-scorer-venv/bin/pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/accent-scorer/requirements-torch.txt
-          /tmp/accent-scorer-venv/bin/pip install --require-hashes -r app/accent-scorer/requirements.txt
-          /tmp/accent-scorer-venv/bin/pip install --require-hashes -r app/accent-scorer/requirements-test.txt
-      - name: The pinned torch and transformers import together
-        run: /tmp/accent-scorer-venv/bin/python -c "import torch, transformers; assert torch.__version__ == '2.16.0+cpu', torch.__version__; assert transformers.__version__ == '5.27.1', transformers.__version__"
-      - name: Lint the scorer (ruff)
-        working-directory: app/accent-scorer
-        run: /tmp/accent-scorer-venv/bin/ruff check .
-      - name: Test the scorer (fake encoder, real engines, no skips)
-        working-directory: app/accent-scorer
-        env:
-          ACCENT_SCORER_REQUIRE_HEAVY: "1"
-        run: |
-          /tmp/accent-scorer-venv/bin/python -m pytest -p no:cacheprovider -ra > /tmp/accent-scorer-test.log 2>&1 || { cat /tmp/accent-scorer-test.log; exit 1; }
-          cat /tmp/accent-scorer-test.log
-          if grep -Eq '[0-9]+ skipped' /tmp/accent-scorer-test.log; then echo "::error::scorer tests skipped"; exit 1; fi
 
   quality:
     name: quality
