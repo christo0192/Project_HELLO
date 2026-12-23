@@ -217,6 +217,10 @@ const NOT_A_NAME = new Set([
 const ASK_FOR = /\b(?:ask\s+for|ask|contact|speak\s+(?:to|with)|talk\s+(?:to|with)|meet|reach\s+out\s+to|connect\s+with|report\s+to|ping|message)\s+(\p{Lu}\p{Ll}+)/giu;
 const THIS_IS = /\b(?:[Tt]his\s+is)\s+(\p{Lu}\p{Ll}+)\s*,?\s*(?:from|here|speaking)\b/gu;
 
+function capitalised(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
 /** "Ask for Priya at the front desk", "Meet Rahul at reception", "This is Priya from HR" (review minor 2). */
 export function namesAPerson(text: string): boolean {
   if (PERSON_NAME.test(text)) return true;
@@ -224,7 +228,9 @@ export function namesAPerson(text: string): boolean {
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
       // Quality round: with the i flag \p{Lu} also matches a small letter ("Google Meet and takes" is no name).
-      if (/^\p{Lu}/u.test(m[1]!) && !NOT_A_NAME.has(m[1]!)) return true;
+      // Review fix round (quality m5): that capital-letter guard is for "meet" only; "Ask for priya" is a name.
+      const word = m[1]!;
+      if (/^meet\b/i.test(m[0]) ? /^\p{Lu}/u.test(word) && !NOT_A_NAME.has(word) : !NOT_A_NAME.has(word) && !NOT_A_NAME.has(capitalised(word))) return true;
     }
   }
   return false;

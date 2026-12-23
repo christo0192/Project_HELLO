@@ -322,3 +322,12 @@ describe('fix round: the review tables', () => {
     expect(failing).toEqual([]);
   });
 });
+
+describe('review fix round (quality m5): a contact name in lower case is refused again', () => {
+  it('"Ask for priya" is a name; "Google Meet and ..." is not', () => {
+    expect(reasons('Ask for priya at the front desk.', 'location')).toContain('person_name');
+    expect(reasons('Meet rahul at reception.', 'location')).not.toContain('person_name');
+    expect(reasons('The interview is on Google Meet and takes about 20 minutes.', 'the_interview', 'lexy')).toEqual([]);
+    expect(reasons('Ask for Priya at the front desk.', 'location')).toContain('person_name');
+  });
+});
