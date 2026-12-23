@@ -539,8 +539,8 @@ describe('POST /api/hiku/conversations/:id/attachments', () => {
     const mine = await newChat(b.app);
     await as(request(b.app).post(`/api/hiku/conversations/${mine}/archive`), T.int);
     const archived = await uploadOnce(b.app, mine, { name: 'jd.txt', type: 'text/plain', body: 'Sales' });
-    expect(archived.status).toBe(409);
-    expect(archived.body.error.code).toBe('conversation_archived');
+    // A deleted (hidden) chat is not found.
+    expect(archived.status).toBe(404);
     expect(b.setup.attachments).toHaveLength(0);
     const off = createApp({ authDeps: { getUser } });
     const res = await uploadOnce(off as express.Express, randomUUID(), { name: 'jd.txt', type: 'text/plain', body: 'Sales' });

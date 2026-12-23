@@ -3,10 +3,10 @@
  * chats grouped Today / This week / Earlier, each with the server's status line. A chat is a link, so it
  * opens in a new tab as any page does; the open one carries `aria-current="page"`.
  */
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState, type Ref } from 'react';
 import { Link } from 'react-router-dom';
 import { cx } from '../design/cx';
-import { Skeleton } from '../design';
+import { OverflowMenu, Skeleton } from '../design';
 import { HIKU_COPY } from '../../lib/hiku/copy';
 import { groupConversations } from '../../lib/hiku/format';
 import { cleanLine } from '../../lib/hiku/text';
@@ -32,9 +32,14 @@ export interface ChatListProps {
   onNewChat: () => void;
   onNavigate?: () => void;
   nowMs?: number;
+  /** Rename or delete a chat from its row; each gets the menu button, which the dialog returns focus to. */
+  onRename?: (chat: HikuConversationSummary, trigger: HTMLButtonElement) => void;
+  onDelete?: (chat: HikuConversationSummary, trigger: HTMLButtonElement) => void;
+  /** Reaches the search box (where focus lands after the chat that had it is deleted). */
+  searchRef?: Ref<HTMLInputElement>;
 }
 
-export function ChatList({ conversations, loading, error, onRetry, activeId, onNewChat, onNavigate, nowMs }: ChatListProps) {
+export function ChatList({ conversations, loading, error, onRetry, activeId, onNewChat, onNavigate, nowMs, onRename, onDelete, searchRef }: ChatListProps) {
   const [query, setQuery] = useState('');
   const searchId = useId();
   const groups = useMemo(() => {
@@ -56,6 +61,7 @@ export function ChatList({ conversations, loading, error, onRetry, activeId, onN
         {HIKU_COPY.searchChats}
       </label>
       <input
+        ref={searchRef}
         id={searchId}
         type="search"
         value={query}
@@ -92,20 +98,47 @@ export function ChatList({ conversations, loading, error, onRetry, activeId, onN
                 {group.items.map((c) => {
                   const current = c.id === activeId;
                   const line = chatStatusLine(c);
+                  const hasMenu = Boolean(onRename || onDelete);
+                  const name = cleanLine(c.title);
                   return (
-                    <li key={c.id}>
+                    <li key={c.id} className="group relative">
                       <Link
                         to={`/ask-hiku/${encodeURIComponent(c.id)}`}
                         onClick={onNavigate}
                         aria-current={current ? 'page' : undefined}
                         className={cx(
-                          'block rounded-control border px-2.5 py-2 transition-colors duration-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink',
+                          'block rounded-control border py-2 pl-2.5 transition-colors duration-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink',
+                          hasMenu ? 'pr-[4.5rem]' : 'pr-2.5',
                           current ? 'border-line-strong bg-surface' : 'border-transparent hover:bg-ink/[0.05]',
                         )}
                       >
-                        <span className={cx('block truncate text-sm text-ink', current && 'font-semibold')}>{cleanLine(c.title)}</span>
+                        <span dir="auto" className={cx('block truncate text-sm text-ink', current && 'font-semibold')}>{name}</span>
                         {line && <span className={cx('block truncate text-label text-ink-secondary', current && 'font-medium')}>{line}</span>}
                       </Link>
+                      {hasMenu && (
+                        <div
+                          className={cx(
+                            'absolute right-1.5 top-1.5',
+                            // Quiet until the row is pointed at or reached by keyboard; always there on the open chat and on touch.
+                            !current && 'opacity-0 [&:has([aria-expanded=true])]:opacity-100 focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100',
+                          )}
+                        >
+                          <OverflowMenu
+                            label={`${HIKU_COPY.rowActions} for ${name}`}
+                            triggerText={HIKU_COPY.rowActions}
+                            align="end"
+                            className="h-7 gap-1 px-2 text-label [@media(pointer:coarse)]:h-11"
+                            items={[
+                              ...(onRename
+                                ? [{ key: 'rename', label: HIKU_COPY.renameChat, haspopup: 'dialog' as const, onSelect: (trigger: HTMLButtonElement) => onRename(c, trigger) }]
+                                : []),
+                              ...(onDelete
+                                ? [{ key: 'delete', label: HIKU_COPY.deleteChat, haspopup: 'dialog' as const, tone: 'danger' as const, onSelect: (trigger: HTMLButtonElement) => onDelete(c, trigger) }]
+                                : []),
+                            ]}
+                          />
+                        </div>
+                      )}
                     </li>
                   );
                 })}

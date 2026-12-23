@@ -362,7 +362,7 @@ describe('the digest (design 7)', () => {
     expect((await as(request(b.app).post(`/api/hiku/conversations/${mine}/digest`), T.view)).status).toBe(403);
     expect((await optIn(b, mine, T.int, 'yes' as never)).status).toBe(400);
     await as(request(b.app).post(`/api/hiku/conversations/${mine}/archive`), T.int);
-    expect((await as(request(b.app).post(`/api/hiku/conversations/${mine}/digest`), T.int)).status).toBe(409);
+    expect((await as(request(b.app).post(`/api/hiku/conversations/${mine}/digest`), T.int)).status).toBe(404);
 
     const off = build({ env: { HIKU_DIGEST_ENABLED: 'false' } });
     const o = await newChat(off.app);

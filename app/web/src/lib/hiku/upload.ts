@@ -69,8 +69,6 @@ export function uploadErrorText(error: unknown): string {
   // 404: the chat is not this person's or Hiku is off. Trying again would not help.
   if (error.status === 404) return HIKU_UPLOAD_TEXT.unavailable;
   switch (error.code) {
-    case 'conversation_archived':
-      return HIKU_UPLOAD_TEXT.archived;
     case 'attachment_limit':
       return HIKU_UPLOAD_TEXT.tooMany;
     case 'file_too_large':

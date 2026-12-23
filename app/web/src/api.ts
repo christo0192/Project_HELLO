@@ -148,6 +148,7 @@ import { readIntegrityFrame, readIntegrityReviewSaved, readR1Integrity } from '.
 import type { IntegrityDecision } from './lib/r1-integrity';
 import type {
   HikuArchiveResponse,
+  HikuRenameResponse,
   HikuCancelResponse,
   HikuConfirmInput,
   HikuConversationDetailResponse,
@@ -214,6 +215,22 @@ import type {
   WhatsappStaffReplyState,
   WhatsappStaffReplySwitchResult,
 } from './lib/whatsapp-staff-reply-types';
+import type {
+  KnowledgeCheckBody,
+  KnowledgeCheckResult,
+  KnowledgeHistory,
+  KnowledgeItemEdit,
+  KnowledgeItemList,
+  KnowledgeItemResponse,
+  KnowledgeItemWrite,
+  KnowledgeOverview,
+  KnowledgeQuestionList,
+  KnowledgeQuestionWords,
+  KnowledgeSettings,
+  KnowledgeSettingsWrite,
+  KnowledgeTryRequest,
+  KnowledgeTryResponse,
+} from './lib/bot-knowledge-types';
 
 export { ApiError };
 
@@ -1106,6 +1123,68 @@ export const api = {
       body: JSON.stringify({ on, expected_version: expectedVersion }),
     }),
 
+  // ── M057: Bot knowledge (/bot-knowledge). Admin only until an admin turns on "Let TAs use this page";
+  // the API checks every call again. ──
+  getBotKnowledgeOverview: (signal?: AbortSignal) =>
+    request<KnowledgeOverview>('/api/bot-knowledge/overview', { signal }),
+  listBotKnowledgeItems: (q: { bot?: 'christy' | 'lexy'; job?: string; archived?: boolean }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (q.bot) qs.set('bot', q.bot);
+    if (q.job) qs.set('job', q.job);
+    if (q.archived) qs.set('archived', '1');
+    const query = qs.toString();
+    return request<KnowledgeItemList>(`/api/bot-knowledge/items${query ? `?${query}` : ''}`, { signal });
+  },
+  createBotKnowledgeItem: (body: KnowledgeItemWrite) =>
+    request<KnowledgeItemResponse>('/api/bot-knowledge/items', { method: 'POST', body: JSON.stringify(body) }),
+  editBotKnowledgeItem: (id: string, body: KnowledgeItemEdit) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  makeBotKnowledgeItemLive: (id: string, expectedVersion: number) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}/live`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  archiveBotKnowledgeItem: (id: string, expectedVersion: number) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  restoreBotKnowledgeItem: (id: string, revisionId: string, expectedVersion: number) =>
+    request<KnowledgeItemResponse>(`/api/bot-knowledge/items/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ revision_id: revisionId, expected_version: expectedVersion }),
+    }),
+  getBotKnowledgeItemHistory: (id: string, cursor?: string | null, signal?: AbortSignal) =>
+    request<KnowledgeHistory>(
+      `/api/bot-knowledge/items/${encodeURIComponent(id)}/history${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { signal },
+    ),
+  getBotKnowledgeHistory: (cursor?: string | null, signal?: AbortSignal) =>
+    request<KnowledgeHistory>(`/api/bot-knowledge/history${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, { signal }),
+  checkBotKnowledgeText: (body: KnowledgeCheckBody, signal?: AbortSignal) =>
+    request<KnowledgeCheckResult>('/api/bot-knowledge/check', { method: 'POST', body: JSON.stringify(body), signal }),
+  listBotKnowledgeQuestions: (q: { bot?: 'christy' | 'lexy'; job?: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (q.bot) qs.set('bot', q.bot);
+    if (q.job) qs.set('job', q.job);
+    const query = qs.toString();
+    return request<KnowledgeQuestionList>(`/api/bot-knowledge/questions${query ? `?${query}` : ''}`, { signal });
+  },
+  getBotKnowledgeQuestionWords: (id: string, signal?: AbortSignal) =>
+    request<KnowledgeQuestionWords>(`/api/bot-knowledge/questions/${encodeURIComponent(id)}/words`, { signal }),
+  dismissBotKnowledgeQuestion: (id: string) =>
+    request<{ ok: true }>(`/api/bot-knowledge/questions/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  saveBotKnowledgeSettings: (body: KnowledgeSettingsWrite) =>
+    request<{ settings: KnowledgeSettings }>('/api/bot-knowledge/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  tryBotKnowledge: (body: KnowledgeTryRequest, signal?: AbortSignal) =>
+    request<KnowledgeTryResponse>('/api/bot-knowledge/try', { method: 'POST', body: JSON.stringify(body), signal }),
+
   getAshbyScopedReviewWorkflow: (applicationLinkId: string) =>
     request<AshbyCandidateWorkflowResponse>(
       `/api/integrations/ashby/review/${encodeURIComponent(applicationLinkId)}/workflow`,
@@ -1290,7 +1369,16 @@ export const api = {
   /** M047 pasted pictures: take back a picture no message carries (the owner only; 204). */
   hikuDeletePicture: (conversationId: string, pictureId: string) =>
     request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { method: 'DELETE' }),
-  /** Archive a chat (409 `busy_conversation` while a turn is active). */
+  /** Rename my chat (400 `invalid_request` for an empty or over-long title; 404 for a chat that is not mine or is gone). */
+  hikuRenameConversation: (conversationId: string, title: string) =>
+    request<HikuRenameResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+  /** Delete my chat: it is hidden, never removed (409 `busy_conversation` while Hiku answers, 409 `card_waiting` while a card waits). 204. */
+  hikuDeleteConversation: (conversationId: string) =>
+    request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),
+  /** Archive a chat (409 `busy_conversation` while a turn is active). Older pages only: the page now deletes. */
   hikuArchiveConversation: (conversationId: string) =>
     request<HikuArchiveResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/archive`, { method: 'POST' }),
   /** Single use; 409 already decided or hash mismatch, 410 expired, 503 audit unavailable (design 4). */

@@ -140,12 +140,9 @@ export function createHikuReportsRouter(rt: HikuRuntimeHandle): Router {
       return null;
     }
     const c = await rt.chats.getConversation(id);
-    if (!c || c.ownerId !== req.authUser?.id) {
+    // A deleted (hidden) chat is not found.
+    if (!c || c.ownerId !== req.authUser?.id || c.status !== 'active') {
       notFound(res);
-      return null;
-    }
-    if (c.status !== 'active') {
-      fail(res, 409, 'conversation_archived');
       return null;
     }
     return { id: c.id };

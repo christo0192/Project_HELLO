@@ -140,17 +140,33 @@ export const HIKU_COPY = Object.freeze({
   createFailed: 'The chat could not be created. Try again.',
   /** NEW: 400 invalid_request on a message or a new chat. */
   invalidRequest: "That text has characters I can't send. Remove them and try again.",
-  /** NEW: the archive action and its confirm step. */
+  /** NEW: the chat's menu, and the delete action with its confirm step. */
   moreActions: 'More actions',
-  archiveChat: 'Archive chat',
-  archiveTitle: 'Archive this chat?',
-  archiveBody: 'It leaves your chat list. Nothing Hiku set up is changed.',
+  /** NEW: the small menu button on each chat in the list (its label reads "Actions for <chat name>"). */
+  rowActions: 'Actions',
   cancel: 'Cancel',
-  archiveFailed: 'The chat was not archived. Try again.',
+  deleteChat: 'Delete chat',
+  deleteTitle: 'Delete this chat?',
+  deleteBody: "It leaves your chat list and cannot be opened again. Nothing Hiku set up is changed. Your messages and Hiku's replies are kept for the audit record.",
+  deleteFailed: 'The chat was not deleted. Try again.',
+  /** NEW: said in a status region after a delete or a rename. */
+  chatDeleted: 'Chat deleted.',
+  chatRenamed: 'Chat renamed.',
+  /** NEW: renaming a chat. */
+  renameChat: 'Rename chat',
+  renameTitle: 'Rename this chat',
+  renameLabel: 'Chat name',
+  renameHint: 'Up to 80 characters.',
+  renameSave: 'Save',
+  renameEmpty: 'Type a name for the chat.',
+  renameTooLong: 'Use 80 characters or fewer.',
+  renameFailed: 'The chat was not renamed. Try again.',
+  /** NEW: a chat address that is not (or no longer) one of yours, e.g. after it was deleted. */
+  chatGoneTitle: 'This chat is not available',
+  chatGoneBody: 'It may have been deleted. Start a new chat to carry on.',
+  startNewChat: 'Start a new chat',
   /** NEW: a card the chat no longer names as pending (its outcome is in the messages after it). */
   cardClosed: 'No longer waiting for your answer.',
-  /** NEW: a refused send in an archived chat (the API's own message is preferred when it sends one). */
-  conversationArchived: 'This chat is archived. Start a new chat to carry on.',
   /** NEW: a card kind this page cannot draw yet (shown instead of failing). */
   unknownCard: 'Hiku showed something this page cannot display yet.',
   /** NEW: countdown on a pending card. */
@@ -258,8 +274,6 @@ export const HIKU_UPLOAD_TEXT = Object.freeze({
   unreadable: "I couldn't read any text in that file, so I didn't keep it.",
   // server: HIKU_UPLOAD_TEXT.tooMany
   tooMany: 'This chat already has 3 files. Start a new chat for another job description.',
-  // server: HIKU_UPLOAD_TEXT.archived
-  archived: 'This chat is archived. Start a new chat to upload a file.',
   /** NEW: 429 from the upload or the general bucket (they cannot be told apart). */
   tooManyRequests: 'Too many requests just now. Try again in a bit.',
   /** design 8.3 wording: 404 on an upload (Hiku off for this person, or the chat is gone). */
@@ -428,8 +442,6 @@ export function refusalText(code: HikuRefusalCode | string | null | undefined): 
     case 'allowance_stop':
     case 'overage':
       return HIKU_COPY.usageLimit;
-    case 'conversation_archived':
-      return HIKU_COPY.conversationArchived;
     case 'invalid_request':
       return HIKU_COPY.invalidRequest;
     case 'login_expired':
@@ -445,7 +457,6 @@ export function refusalText(code: HikuRefusalCode | string | null | undefined): 
 
 /** Refusals that stop every new message until something changes (the composer stays off for the visit). */
 export const STICKY_REFUSALS: ReadonlySet<string> = new Set([
-  'conversation_archived',
   'halted',
   'login_expired',
   'model_unavailable',

@@ -24,8 +24,11 @@ import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Layout, pageTitleFor } from './Layout';
 import { resetPhoneHaltReadForTests } from '../lib/phone-halt-read';
+import { resetBotKnowledgeArmedCache } from '../lib/bot-knowledge';
 
 const mockListR1Queue = vi.hoisted(() => vi.fn());
+// M057: the Bot knowledge sidebar read (admins only). `{armed: false}` unless a test arms it.
+const getBotKnowledgeOverview = vi.hoisted(() => vi.fn());
 const { getPhoneHealth, getPhoneHaltState } = vi.hoisted(() => ({ getPhoneHealth: vi.fn(), getPhoneHaltState: vi.fn() }));
 
 vi.mock('../api', () => ({
@@ -33,6 +36,7 @@ vi.mock('../api', () => ({
     status: () =>
       Promise.resolve({ status: 'ok', maintenance: null, updated_at: '2026-01-01T00:00:00.000Z' }),
     listR1Queue: (...args: unknown[]) => mockListR1Queue(...args),
+    getBotKnowledgeOverview: (...args: unknown[]) => getBotKnowledgeOverview(...args),
     getPhoneHealth: (...args: unknown[]) => getPhoneHealth(...args),
     getPhoneHaltState: (...args: unknown[]) => getPhoneHaltState(...args),
     // 0232 (spec A4): below the 70% line, so no admin render here shows a usage line.
@@ -119,6 +123,9 @@ beforeEach(() => {
   resetPhoneHaltReadForTests();
   getPhoneHaltState.mockReset();
   getPhoneHaltState.mockRejectedValue(Object.assign(new Error('not_found'), { status: 404 }));
+  resetBotKnowledgeArmedCache();
+  getBotKnowledgeOverview.mockReset();
+  getBotKnowledgeOverview.mockResolvedValue({ armed: false });
 });
 
 describe('a page never outlives its URL', () => {
@@ -899,5 +906,72 @@ describe('Layout a11y + reduced motion', () => {
     const { container } = renderLayout();
     await user.click(screen.getByRole('button', { name: 'Open navigation menu' }));
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('the Bot knowledge item (M057)', () => {
+  const workspaceNames = () =>
+    within(screen.getByRole('group', { name: 'Workspace' }))
+      .getAllByRole('link')
+      .map((item) => item.textContent);
+
+  it('Bot knowledge is hidden for every role while the arm is off (lists unchanged)', async () => {
+    const first = renderLayout();
+    await waitFor(() => expect(getBotKnowledgeOverview).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(workspaceNames()).toEqual(['Dashboard', 'Business impact', 'Candidates', 'Agents']);
+    first.unmount();
+    for (const role of ['interviewer', 'viewer'] as const) {
+      setAuth({ role });
+      const view = renderLayout();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(workspaceNames()).not.toContain('Bot knowledge');
+      view.unmount();
+    }
+  });
+
+  it('Bot knowledge sits right after Agents for admins when armed', async () => {
+    getBotKnowledgeOverview.mockResolvedValue({ armed: true, deployed: true, role: 'admin' });
+    renderLayout();
+    const link = await screen.findByRole('link', { name: 'Bot knowledge' });
+    expect(link).toHaveAttribute('href', '/bot-knowledge');
+    expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(workspaceNames()).toEqual(['Dashboard', 'Business impact', 'Candidates', 'Agents', 'Bot knowledge']);
+  });
+
+  it('never for an interviewer or a viewer, and their shell makes no overview request', async () => {
+    getBotKnowledgeOverview.mockResolvedValue({ armed: true, deployed: true, role: 'interviewer' });
+    for (const role of ['interviewer', 'viewer'] as const) {
+      setAuth({ role });
+      const view = renderLayout();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole('link', { name: 'Bot knowledge' })).toBeNull();
+      view.unmount();
+    }
+    expect(getBotKnowledgeOverview).not.toHaveBeenCalled();
+  });
+
+  it('a failed read hides it', async () => {
+    getBotKnowledgeOverview.mockRejectedValue(Object.assign(new Error('boom'), { status: 503 }));
+    renderLayout();
+    await waitFor(() => expect(getBotKnowledgeOverview).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('link', { name: 'Bot knowledge' })).toBeNull();
+  });
+
+  it('titles the page Bot knowledge', async () => {
+    getBotKnowledgeOverview.mockResolvedValue({ armed: true, deployed: true, role: 'admin' });
+    renderLayout('/bot-knowledge?tab=teach');
+    expect(pageTitleFor('/bot-knowledge')).toBe('Bot knowledge');
+    expect(document.title).toBe('Bot knowledge · HIKU');
+    expect(await screen.findByRole('link', { name: 'Bot knowledge' })).toHaveAttribute('aria-current', 'page');
   });
 });

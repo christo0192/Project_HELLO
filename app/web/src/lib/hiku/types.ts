@@ -162,6 +162,11 @@ export interface HikuArchiveResponse {
   conversation: HikuConversationSummary;
 }
 
+/** `PATCH /api/hiku/conversations/:id` `{title}` → 200 (400 `invalid_request`; 404 for a chat that is not yours or is gone). */
+export interface HikuRenameResponse {
+  conversation: HikuConversationSummary;
+}
+
 /** `POST /api/hiku/turns/:id/cancel` → 202 (409 `turn_not_active`). */
 export interface HikuCancelResponse {
   cancel_requested: boolean;
@@ -440,8 +445,8 @@ export interface HikuDigestCard {
 }
 
 /**
- * `POST /api/hiku/conversations/:id/digest` (404 while HIKU_DIGEST_ENABLED is off; 409
- * `conversation_archived`). `posted:false` reasons: switched_off, too_early, not_due, unavailable,
+ * `POST /api/hiku/conversations/:id/digest` (404 while HIKU_DIGEST_ENABLED is off, or the chat
+ * was deleted). `posted:false` reasons: switched_off, too_early, not_due, unavailable,
  * nothing_to_report, not_posted. The page ignores every one of them.
  */
 export type HikuDigestResponse = { posted: true; message: { seq: number } } | { posted: false; reason: string };
@@ -488,7 +493,6 @@ export type HikuCard =
 
 export type HikuRefusalCode =
   | 'busy_conversation'
-  | 'conversation_archived'
   | 'busy_user'
   | 'halted'
   | 'login_expired'

@@ -366,7 +366,8 @@ describe('message -> turn -> events -> turn end', () => {
       expect((await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send(bad)).status).toBe(400);
     }
     const archived = mem.addConversation({ ownerId: ADMIN_ID, status: 'archived' });
-    expect((await as(request(app).post(`/api/hiku/conversations/${archived.id}/messages`), T.admin).send({ client_message_id: cid(), text: 'x' })).body.error.code).toBe('conversation_archived');
+    // A hidden (deleted) chat is not found by any route.
+    expect((await as(request(app).post(`/api/hiku/conversations/${archived.id}/messages`), T.admin).send({ client_message_id: cid(), text: 'x' })).status).toBe(404);
     await waitFor(async () => !(await new MemoryHikuChatStore(mem).activeTurn(id)));
     mem.runtime = { ...mem.runtime, halted: true, haltedReason: 'automatic: isolation_breach' };
     const halted = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'three' });
@@ -636,7 +637,9 @@ describe('message and title text', () => {
     expect(nul.status).toBe(400);
     expect(cleanTitle('pair \ud83d\ude00 ok')).toBe('pair \ud83d\ude00 ok');
     expect(cleanTitle('lone \ud83d end')).toBe('lone end');
-    expect(cleanTitle(`${'x'.repeat(119)}\ud83d\ude00`)).toBe('x'.repeat(119));
+    // Cut by characters (the column holds 120), so an emoji at the edge stays whole and nothing is left half.
+    expect(cleanTitle(`${'x'.repeat(119)}\ud83d\ude00`)).toBe(`${'x'.repeat(119)}\ud83d\ude00`);
+    expect(Array.from(cleanTitle(`${'x'.repeat(119)}\ud83d\ude00\ud83d\ude00`))).toHaveLength(120);
   });
 
   it('stores the message before declining a card: a failed append declines nothing', async () => {
@@ -679,7 +682,7 @@ describe('open-chat cap and archive', () => {
     expect((await as(request(app).post('/api/hiku/conversations'), T.admin).send({})).status).toBe(201);
   });
 
-  it('archive: owner only, idempotent, refused while a turn runs; an archived chat takes no message', async () => {
+  it('archive: owner only, refused while a turn runs; a hidden chat is not found', async () => {
     const { app, mem } = build({ outcomes: [{ hang: true }] });
     const id = await newChat(app);
     expect((await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.int)).status).toBe(404);
@@ -691,12 +694,11 @@ describe('open-chat cap and archive', () => {
     await waitFor(async () => (await mem.getTurn(post.body.turn_id))?.state === 'cancelled');
     const done = await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.admin);
     expect(done.body.conversation.status).toBe('archived');
-    const again = await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.admin);
-    expect(again.status).toBe(200);
-    expect(again.body.conversation.status).toBe('archived');
+    // Hidden now: a second archive, a read and a message all find nothing.
+    expect((await as(request(app).post(`/api/hiku/conversations/${id}/archive`), T.admin)).status).toBe(404);
+    expect((await as(request(app).get(`/api/hiku/conversations/${id}`), T.admin)).status).toBe(404);
     const msg = await as(request(app).post(`/api/hiku/conversations/${id}/messages`), T.admin).send({ client_message_id: cid(), text: 'more' });
-    expect(msg.status).toBe(409);
-    expect(msg.body.error.code).toBe('conversation_archived');
+    expect(msg.status).toBe(404);
     expect((await as(request(app).get('/api/hiku/conversations'), T.admin)).body.conversations).toEqual([]);
     expect(mem.conversations.get(id)?.status).toBe('archived');
   });

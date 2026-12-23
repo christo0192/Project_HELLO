@@ -426,11 +426,14 @@ begin
      where ns.nspname = 'screening_v2' and split_part(c, '=', 1) like '%.%'));
   perform _wa.ok(s, 'bypass_not_set_here', coalesce(current_setting('hiku.whatsapp_gate', true), '') = '');
   -- privacy (W14, rule 6): no column for a number, a name, a Meta id or text, but the chat body.
+  -- 0238 (Bot knowledge): the staff-written knowledge text (body) of the items and their history; a table
+  -- check refuses a link, an email or a phone number in it, and no candidate's words are ever copied in.
   perform _wa.ok(s, 'no_pii_columns', not exists (
     select 1 from information_schema.columns
      where table_schema = 'screening_v2' and table_name like 'whatsapp\_%'
        and (column_name ~ '(phone|e164|name|wa_id|wamid|text|message_body)' or
-            (column_name = 'body' and table_name <> 'whatsapp_chat_messages'))
+            (column_name = 'body' and table_name not in ('whatsapp_chat_messages', 'whatsapp_knowledge_items',
+                                                         'whatsapp_knowledge_revisions')))
        and column_name not in ('switch_name')),
     (select string_agg(table_name || '.' || column_name, ',') from information_schema.columns
       where table_schema = 'screening_v2' and table_name like 'whatsapp\_%'

@@ -4,7 +4,7 @@
  * the state lives per chat (lib/hiku/uploads.ts).
  *
  *   - Off (`aria-disabled`, still focusable so its reason is read) while Hiku is blocked, while a reply
- *     runs, when the chat is archived, or when it already holds 3 files; the reason is the button's
+ *     runs, or when it already holds 3 files; the reason is the button's
  *     description and its title. Pressing it then does nothing (the picker does not open).
  *   - While THIS chat's file uploads: a busy line with the file's name and a Cancel button. Focus moves
  *     to Cancel when the upload starts (the focused Attach button is gone) and back to Attach when it
