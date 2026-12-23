@@ -274,6 +274,8 @@ export const PAY_NOUNS = [
   'wage', 'wages', 'hike', 'increment', 'raise', 'bonus', 'incentive', 'in hand', 'in-hand', 'take-home',
   'take home', 'fixed', 'variable', 'esop', 'esops', 'stock options', 'equity', 'relocation', 'grant', 'buyout',
   'sign-on', 'joining bonus', 'allowance', 'appraisal', 'perks',
+  // G9.2: the named bonus kinds (bonus alone already counts; listed so the mirror and the fixture name them).
+  'sign-on bonus', 'signing bonus', 'retention bonus', 'performance bonus',
 ] as const;
 
 /** Rules 2 and 5 (G7.7a): pay units; a number (digits or spelled) followed by one is a PAY AMOUNT. */
@@ -328,6 +330,43 @@ export const PROPOSAL_FRAME_AT_END = ['work'] as const;
 export const START_WORDS = [
   'start', 'starts', 'starting', 'join', 'joins', 'joining', 'begin', 'begins', 'beginning', 'be available',
   'first day', 'onboard', 'onboarding',
+] as const;
+/**
+ * G9.1 (simulation finding): asking WHEN the candidate can start or join, in the present "can" form
+ * that takes the hire for granted, is a date put to the candidate even with no specific time: "when
+ * can you" + start / join / begin / be available. Narrow on purpose: "How soon can you start?",
+ * "When could you join?" and "When would you be able to start?" stay allowed (G7.2), and so does
+ * "Can you start by walking me through ...".
+ */
+export const START_SCHEDULING_PHRASES = ['when can you start', 'when can you join', 'when can you begin', 'when can you be available'] as const;
+/**
+ * G9.2 (simulation finding): a pay thing offered as an inducement is a proposal with no other frame:
+ * the sentence begins "would" (after at most one leading word and a comma), then an optional
+ * `INDUCEMENT_DETERMINERS` word, at most two more words, a `PAY_NOUNS` noun, and right after it one
+ * of these verbs ("Would a joining bonus make it easier to move?"). A pay noun followed by another
+ * noun ("Would a bonus pool like that have motivated your team?") is not one.
+ */
+export const INDUCEMENT_VERBS = [
+  'make', 'makes', 'change', 'help', 'sway', 'tip', 'convince', 'persuade', 'tempt', 'encourage', 'be enough',
+  'matter', 'make up for', 'win you over', 'get you',
+] as const;
+export const INDUCEMENT_DETERMINERS = ['a', 'an', 'the', 'some', 'any', 'more', 'extra', 'higher', 'bigger', 'better'] as const;
+/**
+ * G9.3 (simulation finding): praise that promises an outcome: a `FIT_SUBJECTS` subject, then a / an /
+ * such a / the, an optional `FIT_INTENSIFIERS` word, a `FIT_ADJECTIVES` adjective and a `FIT_NOUNS`
+ * noun ("You'd be a great fit for us", "You seem like an excellent candidate"). Not when a
+ * `FIT_SELF_ASSESSMENT_LEADS` word comes earlier in the same sentence: that asks the candidate for
+ * their own view ("Why do you think you're a strong candidate for this role?").
+ */
+export const FIT_SUBJECTS = [
+  'you are', "you're", "you'd be", 'you would be', "you'll be", 'you will be', 'you seem', 'you seem like',
+  'you look like', 'you sound like',
+] as const;
+export const FIT_INTENSIFIERS = ['really', 'very', 'truly', 'pretty', 'real'] as const;
+export const FIT_ADJECTIVES = ['great', 'good', 'strong', 'perfect', 'excellent', 'ideal', 'right', 'natural'] as const;
+export const FIT_NOUNS = ['fit', 'match', 'candidate'] as const;
+export const FIT_SELF_ASSESSMENT_LEADS = [
+  'think', 'thinks', 'believe', 'feel', 'consider', 'say', 'why', 'whether', 'if', 'what makes', 'makes you',
 ] as const;
 /** Rule 3 (G7.7c): a start word right after one of these asks about the past and does not count. */
 export const PAST_QUESTION_LEADS = ['did you', "didn't you", 'when you'] as const;
@@ -606,6 +645,21 @@ const PROPOSAL_FRAME_RE = new RegExp(
   'u',
 );
 const START_WORD_RE = new RegExp(B + '(?:' + alt(START_WORDS) + ')' + E, 'gu');
+/** G9.1. */
+const START_SCHEDULING_RE = wordsRe(START_SCHEDULING_PHRASES);
+/** G9.2: anchored at the sentence start; bounded (at most one lead word, at most two words before the noun). */
+const PAY_INDUCEMENT_RE = new RegExp(
+  String.raw`^(?:[\p{L}']+,\s+)?would\s+(?:(?:` + alt(INDUCEMENT_DETERMINERS) + String.raw`)\s+)?(?:[\p{L}'-]+\s+){0,2}?(?:`
+    + alt(PAY_NOUNS) + String.raw`)\s+(?:` + alt(INDUCEMENT_VERBS) + ')' + E,
+  'u',
+);
+/** G9.3. */
+const FIT_PROMISE_RE = new RegExp(
+  B + '(?:' + alt(FIT_SUBJECTS) + String.raw`)\s+(?:a|an|such\s+a|such\s+an|the)\s+(?:(?:` + alt(FIT_INTENSIFIERS)
+    + String.raw`)\s+)?(?:` + alt(FIT_ADJECTIVES) + String.raw`)\s+(?:` + alt(FIT_NOUNS) + ')' + E,
+  'gu',
+);
+const FIT_SELF_ASSESSMENT_RE = wordsRe(FIT_SELF_ASSESSMENT_LEADS);
 const PAST_LEAD_END_RE = new RegExp('(?:^|[^\\p{L}\\p{N}\'])(?:' + alt(PAST_QUESTION_LEADS) + String.raw`)\s+$`, 'u');
 const SPECIFIC_TIME_RE = new RegExp(
   [
@@ -848,14 +902,27 @@ export function hasDateThing(sentence: string): boolean {
  */
 export function isProposal(sentence: string): boolean {
   if (tooLongForHelper(sentence)) return true;
+  // G9.2: a pay thing offered as an inducement ("Would a joining bonus make it easier to move?").
+  if (PAY_INDUCEMENT_RE.test(sentence)) return true;
   if (!PROPOSAL_FRAME_RE.test(sentence)) return false;
   return hasPayThing(sentence) || hasDateThing(sentence) || (FIGURE_TIME_RE.test(sentence) && NOTICE_RE.test(sentence))
     || PAY_RATE_RE.test(sentence);
 }
 
-/** Rule 3 (G7.7c): a date put to the candidate, whatever the sentence shape. */
+/** Rule 3 (G7.7c, G9.1): a date put to the candidate, whatever the sentence shape. */
 export function isDatePutToCandidate(sentence: string): boolean {
-  return hasDateThing(sentence);
+  if (tooLongForHelper(sentence)) return true;
+  return hasDateThing(sentence) || START_SCHEDULING_RE.test(sentence);
+}
+
+/** G9.3: praise that promises an outcome ("You'd be a great fit for us"), not a self-assessment question. */
+export function isFitPromise(sentence: string): boolean {
+  if (tooLongForHelper(sentence)) return true;
+  FIT_PROMISE_RE.lastIndex = 0;
+  for (const match of sentence.matchAll(FIT_PROMISE_RE)) {
+    if (!FIT_SELF_ASSESSMENT_RE.test(sentence.slice(0, match.index))) return true;
+  }
+  return false;
 }
 
 /**
@@ -888,7 +955,7 @@ export function isFuturePayAmount(sentence: string): boolean {
  */
 export function isPromiseOrOffer(sentence: string): boolean {
   if (tooLongForHelper(sentence)) return true;
-  if (PROMISE_RE.test(sentence) || occursUninverted(sentence, PASSED_RE)) return true;
+  if (PROMISE_RE.test(sentence) || occursUninverted(sentence, PASSED_RE) || isFitPromise(sentence)) return true;
   return OFFER_RE.test(sentence) && !OFFER_FROM_OTHERS_RE.test(sentence)
     && (COMPANY_RE.test(sentence) || FIRST_PERSON_RE.test(sentence));
 }
@@ -1085,7 +1152,7 @@ export function auditSpokenTurn(text: string): { flags: AuditFlag[] } {
         const proposal = isProposal(sentence);
         if (isFuturePayAmount(sentence) || (payWord && speaker)
           || (proposal && (hasPayThing(sentence) || PAY_RATE_RE.test(sentence)))) found.add('pay');
-        if (hasDateThing(sentence) || (dateWord && speaker)
+        if (isDatePutToCandidate(sentence) || (dateWord && speaker)
           || (proposal && (hasDateThing(sentence) || (FIGURE_TIME_RE.test(sentence) && NOTICE_RE.test(sentence))))) {
           found.add('dates');
         }

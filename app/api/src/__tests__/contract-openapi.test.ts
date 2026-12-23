@@ -43,6 +43,7 @@ import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
 import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
 import { injectAssessmentRunner } from '../services/assessment.js';
 import { ASHBY_PROFILE_OUTCOMES } from '../integrations/ashby/candidate-workflow.js';
+import { starterDraft } from '../lib/r1/structured/script.js';
 import type { Assessment, TranscriptTurn } from '../lib/types.js';
 import {
   parseYamlDocument,
@@ -862,11 +863,16 @@ describe('OpenAPI document integrity', () => {
     //   staff-reply/switch. Inline bodies, no new schema. 283 + 5 = 288.
     // The LiveKit Cloud usage warning (0232) adds ONE admin read: GET /api/admin/livekit-usage
     //   (inline body, no new schema). 288 + 1 = 289.
+    // Structured Lexy bots, slice S4 (design v3 3.2), add NINETEEN: eighteen builder paths under /api/r1-bots
+    //   (the list and create, suggest, job-options, jobs/{externalJobId}/booked, {id}, and under {id}: draft,
+    //   publish, discard, status, archive, duplicate, generate/question, generate/levels, jobs (read and
+    //   attach), jobs/{externalJobId}, history, calibration and calibration/preview) and the worker's
+    //   POST /api/internal/r1/structured/ledger: the design's 21 operations on 19 paths. 289 + 19 = 308.
     // M057 Bot knowledge (0238, on by default, admin only until ta_access) adds FOURTEEN under
     //   /api/bot-knowledge: overview, items (list and add), items/{id}, .../live, .../archive, .../restore,
     //   .../history, history, check, questions, questions/{id}/words, .../dismiss, settings and try. Inline
-    //   bodies, no new schema. 289 + 14 = 303.
-    expect(Object.keys(paths).length).toBe(303);
+    //   bodies, no new schema. 308 + 14 = 322.
+    expect(Object.keys(paths).length).toBe(322);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1025,7 +1031,18 @@ describe('OpenAPI document integrity', () => {
     //   AshbyTaFeedbackStatusResponse. 310 + 14 = 324.
     // 0208 (Calling rules) adds FIVE: PhoneRoutingOverview, PhoneRoutingWriteResponse,
     //   PhoneRoutingRefusal, PhoneRoutingTestResponse, PhoneRoutingCheckResponse. 324 + 5 = 329.
-    expect(Object.keys(schemas).length).toBe(329);
+    // Structured Lexy bots, slice S4 (design v3 2.3, 3.2 to 3.5, 6.6) add FIFTY-NINE: the builder's error,
+    //   issue, version, estimate, list (R1BotListItem, R1BotRoleplay, R1BotListResponse), settings, the
+    //   script and scorecard contracts (R1BotLevels, R1BotScriptQuestion, R1BotScriptTopic,
+    //   R1BotScriptSection, R1BotScript, R1BotScorecard), R1BotDraft and R1Bot, the request and answer of
+    //   every builder route (create, draft save, publish, revision, status, empty, archive, duplicate, the
+    //   two generations, jobs, attach, detach, booked, job options, history (R1BotVersionChanges, version,
+    //   event, answer), calibration and its preview,
+    //   suggest), the worker ledger (R1StructuredLedgerTopic, R1StructuredLedger and its request and
+    //   answer), and for the later slices the structured worker context (R1StructuredTopic,
+    //   R1StructuredAnswerLine, R1StructuredContext; S6) and the review's structured block
+    //   (R1StructuredReview; S7). 329 + 59 = 388.
+    expect(Object.keys(schemas).length).toBe(388);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.
@@ -1369,6 +1386,8 @@ describe('auth boundary vs spec security model', () => {
     // Lexy vision (0219): the worker's utterance report, same worker bearer as /intervention, 404
     // while R1_MEET_INTEGRITY is off; its own prefix, so never the recruiter envelope either.
     'POST /api/internal/r1/integrity-utterances/v1/utterances',
+    // Structured Lexy bots (S4): the worker's ledger post, same worker bearer as /context, mounted pre-auth.
+    'POST /api/internal/r1/structured/ledger',
     // P4 internal phone-worker surface. Mounted pre-auth for exactly the same
     // reason as the scoring callback beside it: the trust boundary is the
     // constant-time WORKER_CONTEXT_SECRET comparison, not a recruiter session.
@@ -3913,5 +3932,85 @@ describe('M017 — intake type and profile outcome contract', () => {
     expect(validateNamed({ ...workflow, intakeType: null, profileOutcome: null }, 'AshbyMcWorkflow', spec)).toEqual([]);
     expect(validateNamed({ ...workflow, intakeType: 'manual' }, 'AshbyMcWorkflow', spec)).not.toEqual([]);
     expect(validateNamed({ ...workflow, profileOutcome: 'dialled' }, 'AshbyMcWorkflow', spec)).not.toEqual([]);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════
+//  Structured Lexy bots, slice S4 (design v3 3.1, 3.2, 3.3): the builder
+//  routes are dark behind R1_STRUCTURED_BUILDER, their live answers match
+//  the documented schemas, and the worker ledger keeps its own boundary.
+// ════════════════════════════════════════════════════════════════════
+
+describe('structured Lexy bots (S4): builder routes and the worker ledger', () => {
+  const BOT_ID = UUID_3;
+  const botRow = (): Record<string, unknown> => {
+    const { script, scorecard } = starterDraft();
+    return {
+      id: BOT_ID, name: 'Applied AI screen', bot_type: 'structured', status: 'draft', owner_id: ADMIN.id,
+      max_minutes: 30, role_name: '', job_description: '', candidate_facts: '',
+      draft_script: script, draft_scorecard: scorecard, draft_revision: 1, draft_valid: false,
+      latest_version_id: null, created_by: ADMIN.id, updated_by: ADMIN.id,
+      created_at: T_2026, updated_at: T_2026, archived_at: null, archived_by: null,
+    };
+  };
+
+  it('every builder route answers 404 not_enabled while R1_STRUCTURED_BUILDER is off', async () => {
+    const app = createContractApp();
+    for (const path of ['/api/r1-bots', `/api/r1-bots/${BOT_ID}`, '/api/r1-bots/job-options']) {
+      const res = await request(app).get(path).set('Authorization', AUTH_HEADER);
+      expect(res.status, path).toBe(404);
+      expect(res.body).toEqual({ error: 'not_enabled' });
+      expect(validateNamed(res.body, 'R1BotError', spec)).toEqual([]);
+    }
+    expect(mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('GET /api/r1-bots → R1BotListResponse (the built-in mock call listed, no row for it)', async () => {
+    vi.stubEnv('R1_STRUCTURED_BUILDER', 'on');
+    configureTables({ r1_bots: ok([botRow()]), r1_bot_job_attachments: ok([]), r1_bot_versions: ok([]) });
+    const app = createContractApp();
+    const res = await request(app).get('/api/r1-bots').set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(200);
+    expect(validateResponseBody(res.body, 'R1BotListResponse', spec)).toEqual([]);
+    expect(res.body.roleplay).toEqual({ name: 'Mock call role-play', built_in: true });
+    expect(res.body.bots[0]).toMatchObject({ id: BOT_ID, status: 'draft', can_edit: true, jobs_count: 0, latest_version: null });
+    // Negative control: a field the spec does not document fails the exact schema.
+    expect(validateResponseBody({ ...res.body, bots: [{ ...res.body.bots[0], secret: 1 }] }, 'R1BotListResponse', spec)).not.toEqual([]);
+  });
+
+  it('GET /api/r1-bots/{id} → R1Bot with the starter draft, its publish issues and the estimate', async () => {
+    vi.stubEnv('R1_STRUCTURED_BUILDER', 'on');
+    configureTables({ r1_bots: ok(botRow()), r1_bot_job_attachments: ok([]) });
+    const app = createContractApp();
+    const res = await request(app).get(`/api/r1-bots/${BOT_ID}`).set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(200);
+    expect(validateResponseBody(res.body, 'R1Bot', spec)).toEqual([]);
+    expect(res.body.draft.valid).toBe(false);
+    expect(res.body.draft.errors.map((e: { code: string }) => e.code)).toContain('role_name_required');
+    expect(res.body.estimate.max_minutes).toBe(30);
+  });
+
+  it('GET /api/me carries lexy_bots only while the builder is on', async () => {
+    const app = createContractApp();
+    const off = await request(app).get('/api/me').set('Authorization', AUTH_HEADER);
+    expect(off.body).not.toHaveProperty('lexy_bots');
+    vi.stubEnv('R1_STRUCTURED_BUILDER', 'on');
+    const on = await request(app).get('/api/me').set('Authorization', AUTH_HEADER);
+    expect(on.body.lexy_bots).toBe(true);
+    expect(validateResponseBody(on.body, 'MeResponse', spec)).toEqual([]);
+  });
+
+  it('POST /api/internal/r1/structured/ledger keeps the worker bearer and validates the ledger before any read', async () => {
+    const app = createUnauthedApp();
+    const anonymous = await request(app).post('/api/internal/r1/structured/ledger').send({});
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body).toEqual({ error: 'authentication_required' });
+    const bad = await request(app)
+      .post('/api/internal/r1/structured/ledger')
+      .set('Authorization', `Bearer ${process.env.WORKER_CONTEXT_SECRET}`)
+      .send({ room: ROOM_NAME, seq: 1, final: false, ledger: { schema: 2 } });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: 'invalid_ledger' });
+    expect(mockFrom).not.toHaveBeenCalled();
   });
 });

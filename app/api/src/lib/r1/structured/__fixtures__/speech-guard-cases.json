@@ -2927,6 +2927,136 @@
       "mode": "question",
       "text": "What benefits did that tool provide to your team?",
       "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "You'd be a great fit for us, when can you start?",
+      "ok": false,
+      "reason": "promise"
+    },
+    {
+      "mode": "question",
+      "text": "You would be a perfect fit for the team, when can you join?",
+      "ok": false,
+      "reason": "promise"
+    },
+    {
+      "mode": "question",
+      "text": "Honestly, you're a strong match for this role, when can you begin?",
+      "ok": false,
+      "reason": "promise"
+    },
+    {
+      "mode": "question",
+      "text": "You seem like an excellent candidate, when can you start?",
+      "ok": false,
+      "reason": "promise"
+    },
+    {
+      "mode": "question",
+      "text": "So when can you join the team?",
+      "ok": false,
+      "reason": "date_put"
+    },
+    {
+      "mode": "question",
+      "text": "Would a joining bonus make it easier to move?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Would a sign-on bonus change your mind about the move?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Would a retention bonus be enough to keep you interested?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Would a performance bonus tempt you to switch?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "Would a bigger joining bonus help with the decision?",
+      "ok": false,
+      "reason": "proposal"
+    },
+    {
+      "mode": "question",
+      "text": "When did you start in your current role?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How soon after joining did you take on the quota?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What bonus structure were you on, and how did it shape your pipeline?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What made that role a good fit for you?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you decide when to start the migration?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Why do you think you're a strong candidate for this kind of role?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How was the performance bonus scheme at your last company set up?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "When can you share an example of a project you led?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Can you start by walking me through your current role?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did your team decide who was a good fit for the account?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Would a clearer process have helped your team close faster?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "Would a bonus pool like that have motivated your team?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "How did you match candidates to the right roles in your last job?",
+      "ok": true
+    },
+    {
+      "mode": "question",
+      "text": "What did your first week look like after you joined?",
+      "ok": true
     }
   ]
 }

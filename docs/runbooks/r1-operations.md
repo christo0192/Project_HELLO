@@ -7295,3 +7295,133 @@ box per purpose; nothing about them changed.
   India box). Rows are never edited: a later consent supersedes the row (`decision: superseded`).
 - **Rollback.** Turn the switch `off`. To remove the code, revert the change; 0163 can stay (its
   functions accept the old body unchanged).
+
+## Structured Lexy bots: switching on, the off switch and the rollback rule (release 1, slice S6)
+
+A structured bot is a Lexy interview built from the TA's own questions (Agents, "Lexy · AI
+screening"). The mock call role-play stays the built-in bot of every job that has no interview bot.
+Two API switches, both `off | on` (on only for the word `on`, any case; anything else is off), read
+at call time in `app/api/src/lib/r1/config.ts`:
+
+| Switch | Off (default) | On |
+|---|---|---|
+| `R1_STRUCTURED_BUILDER` | `/api/r1-bots` answers 404 `not_enabled`; no Lexy bots page | the builder answers; `/api/me` says `lexy_bots: true` for interviewers and admins |
+| `R1_STRUCTURED_INTERVIEWS` | no bot goes live, no job attach, a dashboard send ignores `r1_bot_id`, no tie sweep; rounds ALREADY tied or pinned to a bot still run on it | bots go live, attach to jobs, are chosen at a send; the tie sweep runs every 2 minutes |
+
+**`R1_STRUCTURED_BUILDER` must be on whenever `R1_STRUCTURED_INTERVIEWS` is on.** With the builder
+off the send dialog cannot see any bot, so a recruiter sending from the dashboard for a job that has
+a bot would send the mock call.
+
+There is no voice switch: the voice app declares `capabilities: ["structured_v1"]` in its context
+request, and the API answers a structured body only to a worker that declared it.
+
+### What runs for a candidate
+
+- **The tie.** A round is tied to a bot by a dashboard send with a bot (source `send`), by attaching
+  the bot to the round's Ashby job (source `job`), or by the tie sweep (source `job`; Ashby Meet and
+  public `/book` bookings of an attached job).
+- **The pin.** Just before a start is spent (the browser start `POST /api/r1/attempts`, and the Meet
+  bridge before it claims the ticket), the round is fixed to its bot's latest version
+  (`r1_structured_pin_round`). A tied round is pinned whatever the switch says. An untied round is
+  looked up (`r1_structured_bot_for_round`, read only) only while `R1_STRUCTURED_INTERVIEWS` is on.
+  Any failure answers 503 before admission: no start, no ticket and no capacity is spent. A round
+  that already started as the mock call stays the mock call.
+- **What a role-play start runs.** Switch off: no new call, write or lock. Switch on: one read-only
+  call (`r1_structured_bot_for_round`, no lock) that answers null. A round with a start already used
+  makes no call at all. The worker context of a role-play round is byte for byte what it was.
+- **The worker context.** A pinned round gets `interview_mode: structured_v1` and the `structured`
+  block (the pinned script without rating levels or scorecard, the spoken settings, personalised
+  questions when ready, and the answer lines). A voice app that did not declare the capability gets
+  409 `r1_structured_worker_missing` and the start is given back (`r1_structured_return_start`): the
+  mock call is never run for a structured round.
+- **Question preparation.** Topics marked "Fit it to each candidate's resume" are personalised in the
+  background (`r1.structured.prepare`, from the allowlisted parsed resume fields only). A topic that
+  fails a check keeps its base question; nothing ever waits for preparation.
+
+### Switching on (in this order)
+
+1. Merged and deployed, in order: the migrations (0233, 0234, night window), the builder API, the
+   voice engine (the worker declares the capability), scoring, this runtime slice, then the web.
+2. `R1_STRUCTURED_BUILDER=on` on the API. Build one bot, set its scorecard, publish it.
+3. `R1_STRUCTURED_INTERVIEWS=on` on the API (a restart starts the preparation runner and the tie
+   sweep; while it is off at start-up neither exists).
+4. Attach the bot to the owner's own test job ONLY. The owner books and takes a real Meet interview
+   for that job, and a browser-link interview from a dashboard send with the bot, and listens to both.
+5. Only then attach real jobs.
+
+### The off switch
+
+- **Stop new structured work:** `R1_STRUCTURED_INTERVIEWS=off`. No new ties, attaches or sends with a
+  bot. Rounds already tied or pinned still run on their bot (a booked candidate is never stranded or
+  switched to the mock call).
+- **Stop every interview at once (structured and role-play):** pause R1 (`r1_settings.paused`, the
+  Settings page). It refuses at send and at admission BEFORE a start is spent.
+- **Stop one job:** remove its bot (Jobs tab) and choose "Give them the mock call role-play"; tied
+  rounds of that job that are not pinned yet then run the mock call.
+
+### The rollback rule
+
+Before rolling the API back below this runtime slice (or below the scoring slice), or the voice app
+below the voice engine slice, while any job has a bot attached or any unstarted round is tied:
+
+1. **Pause R1 first** (`r1_settings.paused = true`).
+2. **Before rolling the API back below the scoring slice, wait until no structured interview is
+   waiting to be scored** (the third check below returns 0). Pausing R1 does NOT stop scoring: the
+   scoring runner claims whenever `r1_settings.enabled` is true, paused or not, and an older API build
+   would score a structured transcript as a mock call.
+3. Roll back.
+4. Resume only when BOTH apps are back at or above those slices.
+
+Why: an API below this slice does not read the pin and would hand a pinned round the mock call. An
+API below the scoring slice scores a structured interview with the mock call's rubric. A voice app
+below the voice engine slice is refused with the start given back, but on Meet the uncounted attempt
+is re-armed, so the candidate would meet a refusing bot again.
+
+Read-only checks before a rollback:
+
+```sql
+-- Jobs with a live bot attachment.
+select a.external_job_id, a.job_label, b.name as bot, a.attached_at
+  from screening_v2.r1_bot_job_attachments a
+  join screening_v2.r1_bots b on b.id = a.bot_id
+ where a.detached_at is null
+ order by a.attached_at;
+
+-- Live rounds that are tied to a bot and not started, or pinned (counts only).
+select (r.r1_bot_version_id is not null) as pinned, r.r1_bot_tie_source, count(*)
+  from screening_v2.interview_rounds r
+ where r.r1_bot_id is not null
+   and r.status in ('invited', 'in_progress')
+   and r.expires_at > now()
+   and (r.starts_used = 0 or r.r1_bot_version_id is not null)
+ group by 1, 2 order by 1, 2;
+
+-- Structured interviews queued or being scored right now (a count; wait for 0 before rolling the
+-- API back below the scoring slice).
+select count(*) as pending_structured_assessments
+  from screening_v2.job_queue j
+  join screening_v2.call_sessions s on s.id::text = j.payload ->> 'session_id'
+  join screening_v2.interview_rounds r on r.id = s.interview_round_id
+ where j.name = 'r1.assessment'
+   and j.status in ('pending', 'active', 'delayed')
+   and r.r1_bot_version_id is not null;
+```
+
+The rollback needs no pause only when all three are empty (no live attachment, no tied or pinned
+live round, and 0 structured assessments pending). Otherwise pause first, and before going below the
+scoring slice also wait for the third check to reach 0. Rolling back leaves every table,
+column, bot, version, tie, pin, ledger and structured assessment in place; migrations are forward
+only, and scoring and review read data, not switches.
+
+### Alerts (closed words only, never an id)
+
+- `r1_structured_pin_refused` (`error_type` the pin answer): a start was refused before admission.
+  A run of them for one round means its bot cannot be pinned (for example a bot with no published
+  version); the candidate's starts are untouched.
+- `r1_structured_worker_missing`: a voice app without the capability met a pinned round; check the
+  voice app version (`start_returned` says the start was given back).
+- `r1_structured_version_missing` / `r1_structured_version_invalid`: a pinned version could not be
+  read or parsed; the start was given back. Investigate before the candidate retries.
+- `r1_structured_status_unreadable`: the join page of a structured round got 503 for one read.
+- `r1_structured_prepare_failed` and `r1_structured_sweep_*_failed`: preparation or the sweep will
+  retry; the interview runs with its base questions meanwhile.
