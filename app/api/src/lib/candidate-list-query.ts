@@ -64,9 +64,19 @@
  * as for any unknown key). A bucket the user cannot open, an archived one and an unknown one all answer the same empty
  * list (total 0). A database before 0227 would ignore the key: its answer lacks `bucket_ready`, and the read turns that
  * into 422 `unsupported_filter` naming `bucket`, never a wider list.
+ *
+ * THE REVIEW PRIORITY (0244, M058). `priority=high,medium` narrows TA-pending candidates to those review
+ * priority bands (lib/ta-priority/); it implies TA pending (a non-pending candidate matches only through `ta`).
+ * Read as the page reads it: unknown values dropped, the order high, medium, low kept, and ABSENT from the
+ * filters (and from the SQL query object) when none is left, so every older query is byte-identical. Understood
+ * only while TA_PRIORITY_ENABLED is on and CANDIDATE_TA_DECISION is not off: otherwise 422 `unsupported_filter`
+ * naming `priority`, and the web uses the legacy list. A database before 0244 is answered the same 422 by the
+ * read (candidate-list-read.ts), never a wider list.
  */
 import { z } from 'zod';
 import { isTaDecisionEnabled, TA_DECISIONS, type TaDecision } from './candidate-ta-decision.js';
+import { isTaPriorityEnabled } from './ta-priority/config.js';
+import { TA_PRIORITY_BANDS, type Band as TaPriority } from './ta-priority/banding.js';
 import { CANDIDATE_GROUP_ORDER, type CandidateGroup } from './candidate-facts/candidate-group.js';
 import { isLeadLane, type LeadLane } from './candidate-lead-lane.js';
 
@@ -90,6 +100,8 @@ export const RESUME_REVIEW_ORDER = ['processing', 'needs_review', 'cancelled'] a
 export const INTAKE_TYPE_ORDER = ['resume_parsing', 'phone_parsing'] as const;
 /** The TA decision filter's values (candidateFilters.ts TA_ORDER, 0198). */
 export const TA_ORDER: readonly TaDecision[] = TA_DECISIONS;
+/** The review priority filter's values (0244), in the page's order. */
+export const TA_PRIORITY_ORDER: readonly TaPriority[] = TA_PRIORITY_BANDS;
 export const PAGE_SIZES = [10, 25, 50] as const;
 /** Longest search the URL contract keeps, in code points. */
 export const CANDIDATE_QUERY_MAX = 100;
@@ -113,12 +125,24 @@ const text = (max: number) => z.string().max(max).refine(NO_NUL, 'must not hold 
 /** The list keys the server understands (the page's own address keys). */
 export const LIST_FILTER_KEYS = [
   'status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role', 'ashby', 'job', 'review', 'rubric',
-  'ta', 'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead', 'bucket', 'q', 'page', 'size', 'sort', 'dir',
+  'ta', 'group', 'added_from', 'added_to', 'scored_from', 'scored_to', 'lead', 'bucket', 'priority', 'q', 'page', 'size', 'sort',
+  'dir',
 ] as const;
 
-/** The keys understood only while their switch is on (0198 `ta`: CANDIDATE_TA_DECISION). */
+/** Whether the review priority (0244) is served: its own switch, and the TA decision it narrows. */
+export function isTaPriorityServed(): boolean {
+  return isTaPriorityEnabled() && isTaDecisionEnabled();
+}
+
+/**
+ * The keys understood only while their switch is on (0198 `ta`: CANDIDATE_TA_DECISION; 0244 `priority`:
+ * TA_PRIORITY_ENABLED and CANDIDATE_TA_DECISION).
+ */
 function switchedOffListKeys(): ReadonlySet<string> {
-  return isTaDecisionEnabled() ? new Set() : new Set(['ta']);
+  const off = new Set<string>();
+  if (!isTaDecisionEnabled()) off.add('ta');
+  if (!isTaPriorityServed()) off.add('priority');
+  return off;
 }
 
 /** Keys that change nothing about which rows, counts or walk are answered, and may be ignored: none today. */
@@ -160,6 +184,7 @@ export const candidateListQuerySchema = z.object({
   lead: text(16),
   // A bucket id (0227): a value that is not a UUID is refused, not dropped (a dropped bucket would list everybody).
   bucket: text(40).refine((v) => v === undefined || v.trim() === '' || ANY_CASE_UUID.test(v.trim()), 'must be a valid UUID'),
+  priority: text(32),
   q: text(1000),
   page: text(32),
   size: text(8),
@@ -199,6 +224,8 @@ export interface CandidateListFilters {
   lead?: LeadLane;
   /** The bucket (0227), one lower-case UUID; absent for no bucket filter. */
   bucket?: string;
+  /** The review priority bands (0244), in TA_PRIORITY_ORDER; absent when none is chosen. Implies TA pending. */
+  taPriorities?: TaPriority[];
   query: string;
 }
 
@@ -321,6 +348,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
   const lead = raw.lead?.trim();
   const bucket = raw.bucket?.trim() ?? '';
   if (bucket !== '' && !ANY_CASE_UUID.test(bucket)) return { ok: false, field: 'bucket' };
+  const taPriorities = pick(raw.priority, TA_PRIORITY_ORDER);
   return {
     ok: true,
     filters: {
@@ -342,6 +370,7 @@ export function parseCandidateListQuery(raw: CandidateListQueryRaw): ParsedCandi
       ...(scored ? { scored } : {}),
       ...(isLeadLane(lead) ? { lead } : {}),
       ...(bucket !== '' ? { bucket: bucket.toLowerCase() } : {}),
+      ...(taPriorities.length > 0 ? { taPriorities } : {}),
       query: normalizeCandidateQuery(raw.q),
     },
     view: {
@@ -469,6 +498,11 @@ export interface CandidateListSqlQuery {
    * only when a bucket is asked for. It is in no request key, so a request cannot name another user.
    */
   bucket_user: string | null;
+  /**
+   * The review priority bands (0244): narrows TA-pending rows to these bands (the SQL turns them into
+   * `pending_<band>` codes of the TA filter). PRESENT ONLY WHEN SET, so every older query object is unchanged.
+   */
+  ta_priority?: TaPriority[];
   /** The search terms (the page's tokens). Named `terms` in the query object. */
   terms: string[];
   phone_terms: Array<string | null>;
@@ -510,6 +544,7 @@ export function buildCandidateListQuery(
     lead: filters.lead ?? null,
     bucket: filters.bucket ?? null,
     bucket_user: filters.bucket ? principal.id : null,
+    ...(filters.taPriorities && filters.taPriorities.length > 0 ? { ta_priority: [...filters.taPriorities] } : {}),
     terms: search.tokens,
     phone_terms: withPhone ? search.phoneTokens : search.tokens.map(() => null),
     whole_phone: withPhone ? search.wholePhone : null,

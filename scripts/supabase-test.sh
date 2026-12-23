@@ -1307,6 +1307,20 @@ fi
 log '0227: PASS - candidate bucket filter assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0244: the review priority of a TA-pending candidate - posture, the table's checks, the inputs (main and warm
+# agents only, latest non-R1 assessment, never a partial set), the store (advisory lock, stale entries, supersede,
+# left once, refused), the two-machine interleaving, and the list (the field, the priority filter's truth table,
+# ta=pending unchanged, the old queries unchanged), in one rolled-back transaction.
+# =====================================================================
+log '0244: candidate TA priority assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-ta-priority.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0244 candidate TA priority assertions FAILED.'
+  exit 1
+fi
+log '0244: PASS - candidate TA priority assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0232: LiveKit Cloud usage meter - the SIP and WebRTC sums, the start-up seconds, the selfhost exclusion,
 # live and abandoned attempts, the UTC month edge, the settings and livekit_target CHECKs, the posture and a
 # re-apply, in one rolled-back transaction.

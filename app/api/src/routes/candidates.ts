@@ -47,6 +47,7 @@ import {
   loadListTaDecisions,
   loadListAshbyPositions,
   loadListLeadLanes,
+  loadListTaPriorityBands,
   resolveIntakeType,
   withoutR1Assessments,
   type AshbyJobStatus,
@@ -60,6 +61,7 @@ import {
 } from '../lib/candidate-list-enrichment.js';
 import { scheduleCandidateFactsShadow } from '../lib/candidate-facts/shadow.js';
 import { isTaDecisionEnabled } from '../lib/candidate-ta-decision.js';
+import { isTaPriorityServed } from '../lib/candidate-list-query.js';
 import { registerCandidateListRoutes } from './candidate-list.js';
 import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
@@ -392,7 +394,9 @@ export async function enrichCandidateListRows(
   // group computed without the position.
   // Lead lanes (0218): one RPC per 500 candidates; a failed read (a database before 0218) leaves `lead_lane`
   // off every row, so the web hides the lane filter.
-  const [links, phoneProgress, reviewMarks, rubrics, taDecisions, positions, leadLanes] = await Promise.all([
+  // Review priority (0244): one RPC per 500 candidates, only while TA_PRIORITY_ENABLED is on and the TA decision
+  // is served; a failed read (a database before 0244) leaves `ta_priority` off every row.
+  const [links, phoneProgress, reviewMarks, rubrics, taDecisions, positions, leadLanes, taPriorities] = await Promise.all([
     loadResumeReview(),
     loadCandidatePhoneProgress(ids),
     readPhoneMarks(supabase, reviewSessions) as Promise<Map<string, ReviewMark> | null>,
@@ -400,10 +404,11 @@ export async function enrichCandidateListRows(
     isTaDecisionEnabled() ? loadListTaDecisions(latest, rows) : Promise.resolve(undefined), // TA decision (0198)
     loadListAshbyPositions(ids), // candidate groups (0207)
     loadListLeadLanes(ids), // lead lanes (0218)
+    isTaPriorityServed() ? loadListTaPriorityBands(ids) : Promise.resolve(undefined), // review priority (0244)
   ]);
   if (reviewMarks === null) logReviewMarksUnavailable('candidate_list');
 
-  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics, taDecisions, positions, leadLanes }; // rubric filter (0183): rubrics; TA decision (0198): taDecisions; groups (0207): positions; 0218: leadLanes
+  const enrichment: ListEnrichment = { ...links, latest, phoneProgress, reviewMarks, rubrics, taDecisions, positions, leadLanes, taPriorities }; // rubric filter (0183): rubrics; TA decision (0198): taDecisions; groups (0207): positions; 0218: leadLanes; 0244: taPriorities
   return { ok: true, rows: rows.map((row) => buildCandidateListRow(row, enrichment, role)) };
 }
 

@@ -318,6 +318,9 @@ describe('0140 shape', () => {
       // whatsapp_knowledge_* functions; it only reads ashby_job_mappings and roles, re-declares no function and
       // alters none of these tables.
       '0238_whatsapp_bot_knowledge.sql',
+      // 0244_candidate_ta_priority.sql (M058 review priority) adds a NEW candidate_ta_priorities table and its functions
+      // and re-declares three candidate list helpers; it alters none of these tables.
+      '0244_candidate_ta_priority.sql',
       // 0241_hiku_pictures.sql (Ask Hiku pasted pictures) adds one NEW service-role table keyed to hiku_conversations and alters none of these tables.
       '0241_hiku_pictures.sql',
     ]);

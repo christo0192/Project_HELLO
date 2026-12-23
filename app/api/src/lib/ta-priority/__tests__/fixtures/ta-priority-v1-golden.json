@@ -1,0 +1,2085 @@
+{
+ "model_version": "ta-priority-v1",
+ "note": "Every distinct combination of the six criterion scores seen on real assessments (null = not scored), with the raw priority score the formula must return (tolerance 1e-6). No candidate data.",
+ "cases": [
+  {
+   "metrics": {
+    "communication": 1,
+    "compensation_fit": 1,
+    "profile_relevance": 1,
+    "shift_fitment": 1,
+    "stability": 1,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": -1.0353
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 1,
+    "profile_relevance": 1,
+    "shift_fitment": 1,
+    "stability": 1,
+    "work_from_office_fitment": null
+   },
+   "expected_score": -0.5762
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 1,
+    "profile_relevance": 1,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": -0.464
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 2,
+    "profile_relevance": 1,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": -0.1584
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 1,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": -0.0221
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": -0.0153
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 1,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": -0.0135
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 2,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.0189
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.0865
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.0952
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 1,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.1433
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 1,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.1448
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 1,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.1927
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.2458
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 1,
+    "shift_fitment": 3,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.246
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.2766
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.2854
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.2956
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 2,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.3041
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.3231
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.3616
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.3622
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 2,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.3675
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.3871
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.3872
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.3977
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.4179
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.4369
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 2,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.4703
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.4805
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 4,
+    "profile_relevance": 1,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.4873
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.5035
+  },
+  {
+   "metrics": {
+    "communication": 4,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.5082
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.5113
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 2,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.5224
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.5284
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.5397
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.5465
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 4,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.5618
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.5722
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.5789
+  },
+  {
+   "metrics": {
+    "communication": 4,
+    "compensation_fit": 1,
+    "profile_relevance": 1,
+    "shift_fitment": 2,
+    "stability": 4,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.5852
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.5867
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.5877
+  },
+  {
+   "metrics": {
+    "communication": null,
+    "compensation_fit": null,
+    "profile_relevance": 1,
+    "shift_fitment": null,
+    "stability": null,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.5943
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.5969
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 1,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.5993
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.6047
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.6048
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.6132
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.6151
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.6218
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 1,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.6227
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.6306
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 2,
+    "shift_fitment": 1,
+    "stability": 4,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.634
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.6467
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 1,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.6509
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.6656
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.6723
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.6754
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.6877
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.6878
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.6972
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 4,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7031
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7059
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.71
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.7108
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7152
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7153
+  },
+  {
+   "metrics": {
+    "communication": 4,
+    "compensation_fit": 1,
+    "profile_relevance": 2,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7162
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.7357
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7368
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.7374
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7393
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.746
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.7545
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.765
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 2,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.7709
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.7725
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.7811
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.7846
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.7894
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.8205
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.823
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.829
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.8479
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.8539
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.8653
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.8709
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.8795
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.8814
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.8873
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.8874
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 1,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.8881
+  },
+  {
+   "metrics": {
+    "communication": null,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": null,
+    "stability": null,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.8949
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.8951
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.8961
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.8975
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 2,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.8984
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.8998
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.9044
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.9243
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": null,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.9394
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 0.9454
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.9551
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.9643
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.9721
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.9722
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 0.9892
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.9911
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 0.9934
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 0.9978
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": 4,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.0005
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.0073
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.0227
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.0286
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.0374
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.0397
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.0407
+  },
+  {
+   "metrics": {
+    "communication": null,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.0455
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": null,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.0499
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.0612
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.0637
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.0656
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.0672
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": 1
+   },
+   "expected_score": 1.0732
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.0826
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.09
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.1142
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": null,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.126
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.1324
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.1347
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.1391
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.146
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.1479
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.1572
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.1777
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.182
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.188
+  },
+  {
+   "metrics": {
+    "communication": null,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": null,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.1955
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.1983
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.199
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.2005
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.2195
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.2239
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.224
+  },
+  {
+   "metrics": {
+    "communication": 4,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.2247
+  },
+  {
+   "metrics": {
+    "communication": null,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.2322
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 1,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.2375
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.2488
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.2555
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.2649
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.2898
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.2917
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.2984
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.2985
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.3233
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 2,
+    "stability": 3,
+    "work_from_office_fitment": 2
+   },
+   "expected_score": 1.3387
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.3403
+  },
+  {
+   "metrics": {
+    "communication": null,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.3461
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.3652
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 2,
+    "stability": 4,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.3765
+  },
+  {
+   "metrics": {
+    "communication": 4,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.4022
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.4038
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.4081
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.4148
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.4397
+  },
+  {
+   "metrics": {
+    "communication": 2,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.4456
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": null,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.4485
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.5011
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 1,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 4,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5178
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5245
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5246
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": null,
+    "stability": 3,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.5429
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": null,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5474
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 2,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5494
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5561
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 2,
+    "shift_fitment": 4,
+    "stability": 4,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5914
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.5991
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.6409
+  },
+  {
+   "metrics": {
+    "communication": null,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": null,
+    "stability": 2,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.6467
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 3,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.6658
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 3,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.6659
+  },
+  {
+   "metrics": {
+    "communication": 4,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 2,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.7096
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.7822
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.8252
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": 4,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 4,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.867
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 3,
+    "stability": 4,
+    "work_from_office_fitment": null
+   },
+   "expected_score": 1.9305
+  },
+  {
+   "metrics": {
+    "communication": 3,
+    "compensation_fit": null,
+    "profile_relevance": 4,
+    "shift_fitment": 4,
+    "stability": 3,
+    "work_from_office_fitment": 3
+   },
+   "expected_score": 1.9665
+  }
+ ]
+}

@@ -139,6 +139,7 @@ import {
 import type { PipelineTone } from "../components/talent";
 import { CandidateGroupBar } from "../components/talent/CandidateGroupBar";
 import { LeadLaneBadge } from "../components/talent/LeadLaneBadge";
+import { TaPriorityChip } from "../components/talent/TaPriorityChip";
 import {
   CANDIDATE_GROUP_LABEL,
   CANDIDATE_GROUP_MARK,
@@ -185,12 +186,20 @@ import {
   panelFilterCount,
   rowsCarryLeadLane,
   rowsCarryTaDecision,
+  rowsCarryTaPriority,
+  removeTaDecisionChoice,
   STATUS_FILTER_ORDER,
   TA_ORDER,
+  TA_PRIORITY_BUCKET_REASON,
+  TA_PRIORITY_OPTION_LABEL,
+  TA_PRIORITY_ORDER,
+  TA_PRIORITY_UNAVAILABLE_NOTE,
   TA_UNAVAILABLE_NOTE,
   taDecisionCounts,
   taDecisionLabel,
   taDecisionTotals,
+  toggleTaDecisionChoice,
+  toggleTaPriorityChoice,
 } from "../components/talent/candidateFilters";
 import { ReviewStateCell } from "../components/review/ReviewStateCell";
 import { useReviewColumn } from "../components/review/useReviewColumn";
@@ -763,16 +772,29 @@ export function CandidatesPage() {
       applyFilters((current) => ({ intakeType: current.intakeType.filter((v) => v !== value) })),
     [applyFilters],
   );
-  // 0198: the TA decision ticks, nested under AI recommendation.
+  // 0198: the TA decision ticks, nested under AI recommendation. 0244: unticking (or removing) "TA pending"
+  // also clears the review priorities, which only ever narrow it.
   const toggleTaDecision = useCallback(
-    (value: string) =>
-      applyFilters((current) => ({
-        taDecisions: TA_ORDER.filter((t) => (t === value ? !(current.taDecisions ?? []).includes(t) : (current.taDecisions ?? []).includes(t))),
-      })),
+    (value: string) => {
+      if (!(TA_ORDER as readonly string[]).includes(value)) return;
+      applyFilters((current) => toggleTaDecisionChoice(current, value as (typeof TA_ORDER)[number]));
+    },
     [applyFilters],
   );
   const removeTaDecision = useCallback(
-    (value: string) => applyFilters((current) => ({ taDecisions: (current.taDecisions ?? []).filter((v) => v !== value) })),
+    (value: string) => applyFilters((current) => removeTaDecisionChoice(current, value)),
+    [applyFilters],
+  );
+  // 0244 (M058): the review priority ticks, nested under "TA pending". Ticking one also ticks "TA pending".
+  const toggleTaPriority = useCallback(
+    (value: string) => {
+      if (!(TA_PRIORITY_ORDER as readonly string[]).includes(value)) return;
+      applyFilters((current) => toggleTaPriorityChoice(current, value as (typeof TA_PRIORITY_ORDER)[number]));
+    },
+    [applyFilters],
+  );
+  const removeTaPriority = useCallback(
+    (value: string) => applyFilters((current) => ({ taPriorities: (current.taPriorities ?? []).filter((v) => v !== value) })),
     [applyFilters],
   );
 
@@ -849,7 +871,7 @@ export function CandidatesPage() {
   // the panel holds. The "Active filters" line's Clear all still clears every filter, as before.
   const filterRowRef = useRef<HTMLDivElement>(null);
   const clearPanelFilters = useCallback(
-    () => applyFilters({ groups: [], statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [], taDecisions: [], lead: null }),
+    () => applyFilters({ groups: [], statuses: [], recommendations: [], intakeType: [], resumeReview: [], rubric: [], taDecisions: [], taPriorities: [], lead: null }),
     [applyFilters],
   );
 
@@ -1127,6 +1149,19 @@ export function CandidatesPage() {
   const taAvailable = serverMode ? sf !== null && sf.ta_decision !== undefined : rawCandidates !== null && rowsCarryTaDecision(rawCandidates);
   const taTicksWaiting = taSettled && !taAvailable && (filters.taDecisions?.length ?? 0) > 0;
   /**
+   * 0244 (M058), THE REVIEW PRIORITY FILTER. It narrows TA pending to the ticked bands, and applies only
+   * while the rows carry `ta_priority` (on every row or on none: legacy, every loaded row; server mode, the
+   * page's rows, or a page answered for a query that carries `priority`, since a server that cannot apply it
+   * answers 422 and that query is the legacy list's). Otherwise a `priority` in the address is kept with its
+   * chips, a line says it does not apply, and the list is not narrowed by it.
+   */
+  const priorityChosen = (filters.taPriorities?.length ?? 0) > 0;
+  const priorityAvailable = serverMode
+    ? sp !== null && (priorityChosen || rowsCarryTaPriority(sp.rows))
+    : rawCandidates !== null && rowsCarryTaPriority(rawCandidates);
+  const prioritySettled = serverMode ? sp !== null : rawCandidates !== null && rawCandidates.length > 0;
+  const priorityWaiting = prioritySettled && !priorityAvailable && priorityChosen;
+  /**
    * The Scorecard date filter needs the rows' `scorecard_at` (legacy: every loaded row carries the field;
    * server mode: the server applies it, and one that cannot answers 422, which is the legacy list's).
    * Without it a `scored` in the address is kept with its chip, said not to apply, and not applied.
@@ -1134,7 +1169,7 @@ export function CandidatesPage() {
   const scoredAvailable = serverMode || (rawCandidates !== null && rawCandidates.length > 0 && rawCandidates.every((c) => "scorecard_at" in c));
   const scoredWaiting = !serverMode && rawCandidates !== null && rawCandidates.length > 0 && !scoredAvailable && Boolean(filters.scored);
   // `now`: the date presets are read with the clock at the time the rows are filtered.
-  const rubricContext = { rubricScope, taAvailable, scoredAvailable, now: Date.now() };
+  const rubricContext = { rubricScope, taAvailable, priorityAvailable, scoredAvailable, now: Date.now() };
   /** A link's ticks that cannot be applied right now: said beside the chips, never dropped. */
   const rubricTicksWaiting = rubricUnavailable && (filters.rubric?.length ?? 0) > 0;
   // The dropdown lists ALL mapped roles.
@@ -1294,7 +1329,7 @@ export function CandidatesPage() {
         (c) => matchesCandidateFilters(c, { ...appliedFilters, review }, rubricContext) && matchesCandidateSearch(c, filters.query),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [candidates, filterKey, review, rubric, rubricScope, taAvailable, scoredAvailable],
+    [candidates, filterKey, review, rubric, rubricScope, taAvailable, priorityAvailable, scoredAvailable],
   );
   /**
    * Per-choice counts for the review control: over the rows every OTHER filter and the search let through,
@@ -1313,7 +1348,7 @@ export function CandidatesPage() {
       reviewed: base.filter((c) => c.review_state === "reviewed").length,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope, serverMode, sf, taAvailable, scoredAvailable]);
+  }, [candidates, filterKey, reviewAvailable, rubric, rubricScope, serverMode, sf, taAvailable, priorityAvailable, scoredAvailable]);
   /**
    * Server mode, a search matching more than 50,000 candidates: the server counts the first 50,000, so
    * the counts that follow the search are floors. The Review choices then show no number, and the
@@ -1567,7 +1602,7 @@ export function CandidatesPage() {
       candidates.filter((c) => matchesCandidateFilters(c, ungrouped, rubricContext) && matchesCandidateSearch(c, filters.query)),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, filterKey, review, rubric, rubricScope, taAvailable, scoredAvailable, serverMode, sf]);
+  }, [candidates, filterKey, review, rubric, rubricScope, taAvailable, priorityAvailable, scoredAvailable, serverMode, sf]);
   const selectedGroups: readonly CandidateGroup[] = filters.groups ?? [];
 
   /** 0218: the lane counts, over the view with every filter but the lane (null: none to show). */
@@ -1579,7 +1614,7 @@ export function CandidatesPage() {
       (c) => matchesCandidateFilters(c, { ...appliedFilters, review }, rubricContext) && matchesCandidateSearch(c, filters.query),
     ));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leadAvailable, serverMode, sf, jobScoped, awaitingJobs, filterKey, review, rubric, rubricScope, taAvailable, scoredAvailable]);
+  }, [leadAvailable, serverMode, sf, jobScoped, awaitingJobs, filterKey, review, rubric, rubricScope, taAvailable, priorityAvailable, scoredAvailable]);
   const setLead = useCallback(
     (next: string) => applyFilters({ lead: next === "warm" || next === "cold" ? next : null }),
     [applyFilters],
@@ -1733,6 +1768,7 @@ export function CandidatesPage() {
     statuses: filters.statuses,
     recommendations: filters.recommendations,
     taDecisions: filters.taDecisions ?? [],
+    taPriorities: filters.taPriorities ?? [],
     rubric: rubric.map((choice) => ({
       key: choice.key,
       name: rubricMetrics.find((m) => m.key === choice.key)?.name ?? choice.key,
@@ -1758,6 +1794,7 @@ export function CandidatesPage() {
       case "status": return removeStatus(id.value);
       case "recommendation": return removeRecommendation(id.value);
       case "ta": return removeTaDecision(id.value);
+      case "priority": return removeTaPriority(id.value);
       case "rubric": return removeRubric(id.value);
       case "intake": return removeIntakeType(id.value);
       case "resume": return removeResumeReview(id.value);
@@ -1780,6 +1817,8 @@ export function CandidatesPage() {
     review,
     query: "",
     bucket: null,
+    // 0244: a bucket is never filled by priority (the reason below says so; this keeps it out regardless).
+    taPriorities: [],
   };
   const ruleWords = candidateFilterWords({
     groups: ruleFilters.groups,
@@ -1802,17 +1841,19 @@ export function CandidatesPage() {
     arriving: ruleFilters.arriving,
     assessed: ruleFilters.assessed,
   });
-  const filtersNotApplied = rubricTicksWaiting || taTicksWaiting || scoredWaiting || awaitingJobs;
+  const filtersNotApplied = rubricTicksWaiting || taTicksWaiting || priorityWaiting || scoredWaiting || awaitingJobs;
   const fromFiltersReason =
     filters.query || normalizeCandidateQuery(draft) !== ""
       ? "Clear the search first: search text is not saved."
       : bucket
         ? "Remove the bucket filter first."
-        : ruleWords.length === 0
-          ? "Choose at least one filter first."
-          : filtersNotApplied
-            ? "Some of these filters are not applied right now. Try again in a moment."
-            : null;
+        : priorityChosen
+          ? TA_PRIORITY_BUCKET_REASON
+          : ruleWords.length === 0
+            ? "Choose at least one filter first."
+            : filtersNotApplied
+              ? "Some of these filters are not applied right now. Try again in a moment."
+              : null;
   // Only a count read for this very address: while a new count is out, or after it failed, "not known yet".
   const facetsNow = serverMode && server.facets.answerKey === server.facetsKey ? server.facets.answer : null;
   const pageNow = serverMode && server.page.answerKey === server.pageKey ? server.page.answer : null;
@@ -2081,6 +2122,17 @@ export function CandidatesPage() {
                   },
                   untracked: countsUnknown ? 0 : taTotals.untracked,
                 } : null}
+                // 0244: under "TA pending", while the rows carry the priority or one is ticked (so it can be taken off).
+                taPriority={priorityAvailable || priorityChosen ? {
+                  group: {
+                    id: "ta-priority",
+                    label: "Review priority",
+                    options: TA_PRIORITY_ORDER.map((value) => ({ key: value, label: TA_PRIORITY_OPTION_LABEL[value], count: null })),
+                    selected: filters.taPriorities ?? [],
+                    onToggle: toggleTaPriority,
+                  },
+                  unavailable: priorityWaiting,
+                } : null}
                 // Intake and Resume only where the loaded rows carry them, or a link selected one: the rule the
                 // chip rows had.
                 intake={showIntakeFacet || countsUnknown ? {
@@ -2182,6 +2234,12 @@ export function CandidatesPage() {
         {taTicksWaiting && (
           <p data-ta-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
             {TA_UNAVAILABLE_NOTE}
+          </p>
+        )}
+        {/* 0244: a link's review priority that cannot be applied right now: kept with its chips, said, not applied. */}
+        {priorityWaiting && (
+          <p data-priority-unavailable="" role="status" className="mt-2 text-xs text-[var(--c-ink-secondary)]">
+            {TA_PRIORITY_UNAVAILABLE_NOTE}
           </p>
         )}
         {/* A `scored` the rows cannot answer (an API older than `scorecard_at`): kept, said, not applied. */}
@@ -2560,6 +2618,8 @@ export function CandidatesPage() {
                                     {taDecisionLabel(c.ta_decision)}
                                   </span>
                                 )}
+                                {/* 0244: the review priority, beside "TA pending" only. Words, never a verdict hue. */}
+                                <TaPriorityChip taDecision={c.ta_decision} band={c.ta_priority} className="ml-1.5" />
                               </>
                             ) : (
                               <span className="text-[var(--c-ink-secondary)]">—</span>

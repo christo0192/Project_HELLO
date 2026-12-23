@@ -375,14 +375,15 @@ interface OracleCase {
 }
 
 /**
- * The candidate groups and the two date filters (2026-12-16), the lead type (0218) and the bucket (0227,
- * it needs bucket membership) are not in this oracle yet: its addresses carry none of them, and the cases file keeps its shape. `ashby=` is no longer read by the page (the
+ * The candidate groups and the two date filters (2026-12-16), the lead type (0218), the bucket (0227,
+ * it needs bucket membership) and the review priority (0244, it needs the priority table) are not in this
+ * oracle yet: its addresses carry none of them, and the cases file keeps its shape. `ashby=` is no longer read by the page (the
  * Active / Paused box is gone), but the API still applies it for older tabs, so the oracle reads it here
  * as the API does.
  */
-type OutOfOracle = 'groups' | 'added' | 'scored' | 'lead' | 'bucket';
+type OutOfOracle = 'groups' | 'added' | 'scored' | 'lead' | 'bucket' | 'taPriorities';
 function parseOracleFilters(params: URLSearchParams): Omit<CandidateFilters, OutOfOracle> {
-  const { groups: _g, added: _a, scored: _s, lead: _l, bucket: _b, ...rest } = parseCandidateFilters(params);
+  const { groups: _g, added: _a, scored: _s, lead: _l, bucket: _b, taPriorities: _p, ...rest } = parseCandidateFilters(params);
   const ashby = params.get('ashby');
   return { ...rest, jobState: ashby === 'active' || ashby === 'paused' ? ashby : null };
 }

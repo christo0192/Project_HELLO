@@ -242,6 +242,8 @@ describe('"+ Bucket from these filters"', () => {
     ['no filter', '/candidates', 'Choose at least one filter first.'],
     ['search text', '/candidates?status=screened&q=made', 'Clear the search first: search text is not saved.'],
     ['a bucket filter', `/candidates?status=screened&bucket=${STRONG}`, 'Remove the bucket filter first.'],
+    // 0244: a bucket is never filled by priority.
+    ['a review priority', '/candidates?ta=pending&priority=high', 'Remove the review priority filter first: a bucket is never filled by priority.'],
   ])('with %s it is disabled, says why in words a screen reader also gets, and opens nothing', async (_what, entry, reason) => {
     const user = userEvent.setup();
     renderPage(entry);
