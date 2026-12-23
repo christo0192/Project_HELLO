@@ -25,6 +25,8 @@ export const BAND_WORDS: Readonly<Record<TaPendingBand, string>> = { high: 'High
 
 const RUN_ERROR_WORDS: Readonly<Record<string, string>> = {
   interrupted: 'Stopped before finishing. Nothing was saved. Please ask again.',
+  // The run is no longer on the server (kept 30 minutes, or the server restarted): it may have finished and saved.
+  gone: 'This sort is no longer shown here. If it had finished, its buckets are saved: check your buckets. Otherwise please ask again.',
   model_unavailable: 'The assistant could not reach its model just now. Nothing was saved. Try again in a few minutes.',
   bucket_limit: 'You have reached the bucket limit. Archive a bucket, then ask again.',
   deadline: 'This took longer than 8 minutes, so it stopped. Nothing was saved. Try a narrower request.',

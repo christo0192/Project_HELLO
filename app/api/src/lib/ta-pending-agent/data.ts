@@ -146,8 +146,10 @@ export function createRealEngineDeps(): EngineDeps {
     },
 
     async archiveBucket({ user, bucketId }) {
-      const { error } = await supabase.rpc('candidate_bucket_archive', { p_user: user, p_bucket: bucketId });
+      const { data, error } = await supabase.rpc('candidate_bucket_archive', { p_user: user, p_bucket: bucketId });
       if (error) throw new ReadFailed();
+      // A refusal comes back as { ok: false } without an error: treat it as a failed roll-back, not a silent success.
+      if (data && typeof data === 'object' && (data as { ok?: unknown }).ok === false) throw new ReadFailed();
     },
 
     now: () => Date.now(),

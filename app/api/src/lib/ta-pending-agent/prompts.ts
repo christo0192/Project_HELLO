@@ -24,7 +24,8 @@ export function dataText(text: string): string {
 /** Plain one-line text, cut to `max` characters (never HTML: angle brackets are dropped). */
 export function plainText(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
-  const flat = value.replace(/[<>]/g, '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Also out: C1 controls, zero-width and bidi marks (the bucket name check refuses them, and they can hide text).
+  const flat = value.replace(/[<>]/g, '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim();
   return Array.from(flat).slice(0, max).join('').trim();
 }
 

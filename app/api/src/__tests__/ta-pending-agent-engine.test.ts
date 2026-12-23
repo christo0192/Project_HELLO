@@ -3,8 +3,9 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  bucketName, cancelRun, RunStore, runView, startRun, type EngineDeps, type PendingRow,
+  bucketName, cancelRun, RunStore, runView, startRun, type EngineDeps, type PendingRow, type Run,
 } from '../lib/ta-pending-agent/engine.js';
+import { plainText } from '../lib/ta-pending-agent/prompts.js';
 import { ACCENT_LENS_PROMPT, ACCENT_NOTE, ACCENT_OFF_NOTE, ACCENT_OFF_PROMPT, isAccentLensEnabled, requestAsksAccent } from '../lib/ta-pending-agent/accent-lens.js';
 import { cleanAgentFilters, pendingListQuery, resolveRuleDate } from '../lib/ta-pending-agent/filters.js';
 import { TA_AGENT_LIMITS } from '../lib/ta-pending-agent/config.js';
@@ -210,6 +211,29 @@ describe('the run engine', () => {
     expect(r.result!.note).toMatch(/only sort TA-pending candidates/);
     expect(r.result!.buckets.every((b) => b.bucket_id === null && b.count === 0)).toBe(true);
     expect(f.prompts.filter((p) => p.kind === 'judge')).toHaveLength(0);
+  });
+
+  it('finished runs at the memory cap make way for a new one (20 finished runs never lock everyone out)', () => {
+    const store = new RunStore({ ...TA_AGENT_LIMITS, maxRunsInMemory: 3 });
+    const mk = (n: number, finishedAt: number | null) => ({ id: `r${n}`, userId: `u${n}`, status: finishedAt === null ? 'sorting' : 'done', finishedAt }) as unknown as Run;
+    store.add(mk(1, 100)); store.add(mk(2, 200)); store.add(mk(3, 300));
+    expect(store.hasRoom(400)).toBe(true);
+    expect(store.get('r1')).toBeUndefined();
+    expect(store.get('r3')).toBeDefined();
+    const full = new RunStore({ ...TA_AGENT_LIMITS, maxRunsInMemory: 2 });
+    full.add(mk(1, null)); full.add(mk(2, null));
+    expect(full.hasRoom(400)).toBe(false);
+  });
+
+  it('a title the bucket name check refuses falls back to a plain one; control and bidi marks are stripped', async () => {
+    const f = fake({ bucketAnswers: [{ ok: false, code: 'invalid_name' }] });
+    const r = await run(f, 'who has real B2C sales experience');
+    expect(r.status).toBe('done');
+    expect(f.created.length).toBeGreaterThan(1);
+    expect(f.created[0]!.name).toContain('B2C sales first');
+    expect(f.created.slice(1).every((c) => c.name.includes('Request'))).toBe(true);
+    expect(r.result!.buckets.filter((b) => b.bucket_id !== null).every((b) => b.name!.includes('Request'))).toBe(true);
+    expect(plainText('ab\u202ecd\u0085e\u200bf', 40)).toBe('ab cd e f');
   });
 
   it('the accent lens is on only when the request mentions it; the model cannot switch it on', async () => {

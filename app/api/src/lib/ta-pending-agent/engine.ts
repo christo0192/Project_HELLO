@@ -165,6 +165,10 @@ export class RunStore {
   /** Room for one more run: under the memory cap once finished runs are swept. */
   hasRoom(now: number): boolean {
     this.sweep(now);
+    // At the cap, the oldest FINISHED runs make way (a finished run is only kept so its owner can read it again);
+    // only running runs can fill the store, and those are capped separately.
+    const finished = [...this.runs.values()].filter((r) => r.finishedAt !== null).sort((a, b) => a.finishedAt! - b.finishedAt!);
+    while (this.runs.size >= this.limits.maxRunsInMemory && finished.length > 0) this.runs.delete(finished.shift()!.id);
     return this.runs.size < this.limits.maxRunsInMemory;
   }
 
@@ -442,6 +446,7 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
     judged.sort((a, b) => order[a.band] - order[b.band]);
     const stamp = istStamp(deps.now());
     const buckets: RunResult['buckets'] = [];
+    let bucketTitle = run.title ?? 'Request';
     for (const band of BANDS) {
       const ids = judged.filter((r) => r.band === band).map((r) => r.candidate_id);
       if (ids.length === 0) {
@@ -450,11 +455,15 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
       }
       let saved: { id: string; name: string } | null = null;
       for (let counter = 1; counter <= 5 && !saved; counter += 1) {
-        const name = bucketName(band, run.title ?? 'Request', stamp, counter);
+        const name = bucketName(band, bucketTitle, stamp, counter);
         const answer = await deps.createBucket({ user: run.userId, name, colour: BAND_COLOUR[band], ids, scopeOwner: run.scopeOwner });
         if (answer.ok) saved = { id: answer.bucketId, name };
         else if (answer.code === 'bucket_limit') throw new Stop('bucket_limit');
-        else if (answer.code !== 'name_taken') throw new Stop('internal');
+        else if (answer.code === 'invalid_name' && bucketTitle !== 'Request') {
+          // The model's title holds something the bucket name check refuses: fall back to a plain one, never lose the run.
+          bucketTitle = 'Request';
+          counter -= 1;
+        } else if (answer.code !== 'name_taken') throw new Stop('internal');
       }
       if (!saved) throw new Stop('internal');
       created.push(saved.id);

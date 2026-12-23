@@ -151,8 +151,10 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
       } catch (error) {
         if (!live) return;
         if ((error as { status?: unknown } | null)?.status === 404) {
-          // The run is gone (the server restarted): nothing was saved.
-          setExchanges((held) => held.map((e) => (e.runId === activeId ? { ...e, failure: runErrorWords('interrupted') } : e)));
+          // The run is gone (kept 30 minutes, or the server restarted). It may have finished and saved its buckets.
+          void refreshBuckets(owner);
+          void readStatus();
+          setExchanges((held) => held.map((e) => (e.runId === activeId ? { ...e, failure: runErrorWords('gone') } : e)));
           return;
         }
         timer = window.setTimeout(() => void tick(), POLL_MS);
@@ -232,10 +234,28 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
     boxRef.current?.focus();
   };
 
+  // What a screen reader is told when the newest sort ends (its progress line, the other live region, has gone).
+  const last = exchanges.length > 0 ? exchanges[exchanges.length - 1] : undefined;
+  const announcement = !last
+    ? ''
+    : last.failure !== null
+      ? last.failure
+      : last.run?.status === 'failed'
+        ? runErrorWords(last.run.error)
+        : last.run?.status === 'done' && last.run.result
+          ? `Sort finished. ${last.run.result.buckets.map((b) => `${b.band} ${b.count}`).join(', ')}.`
+          : '';
+
   if (!status) return null;
 
   return (
     <>
+      {/* Room under the page's last line, so the fixed launcher never sits on the list's pagination. */}
+      <div aria-hidden="true" className="h-14" />
+      {/* One lasting polite region: the outcome of a sort is announced when its progress line goes away. */}
+      <p aria-live="polite" className="sr-only">
+        {announcement}
+      </p>
       <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2">
         <span id={countId} className="rounded-chip border border-[var(--rule-2)] bg-surface px-1.5 py-0.5 text-meta text-ink-secondary">
           {status.pending} pending

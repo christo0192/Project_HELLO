@@ -297,13 +297,13 @@ describe('PriorityAssistant run', () => {
     expect(within(dialog).queryByRole('button', { name: 'Cancel' })).toBeNull();
   });
 
-  it('says a run the server no longer has (404) was interrupted', async () => {
+  it('says a run the server no longer has (404) may have saved its buckets', async () => {
     m.startTaPendingAgentRun.mockResolvedValue({ run_id: RUN });
     m.getTaPendingAgentRun.mockRejectedValue(apiError(404, 'not_found'));
     render(<PriorityAssistant onOpenBucket={vi.fn()} />);
     const { user, box, dialog } = await openPanel();
     await user.type(box, 'Real B2C sales first{Enter}');
-    expect(await within(dialog).findByText('Stopped before finishing. Nothing was saved. Please ask again.')).toBeInTheDocument();
+    expect(await within(dialog).findByText(/This sort is no longer shown here\. If it had finished, its buckets are saved/)).toBeInTheDocument();
   });
 
   it.each([
