@@ -5,6 +5,9 @@
  *
  * - One floating button at the bottom-right corner, never a row of controls on the page. Drawn only when
  *   `GET /api/ta-pending-agent` answers `enabled: true`; a 404, a 403 or any failure draws nothing.
+ * - The button is a terracotta pill with a slowly breathing glow, a spark and the pending count, which pops
+ *   when the number changes (owner request, 2026-12-23). The motion lives in index.css (`assistant-*`), on
+ *   opacity and transform only, and stops under reduced motion. The pill's box never moves: only its face lifts.
  * - One request at a time. A run is read every 2 s, only while the panel is open, the run is active and the
  *   page is visible. A run already going (another tab, a reload) is picked up from `running_run_id`.
  * - Everything the model or the person wrote (request, title, names, reasons, notes) is a plain text node.
@@ -15,7 +18,7 @@ import { api } from '../../api';
 import { useAuthUserId } from '../../lib/auth';
 import { refreshBuckets } from '../../lib/buckets';
 import type { TaPendingAgentRun, TaPendingAgentStatus } from '../../lib/ta-pending-agent-types';
-import { Button, buttonClass } from '../design/Button';
+import { Button } from '../design/Button';
 import { Field, TextArea } from '../design/Field';
 import { InlineNotice } from '../design/Notice';
 import { cx } from '../design/cx';
@@ -68,6 +71,15 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const mounted = useRef(true);
   const read = useRef(false);
+  // The count pops when the number changes, never on first paint: the last number shown, and a counter that
+  // remounts the chip (so its one-shot animation plays again) each time the number moves.
+  const pending = status?.pending ?? null;
+  const [shownPending, setShownPending] = useState<number | null>(null);
+  const [popTick, setPopTick] = useState(0);
+  if (pending !== null && pending !== shownPending) {
+    setShownPending(pending);
+    if (shownPending !== null) setPopTick((tick) => tick + 1);
+  }
   const rawId = useId().replace(/:/g, '-');
   const panelId = `priority-assistant-${rawId}`;
   const examplesId = `${panelId}-examples`;
@@ -256,10 +268,10 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
       <p aria-live="polite" className="sr-only">
         {announcement}
       </p>
-      <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2">
-        <span id={countId} className="rounded-chip border border-[var(--rule-2)] bg-surface px-1.5 py-0.5 text-meta text-ink-secondary">
-          {status.pending} pending
-        </span>
+      <div className="fixed bottom-4 right-4 z-40">
+        {/* The box is the click target and keeps still; the face inside it lifts on hover. Focus is the app's
+            own 2px ink outline, drawn on the box above every layer, so no glow can cover it. The transparent
+            border is the edge forced colours paint. */}
         <button
           ref={launcherRef}
           type="button"
@@ -268,9 +280,27 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
           aria-expanded={open}
           aria-controls={open ? panelId : undefined}
           onClick={() => (open ? close() : setOpen(true))}
-          className={buttonClass('secondary', 'md', 'rounded-full')}
+          className="assistant-launcher inline-flex h-9 select-none items-center whitespace-nowrap rounded-full border border-transparent text-sm font-medium text-surface"
         >
-          Priority assistant
+          <span className="assistant-launcher__body relative isolate inline-flex h-full items-center gap-2 rounded-full pl-3 pr-1.5">
+            {/* Behind the fill: the breathing glow, and the stronger glow hover and focus fade in. */}
+            <span aria-hidden="true" className="assistant-launcher__glow absolute inset-0 -z-20 rounded-full" />
+            <span aria-hidden="true" className="assistant-launcher__lift absolute inset-0 -z-20 rounded-full" />
+            {/* The fill: the deepened terracotta, where white is 5.5:1. */}
+            <span aria-hidden="true" className="absolute inset-0 -z-10 rounded-full bg-info-text" />
+            <SparkIcon className="h-4 w-4 shrink-0" />
+            <span>Priority assistant</span>
+            <span
+              key={popTick}
+              id={countId}
+              className={cx(
+                'assistant-launcher__count rounded-full bg-surface px-2 py-0.5 text-meta font-medium text-info-text',
+                popTick > 0 && 'assistant-launcher__count--pop',
+              )}
+            >
+              {status.pending} pending
+            </span>
+          </span>
         </button>
       </div>
 
@@ -283,7 +313,8 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
           className={cx(
             'glass-modal fixed inset-x-0 bottom-0 z-40 flex flex-col',
             'max-h-[min(35rem,calc(100dvh/var(--app-zoom,1)_-_1rem))]',
-            'sm:inset-x-auto sm:bottom-16 sm:right-4 sm:w-[23.75rem]',
+            // Above the launcher (4rem up), so on a short window the panel's top, with Close, stays on screen.
+            'sm:inset-x-auto sm:bottom-16 sm:right-4 sm:w-[23.75rem] sm:max-h-[min(35rem,calc(100dvh/var(--app-zoom,1)_-_5rem))]',
           )}
         >
           <div className="flex items-center justify-between gap-3 border-b border-[var(--rule-2)] px-4 py-2.5">
@@ -308,21 +339,25 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
           </div>
 
           <div className="space-y-2 border-t border-[var(--rule-2)] px-4 py-3">
-            <div role="group" aria-labelledby={examplesId} className="flex flex-wrap items-center gap-1.5">
-              <span id={examplesId} className="text-meta text-ink-tertiary">
-                Examples
-              </span>
-              {ASSISTANT_EXAMPLES.map((example) => (
-                <button
-                  key={example}
-                  type="button"
-                  onClick={() => fillExample(example)}
-                  className="rounded-chip border border-[var(--rule-2)] bg-surface px-2 py-0.5 text-left text-label text-ink-secondary hover:bg-surface-secondary hover:text-ink"
-                >
-                  {example}
-                </button>
-              ))}
-            </div>
+            {/* Only on the empty state: once a request is in, the conversation takes this room (a short window
+                squeezed it to about 130px with the examples left under it). */}
+            {exchanges.length === 0 && (
+              <div role="group" aria-labelledby={examplesId} className="flex flex-wrap items-center gap-1.5">
+                <span id={examplesId} className="text-meta text-ink-tertiary">
+                  Examples
+                </span>
+                {ASSISTANT_EXAMPLES.map((example) => (
+                  <button
+                    key={example}
+                    type="button"
+                    onClick={() => fillExample(example)}
+                    className="rounded-chip border border-[var(--rule-2)] bg-surface px-2 py-0.5 text-left text-label text-ink-secondary hover:bg-surface-secondary hover:text-ink"
+                  >
+                    {example}
+                  </button>
+                ))}
+              </div>
+            )}
             <Field
               label="Your request"
               hint={draft.length >= COUNTER_FROM ? `${draft.length} of 1,000 characters` : 'Enter sends. Shift and Enter starts a new line.'}
@@ -355,6 +390,16 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
         </div>
       )}
     </>
+  );
+}
+
+/** A small spark: one four-point star and a smaller one. Decorative; the button has its own name. */
+function SparkIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+      <path d="M10 2.5c.4 3.9 2.6 6.1 6.5 6.5-3.9.4-6.1 2.6-6.5 6.5-.4-3.9-2.6-6.1-6.5-6.5 3.9-.4 6.1-2.6 6.5-6.5z" />
+      <path d="M18 13.5c.25 2.1 1.4 3.25 3.5 3.5-2.1.25-3.25 1.4-3.5 3.5-.25-2.1-1.4-3.25-3.5-3.5 2.1-.25 3.25-1.4 3.5-3.5z" />
+    </svg>
   );
 }
 

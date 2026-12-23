@@ -20,7 +20,9 @@
  *                        stylesheets and in source
  *   radii                sheet 8, box and control 4, chip 3, evidence 2, everywhere
  *   motion               no entrance, reveal, count-up or motion library, in any
- *                        stylesheet or in source; overlays kept
+ *                        stylesheet or in source; overlays kept; the two named
+ *                        ambient animations of the Priority assistant launcher,
+ *                        on opacity and transform only, off under reduced motion
  *   shell                skip link, forced-colours rule, 2px ink focus outline
  *   type                 width axis, scale, weights, mono allow-list, no tracking,
  *                        no uppercase, in the stylesheets and in source
@@ -215,7 +217,9 @@ export const RAW_COLOUR_ALLOWED = [
 ];
 /** The floating layers: the only selectors that may carry a shadow, per stylesheet. */
 export const SHADOW_ALLOWED = {
-  'src/index.css': ['.glass-modal'],
+  // The Priority assistant launcher floats over the page (fixed, bottom right): its breathing glow and its
+  // hover glow (owner request, 2026-12-23). Static shadows on their own layers; only opacity and transform move.
+  'src/index.css': ['.glass-modal', '.assistant-launcher__glow', '.assistant-launcher__lift'],
   'src/styles/candidate-r1.css': ['.r1-captions__jump'],
 };
 /** The floating layers that take `shadow-pop` as a utility: the drawer, the list, the skip link. */
@@ -228,6 +232,17 @@ export const SHADOW_POP_ALLOWED = [
 export const INLINE_SHADOW_ALLOWED = ['src/components/talent/PipelineBar.tsx'];
 /** The animations that may exist: a loading pulse and the overlays. */
 export const KEYFRAMES_ALLOWED = ['skeleton-pulse', 'slide-over-in', 'dialog-in', 'combobox-in'];
+/**
+ * Two ambient animations, not entrance motion: the breathing glow and the count change on the Priority
+ * assistant launcher (owner request, 2026-12-23: "the priority assistant pill to be more fancy and animated").
+ * Each is allowed by name, in src/index.css only, on the one selector named here; its keyframes may move
+ * opacity and transform only (the compositor's properties), and a `prefers-reduced-motion: reduce` block must
+ * set that selector to `animation: none`. Any other new animation is still entrance motion.
+ */
+export const AMBIENT_MOTION = {
+  'assistant-breathe': '.assistant-launcher__glow',
+  'assistant-pop': '.assistant-launcher__count--pop',
+};
 /** Where an AI verdict about a candidate is drawn. Each may use a verdict's family and no other colour. */
 export const VERDICT_FILES = [
   'src/components/session/ScoreVerdict.tsx',
@@ -281,6 +296,29 @@ function restingShadows(code, floating) {
   return [...bare, ...[...code.matchAll(/(?<![\w-])shadow-[^\s'"`]+/g)].map(([utility]) => utility)]
     .filter((utility) => utility !== 'shadow-none' && !printed.test(utility))
     .filter((utility) => !(floating && utility === 'shadow-pop'));
+}
+
+/** The body of every `@media <query> {` block in `css`, nested braces and all. */
+function mediaBlocks(css, query) {
+  const blocks = [];
+  const head = `@media ${query} {`;
+  for (let at = css.indexOf(head); at !== -1; at = css.indexOf(head, at + 1)) {
+    let depth = 0;
+    for (let i = at + head.length - 1; i < css.length; i += 1) {
+      if (css[i] === '{') depth += 1;
+      if (css[i] === '}') depth -= 1;
+      if (depth === 0) {
+        blocks.push(css.slice(at + head.length, i));
+        break;
+      }
+    }
+  }
+  return blocks;
+}
+
+/** `[selectors, body]` of every innermost rule in `css`. */
+function rules(css) {
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1].split(',').map((x) => x.trim()), m[2]]);
 }
 
 /** A font-size in px, or NaN when it is not a px or rem length. */
@@ -455,12 +493,29 @@ export function checkDesignSystem({ css, stylesheets, app, tailwind, main, packa
   if (animated.length) errors.push(`entrance motion utilities in ${animated.join(', ')}`);
   for (const [rel, text] of Object.entries(stylesheets)) {
     const plain = stripCss(text);
-    const allowed = rel === 'src/index.css' ? KEYFRAMES_ALLOWED : [];
+    const allowed = rel === 'src/index.css' ? [...KEYFRAMES_ALLOWED, ...Object.keys(AMBIENT_MOTION)] : [];
     const off = [
       ...[...plain.matchAll(/@keyframes\s+([\w-]+)/g)].map((m) => m[1]),
       ...[...plain.matchAll(/\banimation(?:-name)?:\s*([\w-]+)/g)].map((m) => m[1]),
     ].filter((name) => name !== 'none' && !allowed.includes(name));
     if (off.length) errors.push(`${rel} declares entrance motion: ${[...new Set(off)].join(', ')}`);
+  }
+  const reduced = mediaBlocks(plainCss, '(prefers-reduced-motion: reduce)').flatMap(rules);
+  for (const [name, selector] of Object.entries(AMBIENT_MOTION)) {
+    const users = rules(plainCss)
+      .filter(([, body]) => new RegExp(`\\banimation(?:-name)?:\\s*${name}\\b`).test(body))
+      .flatMap(([selectors]) => selectors);
+    if (users.some((user) => user !== selector)) {
+      errors.push(`${name} may run on ${selector} only, found on ${[...new Set(users)].join(', ')}`);
+    }
+    const frames = new RegExp(`@keyframes ${name} \\{((?:[^{}]*\\{[^{}]*\\})*[^{}]*)\\}`).exec(plainCss);
+    const moved = frames ? [...frames[1].matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]) : [];
+    const offCompositor = moved.filter((property) => property !== 'opacity' && property !== 'transform');
+    if (offCompositor.length) {
+      errors.push(`${name} must move opacity and transform only, found ${[...new Set(offCompositor)].join(', ')}`);
+    }
+    const stopped = reduced.some(([selectors, body]) => selectors.includes(selector) && /\banimation:\s*none\b/.test(body));
+    if (users.length && !stopped) errors.push(`${name} keeps running under reduced motion: ${selector} needs animation: none`);
   }
   const motionUsers = offenders(/from ['"]motion/);
   if (motionUsers.length) errors.push(`the motion library is imported by ${motionUsers.join(', ')}`);
