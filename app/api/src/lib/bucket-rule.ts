@@ -28,9 +28,12 @@ import {
   type RubricChoice,
 } from './candidate-list-query.js';
 
-/** The list keys a rule never takes (the search, the view, the bucket filter, the resolved dates). */
+/**
+ * The list keys a rule never takes (the search, the view, the bucket filter, the resolved dates, and the review
+ * priority: 0244, M058, a bucket is never filled by priority, and the database refuses the key in a stored rule).
+ */
 export const RULE_EXCLUDED_LIST_KEYS: readonly string[] = Object.freeze([
-  'q', 'page', 'size', 'sort', 'dir', 'bucket', 'added_from', 'added_to', 'scored_from', 'scored_to',
+  'q', 'page', 'size', 'sort', 'dir', 'bucket', 'added_from', 'added_to', 'scored_from', 'scored_to', 'priority',
 ]);
 /** The view keys: dropped from `rule_params` unread (never refused, never saved). */
 export const RULE_DROPPED_VIEW_KEYS = Object.freeze(['page', 'size', 'sort', 'dir'] as const);

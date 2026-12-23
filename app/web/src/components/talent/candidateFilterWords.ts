@@ -12,7 +12,7 @@ import type { AshbyJobState } from '../../lib/mapped-roles';
 import { REVIEW_WORDS } from '../../lib/review-marks';
 import { CANDIDATE_GROUP_LABEL, DISCONNECTED_SUB_ORDER, disconnectedSubLabel, type CandidateGroup } from './candidateGroupView';
 import { dateFilterLabel, type DateFilter } from './candidateDates';
-import { LEAD_LANE_LABEL, parseCandidateFilters, recommendationLabel, taDecisionLabel } from './candidateFilters';
+import { LEAD_LANE_LABEL, parseCandidateFilters, recommendationLabel, taDecisionLabel, taPriorityLabel } from './candidateFilters';
 import { intakeTypeLabel, resumeReviewLabel } from './ResumeReviewBadge';
 import { rubricChipLabel, type RubricLevel } from './rubricFilter';
 import { candidateStatusLabel } from './status';
@@ -31,6 +31,7 @@ export type FilterWordId =
   | { kind: 'status'; value: string }
   | { kind: 'recommendation'; value: string }
   | { kind: 'ta'; value: string }
+  | { kind: 'priority'; value: string }
   | { kind: 'rubric'; value: string }
   | { kind: 'intake'; value: string }
   | { kind: 'resume'; value: string }
@@ -63,6 +64,8 @@ export interface FilterWordsInput {
   statuses?: readonly string[];
   recommendations?: readonly string[];
   taDecisions?: readonly string[];
+  /** 0244: the ticked review priorities ("High priority" and so on, each removable). */
+  taPriorities?: readonly string[];
   rubric?: ReadonlyArray<{ key: string; name: string; levels: readonly RubricLevel[] }>;
   intakeType?: readonly string[];
   resumeReview?: readonly string[];
@@ -107,6 +110,9 @@ export function candidateFilterWords(input: FilterWordsInput): FilterWord[] {
   }
   for (const t of input.taDecisions ?? []) {
     out.push({ key: `ta-${t}`, id: { kind: 'ta', value: t }, label: taDecisionLabel(t) ?? t });
+  }
+  for (const p of input.taPriorities ?? []) {
+    out.push({ key: `priority-${p}`, id: { kind: 'priority', value: p }, label: taPriorityLabel(p) ?? p });
   }
   for (const choice of input.rubric ?? []) {
     out.push({ key: `rubric-${choice.key}`, id: { kind: 'rubric', value: choice.key }, label: rubricChipLabel(choice.name, choice.levels) });

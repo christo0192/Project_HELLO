@@ -346,6 +346,8 @@
         "LIST_READ_REPAIR_MS": { "requiredInProduction": false, "secret": false },
         "CANDIDATE_TA_DECISION": { "requiredInProduction": false, "secret": false },
         "CALIBRATION_PAGE": { "requiredInProduction": false, "secret": false },
+        "TA_PRIORITY_ENABLED": { "requiredInProduction": false, "secret": false },
+        "TA_PRIORITY_ASHBY_JOB_IDS": { "requiredInProduction": false, "secret": false },
         "IMPACT_SOURCE": { "requiredInProduction": false, "secret": false },
         "IMPACT_READ_REPAIR_MS": { "requiredInProduction": false, "secret": false },
         "PHONE_RUNTIME_DUE_MS": { "requiredInProduction": false, "secret": false },

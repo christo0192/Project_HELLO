@@ -36,6 +36,7 @@ import { loadAssessmentRubrics, type CandidateRubric, type RubricRpcClient } fro
 import { loadCandidateTaDecisions, taDecisionFields, type TaDecision, type TaDecisionRpcClient } from './candidate-ta-decision.js';
 import { loadAshbyPositions, type AshbyPositionRpcClient } from './candidate-ashby-position.js';
 import { loadLeadLanes, type LeadLane, type LeadLaneRpcClient } from './candidate-lead-lane.js';
+import { loadListTaPriorities, type ListTaPriority, type TaPriorityRpcClient } from './ta-priority/rpc.js';
 import { candidateGroupOf, type AshbyPosition, type CandidateGroup } from './candidate-facts/candidate-group.js';
 import { candidateStatusKeyOf } from './candidate-facts/status-key.js';
 
@@ -297,6 +298,33 @@ export async function loadListAshbyPositions(ids: readonly string[]): Promise<Ma
 /** The lead lane of each candidate (0218), for the legacy list and the candidate page. Null on failure. */
 export async function loadListLeadLanes(ids: readonly string[]): Promise<Map<string, LeadLane> | null> {
   return loadLeadLanes(supabase as unknown as LeadLaneRpcClient, ids);
+}
+
+/**
+ * The review priority (0244, M058): each candidate's current stored band and the assessment it was banded on
+ * (lib/ta-priority/rpc.ts, one RPC per 500 candidates). Null when the read failed. The caller reads it only
+ * while TA_PRIORITY_ENABLED is on and CANDIDATE_TA_DECISION is not off.
+ */
+export async function loadListTaPriorityBands(ids: readonly string[]): Promise<Map<string, ListTaPriority> | null> {
+  return loadListTaPriorities(supabase as unknown as TaPriorityRpcClient, ids);
+}
+
+/**
+ * A list row's `ta_priority` (0244): on every row or on none. Present only when both the stored bands and the TA
+ * decisions were read. The band is shown only for a TA-pending candidate with no decision-use block whose stored
+ * band was computed on the assessment the row shows (a re-score not yet banded shows none, never the old band).
+ */
+export function taPriorityFields(
+  e: Pick<ListEnrichment, 'taPriorities' | 'taDecisions'>,
+  candidateId: string,
+  blocked: boolean,
+  latestAssessmentId: string | null | undefined,
+): { ta_priority?: ListTaPriority['band'] | null } {
+  if (!e.taPriorities || !e.taDecisions) return {};
+  const stored = e.taPriorities.get(candidateId);
+  const pending = e.taDecisions.get(candidateId) === 'pending';
+  const current = Boolean(stored && latestAssessmentId && stored.assessment_id === latestAssessmentId);
+  return { ta_priority: !blocked && pending && current && stored ? stored.band : null };
 }
 
 /** A list row's 0207 fields: the group, its Disconnected sub-status and the scorecard date. */
@@ -653,6 +681,11 @@ export interface ListEnrichment extends ListLinkFacts {
    * undefined when not read (the refresher): either way `lead_lane` is left off every row.
    */
   leadLanes?: Map<string, LeadLane> | null;
+  /**
+   * Review priority (0244): the current stored band per candidate. Null when the read failed, undefined when not
+   * read (the switch is off, or the refresher): either way `ta_priority` is left off every row.
+   */
+  taPriorities?: Map<string, ListTaPriority> | null;
 }
 
 /** A candidate row as the list reads it: at least its id and its decision block. */
@@ -709,6 +742,7 @@ export function buildCandidateListRow(row: ListCandidateRow, e: ListEnrichment, 
       latest_recommendation: recommendation,
     }, la),
     ...(e.leadLanes ? { lead_lane: e.leadLanes.get(row.id) ?? null } : {}), // lead lanes (0218)
+    ...taPriorityFields(e, row.id, blocked, la?.assessment_id), // review priority (0244)
   };
 }
 

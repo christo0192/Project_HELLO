@@ -31,13 +31,22 @@ describe('the keys a rule takes', () => {
     const on = bucketRuleKeys();
     expect(on).toEqual(expect.arrayContaining(['status', 'recommendation', 'resume', 'intake', 'arriving', 'assessed', 'role',
       'ashby', 'job', 'review', 'rubric', 'ta', 'group', 'lead', 'added', 'scored']));
-    for (const k of ['q', 'page', 'size', 'sort', 'dir', 'bucket', 'added_from', 'added_to', 'scored_from', 'scored_to']) expect(on).not.toContain(k);
+    for (const k of ['q', 'page', 'size', 'sort', 'dir', 'bucket', 'added_from', 'added_to', 'scored_from', 'scored_to', 'priority']) expect(on).not.toContain(k);
     expect(on).toHaveLength(16);
     // Every list key is either a rule key or excluded on purpose: a new list key must be decided here.
     for (const k of LIST_FILTER_KEYS) expect(on.includes(k) || RULE_EXCLUDED_LIST_KEYS.includes(k), k).toBe(true);
     vi.stubEnv('CANDIDATE_TA_DECISION', 'off');
     expect(bucketRuleKeys()).not.toContain('ta');
     expect(parseBucketRuleParams('ta=accepted')).toEqual({ ok: false, status: 422, body: { error: 'unsupported_filter', keys: ['ta'] } });
+  });
+
+  it('never takes the review priority (0244): a bucket is never filled by priority, with the switch on or off', () => {
+    for (const enabled of ['on', 'off']) {
+      vi.stubEnv('CANDIDATE_TA_DECISION', 'on');
+      vi.stubEnv('TA_PRIORITY_ENABLED', enabled);
+      expect(bucketRuleKeys(), enabled).not.toContain('priority');
+      expect(parseBucketRuleParams(`job=${JOB}&priority=high`), enabled).toEqual({ ok: false, status: 422, body: { error: 'unsupported_filter', keys: ['priority'] } });
+    }
   });
 });
 

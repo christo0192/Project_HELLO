@@ -268,12 +268,16 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
   const DRIFT = repoFile('scripts/verify-prod-function-drift.sh');
   const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
   it('appends three 0238 checks at the end, each token in the 0238 body', () => {
-    expect(checks.slice(-3)).toEqual([
+    // The three 0238 lines; later migrations append after them (0244, the review priority: four more).
+    const start = checks.indexOf('"screening_v2.whatsapp_knowledge_for_thread(uuid)|whatsapp_knowledge_settings"');
+    expect(start).toBeGreaterThan(0);
+    const ours = checks.slice(start, start + 3);
+    expect(ours).toEqual([
       '"screening_v2.whatsapp_knowledge_for_thread(uuid)|whatsapp_knowledge_settings"',
       '"screening_v2.whatsapp_knowledge_make_live(uuid,integer,uuid,text,timestamptz)|forbidden_scope"',
       '"screening_v2.whatsapp_knowledge_settings_write(boolean,boolean,text,boolean,integer,uuid,text,timestamptz)|ta_access_off"',
     ]);
-    for (const c of checks.slice(-3)) {
+    for (const c of ours) {
       const [, name, args, token] = /^"screening_v2\.([a-z0-9_]+)\(([^)]*)\)\|(.+)"$/.exec(c) ?? [];
       expect(bodyIn(SQL, name!), c).toContain(token!);
       expect(token, c).not.toContain("'");
