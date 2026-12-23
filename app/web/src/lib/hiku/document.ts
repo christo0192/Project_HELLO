@@ -259,7 +259,7 @@ export async function svgMarkupToPng(svgMarkup: string, width: number, height: n
     const canvas = env.createCanvas(w, h);
     const g = canvas.getContext('2d');
     if (!g) throw new PngUnsupportedError();
-    g.fillStyle = '#ffffff';
+    g.fillStyle = 'white'; // paper: a document page is white in every theme
     g.fillRect(0, 0, w, h);
     g.scale(PNG_SCALE, PNG_SCALE);
     g.drawImage(img, 0, 0, width, height);
@@ -319,7 +319,7 @@ export async function documentToPng(doc: Pick<DocumentPayload, 'html' | 'page' |
     }
     // Any other page: through a foreignObject. On a page the sheet is white (not the screen's grey backdrop).
     const override = d.createElement('style');
-    override.textContent = 'html{background:#fff !important}';
+    override.textContent = 'html{background:white !important}';
     d.head.append(override);
     const width = doc.widthPx;
     const height = doc.page === 'image' ? doc.heightPx : Math.max(doc.heightPx, d.documentElement.scrollHeight);

@@ -46,7 +46,7 @@ function Preview({ html, title, page, widthPx, heightPx }: { html: string; title
           sandbox={DOCUMENT_SANDBOX.preview}
           srcDoc={html}
           // The frame keeps the page's own size; the scale only shrinks how it is drawn.
-          style={{ width: widthPx, height: heightPx, border: 0, background: '#fff', transform: `scale(${scale})`, transformOrigin: '0 0' }}
+          style={{ width: widthPx, height: heightPx, border: 0, background: 'white', transform: `scale(${scale})`, transformOrigin: '0 0' }}
         />
       </div>
     </div>
