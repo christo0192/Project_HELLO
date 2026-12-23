@@ -35,10 +35,12 @@
  */
 import type {
   R1AvailabilityState,
+  R1BotSuggestion,
   R1Recommendation,
   R1Round,
   R1RoundStatus,
   R1RuntimeStatus,
+  R1SendInput,
   R1Settings,
   R1SettingsPatch,
   R1SettingsResponse,
@@ -106,7 +108,9 @@ export function r1RoundResultView(
 ): R1RoundResultView {
   const result = round.result;
   if (result?.state === 'verdict' && result.recommendation) {
-    return { recommendation: result.recommendation, overall: result.overall, hasWarnings: result.has_warnings, notEnoughRoleplay: false };
+    // A structured interview's verdict is read as its word, never a number (design v3, m15).
+    const overall = result.structured === true ? null : result.overall;
+    return { recommendation: result.recommendation, overall, hasWarnings: result.has_warnings, notEnoughRoleplay: false };
   }
   if (result?.state === 'not_enough_roleplay') {
     return { recommendation: null, overall: null, hasWarnings: false, notEnoughRoleplay: true };
@@ -139,7 +143,17 @@ export function r1ResultLine(rounds: readonly R1Round[]): string | null {
   const figure = view.overall === null ? '' : ` ${Math.round(view.overall)}`;
   const warnings = view.hasWarnings ? ', with warnings' : '';
   const own = r1OwnStatusLine(r1OwnStatus(round));
-  return `R1 role-play: ${R1_RECOMMENDATION_LABEL[view.recommendation]}${figure} (AI${warnings})${own ? ` · ${own}` : ''}`;
+  // A structured interview is not a role-play: it says so in its own words. A role-play line is unchanged.
+  const lead = isStructuredRound(round) ? 'R1 interview' : 'R1 role-play';
+  return `${lead}: ${R1_RECOMMENDATION_LABEL[view.recommendation]}${figure} (AI${warnings})${own ? ` · ${own}` : ''}`;
+}
+
+/**
+ * Whether a round is a structured interview (design v3): it names its interview bot, or its result says
+ * so. Every role-play round has neither, so it reads exactly as before.
+ */
+export function isStructuredRound(round: { bot?: unknown; result?: Pick<R1ShownResult, 'structured'> | null }): boolean {
+  return (typeof round.bot === 'object' && round.bot !== null) || round.result?.structured === true;
 }
 
 export function isLiveRound(round: Pick<R1Round, 'status'>): boolean {
@@ -328,6 +342,10 @@ const SEND_ERRORS: Readonly<Record<string, string>> = {
     'The candidate’s phone screening is still being scored. Try again shortly.',
   candidate_ineligible: 'This candidate is not eligible for R1.',
   candidate_ownership_conflict: 'Another recruiter has just claimed this candidate.',
+  // Structured Lexy bots: the interview chosen in the send dialog could not be used.
+  bot_not_found: 'That interview no longer exists. Choose another interview and try again.',
+  bot_archived: 'That interview has been archived. Choose another interview and try again.',
+  bot_not_live: 'That interview is not live. Choose another interview and try again.',
 };
 
 const ROUND_ERRORS: Readonly<Record<string, string>> = {
@@ -363,6 +381,62 @@ export function isAvailabilityRefusal(code: string): boolean {
     code === 'r1_role_not_configured' ||
     code === 'role_not_configured'
   );
+}
+
+/* ── The send dialog's interview (structured Lexy bots) ───────────── */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * `GET /api/r1-bots/suggest` as the send dialog reads it. Anything it does not understand reads as no
+ * suggestion, so the dialog falls back to the mock call, today's send.
+ */
+export function readR1BotSuggestion(value: unknown): R1BotSuggestion {
+  const body = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  const reason = typeof body.reason === 'string' ? body.reason : 'unknown';
+  const raw = typeof body.bot === 'object' && body.bot !== null ? (body.bot as Record<string, unknown>) : null;
+  const id = typeof raw?.id === 'string' && UUID.test(raw.id) ? raw.id : null;
+  const name = typeof raw?.name === 'string' && raw.name.trim() !== '' ? raw.name.trim() : null;
+  const version = typeof raw?.version === 'number' && Number.isInteger(raw.version) ? raw.version : null;
+  return { bot: id && name ? { id, name, version } : null, reason };
+}
+
+/**
+ * Whether a send that named an interview bot was created as the mock call instead. The 201 answer carries
+ * `bot: {id, name}` only when the round was tied to the bot it named; any other answer to such a send (no
+ * `bot`, a null one, or another bot) means the mock call was made. A send that named no bot never reads it.
+ */
+export function r1SendFellBackToMockCall(sentBotId: string | null, created: unknown): boolean {
+  if (!sentBotId) return false;
+  const bot = typeof created === 'object' && created !== null ? (created as { bot?: unknown }).bot : undefined;
+  const id = typeof bot === 'object' && bot !== null ? (bot as { id?: unknown }).id : undefined;
+  return id !== sentBotId;
+}
+
+/** The name of the bot a 201 answer says the round was made with, else the name the dialog already has. */
+export function r1SentBotName(created: unknown, known: string): string {
+  const bot = typeof created === 'object' && created !== null ? (created as { bot?: unknown }).bot : undefined;
+  const name = typeof bot === 'object' && bot !== null ? (bot as { name?: unknown }).name : undefined;
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : known;
+}
+
+/** What the card says after a send that named a bot but was created as the mock call. */
+export function r1MockCallInsteadMessage(botName: string): string {
+  return `R1 link created, but as the mock call role-play: the “${botName}” interview could not be used. ` +
+    'Copy it now: it is shown once.';
+}
+
+/** What the card says after a send that was made with the bot it named. */
+export function r1BotSentMessage(botName: string): string {
+  return `R1 link created for the “${botName}” interview. Copy it now: it is shown once.`;
+}
+
+/**
+ * The body of a send. The mock call (`botId` empty) sends exactly today's body; a chosen interview bot
+ * adds only its id.
+ */
+export function r1SendBody(botId: string): R1SendInput {
+  return botId !== '' && UUID.test(botId) ? { india_location_attested: true, r1_bot_id: botId } : { india_location_attested: true };
 }
 
 /* ── Admin settings form ──────────────────────────────────────────── */

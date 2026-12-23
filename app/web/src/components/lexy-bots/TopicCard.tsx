@@ -1,0 +1,388 @@
+/**
+ * One topic of a structured bot: its kind, its time, and its fields, by block (design 1.1).
+ *
+ *   warm-up / closing   Topic name, Question
+ *   must-have check     Topic name, Question, Counts as a pass when, Fit it to each candidate's resume,
+ *                       Follow-up depth (Light or Probing)
+ *   main interview      Topic name, What you are looking for, Question (typed, or written from what you
+ *                       are looking for), Fit it to each candidate's resume, Follow-up depth, How answers
+ *                       are rated (Competency and Open-ended)
+ *
+ * Move up / Move down and Delete sit in the card's header; the card can be folded. Errors show under
+ * their field after it lost focus once, or after a publish attempt.
+ */
+import { memo, useState } from 'react';
+import { Button, Field, SegmentedControl, Switch, TextArea, TextField, cx } from '../design';
+import { generateLexyQuestion, lexyBotErrorCopy, LIMITS } from '../../lib/lexy-bots';
+import type { LexyTopic, ScriptBlock, TopicDepth } from '../../lib/lexy-bots';
+import { estimateMinutes, topicEstimateSeconds, topicTimeLabel } from '../../lib/lexy-bots-estimate';
+import { LevelsPreview } from './LevelsPreview';
+import { useEditorStable } from './editor-context';
+import { DEPTH_HELP, DEPTH_LABEL, KIND_LABEL, fieldIds } from './script-model';
+
+/** 44 px under a finger or at phone width, 36 at a desk. */
+export const TOUCH = 'max-sm:h-11 [@media(pointer:coarse)]:h-11';
+/** Move up / Move down at the ends: inert to the eye as to the handler, never `disabled` (focus stays). */
+export const MOVE_INERT = 'aria-disabled:cursor-not-allowed aria-disabled:text-ink-tertiary aria-disabled:hover:bg-transparent';
+
+export interface TopicCardProps {
+  topic: LexyTopic;
+  block: ScriptBlock;
+  /** The main-interview section's goal ('' elsewhere): it feeds question writing and rating levels. */
+  sectionGoal: string;
+  index: number;
+  count: number;
+  /** What the list calls one item ("warm-up question", "check", "topic", "closing question"). */
+  noun: string;
+  onMove: (direction: 'up' | 'down') => void;
+  onDelete: () => void;
+}
+
+/**
+ * Memoised: a card re-renders only when its own topic, place or the editor's stable state changes, not on
+ * every keystroke elsewhere. `onMove` and `onDelete` are not compared: the list's handlers read the list
+ * as it is now (never a list captured at render), so an older handler still acts on the current list.
+ */
+export const TopicCard = memo(TopicCardView, (prev, next) =>
+  prev.topic === next.topic && prev.block === next.block && prev.sectionGoal === next.sectionGoal
+  && prev.index === next.index && prev.count === next.count && prev.noun === next.noun);
+
+function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, onDelete }: TopicCardProps) {
+  const { botId, canEdit, getDraft, updateTopic, fieldError, topicWarnings, isOpen, setOpen, announce, confirm } = useEditorStable();
+  const open = isOpen(`topic:${topic.id}`);
+  const n = index + 1;
+  const name = topic.title.trim() || `New ${noun}`;
+  const warnings = topicWarnings(topic.id);
+  const seconds = topicEstimateSeconds(topic.kind, topic.depth);
+  const core = block === 'core';
+  const check = block === 'qualify';
+  const fixedKind = block === 'intro' || block === 'wrapup';
+  const bodyId = `lexy-topic-${topic.id}-body`;
+  const headingId = `lexy-topic-${topic.id}-heading`;
+  const [writing, setWriting] = useState(false);
+  const [writeError, setWriteError] = useState<string | null>(null);
+  const [undoQuestion, setUndoQuestion] = useState<LexyTopic['question'] | null>(null);
+  const set = (change: (t: LexyTopic) => LexyTopic) => updateTopic(topic.id, change);
+
+  const requirementsRequired = core && (topic.kind === 'competency' || topic.kind === 'criteria');
+  const generated = topic.question.mode === 'generated';
+  // Switching "Write it from what I'm looking for" on only asks for a question: the topic becomes
+  // `generated` when the API has written one (with its source sha), never before, so no save claims a
+  // generated question the API did not write.
+  const [wantsGenerated, setWantsGenerated] = useState(false);
+  const generatedOn = generated || wantsGenerated;
+  const writeInert = !canEdit || writing || (topic.title.trim() === '' && topic.requirements.trim() === '');
+
+  async function writeQuestion() {
+    if (writeInert) return;
+    const previous = topic.question;
+    if (previous.text.trim() !== '') {
+      const yes = await confirm({
+        title: 'Replace this question?',
+        description: 'Hiku writes a new question in its place. You can undo it right after.',
+        confirmLabel: 'Write a new question',
+      });
+      if (!yes) return;
+    }
+    setWriting(true);
+    setWriteError(null);
+    announce(`Writing the question for ${name}…`);
+    try {
+      const { settings } = getDraft();
+      const answer = await generateLexyQuestion(botId, {
+        topic,
+        section_goal: sectionGoal,
+        role_name: settings.role_name,
+        job_description: settings.job_description,
+      });
+      set((t) => ({ ...t, question: { mode: 'generated', text: answer.text, from_sha: answer.from_sha } }));
+      setWantsGenerated(false);
+      // The text it replaced stays one press away until the TA edits the question.
+      if (previous.text.trim() !== '') setUndoQuestion(previous);
+      announce(`Question written for ${name}.`);
+    } catch (e) {
+      const message = lexyBotErrorCopy(e);
+      setWriteError(message);
+      announce(message);
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  const depthOptions: TopicDepth[] = check ? ['minimal', 'probing'] : ['minimal', 'probing', 'deep_dive'];
+
+  return (
+    <li className="glass-sunken p-3 sm:p-4" aria-labelledby={headingId} data-lexy-topic={topic.id}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p id={headingId} className="break-words text-label font-medium text-ink">
+            <span className="sr-only">{`${noun.charAt(0).toUpperCase()}${noun.slice(1)} ${n} of ${count}: `}</span>
+            {name}
+          </p>
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink-secondary">
+            {!fixedKind && <span>{KIND_LABEL[topic.kind]}</span>}
+            {(core || check) && <span aria-hidden="true">·</span>}
+            {(core || check) && <span>{DEPTH_LABEL[topic.depth]} follow-ups</span>}
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{topicTimeLabel(seconds)}</span>
+            {warnings.has('question_stale') && (
+              <span className="rounded-chip bg-warning-soft px-1.5 text-warning-text">Question out of date</span>
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {canEdit && (
+            <>
+              <Button
+                id={fieldIds.topic(topic.id, 'up')}
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={cx(TOUCH, MOVE_INERT)}
+                aria-label={`Move up: ${noun} ${n}, ${name}`}
+                aria-disabled={index === 0}
+                onClick={() => onMove('up')}
+              >
+                <span aria-hidden="true">↑</span>
+              </Button>
+              <Button
+                id={fieldIds.topic(topic.id, 'down')}
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={cx(TOUCH, MOVE_INERT)}
+                aria-label={`Move down: ${noun} ${n}, ${name}`}
+                aria-disabled={index === count - 1}
+                onClick={() => onMove('down')}
+              >
+                <span aria-hidden="true">↓</span>
+              </Button>
+              <Button
+                type="button"
+                variant="danger-quiet"
+                size="sm"
+                className={TOUCH}
+                aria-label={`Delete ${noun} ${n}, ${name}`}
+                onClick={onDelete}
+              >
+                Delete
+              </Button>
+            </>
+          )}
+          <Button
+            id={fieldIds.topic(topic.id, 'toggle')}
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={TOUCH}
+            aria-expanded={open}
+            aria-controls={bodyId}
+            aria-label={`${open ? 'Fold' : 'Open'}: ${noun} ${n}, ${name}`}
+            onClick={() => setOpen(`topic:${topic.id}`, !open)}
+          >
+            {open ? 'Fold' : 'Open'}
+          </Button>
+        </div>
+      </div>
+
+      {/* The name stays on screen when the card is folded, beside its actions. */}
+      <div className="mt-3">
+        <Field label="Topic name" id={fieldIds.topic(topic.id, 'title')} error={fieldError(fieldIds.topic(topic.id, 'title'))}>
+          {({ id, describedBy, invalid }) => (
+            <TextField
+              id={id}
+              aria-describedby={describedBy}
+              aria-invalid={invalid || undefined}
+              aria-required
+              value={topic.title}
+              maxLength={LIMITS.title}
+              readOnly={!canEdit}
+              placeholder={core ? 'For example: Working with stakeholders' : 'For example: Notice period'}
+              onChange={(e) => set((t) => ({ ...t, title: e.target.value }))}
+            />
+          )}
+        </Field>
+      </div>
+
+      <div id={bodyId} hidden={!open} className={cx('mt-3 flex flex-col gap-4', open && 'disclosure-body')}>
+        {core && (
+          <Field
+            label={requirementsRequired ? 'What you are looking for' : 'What you are looking for (optional)'}
+            id={fieldIds.topic(topic.id, 'requirements')}
+            hint={
+              topic.kind === 'open_ended'
+                ? 'Leave it empty and the answer is not rated. Lexy uses this to choose follow-ups and the review uses it to rate.'
+                : 'The skills, experience or facts a good answer shows. Lexy uses this to choose follow-ups, and the review uses it to rate.'
+            }
+            error={fieldError(fieldIds.topic(topic.id, 'requirements'))}
+          >
+            {({ id, labelId, describedBy, invalid }) => (
+              <TextArea
+                id={id}
+                aria-labelledby={labelId}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                aria-required={requirementsRequired || undefined}
+                rows={4}
+                value={topic.requirements}
+                maxLength={LIMITS.requirements}
+                readOnly={!canEdit}
+                onChange={(e) => set((t) => ({ ...t, requirements: e.target.value }))}
+              />
+            )}
+        </Field>
+        )}
+
+        <div className="flex flex-col gap-2">
+          <Field
+            label="Question"
+            id={fieldIds.topic(topic.id, 'question')}
+            hint={
+              core && generatedOn
+                ? 'Written by Hiku from the topic, the section goal, the role and the job description. You can edit it.'
+                : 'Lexy asks it as written, then follows up in her own words.'
+            }
+            error={writeError ?? fieldError(fieldIds.topic(topic.id, 'question'))}
+          >
+            {({ id, labelId, describedBy, invalid }) => (
+              <TextArea
+                id={id}
+                aria-labelledby={labelId}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                aria-required
+                rows={2}
+                value={topic.question.text}
+                maxLength={LIMITS.question}
+                // Read only while Hiku writes, so nothing typed meanwhile is overwritten.
+                readOnly={!canEdit || writing}
+                aria-busy={writing || undefined}
+                onChange={(e) => {
+                  setWriteError(null);
+                  setUndoQuestion(null);
+                  set((t) => ({ ...t, question: { ...t.question, text: e.target.value } }));
+                }}
+              />
+            )}
+        </Field>
+          {undoQuestion && canEdit && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-meta text-ink-secondary">Hiku replaced the question.</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={TOUCH}
+                onClick={() => {
+                  const back = undoQuestion;
+                  setUndoQuestion(null);
+                  set((t) => ({ ...t, question: back }));
+                  announce(`The earlier question for ${name} is back.`);
+                }}
+              >
+                Undo
+              </Button>
+            </div>
+          )}
+          {core && (
+            <div className="flex flex-col gap-2">
+              <Switch
+                size="sm"
+                label="Write it from what I'm looking for"
+                description="Hiku writes the question from this topic. Press Write question after changing the topic."
+                checked={generatedOn}
+                disabled={!canEdit}
+                onCheckedChange={(on) => {
+                  setWantsGenerated(on && !generated);
+                  if (!on && generated) set((t) => ({ ...t, question: { mode: 'typed', text: t.question.text, from_sha: null } }));
+                }}
+              />
+              {generatedOn && canEdit && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className={TOUCH}
+                    aria-disabled={writeInert}
+                    aria-busy={writing}
+                    onClick={() => void writeQuestion()}
+                  >
+                    {writing ? 'Writing…' : generated ? 'Write again' : 'Write question'}
+                  </Button>
+                  {topic.title.trim() === '' && topic.requirements.trim() === '' && (
+                    <span className="text-meta text-ink-tertiary">Name the topic or say what you are looking for first.</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {(core || check) && (
+            <Switch
+              size="sm"
+              label="Fit it to each candidate's resume"
+              description="Before the call, the question is reworded for each candidate from their resume. Lexy asks this version if a reworded one cannot be made."
+              checked={topic.personalise}
+              disabled={!canEdit}
+              onCheckedChange={(on) => set((t) => ({ ...t, personalise: on }))}
+            />
+          )}
+        </div>
+
+        {check && (
+          <div className="flex flex-col gap-1.5">
+            <Field
+              label="Counts as a pass when (optional)"
+              id={fieldIds.topic(topic.id, 'pass_rule')}
+              hint="For example: can join within 30 days."
+              error={fieldError(fieldIds.topic(topic.id, 'pass_rule'))}
+            >
+              {({ id, describedBy, invalid }) => (
+                <TextField
+                  id={id}
+                  aria-describedby={[describedBy, `${id}-note`].filter(Boolean).join(' ')}
+                  aria-invalid={invalid || undefined}
+                  value={topic.pass_rule}
+                  maxLength={LIMITS.pass_rule}
+                  readOnly={!canEdit}
+                  onChange={(e) => set((t) => ({ ...t, pass_rule: e.target.value }))}
+                />
+              )}
+            </Field>
+            <p id={`${fieldIds.topic(topic.id, 'pass_rule')}-note`} className="text-xs leading-5 text-ink-secondary">
+              If you leave this empty, this check can never fail. Lexy only makes sure she gets an answer.
+            </p>
+          </div>
+        )}
+
+        {(core || check) && (
+          <div className="flex flex-col gap-1.5" id={fieldIds.topic(topic.id, 'depth')} tabIndex={-1}>
+            <p className="form-label">Follow-up depth</p>
+            <SegmentedControl<TopicDepth>
+              ariaLabel={`Follow-up depth for ${name}`}
+              value={topic.depth}
+              onChange={(next) => { if (canEdit) set((t) => ({ ...t, depth: next })); }}
+              options={depthOptions.map((depth) => ({ value: depth, label: DEPTH_LABEL[depth], disabled: !canEdit }))}
+            />
+            <ul className="space-y-0.5 text-xs leading-5 text-ink-tertiary">
+              {depthOptions.map((depth) => (
+                <li key={depth}>
+                  <span className="font-medium text-ink-secondary">{DEPTH_LABEL[depth]}:</span> {DEPTH_HELP[depth]} Takes about {estimateMinutes(topicEstimateSeconds(topic.kind, depth))} min.
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {core && topic.kind !== 'criteria' && (
+          <LevelsPreview topic={topic} sectionGoal={sectionGoal} stale={warnings.has('levels_stale')} />
+        )}
+        {core && topic.kind === 'criteria' && (
+          <p className="text-xs leading-5 text-ink-secondary">
+            Rated as met or not met. What a not-met answer does is set on the Scorecard tab.
+          </p>
+        )}
+      </div>
+    </li>
+  );
+}

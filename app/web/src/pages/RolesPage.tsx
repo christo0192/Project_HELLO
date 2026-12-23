@@ -44,6 +44,8 @@ import {
 } from "../components/design";
 import { buttonClass } from "../components/design";
 import { RoleScorecardEditor } from "../components/roles/RoleScorecardEditor";
+// The Christy / Lexy control (structured Lexy bots): renders nothing unless GET /api/me says lexy_bots.
+import { AgentsLaneSwitch } from "../components/agents/AgentsLaneSwitch";
 import { AskHikuButton } from "../components/roles/AskHikuButton";
 // The metric library lives in `mission-control/` and STAYS there. It depends on
 // `ConfirmButton` and `statusMeta` from that folder, so relocating it to
@@ -574,6 +576,7 @@ export function RolesPage() {
 
   return (
     <div className="space-y-6">
+      <AgentsLaneSwitch current="christy" />
       <PageHeader
         title="Agents"
         // NOT "the questions Gopu will ask". Each role now names its own

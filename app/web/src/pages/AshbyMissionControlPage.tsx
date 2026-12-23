@@ -48,6 +48,8 @@ import { agentLabel } from '../lib/role-label';
 import type { OverflowMenuItem } from '../components/design/OverflowMenu';
 import { apiErrorCopy } from '../lib/api-error-copy';
 import { useAuthMe, useAuthRole } from '../lib/auth';
+import { lexyBotsEnabledFor } from '../lib/lexy-bots';
+import { SHORT_MONTHS, jobDisplayNames, openedDate } from '../lib/ashby-job-names';
 import { areaKeys, FRESH, queryKeys } from '../lib/query/keys';
 import { cachedAnswer, fetchThroughCache } from '../lib/query/scope';
 import {
@@ -456,7 +458,8 @@ export function AshbyMissionControlPage() {
    * read of this page's own. The 410 handling in `deliverInvite` stays as the
    * backstop for a lane retired while this page is open.
    */
-  const legacyInvitesEnabled = useAuthMe()?.legacyBrowserScreeningEnabled !== false;
+  const me = useAuthMe();
+  const legacyInvitesEnabled = me?.legacyBrowserScreeningEnabled !== false;
   // ── 0208 Calling rules: one read for the panel and every job's pickers ──
   const canEditRouting = useAuthRole() === 'admin';
   // Read only for the TA Screening view, once per visit (the AI Screening view has no calling rules).
@@ -1633,6 +1636,8 @@ export function AshbyMissionControlPage() {
               jobNames={jobNames}
               onReloadJobs={() => void loadJobs()}
               onChanged={reloadAfterWrite}
+              lexyBots={lexyBotsEnabledFor(me)}
+              canChangeInterview={canEditRouting}
             />
           ) : (<>
           <CallingRulesPanel state={routingState} canEdit={canEditRouting} jobName={routingJobName} />
@@ -2411,53 +2416,7 @@ function restoreFocus(container: HTMLElement | null): void {
   first?.focus();
 }
 
-/**
- * Display names for a list of jobs, unique WITHOUT an id — the ONE naming
- * rule, applied to the WHOLE job list (every status) so the picker, the rows
- * and the Delete confirmation all name a job identically.
- *
- * Ashby allows two jobs with one title — the same role hiring in two cities,
- * or a re-opened req — and two identical names leave an admin choosing (or
- * deleting) blind. So duplicates first gain the date each opened, which is
- * the difference a recruiter actually knows; any still identical (no date,
- * or opened the same day) are numbered ` (2)`, ` (3)` in list order. The id
- * would be unique too, but it is the one thing this page never shows.
- */
-function jobDisplayNames(jobs: AshbyJob[]): string[] {
-  const titles = jobs.map((job) => job.title?.trim() || 'Untitled job');
-  const perTitle = new Map<string, number>();
-  for (const title of titles) perTitle.set(title, (perTitle.get(title) ?? 0) + 1);
-  const dated = titles.map((title, i) => {
-    if (perTitle.get(title) === 1) return title;
-    const opened = openedDate(jobs[i].openedAt);
-    return opened ? `${title} — opened ${opened}` : title;
-  });
-  const seen = new Map<string, number>();
-  return dated.map((label) => {
-    const n = (seen.get(label) ?? 0) + 1;
-    seen.set(label, n);
-    return n === 1 ? label : `${label} (${n})`;
-  });
-}
 
-/**
- * The opening date as "2 Jul 2026", or null when Ashby's value is missing or
- * unparseable. FIXED locale and UTC, not the viewer's: this string becomes
- * part of a duplicate job's name, and that name is SAVED as the mapping's
- * label — a viewer-local format would store "2 Jul" for an admin in India and
- * render "Jul 1" for one in the US, and the row would then show two dates.
- *
- * Built by hand, not with `toLocaleDateString`: ICU versions disagree on the
- * short month (current ones print "Sept"), and a saved label must not depend
- * on which browser saved it.
- */
-const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-function openedDate(iso: string | null): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  return `${date.getUTCDate()} ${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
-}
 
 /** A job's display name (`jobDisplayNames`) and its bare title, by job id. */
 type JobNames = Map<string, { name: string; title: string | null }>;

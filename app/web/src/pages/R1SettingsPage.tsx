@@ -88,6 +88,8 @@ import {
 import type { R1SettingsDraft, R1SettingsDraftErrors, UsageTone } from '../lib/r1';
 import { integritySectionShown, readIntegrityMode } from '../lib/r1-integrity-rules';
 import type { R1SettingsResponse } from '../lib/r1-types';
+import { useAuthMe } from '../lib/auth';
+import { lexyBotsEnabledFor } from '../lib/lexy-bots';
 import { FRESH } from '../lib/query/keys';
 import { heldAnswer, r1Keys, r1SettingsSaved, readThroughCache } from '../lib/query/r1';
 import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
@@ -123,6 +125,13 @@ const SWITCHES_DESCRIPTION =
 const SCORING_DESCRIPTION =
   'Scores run from 0 to 100. At or above the Select score the recommendation is Select; at or ' +
   'above the Borderline score it is Borderline; below that it is Reject.';
+/**
+ * Structured Lexy bots (design v3, 9 S9): the one line saying these scores are the mock call's. Shown only
+ * when GET /api/me says `lexy_bots: true`; without it the page is exactly as before.
+ */
+const STRUCTURED_THRESHOLDS_NOTE =
+  'These scores apply to the mock call only. Each interview bot uses the Select and Borderline settings on ' +
+  'its own Scorecard tab.';
 const AUTO_STATUS_DESCRIPTION =
   'When on, each scored R1 interview sets its own R1 status: Select makes it Selected at once, and ' +
   'Reject makes it Rejected after a 24-hour window HR can cancel. Borderline sets no status: the AI ' +
@@ -180,6 +189,7 @@ function sameDraft(a: R1SettingsDraft, b: R1SettingsDraft): boolean {
 
 export function R1SettingsPage() {
   const uid = useId().replace(/:/g, '');
+  const lexyBots = lexyBotsEnabledFor(useAuthMe());
   // M045 S14: the settings held from the last visit seed the page at once.
   const cache = useAppQueryClient();
   const prefix = useQueryPrefix();
@@ -654,6 +664,7 @@ export function R1SettingsPage() {
               )}
             </Field>
           </div>
+          {lexyBots && <p className="mt-3 text-sm text-ink-secondary">{STRUCTURED_THRESHOLDS_NOTE}</p>}
           <div className="mt-4">
             <Switch
               id="r1-auto-status"

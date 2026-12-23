@@ -472,6 +472,9 @@ describe('App route wiring: the shared viewer (M039)', () => {
     '/candidates',
     '/impact',
     '/roles',
+    // Structured Lexy bots (m11): the builder is staff only, so a shared viewer is sent away from both pages.
+    '/roles/lexy',
+    `/roles/lexy/${UUID}`,
     '/phone-calendar',
     '/interviews',
     '/interviews/meet-bookings',

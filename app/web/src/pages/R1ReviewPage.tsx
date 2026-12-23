@@ -32,6 +32,12 @@
  * transcript labels. "Play from" on an observation opens the recording three seconds before its moment and
  * plays; the page's one polite live region says so, as it says a saved decision.
  *
+ * Structured Lexy bots (design v3, 1.3). A round tied to or run on a structured interview bot carries a
+ * `structured` block. Once it has a result (a verdict, cut short, or not scored) Overview shows that
+ * result (`StructuredResult`) instead of the role-play scorecard, and the Briefing tab, which describes
+ * the role-play, is not drawn. Before a result, Overview says where the round stands as for any round. A
+ * round without the block (every role-play round) is exactly as before.
+ *
  * Copy. The appeal banner and every recording sentence are the existing ones. Consent, recording,
  * opt-out, appeal and jurisdiction wording is not written here. The two wordings Legal approved on
  * 2026-11-05 ("Consent given at 00:20", the what-if line) are for the phone Review screen and are
@@ -51,6 +57,7 @@ import { RecordingPanel } from '../components/r1-review/RecordingPanel';
 import type { ReviewCue } from '../components/r1-review/RecordingPanel';
 import { ResumePanel } from '../components/r1-review/ResumePanel';
 import { ReviewHeader } from '../components/r1-review/ReviewHeader';
+import { StructuredResult } from '../components/r1-review/StructuredResult';
 import { DecisionBlockedBanner } from '../components/talent/CandidateOverviewSections';
 import { CandidateShell } from '../components/talent/CandidateShell';
 import { candidateDisplayName } from '../components/talent/ResumeReviewBadge';
@@ -59,7 +66,7 @@ import { canActOnRound } from '../lib/r1';
 import { integrityHasContent, integrityReadIsAbsent } from '../lib/r1-integrity';
 import type { IntegrityRead, IntegrityReview } from '../lib/r1-integrity';
 import { attemptLabels, clockText, r1RecordingStateCopy } from '../lib/r1-recording';
-import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
+import { attemptParam, cueSecFrom, readStructuredReview, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
 import { isStagedAttempt } from '../lib/r1-staged-review';
 import { clearReturnTo } from '../lib/return-to';
 import { useAuthMe, useIsSharedViewer } from '../lib/auth';
@@ -339,6 +346,10 @@ export function R1ReviewPage() {
   const nonceRef = useRef(0);
 
   const review = load.status === 'ready' ? load.review : null;
+  // Structured Lexy bots: null for every role-play round, whose page is unchanged.
+  // A shared viewer never gets staff texts or integrity warnings, whatever the API sent (m11, both layers).
+  const structured = useMemo(() => readStructuredReview(review?.structured, { shared }), [review, shared]);
+  const structuredResult = structured !== null && (structured.state === 'verdict' || structured.state === 'cut_short' || structured.state === 'not_scored');
 
   /*
    * "Next not reviewed" (owner-approved sample, 2026-12-10): the next round in the queue's Not reviewed view,
@@ -419,7 +430,9 @@ export function R1ReviewPage() {
   );
 
   const recordingDisabled = attempt?.consent_withdrawn === true;
-  const requested = reviewTabFrom(searchParams.get('tab'), !shared);
+  const asked = reviewTabFrom(searchParams.get('tab'), !shared);
+  // The Briefing tab describes the role-play, so a structured round has none and opens Overview instead.
+  const requested = structured !== null && asked === 'briefing' ? 'overview' : asked;
   // Shown when there is something to show. A read that is out, failed or could not be read draws the tab
   // only for an address that asked for it, or a round whose earlier read had content (B1): with integrity
   // off, nothing new appears on the page.
@@ -637,13 +650,22 @@ export function R1ReviewPage() {
           {
             id: 'overview',
             label: 'Overview',
-            panel: <OverviewPanel review={body} attempt={attempt} candidateName={candidateName} onOpenTurn={openTurn} onCheckAgain={reread} />,
+            panel:
+              structured && structuredResult ? (
+                <StructuredResult review={body} structured={structured} candidateName={candidateName} onOpenTurn={openTurn} />
+              ) : (
+                <OverviewPanel review={body} attempt={attempt} candidateName={candidateName} onOpenTurn={openTurn} onCheckAgain={reread} />
+              ),
           },
-          {
-            id: 'briefing',
-            label: 'Briefing',
-            panel: <BriefingPanel rubric={body.rubric} attempt={attempt} staged={isStagedAttempt(body.call_maps, attempt?.session_id)} />,
-          },
+          ...(structured
+            ? []
+            : [
+                {
+                  id: 'briefing',
+                  label: 'Briefing',
+                  panel: <BriefingPanel rubric={body.rubric} attempt={attempt} staged={isStagedAttempt(body.call_maps, attempt?.session_id)} />,
+                },
+              ]),
           { id: 'resume', label: 'Resume', panel: <ResumePanel candidate={body.candidate} /> },
           {
             id: 'recording',

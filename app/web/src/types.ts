@@ -1342,6 +1342,12 @@ export interface MeResponse {
    * section (CALIBRATION_PAGE=on) to this person, a staff interviewer or admin. Absent means neither.
    */
   calibration?: boolean;
+  /**
+   * Structured Lexy bots: true only while the API serves the interview bot builder (R1_STRUCTURED_BUILDER=on)
+   * to this person, an interviewer or admin. Absent means the Agents page and Ashby Live Jobs stay exactly as
+   * before: no Christy/Lexy control, no `/roles/lexy` route, no interview column.
+   */
+  lexy_bots?: boolean;
 }
 
 // ── Phase 9: candidate pre-join consent (invite-opaque) ─────────────

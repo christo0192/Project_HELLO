@@ -11,14 +11,22 @@
  * A job live in TA Screening is open for Lexy bookings too (the booking page accepts any live
  * mapping of the job), so it is LISTED here as live, managed from TA Screening. It needs no second
  * mapping: one live mapping per job is a database rule, and the add dialog says why it is disabled.
+ *
+ * Structured Lexy bots (only with `lexyBots`, from GET /api/me's `lexy_bots`): each row says which
+ * interview the job uses ("Interview: {name}", the mock call role-play when no bot is attached) with
+ * "Change", and the add dialog has an "Interview" select; the bot is attached once the mapping exists.
+ * Without the flag nothing here changes and no bot read is made.
  */
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import type { AshbyJob, AshbyMcMapping } from '../../types';
 import { Button, Combobox, cx, Dialog, EmptyPanel, GlassPanel, InlineNotice, SectionHeader, StatusBadge } from '../design';
 import type { ComboboxOption } from '../design';
 import { OverflowMenu } from '../design/OverflowMenu';
 import type { OverflowMenuItem } from '../design/OverflowMenu';
+import { attachLexyBotJob, listLexyBots, listLexyJobOptions } from '../../lib/lexy-bots';
+import type { LexyBotSummary } from '../../lib/lexy-bots';
+import { ChangeJobInterviewDialog, MOCK_CALL_LABEL, interviewOptions } from '../lexy-bots/ChangeJobInterviewDialog';
 
 const TOUCH = '[@media(pointer:coarse)]:min-h-11';
 
@@ -60,10 +68,14 @@ export interface AshbyInterviewMappingsProps {
   onReloadJobs: () => void;
   /** Reload the mapping list after a change. */
   onChanged: () => Promise<void> | void;
+  /** Structured Lexy bots are on for this person (GET /api/me `lexy_bots`). Off: exactly as before. */
+  lexyBots?: boolean;
+  /** Admins may change a job's interview (design 7.3); everyone else reads it. */
+  canChangeInterview?: boolean;
 }
 
 export function AshbyInterviewMappings({
-  mappings, mappedJobIds, loaded, jobs, jobsStatus, jobNames, onReloadJobs, onChanged,
+  mappings, mappedJobIds, loaded, jobs, jobsStatus, jobNames, onReloadJobs, onChanged, lexyBots = false, canChangeInterview = false,
 }: AshbyInterviewMappingsProps) {
   const rows = useMemo(() => mappings.filter((m) => m.kind === 'r1_interview'), [mappings]);
   /** Live in TA Screening, so open for Lexy too. */
@@ -77,6 +89,57 @@ export function AshbyInterviewMappings({
   const [deleting, setDeleting] = useState<AshbyMcMapping | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const addTrigger = useRef<HTMLButtonElement>(null);
+
+  // ── Structured Lexy bots: which interview each job uses (only with the flag) ──
+  const [interviewOf, setInterviewOf] = useState<ReadonlyMap<string, { id: string; name: string } | null> | null>(null);
+  const [liveBots, setLiveBots] = useState<LexyBotSummary[]>([]);
+  const [interviewRead, setInterviewRead] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [botChoice, setBotChoice] = useState('');
+  /** The design's sentence when the mapping was made but the bot could not be attached. */
+  const [attachWarning, setAttachWarning] = useState<string | null>(null);
+  const [changing, setChanging] = useState<{ externalJobId: string; name: string } | null>(null);
+  const changeTrigger = useRef<HTMLButtonElement | null>(null);
+  const readInterviews = useCallback(async () => {
+    if (!lexyBots) return;
+    try {
+      const [options, list] = await Promise.all([listLexyJobOptions(), listLexyBots(false)]);
+      setInterviewOf(new Map(options.map((option) => [option.external_job_id, option.bot])));
+      setLiveBots(list.bots.filter((bot) => bot.status === 'live'));
+      setInterviewRead('ready');
+    } catch {
+      setInterviewRead('error');
+    }
+  }, [lexyBots]);
+  useEffect(() => { void readInterviews(); }, [readInterviews]);
+  const interviewLine = (externalJobId: string, name: string) => {
+    if (!lexyBots) return null;
+    const bot = interviewOf?.get(externalJobId) ?? null;
+    return (
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="text-label text-ink-secondary">
+          {interviewRead === 'error'
+            ? 'Interview: could not be read'
+            : interviewRead === 'loading'
+              ? 'Interview: loading…'
+              : `Interview: ${bot ? bot.name : MOCK_CALL_LABEL}`}
+        </p>
+        {interviewRead === 'ready' && canChangeInterview && (
+          <button
+            type="button"
+            className={cx('textlink text-label', TOUCH)}
+            aria-haspopup="dialog"
+            aria-label={`Change the interview for ${name}`}
+            onClick={(e) => {
+              changeTrigger.current = e.currentTarget;
+              setChanging({ externalJobId, name });
+            }}
+          >
+            Change
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const nameOf = (m: AshbyMcMapping) => jobNames?.get(m.externalJobId)?.name ?? m.label ?? 'Ashby job';
 
@@ -100,6 +163,7 @@ export function AshbyInterviewMappings({
 
   const openDialog = () => {
     setJobKey('');
+    setBotChoice('');
     setDialogError(null);
     setDone(null);
     setDialogOpen(true);
@@ -117,8 +181,20 @@ export function AshbyInterviewMappings({
         ...(title ? { label: title.slice(0, 120) } : {}),
       });
       setDialogOpen(false);
-      setDone(`${title || 'The job'} is live for AI screening.`);
+      const bot = lexyBots && botChoice ? liveBots.find((b) => b.id === botChoice) ?? null : null;
+      let note = '';
+      setAttachWarning(null);
+      if (bot) {
+        try {
+          await attachLexyBotJob(bot.id, chosen.job.id, false);
+          note = ` It uses ${bot.name}.`;
+        } catch {
+          setAttachWarning("The job was added, but the interview could not be set. Set it from the job's row.");
+        }
+      }
+      setDone(`${title || 'The job'} is live for AI screening.${note}`);
       await onChanged();
+      void readInterviews();
     } catch (e) {
       setDialogError(interviewMappingErrorCopy(e));
     } finally {
@@ -164,6 +240,11 @@ export function AshbyInterviewMappings({
       <div role="status" className={done ? 'mt-3' : undefined}>
         {done && <InlineNotice tone="success" role="none">{done}</InlineNotice>}
       </div>
+      {attachWarning && (
+        <InlineNotice tone="warning" role="alert" className="mt-3">
+          {attachWarning}
+        </InlineNotice>
+      )}
 
       {loaded && total === 0 ? (
         <EmptyPanel
@@ -187,7 +268,10 @@ export function AshbyInterviewMappings({
             }];
             return (
               <li key={m.id} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2 py-3 sm:grid-cols-[1fr_auto_auto]">
-                <p className="min-w-0 truncate text-label font-medium text-ink">{name}</p>
+                <div className="min-w-0">
+                  <p className="min-w-0 truncate text-label font-medium text-ink">{name}</p>
+                  {interviewLine(m.externalJobId, name)}
+                </div>
                 <div className="justify-self-end">
                   <StatusBadge tone={isLive ? 'success' : 'neutral'}>{isLive ? 'Live' : 'Paused'}</StatusBadge>
                 </div>
@@ -218,6 +302,7 @@ export function AshbyInterviewMappings({
                 <p className="mt-0.5 text-label text-ink-secondary">
                   Christy calls and Lexy interviews both run on this job. Pause it in TA Screening to stop both.
                 </p>
+                {interviewLine(m.externalJobId, nameOf(m))}
               </div>
               <StatusBadge tone="success">Live</StatusBadge>
             </li>
@@ -262,6 +347,30 @@ export function AshbyInterviewMappings({
               </p>
             )}
           </div>
+          {lexyBots && (
+            <div className="flex flex-col gap-1.5">
+              <label id="ashby-interview-bot-label" htmlFor="ashby-interview-bot" className="text-label font-medium text-ink">
+                Interview
+              </label>
+              <Combobox
+                id="ashby-interview-bot"
+                labelId="ashby-interview-bot-label"
+                value={botChoice}
+                onChange={setBotChoice}
+                options={interviewOptions(liveBots)}
+                placeholder={MOCK_CALL_LABEL}
+                searchLabel="Search interviews"
+                listLabel="Interviews"
+                noun={['interview', 'interviews']}
+                disabled={saving || interviewRead !== 'ready'}
+              />
+              <p className="text-label text-ink-secondary">
+                {interviewRead === 'error'
+                  ? 'Interview bots could not load, so this job uses the mock call role-play. You can change it from its row.'
+                  : 'The mock call role-play, or one of your live interview bots.'}
+              </p>
+            </div>
+          )}
           {dialogError && <InlineNotice tone="danger" role="alert">{dialogError}</InlineNotice>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="ghost" className={TOUCH} disabled={saving} onClick={() => setDialogOpen(false)}>
@@ -299,6 +408,23 @@ export function AshbyInterviewMappings({
           </Button>
         </div>
       </Dialog>
+
+      {lexyBots && changing && (
+        <ChangeJobInterviewDialog
+          open
+          externalJobId={changing.externalJobId}
+          jobName={changing.name}
+          current={interviewOf?.get(changing.externalJobId) ?? null}
+          bots={liveBots}
+          returnFocusRef={changeTrigger}
+          onClose={() => setChanging(null)}
+          onDone={(message) => {
+            setChanging(null);
+            setDone(message);
+            void readInterviews();
+          }}
+        />
+      )}
     </GlassPanel>
   );
 }

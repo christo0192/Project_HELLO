@@ -40,6 +40,7 @@ import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { hikuEnabledFor } from './lib/hiku/flag';
 import { calibrationEnabledFor } from './lib/calibration';
+import { lexyBotsEnabledFor } from './lib/lexy-bots';
 import { useBotKnowledgeAccess } from './lib/bot-knowledge';
 
 /** Named-export wrapper for React.lazy (pages use named exports). */
@@ -117,6 +118,9 @@ const BusinessImpactPage = lazyPage(
 );
 // Calibration (0206, dark): lazy, so nobody without the page downloads it.
 const CalibrationPage = lazyPage(() => import('./pages/CalibrationPage'), 'CalibrationPage');
+// Structured Lexy bots (the Agents page's Lexy side): lazy, so nobody without the builder downloads it.
+const LexyBotsPage = lazyPage(() => import('./pages/LexyBotsPage'), 'LexyBotsPage');
+const LexyBotEditorPage = lazyPage(() => import('./pages/LexyBotEditorPage'), 'LexyBotEditorPage');
 // Bot knowledge (M057): lazy, so nobody who cannot open the page downloads it.
 const BotKnowledgePage = lazyPage(() => import('./pages/BotKnowledgePage'), 'BotKnowledgePage');
 
@@ -167,6 +171,18 @@ export function CalibrationGate() {
   const { me, isLoading, isRoleLoading } = useAuth();
   if (isLoading || isRoleLoading) return null;
   if (!calibrationEnabledFor(me)) return <CatchAll />;
+  return <Outlet />;
+}
+
+/**
+ * Structured Lexy bots (behind R1_STRUCTURED_BUILDER): the Lexy side of the Agents page exists only for a
+ * person GET /api/me says `lexy_bots: true` for (an interviewer or admin). For everyone else `/roles/lexy`
+ * is any unknown path, exactly as before the builder existed. Waits while the session or /api/me is read.
+ */
+export function LexyBotsGate() {
+  const { me, isLoading, isRoleLoading } = useAuth();
+  if (isLoading || isRoleLoading) return null;
+  if (!lexyBotsEnabledFor(me)) return <CatchAll />;
   return <Outlet />;
 }
 
@@ -351,6 +367,17 @@ export default function App() {
           <Route element={<ProtectedRoute />}>
             <Route element={<Layout />}>
               <Route path="/calibration" element={<CalibrationPage />} />
+            </Route>
+          </Route>
+        </Route>
+
+        {/* Structured Lexy bots — the gate first (without the flag: the catch-all), then the sign-in check,
+            then the shell. No nav item: the Agents page's Christy / Lexy control leads here. */}
+        <Route element={<LexyBotsGate />}>
+          <Route element={<ProtectedRoute />}>
+            <Route element={<Layout />}>
+              <Route path="/roles/lexy" element={<LexyBotsPage />} />
+              <Route path="/roles/lexy/:botId" element={<LexyBotEditorPage />} />
             </Route>
           </Route>
         </Route>

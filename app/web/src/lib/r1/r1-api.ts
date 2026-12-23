@@ -265,8 +265,17 @@ export interface R1Status {
   /**
    * How long the interview runs. M037: a round on the staged role-play also says so
    * (`roleplay_mode: 'staged_v1'`, with the role-play's own length); a legacy response has neither key.
+   * Structured Lexy bots (design v3, 3.5 and 7.6; M16): a structured interview says
+   * `interview_mode: 'structured_v1'` and `includes_role_play: false`, and has no role-play at all. A
+   * role-play response has neither key here, so it keeps exactly its old shape.
    */
-  format: { duration_minutes: number | null; roleplay_minutes?: number | null; roleplay_mode?: 'staged_v1' };
+  format: {
+    duration_minutes: number | null;
+    roleplay_minutes?: number | null;
+    roleplay_mode?: 'staged_v1';
+    interview_mode?: 'structured_v1';
+    includes_role_play?: false;
+  };
   /** Anything but `open` leaves the link valid and the candidate waiting. */
   availability: R1Availability;
   /** `staff` for an internal dry run (its closing screens speak for the project team). */
@@ -579,6 +588,13 @@ export function parseStatus(data: unknown): R1Status {
   const staged = format?.roleplay_mode === 'staged_v1'
     ? { roleplay_minutes: optionalCount(format.roleplay_minutes), roleplay_mode: 'staged_v1' as const }
     : {};
+  // A structured interview (M16): only the value this build knows names the mode. A server that says there
+  // is no role-play is believed whatever the mode, so the page never promises one it will not hold.
+  const structured = format?.interview_mode === 'structured_v1'
+    ? { interview_mode: 'structured_v1' as const, includes_role_play: false as const }
+    : format?.includes_role_play === false
+      ? { includes_role_play: false as const }
+      : {};
   // Absent (a server that predates Meet rounds) reads `browser`; an unknown value fails closed
   // like every other enum, never as a browser round the page would then try to start.
   const rawChannel = body.channel ?? 'browser';
@@ -592,7 +608,7 @@ export function parseStatus(data: unknown): R1Status {
     live_attempt: optionalFlag(body.live_attempt),
     consent_state: consentState as R1ConsentState,
     role_title: optionalString(body.role_title),
-    format: { duration_minutes: minutes, ...staged },
+    format: { duration_minutes: minutes, ...(structured.includes_role_play === false ? structured : staged) },
     availability: availability as R1Availability,
     // Anything but the staff notice reads as a candidate: the stricter wording.
     audience: body.audience === 'staff' ? 'staff' : 'candidate',
@@ -604,13 +620,22 @@ export function parseStatus(data: unknown): R1Status {
 export const R1_LEGACY_MINUTES = 30;
 
 /**
- * The interview's length to print: the server's figure, else 30 for a legacy round. A staged round the
- * server gave no length for reads null ("Duration unavailable"): its length is not 30.
+ * The interview's length to print: the server's figure, else 30 for a legacy round. A staged round or a
+ * structured interview the server gave no length for reads null ("Duration unavailable"): its length is
+ * not known to be 30.
  */
 export function r1InterviewMinutes(status: R1Status | null): number | null {
   const stated = status?.format.duration_minutes ?? null;
   if (stated !== null) return stated;
-  return status?.format.roleplay_mode === 'staged_v1' ? null : R1_LEGACY_MINUTES;
+  return status?.format.roleplay_mode === 'staged_v1' || isStructuredInterview(status) ? null : R1_LEGACY_MINUTES;
+}
+
+/**
+ * Whether the link is for a structured interview (structured Lexy bots): no role-play, no sales role.
+ * False for every role-play round and for an older server that does not say.
+ */
+export function isStructuredInterview(status: R1Status | null): boolean {
+  return status?.format.interview_mode === 'structured_v1' || status?.format.includes_role_play === false;
 }
 
 export function parseConsentTemplate(data: unknown): R1ConsentTemplate {

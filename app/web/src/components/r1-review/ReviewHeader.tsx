@@ -13,6 +13,10 @@
  * chip and the button go, whether or not the re-read that follows can get through.
  *
  * A round held over Google Meet carries a "Via Meet" chip, and its status chip never talks of a link.
+ *
+ * Structured Lexy bots: a round with a `structured` block is not a role-play, so its title names the role
+ * Lexy said ("Applied AI Engineer interview, Ava"), or "Lexy interview" when there is none, and never the
+ * sales role-play. A role-play round's title is exactly as before.
  */
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -27,7 +31,7 @@ import { formatRelative } from '../../lib/datetime';
 import { r1RecordingStateCopy, attemptLabels } from '../../lib/r1-recording';
 import { isMeetRound, r1StatusTone } from '../../lib/r1';
 import { ViaMeetTag } from '../r1/ViaMeetTag';
-import { rejectionPendingUntil, roundStatusWord, shownRoundStatus } from '../../lib/r1-review';
+import { readStructuredReview, rejectionPendingUntil, roundStatusWord, shownRoundStatus } from '../../lib/r1-review';
 import { R1_OWN_STATUS_PREFIX, r1OwnStatus } from '../../lib/r1-own-status';
 import type { R1ReviewAttempt, R1ReviewMark, R1ReviewResponse } from '../../lib/r1-types';
 import { ReviewMarkControl } from '../review/ReviewMarkControl';
@@ -42,6 +46,18 @@ function Chip({ tone, children }: { tone?: TagTone; children: ReactNode }) {
       <Tag tone={tone}>{children}</Tag>
     </li>
   );
+}
+
+/**
+ * A structured round's title lead, or null for a role-play round (whose title is unchanged). Read through
+ * `readStructuredReview`, so the title and the tabs agree, and nothing malformed can stop the page.
+ */
+function structuredTitle(review: R1ReviewResponse): string | null {
+  const structured = readStructuredReview(review.structured);
+  if (!structured) return null;
+  const fallback = typeof review.candidate.role_title === 'string' ? review.candidate.role_title.trim() : '';
+  const role = structured.roleName?.trim() || fallback;
+  return role ? `${role} interview,` : 'Lexy interview,';
 }
 
 function cancelErrorWords(error: unknown): string {
@@ -131,7 +147,7 @@ export function ReviewHeader({
         <span aria-hidden="true">/</span> {candidateName}
       </nav>
       <h1 className="mt-1 text-title text-ink">
-        Sales Program Advisor role-play,{' '}
+        {structuredTitle(review) ?? 'Sales Program Advisor role-play,'}{' '}
         <Link to={`/candidates/${candidate.id}?tab=r1`} className={nameLink}>
           {candidateName}
         </Link>

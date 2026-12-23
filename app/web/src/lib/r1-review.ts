@@ -32,7 +32,9 @@ import type {
   R1ReviewRound,
   R1ReviewTurn,
   R1RoundStatus,
+  R1Recommendation,
   R1ShownResult,
+  R1StructuredSignal,
   R1TurnPhase,
 } from './r1-types';
 
@@ -239,6 +241,10 @@ const PHASE_LABEL: Readonly<Record<R1TurnPhase, string>> = {
   roleplay_exit: 'Role-play exit',
   wrapup: 'Wrap-up',
   closing: 'Closing',
+  // A structured interview's own phases (0234).
+  intro: 'Introduction',
+  qualify: 'Must-have checks',
+  core: 'Main interview',
 };
 
 export function phaseLabel(phase: R1TurnPhase | null): string | null {
@@ -594,6 +600,7 @@ export function notEnoughRoleplaySentence(turns: number | null, minTurns: number
 export function notScoredSentence(assessment: R1ReviewAssessment): string {
   const shown = assessment.shown;
   if (shown?.state === 'not_enough_roleplay') return notEnoughRoleplaySentence(shown.qualifying_turns, shown.min_turns);
+  if (shown?.state === 'cut_short') return STRUCTURED_CUT_SHORT_SENTENCE;
   switch (assessment.r1.outcome) {
     case 'no_candidate_speech':
       return 'Not scored: the candidate said too little in the scored phases.';
@@ -759,4 +766,426 @@ export function recordingBands(summary: R1RecordingSummary, durationSec: number)
     return [{ startSec: summary.degraded_at_ms / 1000, endSec: durationSec, label: 'Audio only' }];
   }
   return viewState(summary) === 'partial' ? [{ startSec: 0, endSec: durationSec, label: 'Partial recording' }] : [];
+}
+
+/* ── A structured interview's result (structured Lexy bots) ───────── */
+
+/**
+ * The review's `structured` block (design v3, 1.3 and 6.6; API `lib/r1/structured/review.ts`), read into
+ * what the page draws. It checks every field and skips what it does not understand: a missing or
+ * malformed part is left out, never a crash. Text the API wrote (titles, reasons, rationales, quotes,
+ * requirements) is shown as it comes; a stored code (a status, a flag, a warning) only through the word
+ * maps below, and an unknown code as a neutral sentence. A field the API leaves out for a shared viewer
+ * (requirements, pass rules, level texts, weights, goals) stays undefined, so nothing stands in for it.
+ */
+
+export const STRUCTURED_CUT_SHORT_SENTENCE = 'Cut short: not enough of the interview to rate.';
+
+export const STRUCTURED_SIGNALS: readonly R1StructuredSignal[] = ['strong_no', 'no', 'mixed', 'yes', 'strong_yes'];
+
+const SIGNAL_WORDS: Readonly<Record<R1StructuredSignal, string>> = {
+  strong_no: 'Strong no',
+  no: 'No',
+  mixed: 'Mixed',
+  yes: 'Yes',
+  strong_yes: 'Strong yes',
+};
+
+export type StructuredState = 'pending' | 'withheld' | 'verdict' | 'cut_short' | 'not_scored';
+export type StructuredCheckResult = 'passed' | 'not_met' | 'not_clear';
+
+export interface StructuredEvidenceView {
+  turnIndex: number;
+  quote: string;
+  /** From another answer of the same part of the interview, not the topic's own. */
+  outsideTopic: boolean;
+}
+
+export interface StructuredLevelView {
+  signal: R1StructuredSignal;
+  word: string;
+  text: string;
+}
+
+export interface StructuredTopicView {
+  id: string;
+  title: string;
+  kind: string | null;
+  status: string | null;
+  rated: boolean;
+  /** 1 to 5; halves are normal (a median of runs). */
+  level: number | null;
+  signal: R1StructuredSignal | null;
+  signalWord: string | null;
+  criteria: string | null;
+  confirmed: boolean;
+  result: StructuredCheckResult | null;
+  liveGate: string | null;
+  rationale: string | null;
+  evidence: StructuredEvidenceView[];
+  followUps: number | null;
+  depthPlanned: string | null;
+  depthUsed: string | null;
+  flags: string[];
+  /** Staff only: undefined when the API did not send it. */
+  weightBps?: number | null;
+  requirements?: string;
+  passRule?: string;
+  question?: string;
+  levels?: StructuredLevelView[];
+  /** The general level texts stand in (the topic has none of its own, or they are out of date). */
+  levelsGeneral?: boolean;
+}
+
+export interface StructuredSectionView {
+  id: string | null;
+  title: string | null;
+  /** Staff only. */
+  goal?: string;
+  topics: StructuredTopicView[];
+}
+
+export interface StructuredReviewView {
+  botName: string | null;
+  botVersion: number | null;
+  roleName: string | null;
+  state: StructuredState;
+  outcome: string | null;
+  recommendation: R1Recommendation | null;
+  verdictWord: string | null;
+  overall: number | null;
+  reasons: Array<{ code: string; text: string }>;
+  coverage: { rated: number; scored: number; eligible: number; answered: number; pct: number | null } | null;
+  warnings: string[];
+  mustHaves: StructuredTopicView[];
+  sections: StructuredSectionView[];
+  skipped: Array<{ id: string; title: string; status: string }>;
+  audit: Array<{ turnIndex: number; flags: string[] }>;
+  auditNote: string | null;
+}
+
+type Loose = Record<string, unknown>;
+
+const looseRecord = (value: unknown): Loose | null =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Loose) : null;
+const looseList = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const looseText = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value : null);
+const looseNumber = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const looseTurn = (value: unknown): number | null => {
+  const n = looseNumber(value);
+  return n !== null && Number.isSafeInteger(n) && n >= 0 ? n : null;
+};
+const looseCodes = (value: unknown, max: number): string[] =>
+  looseList(value).filter((item): item is string => typeof item === 'string' && /^[a-z][a-z0-9_]{0,40}$/.test(item)).slice(0, max);
+
+const STATES: ReadonlySet<string> = new Set(['pending', 'withheld', 'verdict', 'cut_short', 'not_scored']);
+const isSignal = (value: unknown): value is R1StructuredSignal => typeof value === 'string' && (STRUCTURED_SIGNALS as readonly string[]).includes(value);
+const recommendationOf = (value: unknown): R1Recommendation | null =>
+  value === 'advance' || value === 'hold' || value === 'reject' ? value : null;
+const checkResultOf = (value: unknown): StructuredCheckResult | null =>
+  value === 'passed' || value === 'not_met' || value === 'not_clear' ? value : null;
+
+function evidenceOf(value: unknown): StructuredEvidenceView[] {
+  return looseList(value).flatMap((item) => {
+    const entry = looseRecord(item);
+    const turnIndex = looseTurn(entry?.turn_index);
+    const quote = looseText(entry?.quote);
+    return entry && turnIndex !== null && quote ? [{ turnIndex, quote, outsideTopic: entry.outside_topic === true }] : [];
+  });
+}
+
+function topicOf(value: unknown, shared: boolean): StructuredTopicView | null {
+  const raw = looseRecord(value);
+  const id = looseText(raw?.topic_id);
+  if (!raw || !id) return null;
+  const signal = isSignal(raw.signal) ? raw.signal : null;
+  const level = looseNumber(raw.level);
+  const topic: StructuredTopicView = {
+    id,
+    title: looseText(raw.title) ?? '',
+    kind: looseText(raw.kind),
+    status: looseText(raw.status),
+    rated: raw.rated === true,
+    level: level !== null && level >= 1 && level <= 5 ? level : null,
+    signal,
+    signalWord: looseText(raw.signal_word) ?? (signal ? SIGNAL_WORDS[signal] : null),
+    criteria: looseText(raw.criteria),
+    confirmed: raw.confirmed === true,
+    result: checkResultOf(raw.result),
+    liveGate: looseText(raw.live_gate),
+    rationale: looseText(raw.rationale),
+    evidence: evidenceOf(raw.evidence),
+    followUps: looseNumber(raw.follow_ups),
+    depthPlanned: looseText(raw.depth_planned),
+    depthUsed: looseText(raw.depth_used),
+    flags: looseCodes(raw.flags, 12),
+  };
+  // Staff only: kept undefined when absent, so a shared viewer's page draws none of it. A shared viewer
+  // never gets them here, whatever the API sent (m11: the page filters too).
+  if (shared) return topic;
+  if ('weight_bps' in raw) topic.weightBps = looseNumber(raw.weight_bps);
+  if (typeof raw.requirements === 'string') topic.requirements = raw.requirements;
+  if (typeof raw.pass_rule === 'string') topic.passRule = raw.pass_rule;
+  if (typeof raw.question === 'string') topic.question = raw.question;
+  const levels = looseRecord(raw.levels);
+  if (levels) {
+    topic.levels = STRUCTURED_SIGNALS.flatMap((key) => {
+      const text = looseText(levels[key]);
+      return text ? [{ signal: key, word: SIGNAL_WORDS[key], text }] : [];
+    });
+    topic.levelsGeneral = raw.levels_source === 'general';
+  }
+  return topic;
+}
+
+const topicsOf = (value: unknown, shared: boolean): StructuredTopicView[] =>
+  looseList(value).map((item) => topicOf(item, shared)).filter((topic): topic is StructuredTopicView => topic !== null);
+
+/** Warnings a shared viewer is never shown: integrity results are for staff (the Integrity tab is staff-only). */
+const STAFF_ONLY_WARNINGS: ReadonlySet<string> = new Set(['integrity_incomplete']);
+
+/**
+ * The review's `structured` block, or null when there is none (every role-play round). `shared`: the
+ * reader is a shared viewer, who never gets a question, requirement, pass rule, level text, weight,
+ * section goal or integrity warning, even when the API sends one.
+ */
+export function readStructuredReview(value: unknown, options: { shared?: boolean } = {}): StructuredReviewView | null {
+  const shared = options.shared === true;
+  const raw = looseRecord(value);
+  if (!raw) return null;
+  const bot = looseRecord(raw.bot);
+  const state = typeof raw.state === 'string' && STATES.has(raw.state) ? (raw.state as StructuredState) : 'pending';
+  const recommendation = recommendationOf(raw.recommendation ?? raw.verdict);
+  const coverage = looseRecord(raw.coverage);
+  const sections = looseList(raw.sections).flatMap((item): StructuredSectionView[] => {
+    const section = looseRecord(item);
+    if (!section) return [];
+    const view: StructuredSectionView = {
+      id: looseText(section.section_id ?? section.id),
+      title: looseText(section.title),
+      topics: topicsOf(section.topics, shared),
+    };
+    if (!shared && typeof section.goal === 'string') view.goal = section.goal;
+    return [view];
+  });
+  return {
+    botName: looseText(bot?.name),
+    botVersion: looseNumber(bot?.version),
+    roleName: looseText(raw.role_name),
+    state: state === 'verdict' && recommendation === null ? 'not_scored' : state,
+    outcome: looseText(raw.outcome),
+    recommendation: state === 'verdict' ? recommendation : null,
+    verdictWord: state === 'verdict' && recommendation ? looseText(raw.verdict_word) ?? RECOMMENDATION_LABELS[recommendation] : null,
+    overall: state === 'verdict' ? looseNumber(raw.overall) : null,
+    reasons: looseList(raw.reasons).flatMap((item) => {
+      const reason = looseRecord(item);
+      const text = looseText(reason?.text);
+      return reason && text ? [{ code: typeof reason.code === 'string' ? reason.code : '', text }] : [];
+    }),
+    coverage: coverage
+      ? {
+          rated: looseNumber(coverage.rated) ?? 0,
+          scored: looseNumber(coverage.scored) ?? 0,
+          eligible: looseNumber(coverage.eligible) ?? 0,
+          answered: looseNumber(coverage.answered) ?? 0,
+          pct: looseNumber(coverage.pct),
+        }
+      : null,
+    warnings: looseCodes(raw.warnings, 12).filter((code) => !shared || !STAFF_ONLY_WARNINGS.has(code)),
+    mustHaves: topicsOf(raw.must_haves ?? raw.must_have_checks, shared),
+    sections,
+    skipped: looseList(raw.skipped).flatMap((item) => {
+      const entry = looseRecord(item);
+      const id = looseText(entry?.topic_id);
+      const status = looseText(entry?.status);
+      return entry && id && status ? [{ id, title: looseText(entry.title) ?? '', status }] : [];
+    }),
+    audit: looseList(raw.audit ?? raw.speech_flags).flatMap((item) => {
+      const entry = looseRecord(item);
+      const turnIndex = looseTurn(entry?.turn_index);
+      const flags = looseCodes(entry?.flags, 8);
+      return entry && turnIndex !== null && flags.length > 0 ? [{ turnIndex, flags }] : [];
+    }),
+    auditNote: looseText(raw.audit_note),
+  };
+}
+
+/** The verdict a structured result shows, as the review's verdict block draws one. Null with no verdict. */
+export function structuredVerdictOf(view: Pick<StructuredReviewView, 'state' | 'recommendation' | 'verdictWord' | 'overall'>): R1Verdict | null {
+  if (view.state !== 'verdict' || !view.recommendation) return null;
+  return {
+    word: view.verdictWord ?? RECOMMENDATION_LABELS[view.recommendation],
+    mark: VERDICT_MARK[view.recommendation],
+    overall: view.overall,
+  };
+}
+
+/** The headline of a structured result with no verdict. */
+export function structuredNoVerdictSentence(view: Pick<StructuredReviewView, 'state' | 'outcome'>): string {
+  if (view.state === 'cut_short') return STRUCTURED_CUT_SHORT_SENTENCE;
+  if (view.outcome === 'no_candidate_speech') return 'Not scored: the candidate said too little to rate.';
+  if (view.outcome === 'scoring_failed') return 'Not scored: scoring could not be completed.';
+  // Any other outcome: no claim about why. The API's own reasons, when it sends any, follow as details.
+  return 'Not scored.';
+}
+
+/** A reason the API wrote that only repeats the headline above it (the cut-short sentence). */
+export function reasonRepeatsHeadline(text: string, headline: string): boolean {
+  const plain = (value: string) => value.trim().replace(/[.\s]+$/u, '').toLowerCase();
+  return plain(text) === plain(headline);
+}
+
+/** "8 of 10 rated topics have a rating", or null when nothing is rated. */
+export function structuredCoverageSentence(coverage: StructuredReviewView['coverage']): string | null {
+  if (!coverage || coverage.rated <= 0) return null;
+  const figure = coverage.pct === null ? '' : ` (${Math.round(coverage.pct)}%)`;
+  return `${coverage.scored} of ${coverage.rated} rated ${coverage.rated === 1 ? 'topic has' : 'topics have'} a rating${figure}.`;
+}
+
+const KIND_WORDS: Readonly<Record<string, string>> = {
+  competency: 'Competency',
+  criteria: 'Yes/no criteria',
+  open_ended: 'Open-ended',
+};
+
+/** A topic's kind in words, or null for a kind this page does not know. */
+export function structuredKindWords(kind: string | null): string | null {
+  return kind ? KIND_WORDS[kind] ?? null : null;
+}
+
+const STATUS_WORDS: Readonly<Record<string, string>> = {
+  covered: 'Answered',
+  partial: 'Partly answered',
+  declined: 'Declined to answer',
+  unanswered: 'Not answered',
+  skipped_time: 'Not asked: there was not enough time',
+  skipped_gate: 'Not asked: a must-have check was not met',
+  not_reached: 'Not asked: the interview ended first',
+  ended_early: 'The interview ended during this topic',
+};
+
+const SKIPPED_STATUSES: ReadonlySet<string> = new Set(['skipped_time', 'skipped_gate', 'not_reached']);
+
+/** A topic's status in words; null for no status, a neutral sentence for one this page does not know. */
+export function structuredStatusWords(status: string | null): string | null {
+  if (!status) return null;
+  return STATUS_WORDS[status] ?? 'Status not known';
+}
+
+/** The topic was never asked (time, a failed must-have check, or the interview ended first). */
+export function structuredTopicNotAsked(status: string | null): boolean {
+  return status !== null && SKIPPED_STATUSES.has(status);
+}
+
+const CHECK_RESULT_WORDS: Readonly<Record<StructuredCheckResult, string>> = {
+  passed: 'Passed',
+  not_met: 'Not met',
+  not_clear: 'Not clear',
+};
+
+export function structuredCheckWords(result: StructuredCheckResult): string {
+  return CHECK_RESULT_WORDS[result];
+}
+
+const LIVE_GATE_WORDS: Readonly<Record<string, StructuredCheckResult>> = {
+  pass: 'passed',
+  fail: 'not_met',
+  unclear: 'not_clear',
+};
+
+/** What Lexy decided on a must-have check during the call, or null when she did not decide. */
+export function structuredLiveGate(liveGate: string | null): StructuredCheckResult | null {
+  return liveGate ? LIVE_GATE_WORDS[liveGate] ?? null : null;
+}
+
+/** A yes/no topic's reading: a not-met counts only when the candidate confirmed it. */
+export function structuredCriteriaResult(criteria: string | null, confirmed: boolean): StructuredCheckResult | null {
+  if (criteria === 'met') return 'passed';
+  if (criteria === 'not_met') return confirmed ? 'not_met' : 'not_clear';
+  if (criteria === 'unclear') return 'not_clear';
+  return null;
+}
+
+const DEPTH_WORDS: Readonly<Record<string, string>> = {
+  minimal: 'Light',
+  probing: 'Probing',
+  deep_dive: 'Deep',
+};
+
+/** "2 follow-ups, Probing (planned Deep)", or null when nothing is known. */
+export function structuredFollowUpWords(topic: Pick<StructuredTopicView, 'followUps' | 'depthPlanned' | 'depthUsed'>): string | null {
+  const used = topic.depthUsed ? DEPTH_WORDS[topic.depthUsed] ?? null : null;
+  const planned = topic.depthPlanned ? DEPTH_WORDS[topic.depthPlanned] ?? null : null;
+  const parts: string[] = [];
+  if (topic.followUps !== null) parts.push(`${topic.followUps} ${topic.followUps === 1 ? 'follow-up' : 'follow-ups'}`);
+  if (used) parts.push(planned && planned !== used ? `${used} depth (planned ${planned})` : `${used} depth`);
+  else if (planned) parts.push(`${planned} depth planned`);
+  return parts.length > 0 ? parts.join(', ') : null;
+}
+
+const TOPIC_FLAG_WORDS: Readonly<Record<string, string>> = {
+  judge_fallback: 'Lexy could not judge an answer in time and used a standard follow-up.',
+  not_understood: 'The candidate did not understand the question at first.',
+  injection_attempt: 'An answer tried to give Lexy instructions.',
+  time_cut: 'Shortened to keep to time.',
+  candidate_question: 'The candidate asked a question here.',
+  held_turns: 'Some answers came during a pause and were not rated.',
+  reply_lost: 'One of Lexy’s replies did not reach the candidate.',
+  window_trimmed: 'Only part of a long answer was rated.',
+  no_ledger: 'Rated from the transcript alone.',
+  runs_disagree: 'The scoring runs disagreed on this topic.',
+};
+
+/** A topic flag in words; one this page does not know reads as a neutral sentence. */
+export function structuredFlagWords(flag: string): string {
+  return TOPIC_FLAG_WORDS[flag] ?? 'Something here needs a second look.';
+}
+
+const WARNING_WORDS: Readonly<Record<string, string>> = {
+  runs_disagree: 'The scoring runs disagreed.',
+  integrity_incomplete: 'Some answers were left out of scoring after an integrity check.',
+  ledger_missing: 'Lexy’s record of the topics was not saved, so topics were placed from the transcript alone.',
+  ledger_not_final: 'Lexy’s record of the topics was not complete when it was scored.',
+};
+
+/**
+ * The warnings above a structured result, in words. `lexy_audit` is drawn on its own, with links to the
+ * turns, so it is not repeated here; a code this page does not know reads as a neutral sentence.
+ */
+export function structuredWarningSentences(warnings: readonly string[]): string[] {
+  const sentences: string[] = [];
+  for (const code of warnings) {
+    if (code === 'lexy_audit') continue;
+    const sentence = WARNING_WORDS[code] ?? 'Another check needs a second look.';
+    if (!sentences.includes(sentence)) sentences.push(sentence);
+  }
+  return sentences;
+}
+
+const AUDIT_FLAG_WORDS: Readonly<Record<string, string>> = {
+  pay: 'pay',
+  dates: 'dates',
+  promise: 'a promise',
+  scoring: 'how answers are rated',
+  praise: 'praise',
+  company_assertion: 'the terms of the job',
+  instruction: 'an instruction',
+};
+
+/** "pay and dates": what an audited turn may have touched on. */
+export function structuredAuditWords(flags: readonly string[]): string {
+  const words = [...new Set(flags.map((flag) => AUDIT_FLAG_WORDS[flag] ?? 'something to check'))];
+  if (words.length <= 1) return words[0] ?? 'something to check';
+  return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
+
+/** "Strong yes, 4.5 of 5": a signal said in words, the level included when there is one. */
+export function structuredSignalSentence(topic: Pick<StructuredTopicView, 'signalWord' | 'level'>): string | null {
+  if (!topic.signalWord) return null;
+  return topic.level === null ? topic.signalWord : `${topic.signalWord}, ${formatLevel(topic.level)} of 5`;
+}
+
+/** 4, or 3.5: a median of runs keeps its half. */
+export function formatLevel(level: number): string {
+  return Number.isInteger(level) ? String(level) : level.toFixed(1);
 }

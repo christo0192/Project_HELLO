@@ -8,6 +8,7 @@ import { ApiError } from '../api-client';
 import {
   classifyR1Error,
   isFinalRefusal,
+  isStructuredInterview,
   normalizeLead,
   parseAttempt,
   parseConsentTemplate,
@@ -570,6 +571,26 @@ describe('response validation (fail closed)', () => {
     // Legacy keeps today's fallback.
     expect(r1InterviewMinutes(parseStatus({ ...STATUS, format: {} }))).toBe(30);
     expect(r1InterviewMinutes(null)).toBe(30);
+  });
+
+  it('reads a structured interview (M16): its length, no role-play, and a role-play round unchanged', () => {
+    const format = { duration_minutes: 25, camera_required: true, microphone_required: true, interviewer: 'ai', includes_role_play: false, interview_mode: 'structured_v1' };
+    const structured = parseStatus({ ...STATUS, role_title: 'Data Analyst', format });
+    expect(structured.format).toEqual({ duration_minutes: 25, interview_mode: 'structured_v1', includes_role_play: false });
+    expect(structured.role_title).toBe('Data Analyst');
+    expect(isStructuredInterview(structured)).toBe(true);
+    expect(r1InterviewMinutes(structured)).toBe(25);
+    // No length is never guessed as the role-play's 30.
+    expect(r1InterviewMinutes(parseStatus({ ...STATUS, format: { interview_mode: 'structured_v1' } }))).toBeNull();
+    // A server that says there is no role-play is believed, whatever its mode.
+    const noRolePlay = parseStatus({ ...STATUS, format: { duration_minutes: 15, includes_role_play: false, interview_mode: 'later_v9' } });
+    expect(noRolePlay.format).toEqual({ duration_minutes: 15, includes_role_play: false });
+    expect(isStructuredInterview(noRolePlay)).toBe(true);
+    // Every role-play shape reads as before.
+    expect(isStructuredInterview(parseStatus(STATUS))).toBe(false);
+    expect(parseStatus(STATUS).format).toEqual({ duration_minutes: 20 });
+    expect(isStructuredInterview(parseStatus({ ...STATUS, format: { duration_minutes: 20, interview_mode: 'structured_v2' } }))).toBe(false);
+    expect(isStructuredInterview(null)).toBe(false);
   });
 
   it.each(['paused', 'disabled'])('reads availability %s', (availability) => {
