@@ -54,6 +54,7 @@ import { hikuRoutes } from './hiku';
 import { whatsappRoutes } from './whatsapp';
 import { bucketRoutes } from './buckets';
 import { botKnowledgeRoutes } from './bot-knowledge';
+import { priorityAssistantRoutes } from './ta-pending-agent';
 
 export interface MockRequest {
   method: string;
@@ -1027,9 +1028,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   ...whatsappRoutes(),
   // Candidate buckets: both reads answer 404 until a spec enables them (buckets.ts).
   ...bucketRoutes(),
-  // M059: the Candidates page asks whether the TA-pending Priority assistant is on. Off here, so the page
-  // draws nothing of it and every existing spec keeps today's Candidates page.
-  ['GET', '/api/ta-pending-agent', () => ok({ enabled: false, pending: 0, running_run_id: null })],
+  // M059: the Candidates page asks whether the TA-pending Priority assistant is on. Off by default, so the page
+  // draws nothing of it and every existing spec keeps today's Candidates page; priority-assistant.e2e.ts arms it.
+  ...priorityAssistantRoutes(),
   // M057: Bot knowledge. `GET /api/bot-knowledge/overview` answers `{armed: false}` by default (the admin
   // shell reads it), so every existing spec keeps today's sidebar; bot-knowledge.e2e.ts arms it per page.
   ...botKnowledgeRoutes(),
