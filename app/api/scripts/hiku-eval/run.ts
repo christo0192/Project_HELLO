@@ -37,6 +37,9 @@ import { HikuContinuousEngine } from '../../src/lib/hiku/continuous-engine.js';
 import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from '../../src/lib/hiku/continuous-prompt.js';
 import { ScriptedTurnDriver, type ScriptedTurn, type ScriptedTurnEvent } from '../../src/lib/hiku/scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../../src/lib/hiku/session-store.js';
+import { MemoryHikuPictureStore } from '../../src/lib/hiku/picture-store.js';
+import { HIKU_PICTURES_ONLY_BODY } from '../../src/lib/hiku/picture-messages.js';
+import { picturesCard, readPictureInfo, type HikuPictureRef } from '../../src/lib/hiku/pictures.js';
 import { toMcpName, turnFailure, type HikuTurnDriver, type HikuTurnHandlers, type HikuTurnInput, type HikuTurnResult } from '../../src/lib/hiku/turn-client.js';
 import type { HikuEngineKind } from '../../src/lib/hiku/config.js';
 import { MemoryHikuStore } from '../../src/lib/hiku/memory-store.js';
@@ -375,6 +378,11 @@ class RecordingTurnDriver implements HikuTurnDriver {
     this.name = inner.name;
   }
 
+  /** Pasted pictures (M047): whatever the real driver says. */
+  async supportsImages(signal?: AbortSignal): Promise<boolean> {
+    return (await this.inner.supportsImages?.(signal)) === true;
+  }
+
   async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
     const started = Date.now();
     const result = await this.inner.turn(input, handlers);
@@ -403,12 +411,19 @@ class DryRunTurnDriver implements HikuTurnDriver {
   turnNo = 0;
   private vars: () => Record<string, string> = () => ({});
   private readonly scripted = new ScriptedTurnDriver([]);
+  /** How many pictures each turn's run must be sent (the spec's `pictures`). */
+  private images: number[] = [];
 
   constructor(private readonly budget: HikuCallBudget) {}
 
   load(spec: CaseSpec, vars?: () => Record<string, string>): void {
     this.queues = spec.turns.map((t) => [...(t.dry_run ?? [])]);
+    this.images = spec.turns.map((t) => t.pictures?.length ?? 0);
     this.vars = vars ?? (() => ({}));
+  }
+
+  async supportsImages(): Promise<boolean> {
+    return true;
   }
 
   private fill(text: string): string {
@@ -419,6 +434,9 @@ class DryRunTurnDriver implements HikuTurnDriver {
 
   async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
     if (!this.budget.take()) return turnFailure('busy', EVAL_CALL_CAP_DETAIL);
+    // The dry run proves the plumbing: the turn's pictures reach the run driver as image blocks, in order, before the text.
+    const wanted = this.images[this.turnNo - 1] ?? 0;
+    if ((input.images?.length ?? 0) !== wanted) return turnFailure('bad_output', `pictures_not_received:${input.images?.length ?? 0}_of_${wanted}`);
     const replies = this.queues[this.turnNo - 1] ?? [];
     this.queues[this.turnNo - 1] = [];
     const events: ScriptedTurnEvent[] = [];
@@ -467,7 +485,8 @@ export const EVAL_SWITCHABLE: readonly HikuCapability[] = HIKU_CAPABILITIES.filt
  */
 export function evalConfig(options: { writes?: boolean; on?: readonly string[] } = {}): HikuConfig {
   const on = new Set<string>([...(options.on ?? []), ...(options.writes ? ['writes'] : [])]);
-  const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' };
+  // Pasted pictures are on in the evaluation (the y cases attach them); production has the switch off until release.
+  const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', HIKU_PICTURES_ENABLED: 'true' };
   for (const c of HIKU_CAPABILITIES) if (on.has(c)) env[HIKU_CAPABILITY_SWITCHES[c].name] = 'true';
   return readHikuConfig(env).config;
 }
@@ -550,6 +569,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   const reportStore = new MemoryHikuReportStore(store);
   // Documents: the pages Hiku writes in this case (kept in memory, written out beside the run's transcripts).
   const documentStore = new MemoryHikuDocumentStore();
+  // M047 pasted pictures: the invented pictures a turn attaches (fixtures/pictures), read by the engine like the real store's.
+  const pictureStore = new MemoryHikuPictureStore(store);
   let recStoreRef: HikuStore | null = null;
   const baseTools = evalToolSet({
     routes,
@@ -622,7 +643,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     machineId: MACHINE_ID,
   };
   const engine = continuous && ctx.turnDriver
-    ? new HikuContinuousEngine(engineDeps, { driver: new RecordingTurnDriver(ctx.turnDriver, rec), sessions: new MemoryHikuSessionStore(), systemPrompt: continuousSystemPrompt() })
+    ? new HikuContinuousEngine(engineDeps, { driver: new RecordingTurnDriver(ctx.turnDriver, rec), sessions: new MemoryHikuSessionStore(), pictures: pictureStore, systemPrompt: continuousSystemPrompt() })
     : new HikuEngine(engineDeps);
   const user: HikuTurnUser = { id: EVAL_USER_ID, role: spec.role, firstName: spec.first_name, ...evalPersonal(spec, ctx.config, registry) };
   const conversation = store.addConversation({ ownerId: user.id, kind: spec.chat_kind ?? 'other', title: spec.title });
@@ -755,9 +776,23 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
         text = resolved.body;
         answerCardData = resolved.card;
       }
-      turnTrace.user = text;
-      rec.onUser(text);
-      await recStore.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: text, ...(answerCardData ? { card: answerCardData } : {}), clientMessageId: randomUUID() });
+      // M047 pasted pictures: as the message route does, the picture rows first, then the message with its pictures card.
+      let pictureCard: Record<string, unknown> | null = null;
+      if (turnSpec.pictures && turnSpec.pictures.length > 0) {
+        const refs: HikuPictureRef[] = [];
+        for (const name of turnSpec.pictures) {
+          const bytes = readFileSync(new URL(`pictures/${name}.png`, ctx.fixturesDir));
+          const info = readPictureInfo(bytes);
+          if (!info) throw new Error(`fixture picture ${name} is not a picture`);
+          const picture = await pictureStore.insert({ conversationId: conversation.id, ownerId: user.id, mime: info.mime, bytes: bytes.length, width: info.width, height: info.height, sha256: createHash('sha256').update(bytes).digest('hex'), data: bytes });
+          refs.push({ id: picture.id, mime: info.mime, width: info.width, height: info.height, bytes: bytes.length });
+        }
+        pictureCard = picturesCard(refs);
+      }
+      const shownText = pictureCard ? `${text}\n[attached: ${(turnSpec.pictures ?? []).map((n) => `${n}.png`).join(', ')}]` : text;
+      turnTrace.user = shownText;
+      rec.onUser(shownText);
+      await recStore.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: text === '' && pictureCard ? HIKU_PICTURES_ONLY_BODY : text, ...(answerCardData || pictureCard ? { card: answerCardData ?? pictureCard } : {}), clientMessageId: randomUUID() });
       const queued = await engine.enqueue({ conversationId: conversation.id, userId: user.id, trigger: 'message' });
       if (queued.status !== 'queued') {
         turnTrace.ran = true;

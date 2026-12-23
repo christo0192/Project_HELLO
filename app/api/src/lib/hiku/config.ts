@@ -171,6 +171,8 @@ export interface HikuConfig {
   readonly capabilities: Readonly<Record<HikuCapability, boolean>>;
   /** M047 S7 (design 7): the once-a-day digest on a chat's first open or message. Off by default. */
   readonly digestEnabled: boolean;
+  /** M047 pasted pictures (HIKU_PICTURES_ENABLED, exactly `true`): the page offers them, uploads work, the engine sends them. */
+  readonly picturesEnabled: boolean;
   /** M047 S5: the reviewer job's own limits (the switch is `capabilities.reviews`). */
   readonly reviews: {
     /** Reviewer runs at once on the brain (it holds 3 slots shared with the chat). */
@@ -387,6 +389,7 @@ export function readHikuConfig(env: HikuEnv): { config: HikuConfig; problems: st
     maxActiveConversations: reader.int('HIKU_MAX_ACTIVE_CONVERSATIONS', 200, 1, 10_000),
     capabilities: Object.freeze(capabilities),
     digestEnabled: reader.bool('HIKU_DIGEST_ENABLED', false),
+    picturesEnabled: reader.bool('HIKU_PICTURES_ENABLED', false),
     reviews: {
       concurrency: reader.int('HIKU_REVIEW_CONCURRENCY', 1, 1, 2),
       dailyUsd: reader.decimal('HIKU_REVIEW_DAILY_USD', 3, 0.01, 1_000),

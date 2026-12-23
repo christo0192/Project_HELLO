@@ -24,9 +24,17 @@
  *    calls; per-question step, lookup, loopback and read caps are lifted. The per-user loopback limiter is
  *    waited out and never ends the run (decision 10).
  *  - One step row per model run (a retry is step 2); tool call n is numbered step floor(n/51)+1, idx n%51.
+ *  - Pasted pictures (M047): the pictures of the messages this run's prompt carries go to the model as native image
+ *    blocks, before the text, in the order they were attached. A resumed session already holds the earlier ones, so
+ *    only the messages since it (the new question) bring pictures; a rebuilt session gets the newest four again and
+ *    the older ones are named in the text as "attached earlier, not shown again". A brain that does not advertise
+ *    pictures gets none: the question goes through as text and the user is told in one plain sentence.
  */
 
 import { checkAdmission, type HikuAdmission } from './budget.js';
+import type { HikuPictureStore } from './picture-store.js';
+import { HIKU_PICTURE_NOTICE } from './picture-messages.js';
+import { HIKU_PICTURES_MESSAGE_MAX_BYTES, HIKU_PICTURES_REBUILD_MAX, HIKU_PICTURES_REBUILD_MAX_BYTES, picturesOfCard, type HikuPictureRef } from './pictures.js';
 import { sha256Hex } from './canonical.js';
 import { choicesCard, choicesTexts, parseChoices } from './choices.js';
 import { HIKU_CONTINUOUS_MIN_RUN_USD } from './config.js';
@@ -36,7 +44,7 @@ import { checkClaims, claimKindsInData, replaceClaims, type HikuLiveClaim } from
 import { checkGrounding, groundingReasons } from './guards/grounding.js';
 import { istDate, newBoundary, renderStepInput, renderToolResultText, type HikuRenderedToolResult, type HikuSystemPrompt } from './render.js';
 import type { HikuSessionStore, HikuStoredSession } from './session-store.js';
-import type { HikuConversation } from './store.js';
+import type { HikuConversation, HikuMessage } from './store.js';
 import { normalizeContinuousText } from './text.js';
 import { executeToolCall, HikuTurnToolLimits } from './tools/registry.js';
 import {
@@ -45,6 +53,7 @@ import {
   HIKU_ASK_USER_TOOL,
   toMcpName,
   type HikuTurnDriver,
+  type HikuTurnImage,
   type HikuTurnResult,
   type HikuTurnToolAnswer,
   type HikuTurnToolCall,
@@ -81,6 +90,16 @@ export interface HikuContinuousDeps {
   driver: HikuTurnDriver;
   sessions: HikuSessionStore;
   systemPrompt: HikuSystemPrompt;
+  /** Pasted pictures (M047): where their bytes are read from. Absent: no picture is ever handed to the model. */
+  pictures?: HikuPictureStore;
+}
+
+/** The prompt of one run and the pictures that go with it. */
+interface HikuRunPrompt {
+  text: string;
+  images: HikuTurnImage[];
+  /** The ids of the pictures in `images`, in the same order. */
+  imageIds: string[];
 }
 
 /**
@@ -114,6 +133,9 @@ interface RunState {
 }
 
 export class HikuContinuousEngine extends HikuEngine {
+  /** Turns that already told the user their pictures could not be shown (M047). */
+  private readonly pictureNoticed = new WeakSet<TurnRun>();
+
   constructor(deps: HikuEngineDeps, private readonly continuous: HikuContinuousDeps) {
     super(deps);
     if (continuous.systemPrompt.text.includes('@')) throw new Error('hiku_system_prompt_contains_at_sign');
@@ -170,10 +192,13 @@ export class HikuContinuousEngine extends HikuEngine {
 
     let result: HikuTurnResult;
     let attempt = 0;
+    // Set when a run that carried pictures failed before any tool call: the question is asked again as text.
+    let noPictures = false;
     for (;;) {
       attempt += 1;
       const sent = stored;
-      const prompt = await this.renderPrompt(run, { conversation, chatKind: chatKindOverride ?? conversation.kind, progress, enabled, results, since: sent?.lastSeq ?? null });
+      const rendered = await this.renderPrompt(run, { conversation, chatKind: chatKindOverride ?? conversation.kind, progress, enabled, results, since: sent?.lastSeq ?? null, noPictures });
+      const prompt = rendered.text;
       const wrapUp = new AbortController();
       const wrap: { timer: ReturnType<typeof setTimeout> | null } = { timer: null };
       const started = this.clock();
@@ -184,6 +209,7 @@ export class HikuContinuousEngine extends HikuEngine {
           requestId: `h${run.turn.id.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)}r${attempt}`,
           system: this.continuous.systemPrompt.text,
           prompt,
+          ...(rendered.images.length > 0 ? { images: rendered.images } : {}),
           tools,
           session: sent ? { id: sent.sessionId, data: sent.dataB64 } : null,
           maxUsd,
@@ -222,6 +248,15 @@ export class HikuContinuousEngine extends HikuEngine {
         result = { ok: false, code: 'model_mismatch', detail: `usage_models:${result.model}`, usage: null, costCumulative: null, session: null, toolCalls: result.toolCalls };
       } else {
         await this.recordRun(run, attempt, result, sent, maxUsd, this.clock() - started);
+      }
+      // Pasted pictures: a run that carried them and failed before any tool call with a bad-output style error (the model
+      // API can refuse an image) is asked once more as text, with the "not shown" sentence; and the pictures that were in
+      // that run are marked refused, so a later rebuild does not send them again.
+      if (!result.ok && rendered.images.length > 0 && !noPictures && result.toolCalls === 0 && !state.ended && result.code === 'bad_output' && !BRAIN_LOST.has(result.detail)) {
+        this.log('pictures_not_sent', { turn_id: run.turn.id, code: `run_failed:${loggableDetail(result.detail)}` });
+        await this.continuous.pictures?.markRefused(rendered.imageIds, run.user.id, run.turn.conversationId).catch(() => undefined);
+        noPictures = true;
+        continue;
       }
       // Decision 7: a resumed session that fails before any tool call is rebuilt once (another CLI version,
       // a file the CLI cannot read). Never after a live proposal or a question to the user.
@@ -402,10 +437,11 @@ export class HikuContinuousEngine extends HikuEngine {
 
   private async renderPrompt(
     run: TurnRun,
-    p: { conversation: HikuConversation; chatKind: string; progress: Record<string, unknown> | null; enabled: readonly string[]; results: readonly HikuRenderedToolResult[]; since: number | null },
-  ): Promise<string> {
+    p: { conversation: HikuConversation; chatKind: string; progress: Record<string, unknown> | null; enabled: readonly string[]; results: readonly HikuRenderedToolResult[]; since: number | null; noPictures: boolean },
+  ): Promise<HikuRunPrompt> {
     const all = await this.store.listRecentMessages(run.turn.conversationId, this.config.context.maxMessages);
     const history = p.since === null ? all : all.filter((m) => m.seq > (p.since as number));
+    const pictures = await this.pictureBlocks(run, history, { resumed: p.since !== null, refused: p.noPictures });
     const older = p.since === null ? (await this.store.listRecentToolCalls(run.turn.conversationId, 60)).filter((c) => c.turnId !== run.turn.id) : [];
     const rendered = renderStepInput({
       context: {
@@ -424,6 +460,7 @@ export class HikuContinuousEngine extends HikuEngine {
       history,
       olderToolCalls: older,
       currentResults: p.results,
+      ...(pictures.mentioned ? { pictures: { shown: pictures.shown } } : {}),
       boundary: this.boundary(),
       maxMessages: this.config.context.maxMessages,
       maxChars: this.config.context.maxChars,
@@ -432,7 +469,81 @@ export class HikuContinuousEngine extends HikuEngine {
     const contextBlock = /<hiku_context>[\s\S]*?<\/hiku_context>/.exec(rendered.text);
     if (contextBlock) (await this.groundingFor(run)).addText(contextBlock[0]);
     if (run.user.personal?.ground) (await this.groundingFor(run)).addText(run.user.personal.ground);
-    return rendered.text;
+    return { text: rendered.text, images: pictures.images, imageIds: pictures.ids };
+  }
+
+  /**
+   * Pasted pictures (M047): which pictures of these messages go to the model on this run, and their bytes. Newest
+   * first up to four pictures and 16 MiB (the model's request must stay under its own cap); the older ones are named
+   * in the text only. Nothing is handed over when the driver cannot take pictures, the store is missing or a read
+   * fails: the question then goes as text and, when the user's newest message carried pictures, they are told once.
+   */
+  private async pictureBlocks(run: TurnRun, history: readonly HikuMessage[], opts: { resumed: boolean; refused: boolean }): Promise<{ mentioned: boolean; shown: Set<string> | null; images: HikuTurnImage[]; ids: string[] }> {
+    const resumed = opts.resumed;
+    const carriers = history.filter((m) => m.author === 'user').map((m) => ({ m, refs: picturesOfCard(m.card) })).filter((c) => c.refs.length > 0);
+    if (carriers.length === 0) return { mentioned: false, shown: new Set(), images: [], ids: [] };
+    const newest = history.filter((m) => m.author === 'user').at(-1);
+    const newestHasPictures = newest !== undefined && carriers.some((c) => c.m.id === newest.id);
+    const none = async (sentence: string) => {
+      // Once per turn, however many times the prompt is built (a rebuilt session builds it again).
+      if (newestHasPictures && !this.pictureNoticed.has(run)) {
+        this.pictureNoticed.add(run);
+        await this.append(run, 'notice', sentence).catch(() => undefined);
+      }
+      return { mentioned: true, shown: null, images: [] as HikuTurnImage[], ids: [] as string[] };
+    };
+    // A run that carried pictures was refused by the model API: this question goes as text.
+    if (opts.refused) return none(HIKU_PICTURE_NOTICE.refused);
+    const store = this.continuous.pictures;
+    let capable = false;
+    try {
+      capable = this.config.picturesEnabled && store !== undefined && (await this.continuous.driver.supportsImages?.(run.stepSignal)) === true;
+    } catch {
+      capable = false;
+    }
+    if (!store || !capable) {
+      this.log('pictures_not_sent', { turn_id: run.turn.id, code: 'brain_without_pictures' });
+      return none(HIKU_PICTURE_NOTICE.brainNotReady);
+    }
+    // What goes: the pictures of the question itself (the newest message, or every message since the stored session)
+    // first, newest first, then older ones only while the whole stays within what a stored session can hold. A picture
+    // sent again (Retry) is one image however many messages carry it.
+    const asking = resumed ? carriers : carriers.filter((c) => c.m.id === newest?.id);
+    const older = resumed ? [] : carriers.filter((c) => c.m.id !== newest?.id);
+    const chosen: HikuPictureRef[] = [];
+    let bytes = 0;
+    let leftOut = 0;
+    const take = (ref: HikuPictureRef, byteLimit: number): void => {
+      if (chosen.some((c) => c.id === ref.id)) return;
+      if (chosen.length >= HIKU_PICTURES_REBUILD_MAX || bytes + ref.bytes > byteLimit) {
+        leftOut += 1;
+        return;
+      }
+      chosen.push(ref);
+      bytes += ref.bytes;
+    };
+    for (const c of [...asking].reverse()) for (const ref of [...c.refs].reverse()) take(ref, HIKU_PICTURES_MESSAGE_MAX_BYTES);
+    for (const c of [...older].reverse()) for (const ref of [...c.refs].reverse()) take(ref, HIKU_PICTURES_REBUILD_MAX_BYTES);
+    // The transcript names them: "[picture attached earlier, not shown again]". The log says why, by a code.
+    if (leftOut > 0) this.log('pictures_not_sent', { turn_id: run.turn.id, code: 'size_or_count' });
+    let stored: Awaited<ReturnType<HikuPictureStore['readMany']>>;
+    try {
+      stored = await store.readMany(chosen.map((r) => r.id), run.user.id, run.turn.conversationId);
+    } catch {
+      this.log('pictures_not_sent', { turn_id: run.turn.id, code: 'read_failed' });
+      return none(HIKU_PICTURE_NOTICE.readFailed);
+    }
+    // Chronological: the order the user attached them (message by message, picture by picture).
+    const order = new Map<string, number>();
+    let n = 0;
+    for (const c of carriers) for (const ref of c.refs) order.set(ref.id, n++);
+    const refusedIds = chosen.filter((r) => stored.get(r.id)?.refused === true).map((r) => r.id);
+    if (refusedIds.length > 0) this.log('pictures_not_sent', { turn_id: run.turn.id, code: 'refused_earlier' });
+    const found = chosen.filter((r) => stored.has(r.id) && !refusedIds.includes(r.id)).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    if (found.length < chosen.length) this.log('pictures_not_sent', { turn_id: run.turn.id, code: 'missing' });
+    if (found.length === 0) return none(refusedIds.length > 0 ? HIKU_PICTURE_NOTICE.refused : HIKU_PICTURE_NOTICE.readFailed);
+    const images: HikuTurnImage[] = found.map((r) => ({ mediaType: r.mime, data: (stored.get(r.id) as { data: Buffer }).data.toString('base64') }));
+    return { mentioned: true, shown: new Set(found.map((r) => r.id)), images, ids: found.map((r) => r.id) };
   }
 
   // ── the session ──

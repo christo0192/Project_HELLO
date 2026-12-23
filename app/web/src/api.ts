@@ -163,6 +163,7 @@ import type {
   HikuDigestResponse,
   HikuEventsResponse,
   HikuHealthResponse,
+  HikuPictureUploadResponse,
   HikuProgressResponse,
   HikuDocumentResponse,
   HikuReportPrintResponse,
@@ -1355,6 +1356,22 @@ export const api = {
       signal,
     });
   },
+  /** M047 pasted pictures: upload one picture into a chat (multipart, one field `file`), before the message that carries it. */
+  hikuUploadPicture: (conversationId: string, file: File, signal?: AbortSignal) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<HikuPictureUploadResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures`, {
+      method: 'POST',
+      body: form,
+      signal,
+    });
+  },
+  /** M047 pasted pictures: a stored picture's bytes (the page's own sign-in; the chat's owner only). */
+  hikuPicture: (conversationId: string, pictureId: string, signal?: AbortSignal) =>
+    apiClient.requestFile(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { signal }),
+  /** M047 pasted pictures: take back a picture no message carries (the owner only; 204). */
+  hikuDeletePicture: (conversationId: string, pictureId: string) =>
+    request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/pictures/${encodeURIComponent(pictureId)}`, { method: 'DELETE' }),
   /** Rename my chat (400 `invalid_request` for an empty or over-long title; 404 for a chat that is not mine or is gone). */
   hikuRenameConversation: (conversationId: string, title: string) =>
     request<HikuRenameResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, {

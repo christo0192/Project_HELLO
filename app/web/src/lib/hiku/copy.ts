@@ -19,6 +19,8 @@ export const HIKU_COPY = Object.freeze({
   replyPlaceholder: 'Reply to Hiku...',
   footer: 'Hiku drafts freely. Anything that goes live waits for your confirmation.',
   attachJd: '+ Attach a JD',
+  /** Pasted pictures (M047): the composer's picture button and its group. */
+  addPicture: '+ Add a picture',
   chipChristy: 'Christy · TA screening',
   chipLexy: 'Lexy · AI screening',
   // design 8.3
@@ -293,6 +295,67 @@ export const HIKU_UPLOAD_TEXT = Object.freeze({
   /** NEW: stop an upload. */
   cancel: 'Cancel upload',
 });
+
+/**
+ * Pasted pictures (M047). The refusals are copied EXACTLY from the server (app/api/src/lib/hiku/picture-messages.ts
+ * `HIKU_PICTURE_TEXT`), so a refusal before any request and the server's own read the same.
+ */
+export const HIKU_PICTURE_TEXT = Object.freeze({
+  // server: unsupported
+  unsupported: 'I can look at PNG, JPEG or WebP pictures.',
+  // server: tooLarge
+  tooLarge: 'That picture is over 3.5 MB, even after shrinking it. Try a smaller screenshot.',
+  // server: infected
+  infected: "That picture didn't pass the virus check, so I didn't keep it.",
+  // server: notScanned
+  notScanned: "I couldn't check that picture for viruses right now, so I didn't keep it. Try again in a few minutes.",
+  // server: tooMany
+  tooMany: 'You can send up to 4 pictures with one message.',
+  // server: tooManyWaiting
+  tooManyWaiting: 'There are already several pictures waiting in this chat. Send your message first.',
+  // server: tooMuch
+  tooMuch: 'Those pictures are too big together. Send fewer or smaller ones.',
+  // server: notFound
+  notFound: 'One of those pictures is no longer here. Add it again.',
+  // server: archived
+  archived: 'This chat is archived. Start a new chat to add a picture.',
+  // server: unavailable
+  unavailable: 'Pictures are not available right now.',
+  /** NEW: a message's picture was removed (a candidate erasure) or cannot be read. */
+  gone: 'This picture is no longer available.',
+  /** NEW: the browser could not read the file as a picture. */
+  unreadable: "I couldn't read that picture. Try another one.",
+  /** NEW: 429 on an upload or a read. */
+  tooManyRequests: 'Too many requests just now. Try again in a bit.',
+  /** NEW: any other failure of an upload. */
+  failed: 'The picture was not added. Try again.',
+  /** NEW: the busy line while pictures are made ready. */
+  preparing: 'Getting your picture ready…',
+  /** NEW: status after a picture is ready. */
+  added: (n: number, total: number) => `Picture ${n} of ${total} added.`,
+  /** NEW: status after one is removed. */
+  removed: 'Picture removed.',
+  /** NEW: accessible names. */
+  thumbnailName: (n: number, total: number) => `Picture ${n} of ${total}`,
+  removeName: (n: number, total: number) => `Remove picture ${n} of ${total}`,
+  openName: (n: number, total: number) => `Open picture ${n} of ${total}`,
+  groupName: 'Pictures to send',
+  sentGroupName: 'Pictures in this message',
+  /** NEW: the first message of a new chat is pictures only: its bubble while the chat is made. */
+  startingLabel: (n: number) => (n === 1 ? '1 picture' : `${n} pictures`),
+  /** NEW: while a message's picture loads, and when it cannot. */
+  loading: 'Loading picture…',
+  notLoaded: 'This picture is no longer available.',
+  /** NEW: the larger view. */
+  viewTitle: (n: number, total: number) => `Picture ${n} of ${total}`,
+  /** NEW: the picture button's description. */
+  attachHint: 'PNG, JPEG or WebP, up to 4 per message. You can also paste or drop them.',
+  /** NEW: the drop target's caption. */
+  dropHere: 'Drop pictures here',
+});
+
+/** The body of a message that holds pictures and no words (server: picture-messages.ts `HIKU_PICTURES_ONLY_BODY`). */
+export const HIKU_PICTURES_ONLY_BODY = '(Pictures only, no text.)';
 
 /** The report's "not available" value (report-messages.ts `HIKU_REPORT_NOT_AVAILABLE`): shown muted. */
 export const HIKU_REPORT_NOT_AVAILABLE = 'not available';

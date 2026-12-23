@@ -63,6 +63,7 @@ import { scorecardsRouter } from './routes/scorecards.js';
 import { createHikuRouter } from './routes/hiku.js';
 import { createHikuActionsRouter } from './routes/hiku-actions.js';
 import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
+import { createHikuPicturesRouter } from './routes/hiku-pictures.js';
 import { createHikuReportsRouter } from './routes/hiku-reports.js';
 import { createHikuDocumentsRouter } from './routes/hiku-documents.js';
 import { createHikuReadsRouter } from './routes/hiku-reads.js';
@@ -712,6 +713,14 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.post('/api/hiku/conversations/:id/attachments', createRateLimitMiddleware({
       config: { limit: 5, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'hiku-upload:', useUserKey: true,
     }));
+    // M047 pasted pictures: an upload takes its own per-user bucket (60 an hour: four pictures a message, a dozen
+    // messages), a picture read another (a chat page reads each of its pictures once), AFTER the default one.
+    app.post('/api/hiku/conversations/:id/pictures', createRateLimitMiddleware({
+      config: { limit: 60, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'hiku-picture-up:', useUserKey: true,
+    }));
+    app.get('/api/hiku/conversations/:id/pictures/:pictureId', createRateLimitMiddleware({
+      config: { limit: 300, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-picture:', useUserKey: true,
+    }));
     // S7: a report read or export takes its own modest per-user bucket of 30 per window, and the
     // digest and its opt-in one of 10, AFTER the default one like the message bucket.
     app.use('/api/hiku/reports', createRateLimitMiddleware({
@@ -865,6 +874,8 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuActionsRouter(hiku));
     // S6: the JD upload; the same visibility gate inside.
     app.use('/api/hiku', createHikuAttachmentsRouter(hiku));
+    // M047: pasted pictures (upload and read); the same visibility gate inside, owner and active chat in every read.
+    app.use('/api/hiku', createHikuPicturesRouter(hiku));
     // S7: reports (card, CSV, print view) and the digest; the same visibility gate inside.
     app.use('/api/hiku', createHikuReportsRouter(hiku));
     // Documents: the pages Hiku wrote, owner only (HIKU_DOCUMENTS_ENABLED); the same gate inside.

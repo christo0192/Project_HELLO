@@ -345,6 +345,8 @@ describe('0138 shape', () => {
       '0244_candidate_ta_priority.sql',
       // 0242_hiku_documents.sql (Ask Hiku documents) adds one NEW table, screening_v2.hiku_documents, and alters none of these.
       '0242_hiku_documents.sql',
+      // 0241_hiku_pictures.sql (Ask Hiku pasted pictures) adds one NEW service-role table keyed to hiku_conversations and alters none of these tables.
+      '0241_hiku_pictures.sql',
     ]);
   });
 

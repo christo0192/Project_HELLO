@@ -40,6 +40,8 @@ import { HIKU_DEFAULT_TITLE, autoTitleFromMessage, cleanRename, isDefaultTitle, 
 import { hikuChoicesAnswerSchema, resolveChoicesAnswer } from '../lib/hiku/choices.js';
 import { declinePendingForNewMessage } from '../lib/hiku/confirm.js';
 import { HIKU_TEXT, queuePositionText } from '../lib/hiku/messages.js';
+import { HIKU_PICTURE_NOTICE, HIKU_PICTURE_TEXT, HIKU_PICTURES_ONLY_BODY } from '../lib/hiku/picture-messages.js';
+import { HIKU_PICTURES_MESSAGE_MAX_BYTES, HIKU_PICTURES_PER_MESSAGE, picturesCard } from '../lib/hiku/pictures.js';
 import { hasBadText } from '../lib/hiku/pg-limits.js';
 import { computeProgress, progressForModel, statusLineFor, type HikuProgress } from '../lib/hiku/progress.js';
 import type { HikuAgentFacts } from '../lib/hiku/setup-store.js';
@@ -72,9 +74,11 @@ const postMessageSchema = z
     // Calibration slice 1: with `choices_answer` the server writes the text itself (the answer in plain words).
     text: z.string().max(8_000).optional(),
     choices_answer: hikuChoicesAnswerSchema.optional(),
+    // M047 pasted pictures: ids of pictures uploaded to this chat (routes/hiku-pictures.ts), in the order shown.
+    picture_ids: z.array(z.string().regex(UUID_RE)).max(HIKU_PICTURES_PER_MESSAGE).optional(),
   })
   .strict()
-  .refine((m) => (m.choices_answer === undefined) !== (m.text === undefined), 'text or choices_answer, not both');
+  .refine((m) => (m.choices_answer === undefined ? m.text !== undefined || (m.picture_ids?.length ?? 0) > 0 : m.text === undefined && (m.picture_ids?.length ?? 0) === 0), 'text or choices_answer, not both; pictures with text only');
 
 /** The fixed sentence when the choices were already answered (or a message was typed after them). */
 export const CHOICES_SETTLED_TEXT = 'Those choices were already answered. Type your answer instead.';
@@ -475,7 +479,8 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       const parsed = postMessageSchema.safeParse(req.body ?? {});
       let text = parsed.success ? (parsed.data.text ?? '').trim() : '';
       const answering = parsed.success ? parsed.data.choices_answer ?? null : null;
-      if (!parsed.success || (answering === null && text === '') || hasBadText(text) || (answering !== null && hasBadText(answering))) return fail(res, 400, 'invalid_request');
+      const pictureIds = parsed.success ? (parsed.data.picture_ids ?? []).map((p) => p.toLowerCase()) : [];
+      if (!parsed.success || (answering === null && text === '' && pictureIds.length === 0) || new Set(pictureIds).size !== pictureIds.length || hasBadText(text) || (answering !== null && hasBadText(answering))) return fail(res, 400, 'invalid_request');
       const clientMessageId = parsed.data.client_message_id.toLowerCase();
       const c = await ownConversation(req, res);
       if (!c) return;
@@ -501,6 +506,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       if (!admission.ok) return fail(res, 409, admission.code, admission.message);
 
       let message: { id: string; seq: number; body?: string; card?: Record<string, unknown> } | null = repost ? { id: repost.id, seq: repost.seq } : null;
+      let pictureCard: Record<string, unknown> | null = null;
       if (!message) {
         // Calibration slice 1: an answer to choices is stored as an ordinary user message in plain words,
         // with a card that ties it to the question. Refused once the choices are answered or settled.
@@ -513,10 +519,43 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
           text = resolved.body;
           answerCardData = resolved.card;
         }
+        // M047 pasted pictures: this message takes them, in the order given. A picture that is not the caller's, not
+        // this chat's or not there reads as not found (a Retry may take pictures an earlier message of the chat carried).
+        pictureCard = null;
+        if (pictureIds.length > 0) {
+          // Off (HIKU_PICTURES_ENABLED): the same sentence a missing table gives; nothing is stored or claimed.
+          if (!rt.config.picturesEnabled) return fail(res, 503, 'pictures_unavailable', HIKU_PICTURE_TEXT.unavailable);
+          let refs: Awaited<ReturnType<typeof rt.pictures.claim>>;
+          try {
+            refs = await rt.pictures.claim(pictureIds, user.id, c.id, clientMessageId);
+          } catch {
+            return fail(res, 503, 'pictures_unavailable', HIKU_PICTURE_TEXT.unavailable);
+          }
+          if (!refs) return fail(res, 422, 'picture_not_found', HIKU_PICTURE_TEXT.notFound);
+          if (refs.reduce((n, r) => n + r.bytes, 0) > HIKU_PICTURES_MESSAGE_MAX_BYTES) {
+            await rt.pictures.release(pictureIds, user.id, c.id, clientMessageId).catch(() => undefined);
+            return fail(res, 413, 'pictures_too_large', HIKU_PICTURE_TEXT.tooMuch);
+          }
+          pictureCard = picturesCard(refs);
+          if (text === '') text = HIKU_PICTURES_ONLY_BODY;
+        }
         // The message is stored FIRST, so a failed append never leaves a card declined for nothing.
-        const stored = await rt.store.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: text, ...(answerCardData ? { card: answerCardData } : {}), clientMessageId });
+        let stored: Awaited<ReturnType<typeof rt.store.appendMessage>>;
+        try {
+          stored = await rt.store.appendMessage({ conversationId: c.id, author: 'user', kind: 'text', body: text, ...(answerCardData || pictureCard ? { card: answerCardData ?? pictureCard } : {}), clientMessageId });
+        } catch (err) {
+          // Let go of the pictures only when no message with this client id was stored (the append may have succeeded
+          // although its answer was lost: that message still carries them).
+          if (pictureIds.length > 0) {
+            const stored = await rt.chats.messageByClientId(c.id, clientMessageId).catch(() => ({ id: 'unknown', seq: 0 }));
+            if (!stored) await rt.pictures.release(pictureIds, user.id, c.id, clientMessageId).catch(() => undefined);
+          }
+          throw err;
+        }
         // An answer's words are the server's: the page shows them in place of its preview.
-        message = answerCardData ? { id: stored.messageId, seq: stored.seq, body: text, card: answerCardData } : { id: stored.messageId, seq: stored.seq };
+        message = answerCardData ? { id: stored.messageId, seq: stored.seq, body: text, card: answerCardData }
+          : pictureCard ? { id: stored.messageId, seq: stored.seq, body: text, card: pictureCard }
+            : { id: stored.messageId, seq: stored.seq };
         if (!stored.inserted) {
           // Lost a race with the same post: answer as a repost.
           const now = await rt.chats.activeTurn(c.id);
@@ -549,6 +588,16 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
       if (queued.status !== 'queued') {
         if (queued.status === 'not_found') return notFound(res);
         return fail(res, queued.status === 'queue_full' ? 503 : 409, queued.status, queued.message);
+      }
+      // The older step engine (the rollback path) cannot show a model a picture: one plain sentence, after the message
+      // is queued (a repost of a message that never got its turn must not look answered), before any reply.
+      if (pictureCard && rt.config.engine !== 'continuous') {
+        try {
+          const { seq } = await rt.store.appendMessage({ conversationId: c.id, author: 'system', kind: 'notice', body: HIKU_PICTURE_NOTICE.engine, turnId: null });
+          rt.events.emit(c.id, { type: 'message', seq });
+        } catch {
+          // a convenience: the transcript tells the model the pictures were not shown to it
+        }
       }
       res.status(202).json({ status: 'queued', duplicate: Boolean(repost), turn_id: queued.turnId, message });
       // The first message names the chat (once; only while it still has the default title). After the
@@ -768,7 +817,7 @@ export function createHikuRouter(rt: HikuRuntimeHandle): Router {
   router.get('/health', async (req, res) => {
     try {
       // S7 follow-up: whether the daily digest exists here at all (HIKU_DIGEST_ENABLED).
-      res.json({ enabled: true, ...(await rt.status(req.authUser!.id)), digest_available: rt.config.digestEnabled === true });
+      res.json({ enabled: true, ...(await rt.status(req.authUser!.id)), digest_available: rt.config.digestEnabled === true, pictures_available: rt.config.picturesEnabled === true });
     } catch {
       serverError(res);
     }

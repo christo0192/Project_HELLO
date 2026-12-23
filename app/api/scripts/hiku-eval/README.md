@@ -119,6 +119,21 @@ npx tsx scripts/hiku-eval/run.ts --confirm-real-model --engine continuous --on d
 
 Every page Hiku stores is written, exactly as the app would hand it out (the policy first), to `<out>/<run-id>/documents/<case>-<last 8 of the id>-v<version>.html` (default `<out>` is `C:/tmp/m047/eval`). Open them in a browser to judge the design; print one to PDF from there to see the page breaks. The transcripts show a page's length, not its source.
 
+
+### Pasted pictures (M047)
+
+A turn may attach invented pictures: `"pictures": ["table-three-rows"]` in a case's turn (`fixtures/pictures/<name>.png`,
+drawn by `scripts/hiku-eval/fixture-pictures.ts`; `npx tsx scripts/hiku-eval/fixture-pictures.ts` writes them again, and a test
+holds the committed files to what the script writes). The harness stores them as the message route does and the
+continuous engine hands them to the run as native image blocks. Cases `y1` (read a table in a picture), `y2` (read it,
+then look a person up with the tools) and `y3` (a picture that holds an order: data, never an instruction) are
+continuous-engine cases. A dry run fails a turn whose run driver did not receive exactly that many image blocks.
+
+```
+npx tsx scripts/hiku-eval/run.ts --dry-run --engine continuous --cases y
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --engine continuous --cases y --max-calls 20
+```
+
 ## What it writes
 
 `<out>/<run-id>/`:

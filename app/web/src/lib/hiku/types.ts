@@ -137,6 +137,8 @@ export interface HikuSendMessageInput {
   text?: string;
   /** Calibration slice 1: the answer to the chat's open choices card. */
   choices_answer?: HikuChoicesAnswerPayload;
+  /** M047 pasted pictures: ids of pictures uploaded to this chat (up to 4), shown in this order; `text` may then be absent. */
+  picture_ids?: string[];
 }
 
 /**
@@ -215,6 +217,26 @@ export interface HikuProgressResponse {
 
 /* ── Job description upload (setup slice) ─────────────────────────────── */
 
+/** M047 pasted pictures: one picture as a user message's card records it (never the bytes). */
+export interface HikuPictureRef {
+  id: string;
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+/** The card on a user message that carries pictures. */
+export interface HikuPicturesCard {
+  type: 'pictures';
+  pictures: HikuPictureRef[];
+}
+
+/** `POST /api/hiku/conversations/:id/pictures` (multipart, one field `file`) → 201. */
+export interface HikuPictureUploadResponse {
+  picture: HikuPictureRef;
+}
+
 /** `POST /api/hiku/conversations/:id/attachments` (multipart, one field `file`) → 201. */
 export interface HikuUploadResponse {
   attachment: { id: string; filename: string; chars: number; truncated: boolean };
@@ -260,6 +282,8 @@ export interface HikuHealthResponse {
   unresolved_actions?: number;
   /** Whether the daily digest exists on this server (HIKU_DIGEST_ENABLED). Absent on older APIs: no. */
   digest_available?: boolean;
+  /** HIKU_PICTURES_ENABLED: the page offers pictures only when this is true. */
+  pictures_available?: boolean;
 }
 
 /* ── Confirmation cards and confirm / decline (design section 4) ──────── */
@@ -497,7 +521,9 @@ export type HikuCard =
   /** Calibration slice 1: choices on a Hiku text message (checked by lib/hiku/choices.ts before drawing). */
   | { type: 'choices'; v?: number; questions?: unknown }
   /** Calibration slice 1: the card on the user's answer (what it answers). */
-  | { type: 'choices_answer'; message_id: string; seq?: number; answers?: unknown };
+  | { type: 'choices_answer'; message_id: string; seq?: number; answers?: unknown }
+  /** M047 pasted pictures: the pictures a user message carries. */
+  | HikuPicturesCard;
 
 /* ── Refusal codes on a send (409 unless noted) ───────────────────────── */
 

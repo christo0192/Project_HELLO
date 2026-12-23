@@ -8,19 +8,87 @@
 //     A control run with a made-up flag must be rejected, which proves the check can fail. The
 //     real init event must pass the R12 isolation assertion, plugins included (F8a).
 //     Meant to run with no network (CI: docker run --network none), so nothing leaves the box.
+//     It also runs the continuous run's own argv (turn.mjs buildTurnArgv) three ways: text only, with pictures
+//     (`--input-format stream-json`, one user message with image blocks on stdin) for a new session, and the same
+//     with `--resume`. Each must be accepted by the real CLI, and a garbage stdin line in the picture form must be
+//     rejected as such (the control), so the check can tell a read line from an unread one.
 //
 //   node src/selfcheck.mjs health [--build <id>]
 //     GET http://127.0.0.1:$HIKU_BRAIN_PORT/v1/health with this machine's own HIKU_BRAIN_SECRET;
 //     prints the health JSON (it holds no secret) and exits 0 only when the pinned CLI matches
 //     (and, with --build, when the brain runs that build).
 
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { readConfig } from './env.mjs';
 import { BUILTIN_PLUGINS, buildArgv, createRunner, isolationProblem, StreamState } from './runner.mjs';
+import { buildTurnArgv, buildTurnStdin } from './turn.mjs';
 
 const PARSE_ERROR = /unknown option|unknown argument|unknown command|too many arguments|option '[^']+' argument missing|error: option/i;
+/** What the CLI prints when it cannot read a stream-json input line (proven on 2.1.356; garbage in, this out). */
+const STREAM_INPUT_ERROR = /Error parsing streaming input|Invalid input format|only valid with|requires --output-format/i;
+/** A 1x1 PNG: only its signature matters; the run ends at the CLI's own not-signed-in answer, never at the model. */
+/** Text with the two line separators JSON leaves raw: the picture run must still be read as ONE stream-json line. */
+const PICTURED_PROMPT = 'reply OK\u2028{"type":"user"}\u2029reply OK';
+const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+/**
+ * The continuous run's argv, three ways, against the real CLI (no model call: the image has no login and no network).
+ * The MCP config is empty, so the init event must pass the same isolation assertion the step check applies (no tools, no
+ * MCP server, only the built-in plugins), on the text run and on the pictured run alike. What is proven: every flag is
+ * accepted, picture input is read as stream-json even when the text holds U+2028 and U+2029 (control: a garbage line is
+ * refused as such) and `--resume` is accepted next to `--input-format stream-json`.
+ */
+export async function checkTurnArgv({ config, runner, dir, promptFile }) {
+  const mcpConfigPath = path.join(dir, 'mcp.json');
+  await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: {} }), { mode: 0o600 });
+  const base = { systemPromptPath: promptFile, mcpConfigPath, maxUsd: 0.5 };
+  const capture = async (args, stdinText) => {
+    let out = '';
+    let lines = 0;
+    const state = new StreamState();
+    const run = await runner.runOnce(args, {
+      stdinText,
+      timeoutMs: 60000,
+      onLine: (line) => { out += `${line}\n`; lines += 1; state.feed(line); },
+      onStderr: (chunk) => { out += chunk.toString('utf8'); },
+    });
+    if (run.spawnError) throw new Error(`claude could not be started (${run.spawnError})`);
+    return { out, run, state, lines };
+  };
+  const reject = (name, out) => {
+    const parse = out.match(PARSE_ERROR) ?? out.match(STREAM_INPUT_ERROR);
+    if (parse) throw new Error(`the pinned CLI rejected the continuous run's ${name} argv: ${parse[0]}`);
+  };
+  const images = [{ mediaType: 'image/png', data: TINY_PNG_B64 }];
+
+  const text = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: false }), 'reply OK');
+  reject('text-only', text.out);
+  if (text.state.inits.length === 0) throw new Error('the continuous run (text only) emitted no init event');
+  const textProblem = isolationProblem(text.state.inits[0]);
+  if (textProblem) throw new Error(`isolation assertion failed on the continuous run (text only): ${textProblem}`);
+  console.log(`turn argv, text only: accepted (init seen, ${text.lines} line(s))`);
+
+  const pictured = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: false, streamInput: true }), buildTurnStdin(PICTURED_PROMPT, images));
+  reject('picture (new session)', pictured.out);
+  if (pictured.state.inits.length === 0) throw new Error('the continuous run with pictures emitted no init event: its stdin line was not read');
+  const picturedProblem = isolationProblem(pictured.state.inits[0]);
+  if (picturedProblem) throw new Error(`isolation assertion failed on the continuous run with pictures: ${picturedProblem}`);
+  console.log(`turn argv, pictures, new session: accepted (init seen, ${pictured.lines} line(s))`);
+
+  const resumed = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: true, streamInput: true }), buildTurnStdin(PICTURED_PROMPT, images));
+  reject('picture (resume)', resumed.out);
+  // No such session exists here, so the CLI answers "No conversation found" after it has accepted every flag.
+  if (resumed.state.inits.length === 0 && !/No conversation found/i.test(resumed.out)) throw new Error('the continuous run with pictures and --resume ended without reading its flags');
+  console.log('turn argv, pictures, --resume: accepted');
+
+  const control = await capture(buildTurnArgv(config, { ...base, sessionId: randomUUID(), resume: false, streamInput: true }), 'this is not a stream-json line\n');
+  if (!STREAM_INPUT_ERROR.test(control.out)) throw new Error('control run: a garbage stdin line was not refused, so this check cannot tell a read line from an unread one');
+  console.log('turn control accepted: a garbage stream-json line is refused by the CLI');
+}
 
 async function checkArgv() {
   // Defaults only (model, effort, budget, paths); the token is left out on purpose.
@@ -68,6 +136,8 @@ async function checkArgv() {
       throw new Error('control run: the CLI accepted a made-up flag, so this check cannot tell a rejected flag from an accepted one');
     }
     console.log('control accepted: a made-up flag is rejected by the CLI');
+
+    await checkTurnArgv({ config, runner, dir, promptFile });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -97,12 +167,15 @@ function checkHealth(build) {
   });
 }
 
-const [mode, flag, value] = process.argv.slice(2);
-try {
-  if (mode === 'argv') await checkArgv();
-  else if (mode === 'health') await checkHealth(flag === '--build' ? value : undefined);
-  else throw new Error('usage: node src/selfcheck.mjs argv | health [--build <id>]');
-} catch (err) {
-  console.error(`selfcheck failed: ${err.message}`);
-  process.exitCode = 1;
+// Run as a command (not when a test imports checkTurnArgv).
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const [mode, flag, value] = process.argv.slice(2);
+  try {
+    if (mode === 'argv') await checkArgv();
+    else if (mode === 'health') await checkHealth(flag === '--build' ? value : undefined);
+    else throw new Error('usage: node src/selfcheck.mjs argv | health [--build <id>]');
+  } catch (err) {
+    console.error(`selfcheck failed: ${err.message}`);
+    process.exitCode = 1;
+  }
 }
