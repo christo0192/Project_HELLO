@@ -1,8 +1,10 @@
 /**
  * lib/ta-pending-agent/accent-lens.ts — the language-quality ("MTI / accent") lens of the TA-pending assistant.
  *
- * The model cannot hear: the lens reads the transcript only. It runs ONLY when the user's own request text
- * mentions it (requestAsksAccent, a fixed check in code); nothing the model answers can switch it on.
+ * In `on` mode the model cannot hear: the lens reads the transcript only. In `audio` mode the hint is the stored
+ * result of the accent listening agent (a voice model run on the call recording). Either runs ONLY when the user's
+ * own request text mentions it (requestAsksAccent, a fixed check in code); nothing the model answers can switch it
+ * on, though the interpret step may switch it off for a run ("ignore accent").
  *
  * ACCENT_LENS_PROMPT is the one place its wording lives: it is replaced after calibration against the TA's
  * ratings without touching anything else. It is appended to the per-candidate system prompt, so keep it short
@@ -14,14 +16,29 @@ const _contractVisibleEnvReads = [process.env.TA_PENDING_AGENT_ACCENT_LENS];
 void _contractVisibleEnvReads;
 
 /**
- * TA_PENDING_AGENT_ACCENT_LENS  `on` (trimmed, any case) lets the lens run when a request asks for it. Off (the
- * default): the transcript-only reading has not matched the TAs' own ratings well enough (first check on 30 rated
- * clips: about 6 in 10 agreed, no better than calling everyone cleared), so a request that mentions accent is
- * told so (ACCENT_OFF_NOTE) and is sorted on the rest of what it asks.
+ * TA_PENDING_AGENT_ACCENT_LENS  how a request that asks about accent / MTI is handled (trimmed, any case; read at use):
+ *   off    (the default, and any other value) the transcript-only reading has not matched the TAs' own ratings well
+ *          enough (first check on 30 rated clips: about 6 in 10 agreed, no better than calling everyone cleared), so
+ *          the request is told so (ACCENT_OFF_NOTE) and is sorted on the rest of what it asks.
+ *   on     the transcript lens (ACCENT_LENS_PROMPT): the model reads language quality from the transcript.
+ *   audio  (M060) the stored accent listening results (lib/accent-audio/reader.ts) are the hint for the accent part:
+ *          each candidate's judge prompt gets an <accent_listening> block written by our code only.
  */
-export function isAccentLensEnabled(source: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = source.TA_PENDING_AGENT_ACCENT_LENS;
-  return typeof raw === 'string' && raw.trim().toLowerCase() === 'on';
+export type AccentLensMode = 'off' | 'on' | 'audio';
+
+/** The mode from a raw value: exactly `on` or `audio` (trimmed, any case); anything else is `off`. */
+export function parseAccentLensMode(raw: unknown): AccentLensMode {
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return v === 'on' || v === 'audio' ? v : 'off';
+}
+
+export function accentLensMode(source: NodeJS.ProcessEnv = process.env): AccentLensMode {
+  return parseAccentLensMode(source.TA_PENDING_AGENT_ACCENT_LENS);
+}
+
+/** The configured mode as `GET /api/ta-pending-agent` names it (`on` is the transcript lens). */
+export function accentApiMode(mode: AccentLensMode): 'audio' | 'transcript' | 'off' {
+  return mode === 'on' ? 'transcript' : mode;
 }
 
 export const ACCENT_LENS_PROMPT = [
@@ -52,9 +69,27 @@ export const ACCENT_NOTE =
 export const ACCENT_OFF_NOTE =
   'Accent and MTI were not judged: the assistant cannot hear the voice, and reading the transcript did not match the TAs\' own ratings closely enough to trust. This sort uses the rest of your request, the transcript and the AI recommendation.';
 
-const ACCENT_WORDS = /\b(?:non[\s-]?mti|mti'?s?|accents?|accented|pronunciations?|pronounc\w*|mother[\s-]?tongue|neutral[\s-]+english)\b/i;
+/**
+ * The run note in audio mode (computed when the run finishes): `missing` of the `looked` candidates whose call was read
+ * had no listening result.
+ */
+export function accentAudioNote(missing: number, looked: number): string {
+  return 'Accent was sorted by listening to the call recording with a voice model, not from the text. It is a first sort, '
+    + 'not a verdict: on a 30-clip test it put the better-rated speaker first in about 3 of 4 pairs, which is below our own '
+    + 'bar, and it learned from US Program Advisor calls only, so it is untested on other jobs. '
+    + `${missing} of ${looked} candidates had no listening result (no usable recording, under 20 seconds of speech, or not listened to yet).`;
+}
 
-/** True when the request itself asks about accent / MTI / pronunciation. Deterministic; the model has no say. */
+/** The run note in audio mode when the stored listening results could not be read. */
+export const ACCENT_AUDIO_READ_FAILED_NOTE =
+  'Accent could not be checked this time; this sort uses the rest of your request, the transcript and the AI recommendation.';
+
+const ACCENT_WORDS = /\b(?:non[\s-]?mti|mti'?s?|accents?|accented|pronunciations?|pronounc\w*|mother[\s-]?tongue|neutral[\s-]+english|clarity[\s-]+of[\s-]+speech|speech[\s-]+clarity)\b/i;
+
+/**
+ * True when the request itself asks about accent / MTI / pronunciation. Deterministic: the model can never switch it
+ * on (the interpret step may only switch it OFF for a run, when the request says to ignore accent).
+ */
 export function requestAsksAccent(text: string): boolean {
   return typeof text === 'string' && ACCENT_WORDS.test(text);
 }

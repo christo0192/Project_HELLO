@@ -111,7 +111,7 @@ const scoredByBot: World = (t, id) => {
 const priorityRun: World = (t, id) => {
   const userId = String(t.hiku_conversations!.find((c) => c.id === id('thing'))!.owner_id);
   const run: Run = {
-    id: id('thing'), userId, scopeOwner: null, principal: { id: userId, appRole: 'interviewer' }, request: 'Sales first', status: 'reading', title: null, accentLens: false, lensActive: false,
+    id: id('thing'), userId, scopeOwner: null, principal: { id: userId, appRole: 'interviewer' }, request: 'Sales first', status: 'reading', title: null, accentLens: false, lensActive: false, accentMode: 'none', accentNote: null,
     filtersApplied: [], total: 0, done: 0, result: null, error: null, startedAt: Date.parse(NOW), finishedAt: null, cancelled: false, finished: Promise.resolve(),
   };
   taPendingAgentRuns.clear();

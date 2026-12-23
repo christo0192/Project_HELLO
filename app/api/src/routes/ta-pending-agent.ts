@@ -3,7 +3,7 @@
  * user may see into High / Medium / Low for the user's request and saves them as three buckets on the user's own
  * account. It changes nothing else: no stage, no Ashby write, no TA decision, no score.
  *
- *   GET  /api/ta-pending-agent                  { enabled, pending, running_run_id }
+ *   GET  /api/ta-pending-agent                  { enabled, pending, running_run_id, accent }
  *   POST /api/ta-pending-agent/runs             start a run: 202 { run_id }
  *   GET  /api/ta-pending-agent/runs/:id         the run (only for the user who started it; anyone else 404)
  *   POST /api/ta-pending-agent/runs/:id/cancel  stop it (owner only): it ends failed / interrupted, nothing saved
@@ -17,6 +17,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { forbidden, invalidRequest, isStaffReader, noStore, refuseShared, scopeOwner, unavailable } from '../lib/buckets.js';
 import { isTaPendingAgentEnabled } from '../lib/ta-pending-agent/config.js';
+import { accentApiMode, accentLensMode } from '../lib/ta-pending-agent/accent-lens.js';
 import { cancelRun, countPending, runView, RunStore, startRun, type EngineDeps } from '../lib/ta-pending-agent/engine.js';
 import { taAgentRunBody, taAgentRunParams } from '../schemas/ta-pending-agent.js';
 import type { CandidateListPrincipal } from '../lib/candidate-list-query.js';
@@ -62,7 +63,9 @@ export function createTaPendingAgentRouter(opts: TaPendingAgentRouterOptions = {
     try {
       const d = await deps();
       const pending = await countPending(d, principalOf(req));
-      res.status(200).json({ enabled: true, pending, running_run_id: store.runningFor(req.authUser!.id)?.id ?? null });
+      // `accent` is the configured lens mode, so the panel offers an accent example only when it will be heard.
+      const accent = accentApiMode(d.accentLensMode ? d.accentLensMode() : accentLensMode());
+      res.status(200).json({ enabled: true, pending, running_run_id: store.runningFor(req.authUser!.id)?.id ?? null, accent });
     } catch {
       unavailable(res);
     }

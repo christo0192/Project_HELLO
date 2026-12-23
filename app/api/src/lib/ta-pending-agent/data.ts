@@ -10,6 +10,8 @@
  *   came from), its per-criterion scores and rationales (`metric_results`, the same row), and that session's
  *   `transcript_turns` (speaker, text). A candidate whose decision use is blocked or who has an open restrict /
  *   delete request is not read (counted as having no transcript).
+ * - The accent listening results (M060, audio mode only): lib/accent-audio/reader.ts `readAccentScores`, one
+ *   batched read of `candidate_accent_scores` for the current model version, through the same service-role client.
  * - The model: DeepSeek (env.deepseekScoringModel) through its own runner and circuit breaker.
  * - Buckets: candidate_bucket_create / candidate_bucket_archive (0225/0228), the acting user from the login.
  */
@@ -21,6 +23,7 @@ import { createDeepseekRunner } from '../deepseek.js';
 import { CircuitBreaker, DefaultTimerSet, MonotonicClock } from '../provider-resilience.js';
 import { createCandidateListReader } from '../candidate-list-read.js';
 import { serverCandidateListServing } from '../../routes/candidate-list.js';
+import { readAccentScores } from '../accent-audio/reader.js';
 import { TA_AGENT_LIMITS } from './config.js';
 import type { EngineDeps, PendingRow } from './engine.js';
 import type { AgentJobOption } from './filters.js';
@@ -118,6 +121,11 @@ export function createRealEngineDeps(): EngineDeps {
         return [{ name, score: typeof score === 'number' ? score : null, rationale: str((r as Row).rationale) ?? '' }];
       });
       return { turns, criteria };
+    },
+
+    async readAccentScores(candidateIds) {
+      // The house client is bound to the v2 schema (a string schema name), the reader's parameter to the default one.
+      return readAccentScores(supabase as unknown as Parameters<typeof readAccentScores>[0], candidateIds);
     },
 
     async callModel(prompt, opts) {

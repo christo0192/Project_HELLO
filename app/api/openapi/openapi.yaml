@@ -19819,7 +19819,7 @@ paths:
     get:
       tags: [ta-pending-agent]
       operationId: getTaPendingAgent
-      summary: Whether the TA-pending assistant is available, how many TA-pending candidates the caller may see, and the caller's running run.
+      summary: Whether the TA-pending assistant is available, how many TA-pending candidates the caller may see, the caller's running run, and how accent requests are handled.
       description: Staff only (admin or interviewer; both count every candidate). 404 not_found while TA_PENDING_AGENT_ENABLED is off. Never cached.
       security:
         - bearerAuth: []
@@ -19831,11 +19831,15 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [enabled, pending, running_run_id]
+                required: [enabled, pending, running_run_id, accent]
                 properties:
                   enabled: { type: boolean }
                   pending: { type: integer }
                   running_run_id: { type: string, format: uuid, nullable: true }
+                  accent:
+                    type: string
+                    enum: [audio, transcript, 'off']
+                    description: The configured accent lens (TA_PENDING_AGENT_ACCENT_LENS) - audio (the stored call listening results), transcript (read from the transcript) or off (accent requests are not judged).
         '403':
           description: A shared viewer or a login without a staff role.
         '404':
