@@ -20224,7 +20224,7 @@ paths:
                 christy_situation: { type: string, enum: [warm_before_call, cold_waiting, cold_said_yes] }
                 tap: { type: boolean }
                 lexy_status: { type: string, enum: [not_booked, booked, interviewed] }
-                chat: 
+                chat:
                   type: array
                   minItems: 1
                   maxItems: 10
