@@ -15,6 +15,12 @@ const h1 = (page: Page, name: string | RegExp) => page.getByRole('heading', { le
 const find = (within: Page | Locator, { role, name }: ControlRow['find']) =>
   (role ? within.getByRole(role, { name, exact: true }) : within.getByText(name, { exact: true })).first();
 
+/** Whoever has a page in full is refused nothing on it; a viewer's pages ask for more than they get. */
+function checkNothingRefused(person: Person, where: string): void {
+  if (person.role !== 'admin' && person.role !== 'interviewer') return;
+  expect.soft(person.refused().filter((line) => !REFUSED_TO_EVERYONE.some((known) => known.test(line))), `${person.role}, ${where}: refused`).toEqual([]);
+}
+
 /** Each row on its own, so one wrong control does not hide the next. The page must have settled. */
 async function checkControls(person: Person, rows: ControlRow[], where: string): Promise<void> {
   for (const { what, find: how, seen } of rows) {
@@ -33,10 +39,7 @@ async function checkPage(person: Person, { address, heading, api, gets }: PageRo
       await expect(h1(page, heading)).toBeVisible();
       await expect(page).toHaveURL((url) => url.pathname === address);
       await expect(page.getByText('Not available to your role')).toHaveCount(0);
-      // Whoever has the page in full is refused nothing on it; a viewer's pages ask for more than they get.
-      if (role === 'admin' || role === 'interviewer') {
-        expect(person.refused().filter((line) => !REFUSED_TO_EVERYONE.some((known) => known.test(line)))).toEqual([]);
-      }
+      checkNothingRefused(person, address);
       break;
     case 'not for your role':
       await expect(h1(page, heading)).toBeVisible();
@@ -123,6 +126,7 @@ for (const role of ROLES) {
         await expect(person.page.getByRole('tab', { name, exact: true })).toHaveCount(has[role] ? 1 : 0);
         // Without the tab, nothing that lives on it may show up elsewhere.
         await checkControls(person, rows, name);
+        checkNothingRefused(person, name);
       });
     }
 
@@ -145,8 +149,11 @@ for (const role of ROLES) {
       await person.shot('r1-review');
       await expect(h1(person.page, 'Sales Program Advisor role-play, Omar Other')).toBeVisible();
       await expect(person.page.getByRole('region', { name: 'AI recommendation' })).toContainText('Borderline');
+      checkNothingRefused(person, 'R1 review');
       await person.goto(`/interviews/${THEIRS.round}?tab=recording`);
+      await person.shot('r1-review-recording');
       await checkControls(person, R1_REVIEW, 'R1 review');
+      checkNothingRefused(person, 'R1 review, recording');
     });
 
     for (const [about, rows] of Object.entries(CALLS)) {
@@ -154,7 +161,10 @@ for (const role of ROLES) {
         const person = await signIn(role);
         await person.goto('/dashboard');
         for (const { why, method, address, body, status } of rows) {
-          expect.soft((await person.ask(method, address, body)).status, `${role}, ${why}: ${method} ${address}`).toBe(status[role]);
+          const got = (await person.ask(method, address, body)).status;
+          // Kept in the report, so that it says what the API answered and not only that it was right.
+          test.info().annotations.push({ type: 'answer', description: JSON.stringify({ why, method, address, expected: status[role], got }) });
+          expect.soft(got, `${role}, ${why}: ${method} ${address}`).toBe(status[role]);
         }
       });
     }
