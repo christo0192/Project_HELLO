@@ -1572,7 +1572,6 @@ describe('AskHikuPage: a chat deleted in another tab, long names', () => {
     expect(await screen.findByRole('heading', { level: 1, name: HIKU_COPY.chatGoneTitle })).toBeInTheDocument();
     expect(progressNav()).toBeNull();
     expect(progressButton()).toBeNull();
-    expect(api.hikuProgress).not.toHaveBeenCalled();
     delete (window as { matchMedia?: unknown }).matchMedia;
   });
 

@@ -52,7 +52,8 @@ describe('autoTitleFromMessage', () => {
     const body = long.slice(0, -1);
     expect(body).toBe(family.repeat(body.length / family.length));
     const accents = autoTitleFromMessage('e\u0301'.repeat(100));
-    expect(accents).toBe(`${'e\u0301'.repeat(60)}…`);
+    // 60 accented letters would be 120 code points: the code point budget (100) stops it on a whole one, at 50.
+    expect(accents).toBe(`${'e\u0301'.repeat(50)}…`);
   });
 });
 

@@ -724,8 +724,9 @@ export function AskHikuPage() {
             {/* Under 768 px the title has a row of its own, so it is read, not cut to "Senio…" by the buttons. */}
             <header className="flex flex-wrap items-start gap-3 border-b border-line-strong px-4 py-3 sm:px-8">
               <div className="min-w-0 basis-full md:flex-1 md:basis-0" data-hiku-chat-title="">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <h1 dir="auto" className="min-w-0 truncate text-section text-ink">{title || ' '}</h1>
+                {/* The rename button sits beside the title when there is room and under it when there is not: it never shortens the title. */}
+                <div className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+                  <h1 dir="auto" className="min-w-0 max-w-full truncate text-section text-ink">{title || ' '}</h1>
                   {detail && (
                     <button
                       type="button"

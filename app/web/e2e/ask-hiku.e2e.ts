@@ -404,7 +404,8 @@ test.describe('Ask Hiku states (axe strict)', () => {
     await box.fill('Connect rate, week 36');
     await box.press('Enter');
     await expect(page.getByRole('heading', { level: 1, name: 'Connect rate, week 36' })).toBeVisible();
-    await expect(page.getByRole('link', { name: /Connect rate, week 36/ })).toBeVisible();
+    // On a phone the list is a slide-over; its row is checked on the wide layout.
+    if (testInfo.project.name !== 'mobile') await expect(page.getByRole('link', { name: /Connect rate, week 36/ })).toBeVisible();
     expect(app.db.hiku.renamed).toEqual([{ conversationId: HIKU_SECOND_ID, title: 'Connect rate, week 36' }]);
     app.expectHealthy();
   });

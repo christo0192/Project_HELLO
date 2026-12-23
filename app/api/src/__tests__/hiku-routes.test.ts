@@ -637,7 +637,9 @@ describe('message and title text', () => {
     expect(nul.status).toBe(400);
     expect(cleanTitle('pair \ud83d\ude00 ok')).toBe('pair \ud83d\ude00 ok');
     expect(cleanTitle('lone \ud83d end')).toBe('lone end');
-    expect(cleanTitle(`${'x'.repeat(119)}\ud83d\ude00`)).toBe('x'.repeat(119));
+    // Cut by characters (the column holds 120), so an emoji at the edge stays whole and nothing is left half.
+    expect(cleanTitle(`${'x'.repeat(119)}\ud83d\ude00`)).toBe(`${'x'.repeat(119)}\ud83d\ude00`);
+    expect(Array.from(cleanTitle(`${'x'.repeat(119)}\ud83d\ude00\ud83d\ude00`))).toHaveLength(120);
   });
 
   it('stores the message before declining a card: a failed append declines nothing', async () => {
