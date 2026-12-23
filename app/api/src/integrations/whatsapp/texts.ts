@@ -457,8 +457,9 @@ export const BUTTON_CALL_ME_NOW = 'Call me now';
 /**
  * The warm notice with the Call me now button, Meta template `christy_warm_tap_v1`: the owner's wording, word
  * for word as Meta holds it (approved by Meta as UTILITY on 2026-12-23; Legal has not confirmed it yet, so the
- * spec below keeps `approved: false`). Candidates receive Meta's copy; this one is what the chat history and the
- * model see, so the words must stay the same. One difference on purpose: Meta's copy has typographic apostrophes,
+ * spec below keeps `approved: false`). Candidates receive Meta's copy; this one is what the chat model is given
+ * as Christy's earlier message, so the words must stay the same. (The staff panel does not show it yet: its
+ * read, whatsapp_thread_messages, reports a tap notice as the plain warm notice.) One difference on purpose: Meta's copy has typographic apostrophes,
  * this one plain ones (the house rule for every candidate-facing text here, and what the reply filters expect).
  * "about two hours" follows whatsapp_control.tap_wait_minutes (120).
  */
