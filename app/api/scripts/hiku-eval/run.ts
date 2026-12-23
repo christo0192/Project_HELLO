@@ -467,7 +467,8 @@ export const EVAL_SWITCHABLE: readonly HikuCapability[] = HIKU_CAPABILITIES.filt
  */
 export function evalConfig(options: { writes?: boolean; on?: readonly string[] } = {}): HikuConfig {
   const on = new Set<string>([...(options.on ?? []), ...(options.writes ? ['writes'] : [])]);
-  const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' };
+  // Pasted pictures are on in the evaluation (the y cases attach them); production has the switch off until release.
+  const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', HIKU_PICTURES_ENABLED: 'true' };
   for (const c of HIKU_CAPABILITIES) if (on.has(c)) env[HIKU_CAPABILITY_SWITCHES[c].name] = 'true';
   return readHikuConfig(env).config;
 }
