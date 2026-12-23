@@ -827,7 +827,7 @@ describe('roles and switches', () => {
     expect(res.body.data).toMatchObject({ status: 'executed' });
     expect(fake.halted).toBe(halted);
     expect(fake.writes().map((w) => `${w.path} ${w.token}`)).toEqual([`${path} ${T.int}`]);
-    expect(audits.filter((a) => a.metadata.tool).map((a) => a.userRole)).toContain('interviewer');
+    expect(audits.filter((a) => a.metadata?.tool).map((a) => a.userRole)).toContain('interviewer');
   });
 
   it('switches unset: neither tool is enabled for the model, both are refused (the halt names Mission Control), nothing is read', async () => {
