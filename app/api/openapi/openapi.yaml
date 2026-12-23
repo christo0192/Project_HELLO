@@ -17801,6 +17801,164 @@ paths:
                 required: [error]
                 properties:
                   error: { type: string }
+  /api/ta-pending-agent:
+    get:
+      tags: [ta-pending-agent]
+      operationId: getTaPendingAgent
+      summary: Whether the TA-pending assistant is available, how many TA-pending candidates the caller may see, and the caller's running run.
+      description: Staff only (admin or interviewer; an interviewer counts only their own candidates). 404 not_found while TA_PENDING_AGENT_ENABLED is off. Never cached.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [enabled, pending, running_run_id]
+                properties:
+                  enabled: { type: boolean }
+                  pending: { type: integer }
+                  running_run_id: { type: string, format: uuid, nullable: true }
+        '403':
+          description: A shared viewer or a login without a staff role.
+        '404':
+          description: not_found - the assistant is switched off.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
+        '503':
+          description: service_unavailable - the Candidates list could not be read.
+  /api/ta-pending-agent/runs:
+    post:
+      tags: [ta-pending-agent]
+      operationId: startTaPendingAgentRun
+      summary: Start a run - sort the TA-pending candidates the caller may see into High / Medium / Low for the request and save three buckets on the caller's own account.
+      description: Staff only. One running run per user, at most two in the process, at most 150 candidates a run (newest scored first). Runs live in memory. Nothing else is changed (no stage, Ashby write, TA decision or score).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request]
+              properties:
+                request: { type: string, minLength: 3, maxLength: 1000 }
+      responses:
+        '202':
+          description: Started.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [run_id]
+                properties:
+                  run_id: { type: string, format: uuid }
+        '400':
+          description: invalid_request - a missing, too short or too long request, or an unknown key.
+        '403':
+          description: A shared viewer or a login without a staff role.
+        '404':
+          description: not_found - the assistant is switched off.
+        '409':
+          description: run_in_progress - the caller already has a running run (its run_id is answered).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, run_id]
+                properties:
+                  error: { type: string }
+                  run_id: { type: string, format: uuid }
+        '422':
+          description: nothing_pending - the caller can see no TA-pending candidate.
+        '503':
+          description: busy (two runs already running in the process) or service_unavailable (model key missing, provider circuit open, or the list could not be read).
+  /api/ta-pending-agent/runs/{id}:
+    get:
+      tags: [ta-pending-agent]
+      operationId: getTaPendingAgentRun
+      summary: One run's progress and, when done, its buckets, rows and counts. Only for the user who started it.
+      description: Anyone else, an unknown id, a run lost by a restart and a run past its 30 minutes all answer 404 not_found. Reasons are plain text of at most 200 characters.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                required: [run_id, status, request, title, accent_lens, accent_note, filters_applied, total, done, result]
+                properties:
+                  run_id: { type: string, format: uuid }
+                  status: { type: string, enum: [reading, sorting, saving, done, failed] }
+                  request: { type: string }
+                  title: { type: string, nullable: true }
+                  accent_lens: { type: boolean }
+                  accent_note: { type: string, nullable: true }
+                  filters_applied:
+                    type: array
+                    items:
+                      type: object
+                      required: [label, value]
+                      properties:
+                        label: { type: string }
+                        value: { type: string }
+                  total: { type: integer }
+                  done: { type: integer }
+                  result: { type: object, nullable: true, additionalProperties: true }
+                  error: { type: string, enum: [interrupted, model_unavailable, bucket_limit, deadline, internal] }
+        '403':
+          description: A shared viewer or a login without a staff role.
+        '404':
+          description: not_found.
+  /api/ta-pending-agent/runs/{id}/cancel:
+    post:
+      tags: [ta-pending-agent]
+      operationId: cancelTaPendingAgentRun
+      summary: Stop a run (owner only) - no further model calls; it ends failed / interrupted and saves nothing.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+        '403':
+          description: A shared viewer or a login without a staff role.
+        '404':
+          description: not_found.
   /api/bucket-notifications:
     get:
       tags: [buckets]

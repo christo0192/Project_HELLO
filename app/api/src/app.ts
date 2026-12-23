@@ -19,6 +19,7 @@ import { adminRouter } from './routes/admin.js';
 import { funnelRouter } from './routes/funnel.js';
 import { impactRouter } from './routes/impact.js';
 import { bucketsRouter } from './routes/buckets.js';
+import { taPendingAgentRouter } from './routes/ta-pending-agent.js';
 import { bucketNotificationsRouter } from './routes/bucket-notifications.js';
 import { calibrationCandidateRouter, calibrationRouter, taFeedbackStatusRouter } from './routes/calibration.js';
 import { statusRouter } from './routes/status.js';
@@ -652,6 +653,12 @@ export function createApp(opts: CreateAppOptions = {}) {
   // own prefix (registered after the default, so the headers the client sees describe the tighter one).
   app.use('/api/buckets', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'buckets:', useUserKey: true }));
   app.use('/api/bucket-notifications', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'bucket-notifications:', useUserKey: true }));
+  // M059 TA-pending assistant: the default bucket for the area (the run poll is a memory read); starting a run calls
+  // the model many times, so its POST also has the strict bucket under its own prefix.
+  app.use('/api/ta-pending-agent', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'ta-pending-agent:', useUserKey: true }));
+  app.post('/api/ta-pending-agent/runs', createRateLimitMiddleware({
+    config: strictRateLimit, prefix: 'ta-pending-agent-runs:', useUserKey: true,
+  }));
   app.post('/api/buckets/:id/candidates/:candidateId/messages', createRateLimitMiddleware({
     config: strictRateLimit, prefix: 'bucket-messages:', useUserKey: true,
   }));
@@ -811,6 +818,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // Candidate buckets (0225): own buckets, sharing by colleague email, the chat and the bell. The database
   // decides access from the login's confirmed email; a shared viewer reaches only six exact entries.
   app.use('/api/buckets', bucketsRouter);
+  // M059 TA-pending assistant (404 unless TA_PENDING_AGENT_ENABLED=on): staff only, runs in memory, buckets on the
+  // user's own account through the bucket functions.
+  app.use('/api/ta-pending-agent', taPendingAgentRouter);
   app.use('/api/bucket-notifications', bucketNotificationsRouter);
   // Calibration (0206, dark behind CALIBRATION_PAGE): the bot's verdict next to the TA's decision, with the
   // TA's reasons. Interviewer+ (interviewers their own candidates), never a shared viewer.

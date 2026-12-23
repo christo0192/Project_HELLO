@@ -1043,6 +1043,10 @@ const NOT_DRIVEN: Record<string, string> = {
   // application link (calibration_detail): its stages, TA cards and notes, shaped at most 200, 500 and
   // 1,000 a link; no id-list read.
   '/api/calibration/applications/:linkId': "one application link of one candidate, by key: one SQL function, its cards and notes capped; no id-list read",
+  // M059 TA-pending assistant: the summary counts with ONE list read (the Candidates list function, page size
+  // 10, its total); a run is read from memory by key. No id-list read.
+  '/api/ta-pending-agent': 'one Candidates list function read of 10 rows for its total; no id-list read',
+  '/api/ta-pending-agent/runs/:id': 'one run of the caller from memory, by key; no database read',
   '/api/candidate-consent/template': ONE_RECORD,
   '/api/candidates/:id': ONE_CANDIDATE,
   // The Candidates page job filter: the non-archived Ashby job mappings, four fields each.

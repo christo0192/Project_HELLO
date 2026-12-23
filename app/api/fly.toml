@@ -212,6 +212,12 @@ primary_region = "sin"
   # Off hides the tag and the filter on the next request and stops the agent.
   TA_PRIORITY_ENABLED = "on"
   TA_PRIORITY_ASHBY_JOB_IDS = "22fcd2e7-ed30-4852-8be0-c8cbca3033a2"
+  # M059: the TA-pending assistant on the Candidates page. "on" lets staff ask
+  # DeepSeek to sort the TA-pending candidates they may see into High / Medium /
+  # Low buckets on their own account (transcripts read, nothing else changed).
+  # KILL SWITCH, no deploy needed (a Fly secret overrides [env]):
+  #   fly secrets set TA_PENDING_AGENT_ENABLED=off -a project-hello-api
+  TA_PENDING_AGENT_ENABLED = "on"
 
 [http_service]
   internal_port = 8787
