@@ -1,0 +1,9 @@
+# PyTorch CPU build for the accent scorer, at the research box's exact version.
+# Installed FIRST, with --no-deps and --index-url https://download.pytorch.org/whl/cpu only; its
+# dependencies are pinned and hashed in requirements.txt and come from PyPI.
+# Hashes: the cp312 wheels of torch 2.16.0+cpu as listed on the CPU index (manylinux x86_64 is the
+# image and CI; aarch64 and Windows so a developer machine installs too).
+torch==2.16.0+cpu \
+    --hash=sha256:3fbb45061f100b1ecc181ae0f4cae84f485569b51b59d069dff1127e2afb199e \
+    --hash=sha256:674cea895e38e9fe44baeb95554083576266e5a3aaa8edf67d2b1d89439dc03e \
+    --hash=sha256:3ad05a0f6755d26f741ef6433f69e3ce22a7ccb8e2a8a9ec96d1900fa0c49be8

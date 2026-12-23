@@ -1,0 +1,54 @@
+# Accent scorer (M060): scores one TA-pending candidate's phone-call recordings with the frozen voice
+# model xlsr16-s2-p5-v1, for the API's accent listening agent. Deployed ONLY by the separate, manual
+# workflow .github/workflows/deploy-accent-scorer.yml (never by deploy-fly.yml, never by hand: a hand
+# `fly deploy` of an app with an [http_service] allocates public addresses), and only once the app
+# has been created, given a private Flycast address and its secrets (README "One-time setup").
+#
+# Private: reachable only over Flycast (http://project-hello-accent-scorer.flycast) from the API. The
+# app must never get a public IP: the deploy workflow deploys with --no-public-ips and fails if the app
+# has any public address. force_https is off because Flycast traffic is plain HTTP inside the private
+# network; every scoring request also needs the bearer ACCENT_SCORER_TOKEN.
+#
+# Scale to zero: Fly's proxy starts the machine when a Flycast request arrives and stops it when no
+# request is open (the open NDJSON stream keeps it awake for the whole job).
+app = "project-hello-accent-scorer"
+primary_region = "sin" # the only approved region (scripts/fly-region-policy.mjs)
+kill_signal = "SIGTERM" # the scorer stops its job at the next 10 s window and exits
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Non-secret settings only. ACCENT_SCORER_TOKEN is a Fly secret, never here.
+  ACCENT_SCORER_PORT = "8080"
+  ACCENT_SCORER_THREADS = "2" # performance-2x: two dedicated CPUs
+  # The Supabase storage host the signed recording links must point at (exact host, https only).
+  # Set as a Fly secret or here once known; empty = every scoring request answers 503 not_configured.
+  # ALLOWED_AUDIO_HOST = "<project-ref>.supabase.co"
+
+[http_service]
+  internal_port = 8080
+  force_https = false
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  # One job at a time (a second one gets 429 from the scorer itself). The proxy limits only keep a
+  # flood off the machine and leave room for /healthz and the 429 answers.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 4
+    hard_limit = 8
+
+  # 503 until the model is loaded (about 8 to 30 s after a cold start): the grace period covers it.
+  [[http_service.checks]]
+    grace_period = "90s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[[vm]]
+  cpu_kind = "performance"
+  cpus = 2
+  memory_mb = 4096 # the scorer core's measured peak is 2.38 GB max RSS
