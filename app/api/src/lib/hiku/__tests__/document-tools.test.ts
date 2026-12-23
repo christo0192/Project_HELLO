@@ -386,7 +386,7 @@ describe('the definitions', () => {
   it('are offered only when the switch is on, and refuse a role that is not theirs', () => {
     const registry = new HikuToolRegistry(t.tools);
     expect(registry.enabledFor({ role: 'admin', capabilities: { documents: false } })).toEqual([]);
-    expect(registry.enabledFor({ role: 'admin', capabilities: { documents: true } })).toEqual(['doc.create', 'doc.update', 'doc.get']);
+    expect([...registry.enabledFor({ role: 'admin', capabilities: { documents: true } })].sort()).toEqual(['doc.create', 'doc.get', 'doc.update']);
     expect(registry.enabledFor({ role: 'interviewer', capabilities: { documents: true } })).toHaveLength(3);
     expect(registry.enabledFor({ role: 'viewer', capabilities: { documents: true } })).toEqual([]);
     expect(registry.check({ tool: 'doc.create', args: create() }, { role: 'admin', capabilities: { documents: false } })).toMatchObject({ ok: false, code: 'switched_off' });

@@ -36,8 +36,10 @@ function fail(res: Response, status: number, code: string): void {
 export function createHikuDocumentsRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
 
+  // The visibility gate only (as the other Hiku routers): a router.use that answered 404 for the documents switch would answer
+  // it for EVERY /api/hiku path, because this router is mounted on the whole prefix. The switch is checked in the handler.
   router.use((req, res, next) => {
-    if (!rt.config.enabled || !rt.visibleFor(req.authUser) || !rt.config.capabilities.documents) {
+    if (!rt.config.enabled || !rt.visibleFor(req.authUser)) {
       notFound(res);
       return;
     }
@@ -46,6 +48,7 @@ export function createHikuDocumentsRouter(rt: HikuRuntimeHandle): Router {
 
   router.get('/documents/:id', async (req: Request, res: Response) => {
     try {
+      if (!rt.config.capabilities.documents) return notFound(res);
       const id = String(req.params.id ?? '');
       if (id.length !== 36 || !UUID_RE.test(id)) return notFound(res);
       let version: number | null = null;

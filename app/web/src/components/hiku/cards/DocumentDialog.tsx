@@ -97,7 +97,7 @@ export function DocumentDialog({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={HIKU_DOCUMENT_COPY.close}
             className="-mr-1.5 -mt-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control text-ink-tertiary transition-colors duration-hover hover:bg-ink/[0.06] hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ink"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden="true" className="h-[18px] w-[18px]">

@@ -155,8 +155,15 @@ describe('the downloads', () => {
     const [blob, name] = hoisted.saveFile.mock.calls[0] as [Blob, string];
     expect(name).toBe('funnel-one-pager-v2.html');
     expect(blob.type).toBe('text/html;charset=utf-8');
-    expect(await blob.text()).toBe(HTML);
-    expect(await blob.text()).toContain('Content-Security-Policy');
+    // jsdom's Blob has no text(): read it as a browser's FileReader does.
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+    expect(text).toBe(HTML);
+    expect(text).toContain('Content-Security-Policy');
   });
 
   it('PNG saves the picture; and when the browser cannot make it the button turns off with the reason beside it', async () => {

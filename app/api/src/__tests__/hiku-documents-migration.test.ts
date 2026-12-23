@@ -37,7 +37,8 @@ describe('0242 shape', () => {
     expect(BODY).not.toMatch(/create or replace function|create function|create trigger|\bset\s+\w+\s+=|alter system|create role|create extension|security definer/i);
     // No existing table is altered: the only alter is this table's own row-level security.
     expect([...BODY.matchAll(/alter table ([^\n]+)/g)].map((m) => m[1])).toEqual(['screening_v2.hiku_documents enable row level security;']);
-    expect(BODY).not.toMatch(/\bdrop\b|\bdelete\b|\btruncate\b/i);
+    // Nothing is dropped, deleted or truncated (the chat's cascade and the service role's own privilege are the only mentions of delete).
+    expect(BODY.replace(/on delete cascade/g, '').replace(/grant select, insert, update, delete on/g, '')).not.toMatch(/\bdrop\b|\bdelete\b|\btruncate\b/i);
   });
 
   it('is service-role only with row-level security on, and every column and the table are commented', () => {
@@ -56,7 +57,9 @@ describe('0242 shape', () => {
     expect(BODY).toContain('conversation_id uuid not null references screening_v2.hiku_conversations(id) on delete cascade');
     expect(BODY).toContain("check (page in ('a4-portrait', 'a4-landscape', 'letter-portrait', 'letter-landscape', 'image'))");
     expect(BODY).toContain('octet_length(html) between 1 and 420000 and octet_length(css) <= 420000');
-    expect(BODY).toContain('(page = \'image\' and width_px between 200 and 4000 and height_px between 200 and 4000)');
+    // A NULL size must not pass a CHECK (a CHECK accepts NULL): the picture's size is tested for not null first.
+    expect(BODY).toContain("(page = 'image' and width_px is not null and height_px is not null");
+    expect(BODY).toContain('and width_px between 200 and 4000 and height_px between 200 and 4000)');
     expect(BODY).toMatch(/idx_hiku_documents_owner_recent[\s\S]*\(owner_id, created_at desc\)/);
     expect(BODY).toMatch(/idx_hiku_documents_conversation[\s\S]*\(conversation_id, created_at\)/);
   });
@@ -76,7 +79,7 @@ function fakeClient(rows: Array<Record<string, unknown>>, insertError: { code: s
       for (const f of ['eq', 'gte', 'order', 'limit']) chain[f] = (...a: unknown[]) => { op.filters.push([f, String(a[0]), a[1]]); return chain; };
       const result = () => {
         if (op.kind === 'insert') {
-          return insertError ? { data: null, error: insertError } : { data: { ...rows[0], ...(op.values ?? {}), created_at: '2026-12-23T08:00:00.000Z' }, error: null };
+          return insertError ? { data: null, error: insertError } : { data: { ...rows[0], ...op.values, created_at: '2026-12-23T08:00:00.000Z' }, error: null };
         }
         return { data: op.kind === 'count' ? null : rows, error: null, count: 7 };
       };
@@ -108,7 +111,7 @@ describe('the Supabase document store against 0242', () => {
       expect(op.table).toBe('hiku_documents');
       for (const c of op.columns) expect(c === '*' || cols.has(c), c).toBe(true);
       for (const k of Object.keys(op.values ?? {})) expect(cols.has(k), k).toBe(true);
-      for (const [, column] of op.filters) expect(cols.has(column), column).toBe(true);
+      for (const [kind, column] of op.filters) if (kind === 'eq' || kind === 'gte' || kind === 'order') expect(cols.has(column), column).toBe(true);
     }
     expect([...cols].sort()).toEqual(['conversation_id', 'created_at', 'css', 'document_id', 'height_px', 'html', 'owner_id', 'page', 'summary', 'title', 'version', 'width_px']);
   });

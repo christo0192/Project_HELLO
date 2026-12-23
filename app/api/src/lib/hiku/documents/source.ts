@@ -94,7 +94,7 @@ export function decodeEntities(text: string): string {
 /** An attribute value as a URL parser would see it: entities decoded, control characters and spaces removed, lower case. */
 function urlForm(value: string): string {
   // eslint-disable-next-line no-control-regex
-  return decodeEntities(value).replace(/[\u0000- \u007f-\u009f​-‏  ﻿]/g, '').toLowerCase();
+  return decodeEntities(value).replace(/[\u0000-\u0020\u007f-\u009f\u200b-\u200f\u2028\u2029\ufeff]/g, '').toLowerCase();
 }
 
 export interface Attr { name: string; value: string }

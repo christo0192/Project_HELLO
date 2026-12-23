@@ -173,7 +173,7 @@ describe('GET /api/hiku/documents/:id', () => {
     const step = build();
     expect(step.rt.registry.list().filter((d) => d.name.startsWith('doc.'))).toEqual([]);
     const continuous = build({ HIKU_ENGINE: 'continuous' });
-    expect(continuous.rt.registry.list().filter((d) => d.name.startsWith('doc.')).map((d) => d.name)).toEqual(['doc.create', 'doc.update', 'doc.get']);
+    expect(continuous.rt.registry.list().filter((d) => d.name.startsWith('doc.')).map((d) => d.name).sort()).toEqual(['doc.create', 'doc.get', 'doc.update']);
     expect(continuous.rt.registry.enabledFor({ role: 'interviewer', capabilities: continuous.rt.config.capabilities })).toEqual(expect.arrayContaining(['doc.create', 'doc.update', 'doc.get']));
     const off = build({ HIKU_ENGINE: 'continuous', HIKU_DOCUMENTS_ENABLED: 'false' });
     expect(off.rt.registry.enabledFor({ role: 'admin', capabilities: off.rt.config.capabilities }).filter((n) => n.startsWith('doc.'))).toEqual([]);

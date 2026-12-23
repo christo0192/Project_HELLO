@@ -38,7 +38,7 @@ describe('parseDocumentCard', () => {
     ['an unknown page kind', { ...GOOD, page: 'a5' }],
     ['a picture with no size', { ...GOOD, page: 'image' }],
     ['a picture too small', { ...GOOD, page: 'image', width_px: 50, height_px: 500 }],
-    ['a title that cleans to nothing', { ...GOOD, title: '​' }],
+    ['a title that cleans to nothing', { ...GOOD, title: '\u200b' }],
     ['a summary that is not text', { ...GOOD, summary: 4 }],
     ['text', 'document'],
     ['null', null],
@@ -46,7 +46,7 @@ describe('parseDocumentCard', () => {
     expect(parseDocumentCard(raw)).toBeNull();
   });
   it('cleans the title (no invisible characters) and never throws', () => {
-    expect(parseDocumentCard({ ...GOOD, title: 'Fun‮nel' })?.title).toBe('Funnel');
+    expect(parseDocumentCard({ ...GOOD, title: 'Fun\u202enel' })?.title).toBe('Funnel');
     expect(() => parseDocumentCard({ get type(): never { throw new Error('boom'); } })).not.toThrow();
   });
 });

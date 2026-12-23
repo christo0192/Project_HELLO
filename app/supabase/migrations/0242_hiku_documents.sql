@@ -50,7 +50,8 @@ create table if not exists screening_v2.hiku_documents (
   constraint chk_hiku_documents_page
     check (page in ('a4-portrait', 'a4-landscape', 'letter-portrait', 'letter-landscape', 'image')),
   constraint chk_hiku_documents_size_shape check (
-    (page = 'image' and width_px between 200 and 4000 and height_px between 200 and 4000)
+    (page = 'image' and width_px is not null and height_px is not null
+      and width_px between 200 and 4000 and height_px between 200 and 4000)
     or (page <> 'image' and width_px is null and height_px is null)
   ),
   constraint chk_hiku_documents_source check (

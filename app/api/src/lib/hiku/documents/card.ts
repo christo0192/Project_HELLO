@@ -32,7 +32,7 @@ export interface DocumentCard {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // eslint-disable-next-line no-control-regex
-const BAD_LINE = /[\u0000-\u001f\u007f  ]/;
+const BAD_LINE = /[\u0000-\u001f\u007f\u2028\u2029]/;
 
 /** A title or summary: one line of text, no control characters, no at sign (in any width), within its limit. */
 export function okLine(value: unknown, max: number): value is string {

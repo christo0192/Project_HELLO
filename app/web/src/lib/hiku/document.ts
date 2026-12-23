@@ -42,6 +42,11 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 const isPage = (v: unknown): v is DocumentPage => typeof v === 'string' && (DOCUMENT_PAGES as readonly string[]).includes(v);
 const dimension = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 200 && v <= 4_000;
 
+/** Is this a card of the document kind (whether or not it is a good one: the mount then shows it or the neutral notice)? */
+export function isDocumentCard(raw: unknown): boolean {
+  return isObj(raw) && raw.type === 'document';
+}
+
 export function parseDocumentCard(raw: unknown): DocumentCardData | null {
   try {
     if (!isObj(raw) || raw.type !== 'document' || raw.v !== 1) return null;
@@ -133,7 +138,7 @@ export function pageBoxOf(page: DocumentPage, widthPx: number | null, heightPx: 
 export function documentFileName(title: string, version: number, extension: 'pdf' | 'png' | 'html'): string {
   const slug = title
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')

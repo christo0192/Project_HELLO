@@ -7,6 +7,7 @@ import type { DocumentPage } from './document';
 
 export const HIKU_DOCUMENT_COPY = Object.freeze({
   open: 'Open',
+  close: 'Close',
   downloadPdf: 'Download PDF',
   downloadPng: 'Download PNG',
   downloadHtml: 'Download HTML',
