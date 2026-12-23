@@ -441,16 +441,16 @@ describe('M057 review fix round (quality M2): on a Call me now turn a number is 
 
 describe('M057 review fix round (quality m2): the website asked again after its line went', () => {
   const siteK = k({ website: SITE, items: [item(43, 'The office is in HSR Layout, Bengaluru.', 'location')] });
-  const withLine = (latest: string) => [{ from: 'candidate' as const, text: 'Website?' }, { text: `${websiteLine('en', SITE)}` }, { from: 'candidate' as const, text: latest }];
+  const withLine = <B extends 'christy' | 'lexy'>(bot: B, latest: string) => [{ from: 'candidate' as const, text: 'Website?' }, { from: bot, text: websiteLine('en', SITE) }, { from: 'candidate' as const, text: latest }];
   it('both bots: "the system will send the address after this message" goes; nothing left: the website line again', async () => {
     const c = christy('x', siteK);
-    const cIn: ChatInput = { ...c, chat: withLine('Is this genuine?').map((m) => ('from' in m ? m : { from: 'christy' as const, text: m.text })) };
+    const cIn: ChatInput = { ...c, chat: withLine('christy', 'Is this genuine?') };
     expect(await proposeChatReply(cIn, { runner: answering({ action: 'website', reply: 'Yes, it is genuine. The system will send you the official address after this message.' }) }))
       .toEqual({ kind: 'reply', text: 'Yes, it is genuine.' });
     expect(await proposeChatReply(cIn, { runner: answering({ action: 'website', reply: 'The system will send you the official address after this message.' }) }))
       .toEqual({ kind: 'reply', text: websiteLine('en', SITE), website: true });
     const l = lexy('x', siteK);
-    const lIn: LexyChatInput = { ...l, chat: withLine('Is this genuine?').map((m) => ('from' in m ? m : { from: 'lexy' as const, text: m.text })) };
+    const lIn: LexyChatInput = { ...l, chat: withLine('lexy', 'Is this genuine?') };
     expect(await proposeLexyReply(lIn, { runner: answering({ action: 'website', reply: 'Yes, it is genuine. The system will send you the official address after this message.' }) }))
       .toEqual({ kind: 'reply', text: 'Yes, it is genuine.' });
     expect(await proposeLexyReply(lIn, { runner: answering({ action: 'website', reply: 'The system will share the official address next.' }) }))
