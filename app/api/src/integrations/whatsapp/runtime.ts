@@ -55,6 +55,8 @@ import { runLexyPreflight, type LexyPreflightResult } from './lexy-preflight.js'
 import { lexyBookingState, type LexyBooking } from './lexy-sender.js';
 import { runSenderTick } from './sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from './store.js';
+import { knowledgeReader } from './knowledge.js';
+import { createSupabaseKnowledgeStore, type KnowledgeStore } from './knowledge-store.js';
 
 export const WHATSAPP_RUNTIME_BOUNDS = Object.freeze({
   senderPollMs: 15_000,
@@ -87,6 +89,8 @@ export interface WhatsappRuntimeOptions {
   lexyPreflight?: ((ashbyApplicationId: string | null | undefined) => Promise<LexyPreflightResult>) | null;
   /** Test seam: what a chat settle calls to wake the sender. Default: the process wake bus `whatsapp:sender`. */
   wakeSender?: () => void;
+  /** M057 test seam: the Bot knowledge reads (one per chat turn). */
+  knowledgeStore?: Pick<KnowledgeStore, 'forThread' | 'forInvite'>;
 }
 
 /**
@@ -164,6 +168,10 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
   const store = options.store ?? createSupabaseWhatsappStore(supabase as unknown as SupabaseClient);
   const lexyStore = options.lexyStore ?? createSupabaseLexyStore(supabase as unknown as SupabaseClient);
   const lexyBooking = options.lexyBooking ?? lexyBookingState;
+  const knowledgeStore = options.knowledgeStore ?? createSupabaseKnowledgeStore(supabase as unknown as SupabaseClient);
+  // M057: one read per turn, by thread (Christy) or invite (Lexy); built once, used only while the env arm is on.
+  const christyKnowledge = knowledgeReader((id) => knowledgeStore.forThread(id));
+  const lexyKnowledge = knowledgeReader((id) => knowledgeStore.forInvite(id));
   // The Ashby pre-flight: built per call from the existing key (none configured = Lexy waits).
   const lexyPreflight = (): ((id: string | null | undefined) => Promise<LexyPreflightResult>) | null => {
     if (options.lexyPreflight !== undefined) return options.lexyPreflight;
@@ -239,16 +247,26 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     if (!c.chatEnabled || !whatsappCanSend(c)) return false;
     try {
       // M053: the Call me now offer only while WHATSAPP_TAP_ENABLED (read per tick, like every switch).
+      // M057: knowledge is read only while WHATSAPP_KNOWLEDGE_ENABLED is not "false" (default on); off, the
+      // workers get no reader and make no extra call.
+      const knowledgeOn = c.knowledgeEnabled === true;
       const r = await runChatTick({
         store: withSenderWake(withHandoffQuestions(store, lexyStore, log), wakeSender),
         dailyTurns: c.chatDailyTurns,
         tapEnabled: c.tapEnabled === true,
+        ...(knowledgeOn ? { knowledgeFor: christyKnowledge } : {}),
         clock,
         log,
       });
       let lexyClaimed = 0;
       try {
-        lexyClaimed = (await runLexyChatTick({ store: withLexySenderWake(lexyStore, wakeSender), dailyTurns: c.chatDailyTurns, clock, log })).claimed;
+        lexyClaimed = (await runLexyChatTick({
+          store: withLexySenderWake(lexyStore, wakeSender),
+          dailyTurns: c.chatDailyTurns,
+          ...(knowledgeOn ? { knowledgeFor: lexyKnowledge } : {}),
+          clock,
+          log,
+        })).claimed;
       } catch {
         log('whatsapp_lexy_chat_throw', {});
       }

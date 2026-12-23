@@ -27,12 +27,13 @@
  * `chatSettleTap` settles the offer text as a plain reply. FX-11: when the call is already on its way the
  * database answers `calling` and queues nothing; then only her own checked words go, or nothing.
  */
-import { candidateAsked, mayPromiseCall, proposeChatReply, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
+import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_ALREADY_NO,
   REPLY_ALREADY_YES,
+  asSaidText,
   chatLanguageOf,
   chatLimitText,
   nextNoDetailIndex,
@@ -44,6 +45,7 @@ import {
   templateBodyForModelFor,
 } from './texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from './store.js';
+import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
 export const CHAT_CLAIM_LIMIT = 5;
@@ -158,6 +160,12 @@ export async function runChatTick(deps: {
   propose?: typeof proposeChatReply;
   /** M053: WHATSAPP_TAP_ENABLED, read per tick by the runtime. Absent or false: no tap read, today's chat. */
   tapEnabled?: boolean;
+  /**
+   * M057 Bot knowledge: one read per claimed thread (never for a limit item). Absent (the env arm
+   * WHATSAPP_KNOWLEDGE_ENABLED is "false"): no read at all. Undefined (off, nothing live) or a failed read:
+   * the turn is exactly today's.
+   */
+  knowledgeFor?: (threadId: string) => Promise<TurnKnowledge | undefined>;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }): Promise<ChatTickResult> {
@@ -213,6 +221,17 @@ export async function runChatTick(deps: {
         tap = false;
       }
     }
+    let knowledge: TurnKnowledge | undefined;
+    if (typeof deps.knowledgeFor === 'function') {
+      try {
+        knowledge = await deps.knowledgeFor(item.thread_id);
+      } catch (err) {
+        knowledge = undefined;
+        // Fix round (review minor 9): `not_deployed` (before 0238 is applied) at most once a minute.
+        const code = knowledgeUnreadCode(err);
+        if (knowledgeUnreadLogDue('whatsapp_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_chat_knowledge_unread', { code });
+      }
+    }
     const proposal = await propose(
       {
         job: { title: item.job_title ?? '', description: item.job_description ?? '' },
@@ -223,6 +242,7 @@ export async function runChatTick(deps: {
         chat: history,
         ...(approvedAnswers === undefined ? {} : { approvedAnswers }),
         ...(tap ? { tap: true } : {}),
+        ...(knowledge === undefined ? {} : { knowledge }),
         ...(tapSwitch ? { tapSwitch: true } : {}),
       },
       deps.chatDeps ?? {},
@@ -248,10 +268,16 @@ export async function runChatTick(deps: {
     };
     if (proposal.kind === 'reply') {
       text = proposal.text.slice(0, 1000);
-      if (same(text)) {
-        // The same words again: the next no-detail line instead, listed for staff.
-        text = noDetailWords(true);
-        action = 'handoff';
+      // M057: a code-written pay or website line asked for again is answered again, never swapped.
+      if (same(text) && proposal.pay !== true && proposal.website !== true) {
+        if (repeatsKnowledgeAnswer(text, knowledge, trailingCandidate)) {
+          // M057 quality round: with knowledge, one item answers two questions; it goes again after a short lead.
+          text = `${asSaidText(language)} ${text}`.slice(0, 1000);
+        } else {
+          // The same words again: the next no-detail line instead, listed for staff.
+          text = noDetailWords(true);
+          action = 'handoff';
+        }
       }
     }
     if (proposal.kind === 'handoff') {

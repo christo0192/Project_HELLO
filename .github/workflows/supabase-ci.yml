@@ -26,6 +26,8 @@ on:
       - 'scripts/test-whatsapp-tap.sh'
       - 'scripts/test-whatsapp-staff-reply.sh'
       - 'scripts/test-whatsapp-sim-fixes.sh'
+      - 'scripts/test-whatsapp-knowledge.sh'
+      - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -104,6 +106,8 @@ on:
       - 'scripts/test-whatsapp-tap.sh'
       - 'scripts/test-whatsapp-staff-reply.sh'
       - 'scripts/test-whatsapp-sim-fixes.sh'
+      - 'scripts/test-whatsapp-knowledge.sh'
+      - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -471,6 +475,19 @@ jobs:
       # real rows.
       - name: WhatsApp simulation fixes 0235 (isolated real Postgres)
         run: bash scripts/test-whatsapp-sim-fixes.sh
+
+  whatsapp-knowledge-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # 0238 (Bot knowledge, M057) adds the knowledge tables and the whatsapp_knowledge_* functions the
+      # chat workers read on every turn and the staff page writes through; it re-declares no earlier
+      # function. Only a real Postgres running the production RPCs proves that 0238 applies as a
+      # non-superuser role (twice), that the five earlier WhatsApp assert files still pass with it, and
+      # every 0238 rule on real rows (who may make live, the per-turn caps, pay, the reads, History, Teach).
+      - name: WhatsApp Bot knowledge 0238 (isolated real Postgres)
+        run: bash scripts/test-whatsapp-knowledge.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

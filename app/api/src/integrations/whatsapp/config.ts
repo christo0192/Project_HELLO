@@ -25,6 +25,11 @@
  *     missed / lapsed follow-ups, the chat offer, the urgent read). The database switch
  *     (whatsapp_control.tap_on) must be on as well. The warm notice uses the tap template only while
  *     WHATSAPP_TEMPLATE_WARM_TAP names the approved Meta template (no default).
+ *   - M057 "Bot knowledge": WHATSAPP_KNOWLEDGE_ENABLED is ON BY DEFAULT, unlike every other switch here
+ *     (owner 2026-12-23: ships on). "false", "0", "off" or "no" (trimmed, any case) switch it off: then the chat workers
+ *     make no knowledge read and /api/bot-knowledge answers armed false / 503 not_armed. On, the bots read
+ *     live items only when the admin switch (settings.enabled) is on too; with no live item every bot input
+ *     is byte for byte as before (parity is the safety, not a switch).
  *
  * Read lazily from an injectable env map, never at import, and never throws.
  *
@@ -59,6 +64,7 @@ const _contractVisibleEnvReads = [
   process.env.WHATSAPP_CHRISTY_RESERVE,
   process.env.WHATSAPP_TAP_ENABLED,
   process.env.WHATSAPP_TEMPLATE_WARM_TAP,
+  process.env.WHATSAPP_KNOWLEDGE_ENABLED,
 ];
 void _contractVisibleEnvReads;
 
@@ -105,6 +111,8 @@ export interface WhatsappConfig {
   tapEnabled: boolean;
   /** M053: the approved Meta name of the tap warm notice. NO default: null = the tap template is never sent. */
   templateWarmTap: string | null;
+  /** M057: DEFAULT ON; WHATSAPP_KNOWLEDGE_ENABLED "false", "0", "off" or "no" (trimmed, any case) turns it off. */
+  knowledgeEnabled: boolean;
 }
 
 function secret(v: string | undefined): string | null {
@@ -161,6 +169,8 @@ export function loadWhatsappConfig(source: NodeJS.ProcessEnv = process.env): Wha
     chatDailyTurns: int(source.WHATSAPP_CHAT_DAILY_TURNS, 300, 0, 100000),
     tapEnabled: source.WHATSAPP_TAP_ENABLED === 'true',
     templateWarmTap: plain(source.WHATSAPP_TEMPLATE_WARM_TAP, /^[a-z0-9_]{1,512}$/),
+    // Fix round (review minor 4): someone switching it off in an incident may type FALSE, 0 or off.
+    knowledgeEnabled: !/^(?:false|0|off|no)$/i.test((source.WHATSAPP_KNOWLEDGE_ENABLED ?? '').trim()),
   };
 }
 
@@ -230,6 +240,7 @@ export function describeWhatsappConfig(c: WhatsappConfig): Record<string, boolea
     lexyReminder: c.templateLexyReminder !== null,
     tapEnabled: c.tapEnabled,
     warmTap: c.templateWarmTap !== null,
+    knowledgeEnabled: c.knowledgeEnabled,
     warmInFlight: c.warmInFlight,
     graphVersion: c.graphVersion,
   };

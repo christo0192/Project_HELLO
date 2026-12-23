@@ -135,8 +135,9 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
   const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
   const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
   it('appends two 0235 checks at the end, each token in the 0235 body and in no earlier body', () => {
-    // The two 0235 lines; later migrations append after them (0244, the review priority: four more).
+    // The two 0235 lines; later migrations append after them (0238, Bot knowledge: three more; 0244, the review priority: four more).
     const start = checks.indexOf('"screening_v2.whatsapp_chat_claim(timestamptz,integer,integer)|wm.variant"');
+    expect(start).toBeGreaterThan(0);
     const ours = checks.slice(start, start + 2);
     expect(ours.map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual(['whatsapp_chat_claim', 'whatsapp_apply_action']);
     for (const c of ours) {

@@ -17921,6 +17921,2515 @@ paths:
                 required: [error]
                 properties:
                   error: { type: string }
+  /api/bot-knowledge/overview:
+    get:
+      tags: [whatsapp]
+      operationId: getBotKnowledgeOverview
+      summary: 'M057 Bot knowledge: the area at a glance (admin; interviewer only with ta_access). armed false alone when WHATSAPP_KNOWLEDGE_ENABLED is "false"; deployed false with empty lists when the SQL is missing.'
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: "armed false alone, or armed true with the settings, counts, jobs, pools, limits and the number of open questions."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [armed]
+                properties:
+                  armed: { type: boolean }
+                  deployed: { type: boolean }
+                  role: { type: string, enum: [admin, interviewer] }
+                  settings:
+                    type: object
+                    additionalProperties: false
+                    required: [enabled, pay_allowed, website, ta_access, version, updated_at, updated_by_name]
+                    properties:
+                      enabled: { type: boolean }
+                      pay_allowed: { type: boolean }
+                      website: { type: string, nullable: true }
+                      ta_access: { type: boolean }
+                      version: { type: integer }
+                      updated_at: { type: string, nullable: true }
+                      updated_by_name: { type: string, nullable: true }
+                  counts:
+                    type: object
+                    additionalProperties: false
+                    required: [draft, live, live_with_changes, archived]
+                    properties:
+                      draft: { type: integer }
+                      live: { type: integer }
+                      live_with_changes: { type: integer }
+                      archived: { type: integer }
+                  jobs:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, status]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        status: { type: string }
+                  pools:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [bot, job_mapping_id, items, chars]
+                      properties:
+                        bot: { type: string, enum: [christy, lexy] }
+                        job_mapping_id: { type: string, nullable: true }
+                        items: { type: integer }
+                        chars: { type: integer }
+                  limits:
+                    type: object
+                    additionalProperties: false
+                    required: [max_items, max_chars, body_max, pay_body_max, question_max]
+                    properties:
+                      max_items: { type: integer }
+                      max_chars: { type: integer }
+                      body_max: { type: integer }
+                      pay_body_max: { type: integer }
+                      question_max: { type: integer }
+                  open_questions: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/items:
+    get:
+      tags: [whatsapp]
+      operationId: listBotKnowledgeItems
+      summary: 'M057: the knowledge items, by heading then newest; at most 500 (admin; interviewer with ta_access).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: bot
+          in: query
+          required: false
+          schema: { type: string, enum: [christy, lexy] }
+        - name: job
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: archived
+          in: query
+          required: false
+          schema: { type: string, enum: ['0', '1', 'true', 'false'] }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, bot, job_mapping_id, job_title, heading, kind, question, body, status, version, live, has_changes, needs_admin, source_question_id, created_at, updated_at, updated_by_name]
+                      properties:
+                        id: { type: string }
+                        bot: { type: string, enum: [christy, lexy, both] }
+                        job_mapping_id: { type: string, nullable: true }
+                        job_title: { type: string, nullable: true }
+                        heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                        kind: { type: string, enum: [note, qa] }
+                        question: { type: string, nullable: true }
+                        body: { type: string }
+                        status: { type: string, enum: [draft, live, archived] }
+                        version: { type: integer }
+                        live:
+                          type: object
+                          nullable: true
+                          additionalProperties: false
+                          required: [bot, job_mapping_id, heading, kind, question, body, at, by_name]
+                          properties:
+                            bot: { type: string, enum: [christy, lexy, both] }
+                            job_mapping_id: { type: string, nullable: true }
+                            heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                            kind: { type: string, enum: [note, qa] }
+                            question: { type: string, nullable: true }
+                            body: { type: string }
+                            at: { type: string }
+                            by_name: { type: string, nullable: true }
+                        has_changes: { type: boolean }
+                        needs_admin: { type: boolean }
+                        source_question_id: { type: string, nullable: true }
+                        created_at: { type: string }
+                        updated_at: { type: string }
+                        updated_by_name: { type: string, nullable: true }
+                  total: { type: integer }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+    post:
+      tags: [whatsapp]
+      operationId: createBotKnowledgeItem
+      summary: 'M057: save a new draft item after the save-time text check (admin; interviewer with ta_access). Nothing reaches a bot until Make live.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [bot, job_mapping_id, heading, question, body]
+              properties:
+                bot: { type: string, enum: [christy, lexy, both] }
+                job_mapping_id: { type: string, format: uuid, nullable: true }
+                heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                question: { type: string, nullable: true, maxLength: 300 }
+                body: { type: string, minLength: 1, maxLength: 1200, description: "At most 400 characters under the Pay heading" }
+                source_question_id: { type: string, format: uuid, nullable: true }
+      responses:
+        '201':
+          description: Created (status draft).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [item]
+                properties:
+                  item:
+                    type: object
+                    additionalProperties: false
+                    required: [id, bot, job_mapping_id, job_title, heading, kind, question, body, status, version, live, has_changes, needs_admin, source_question_id, created_at, updated_at, updated_by_name]
+                    properties:
+                      id: { type: string }
+                      bot: { type: string, enum: [christy, lexy, both] }
+                      job_mapping_id: { type: string, nullable: true }
+                      job_title: { type: string, nullable: true }
+                      heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                      kind: { type: string, enum: [note, qa] }
+                      question: { type: string, nullable: true }
+                      body: { type: string }
+                      status: { type: string, enum: [draft, live, archived] }
+                      version: { type: integer }
+                      live:
+                        type: object
+                        nullable: true
+                        additionalProperties: false
+                        required: [bot, job_mapping_id, heading, kind, question, body, at, by_name]
+                        properties:
+                          bot: { type: string, enum: [christy, lexy, both] }
+                          job_mapping_id: { type: string, nullable: true }
+                          heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                          kind: { type: string, enum: [note, qa] }
+                          question: { type: string, nullable: true }
+                          body: { type: string }
+                          at: { type: string }
+                          by_name: { type: string, nullable: true }
+                      has_changes: { type: boolean }
+                      needs_admin: { type: boolean }
+                      source_question_id: { type: string, nullable: true }
+                      created_at: { type: string }
+                      updated_at: { type: string }
+                      updated_by_name: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '422':
+          description: blocked_text (the save-time check or SQL, with reasons and plain messages) or over_limit (with the pool counts).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/items/{id}:
+    put:
+      tags: [whatsapp]
+      operationId: editBotKnowledgeItem
+      summary: 'M057: edit the working copy (compare-and-set); the live copy is untouched until Make live (admin; interviewer with ta_access).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [bot, job_mapping_id, heading, question, body, expected_version]
+              properties:
+                bot: { type: string, enum: [christy, lexy, both] }
+                job_mapping_id: { type: string, format: uuid, nullable: true }
+                heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                question: { type: string, nullable: true, maxLength: 300 }
+                body: { type: string, minLength: 1, maxLength: 1200, description: "At most 400 characters under the Pay heading" }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [item]
+                properties:
+                  item:
+                    type: object
+                    additionalProperties: false
+                    required: [id, bot, job_mapping_id, job_title, heading, kind, question, body, status, version, live, has_changes, needs_admin, source_question_id, created_at, updated_at, updated_by_name]
+                    properties:
+                      id: { type: string }
+                      bot: { type: string, enum: [christy, lexy, both] }
+                      job_mapping_id: { type: string, nullable: true }
+                      job_title: { type: string, nullable: true }
+                      heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                      kind: { type: string, enum: [note, qa] }
+                      question: { type: string, nullable: true }
+                      body: { type: string }
+                      status: { type: string, enum: [draft, live, archived] }
+                      version: { type: integer }
+                      live:
+                        type: object
+                        nullable: true
+                        additionalProperties: false
+                        required: [bot, job_mapping_id, heading, kind, question, body, at, by_name]
+                        properties:
+                          bot: { type: string, enum: [christy, lexy, both] }
+                          job_mapping_id: { type: string, nullable: true }
+                          heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                          kind: { type: string, enum: [note, qa] }
+                          question: { type: string, nullable: true }
+                          body: { type: string }
+                          at: { type: string }
+                          by_name: { type: string, nullable: true }
+                      has_changes: { type: boolean }
+                      needs_admin: { type: boolean }
+                      source_question_id: { type: string, nullable: true }
+                      created_at: { type: string }
+                      updated_at: { type: string }
+                      updated_by_name: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '409':
+          description: version_conflict (with the current version) or invalid_state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '422':
+          description: blocked_text (the save-time check or SQL, with reasons and plain messages) or over_limit (with the pool counts).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/items/{id}/live:
+    post:
+      tags: [whatsapp]
+      operationId: makeBotKnowledgeItemLive
+      summary: 'M057: check the working copy again, then copy it to the live copy the bots read; SQL refuses an interviewer for pay and all-jobs items (forbidden_scope) and over the pool caps (over_limit).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [item]
+                properties:
+                  item:
+                    type: object
+                    additionalProperties: false
+                    required: [id, bot, job_mapping_id, job_title, heading, kind, question, body, status, version, live, has_changes, needs_admin, source_question_id, created_at, updated_at, updated_by_name]
+                    properties:
+                      id: { type: string }
+                      bot: { type: string, enum: [christy, lexy, both] }
+                      job_mapping_id: { type: string, nullable: true }
+                      job_title: { type: string, nullable: true }
+                      heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                      kind: { type: string, enum: [note, qa] }
+                      question: { type: string, nullable: true }
+                      body: { type: string }
+                      status: { type: string, enum: [draft, live, archived] }
+                      version: { type: integer }
+                      live:
+                        type: object
+                        nullable: true
+                        additionalProperties: false
+                        required: [bot, job_mapping_id, heading, kind, question, body, at, by_name]
+                        properties:
+                          bot: { type: string, enum: [christy, lexy, both] }
+                          job_mapping_id: { type: string, nullable: true }
+                          heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                          kind: { type: string, enum: [note, qa] }
+                          question: { type: string, nullable: true }
+                          body: { type: string }
+                          at: { type: string }
+                          by_name: { type: string, nullable: true }
+                      has_changes: { type: boolean }
+                      needs_admin: { type: boolean }
+                      source_question_id: { type: string, nullable: true }
+                      created_at: { type: string }
+                      updated_at: { type: string }
+                      updated_by_name: { type: string, nullable: true }
+                  unchanged: { type: boolean, enum: [true] }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). forbidden_scope with needs admin, or admin_only.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '409':
+          description: version_conflict (with the current version) or invalid_state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '422':
+          description: blocked_text (the save-time check or SQL, with reasons and plain messages) or over_limit (with the pool counts).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/items/{id}/archive:
+    post:
+      tags: [whatsapp]
+      operationId: archiveBotKnowledgeItem
+      summary: 'M057: archive an item; the bots stop reading it at once (SQL: admin for a live pay or all-jobs item).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [item]
+                properties:
+                  item:
+                    type: object
+                    additionalProperties: false
+                    required: [id, bot, job_mapping_id, job_title, heading, kind, question, body, status, version, live, has_changes, needs_admin, source_question_id, created_at, updated_at, updated_by_name]
+                    properties:
+                      id: { type: string }
+                      bot: { type: string, enum: [christy, lexy, both] }
+                      job_mapping_id: { type: string, nullable: true }
+                      job_title: { type: string, nullable: true }
+                      heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                      kind: { type: string, enum: [note, qa] }
+                      question: { type: string, nullable: true }
+                      body: { type: string }
+                      status: { type: string, enum: [draft, live, archived] }
+                      version: { type: integer }
+                      live:
+                        type: object
+                        nullable: true
+                        additionalProperties: false
+                        required: [bot, job_mapping_id, heading, kind, question, body, at, by_name]
+                        properties:
+                          bot: { type: string, enum: [christy, lexy, both] }
+                          job_mapping_id: { type: string, nullable: true }
+                          heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                          kind: { type: string, enum: [note, qa] }
+                          question: { type: string, nullable: true }
+                          body: { type: string }
+                          at: { type: string }
+                          by_name: { type: string, nullable: true }
+                      has_changes: { type: boolean }
+                      needs_admin: { type: boolean }
+                      source_question_id: { type: string, nullable: true }
+                      created_at: { type: string }
+                      updated_at: { type: string }
+                      updated_by_name: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). forbidden_scope with needs admin, or admin_only.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '409':
+          description: version_conflict (with the current version) or invalid_state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/items/{id}/restore:
+    post:
+      tags: [whatsapp]
+      operationId: restoreBotKnowledgeItem
+      summary: 'M057: copy an earlier revision text into the working copy (archived becomes draft; live stays live); never changes the settings.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision_id, expected_version]
+              properties:
+                revision_id: { type: string, format: uuid }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [item]
+                properties:
+                  item:
+                    type: object
+                    additionalProperties: false
+                    required: [id, bot, job_mapping_id, job_title, heading, kind, question, body, status, version, live, has_changes, needs_admin, source_question_id, created_at, updated_at, updated_by_name]
+                    properties:
+                      id: { type: string }
+                      bot: { type: string, enum: [christy, lexy, both] }
+                      job_mapping_id: { type: string, nullable: true }
+                      job_title: { type: string, nullable: true }
+                      heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                      kind: { type: string, enum: [note, qa] }
+                      question: { type: string, nullable: true }
+                      body: { type: string }
+                      status: { type: string, enum: [draft, live, archived] }
+                      version: { type: integer }
+                      live:
+                        type: object
+                        nullable: true
+                        additionalProperties: false
+                        required: [bot, job_mapping_id, heading, kind, question, body, at, by_name]
+                        properties:
+                          bot: { type: string, enum: [christy, lexy, both] }
+                          job_mapping_id: { type: string, nullable: true }
+                          heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                          kind: { type: string, enum: [note, qa] }
+                          question: { type: string, nullable: true }
+                          body: { type: string }
+                          at: { type: string }
+                          by_name: { type: string, nullable: true }
+                      has_changes: { type: boolean }
+                      needs_admin: { type: boolean }
+                      source_question_id: { type: string, nullable: true }
+                      created_at: { type: string }
+                      updated_at: { type: string }
+                      updated_by_name: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '409':
+          description: version_conflict (with the current version) or invalid_state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/items/{id}/history:
+    get:
+      tags: [whatsapp]
+      operationId: getBotKnowledgeItemHistory
+      summary: 'M057: one item's revisions with the earlier text (admin; interviewer with ta_access).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200':
+          description: Newest first by (at, id); next_cursor null on the last page.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, item_id, item_version, action, at, actor_name, bot, job_mapping_id, job_title, heading, question, body, status, restored_from, previous]
+                      properties:
+                        id: { type: string }
+                        item_id: { type: string }
+                        item_version: { type: integer }
+                        action: { type: string, enum: [create, edit, make_live, archive, restore] }
+                        at: { type: string }
+                        actor_name: { type: string, nullable: true }
+                        bot: { type: string, enum: [christy, lexy, both] }
+                        job_mapping_id: { type: string, nullable: true }
+                        job_title: { type: string, nullable: true }
+                        heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                        question: { type: string, nullable: true }
+                        body: { type: string }
+                        status: { type: string, enum: [draft, live, archived] }
+                        restored_from: { type: string, nullable: true }
+                        previous:
+                          type: object
+                          nullable: true
+                          additionalProperties: false
+                          required: [question, body]
+                          properties:
+                            question: { type: string, nullable: true }
+                            body: { type: string }
+                  next_cursor: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/history:
+    get:
+      tags: [whatsapp]
+      operationId: getBotKnowledgeHistory
+      summary: 'M057: every revision, newest first (admin; interviewer with ta_access).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200':
+          description: Newest first by (at, id); next_cursor null on the last page.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, item_id, item_version, action, at, actor_name, bot, job_mapping_id, job_title, heading, question, body, status, restored_from, previous]
+                      properties:
+                        id: { type: string }
+                        item_id: { type: string }
+                        item_version: { type: integer }
+                        action: { type: string, enum: [create, edit, make_live, archive, restore] }
+                        at: { type: string }
+                        actor_name: { type: string, nullable: true }
+                        bot: { type: string, enum: [christy, lexy, both] }
+                        job_mapping_id: { type: string, nullable: true }
+                        job_title: { type: string, nullable: true }
+                        heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                        question: { type: string, nullable: true }
+                        body: { type: string }
+                        status: { type: string, enum: [draft, live, archived] }
+                        restored_from: { type: string, nullable: true }
+                        previous:
+                          type: object
+                          nullable: true
+                          additionalProperties: false
+                          required: [question, body]
+                          properties:
+                            question: { type: string, nullable: true }
+                            body: { type: string }
+                  next_cursor: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/check:
+    post:
+      tags: [whatsapp]
+      operationId: checkBotKnowledgeText
+      summary: 'M057: the editor's live save-time check; no write and no database call.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [heading, bot, question, body]
+              properties:
+                heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                bot: { type: string, enum: [christy, lexy, both] }
+                question: { type: string, nullable: true }
+                body: { type: string }
+      responses:
+        '200':
+          description: The blocks (empty when the text may be saved); never echoes the text.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [blocked]
+                properties:
+                  blocked:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/questions:
+    get:
+      tags: [whatsapp]
+      operationId: listBotKnowledgeQuestions
+      summary: 'M057 Teach the bot: unanswered questions of the last 30 days grouped by topic; no thread id, candidate id or words.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: bot
+          in: query
+          required: false
+          schema: { type: string, enum: [christy, lexy] }
+        - name: job
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Groups ordered by distinct candidates, then count.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [since, total, groups]
+                properties:
+                  since: { type: string }
+                  total: { type: integer }
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [topic, heading, count, candidates, christy, lexy, last_at, questions]
+                      properties:
+                        topic: { type: string, enum: [salary, location, work_hours, job_details, company, interview, booking, process, other] }
+                        heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                        count: { type: integer }
+                        candidates: { type: integer }
+                        christy: { type: integer }
+                        lexy: { type: integer }
+                        last_at: { type: string }
+                        questions:
+                          type: array
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [id, bot, job_mapping_id, job_title, created_at]
+                            properties:
+                              id: { type: string }
+                              bot: { type: string, enum: [christy, lexy] }
+                              job_mapping_id: { type: string, nullable: true }
+                              job_title: { type: string, nullable: true }
+                              created_at: { type: string }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/questions/{id}/words:
+    get:
+      tags: [whatsapp]
+      operationId: getBotKnowledgeQuestionWords
+      summary: 'M057 Teach the bot: one question's words, masked in SQL (names, emails, links, numbers), each read audited.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, bot, topic, heading, job_title, created_at, text]
+                properties:
+                  id: { type: string }
+                  bot: { type: string, enum: [christy, lexy] }
+                  topic: { type: string, enum: [salary, location, work_hours, job_details, company, interview, booking, process, other] }
+                  heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                  job_title: { type: string, nullable: true }
+                  created_at: { type: string }
+                  text: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/questions/{id}/dismiss:
+    post:
+      tags: [whatsapp]
+      operationId: dismissBotKnowledgeQuestion
+      summary: 'M057 Teach the bot: dismiss one unanswered question (0222 whatsapp_open_question_resolve).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/settings:
+    put:
+      tags: [whatsapp]
+      operationId: setBotKnowledgeSettings
+      summary: 'M057: the area switch, pay allowed, the official website and ta_access (admin only in every case; compare-and-set; audited).'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, pay_allowed, website, ta_access, expected_version]
+              properties:
+                enabled: { type: boolean }
+                pay_allowed: { type: boolean }
+                website: { type: string, nullable: true, description: "https only; scheme and host stored lower-case; empty clears it" }
+                ta_access: { type: boolean }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [settings]
+                properties:
+                  settings:
+                    type: object
+                    additionalProperties: false
+                    required: [enabled, pay_allowed, website, ta_access, version, updated_at, updated_by_name]
+                    properties:
+                      enabled: { type: boolean }
+                      pay_allowed: { type: boolean }
+                      website: { type: string, nullable: true }
+                      ta_access: { type: boolean }
+                      version: { type: integer }
+                      updated_at: { type: string, nullable: true }
+                      updated_by_name: { type: string, nullable: true }
+        '400':
+          description: invalid_request; field website for a bad address.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). admin_only for an interviewer.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '409':
+          description: version_conflict (with the current version) or invalid_state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+  /api/bot-knowledge/try:
+    post:
+      tags: [whatsapp]
+      operationId: tryBotKnowledge
+      summary: 'M057 Try it: one test turn with the real prompt and filters and the caller's choice of draft or live items; writes nothing and never calls Meta; strict per-user rate limit.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [bot, job_mapping_id, use, chat]
+              properties:
+                bot: { type: string, enum: [christy, lexy] }
+                job_mapping_id: { type: string, format: uuid, nullable: true }
+                use: { type: string, enum: [draft, live] }
+                christy_situation: { type: string, enum: [warm_before_call, cold_waiting, cold_said_yes] }
+                tap: { type: boolean }
+                lexy_status: { type: string, enum: [not_booked, booked, interviewed] }
+                chat:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [from, text]
+                    properties:
+                      from: { type: string, enum: [candidate, bot] }
+                      text: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        '200':
+          description: The turn, what the model was given and what the filter dropped.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [outcome, messages, items_given, pay_item_id, website_sent, dropped, would_list_question, ms, prompt_version, enabled, pay_reason, website_reason, fallback_reason]
+                properties:
+                  outcome: { type: string, enum: [reply, no_detail, buttons, call_now_offer, booking_link, fallback] }
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [by, text, kind]
+                      properties:
+                        by: { type: string, enum: [bot, code] }
+                        text: { type: string }
+                        kind: { type: string, enum: [chat, no_detail, fallback, confirm, call_now_offer, booking_link] }
+                        buttons: { type: array, items: { type: string } }
+                        sample: { type: boolean, enum: [true] }
+                        note: { type: string }
+                        added: { type: array, items: { type: string, enum: [pay, website] } }
+                  items_given:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, heading, label]
+                      properties:
+                        id: { type: string }
+                        heading: { type: string, enum: [pay, location, timings, the_call, the_interview, after, company, other] }
+                        label: { type: string }
+                  pay_item_id: { type: string, nullable: true }
+                  website_sent: { type: boolean }
+                  dropped:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [text, reason, message]
+                      properties:
+                        text: { type: string }
+                        reason: { type: string }
+                        message: { type: string }
+                  would_list_question: { type: boolean }
+                  ms: { type: integer }
+                  prompt_version: { type: string }
+                  enabled: { type: boolean }
+                  pay_reason: { type: string }
+                  website_reason: { type: string }
+                  fallback_reason: { type: string, nullable: true }
+        '400':
+          description: invalid_request (a bad body, query or path); never echoes the input.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '401':
+          description: Missing or invalid token (the global auth middleware).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'A viewer, a shared view-only visitor, or an interviewer while ta_access is off: the requireRole body (AuthErrorBody). '
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: not_found, with what (item, job, revision or question).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
+        '429':
+          description: Per-user rate limit exceeded (the strict bucket).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: not_armed (WHATSAPP_KNOWLEDGE_ENABLED is "false") or knowledge_unavailable (the SQL is missing or failed). Sanitized.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_request, admin_only, forbidden_scope, not_found, version_conflict, invalid_state, blocked_text, over_limit, not_armed, knowledge_unavailable] }
+                  field: { type: string, enum: [website] }
+                  needs: { type: string, enum: [admin] }
+                  what: { type: string, enum: [item, job, revision, question] }
+                  version: { type: integer }
+                  reasons:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [reason, field, message]
+                      properties:
+                        reason: { type: string, enum: [money, money_shorthand, promise, results, contact, link, person_name, to_the_bot, source, wrong_heading] }
+                        field: { type: string, enum: [question, body] }
+                        message: { type: string }
+                        about: { type: string, enum: [candidate_name] }
+                  reason: { type: string, enum: [pool, too_many_items] }
+                  bot: { type: string, enum: [christy, lexy] }
+                  job_mapping_id: { type: string, format: uuid, nullable: true }
+                  items: { type: integer }
+                  chars: { type: integer }
+                  max_items: { type: integer }
+                  max_chars: { type: integer }
 components:
   securitySchemes:
     bearerAuth:
