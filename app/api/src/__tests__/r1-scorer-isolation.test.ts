@@ -224,6 +224,9 @@ describe('R1 source fences', () => {
     for (const expected of [
       'scorer.ts', 'gate.ts', 'rubric.ts', 'evidence.ts', 'runtime.ts', 'deepseek-runner.ts',
       'r1-prompt.ts', 'r1-assessment.ts', 'assessment-handler.ts', 'transcript.ts', 'admin-log.ts',
+      // Structured Lexy bots, the builder (slice S4): the authoring runner and the modules around it.
+      'store.ts', 'generate.ts', 'levels.ts', 'authoring-runner.ts', 'history.ts', 'jobs.ts', 'suggest.ts',
+      'calibration.ts', 'ledger-store.ts',
     ]) {
       expect(names, expected).toContain(expected);
     }

@@ -118,11 +118,19 @@ import {
 import {
   R1_INTEGRITY_EXCLUSION_COLUMNS,
   R1_INTEGRITY_UTTERANCE_COLUMNS,
+  R1_STRUCTURED_INTEGRITY_PHASES,
   r1IntegrityUtteranceCount,
   r1IntegrityIdentityEpisode,
   r1IntegrityTurnsToScore,
   r1IntegrityDistinctUtterances,
 } from '../lib/r1/meet/integrity/scoring-exclusion.js';
+// Structured Lexy bots (design v3, 6.4): a round pinned to a structured bot is scored there.
+import {
+  recordR1StructuredScoringFailure,
+  runR1StructuredAssessment,
+  type StructuredAssessmentContext,
+} from '../lib/r1/structured/assessment.js';
+import type { StructuredTurnRow } from '../lib/r1/structured/transcript.js';
 
 const r1Log = createLogger('r1-assessment');
 
@@ -681,8 +689,11 @@ async function rpc(
   return (data ?? {}) as Record<string, unknown>;
 }
 
-/** Drive the two RPCs for an assessment. Both are idempotent once applied. */
-async function settleRound(
+/**
+ * Drive the two RPCs for an assessment. Both are idempotent once applied. Exported for the structured
+ * path (lib/r1/structured/assessment.ts), which settles its rows through this same function.
+ */
+export async function settleRound(
   client: R1DbClient,
   args: {
     readonly roundId: string;
@@ -774,6 +785,30 @@ export async function runR1Assessment(
   const now = options.now ?? ((): Date => new Date());
   const session = await loadSession(client, sessionId);
   const roundId = session.interview_round_id as string;
+
+  // Structured Lexy bots (design v3, 6.4): a round pinned to a structured bot is scored by its own path.
+  // Round data decides, never a switch. Every other round continues below exactly as before.
+  // Review R5: one retry, then the code of a failed session read. Unlike an unreadable session, the
+  // session is known here, so on the final attempt (unless the queue defers the job) the same
+  // `scoring_failed` placeholder a final scoring failure leaves is written: no verdict, no status move,
+  // a person reviews. Nothing is scored, so the interview type is never guessed; a later re-run
+  // supersedes the placeholder.
+  let pin: RoundPin;
+  try {
+    pin = await loadRoundPin(client, roundId, options.sleep ?? realSleep);
+  } catch (err) {
+    const code = r1ErrorCode(err);
+    r1Log.warn('unknown_event', { error_category: 'r1_assessment_failed', rejection_reason: code });
+    if (options.finalAttempt === true && options.willDefer?.(code) !== true) {
+      try {
+        await recordRoleplayScoringFailure(client, session, code, now);
+      } catch {
+        r1Log.warn('unknown_event', { error_category: 'r1_placeholder_failed' });
+      }
+    }
+    throw new Error(code, { cause: err });
+  }
+  if (pin.versionId !== null) return runR1StructuredAssessment(structuredContext(client, session, roundId, pin, options));
 
   const existing = await loadLatestAssessment(client, sessionId);
   const settings = await loadSettings(client);
@@ -982,6 +1017,34 @@ export async function recordR1ScoringFailure(
   const client = options.client ?? (supabase as unknown as R1DbClient);
   const now = options.now ?? ((): Date => new Date());
   const session = await loadSession(client, sessionId);
+  // Structured Lexy bots: the same placeholder, in the structured shape (no role scorecard metrics).
+  let pin: RoundPin;
+  try {
+    pin = await loadRoundPin(client, session.interview_round_id as string, realSleep);
+  } catch {
+    // Review R5: the pin cannot be read; the placeholder is still written (a re-run supersedes it).
+    return recordRoleplayScoringFailure(client, session, code, now);
+  }
+  if (pin.versionId !== null) {
+    return recordR1StructuredScoringFailure(
+      structuredContext(client, session, session.interview_round_id as string, pin, { client, now }), code, now);
+  }
+  return recordRoleplayScoringFailure(client, session, code, now);
+}
+
+/**
+ * The `scoring_failed` placeholder (see `recordR1ScoringFailure`): nothing when the session already
+ * has a v2 assessment. Also written when the round's pin cannot be read on the final attempt (review
+ * R5), from the run itself or the queue guard's path; a structured re-run supersedes it, as any
+ * placeholder.
+ */
+async function recordRoleplayScoringFailure(
+  client: R1DbClient,
+  session: SessionRow,
+  code: string,
+  now: () => Date,
+): Promise<'recorded' | 'exists'> {
+  const sessionId = session.id;
   const existing = await loadLatestAssessment(client, sessionId);
   if (existing) return 'exists';
   const settings = await loadSettings(client);
@@ -1305,6 +1368,128 @@ async function loadScoringInputs(
       ? ((role as { title: string }).title)
       : 'the role',
     integrityExclusion,
+  };
+}
+
+// ── Structured Lexy bots (design v3, 6.4) ───────────────────────────────────────────────────────
+
+/** Review R5: the pause before the one retry of the round's pin read. */
+export const R1_ROUND_PIN_RETRY_MS = 500;
+
+interface RoundPin {
+  readonly botId: string | null;
+  readonly versionId: string | null;
+}
+
+/**
+ * The round's structured pin (`r1_bot_id`, `r1_bot_version_id`). A role-play round has neither (null,
+ * null) and is scored exactly as before. A read error is retried once after a short pause (review R5);
+ * a second one throws `r1_session_read_error`, the code and path of a failed session read, before
+ * anything is written, so the queue retries: a round that may be pinned is never scored as the mock call.
+ */
+async function loadRoundPin(client: R1DbClient, roundId: string, sleep: (ms: number) => Promise<void>): Promise<RoundPin> {
+  let data: unknown = null;
+  for (let attempt = 0; ; attempt += 1) {
+    let failed: boolean;
+    try {
+      const answer = await client
+        .from('interview_rounds')
+        .select('r1_bot_id,r1_bot_version_id')
+        .eq('id', roundId)
+        .maybeSingle();
+      failed = Boolean(answer.error);
+      data = answer.data;
+    } catch {
+      failed = true;
+    }
+    if (!failed) break;
+    // Review R5: one retry after a short pause, then the stable code.
+    if (attempt >= 1) fail('r1_session_read_error');
+    await sleep(R1_ROUND_PIN_RETRY_MS);
+  }
+  const row = (data ?? {}) as { r1_bot_id?: unknown; r1_bot_version_id?: unknown };
+  return {
+    botId: typeof row.r1_bot_id === 'string' && row.r1_bot_id !== '' ? row.r1_bot_id : null,
+    versionId: typeof row.r1_bot_version_id === 'string' && row.r1_bot_version_id !== '' ? row.r1_bot_version_id : null,
+  };
+}
+
+/**
+ * The integrity exclusion of a structured session: the same reads, retries and backstop as the
+ * role-play (`loadIntegrityExclusionRows`), with the structured phase sets (M10): the held-turn cap
+ * counts `qualify` and `core`, and the scored phases are `intro`, `qualify`, `core`, `wrapup`.
+ */
+async function loadStructuredIntegrity(
+  client: R1DbClient,
+  sessionId: string,
+  rows: readonly StructuredTurnRow[],
+  adminRows: readonly unknown[],
+  waits: R1IntegrityWaits,
+  readTimeoutMs: number,
+  finalAttempt: boolean,
+): Promise<{ rows: StructuredTurnRow[]; exclusion: R1IntegrityExclusion | null }> {
+  const integrity = await loadIntegrityExclusionRows(
+    client, sessionId, r1IntegrityUtteranceCount(adminRows), waits, readTimeoutMs, finalAttempt);
+  const scored = r1IntegrityTurnsToScore(rows, integrity.interventions, integrity.utterances, R1_STRUCTURED_INTEGRITY_PHASES);
+  if (scored.audit.heldApplied) return { rows: scored.rows, exclusion: integrity.exclusion };
+  const identityHeld = integrity.utterances.some((row) => typeof row === 'object' && row !== null
+    && (row as Record<string, unknown>).speaker === 'candidate'
+    && r1IntegrityIdentityEpisode((row as Record<string, unknown>).episode_id));
+  return {
+    rows: scored.rows,
+    exclusion: {
+      reasons: [...(integrity.exclusion?.reasons ?? []), 'implausible'],
+      implausible: {
+        heldTurns: scored.audit.heldTurns,
+        candidateTurns: scored.audit.candidateTurns,
+        ...(identityHeld ? {
+          groups: {
+            heldAppliedFace: scored.audit.heldAppliedFace,
+            heldAppliedIdentity: scored.audit.heldAppliedIdentity,
+            heldTurnsIdentity: scored.audit.heldTurnsIdentity,
+          },
+        } : {}),
+      },
+    },
+  };
+}
+
+/** What the structured path gets from this service: the session, the pin and the database helpers. */
+function structuredContext(
+  client: R1DbClient,
+  session: SessionRow,
+  roundId: string,
+  pin: RoundPin,
+  options: R1AssessmentOptions,
+): StructuredAssessmentContext {
+  const now = options.now ?? ((): Date => new Date());
+  const waits: R1IntegrityWaits = {
+    sleep: options.sleep ?? realSleep,
+    timer: options.sleep ? sleepReadTimer(options.sleep) : realReadTimer,
+    clock: () => now().getTime(),
+  };
+  return {
+    client,
+    session: {
+      id: session.id,
+      candidate_id: session.candidate_id,
+      status: session.status,
+      terminal_reason: session.terminal_reason,
+    },
+    roundId,
+    botId: pin.botId,
+    botVersionId: pin.versionId as string,
+    options,
+    helpers: {
+      loadLatest: () => loadLatestAssessment(client, session.id),
+      insert: (payload) => insertAssessment(client, payload, session.id),
+      settle: (args) => settleRound(client, args),
+      integrity: (rows, adminRows, finalAttempt) => loadStructuredIntegrity(
+        client, session.id, rows, adminRows, waits, options.integrityReadTimeoutMs ?? R1_INTEGRITY_READ_TIMEOUT_MS, finalAttempt),
+      integrityField: (value) => integrityExclusionField(value),
+      errorCode: (err) => r1ErrorCode(err),
+      httpStatus: (err) => deepseekHttpStatus(err),
+    },
   };
 }
 

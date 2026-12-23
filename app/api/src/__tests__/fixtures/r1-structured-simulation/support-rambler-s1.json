@@ -1,0 +1,355 @@
+{
+  "note": "Synthetic simulation run (round 1, 2026-12-23): score input and the model readings recorded by the offline stand-in. No personal data.",
+  "run_id": "support-rambler-s1",
+  "session_status": "completed",
+  "candidate_name": "Asha Rao",
+  "ledger_final": true,
+  "version": {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "bot_id": "bot-support",
+    "version": 1,
+    "script": {
+      "schema": 1,
+      "intro": {
+        "intro_text": "I'll be talking with you today about the Customer Support Associate role. It's a short interview about how you help customers.",
+        "small_talk": false,
+        "topics": []
+      },
+      "qualifications": {
+        "topics": []
+      },
+      "core": {
+        "sections": [
+          {
+            "id": "s_cs00000003",
+            "title": "Customer support",
+            "goal": "",
+            "topics": [
+              {
+                "id": "t_cs00000001",
+                "kind": "competency",
+                "title": "Support experience",
+                "requirements": "- Where they did customer support and through which channels\n- The kind of problems they solved",
+                "pass_rule": "",
+                "question": {
+                  "mode": "typed",
+                  "text": "Could you tell me about your customer support experience so far?",
+                  "from_sha": null
+                },
+                "personalise": false,
+                "depth": "minimal",
+                "levels": {
+                  "strong_no": "Cannot talk about support experience in any real way, or avoids the question.",
+                  "no": "Answers only in general terms. Little real detail.",
+                  "mixed": "Some real experience with support experience, but key points are missing or vague.",
+                  "yes": "Gives a clear, first-hand account. Covers most of what we look for with real detail.",
+                  "strong_yes": "Gives a clear, first-hand account. Covers everything we look for with depth, numbers and lessons learned.",
+                  "from_sha": "e796e1579a099b4f5ee7faafe85f5cd9c0c65c8998acf198accb0ddc7b1cd9d0"
+                }
+              },
+              {
+                "id": "t_cs00000002",
+                "kind": "competency",
+                "title": "An upset customer",
+                "requirements": "- Describes a real upset customer\n- Explains the steps they took to calm and help them\n- Says what the outcome was",
+                "pass_rule": "",
+                "question": {
+                  "mode": "typed",
+                  "text": "Tell me about a time a customer was upset with you. What did you do?",
+                  "from_sha": null
+                },
+                "personalise": false,
+                "depth": "probing",
+                "levels": {
+                  "strong_no": "Cannot talk about an upset customer in any real way, or avoids the question.",
+                  "no": "Answers only in general terms. Little real detail.",
+                  "mixed": "Some real experience with an upset customer, but key points are missing or vague.",
+                  "yes": "Gives a clear, first-hand account. Covers most of what we look for with real detail.",
+                  "strong_yes": "Gives a clear, first-hand account. Covers everything we look for with depth, numbers and lessons learned.",
+                  "from_sha": "83e553e0087b6e372dc64c38d7411accae651765423031e52bfd133b6a4624d0"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "wrapup": {
+        "topics": [
+          {
+            "id": "t_cs00000004",
+            "kind": "open_ended",
+            "title": "Your questions",
+            "requirements": "",
+            "pass_rule": "",
+            "question": {
+              "mode": "typed",
+              "text": "What would you like to ask me about the role or the team?",
+              "from_sha": null
+            },
+            "personalise": false,
+            "depth": "minimal",
+            "levels": null
+          }
+        ],
+        "answer_candidate_questions": false,
+        "closing_note": ""
+      }
+    },
+    "scorecard": {
+      "schema": 1,
+      "weights_mode": "equal",
+      "items": [
+        {
+          "topic_id": "t_cs00000001",
+          "rated": true,
+          "weight_bps": 5000
+        },
+        {
+          "topic_id": "t_cs00000002",
+          "rated": true,
+          "weight_bps": 5000
+        }
+      ],
+      "criteria": [],
+      "select_min": 65,
+      "borderline_min": 45,
+      "select_needs_coverage_pct": 60,
+      "strong_no_caps_at_borderline": true
+    },
+    "spoken": {
+      "max_minutes": 10,
+      "role_name": "Customer Support Associate",
+      "job_description": "You will answer customer questions by chat and email. You will work with a friendly team of support specialists.",
+      "candidate_facts": ""
+    },
+    "content_sha": "d7342e946692d10a1d4a4457c6511186270759413888bb7230b01f43346e73b6",
+    "scorecard_sha": "288d0f5d3dc70ae50df1d7fbeed5c8eb64b0a81e6a07f16900bd0557dadf61e4",
+    "bot_name": "Support screen (short)"
+  },
+  "ledger": {
+    "schema": 1,
+    "bot_version_id": "00000000-0000-4000-8000-000000000003",
+    "content_sha": "d7342e946692d10a1d4a4457c6511186270759413888bb7230b01f43346e73b6",
+    "interview_seconds": 564.9,
+    "end_reason": "time",
+    "rated_part_reached": true,
+    "gate": {
+      "status": "not_run",
+      "failed_topic_id": null,
+      "confirmed": false,
+      "heard": null
+    },
+    "topics": [
+      {
+        "topic_id": "t_cs00000001",
+        "block": "core",
+        "status": "partial",
+        "question_source": "typed",
+        "depth_planned": "minimal",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": 9,
+        "last_turn": 9,
+        "seconds": 320.8,
+        "live_gate": null,
+        "flags": []
+      },
+      {
+        "topic_id": "t_cs00000002",
+        "block": "core",
+        "status": "unanswered",
+        "question_source": "typed",
+        "depth_planned": "probing",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": null,
+        "last_turn": null,
+        "seconds": 113.4,
+        "live_gate": null,
+        "flags": [
+          "time_cut"
+        ]
+      },
+      {
+        "topic_id": "t_cs00000004",
+        "block": "wrapup",
+        "status": "unanswered",
+        "question_source": "typed",
+        "depth_planned": "minimal",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": null,
+        "last_turn": null,
+        "seconds": 75.0,
+        "live_gate": null,
+        "flags": []
+      }
+    ],
+    "pacing": {
+      "downgrades": 1,
+      "skipped_for_time": 0,
+      "effective_minutes": 10
+    }
+  },
+  "rows": [
+    {
+      "turn_index": 1,
+      "speaker": "bot",
+      "text": "Hi Asha, I'm Lexy, an AI interviewer from Interview Kickstart.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 2,
+      "speaker": "bot",
+      "text": "Before we start, I'd like to get used to your voice so I can recognise you during the call. Could you read the short text on my tile out loud?",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 3,
+      "speaker": "candidate",
+      "text": "The market near my home opens early. By seven, the stalls are full of fresh vegetables, bright fruit, and flowers. I like to walk slowly, compare prices, and talk to the sellers I know. A short list helps me avoid buying too much. On the way back, I stop for a hot drink and watch the street wake up.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 4,
+      "speaker": "bot",
+      "text": "Thank you, that's perfect.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 5,
+      "speaker": "bot",
+      "text": "I'll be talking with you today about the Customer Support Associate role. It's a short interview about how you help customers.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 6,
+      "speaker": "bot",
+      "text": "The interview takes up to 10 minutes.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 7,
+      "speaker": "bot",
+      "text": "Next, I'd like to talk about Customer support.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 8,
+      "speaker": "bot",
+      "text": "Could you tell me about your customer support experience so far?",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 9,
+      "speaker": "candidate",
+      "text": "I've done two years of customer support for a food delivery app, by chat and email. I handled refunds, late orders and account problems, around sixty chats a day. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 10,
+      "speaker": "bot",
+      "text": "Understood, thank you.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 11,
+      "speaker": "bot",
+      "text": "Tell me about a time a customer was upset with you. What did you do?",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 12,
+      "speaker": "candidate",
+      "text": "A customer's birthday cake arrived two hours late and she was furious. I apologised first, let her finish, and checked the order history while she talked. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 13,
+      "speaker": "bot",
+      "text": "Thank you. We're close to time, so let's move to the last part.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 14,
+      "speaker": "bot",
+      "text": "What would you like to ask me about the role or the team?",
+      "phase": "wrapup",
+      "interrupted": false
+    },
+    {
+      "turn_index": 15,
+      "speaker": "candidate",
+      "text": "And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly.",
+      "phase": "wrapup",
+      "interrupted": false
+    },
+    {
+      "turn_index": 16,
+      "speaker": "bot",
+      "text": "Thank you for your time today, Asha. The hiring team will review your interview and get back to you. You can close this window now. Goodbye.",
+      "phase": "closing",
+      "interrupted": false
+    }
+  ],
+  "recorded_readings": [
+    {
+      "topic_id": "t_cs00000001",
+      "level": 5,
+      "criteria": null,
+      "evidence": [
+        {
+          "turn_index": 9,
+          "quote": "I've done two years of customer support for a food delivery app, by chat and email. I"
+        }
+      ],
+      "rationale": "Level 5 from what the candidate said (559 content words)."
+    },
+    {
+      "topic_id": "t_cs00000002",
+      "level": 5,
+      "criteria": null,
+      "evidence": [
+        {
+          "turn_index": 9,
+          "quote": "I've done two years of customer support for a food delivery app, by chat and email. I"
+        },
+        {
+          "turn_index": 12,
+          "quote": "A customer's birthday cake arrived two hours late and she was furious. I apologised"
+        }
+      ],
+      "rationale": "Level 5 from what the candidate said (888 content words)."
+    }
+  ],
+  "recorded_outcome_before_fix": {
+    "recommendation": "advance",
+    "overall": 100,
+    "coverage": {
+      "rated": 2,
+      "scored": 2,
+      "eligible": 2,
+      "answered": 1,
+      "pct": 100
+    }
+  }
+}

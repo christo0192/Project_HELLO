@@ -1,0 +1,5464 @@
+{
+ "note": "Generated from openapi.yaml at main + S2 (before slice S4): the R1 role-play and /api/me path items with $refs resolved. r1-bots-openapi.test.ts checks every later spec stays backward compatible with these.",
+ "paths": {
+  "/api/admin/r1/recording-health": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1RecordingHealth",
+    "responses": {
+     "200": "{ description: Recording lane health }",
+     "503": "{ description: A read failed (service_unavailable). }"
+    }
+   }
+  },
+  "/api/admin/r1/settings": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1Settings",
+    "responses": "{ '200': { description: R1 settings, the browser worker pool size and lazy runtime status (with runtime.integrity_mode) } }"
+   },
+   "put": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "updateR1Settings",
+    "responses": {
+     "200": "{ description: Updated, audited R1 settings }",
+     "400": "{ description: 'A field failed validation, or a read-only field was sent (invalid_r1_settings).' }",
+     "409": "{ description: 'max_concurrent_sessions is above 1 while BROWSER_REQUIRE_MACHINE_AGENT_NAME is off (r1_concurrency_needs_machine_names), max_concurrent_sessions is above the browser worker pool (r1_concurrency_above_worker_pool, with browser_worker_pool_size), or enabling R1 while the allocation was never set (r1_allocation_not_set).' }",
+     "503": "{ description: 'A read the change depends on failed (service_unavailable).' }"
+    }
+   }
+  },
+  "/api/admin/r1/usage": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1Usage",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "month_start",
+          "monthly_cap_minutes",
+          "pause_line_minutes",
+          "hold_minutes",
+          "dashboard_minutes",
+          "dashboard_read_at",
+          "minutes_reserved",
+          "minutes_used",
+          "starts_admitted",
+          "r1_minutes",
+          "phone_minutes",
+          "legacy_browser_minutes",
+          "estimated_minutes",
+          "ledger_since_minutes",
+          "guard_minutes",
+          "committed_minutes",
+          "sends_left",
+          "livekit_target",
+          "pool_check_applies",
+          "r1_headroom_minutes",
+          "pool_committed_minutes",
+          "pool_headroom_minutes",
+          "runtime"
+         ],
+         "properties": {
+          "month_start": "{ type: string }",
+          "monthly_cap_minutes": "{ type: number }",
+          "pause_line_minutes": "{ type: number }",
+          "hold_minutes": "{ type: number }",
+          "dashboard_minutes": "{ type: number }",
+          "dashboard_read_at": "{ type: string, nullable: true }",
+          "minutes_reserved": "{ type: number }",
+          "minutes_used": "{ type: number }",
+          "starts_admitted": "{ type: number }",
+          "r1_minutes": "{ type: number }",
+          "phone_minutes": "{ type: number }",
+          "legacy_browser_minutes": "{ type: number }",
+          "estimated_minutes": "{ type: number }",
+          "ledger_since_minutes": "{ type: number, description: \"R1 ledger minutes recorded at or after dashboard_read_at. Informational since 0119: it is no longer a guard term\" }",
+          "guard_minutes": "{ type: number, description: \"The shared Cloud pool as the snapshot guards it (pool_guard). Gates a Send only while pool_check_applies; informational on the r1 target\" }",
+          "committed_minutes": "{ type: number, description: \"R1's committed minutes against the R1 allocation (monthly_cap_minutes): the snapshot's r1_committed = max(minutes_used, R1 estimate) + outstanding holds\" }",
+          "sends_left": "{ type: integer, minimum: 0, description: \"Whole sends that fit now: floor(headroom / hold) with the R1 allocation's headroom, and on the cloud target also the pool's, whichever is smaller\" }",
+          "livekit_target": "{ type: string, enum: [cloud, r1], description: \"cloud is Mode B (the pause line gates the shared pool); r1 is Mode A (self-hosted, the pool is informational)\" }",
+          "pool_check_applies": "{ type: boolean, description: \"True only on the cloud target\" }",
+          "r1_headroom_minutes": "{ type: number, description: \"monthly_cap_minutes less committed_minutes; negative when over the allocation\" }",
+          "pool_committed_minutes": "{ type: number, description: \"The snapshot's pool_committed: pool guard + R1 minutes above its estimate + outstanding holds\" }",
+          "pool_headroom_minutes": "{ type: number, description: \"pause_line_minutes less pool_committed_minutes; gates a Send only while pool_check_applies\" }",
+          "runtime": {
+           "type": "object",
+           "required": [
+            "enabled",
+            "status"
+           ],
+           "properties": {
+            "enabled": "{ type: boolean }",
+            "status": "{ type: string, enum: [enabled, disabled, invalid] }",
+            "reason": "{ type: string }"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/candidates/{id}/interview-rounds": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "listR1InterviewRounds",
+    "responses": {
+     "200": "{ description: R1 round cards }"
+    }
+   },
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "sendR1InterviewRound",
+    "responses": {
+     "201": "{ description: Created; Cache-Control is no-store }",
+     "409": "{ description: R1 disabled, paused, ineligible, or at capacity }"
+    }
+   }
+  },
+  "/api/internal/r1/admin-log": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "writeR1AdministrationLog",
+    "responses": "{ '201': { description: Trusted, bounded R1 administration event } }"
+   }
+  },
+  "/api/internal/r1/attempt-outcome": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "settleR1AttemptOutcome",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "attempt_id",
+         "outcome"
+        ],
+        "properties": {
+         "attempt_id": {
+          "type": "string",
+          "format": "uuid"
+         },
+         "outcome": {
+          "type": "string",
+          "enum": [
+           "complete",
+           "candidate_left",
+           "no_show",
+           "provider_error",
+           "residency_timeout",
+           "shutdown_forced",
+           "configuration_failed",
+           "context_failed",
+           "media_off"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {},
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "ok",
+          "counted",
+          "duplicate"
+         ],
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          },
+          "counted": {
+           "type": "boolean"
+          },
+          "duplicate": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {}
+    }
+   }
+  },
+  "/api/internal/r1/context": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1WorkerContext",
+    "responses": {
+     "200": "{ description: 'Sanitized R1 worker context, including the server-assigned attempt (persona) and a recording block {mode: off|audio|av}. mode is off unless R1 and the R2 recording config are enabled, r1_settings.recording_mode is not off, and the round holds a live consent containing video_audio_recording. It is a separate guarded read: a failure there is mode off, never a 503.' }",
+     "409": "{ description: The room is not a waiting or in-progress R1 browser session (r1_session). }",
+     "503": "{ description: A required read failed (service_unavailable), or the worker secret is not configured (worker_auth_not_configured). }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity-utterances/v1/utterances": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "recordR1IntegrityUtterances",
+    "responses": {
+     "200": "{ description: '{\"ok\":true,\"inserted\":n} (n counts the new rows only)' }",
+     "400": "{ description: 'invalid_request (field flag_id: a flag of another session or no such flag).' }",
+     "401": "{ description: authentication_required. }",
+     "403": "{ description: access_denied. }",
+     "404": "{ description: not_found (switch off, unknown session, or no R1 attempt). }",
+     "409": "{ description: erased. }",
+     "503": "{ description: worker_auth_not_configured or service_unavailable. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/bind": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "bindR1Integrity",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "booking_id"
+        ],
+        "properties": {
+         "booking_id": "{ type: string, format: uuid }",
+         "new_socket": "{ type: boolean }",
+         "epoch": "{ type: integer, minimum: 1 }"
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {},
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong watcher bearer (no body). }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch. }",
+     "503": "{ description: integrity_auth_not_configured or service_unavailable. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/candidate-map": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "recordR1IntegrityCandidate",
+    "responses": {
+     "200": "{ description: '{\"ok\":true}' }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch or erased. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/flags": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "recordR1IntegrityFlag",
+    "responses": {
+     "200": "{ description: The stored flag and Lexy's decision. }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: erased, stale_epoch, no_session or unknown_job. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/flags/after-check": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "recordR1IntegrityAfterCheck",
+    "responses": {
+     "200": "{ description: '{\"ok\":true}' }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch or erased. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/flags/end": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "endR1IntegrityFlag",
+    "responses": {
+     "200": "{ description: The clear decision. }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/flags/still-done": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "confirmR1IntegrityStill",
+    "responses": {
+     "200": "{ description: '{\"ok\":true}' }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, erased, no_recording or unknown_job. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/flags/still-url": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "mintR1IntegrityStillUrl",
+    "responses": {
+     "200": "{ description: '{put_url, headers}' }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, erased, no_recording or unknown_job. }",
+     "503": "{ description: storage_unavailable. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/health": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "recordR1IntegrityHealth",
+    "responses": {
+     "200": "{ description: '{\"ok\":true}' }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch or erased. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/intervention": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "recordR1IntegrityIntervention",
+    "responses": {
+     "200": "{ description: '{\"ok\":true}' }",
+     "400": "{ description: invalid_request. }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: erased. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/live": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "listR1IntegrityLive",
+    "responses": {
+     "200": "{ description: '{bookings: [{booking_id, state: due|live, join_at}]}' }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/presence": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "relayR1LexyPresence",
+    "responses": {
+     "200": "{ description: '{\"relayed\":true} or {\"relayed\":false} (no agent, no room, or the send failed; dropped)' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong watcher bearer (no body). }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, or no_session while the attempt has no session yet. }",
+     "503": "{ description: integrity_auth_not_configured or service_unavailable. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/presence/still-done": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "confirmR1LexyPresenceStill",
+    "responses": {
+     "200": "{ description: '{\"ok\":true}' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong watcher bearer (no body). }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, no_session, no_recording or erased. }",
+     "503": "{ description: 'integrity_auth_not_configured, storage_unavailable or service_unavailable.' }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/presence/still-url": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "presignR1LexyPresenceStill",
+    "responses": {
+     "200": "{ description: '{\"put_url\": \"<presigned PUT, 300 s>\", \"headers\": {\"content-type\": \"image/jpeg\"}}' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong watcher bearer (no body). }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, cap_reached, no_session, no_recording or erased. }",
+     "503": "{ description: 'integrity_auth_not_configured, storage_unavailable or service_unavailable.' }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/scene/keep": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "keepR1LexySceneNote",
+    "responses": {
+     "200": "{ description: '{\"asked\":true} or {\"asked\":false,\"why\":\"...\"}' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong worker bearer. }",
+     "404": "{ description: not_found (a switch is off). }",
+     "503": "{ description: service_unavailable. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/scene/look": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "askR1LexySceneLook",
+    "responses": {
+     "200": "{ description: '{\"asked\":true} or {\"asked\":false,\"why\":\"...\"}' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong worker bearer. }",
+     "404": "{ description: not_found (a switch is off). }",
+     "503": "{ description: service_unavailable. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/scene/note": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "relayR1LexySceneNote",
+    "responses": {
+     "200": "{ description: '{\"relayed\":true} or {\"relayed\":false} (no agent, no room, or the send failed; dropped)' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong watcher bearer (no body). }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, or no_session while the attempt has no session yet. }",
+     "503": "{ description: integrity_auth_not_configured or service_unavailable. }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/scene/still-done": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "storeR1LexySceneNote",
+    "responses": {
+     "200": "{ description: '{\"ok\":true}' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong watcher bearer (no body). }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, no_session, no_recording or erased. }",
+     "503": "{ description: 'integrity_auth_not_configured, storage_unavailable or service_unavailable.' }"
+    }
+   }
+  },
+  "/api/internal/r1/integrity/v1/scene/still-url": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "presignR1LexySceneStill",
+    "responses": {
+     "200": "{ description: '{\"put_url\": \"<presigned PUT, 300 s>\", \"headers\": {\"content-type\": \"image/jpeg\"}}' }",
+     "400": "{ description: invalid_request. }",
+     "401": "{ description: A missing or wrong watcher bearer (no body). }",
+     "404": "{ description: not_found. }",
+     "409": "{ description: stale_epoch, cap_reached, stored, no_session, no_recording or erased. }",
+     "503": "{ description: 'integrity_auth_not_configured, storage_unavailable or service_unavailable.' }"
+    }
+   }
+  },
+  "/api/internal/r1/recording/complete": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "completeR1Recording",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "room",
+         "layout",
+         "has_video"
+        ],
+        "properties": {
+         "room": "{ type: string, pattern: '^screening-[0-9a-f-]{36}$' }",
+         "layout": "{ type: string, enum: [combined, split, audio_only] }",
+         "has_video": "{ type: boolean }",
+         "failure_reason": "{ type: string }",
+         "degraded_reason": "{ type: string }",
+         "report": "{ type: object }"
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "status"
+         ],
+         "properties": {
+          "status": "{ type: string, enum: [finishing, ready, partial, failed] }"
+         }
+        }
+       }
+      }
+     },
+     "400": "{ description: 'invalid_r1_room or invalid_recording_request.' }",
+     "409": "{ description: 'r1_session, r1_consent_withdrawn or r1_recording_state (no prepared recording).' }",
+     "410": "{ description: 'r1_recording_deleted.' }",
+     "429": "{ description: 'rate_limited.' }",
+     "503": "{ description: 'r1_recording_disabled or service_unavailable.' }"
+    }
+   }
+  },
+  "/api/internal/r1/recording/object-url": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "signR1RecordingObject",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "room",
+         "kind"
+        ],
+        "properties": {
+         "room": "{ type: string, pattern: '^screening-[0-9a-f-]{36}$' }",
+         "kind": "{ type: string, enum: [audio_partial, audio, video] }"
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "url",
+          "kind",
+          "content_type",
+          "expires_in_sec"
+         ],
+         "properties": {
+          "url": "{ type: string }",
+          "kind": "{ type: string, enum: [audio_partial, audio, video] }",
+          "content_type": "{ type: string, enum: [audio/ogg, video/mp4, audio/mp4] }",
+          "expires_in_sec": "{ type: integer, enum: [600] }"
+         }
+        }
+       }
+      }
+     },
+     "400": "{ description: 'invalid_r1_room or invalid_recording_request.' }",
+     "409": "{ description: 'r1_session, r1_consent_withdrawn or r1_recording_state.' }",
+     "410": "{ description: 'r1_recording_deleted.' }",
+     "429": "{ description: 'rate_limited.' }",
+     "503": "{ description: 'r1_recording_disabled or service_unavailable.' }"
+    }
+   }
+  },
+  "/api/internal/r1/recording/part-url": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "signR1RecordingPart",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "room",
+         "part_number"
+        ],
+        "properties": {
+         "room": "{ type: string, pattern: '^screening-[0-9a-f-]{36}$' }",
+         "part_number": "{ type: integer, minimum: 1, maximum: 60 }"
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "url",
+          "part_number",
+          "expires_in_sec"
+         ],
+         "properties": {
+          "url": "{ type: string }",
+          "part_number": "{ type: integer }",
+          "expires_in_sec": "{ type: integer, enum: [600] }"
+         }
+        }
+       }
+      }
+     },
+     "400": "{ description: 'invalid_r1_room or invalid_recording_request.' }",
+     "409": "{ description: 'r1_session, r1_consent_withdrawn, or r1_recording_state (not uploading, skipped ahead, part above 60, or the URL cap).' }",
+     "410": "{ description: 'r1_recording_deleted.' }",
+     "429": "{ description: 'rate_limited.' }",
+     "503": "{ description: 'r1_recording_disabled or service_unavailable.' }"
+    }
+   }
+  },
+  "/api/internal/r1/recording/prepare": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "prepareR1Recording",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "room",
+         "mode"
+        ],
+        "properties": {
+         "room": {
+          "type": "string",
+          "pattern": "^screening-[0-9a-f-]{36}$"
+         },
+         "mode": {
+          "type": "string",
+          "enum": [
+           "audio",
+           "av"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "mode",
+          "content_type",
+          "part_size",
+          "max_parts",
+          "next_part",
+          "checkpoint_interval_sec",
+          "url_ttl_sec"
+         ],
+         "properties": {
+          "mode": "{ type: string, enum: [audio, av] }",
+          "content_type": "{ type: string, enum: [video/mp4, audio/mp4] }",
+          "part_size": "{ type: integer, enum: [5242880] }",
+          "max_parts": "{ type: integer, enum: [60] }",
+          "next_part": "{ type: integer, minimum: 1 }",
+          "checkpoint_interval_sec": "{ type: integer, enum: [120] }",
+          "url_ttl_sec": "{ type: integer, enum: [600] }"
+         }
+        }
+       }
+      }
+     },
+     "400": "{ description: 'invalid_r1_room or invalid_recording_request.' }",
+     "409": "{ description: 'r1_session, r1_consent_withdrawn or r1_recording_state.' }",
+     "410": "{ description: 'r1_recording_deleted: stop and discard.' }",
+     "429": "{ description: 'rate_limited: the per-session bucket; retry with jitter.' }",
+     "503": "{ description: 'r1_recording_disabled (stop; the interview continues) or service_unavailable (retry).' }"
+    }
+   }
+  },
+  "/api/internal/r1/usage": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "writeR1Usage",
+    "responses": {
+     "200": "{ description: Identical replay of an event key already recorded. }",
+     "201": "{ description: Append-only R1 usage entry }",
+     "400": "{ description: 'Invalid usage entry (invalid_usage), including a row the database bound refuses.' }",
+     "409": "{ description: 'The session is no longer a live browser R1 session (r1_session); nothing was recorded.' }",
+     "503": "{ description: 'The ledger write failed or gave no answer (service_unavailable); nothing is known to be recorded.' }"
+    }
+   }
+  },
+  "/api/interview-rounds": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "listR1Queue",
+    "parameters": [
+     {
+      "name": "view",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "to-review",
+        "in-progress",
+        "reviewed",
+        "all"
+       ],
+       "default": "to-review"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50,
+       "default": 25
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "oldest",
+        "newest"
+       ]
+      }
+     },
+     {
+      "name": "dry_runs",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "include"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": "{ description: 'One page: view, sort, page, page_size, total, counts (0171; absent on the fallback read), r1_deployed and rounds, each with review_mark (0171; absent on the fallback read), candidate_name, status, attempts_allowed, attempts_counted, the AI recommendation and overall, status_write, pending_reject_until, scores_withheld, is_staff_dry_run, created_at, channel (browser or meet), result (as on the candidate's rounds list; null while withheld) and attempts, each with in_progress, session_status, started_at, ended_at, consent_withdrawn and its recording summary.' }",
+     "400": "{ description: 'A query parameter is not one this route takes (invalid_query), including q: a name goes in no URL, so a search is POST /api/interview-rounds/search.' }",
+     "403": "{ description: The caller's account is inactive (access_denied). }",
+     "503": "{ description: 'A read failed (service_unavailable): never a partial page.' }"
+    }
+   }
+  },
+  "/api/interview-rounds/availability": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1Availability",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "state",
+          "hold_minutes"
+         ],
+         "properties": {
+          "state": {
+           "type": "string",
+           "enum": [
+            "ready",
+            "not_deployed",
+            "disabled",
+            "paused",
+            "capacity_exhausted",
+            "role_not_configured",
+            "config_invalid"
+           ]
+          },
+          "hold_minutes": "{ type: number }"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/interview-rounds/meet-bookings": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "listR1MeetBookings",
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "pending",
+        "unmatched_application",
+        "unmapped_scheduler",
+        "blocked",
+        "bot_scheduled",
+        "bot_joining",
+        "human_present",
+        "in_call",
+        "completed",
+        "cancelled",
+        "failed",
+        "drained"
+       ]
+      }
+     },
+     {
+      "name": "from",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     },
+     {
+      "name": "cursor",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "meet_enabled",
+          "bookings",
+          "next_cursor"
+         ],
+         "properties": {
+          "meet_enabled": {
+           "type": "boolean"
+          },
+          "bookings": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "id",
+             "candidate_id",
+             "round_id",
+             "status",
+             "reason",
+             "start_at",
+             "end_at",
+             "created_at",
+             "updated_at",
+             "version",
+             "source",
+             "staff_trial",
+             "video_source"
+            ],
+            "properties": {
+             "id": {
+              "type": "string",
+              "format": "uuid"
+             },
+             "candidate_id": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true
+             },
+             "round_id": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "pending",
+               "unmatched_application",
+               "unmapped_scheduler",
+               "blocked",
+               "bot_scheduled",
+               "bot_joining",
+               "human_present",
+               "in_call",
+               "completed",
+               "cancelled",
+               "failed",
+               "drained"
+              ]
+             },
+             "reason": {
+              "type": "string",
+              "enum": [
+               "dex_absent",
+               "cancelled",
+               "in_past",
+               "not_scheduled",
+               "no_attester",
+               "no_meet_link",
+               "eligible",
+               "application_unknown",
+               "application_terminal",
+               "scheduler_unmapped",
+               "created_by_unknown",
+               "disabled",
+               "paused",
+               "candidate_ineligible",
+               "role_not_configured",
+               "round_active",
+               "phone_engagement_active",
+               "phone_assessment_pending",
+               "capacity_exhausted",
+               "consent_template_unavailable",
+               "slot_too_far",
+               "bot_cap_reached",
+               "bot_create_failed",
+               "bot_fatal",
+               "event_removed",
+               "round_cancelled",
+               "round_expired",
+               "no_show",
+               "admission_refused",
+               "multiple_humans",
+               "attempt_settled",
+               "flag_off",
+               "candidate_cancelled",
+               "invite_undeliverable",
+               "media_off"
+              ]
+             },
+             "start_at": {
+              "type": "string",
+              "format": "date-time"
+             },
+             "end_at": {
+              "type": "string",
+              "format": "date-time"
+             },
+             "created_at": {
+              "type": "string",
+              "format": "date-time"
+             },
+             "updated_at": {
+              "type": "string",
+              "format": "date-time"
+             },
+             "version": {
+              "type": "integer",
+              "minimum": 0
+             },
+             "source": {
+              "type": "string",
+              "enum": [
+               "ashby",
+               "public_page"
+              ]
+             },
+             "staff_trial": {
+              "type": "boolean"
+             },
+             "video_source": {
+              "type": "string",
+              "enum": [
+               "speaker",
+               "candidate"
+              ],
+              "nullable": true
+             }
+            }
+           }
+          },
+          "next_cursor": {
+           "type": "string",
+           "nullable": true
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": "{ description: 'A query parameter is not one this route takes, a value is malformed, from is not before to, or the cursor is not one this route wrote (invalid_query).' }",
+     "403": "{ description: The caller's account is inactive (access_denied). }",
+     "503": "{ description: 'The read failed or a row was not what the schema allows (service_unavailable): never a partial page.' }"
+    }
+   }
+  },
+  "/api/interview-rounds/meet-bookings/{id}": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1MeetBooking",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "id",
+          "candidate_id",
+          "round_id",
+          "status",
+          "reason",
+          "start_at",
+          "end_at",
+          "created_at",
+          "updated_at",
+          "version",
+          "source",
+          "staff_trial",
+          "video_source"
+         ],
+         "properties": {
+          "id": {
+           "type": "string",
+           "format": "uuid"
+          },
+          "candidate_id": {
+           "type": "string",
+           "format": "uuid",
+           "nullable": true
+          },
+          "round_id": {
+           "type": "string",
+           "format": "uuid",
+           "nullable": true
+          },
+          "status": {
+           "type": "string",
+           "enum": [
+            "pending",
+            "unmatched_application",
+            "unmapped_scheduler",
+            "blocked",
+            "bot_scheduled",
+            "bot_joining",
+            "human_present",
+            "in_call",
+            "completed",
+            "cancelled",
+            "failed",
+            "drained"
+           ]
+          },
+          "reason": {
+           "type": "string",
+           "enum": [
+            "dex_absent",
+            "cancelled",
+            "in_past",
+            "not_scheduled",
+            "no_attester",
+            "no_meet_link",
+            "eligible",
+            "application_unknown",
+            "application_terminal",
+            "scheduler_unmapped",
+            "created_by_unknown",
+            "disabled",
+            "paused",
+            "candidate_ineligible",
+            "role_not_configured",
+            "round_active",
+            "phone_engagement_active",
+            "phone_assessment_pending",
+            "capacity_exhausted",
+            "consent_template_unavailable",
+            "slot_too_far",
+            "bot_cap_reached",
+            "bot_create_failed",
+            "bot_fatal",
+            "event_removed",
+            "round_cancelled",
+            "round_expired",
+            "no_show",
+            "admission_refused",
+            "multiple_humans",
+            "attempt_settled",
+            "flag_off",
+            "candidate_cancelled",
+            "invite_undeliverable",
+            "media_off"
+           ]
+          },
+          "start_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "end_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "created_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "updated_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "version": {
+           "type": "integer",
+           "minimum": 0
+          },
+          "source": {
+           "type": "string",
+           "enum": [
+            "ashby",
+            "public_page"
+           ]
+          },
+          "staff_trial": {
+           "type": "boolean"
+          },
+          "video_source": {
+           "type": "string",
+           "enum": [
+            "speaker",
+            "candidate"
+           ],
+           "nullable": true
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": "{ description: Malformed booking id (invalid_id). }",
+     "403": "{ description: The caller's account is inactive (access_denied). }",
+     "404": "{ description: 'No such booking, not one the caller may see, or Meet is off (not_found).' }",
+     "503": "{ description: 'The read failed or the row was not what the schema allows (service_unavailable).' }"
+    }
+   }
+  },
+  "/api/interview-rounds/meet-bookings/{id}/staff-trial": {
+   "put": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "setR1MeetBookingStaffTrial",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "staff_trial"
+        ],
+        "properties": {
+         "staff_trial": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "id",
+          "candidate_id",
+          "round_id",
+          "status",
+          "reason",
+          "start_at",
+          "end_at",
+          "created_at",
+          "updated_at",
+          "version",
+          "source",
+          "staff_trial",
+          "video_source",
+          "changed",
+          "bot_replaced"
+         ],
+         "properties": {
+          "id": {
+           "type": "string",
+           "format": "uuid"
+          },
+          "candidate_id": {
+           "type": "string",
+           "format": "uuid",
+           "nullable": true
+          },
+          "round_id": {
+           "type": "string",
+           "format": "uuid",
+           "nullable": true
+          },
+          "status": {
+           "type": "string",
+           "enum": [
+            "pending",
+            "unmatched_application",
+            "unmapped_scheduler",
+            "blocked",
+            "bot_scheduled",
+            "bot_joining",
+            "human_present",
+            "in_call",
+            "completed",
+            "cancelled",
+            "failed",
+            "drained"
+           ]
+          },
+          "reason": {
+           "type": "string",
+           "enum": [
+            "dex_absent",
+            "cancelled",
+            "in_past",
+            "not_scheduled",
+            "no_attester",
+            "no_meet_link",
+            "eligible",
+            "application_unknown",
+            "application_terminal",
+            "scheduler_unmapped",
+            "created_by_unknown",
+            "disabled",
+            "paused",
+            "candidate_ineligible",
+            "role_not_configured",
+            "round_active",
+            "phone_engagement_active",
+            "phone_assessment_pending",
+            "capacity_exhausted",
+            "consent_template_unavailable",
+            "slot_too_far",
+            "bot_cap_reached",
+            "bot_create_failed",
+            "bot_fatal",
+            "event_removed",
+            "round_cancelled",
+            "round_expired",
+            "no_show",
+            "admission_refused",
+            "multiple_humans",
+            "attempt_settled",
+            "flag_off",
+            "candidate_cancelled",
+            "invite_undeliverable",
+            "media_off"
+           ]
+          },
+          "start_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "end_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "created_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "updated_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "version": {
+           "type": "integer",
+           "minimum": 0
+          },
+          "source": {
+           "type": "string",
+           "enum": [
+            "ashby",
+            "public_page"
+           ]
+          },
+          "staff_trial": {
+           "type": "boolean"
+          },
+          "video_source": {
+           "type": "string",
+           "enum": [
+            "speaker",
+            "candidate"
+           ],
+           "nullable": true
+          },
+          "changed": {
+           "type": "boolean"
+          },
+          "bot_replaced": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": "{ description: 'Malformed booking id (invalid_id), or a body that is not exactly {\"staff_trial\": <boolean>} (invalid_body).' }",
+     "403": "{ description: 'The caller is not an admin, or the account is inactive (access_denied).' }",
+     "404": "{ description: 'No such booking, or Meet is off (not_found).' }",
+     "409": "{ description: 'The marker cannot change now (staff_trial_locked, with reason bot_dispatched, starting_soon, finished, booking_changed or no_generation). Nothing changed.' }",
+     "503": "{ description: 'Recall, the read or the write failed, or the row was not what the schema allows (service_unavailable).' }"
+    }
+   }
+  },
+  "/api/interview-rounds/review-next": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1ReviewNext",
+    "parameters": [
+     {
+      "name": "current",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "view",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "dry_runs",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "available",
+          "next_id",
+          "others_not_reviewed",
+          "at_least",
+          "beyond",
+          "current_open"
+         ],
+         "properties": {
+          "available": {
+           "type": "boolean"
+          },
+          "next_id": {
+           "type": "string",
+           "format": "uuid",
+           "nullable": true
+          },
+          "others_not_reviewed": {
+           "type": "integer"
+          },
+          "at_least": {
+           "type": "boolean"
+          },
+          "beyond": {
+           "type": "boolean"
+          },
+          "current_open": {
+           "type": "boolean"
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/interview-rounds/search": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "searchR1Queue",
+    "parameters": [
+     {
+      "name": "view",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "to-review",
+        "in-progress",
+        "reviewed",
+        "all"
+       ],
+       "default": "to-review"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50,
+       "default": 25
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "oldest",
+        "newest"
+       ]
+      }
+     },
+     {
+      "name": "dry_runs",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "include"
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "q"
+        ],
+        "properties": {
+         "q": {
+          "type": "string",
+          "maxLength": 100
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": "{ description: 'One page, as GET /api/interview-rounds answers it. total counts what the search found.' }",
+     "400": "{ description: 'q is missing, not a string or too long, or a query parameter is not one this route takes (invalid_query).' }",
+     "403": "{ description: The caller's account is inactive (access_denied). }",
+     "503": "{ description: 'A read failed (service_unavailable): never a partial page.' }"
+    }
+   }
+  },
+  "/api/interview-rounds/{id}/cancel": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "cancelR1InterviewRound",
+    "responses": "{ '200': { description: Cancelled } }"
+   }
+  },
+  "/api/interview-rounds/{id}/cancel-pending-reject": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "cancelR1PendingReject",
+    "responses": {
+     "200": "{ description: Pending reject cancelled; reports whether the override monitor switched auto-status off }",
+     "409": "{ description: No pending reject on this round }"
+    }
+   }
+  },
+  "/api/interview-rounds/{id}/grant-retake": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "grantR1Retake",
+    "responses": "{ '200': { description: Retake granted when remaining count permits } }"
+   }
+  },
+  "/api/interview-rounds/{id}/integrity": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1Integrity",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": "{ description: 'The round''s integrity observations (attempts [] when there are none).' }",
+     "400": "{ description: Malformed round id (invalid_id). }",
+     "404": "{ description: 'No such round, or one the caller may not read (not_found).' }",
+     "503": "{ description: 'A read failed (service_unavailable): never a partial answer.' }"
+    }
+   }
+  },
+  "/api/interview-rounds/{id}/integrity/flags/{flagId}/frames/{n}": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1IntegrityFrame",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "flagId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "n",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 3
+      }
+     }
+    ],
+    "responses": {
+     "200": "{ description: 'The signed still URL and its lifetime in seconds.' }",
+     "400": "{ description: Malformed round or flag id (invalid_id). }",
+     "404": "{ description: 'No such still the caller may see (not_found).' }",
+     "503": "{ description: 'The recording store is not configured or could not sign (storage_unavailable), or a read failed (service_unavailable).' }"
+    }
+   }
+  },
+  "/api/interview-rounds/{id}/integrity/flags/{flagId}/review": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "reviewR1IntegrityFlag",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "flagId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "decision"
+        ],
+        "properties": {
+         "decision": "{ type: string, enum: [no_concern, concern, unclear] }",
+         "note": "{ type: string, maxLength: 1000 }"
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": "{ description: 'The decision as saved.' }",
+     "400": "{ description: 'Malformed id (invalid_id) or body (invalid_request with field).' }",
+     "403": "{ description: A viewer or a shared viewer may not decide. }",
+     "404": "{ description: 'No such flag the caller may decide on (not_found).' }",
+     "503": "{ description: 'A read or the write failed (service_unavailable).' }"
+    }
+   }
+  },
+  "/api/interview-rounds/{id}/recording": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1Recording",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "session_id",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": "{ description: 'The recording summary for the attempt, plus the playback URL(s) when it is ready or partial.' }",
+     "400": "{ description: Malformed round or session id (invalid_id). }",
+     "403": "{ description: Not allowed to read this candidate's recordings (access_denied). }",
+     "404": "{ description: The round exists but the session is not one of its attempts (not_found). }",
+     "503": "{ description: 'The store could not confirm the object (r1_recording_unavailable) or a read failed (service_unavailable).' }"
+    }
+   }
+  },
+  "/api/interview-rounds/{id}/reissue": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "reissueR1InterviewRound",
+    "responses": "{ '200': { description: New one-time join URL; old digest invalidated } }"
+   }
+  },
+  "/api/interview-rounds/{id}/review": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "getR1Review",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": "{ description: 'The review: round, candidate, attempts with their turns, assessment (the one that decided the round), replaced_assessments (the newest scorecard of each attempt a later attempt replaced), events, phone_screening and rubric.' }",
+     "400": "{ description: Malformed round id (invalid_id). }",
+     "403": "{ description: Not allowed to read this candidate's interviews (access_denied). }",
+     "404": "{ description: No such round (not_found). }",
+     "503": "{ description: 'A read the page depends on failed (service_unavailable): never a partial answer.' }"
+    }
+   }
+  },
+  "/api/me": {
+   "get": {
+    "tags": [
+     "auth"
+    ],
+    "operationId": "getMe",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "userId",
+          "email",
+          "role",
+          "active"
+         ],
+         "properties": {
+          "userId": {
+           "type": "string"
+          },
+          "email": {
+           "type": "string",
+           "nullable": true
+          },
+          "role": {
+           "type": "string",
+           "enum": [
+            "admin",
+            "interviewer",
+            "viewer"
+           ]
+          },
+          "active": {
+           "type": "boolean"
+          },
+          "legacyBrowserScreeningEnabled": {
+           "type": "boolean"
+          },
+          "principal": {
+           "type": "string",
+           "enum": [
+            "staff",
+            "shared_viewer"
+           ]
+          },
+          "serverCandidateList": {
+           "type": "boolean",
+           "enum": [
+            true
+           ]
+          },
+          "hiku": {
+           "type": "boolean",
+           "enum": [
+            true
+           ]
+          },
+          "calibration": {
+           "type": "boolean",
+           "enum": [
+            true
+           ]
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "required": [
+            "type",
+            "message"
+           ],
+           "properties": {
+            "type": {
+             "type": "string"
+            },
+            "message": {
+             "type": "string"
+            },
+            "details": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "required": [
+               "field",
+               "code",
+               "message"
+              ],
+              "properties": {
+               "field": {
+                "type": "string"
+               },
+               "code": {
+                "type": "string"
+               },
+               "message": {
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "required": [
+            "type",
+            "message"
+           ],
+           "properties": {
+            "type": {
+             "type": "string"
+            },
+            "message": {
+             "type": "string"
+            },
+            "details": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "required": [
+               "field",
+               "code",
+               "message"
+              ],
+              "properties": {
+               "field": {
+                "type": "string"
+               },
+               "code": {
+                "type": "string"
+               },
+               "message": {
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/attempts": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "createR1Attempt",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         },
+         "nonce": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "attempt_id",
+          "attempt_number",
+          "attempt_token",
+          "attempt_token_expires_at",
+          "rejoin"
+         ],
+         "properties": {
+          "attempt_id": {
+           "type": "string",
+           "format": "uuid"
+          },
+          "attempt_number": {
+           "type": "integer"
+          },
+          "attempt_token": {
+           "type": "string"
+          },
+          "attempt_token_expires_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "rejoin": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "attempt_id",
+          "attempt_number",
+          "attempt_token",
+          "attempt_token_expires_at",
+          "nonce",
+          "rejoin"
+         ],
+         "properties": {
+          "attempt_id": {
+           "type": "string",
+           "format": "uuid"
+          },
+          "attempt_number": {
+           "type": "integer"
+          },
+          "attempt_token": {
+           "type": "string"
+          },
+          "attempt_token_expires_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "nonce": {
+           "type": "string"
+          },
+          "rejoin": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "retry_after_sec": {
+           "type": "integer",
+           "enum": [
+            300,
+            1800
+           ]
+          },
+          "busy_reason": {
+           "type": "string",
+           "enum": [
+            "slots_full",
+            "own_session_live"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/book": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1Book",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "request_id",
+         "name",
+         "email",
+         "phone",
+         "slot_start",
+         "grid_token",
+         "consent",
+         "website"
+        ],
+        "properties": {
+         "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+         },
+         "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+         },
+         "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+         },
+         "phone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+         },
+         "slot_start": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?([Zz]|[+-][0-9]{2}:[0-9]{2})$"
+         },
+         "grid_token": {
+          "type": "string",
+          "pattern": "^g1\\.[0-9]{13}\\.[A-Za-z0-9_-]{43}$"
+         },
+         "consent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "template_version",
+           "consents",
+           "in_india"
+          ],
+          "properties": {
+           "template_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+           },
+           "consents": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+             "type": "string",
+             "pattern": "^[a-z][a-z0-9_]{0,63}$"
+            }
+           },
+           "in_india": {
+            "type": "boolean"
+           },
+           "agreement_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+           }
+          }
+         },
+         "website": {
+          "type": "string",
+          "maxLength": 200
+         },
+         "option": {
+          "type": "string",
+          "maxLength": 64
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "status",
+          "start_at",
+          "end_at"
+         ],
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "booked"
+           ]
+          },
+          "start_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "end_at": {
+           "type": "string",
+           "format": "date-time"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "invalid_request"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "not_found"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "already_booked",
+            "slot_unavailable",
+            "consent_stale",
+            "choose_application"
+           ]
+          },
+          "template_version": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "options": {
+           "type": "array",
+           "minItems": 2,
+           "maxItems": 10,
+           "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "option",
+             "title"
+            ],
+            "properties": {
+             "option": {
+              "type": "string",
+              "pattern": "^o1\\.[A-Za-z0-9_-]{43}$"
+             },
+             "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "type",
+            "message",
+            "retry_after_seconds"
+           ],
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "rate_limit_exceeded"
+             ]
+            },
+            "message": {
+             "type": "string"
+            },
+            "retry_after_seconds": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "booking_disabled",
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "504": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/book/consent-template": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1BookConsentTemplate",
+    "security": [],
+    "responses": {
+     "200": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "version",
+          "locale",
+          "title",
+          "body_md",
+          "required_consents"
+         ],
+         "properties": {
+          "version": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "locale": {
+           "type": "string",
+           "enum": [
+            "en-IN"
+           ]
+          },
+          "title": {
+           "type": "string",
+           "minLength": 1
+          },
+          "body_md": {
+           "type": "string",
+           "minLength": 1
+          },
+          "required_consents": {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 8,
+           "uniqueItems": true,
+           "items": {
+            "type": "string"
+           }
+          },
+          "consent_items": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "type",
+             "label"
+            ],
+            "properties": {
+             "type": {
+              "type": "string"
+             },
+             "label": {
+              "type": "string"
+             }
+            }
+           }
+          },
+          "agreement": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "id",
+            "version",
+            "text"
+           ],
+           "properties": {
+            "id": {
+             "type": "string",
+             "pattern": "^[a-f0-9]{64}$"
+            },
+            "version": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 64
+            },
+            "text": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 500
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "invalid_request"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "type",
+            "message",
+            "retry_after_seconds"
+           ],
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "rate_limit_exceeded"
+             ]
+            },
+            "message": {
+             "type": "string"
+            },
+            "retry_after_seconds": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "booking_disabled",
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/book/manage": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1BookManage",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "state",
+          "start_at",
+          "end_at",
+          "can_move",
+          "can_cancel",
+          "moves_left",
+          "consent_current"
+         ],
+         "properties": {
+          "state": {
+           "type": "string",
+           "enum": [
+            "booked",
+            "in_progress"
+           ]
+          },
+          "start_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "end_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "can_move": {
+           "type": "boolean"
+          },
+          "can_cancel": {
+           "type": "boolean"
+          },
+          "moves_left": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 10
+          },
+          "consent_current": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "invalid_request"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "not_found"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "type",
+            "message",
+            "retry_after_seconds"
+           ],
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "rate_limit_exceeded"
+             ]
+            },
+            "message": {
+             "type": "string"
+            },
+            "retry_after_seconds": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "booking_disabled",
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/book/manage/cancel": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1BookCancel",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token",
+         "withdraw_consent"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+         },
+         "withdraw_consent": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "status"
+         ],
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "cancelled"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "invalid_request"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "not_found"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "cancel_not_allowed"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "type",
+            "message",
+            "retry_after_seconds"
+           ],
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "rate_limit_exceeded"
+             ]
+            },
+            "message": {
+             "type": "string"
+            },
+            "retry_after_seconds": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "booking_disabled",
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/book/manage/consent": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1BookConsent",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token",
+         "consent"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+         },
+         "consent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "template_version",
+           "consents",
+           "in_india"
+          ],
+          "properties": {
+           "template_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+           },
+           "consents": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+             "type": "string",
+             "pattern": "^[a-z][a-z0-9_]{0,63}$"
+            }
+           },
+           "in_india": {
+            "type": "boolean"
+           },
+           "agreement_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "status"
+         ],
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "consented"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "invalid_request"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "not_found"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "consent_stale",
+            "cancel_not_allowed"
+           ]
+          },
+          "template_version": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "type",
+            "message",
+            "retry_after_seconds"
+           ],
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "rate_limit_exceeded"
+             ]
+            },
+            "message": {
+             "type": "string"
+            },
+            "retry_after_seconds": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "booking_disabled",
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/book/manage/move": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1BookMove",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token",
+         "slot_start",
+         "grid_token"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+         },
+         "slot_start": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?([Zz]|[+-][0-9]{2}:[0-9]{2})$"
+         },
+         "grid_token": {
+          "type": "string",
+          "pattern": "^g1\\.[0-9]{13}\\.[A-Za-z0-9_-]{43}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "status",
+          "start_at",
+          "end_at"
+         ],
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "moved"
+           ]
+          },
+          "start_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "end_at": {
+           "type": "string",
+           "format": "date-time"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "invalid_request"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "not_found"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "slot_unavailable",
+            "move_not_allowed"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "type",
+            "message",
+            "retry_after_seconds"
+           ],
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "rate_limit_exceeded"
+             ]
+            },
+            "message": {
+             "type": "string"
+            },
+            "retry_after_seconds": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "booking_disabled",
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/book/slots": {
+   "get": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1BookSlots",
+    "security": [],
+    "responses": {
+     "200": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "timezone",
+          "slot_minutes",
+          "generated_at",
+          "grid_token",
+          "fully_booked",
+          "days"
+         ],
+         "properties": {
+          "timezone": {
+           "type": "string",
+           "enum": [
+            "Asia/Kolkata"
+           ]
+          },
+          "slot_minutes": {
+           "type": "integer",
+           "minimum": 30,
+           "maximum": 60
+          },
+          "generated_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "grid_token": {
+           "type": "string",
+           "pattern": "^g1\\.[0-9]{13}\\.[A-Za-z0-9_-]{43}$"
+          },
+          "fully_booked": {
+           "type": "boolean"
+          },
+          "days": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "date",
+             "slots"
+            ],
+            "properties": {
+             "date": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+             },
+             "slots": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "additionalProperties": false,
+               "required": [
+                "start_at",
+                "end_at",
+                "available"
+               ],
+               "properties": {
+                "start_at": {
+                 "type": "string",
+                 "format": "date-time"
+                },
+                "end_at": {
+                 "type": "string",
+                 "format": "date-time"
+                },
+                "available": {
+                 "type": "boolean"
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "invalid_request"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "type",
+            "message",
+            "retry_after_seconds"
+           ],
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "rate_limit_exceeded"
+             ]
+            },
+            "message": {
+             "type": "string"
+            },
+            "retry_after_seconds": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       },
+       "Retry-After": {
+        "schema": {
+         "type": "integer",
+         "enum": [
+          60
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "booking_disabled",
+            "temporarily_unavailable"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/consent": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "submitR1Consent",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token",
+         "template_version",
+         "consents",
+         "status"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         },
+         "template_version": {
+          "type": "string"
+         },
+         "consents": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "status": {
+          "type": "string",
+          "enum": [
+           "granted",
+           "declined"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {},
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "status",
+          "consents",
+          "template_version",
+          "locale",
+          "created_at"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string",
+           "enum": [
+            "granted",
+            "declined"
+           ]
+          },
+          "consents": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "template_version": {
+           "type": "string"
+          },
+          "locale": {
+           "type": "string"
+          },
+          "created_at": {
+           "type": "string",
+           "format": "date-time"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {},
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/consent-template": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1CandidateConsentTemplate",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "version",
+          "locale",
+          "title",
+          "body_md",
+          "required_consents"
+         ],
+         "properties": {
+          "version": {
+           "type": "string"
+          },
+          "locale": {
+           "type": "string",
+           "enum": [
+            "en-IN",
+            "en-IN-x-staff"
+           ]
+          },
+          "title": {
+           "type": "string"
+          },
+          "body_md": {
+           "type": "string"
+          },
+          "required_consents": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "consent_items": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "type",
+             "label"
+            ],
+            "properties": {
+             "type": {
+              "type": "string"
+             },
+             "label": {
+              "type": "string"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/consent/withdraw": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "withdrawR1Consent",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "ok",
+          "withdrawn",
+          "sessions_stopped"
+         ],
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          },
+          "withdrawn": {
+           "type": "boolean"
+          },
+          "sessions_stopped": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error"
+         ],
+         "properties": {
+          "error": {
+           "type": "string",
+           "enum": [
+            "service_unavailable",
+            "r1_withdraw_incomplete"
+           ]
+          },
+          "withdrawn": {
+           "type": "boolean"
+          },
+          "sessions_live": {
+           "type": "integer"
+          },
+          "sessions_stopped": {
+           "type": "integer"
+          },
+          "retry_after_sec": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/r1/exchange": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "exchangeR1Attempt",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "attempt_token",
+         "nonce"
+        ],
+        "properties": {
+         "attempt_token": {
+          "type": "string"
+         },
+         "nonce": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "url",
+          "livekit_token",
+          "expires_at",
+          "attempt_id"
+         ],
+         "properties": {
+          "url": {
+           "type": "string"
+          },
+          "livekit_token": {
+           "type": "string"
+          },
+          "expires_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "attempt_id": {
+           "type": "string",
+           "format": "uuid"
+          }
+         }
+        }
+       }
+      }
+     },
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "status",
+          "retry_after_sec"
+         ],
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "preparing"
+           ]
+          },
+          "retry_after_sec": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {},
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/meet/exchange": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "exchangeR1MeetTicket",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "ticket"
+        ],
+        "properties": {
+         "ticket": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{32,128}$"
+         },
+         "resume_token": {
+          "type": "string",
+          "pattern": "^v1\\.[0-9]{1,12}\\.[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "url",
+          "livekit_token",
+          "expires_at"
+         ],
+         "properties": {
+          "url": {
+           "type": "string"
+          },
+          "livekit_token": {
+           "type": "string"
+          },
+          "expires_at": {
+           "type": "string",
+           "format": "date-time"
+          }
+         }
+        }
+       }
+      }
+     },
+     "202": {
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "status",
+          "retry_after_sec",
+          "resume_token"
+         ],
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "preparing"
+           ]
+          },
+          "retry_after_sec": {
+           "type": "integer"
+          },
+          "resume_token": {
+           "type": "string",
+           "pattern": "^v1\\.[0-9]{1,12}\\.[a-f0-9]{64}$"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {},
+     "410": {},
+     "425": {},
+     "429": {
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      }
+     },
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/meet/tile-report": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "reportR1MeetTileHealth",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "ticket",
+         "tile",
+         "fallback",
+         "quality",
+         "frame_ms",
+         "interval_ms",
+         "raf_ms",
+         "fx_ms",
+         "orb_ms",
+         "levels",
+         "meeting_levels",
+         "viewport_w",
+         "viewport_h",
+         "dpr_x100",
+         "cores",
+         "stage",
+         "uptime_s",
+         "seq"
+        ],
+        "properties": {
+         "ticket": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{32,128}$"
+         },
+         "tile": {
+          "type": "string",
+          "enum": [
+           "glow",
+           "classic"
+          ]
+         },
+         "fallback": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+           "chunk_load",
+           "canvas_unsupported",
+           "wasm_load",
+           "riv_load",
+           "riv_shape",
+           "load_timeout",
+           "frame_error",
+           "frame_stall",
+           "render_error"
+          ]
+         },
+         "quality": {
+          "type": "integer",
+          "nullable": true,
+          "minimum": 0,
+          "maximum": 4
+         },
+         "frame_ms": {
+          "type": "integer",
+          "nullable": true,
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "interval_ms": {
+          "type": "integer",
+          "nullable": true,
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "raf_ms": {
+          "type": "integer",
+          "nullable": true,
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "fx_ms": {
+          "type": "integer",
+          "nullable": true,
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "orb_ms": {
+          "type": "integer",
+          "nullable": true,
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "levels": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+           "meter",
+           "reported"
+          ]
+         },
+         "meeting_levels": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+           "meter",
+           "reported"
+          ]
+         },
+         "viewport_w": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "viewport_h": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "dpr_x100": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+         },
+         "cores": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256
+         },
+         "stage": {
+          "type": "string",
+          "enum": [
+           "idle",
+           "connecting",
+           "live",
+           "ended",
+           "unavailable"
+          ]
+         },
+         "uptime_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+         },
+         "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+         },
+         "governor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "drops",
+           "climbs",
+           "last_drop",
+           "ceiling",
+           "first_drop_s",
+           "first_drop_live_s",
+           "l0_s",
+           "l1_s",
+           "l2_s",
+           "l3_s",
+           "l4_s",
+           "l0_ms",
+           "l1_ms",
+           "l2_ms",
+           "l3_ms"
+          ],
+          "properties": {
+           "drops": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+           },
+           "climbs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+           },
+           "last_drop": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+             "cost",
+             "interval"
+            ]
+           },
+           "ceiling": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 4
+           },
+           "first_drop_s": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "first_drop_live_s": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "l0_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "l1_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "l2_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "l3_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "l4_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "l0_ms": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "l1_ms": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "l2_ms": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "l3_ms": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 10000
+           }
+          }
+         },
+         "audio": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "samples",
+           "packets_received",
+           "packets_lost",
+           "loss_x100",
+           "jitter_ms",
+           "jitter_ms_max",
+           "conceal_x100",
+           "conceal_events",
+           "worst_x100",
+           "worst_at_live_s",
+           "jb_ms",
+           "playout_synth_x100",
+           "playout_synth_events",
+           "long_tasks",
+           "long_task_ms"
+          ],
+          "properties": {
+           "samples": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+           },
+           "packets_received": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+           },
+           "packets_lost": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+           },
+           "loss_x100": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "jitter_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "jitter_ms_max": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "conceal_x100": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "conceal_events": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+           },
+           "worst_x100": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "worst_at_live_s": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 86400
+           },
+           "jb_ms": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "playout_synth_x100": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 10000
+           },
+           "playout_synth_events": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 1000000
+           },
+           "long_tasks": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 1000000
+           },
+           "long_task_ms": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 86400000
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {},
+     "400": {},
+     "404": {},
+     "429": {},
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/preflight": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1CandidatePreflight",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "url",
+          "livekit_token",
+          "expires_at",
+          "policy_version",
+          "max_seconds",
+          "min_audio_packets",
+          "min_video_frames"
+         ],
+         "properties": {
+          "url": {
+           "type": "string"
+          },
+          "livekit_token": {
+           "type": "string"
+          },
+          "expires_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "policy_version": {
+           "type": "string"
+          },
+          "max_seconds": {
+           "type": "integer"
+          },
+          "min_audio_packets": {
+           "type": "integer"
+          },
+          "min_video_frames": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {},
+     "429": {},
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/ready": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "signalR1Ready",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "attempt_token",
+         "nonce"
+        ],
+        "properties": {
+         "attempt_token": {
+          "type": "string"
+         },
+         "nonce": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "ok"
+         ],
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {},
+     "429": {},
+     "503": {}
+    }
+   }
+  },
+  "/api/r1/status": {
+   "post": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "r1CandidateStatus",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "token"
+        ],
+        "properties": {
+         "token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "round_status",
+          "expires_at",
+          "availability",
+          "attempts_allowed",
+          "attempts_remaining",
+          "starts_remaining",
+          "consent",
+          "live_attempt",
+          "can_start",
+          "role_title",
+          "format",
+          "audience"
+         ],
+         "properties": {
+          "round_status": {
+           "type": "string",
+           "enum": [
+            "invited",
+            "in_progress",
+            "completed",
+            "expired",
+            "cancelled"
+           ]
+          },
+          "audience": {
+           "type": "string",
+           "enum": [
+            "candidate",
+            "staff"
+           ]
+          },
+          "expires_at": {
+           "type": "string",
+           "format": "date-time"
+          },
+          "availability": {
+           "type": "string",
+           "enum": [
+            "open",
+            "paused",
+            "disabled"
+           ]
+          },
+          "attempts_allowed": {
+           "type": "integer"
+          },
+          "attempts_remaining": {
+           "type": "integer"
+          },
+          "starts_remaining": {
+           "type": "integer"
+          },
+          "consent": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "state",
+            "template_version"
+           ],
+           "properties": {
+            "state": {
+             "type": "string",
+             "enum": [
+              "granted",
+              "required",
+              "declined",
+              "withdrawn"
+             ]
+            },
+            "template_version": {
+             "type": "string",
+             "nullable": true
+            }
+           }
+          },
+          "live_attempt": {
+           "type": "boolean"
+          },
+          "can_start": {
+           "type": "boolean"
+          },
+          "role_title": {
+           "type": "string",
+           "nullable": true
+          },
+          "format": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "duration_minutes",
+            "camera_required",
+            "microphone_required",
+            "interviewer",
+            "includes_role_play"
+           ],
+           "properties": {
+            "duration_minutes": {
+             "type": "integer"
+            },
+            "camera_required": {
+             "type": "boolean"
+            },
+            "microphone_required": {
+             "type": "boolean"
+            },
+            "interviewer": {
+             "type": "string"
+            },
+            "includes_role_play": {
+             "type": "boolean"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {},
+     "404": {},
+     "409": {},
+     "503": {}
+    }
+   }
+  },
+  "/api/review-marks/r1/{roundId}": {
+   "put": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "markR1RoundReviewed",
+    "parameters": [
+     {
+      "name": "roundId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "review_mark"
+         ],
+         "properties": {
+          "review_mark": {
+           "type": "object",
+           "required": [
+            "reviewed_at",
+            "reviewed_by",
+            "attempt_session_id",
+            "stale"
+           ],
+           "properties": {
+            "reviewed_at": {
+             "type": "string",
+             "format": "date-time"
+            },
+            "reviewed_by": {
+             "type": "string"
+            },
+            "attempt_session_id": {
+             "type": "string",
+             "format": "uuid",
+             "nullable": true
+            },
+            "stale": {
+             "type": "boolean"
+            }
+           },
+           "additionalProperties": false
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": "{ description: 'Malformed round id (invalid_id).' }",
+     "403": "{ description: 'Not admin, nor an interviewer who owns the candidate; or an interviewer asking for a round that does not exist.' }",
+     "404": "{ description: 'No such round (not_found), to an admin.' }",
+     "409": "{ description: 'The round has not finished (not_reviewable).' }",
+     "503": "{ description: 'A read or the write failed (service_unavailable); nothing is guessed.' }"
+    }
+   },
+   "delete": {
+    "tags": [
+     "r1"
+    ],
+    "operationId": "unmarkR1RoundReviewed",
+    "parameters": [
+     {
+      "name": "roundId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "review_mark"
+         ],
+         "properties": {
+          "review_mark": {
+           "type": "object",
+           "nullable": true
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     "400": "{ description: 'Malformed round id (invalid_id).' }",
+     "403": "{ description: 'Not admin, nor an interviewer who owns the candidate.' }",
+     "404": "{ description: 'No such round (not_found), to an admin.' }",
+     "503": "{ description: 'A read or the delete failed (service_unavailable).' }"
+    }
+   }
+  }
+ }
+}

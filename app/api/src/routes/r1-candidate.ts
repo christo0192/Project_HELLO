@@ -139,8 +139,10 @@ import { browserOrchestrationGate, type BrowserWorkerGate } from '../lib/browser
 import { env } from '../lib/env.js';
 import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.js';
 import { BROWSER_FLY_APP } from '../lib/worker-orchestration-runtime.js';
-import { getR1Config, r1StagedRoleplayEnabled } from '../lib/r1/config.js';
+import { getR1Config, r1StagedRoleplayEnabled, r1StructuredInterviewsEnabled } from '../lib/r1/config.js';
 import { readR1StagedReadiness } from '../lib/r1/staged-readiness.js';
+import { pinBeforeAdmission } from '../lib/r1/structured/resolve.js';
+import { readStructuredStatus } from '../lib/r1/structured/context.js';
 import {
   generateNonce,
   hashNonce,
@@ -461,6 +463,12 @@ export interface R1CandidateDeps {
    * and nowhere else. Off, that route answers 503 `meet_disabled` before anything is read. Test seam.
    */
   meetEnabled?: () => boolean;
+  /**
+   * R1_STRUCTURED_INTERVIEWS (structured Lexy bots, design 3.4 and 8.1): read at the pin step before
+   * each admission, and nowhere else in this router. Off, an untied round makes no pin call at all.
+   * Test seam.
+   */
+  structuredInterviewsOn?: () => boolean;
 }
 
 /**
@@ -528,6 +536,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
   const readyLimiter = deps.readyLimiter ?? createReadyLimiter();
   const readyTimeoutMs = deps.readyRelayTimeoutMs ?? READY_RELAY_TIMEOUT_MS;
   const meetEnabled = deps.meetEnabled ?? (() => getR1MeetConfig().enabled);
+  const structuredInterviewsOn = deps.structuredInterviewsOn ?? (() => r1StructuredInterviewsEnabled());
   const joinGateDeps: R1JoinGateDeps = { db, now, resolveGate, dispatches: dispatchesFor, requireMachineAgentName, log };
 
   // Tokens, nonces and consent state must never be cached by a proxy or browser.
@@ -610,6 +619,35 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     if (staged.reason === 'unreadable') refuse(res, 503, 'service_unavailable');
     else refuse(res, ADMISSION_REFUSALS.paused!.status, ADMISSION_REFUSALS.paused!.error);
     return false;
+  }
+
+  /**
+   * Structured Lexy bots, the pin before admission (design 3.4, lib/r1/structured/resolve.ts): true
+   * when admission may go on; otherwise 503 `service_unavailable` is written and NOTHING is spent
+   * (called before the start, and on Meet before the ticket's claim). One closed log line per refusal.
+   */
+  async function pinnedOr503(res: Response, round: RoundRow): Promise<boolean> {
+    return (await pinStep(res, round)) !== 'refused';
+  }
+
+  /** The same step, saying whether the round runs a structured interview (pinned now or before). */
+  async function pinStep(res: Response, round: RoundRow): Promise<'refused' | 'roleplay' | 'structured'> {
+    const outcome = await pinBeforeAdmission(db as never, round, now(), { interviewsOn: structuredInterviewsOn });
+    if (outcome.kind === 'proceed') {
+      return outcome.step === 'pinned' || outcome.step === 'pinned_already' ? 'structured' : 'roleplay';
+    }
+    log.error('unknown_event', { error_category: 'r1_structured_pin_refused', error_type: outcome.reason });
+    refuse(res, 503, 'service_unavailable');
+    return 'refused';
+  }
+
+  /**
+   * A round tied to or pinned on a structured bot: it uses no staged role-play content, so the staged
+   * readiness fence (M037 S09) does not apply to it. A role-play round reads false: its gates, their
+   * order and their answers are exactly as before.
+   */
+  function hasStructuredBot(round: RoundRow): boolean {
+    return Boolean(round.r1_bot_id) || Boolean(round.r1_bot_version_id);
   }
 
   async function roundFor(req: Request, res: Response): Promise<RoundRow | null> {
@@ -745,13 +783,18 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     if (!round) return;
     if (meetRound(res, round)) return;
     const at = now();
-    const [settings, consent, live, roleTitle] = await Promise.all([
+    // Structured Lexy bots (design 3.2, 3.5): a round with an explicit (tied) or pinned bot is told
+    // the bot's role name and its format. A role-play round makes no extra read.
+    const hasBot = Boolean(round.r1_bot_id) || Boolean(round.r1_bot_version_id);
+    const [settings, consent, live, roleTitle, structured] = await Promise.all([
       loadSettings(db),
       readRoundConsent(db, round.id, round.consent_locale),
       loadLiveSession(db, round.id),
       loadRoleTitle(db, round.role_id),
+      hasBot ? readStructuredStatus(db as never, round) : Promise.resolve(null),
     ]);
-    if (!settings.ok || !consent.ok || !live.ok) {
+    if (!settings.ok || !consent.ok || !live.ok || (structured !== null && !structured.ok)) {
+      if (structured !== null && !structured.ok) log.warn('unknown_event', { error_category: 'r1_structured_status_unreadable' });
       refuse(res, 503, 'service_unavailable');
       return;
     }
@@ -781,8 +824,8 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
         && startsRemaining > 0
         && consent.value.state === 'granted'
         && !hasLive,
-      role_title: roleTitle,
-      format: staged?.ready ? R1_STAGED_FORMAT : R1_FORMAT,
+      role_title: structured?.ok ? structured.value.role_title : roleTitle,
+      format: structured?.ok ? structured.value.format : staged?.ready ? R1_STAGED_FORMAT : R1_FORMAT,
       // Whom the page is talking to: it words the closing screens for the project team
       // (staff dry run) or the hiring team (candidate). Anything but the staff notice
       // reads `candidate`, the stricter wording.
@@ -1303,7 +1346,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
 
     if (!(await maintenanceClear(res))) return;
     if (!(await laneForNewWork(res))) return;
-    if (!(await stagedReadyOr409(res))) return;
+    if (!hasStructuredBot(round) && !(await stagedReadyOr409(res))) return;
     // Admission spends one of the link's three starts and moves 65 minutes into
     // the month's used capacity for good, and the orphan `created` session it
     // makes holds an R1 slot (with the default limit of one, all of R1) until it lapses. The exchange refuses the same way
@@ -1319,6 +1362,11 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     // so the audience the consent was given under is checked here, before a start
     // is spent. The rejoin branch and the exchange re-check it the same way.
     if (!(await consentStillGranted(res, round))) return;
+
+    // Structured Lexy bots (design 3.4): the round's bot and version are fixed here, before admission
+    // spends a start. A role-play round makes no call with the interviews switch off and one read-only
+    // call with it on; any failure refuses before admission, so nothing is spent.
+    if (!(await pinnedOr503(res, round))) return;
 
     const nonce = generateNonce();
     const nonceDigest = hashNonce(nonce);
@@ -1828,6 +1876,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
   async function meetAdmit(
     round: RoundRow,
   ): Promise<{ status: string | null; sessionId: string; attemptNumber: number }> {
+    // The structured pin step for this admission ran in `meetBeforeClaim`, before the ticket's claim.
     try {
       const { data, error } = await db.rpc('r1_admit_attempt', {
         p_round_id: round.id,
@@ -1859,12 +1908,14 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     res: Response,
     binding: R1MeetClaimBinding,
     round: RoundRow,
+    structured = false,
   ): Promise<MeetStart | null> {
     const live = await meetLiveSession(round);
     if (live) return meetContinue(res, binding, live);
 
     // M037 S09: a fresh Meet admission waits for the staged readiness exactly like the browser's.
-    if (!(await stagedReadyOr409(res))) {
+    // A structured round (tied, or pinned before the claim) uses no staged content: no fence.
+    if (!structured && !(await stagedReadyOr409(res))) {
       log.error('unknown_event', { error_category: 'r1_meet_admission_refused', error_type: 'staged_not_ready' });
       return null;
     }
@@ -1990,7 +2041,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
   async function meetBeforeClaim(
     res: Response,
     booking: R1MeetTicketBooking,
-  ): Promise<{ round: RoundRow; endpoint: LiveKitEndpoint } | null> {
+  ): Promise<{ round: RoundRow; endpoint: LiveKitEndpoint; structured: boolean } | null> {
     const nowMs = now();
     if (!(R1_MEET_CLAIMABLE_STATUSES as readonly string[]).includes(booking.status)) {
       refuse(res, 409, 'round_not_live');
@@ -2012,7 +2063,12 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     const endpoint = await meetNewWork(res);
     if (!endpoint) return null;
     if (!(await consentStillGranted(res, round))) return null;
-    return { round, endpoint };
+    // Structured Lexy bots (design 3.4): the pin before the bridge's admission, placed BEFORE the
+    // single-use claim so a refusal (503 with the retry hint) spends neither the ticket nor a start.
+    // A round already started (its live session is continued below) or already pinned makes no call.
+    const pinned = await pinStep(res, round);
+    if (pinned === 'refused') return null;
+    return { round, endpoint, structured: pinned === 'structured' || hasStructuredBot(round) };
   }
 
   /**
@@ -2037,7 +2093,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
       meetRefused(res);
       return;
     }
-    const { round, endpoint } = open;
+    const { round, endpoint, structured } = open;
 
     // From here on a 503 carries no hint: a page that asked again would present a spent ticket.
     call.unspent = false;
@@ -2062,7 +2118,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     const profile = meetProfileFor(res, binding.objectiveProfile);
     if (!profile) return;
 
-    const started = await meetStart(req, res, binding, round);
+    const started = await meetStart(req, res, binding, round, structured);
     if (!started) return;
     if (started.row?.status === 'in_progress') {
       await meetJoin(res, { bookingId: binding.bookingId, round, session: started.row, profile, endpoint });

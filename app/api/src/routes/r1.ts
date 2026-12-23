@@ -3,7 +3,10 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase.js';
 import { generateInviteToken, hashInviteToken } from '../lib/invite-token.js';
-import { getR1Config, r1StagedRoleplayEnabled } from '../lib/r1/config.js';
+import { getR1Config, r1StagedRoleplayEnabled, r1StructuredInterviewsEnabled } from '../lib/r1/config.js';
+import { STRUCTURED_INTERVIEW_MODE, readStructuredContext } from '../lib/r1/structured/context.js';
+import { enqueueStructuredPreparation } from '../lib/r1/structured/prepare.js';
+import { readRoundBots } from '../lib/r1/structured/resolve.js';
 import { readR1StagedReadiness } from '../lib/r1/staged-readiness.js';
 import { env } from '../lib/env.js';
 import { requireRole } from '../lib/rbac.js';
@@ -25,6 +28,8 @@ import { createLogger } from '../lib/logger.js';
 
 export const r1Router = Router();
 export const r1InternalRouter = Router();
+/** Structured Lexy bots: closed words only, never an id (design v3 3.4). */
+const structuredContextLog = createLogger('r1-structured');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const activePhone = new Set(['pending_prereqs', 'eligible', 'scheduled', 'dialing', 'in_call', 'reconnecting', 'awaiting_retry']);
 const terminal = new Set(['completed', 'expired', 'cancelled']);
@@ -68,22 +73,59 @@ r1Router.post('/candidates/:id/interview-rounds', requireRole('interviewer'), as
     if (candidate.decision_use_blocked_at) return res.status(409).json({ error: 'decision_use_blocked' });
     const { data: role } = await supabase.from('roles').select('id').eq('interview_kind', 'sales_r1').maybeSingle();
     if (!role) return res.status(409).json({ error: 'r1_role_not_configured', message: 'Sales R1 role has not been seeded' });
+    // Structured Lexy bots (design 3.2, 3.6, 8.1): `r1_bot_id` is read only while R1_STRUCTURED_INTERVIEWS
+    // is on; then the round is made by `r1_send_round_with_bot` (bot checks, the unchanged r1_send_round,
+    // the send tie, one transaction). Off, or without it, today's call below is made byte for byte.
+    const requestedBot: unknown = req.body?.r1_bot_id;
+    const botId = requestedBot !== undefined && requestedBot !== null && r1StructuredInterviewsEnabled()
+      ? (typeof requestedBot === 'string' && UUID.test(requestedBot) ? requestedBot.toLowerCase() : '') : null;
+    if (botId === '') return res.status(409).json({ error: 'bot_not_found' });
     const token = generateInviteToken();
     // DB-backed eligibility and the 65-minute reservation are one transaction.
-    const { data: created, error } = await supabase.rpc('r1_send_round', { p_candidate_id: candidate.id, p_role_id: role.id, p_created_by: req.authUser!.id, p_link_token_digest: hashInviteToken(token), p_candidate_status_at_send: candidate.status, p_expires_at: new Date(Date.now() + 72 * 3600_000).toISOString() });
+    const { data: created, error } = botId === null
+      ? await supabase.rpc('r1_send_round', { p_candidate_id: candidate.id, p_role_id: role.id, p_created_by: req.authUser!.id, p_link_token_digest: hashInviteToken(token), p_candidate_status_at_send: candidate.status, p_expires_at: new Date(Date.now() + 72 * 3600_000).toISOString() })
+      : await supabase.rpc('r1_send_round_with_bot', { p_candidate_id: candidate.id, p_role_id: role.id, p_created_by: req.authUser!.id, p_link_token_digest: hashInviteToken(token), p_candidate_status_at_send: candidate.status, p_expires_at: new Date(Date.now() + 72 * 3600_000).toISOString(), p_bot_id: botId });
     if (error) return res.status(503).json({ error: 'service_unavailable' });
     if (created?.status !== 'ok') { const code = created?.status ?? 'round_create_failed'; return res.status(409).json({ error: ['capacity_exhausted','paused','disabled'].includes(code) ? `r1_${code}` : code }); }
     const round = { id: created.id, status: created.round_status, expires_at: created.expires_at };
-    await recordAudit(req, 'resource.create', 201, { metadata: { resource: 'interview_round', round_id: round.id } });
-    res.setHeader('Cache-Control', 'no-store'); res.status(201).json({ ...round, join_url: joinUrl(token) });
+    // The personalised questions are prepared in the background (design 4); nothing waits for them.
+    if (botId !== null) void enqueueStructuredPreparation({ round_id: String(round.id) });
+    await recordAudit(req, 'resource.create', 201, { metadata: { resource: 'interview_round', round_id: round.id, ...(botId !== null ? { r1_bot_id: botId } : {}) } });
+    // Which interview was made (for the send dialog's warning): only while the interviews switch is on
+    // and the request named a bot (`botId` is then set). Switch off, or a plain role-play send: exactly
+    // today's body, no `bot` key; the dashboard reads "asked for a bot, no bot in the answer" as "the
+    // mock call was made".
+    const tiedBot = botId !== null && typeof created.bot_id === 'string' ? created.bot_id : null;
+    const answeredBot = botId !== null
+      ? { bot: tiedBot === null ? null : { id: tiedBot, name: await sentBotName(tiedBot) } }
+      : {};
+    res.setHeader('Cache-Control', 'no-store'); res.status(201).json({ ...round, join_url: joinUrl(token), ...answeredBot });
   } catch (e) { next(e); }
 });
+
+/** The name of the bot a send just tied its round to; null when it cannot be read (the send stands). */
+async function sentBotName(botId: string): Promise<string | null> {
+  try {
+    const { data, error } = await supabase.from('r1_bots').select('name').eq('id', botId).maybeSingle();
+    if (error) structuredContextLog.warn('unknown_event', { error_category: 'r1_send_bot_name_unreadable' });
+    return !error && typeof (data as { name?: unknown } | null)?.name === 'string' ? (data as { name: string }).name : null;
+  } catch {
+    return null;
+  }
+}
 
 r1Router.get('/candidates/:id/interview-rounds', requireRole('viewer'), async (req, res, next) => { try {
   if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'invalid_id' });
   const candidate = await candidateAccess(req, res, req.params.id, false); if (!candidate) return;
-  const { data, error } = await supabase.from('interview_rounds').select('id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,pending_reject_until,consent_locale,created_at,created_by,channel,assessment_id').eq('candidate_id', req.params.id).order('created_at', { ascending: false });
+  const { data, error } = await supabase.from('interview_rounds').select('id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,pending_reject_until,consent_locale,created_at,created_by,channel,assessment_id,r1_bot_id,r1_bot_version_id').eq('candidate_id', req.params.id).order('created_at', { ascending: false });
   if (error) throw error;
+  // Structured Lexy bots (design 3.5, slice S6): a round tied to or run on a bot carries
+  // `bot: {id, name, version}` (version null until the pin); a role-play round has no `bot` key and
+  // makes no extra read. The two raw columns never leave. A failed bot read never fails the tab: the
+  // rounds come back without `bot` and one closed line is logged.
+  const botsRead = await readRoundBots(supabase as never, data ?? []);
+  if (!botsRead.ok) structuredContextLog.warn('unknown_event', { error_category: 'r1_round_bots_unreadable' });
+  const bots = botsRead.ok ? botsRead : { byRound: new Map<string, never>() };
   // A staff dry run promises no decision use, so the page must be able to tell it from the candidate's own.
   // `channel` (0142, M034): a Meet round is booked in Ashby and its link is never reissued, so the page
   // marks it and offers no reissue. Only the two closed words leave; anything else reads as our browser link.
@@ -93,7 +135,7 @@ r1Router.get('/candidates/:id/interview-rounds', requireRole('viewer'), async (r
   // when results may be shown; a failed read leaves `result` out and the page reads the round as before.
   const blocked = candidate.decision_use_blocked_at != null;
   const results = blocked ? null : await readR1RoundResults(supabase as never, data ?? []);
-  const marked = (data ?? []).map(({ consent_locale, channel, assessment_id: _assessment, ...round }) => ({ ...round, is_staff_dry_run: consent_locale === STAFF_LOCALE, channel: channel === 'meet' ? 'meet' as const : 'browser' as const, ...(results ? { result: results.get(String(round.id)) ?? null } : {}) }));
+  const marked = (data ?? []).map(({ consent_locale, channel, assessment_id: _assessment, r1_bot_id: _bot, r1_bot_version_id: _version, ...round }) => ({ ...round, is_staff_dry_run: consent_locale === STAFF_LOCALE, channel: channel === 'meet' ? 'meet' as const : 'browser' as const, ...(results ? { result: results.get(String(round.id)) ?? null } : {}), ...(bots.byRound.has(String(round.id)) ? { bot: bots.byRound.get(String(round.id))! } : {}) }));
   // While an appeal blocks decision use the result is withheld at read time, as the phone list does
   // (latest_recommendation / latest_score in routes/candidates.ts); the stored round is untouched.
   // status_write and pending_reject_until go with them: each gives the verdict away (0115 allows
@@ -164,7 +206,9 @@ r1Router.get('/interview-rounds/:id/review', requireRole('viewer'), async (req, 
   const roundId = toCanonicalUuid(req.params.id);
   if (!roundId) return res.status(400).json({ error: 'invalid_id' });
   const actor = req.authUser!;
-  const result = await readR1Review(supabase as never, { id: actor.id, appRole: actor.appRole, active: actor.active }, roundId);
+  // Structured Lexy bots (m11): a shared viewer gets the reduced structured block; staff say so
+  // explicitly (a missing flag reads as shared, the safe direction, in lib/r1/review.ts).
+  const result = await readR1Review(supabase as never, { id: actor.id, appRole: actor.appRole, active: actor.active, shared: actor.shared === true }, roundId);
   if (result.kind === 'forbidden') {
     await auditAccessDenied(req, 'r1_review_access_denied').catch(() => undefined);
     return res.status(403).json({ error: 'access_denied' });
@@ -331,7 +375,52 @@ async function r1Session(req: Request, res: Response): Promise<any | null> { con
  * then falls back to a seed-picked persona that differs from the one recorded in
  * `interview_round_attempts.persona_id`, and persona rotation and least-used accounting drift.
  */
-r1InternalRouter.post('/context', workerAuth, async (req, res, next) => { try { const session = await r1Session(req, res); if (!session) return; const staged = r1StagedRoleplayEnabled(); if (staged && !(await readR1StagedReadiness(supabase)).ready) return res.status(503).json({ error: 'r1_staged_not_ready' }); const [{ data: candidate, error: candidateError }, { data: attempt, error: attemptError }, { data: settings, error: settingsError }] = await Promise.all([supabase.from('candidates').select('name').eq('id', session.candidate_id).single(), supabase.from('interview_round_attempts').select('round_id,attempt_number,persona_id,persona_version,persona_variant,content_sha').eq('session_id', session.id).single(), supabase.from('r1_settings').select('enabled,paused,advance_threshold,hold_threshold,livekit_target').eq('singleton', true).single()]); if (candidateError || attemptError || settingsError || !attempt || !settings) return res.status(503).json({ error: 'service_unavailable' }); const raw = typeof candidate?.name === 'string' ? candidate.name.trim().split(/\s+/)[0] : ''; const first_name = /^[A-Za-z '-]{1,24}$/.test(raw) ? raw : 'there'; res.json({ first_name, round_id: session.interview_round_id, attempt_id: session.id, attempt, settings, recording: await projectRecordingContext(supabase as never, session.interview_round_id), ...(staged ? { roleplay_mode: 'staged_v1' as const } : {}) }); } catch (e) { next(e); } });
+/**
+ * STRUCTURED LEXY BOTS (design v3 3.4, slice S6). The attempt read embeds the round's pinned version
+ * (`interview_rounds(r1_bot_version_id)`, the one foreign key from attempts to rounds), so the pin is
+ * read in EVERY switch state in the same single request; the embedded object never leaves.
+ *   - Not pinned (every role-play round): today's body byte for byte, no extra request, no write. The
+ *     staged readiness check (staged role-play flag) runs for these rounds only.
+ *   - Pinned, and the worker declared `structured_v1` in `capabilities`: today's body plus
+ *     `interview_mode` and `structured` (lib/r1/structured/context.ts), never `roleplay_mode`.
+ *   - Pinned, and the worker did not declare it (an older voice app): the start is given back
+ *     (`r1_structured_return_start`) and the answer is 409 `r1_structured_worker_missing`, so the mock
+ *     call never runs for a structured round and a voice rollback burns no start.
+ *   - Pinned to a version that cannot be read: 503 (the worker retries or aborts cleanly); one that is
+ *     missing or does not parse can never run, so its start is given back as well.
+ * `r1Session` still reads only `room`; `capabilities` is read here and every other key is ignored.
+ */
+/** The embedded round of the attempt read: an object, or a one-element list from an older PostgREST. */
+function pinnedVersionOf(embedded: unknown): string | null {
+  const row = Array.isArray(embedded) ? embedded[0] : embedded;
+  const id = row !== null && typeof row === 'object' ? (row as { r1_bot_version_id?: unknown }).r1_bot_version_id : null;
+  return typeof id === 'string' && id !== '' ? id : null;
+}
+/** Give the start back for a session of a pinned structured round. Never throws; true when given back. */
+async function returnStructuredStart(sessionId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc('r1_structured_return_start', { p_session_id: sessionId });
+    return !error && (data as { returned?: unknown } | null)?.returned === true;
+  } catch { return false; }
+}
+r1InternalRouter.post('/context', workerAuth, async (req, res, next) => { try { const session = await r1Session(req, res); if (!session) return; const staged = r1StagedRoleplayEnabled(); const [{ data: candidate, error: candidateError }, { data: attemptRow, error: attemptError }, { data: settings, error: settingsError }] = await Promise.all([supabase.from('candidates').select('name').eq('id', session.candidate_id).single(), supabase.from('interview_round_attempts').select('round_id,attempt_number,persona_id,persona_version,persona_variant,content_sha,interview_rounds(r1_bot_version_id)').eq('session_id', session.id).single(), supabase.from('r1_settings').select('enabled,paused,advance_threshold,hold_threshold,livekit_target').eq('singleton', true).single()]); if (candidateError || attemptError || settingsError || !attemptRow || !settings) return res.status(503).json({ error: 'service_unavailable' }); const { interview_rounds: embeddedRound, ...attempt } = attemptRow as Record<string, unknown>; const pinnedVersion = pinnedVersionOf(embeddedRound); if (pinnedVersion === null && staged && !(await readR1StagedReadiness(supabase)).ready) return res.status(503).json({ error: 'r1_staged_not_ready' }); const raw = typeof candidate?.name === 'string' ? candidate.name.trim().split(/\s+/)[0] : ''; const first_name = /^[A-Za-z '-]{1,24}$/.test(raw) ? raw : 'there'; if (pinnedVersion === null) return res.json({ first_name, round_id: session.interview_round_id, attempt_id: session.id, attempt, settings, recording: await projectRecordingContext(supabase as never, session.interview_round_id), ...(staged ? { roleplay_mode: 'staged_v1' as const } : {}) });
+  const capabilities: unknown = req.body?.capabilities;
+  if (!Array.isArray(capabilities) || !capabilities.includes(STRUCTURED_INTERVIEW_MODE)) {
+    const returned = await returnStructuredStart(session.id);
+    structuredContextLog.error('unknown_event', { error_category: 'r1_structured_worker_missing', error_type: returned ? 'start_returned' : 'start_not_returned' });
+    return res.status(409).json({ error: 'r1_structured_worker_missing' });
+  }
+  const read = await readStructuredContext(supabase as never, String(session.interview_round_id), pinnedVersion);
+  if (!read.ok) {
+    if (read.reason !== 'version_unreadable') {
+      const returned = await returnStructuredStart(session.id);
+      structuredContextLog.error('unknown_event', { error_category: `r1_structured_${read.reason}`, error_type: returned ? 'start_returned' : 'start_not_returned' });
+    }
+    return res.status(503).json({ error: 'service_unavailable' });
+  }
+  if (read.prepared === 'unreadable') structuredContextLog.warn('unknown_event', { error_category: 'r1_structured_preparation_unreadable' });
+  res.json({ first_name, round_id: session.interview_round_id, attempt_id: session.id, attempt, settings, recording: await projectRecordingContext(supabase as never, session.interview_round_id), interview_mode: STRUCTURED_INTERVIEW_MODE, structured: read.structured });
+} catch (e) { next(e); } });
 /**
  * The longest a non-preflight ledger row may report (the DB bound `chk_r1_usage_event_bounds`
  * and `r1_record_usage` both enforce it, 0128). A legacy session is capped at 2160 s of residency

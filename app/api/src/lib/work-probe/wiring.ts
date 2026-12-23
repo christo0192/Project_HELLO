@@ -77,11 +77,21 @@ export function ashbyProbeWork(opts: {
  */
 export const R1_PROBE_LOOPS = ['r1-assessment', 'r1-status', 'r1-storage'] as const;
 
+/**
+ * Structured Lexy bots (design v3 section 4): the question-preparation runner `r1-structured`, governed
+ * only while its lane exists (R1_STRUCTURED_INTERVIEWS on at start-up), keyed on its queue
+ * (`r1.structured.prepare`). NOT the tie sweep `r1-structured-sweep`: the rounds it ties are not work
+ * the probe reads (as r1-sweep), so it keeps its own 2-minute cadence while the switch is on.
+ */
+export const R1_STRUCTURED_PROBE_LOOPS = ['r1-structured'] as const;
+
 export function r1ProbeWork(opts: {
   /** The scoring runner's queues (empty for the storage-only runtime). */
   assessmentQueues: readonly string[];
   /** The `r1-storage` loop's queues: the recording lane's, plus the Meet lane's when it is on. */
   storageQueues: readonly string[];
+  /** The `r1-structured` loop's queue (structured Lexy bots); absent or empty while that lane is off. */
+  structuredQueues?: readonly string[];
 }): (answer: WorkProbeAnswer) => ProbeWork {
   return (a) => {
     const q = a.queues;
@@ -96,6 +106,8 @@ export function r1ProbeWork(opts: {
       ['r1-assessment', enabled ? queueWork(q, opts.assessmentQueues) : null],
       ['r1-status', status],
       ['r1-storage', queueWork(q, opts.storageQueues)],
+      // Not tied to r1_settings.enabled: the preparation runner claims while its own switch is on.
+      ['r1-structured', queueWork(q, opts.structuredQueues ?? [])],
     ]);
   };
 }

@@ -150,7 +150,32 @@ export interface R1MeetFeedbackStore {
   roundAssessmentIds(roundIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
   /** The subset of `keys` that already exist as feedback receipts. */
   existingFeedbackKeys(keys: readonly string[]): Promise<ReadonlySet<string>>;
+  /**
+   * Structured Lexy bots (design v3, 6.7): the card facts of a STRUCTURED assessment, read only for
+   * one (the handler asks after `r1MeetIsStructuredRow`): the bot name and version and the scorecard's
+   * reasons and coverage, each by its own JSON path into `raw.r1.structured`. Null when the row is gone
+   * or is not structured. Optional, so a store without it posts the structured card without them.
+   */
+  structuredCard?(assessmentId: string): Promise<R1MeetStructuredCardFacts | null>;
 }
+
+/** What `structuredCard` reads (closed fields: names, numbers, the scorecard's own reason texts). */
+export interface R1MeetStructuredCardFacts {
+  readonly botName: string | null;
+  readonly version: number | null;
+  readonly reasons: unknown;
+  readonly coverage: unknown;
+}
+
+/**
+ * Exactly what the structured card read selects: `raw.r1.structured`'s bot name, version, reasons and
+ * coverage by their JSON paths, never `raw` itself or any transcript column. Read for structured
+ * assessments only, so the role-play read above is unchanged.
+ */
+export const R1_MEET_FEEDBACK_STRUCTURED_COLUMNS =
+  'id,r1_structured_schema:raw->r1->structured->>schema,r1_structured_bot_name:raw->r1->structured->>bot_name,'
+  + 'r1_structured_version:raw->r1->structured->version,r1_structured_reasons:raw->r1->structured->reasons,'
+  + 'r1_structured_coverage:raw->r1->structured->coverage';
 
 // ── Reading rows ────────────────────────────────────────────────────────────
 
@@ -366,6 +391,26 @@ export function createR1MeetFeedbackStore(client: Db): R1MeetFeedbackStore {
       } catch {
         throw dbError();
       }
+    },
+
+    async structuredCard(assessmentId: string) {
+      const row = rowOf(
+        await run(() =>
+          client.from('assessments').select(R1_MEET_FEEDBACK_STRUCTURED_COLUMNS).eq('id', assessmentId).maybeSingle(),
+        ),
+      );
+      if (row === null || !isPlainObject(row)) return null;
+      const schema = (row as Record<string, unknown>).r1_structured_schema;
+      if (schema !== '1' && schema !== 1) return null;
+      const record = row as Record<string, unknown>;
+      const name = record.r1_structured_bot_name;
+      const version = record.r1_structured_version;
+      return Object.freeze({
+        botName: typeof name === 'string' && name.trim() !== '' ? name : null,
+        version: typeof version === 'number' && Number.isSafeInteger(version) && version >= 1 ? version : null,
+        reasons: record.r1_structured_reasons ?? null,
+        coverage: record.r1_structured_coverage ?? null,
+      });
     },
 
     async listRecentCompleted(query: { readonly startAfter: string; readonly startBefore: string; readonly limit: number }) {

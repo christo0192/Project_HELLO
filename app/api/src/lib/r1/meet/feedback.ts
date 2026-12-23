@@ -99,6 +99,8 @@ import {
   r1MeetFeedbackRequest,
   r1MeetFeedbackSource,
   r1MeetFeedbackSummary,
+  r1MeetIsStructuredRow,
+  type R1MeetAssessmentRow,
 } from './feedback-form.js';
 import {
   r1MeetFeedbackReceiptKey,
@@ -322,8 +324,23 @@ export async function runR1MeetScorecardFeedback(
   if (await store.decisionUseBlocked(round.candidateId)) return r1MeetIgnored('decision_use_blocked');
   if (await store.consentWithdrawn(round.id)) return r1MeetIgnored('consent_withdrawn');
 
-  // 8. A scorecard the card can state without making anything up.
-  const source = r1MeetFeedbackSource(assessment.row);
+  // 8. A scorecard the card can state without making anything up. A structured interview (design v3,
+  // 6.7) carries its card facts (bot name, version, reasons, coverage) on the row; a role-play row takes
+  // exactly the path it always did.
+  let row: R1MeetAssessmentRow = assessment.row;
+  if (r1MeetIsStructuredRow(row) && store.structuredCard) {
+    const card = await store.structuredCard(job.assessmentId);
+    if (card !== null) {
+      row = {
+        ...row,
+        bot_name: card.botName,
+        bot_version: card.version,
+        r1_structured_reasons: card.reasons,
+        r1_structured_coverage: card.coverage,
+      };
+    }
+  }
+  const source = r1MeetFeedbackSource(row);
   if (isR1MeetFeedbackRefused(source)) return r1MeetIgnored('not_postable');
 
   // 9. Ashby's own switches (a rollback that stops every Ashby write stops this one), then the key.
