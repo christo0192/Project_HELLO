@@ -3,8 +3,8 @@
  * and every structured interview bot, "Show archived", and "New interview bot".
  *
  * Reached only when GET /api/me says `lexy_bots: true` (the route's gate in App.tsx); the Christy / Lexy
- * control at the top goes back to today's Agents page. Who sees what mirrors the agents: an admin sees and
- * edits every bot, an interviewer edits the bots they own, and the API answers by that rule.
+ * control at the top goes back to today's Agents page. Who sees what mirrors the agents: an admin and
+ * an interviewer see and edit every bot, whoever owns it, and the API answers by that rule.
  */
 import { useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -21,6 +21,7 @@ import { AgentsLaneSwitch } from '../components/agents/AgentsLaneSwitch';
 import { BotList } from '../components/lexy-bots/BotList';
 import { NewBotDialog } from '../components/lexy-bots/NewBotDialog';
 import { useAuthMe, useAuthRole } from '../lib/auth';
+import { hasFullAccess } from '../lib/roles';
 import { lexyBotErrorCopy, lexyBotKeys, lexyBotsEnabledFor, listLexyBots } from '../lib/lexy-bots';
 import { useAppQuery, useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 
@@ -31,7 +32,7 @@ export function LexyBotsPage() {
   // The route's gate already keeps everyone without the flag out; the page checks too, so it never
   // reads or shows a bot for them however it is reached.
   const enabled = lexyBotsEnabledFor(useAuthMe());
-  const canCreate = role === 'admin' || role === 'interviewer';
+  const canCreate = hasFullAccess(role);
   const prefix = useQueryPrefix();
   const cache = useAppQueryClient();
   const navigate = useNavigate();

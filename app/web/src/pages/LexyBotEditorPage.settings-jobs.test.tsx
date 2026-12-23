@@ -6,10 +6,11 @@
  *             30; nothing outside is ever saved), "Job description" (up to 6000), "Facts Lexy may
  *             share" (up to 2000), each with its help.
  *   JOBS      attached jobs with "TA screening job" / "AI screening job" and Live / Paused / No live
- *             mapping; admin adds a job (each option shows its current interview), replacing another
+ *             mapping; an admin or an interviewer adds a job (each option shows its current interview), replacing another
  *             bot asks first and sends `replace`; Remove asks what booked interviews get ("Keep …
  *             (recommended)" or "Give them the mock call role-play") with the count, and sends
- *             `keep_booked`; refusals are said; an interviewer reads only.
+ *             `keep_booked`; refusals are said; a viewer changes nothing. Only an
+ *             admin's page reads the live job names of Ashby Live Jobs.
  *   ACTIONS   Archive and Take offline are refused while attached ("Remove it from its jobs
  *             first."); the dialog says pinned interviews are not stopped; Duplicate opens the copy.
  *   CHANGES   versions with number, who, when and summary; events; "Copy into draft" puts that
@@ -22,11 +23,13 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 // ── Assumed module (design 7.1): the editor page, a named export ──
 import { LexyBotEditorPage } from './LexyBotEditorPage';
+import { BotJobsTab } from '../components/lexy-bots/BotJobsTab';
 // ── Test harness ──
 import {
   ADMIN_ME,
   BOT_ID,
   INTERVIEWER_ME,
+  VIEWER_ME,
   baseScript,
   botBody,
   control,
@@ -295,9 +298,9 @@ function primary(dialog: HTMLElement, name = /^(Add|Attach|Use|Save|Switch|Set)/
   return hit;
 }
 
-describe('jobs tab', () => {
+describe.each([['an admin', ADMIN_ME], ['an interviewer', INTERVIEWER_ME]] as const)('jobs tab, %s', (_who, me) => {
   beforeEach(() => {
-    lexyAuth.me = withFlag(ADMIN_ME);
+    lexyAuth.me = withFlag(me);
     serveBot(api, { status: 'live', latestVersion: 1, jobCount: 3 });
     api.on('GET', '/api/r1-bots/:id/jobs', ok({ jobs: ATTACHED }));
     api.on('GET', '/api/r1-bots/job-options', ok({ jobs: OPTIONS }));
@@ -408,13 +411,55 @@ describe('jobs tab', () => {
     expect(api.callsTo('DELETE', `/api/r1-bots/${BOT_ID}/jobs/job_3`)[0].query.get('keep_booked')).toBe('0');
   });
 
-  it('an interviewer reads the jobs but cannot add or remove', async () => {
-    lexyAuth.me = withFlag(INTERVIEWER_ME);
+  it("somebody else's bot has the same controls", async () => {
+    serveBot(api, { status: 'live', latestVersion: 1, jobCount: 3, ownerId: 'u-somebody-else' });
+    api.on('GET', '/api/r1-bots/:id/jobs', ok({ jobs: ATTACHED }));
     renderEditor();
     await openTab(/^Jobs$/);
     await screen.findByText('Inside Sales');
+    expect(control(/^Add a job/)).toBeInTheDocument();
+    for (const name of ['Inside Sales', 'Sales Advisor', 'Old Role']) expect(within(jobRow(name)).getByRole('button', { name: /^Remove/ })).toBeInTheDocument();
+    expect(screen.queryByText(/can change which jobs use this bot/)).toBeNull();
+  });
+});
+
+describe('jobs tab, who gets what', () => {
+  const LIVE_NAMES = '/api/integrations/ashby/mission-control/jobs';
+  beforeEach(() => {
+    serveBot(api, { status: 'live', latestVersion: 1, jobCount: 3 });
+    api.on('GET', '/api/r1-bots/:id/jobs', ok({ jobs: ATTACHED }));
+    api.on('GET', '/api/r1-bots/job-options', ok({ jobs: OPTIONS }));
+  });
+
+  it('a viewer cannot add or remove: the editor shows and reads nothing, and the tab itself has no control', async () => {
+    lexyAuth.me = withFlag(VIEWER_ME);
+    const page = renderEditor();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(page.container.querySelectorAll('button, a, input')).toHaveLength(0);
+    expect(api.calls).toEqual([]);
+    page.unmount();
+
+    render(<MemoryRouter><BotJobsTab botId={BOT_ID} botName="Applied AI screen" status="live" canChange={false} /></MemoryRouter>);
+    await screen.findByText('Inside Sales');
     expect(queryControl(/^Add a job/)).toBeNull();
     expect(within(jobRow('Inside Sales')).queryByRole('button', { name: /^Remove/ })).toBeNull();
+    expect(screen.getByText('Only an admin or an interviewer can change which jobs use this bot.')).toBeInTheDocument();
+    expect(api.callsTo('GET', LIVE_NAMES)).toEqual([]);
+  });
+
+  it.each([['an admin', ADMIN_ME, true], ['an interviewer', INTERVIEWER_ME, false]] as const)("%s: the live job names of Mission Control are read only for an admin, in the tab and in the dialog", async (_who, me, reads) => {
+    lexyAuth.me = withFlag(me);
+    api.on('GET', LIVE_NAMES, ok({ jobs: [] }));
+    renderEditor();
+    await openTab(/^Jobs$/);
+    // The names saved with the jobs show either way.
+    for (const name of ['Inside Sales', 'Sales Advisor', 'Old Role']) expect(await screen.findByText(name)).toBeInTheDocument();
+    if (reads) await waitFor(() => expect(api.callsTo('GET', LIVE_NAMES).length).toBeGreaterThan(0));
+    await userEvent.click(control(/^Add a job/));
+    const shown = await pickerText(await screen.findByRole('dialog'));
+    expect(shown).toMatch(/Account Executive/);
+    expect(shown).toMatch(/Field Sales/);
+    if (!reads) expect(api.calls.filter((c) => c.path.includes('mission-control'))).toEqual([]);
   });
 });
 

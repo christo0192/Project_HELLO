@@ -38,7 +38,8 @@ import { draftContent, issueTarget, issueTopicId, issueWords } from '../componen
 import type { EditorTab, IssueTarget } from '../components/lexy-bots/script-model';
 import { useBotDraft } from '../components/lexy-bots/useBotDraft';
 import { useConfirm } from '../components/lexy-bots/ConfirmDialog';
-import { useAuthMe, useAuthRole, useAuthUserId } from '../lib/auth';
+import { useAuthMe, useAuthRole } from '../lib/auth';
+import { hasFullAccess } from '../lib/roles';
 import {
   archiveLexyBot,
   discardLexyDraft,
@@ -134,12 +135,11 @@ interface BotEditorProps {
 
 function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorProps) {
   const role = useAuthRole();
-  const userId = useAuthUserId();
   const prefix = useQueryPrefix();
   const navigate = useNavigate();
-  const isAdmin = role === 'admin';
-  const owns = bot.owner_id === null || bot.owner_id === userId;
-  const canEdit = bot.status !== 'archived' && (bot.can_edit ?? (isAdmin || (role === 'interviewer' && owns)));
+  // An admin and an interviewer change any bot, whoever owns it, and the jobs it runs on (owner, 2026-12-23).
+  const canChange = hasFullAccess(role);
+  const canEdit = bot.status !== 'archived' && (bot.can_edit ?? canChange);
   const editor = useBotDraft(bot, canEdit, {
     // Every save that lands is written into the cached bot (revision and draft), so the list, a reopened
     // editor and this page agree; the lists are marked stale and read again when next shown.
@@ -566,7 +566,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   }
 
   const menu: OverflowMenuItem[] = [
-    { key: 'duplicate', label: 'Duplicate', onSelect: () => void duplicate(), disabled: !(isAdmin || role === 'interviewer') },
+    { key: 'duplicate', label: 'Duplicate', onSelect: () => void duplicate(), disabled: !canChange },
     ...(canEdit && status === 'live'
       ? [{ key: 'offline', label: 'Take offline', haspopup: 'dialog' as const, onSelect: () => setConfirming('offline') }]
       : []),
@@ -669,7 +669,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
             {
               id: 'jobs',
               label: 'Jobs',
-              panel: tab !== 'jobs' ? null : <BotJobsTab botId={bot.id} botName={draft.settings.name || 'this bot'} status={status} isAdmin={isAdmin} />,
+              panel: tab !== 'jobs' ? null : <BotJobsTab botId={bot.id} botName={draft.settings.name || 'this bot'} status={status} canChange={canChange} />,
             },
             { id: 'changes', label: 'Changes', panel: tab !== 'changes' ? null : <BotHistoryTab botId={bot.id} canEdit={canEdit} onCopy={(version) => void copyIntoDraft(version)} /> },
           ]}
